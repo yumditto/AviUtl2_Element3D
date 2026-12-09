@@ -1,0 +1,539 @@
+// B方式: メッシュを描くシェーダ (vsmain / psmain, シェーダモデル 5.0)
+//
+// 座標は core と同じ x右/y下/z奥 (ワールド = 3Dテキストのオブジェクト座標)。「上」は -y。
+// 色の計算はリニアで行い、最後の変換パス (post.hlsl) でトーンマップとガンマをかける。
+//
+// 明るさの式は core の shade_surface() (core/src/lighting.cpp) を写したもの。式を変えるときは両方をそろえる。
+// 環境マップは core の prefilter_environment() で作った正距円筒図法の HDR 画像で、
+// ミップレベル i が粗さ i / env_max_level に対応する (core/include/text3d/environment.hpp)。
+struct Material {
+    float3 base_color;  float metallic;
+    float roughness;    float3 emission;  // 発光 (リニア HDR。core の PbrMaterial::emission)
+    // クリスタル (core の PbrMaterial::transmission / ior / dispersion / see_through)
+    float transmission; float ior;     float dispersion; float see_through;
+};
+
+// 傷や模様 (core の SurfacePattern)。type 0 ならなし。scale は文字の座標の px、angle は度
+struct Pattern {
+    uint type;    uint mask;    float strength; float scale;
+    float3 color; float angle;
+};
+
+cbuffer Scene : register(b0) {
+    row_major float4x4 world_view_proj;
+    row_major float4x4 world;
+    float3 eye_pos;      float exposure;
+    float env_rotation;  float env_intensity; uint view_mode; float key_light;
+    float env_max_level; float3 key_dir;
+    // 縁の番号 (0 = 文字, 1〜4 = 縁取り) * 4 + 面 (0 前面, 1 ベベル, 2 側面, 3 背面)。core の mesh_material_slot
+    Material materials[20];
+    // シャイン (core/include/text3d/shine.hpp)。shine_strength 0 ならなし
+    float2 shine_dir;     float shine_center;   float shine_width;
+    float3 shine_color;   float shine_softness;
+    float shine_strength; uint shine_mask;      float2 shine_pad;
+    Pattern patterns[2];  // core の kMaxSurfacePatterns
+    // 多色グラデーション (core/include/text3d/gradient.hpp)。grad_count 0 ならなし
+    float4 grad_stops[8];   // rgb = 色 (リニア), a = 位置 (0〜1)。位置の小さい順
+    float2 grad_dir;      uint grad_count;  uint grad_mask;
+    float4 grad_whole;    // 「文字列全体」の範囲 (lo.xy, hi.xy)
+    uint grad_blend;      uint grad_range;  float2 grad_pad;  // 0 掛ける / 1 置き換える、0 全体 / 1 文字ごと
+    // 虹色の映り込み (core/include/text3d/iridescence.hpp)。iri_strength 0 ならなし
+    float iri_strength;   float iri_thickness; float iri_variation; float iri_scale;
+    uint iri_mask;        float3 iri_pad;
+    // 文字本体の発光 (core/include/text3d/text_glow.hpp)。glow_strength 0 ならなし。点滅は CPU で掛けてある
+    float3 glow_color;    float glow_strength;
+    uint glow_mask;       uint glow_mode;      float2 glow_pad;  // 0 指定の色 / 1 面の色
+    // 側面の溝 (core/include/text3d/side_groove.hpp)。groove_count 0 ならなし
+    uint groove_count;    float groove_width;  float groove_depth;  float groove_dark;
+    uint groove_mask;     float3 groove_pad;
+    float4 groove_range[5];  // 縁ごとの側面の奥行きの範囲 (z0, z1)。core の TextMesh::side_z
+    // 縁取りごとのグラデーション ([i] = 縁取り i + 1)。縁取りの面では文字のグラデーションより優先する
+    float4 bgrad_stops[32];  // [縁取り * 8 + k]。rgb = 色, a = 位置
+    float4 bgrad_box[4];     // 範囲 = 縁取りの外接矩形 (lo.xy, hi.xy)
+    float4 bgrad_dir[4];     // 向き (xy)
+    uint4 bgrad_info[4];     // 色の数 (0 ならなし), 当てる面のビット, 0 掛ける / 1 置き換える, -
+    // 文字ごとの質感 (core/include/text3d/letter_material.hpp)
+    Material letter_mats[12];  // [(番号 - 1) * 4 + 面 (0 前面, 1 ベベル, 2 側面, 3 背面)]
+    uint4 letter_flags;        // x: 文字のグラデーションも掛けるか (ビット 番号 - 1)
+    uint4 letter_ids[32];      // 文字列での位置ごとの番号 (0 = 変えない)。4 ビットずつ、1 つの uint に 8 文字
+};
+
+Texture2D<float4> env_map : register(t0);
+SamplerState env_sampler : register(s0);  // 線形補間、U は折り返し、V は端で止める
+
+struct VSIn {
+    float3 pos  : POSITION;
+    float3 nrm  : NORMAL;
+    uint   face : FACEID;
+    float3 rest : RESTPOS;      // 文字アニメで動かす前の位置
+    float4 gbox : GLYPHBOX;     // 文字の外接矩形 (lo.xy, hi.xy)
+    uint letter : LETTER;       // 文字列での位置 (文字ごとの質感)
+};
+
+struct VSOut {
+    float4 pos  : SV_Position;
+    float3 wpos : WORLDPOS;
+    float3 opos : OBJPOS;  // 文字の座標 (回転前)。シャインの帯・模様を測る
+    float3 onrm : OBJNORMAL;  // 文字の座標の法線 (回転前)。模様で傾けてから world で回す
+    float3 nrm  : NORMAL;
+    nointerpolation uint face : FACEID;
+    float3 rest : RESTPOS;
+    nointerpolation float4 gbox : GLYPHBOX;
+    nointerpolation uint letter : LETTER;
+};
+
+VSOut vsmain(VSIn i) {
+    VSOut o;
+    o.pos  = mul(world_view_proj, float4(i.pos, 1.0));
+    o.wpos = mul(world, float4(i.pos, 1.0)).xyz;
+    o.opos = i.pos;
+    o.onrm = i.nrm;
+    o.nrm  = mul((float3x3)world, i.nrm);
+    o.face = i.face;
+    o.rest = i.rest;
+    o.gbox = i.gbox;
+    o.letter = i.letter;
+    return o;
+}
+
+static const float PI = 3.14159265;
+
+// FaceGroup → 材質の番号 (core の face_material_slot と同じ)
+uint material_slot(uint group) {
+    if (group == 1 || group == 3) return 1;  // 前面側・背面側のベベル
+    if (group == 2) return 2;                // 側面
+    if (group == 4) return 3;                // 背面
+    return 0;                                // 前面
+}
+
+// 頂点の face (group | segment << 8 | layer << 16) → 材質の番号 (core の mesh_material_slot と同じ)
+uint mesh_material_slot(uint face) {
+    uint layer = min((face >> 16) & 0xff, 4u);
+    return layer * 4 + material_slot(face & 0xff);
+}
+
+// 環境の回転 (縦軸まわり、core の rotate_environment_direction と同じ)
+float3 rotate_env(float3 d) {
+    float s = sin(env_rotation), c = cos(env_rotation);
+    return float3(c * d.x + s * d.z, d.y, -s * d.x + c * d.z);
+}
+
+// 向き → 正距円筒図法の座標 (core の direction_to_equirect と同じ)
+float2 env_uv(float3 d) {
+    d = normalize(d);
+    float up = clamp(-d.y, -1.0, 1.0);
+    float az = atan2(d.x, -d.z);
+    return float2(az / (2.0 * PI) + 0.5, acos(up) / PI);
+}
+
+float3 sample_env(float3 d, float rough) {
+    return env_map.SampleLevel(env_sampler, env_uv(rotate_env(d)), saturate(rough) * env_max_level).rgb * env_intensity;
+}
+
+// Karis の環境 BRDF 近似 (core の env_brdf_approx と同じ)
+float3 env_brdf_approx(float3 f0, float rough, float n_dot_v) {
+    const float4 c0 = float4(-1.0, -0.0275, -0.572, 0.022);
+    const float4 c1 = float4(1.0, 0.0425, 1.04, -0.04);
+    float4 r = rough * c0 + c1;
+    float a004 = min(r.x * r.x, exp2(-9.28 * n_dot_v)) * r.x + r.y;
+    float2 ab = float2(-1.04, 1.04) * a004 + r.zw;
+    return f0 * ab.x + ab.y;
+}
+
+float ggx_distribution(float n_dot_h, float rough) {
+    float a = max(rough * rough, 0.002);
+    float a2 = a * a;
+    float d = n_dot_h * n_dot_h * (a2 - 1.0) + 1.0;
+    return a2 / (PI * d * d);
+}
+
+float3 face_debug_color(uint face) {
+    uint group = face & 0xff;
+    uint seg = (face >> 8) & 0xff;
+    float3 c[5] = { float3(1, 1, 1), float3(1, 0.6, 0.1), float3(0.2, 0.5, 1), float3(0.2, 0.9, 0.3), float3(0.8, 0.2, 0.8) };
+    uint layer = (face >> 16) & 0xff;
+    float shade = (1.0 - 0.08 * (seg % 4)) * (1.0 - 0.15 * min(layer, 4u));
+    return c[min(group, 4u)] * shade;
+}
+
+// face の上位 8 ビット = 透明度 (0 = 不透明, 255 = 透明)。文字アニメの不透明度 (d3d_renderer の to_gpu_vertices)
+float face_alpha(uint face) {
+    return 1.0 - float((face >> 24) & 0xff) / 255.0;
+}
+
+// シャインの帯の明るさ (core の shine_profile と同じ)
+float3 shine_light(float3 p, uint slot) {
+    if (shine_strength <= 0.0 || ((shine_mask >> slot) & 1u) == 0u) return float3(0, 0, 0);
+    float half_w = max(shine_width, 0.0) * 0.5;
+    if (half_w <= 0.0) return float3(0, 0, 0);
+    float d = abs(dot(p.xy, shine_dir) - shine_center);
+    float inner = half_w * (1.0 - saturate(shine_softness));
+    float t = saturate((d - inner) / max(half_w - inner, 1e-3));
+    return shine_color * (shine_strength * (1.0 - t * t * (3.0 - 2.0 * t)));
+}
+
+// ---- クリスタル (core の dielectric_f0 / transmission_terms / shade_surface と同じ) ----
+static const float REFRACTION_BOOST = 3.0;   // core の kRefractionBoost
+static const float CRYSTAL_BEND_START = 0.12;  // core の kCrystalBendStart
+static const float CRYSTAL_BEND_FULL = 0.35;   // core の kCrystalBendFull
+
+float dielectric_f0(float ior) {
+    float i = clamp(ior, 1.0, 4.0);
+    float r = (i - 1.0) / (i + 1.0);
+    return r * r;
+}
+
+// 表面から中へ屈折する向き (core の refract_into)。V は表面から視点へ
+float3 refract_into(float3 V, float3 N, float eta) {
+    float cos_i = dot(N, V);
+    float k = 1.0 - eta * eta * (1.0 - cos_i * cos_i);
+    if (k < 0.0) return -V;
+    return normalize(-V * eta + N * (eta * cos_i - sqrt(k)));
+}
+
+// x = 屈折した環境を足す重み、y = 出力のα (覆う割合)
+float2 transmission_terms(Material m, float3 N, float3 V) {
+    float trans = saturate(m.transmission) * (1.0 - saturate(m.metallic));
+    if (trans <= 0.0) return float2(0.0, 1.0);
+    float ior = clamp(m.ior, 1.0, 4.0);
+    float f0 = dielectric_f0(ior);
+    float fresnel = f0 + (1.0 - f0) * pow(1.0 - saturate(dot(N, V)), 5.0);
+    float bend = length(refract_into(V, N, 1.0 / ior) + V);
+    float b = saturate((bend - CRYSTAL_BEND_START) / (CRYSTAL_BEND_FULL - CRYSTAL_BEND_START));
+    float see = saturate(m.see_through) * (1.0 - b * b * (3.0 - 2.0 * b));
+    float passed = trans * (1.0 - fresnel);  // pass は HLSL の予約語
+    return float2(passed * (1.0 - see), 1.0 - passed * see);
+}
+
+float3 crystal_through(float3 V, float3 N, float ior, float rough) {
+    float3 t0 = refract_into(V, N, 1.0 / max(ior, 1.0));
+    float3 t = normalize(-V + (t0 + V) * REFRACTION_BOOST);
+    return sample_env(t, rough);
+}
+
+// ---- 傷や模様 (core/src/surface_pattern.cpp と同じ式。変えるときは両方をそろえる) ----
+static const float RELIEF_BUMP = 0.35;    // core の kReliefBump
+static const float RELIEF_ROUGH = 0.3;    // core の kReliefRough
+static const float GRADIENT_STEP = 0.03;  // core の kGradientStep
+
+float smooth01(float e0, float e1, float x) {
+    float t = saturate((x - e0) / (e1 - e0));
+    return t * t * (3.0 - 2.0 * t);
+}
+
+// core の pattern_hash と同じ整数ハッシュ (0〜1)
+float pattern_hash(int x, int y, uint seed) {
+    uint h = asuint(x) * 1973u + asuint(y) * 9277u + seed * 26699u + 0x68E31DA4u;
+    h = (h ^ (h >> 15)) * 0x2C1B3C6Du;
+    h = (h ^ (h >> 12)) * 0x297A2D39u;
+    h ^= h >> 15;
+    return float(h & 0xffffu) / 65535.0;
+}
+
+float value_noise(float x, float y, uint seed) {
+    float fx = floor(x), fy = floor(y);
+    int ix = int(fx), iy = int(fy);
+    float tx = x - fx, ty = y - fy;
+    tx = tx * tx * (3.0 - 2.0 * tx);
+    ty = ty * ty * (3.0 - 2.0 * ty);
+    float a = pattern_hash(ix, iy, seed), b = pattern_hash(ix + 1, iy, seed);
+    float c = pattern_hash(ix, iy + 1, seed), d = pattern_hash(ix + 1, iy + 1, seed);
+    return (a + (b - a) * tx) + ((c + (d - c) * tx) - (a + (b - a) * tx)) * ty;
+}
+
+float segment_distance(float2 p, float2 a, float2 b) {
+    float2 ab = b - a;
+    float len2 = dot(ab, ab);
+    float t = len2 > 0.0 ? saturate(dot(p - a, ab) / len2) : 0.0;
+    return length(p - (a + ab * t));
+}
+
+// core の pattern_value と同じ (1 ヘアライン 2 傷 3 梨地 4 縞 5 市松 6 水玉 7 六角)
+float pattern_value(uint type, float u, float v) {
+    if (type == 1) {
+        return value_noise(u * 0.02, v, 1u) * 0.5 + value_noise(u * 0.04 + 17.0, v * 3.1, 2u) * 0.3 +
+               value_noise(u * 0.08 + 31.0, v * 7.3, 10u) * 0.2;
+    }
+    if (type == 2) {
+        int cx = int(floor(u)), cy = int(floor(v));
+        float groove = 0.0;
+        [loop] for (int dy = -1; dy <= 1; ++dy) {
+            [loop] for (int dx = -1; dx <= 1; ++dx) {
+                int kx = cx + dx, ky = cy + dy;
+                [unroll] for (uint j = 0; j < 2u; ++j) {
+                    uint sd = j * 16u;
+                    if (pattern_hash(kx, ky, 7u + sd) >= 0.3) {  // 0.3 未満は傷のないマス
+                        float2 mid = float2(float(kx) + pattern_hash(kx, ky, 3u + sd), float(ky) + pattern_hash(kx, ky, 4u + sd));
+                        float ang = pattern_hash(kx, ky, 5u + sd) * PI;
+                        float reach = 0.3 + 0.8 * pattern_hash(kx, ky, 6u + sd);  // half は HLSL の型名
+                        float depth = 0.35 + 0.65 * pattern_hash(kx, ky, 11u + sd);
+                        float wid = 0.025 + 0.025 * pattern_hash(kx, ky, 12u + sd);
+                        float2 e = float2(cos(ang), sin(ang)) * reach;
+                        float d = segment_distance(float2(u, v), mid - e, mid + e);
+                        groove = max(groove, (1.0 - smooth01(0.0, wid, d)) * depth);
+                    }
+                }
+            }
+        }
+        return 1.0 - groove;
+    }
+    if (type == 3) return value_noise(u, v, 8u) * 0.6 + value_noise(u * 2.3 + 5.0, v * 2.3 + 9.0, 9u) * 0.4;
+    if (type == 4) return smooth01(-0.15, 0.15, sin(2.0 * PI * u));
+    if (type == 5) return smooth01(-0.08, 0.08, sin(PI * u) * sin(PI * v));
+    if (type == 6) {
+        float2 q = frac(float2(u, v)) - 0.5;
+        return 1.0 - smooth01(0.26, 0.3, length(q));
+    }
+    if (type == 7) {
+        const float sq3 = 1.7320508;
+        float2 a = float2(frac(u) - 0.5, frac(v / sq3) * sq3 - sq3 * 0.5);
+        float2 b = float2(frac(u + 0.5) - 0.5, frac(v / sq3 + 0.5) * sq3 - sq3 * 0.5);
+        if (dot(a, a) > dot(b, b)) a = b;
+        float2 q = abs(a);
+        float hd = max(q.x, (q.x + sq3 * q.y) * 0.5);
+        return smooth01(0.42, 0.47, hd);
+    }
+    return 0.0;
+}
+
+bool pattern_is_relief(uint type) { return type >= 1 && type <= 3; }
+
+// core の apply_surface_patterns と同じ。N (文字の座標の法線、単位) と材質の色・粗さを書き換える
+void apply_patterns(uint slot, float3 p, inout float3 N, inout Material m) {
+    float3 n0 = N;
+    [unroll] for (uint k = 0; k < 2u; ++k) {
+        Pattern pt = patterns[k];
+        bool hit = pt.type != 0 && pt.type <= 7 && pt.strength > 0.0 && ((pt.mask >> slot) & 1u) != 0u;
+        if (hit) {
+            float strength = saturate(pt.strength);
+            float scale = max(pt.scale, 0.1);
+            float3 ta = float3(1, 0, 0), tb = float3(0, 1, 0);
+            if (slot % 4 == 2) {
+                if (abs(n0.x) > abs(n0.y)) ta = float3(0, 0, 1);
+                else tb = float3(0, 0, 1);
+            }
+            float pa = dot(p, ta), pb = dot(p, tb);
+            float ang = pt.angle * PI / 180.0;
+            float c = cos(ang), s = sin(ang);
+            float u = (pa * c + pb * s) / scale;
+            float v = (-pa * s + pb * c) / scale;
+            float h = pattern_value(pt.type, u, v);
+            if (pattern_is_relief(pt.type)) {
+                float e = GRADIENT_STEP;
+                float gu = (pattern_value(pt.type, u + e, v) - pattern_value(pt.type, u - e, v)) / (2.0 * e);
+                float gv = (pattern_value(pt.type, u, v + e) - pattern_value(pt.type, u, v - e)) / (2.0 * e);
+                float3 du = ta * c + tb * s;
+                float3 dv = ta * -s + tb * c;
+                float3 bent = N - (du * gu + dv * gv) * (RELIEF_BUMP * strength);
+                float len = length(bent);
+                if (len > 1e-6) N = bent / len;
+                m.roughness = saturate(m.roughness + (1.0 - h) * RELIEF_ROUGH * strength);
+            } else {
+                m.base_color = lerp(m.base_color, pt.color, h * strength);
+            }
+        }
+    }
+}
+
+// ---- 多色グラデーション (core/src/gradient.cpp と同じ式) ----
+// 色の並び stops[base + 0..n-1] の位置 t の色。文字は grad_stops、縁取りは bgrad_stops
+float4 gradient_stop(bool border, uint index) { return border ? bgrad_stops[index] : grad_stops[index & 7u]; }
+
+float3 sample_gradient(bool border, uint base, uint count, float t) {
+    uint n = min(count, 8u);
+    float4 first = gradient_stop(border, base);
+    float3 c = first.rgb;
+    if (t > first.a) {
+        [unroll] for (uint k = 1; k < 8u; ++k) {
+            if (k < n) {
+                float4 a = gradient_stop(border, base + k - 1);
+                float4 b = gradient_stop(border, base + k);
+                if (t > a.a) {
+                    float span = b.a - a.a;
+                    float f = span > 1e-6 ? saturate((t - a.a) / span) : 1.0;
+                    c = lerp(a.rgb, b.rgb, f);
+                }
+            }
+        }
+    }
+    return c;
+}
+
+float gradient_position(float2 p, float2 dir, float4 box) {
+    float2 xs = float2(box.x, box.z) * dir.x;
+    float2 ys = float2(box.y, box.w) * dir.y;
+    float lo = min(xs.x, xs.y) + min(ys.x, ys.y);
+    float hi = max(xs.x, xs.y) + max(ys.x, ys.y);
+    float span = hi - lo;
+    return span > 1e-6 ? saturate((dot(p, dir) - lo) / span) : 0.5;
+}
+
+// core の apply_gradients: 縁取りの面は、その縁取り自身のグラデーションがあればそれ、なければ文字のもの
+void apply_gradient(uint slot, float3 rest, float4 gbox, inout Material m) {
+    uint layer = slot / 4u;
+    if (layer >= 1u && layer <= 4u) {
+        uint4 info = bgrad_info[layer - 1u];
+        if (info.x != 0u && ((info.y >> slot) & 1u) != 0u) {
+            float t = gradient_position(rest.xy, bgrad_dir[layer - 1u].xy, bgrad_box[layer - 1u]);
+            float3 bc = sample_gradient(true, (layer - 1u) * 8u, info.x, t);
+            m.base_color = info.z == 1u ? bc : m.base_color * bc;
+            return;
+        }
+    }
+    if (grad_count == 0 || ((grad_mask >> slot) & 1u) == 0u) return;
+    float t = gradient_position(rest.xy, grad_dir, grad_range == 1 ? gbox : grad_whole);
+    float3 c = sample_gradient(false, 0u, grad_count, t);
+    m.base_color = grad_blend == 1 ? c : m.base_color * c;
+}
+
+// ---- 虹色の映り込み (core の thin_film_reflectance / iridescence_noise と同じ式) ----
+static const float FILM_IOR = 1.8;             // core の kFilmIor
+static const float FILM_BASE_AMPLITUDE = 0.7;  // core の kFilmBaseAmplitude
+static const float FILM_SATURATION = 1.4;      // core の kFilmSaturation
+
+float film_airy(float r12, float r23, float cp) {
+    float num = r12 * r12 + r23 * r23 + 2.0 * r12 * r23 * cp;
+    float den = 1.0 + r12 * r12 * r23 * r23 + 2.0 * r12 * r23 * cp;
+    return num / max(den, 1e-6);
+}
+
+float3 thin_film_reflectance(float cos_i, float thickness_nm, float3 base_f0) {
+    float c = saturate(cos_i);
+    float n2 = FILM_IOR;
+    float sin2_t = (1.0 - c * c) / (n2 * n2);
+    float cos_t = sqrt(max(1.0 - sin2_t, 0.0));
+    float rs = (c - n2 * cos_t) / (c + n2 * cos_t);
+    float rp = (cos_t - n2 * c) / (cos_t + n2 * c);
+    float r23 = -FILM_BASE_AMPLITUDE;
+    float d = max(thickness_nm, 0.0);
+    float3 lambda = float3(650.0, 532.0, 450.0);
+    float3 outc = float3(0.0, 0.0, 0.0);
+    [unroll] for (uint k = 0; k < 3u; ++k) {
+        float cp = cos(4.0 * PI * n2 * d * cos_t / lambda[k]);
+        outc[k] = 0.5 * (film_airy(rs, r23, cp) + film_airy(rp, r23, cp));
+    }
+    float mean = (outc.x + outc.y + outc.z) / 3.0;
+    float target = (base_f0.x + base_f0.y + base_f0.z) / 3.0;
+    float kk = mean > 1e-6 ? target / mean : 0.0;
+    float3 gray = float3(target, target, target);
+    return saturate(gray + (outc * kk - gray) * FILM_SATURATION);
+}
+
+float iridescence_noise(float3 rest, float scale) {
+    float sc = max(scale, 1.0);
+    float u = rest.x / sc, v = rest.y / sc;
+    float n = value_noise(u, v, 21u) * 0.65 + value_noise(u * 2.1 + 3.0, v * 2.1 + 7.0, 22u) * 0.35;
+    return n * 2.0 - 1.0;
+}
+
+// 文字本体の発光 (core の apply_text_glow と同じ)。グラデーション・模様の後の色で光る
+void apply_text_glow(uint slot, inout Material m) {
+    if (glow_strength > 0.0 && ((glow_mask >> slot) & 1u) != 0u) {
+        m.emission += (glow_mode == 1u ? m.base_color : glow_color) * glow_strength;
+    }
+}
+
+// 側面の溝 (core の side_groove_shade / apply_side_groove と同じ)。on (回転前の法線) を傾け、光に掛ける倍率を返す
+float apply_side_groove(uint slot, float z, inout float3 on) {
+    if (groove_count == 0u || ((groove_mask >> slot) & 1u) == 0u) return 1.0;
+    float2 range = groove_range[min(slot / 4u, 4u)].xy;
+    int n = (int)min(groove_count, 8u);
+    if (!(range.y > range.x) || !(groove_width > 0.0)) return 1.0;
+    float spacing = (range.y - range.x) / (float)(n + 1);
+    float k = clamp(round((z - range.x) / spacing), 1.0, (float)n);
+    float zc = range.x + k * spacing;
+    float hw = min(groove_width * 0.5, spacing * 0.5);
+    float u = (z - zc) / hw;
+    if (!(abs(u) < 1.0)) return 1.0;
+    float h = 0.5 + 0.5 * cos(PI * u);
+    float dh_du = -0.5 * PI * sin(PI * u);
+    float tilt = groove_depth * dh_du / hw;
+    if (tilt != 0.0) on = normalize(float3(on.x, on.y, on.z + tilt));
+    return 1.0 - saturate(groove_dark) * h;
+}
+
+// 文字ごとの質感の番号 (core の letter_material_id)。文字そのもの (layer 0) だけ、0 = 変えない
+uint letter_material_id(uint face, uint letter) {
+    if (((face >> 16) & 0xff) != 0u || letter >= 1024u) return 0u;
+    uint4 w4 = letter_ids[letter >> 5];
+    uint c = (letter >> 3) & 3u;
+    uint word = c == 0u ? w4.x : (c == 1u ? w4.y : (c == 2u ? w4.z : w4.w));
+    return min((word >> ((letter & 7u) * 4u)) & 0xfu, 3u);
+}
+
+// 乗算済みαで出す (半透明の文字は ONE, INV_SRC_ALPHA で重ねる。post.hlsl で割り戻す)
+float4 psmain(VSOut i) : SV_Target {
+    uint slot = mesh_material_slot(i.face);
+    uint lid = letter_material_id(i.face, i.letter);
+    Material m = materials[slot];  // 構造体は ? : で選べない (fxc X3020)
+    if (lid != 0u) m = letter_mats[(lid - 1u) * 4u + (slot & 3u)];
+    float3 N = normalize(i.nrm);
+    // 多色グラデーション (動かす前の位置で決める)。文字ごとの質感の文字は「グラデーションも掛ける」ときだけ
+    if (lid == 0u || ((letter_flags.x >> (lid - 1u)) & 1u) != 0u) apply_gradient(slot, i.rest, i.gbox, m);
+    bool grooved = view_mode == 0 && groove_count != 0u && ((groove_mask >> slot) & 1u) != 0u;
+    float groove_occ = 1.0;
+    if (view_mode == 0 && (patterns[0].type != 0 || patterns[1].type != 0 || grooved)) {
+        // 傷や模様・側面の溝: 動かす前の位置で法線・色・粗さを変え、法線を world で回す
+        float3 on = normalize(i.onrm);
+        apply_patterns(slot, i.rest, on, m);
+        groove_occ = apply_side_groove(slot, i.rest.z, on);
+        N = normalize(mul((float3x3)world, on));
+    }
+    apply_text_glow(slot, m);  // 文字本体の発光
+    // 虹色の映り込み: 膜の強さと厚さ (色は下で見る角度から決める)
+    float iri = 0.0, film = iri_thickness;
+    if (iri_strength > 0.0 && ((iri_mask >> slot) & 1u) != 0u) {
+        iri = min(iri_strength, 1.0);
+        film = max(iri_thickness, 0.0) * (1.0 + saturate(iri_variation) * iridescence_noise(i.rest, iri_scale));
+    }
+    float3 V = normalize(eye_pos - i.wpos);
+    if (dot(N, V) < 0.0) N = -N;  // 裏面カリングを切ったとき用 (両面)
+    float alpha = face_alpha(i.face);
+
+    if (view_mode == 1) return float4(N * 0.5 + 0.5, 1.0) * alpha;          // 法線 (検証用)
+    if (view_mode == 2) return float4(face_debug_color(i.face), 1.0) * alpha;  // 面の種類 (検証用)
+
+    float rough = saturate(m.roughness);
+    float metal = saturate(m.metallic);
+    float n_dot_v = max(dot(N, V), 1e-4);
+    float3 R = reflect(-V, N);
+    float d0 = dielectric_f0(m.ior);
+    float3 f0 = lerp(float3(d0, d0, d0), m.base_color, metal);
+    if (iri > 0.0) f0 = lerp(f0, thin_film_reflectance(n_dot_v, film, f0), iri);  // core の iridescent_f0
+
+    // 映り込み (split-sum) + 多重散乱の補正
+    float3 brdf = env_brdf_approx(f0, rough, n_dot_v);
+    float e = max(env_brdf_approx(float3(1, 1, 1), rough, n_dot_v).x, 1e-3);
+    float3 comp = 1.0 + f0 * (1.0 / e - 1.0);
+    float3 color = sample_env(R, rough) * brdf * comp;
+
+    // キーライトの GGX ハイライト (遮蔽項は 1/4 で近似)
+    float3 L = normalize(key_dir);
+    float n_dot_l = saturate(dot(N, L));
+    if (key_light > 0.0 && n_dot_l > 0.0) {
+        float3 H = normalize(L + V);
+        float n_dot_h = saturate(dot(N, H));
+        float v_dot_h = saturate(dot(V, H));
+        float3 F = f0 + (1.0 - f0) * pow(1.0 - v_dot_h, 5.0);
+        float D = min(ggx_distribution(n_dot_h, rough), 1000.0);
+        color += F * (D * 0.25 * n_dot_l * key_light);
+    }
+
+    // 拡散 (非金属のみ)。周囲の光は一番ぼかしたレベルで近似する
+    float3 diff = m.base_color * ((1.0 - metal) * (1.0 - saturate(m.transmission)));
+    color += diff * (sample_env(N, 1.0) + n_dot_l * key_light);
+    // クリスタル: 屈折した向きの環境 (赤・緑・青で屈折率をずらす)。透けて見える分はαを下げる
+    float2 tt = transmission_terms(m, N, V);
+    if (tt.x > 0.0) {
+        float ior = clamp(m.ior, 1.0, 4.0);
+        float disp = clamp(m.dispersion, 0.0, 0.5);
+        float3 seen = float3(crystal_through(V, N, ior - disp, rough).r, crystal_through(V, N, ior, rough).g,
+                             crystal_through(V, N, ior + disp, rough).b);
+        color += seen * m.base_color * tt.x;
+    }
+    color *= groove_occ;  // 側面の溝の奥 (光だけ暗くする)
+    color += m.emission;  // 発光
+    color += shine_light(i.opos, slot);  // シャイン
+    // 乗算済み: 透けて見える分は色を足していないので、αだけ下げる
+    return float4(color * exposure, tt.y) * alpha;
+}

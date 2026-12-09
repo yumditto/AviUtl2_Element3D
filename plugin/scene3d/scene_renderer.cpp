@@ -1,0 +1,136 @@
+#include "scene_renderer.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+#include "common.hpp"
+#include "env_loader.hpp"
+#include "scene3d/frame.hpp"
+#include "text3d/supersample.hpp"
+
+namespace scene3d::plugin {
+
+using text3d::win::DrawItem;
+using text3d::win::FrameParams;
+
+void warm_up_environment() { text3d::win::default_environment(); }
+
+std::string SceneRenderer::mesh_key(const void* owner, const std::string& id) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%p/", owner);
+    return buf + id;
+}
+
+void SceneRenderer::forget(const void* owner) {
+    for (auto it = meshes_.begin(); it != meshes_.end();) {
+        if (it->second.owner == owner) {
+            renderer_.forget(&it->second);
+            it = meshes_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+const text3d::EnvMips* SceneRenderer::environment(const Scene& scene, const std::wstring& scene_dir,
+                                                  std::wstring& error) {
+    const Environment& e = scene.environment;
+    if (!e.file.empty()) {
+        const std::wstring path = resolve_path(scene_dir, from_utf8(e.file));
+        const text3d::win::EnvFileResult r = text3d::win::load_environment_file(path);
+        if (r.env) {
+            env_ = r.env;
+            return env_.get();
+        }
+        error = r.error + L": " + path;
+    }
+    env_.reset();
+    const int preset = std::clamp(static_cast<int>(e.preset), 0, text3d::kEnvPresetCount - 1);
+    return &text3d::win::preset_environment(static_cast<text3d::EnvPreset>(preset));
+}
+
+bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& input, SceneRenderReport& report) {
+    if (!target || !input.scene) {
+        report.render.error = L"描く先かシーンがありません";
+        return false;
+    }
+    const Scene& scene = *input.scene;
+    D3D11_TEXTURE2D_DESC desc{};
+    target->GetDesc(&desc);
+    const int out_w = static_cast<int>(desc.Width);
+    const int out_h = static_cast<int>(desc.Height);
+
+    // 高品質の縮小: 内部は縦横 k 倍で描く (大きすぎるときは core が k を下げる)
+    const int ssaa = text3d::supersample_scale(input.quality.ssaa, out_w, out_h, text3d::win::kMaxTextureSize);
+    const float scene_h = static_cast<float>(scene.settings.height > 0 ? scene.settings.height : out_h);
+    const float view_scale = static_cast<float>(out_h) / scene_h;  // 出力の大きさ / シーンの大きさ
+    const FrameCamera cam = make_frame_camera(active_camera(scene), static_cast<float>(out_w * ssaa),
+                                              static_cast<float>(out_h * ssaa), scene_h,
+                                              view_scale * static_cast<float>(ssaa));
+
+    FrameParams p;
+    p.view_proj = cam.view_proj;
+    p.eye = cam.eye;
+    p.proj_focal_px = cam.focal_px;
+    p.proj_near = cam.near_z;
+    p.proj_far = cam.far_z;
+    p.dof_focus_z = cam.focus_distance;
+    p.environment = environment(scene, input.scene_dir, report.env_error);
+    p.env_intensity = std::max(scene.environment.intensity, 0.0f);
+    p.env_rotation_deg = scene.environment.rotation;
+    // キーライト: 最初の平行光源の向きと強さ (無ければ 3Dtext と同じ既定のキーライト)
+    for (const Light& l : scene.lights) {
+        if (l.type != LightType::Directional) continue;
+        const text3d::Vec3 d = text3d::normalize(l.direction);
+        if (text3d::length(d) > 0.0f) p.key_dir = -d;  // 表面から光へ向かう向き
+        p.key_light = std::max(l.intensity, 0.0f);
+        break;
+    }
+    p.msaa = input.quality.msaa;
+    p.ssaa = ssaa;
+    p.guard = input.guard;
+    p.measure_gpu = input.measure_gpu;
+
+    // 形 → GPU の頂点 (形の版が変わったオブジェクトだけ作り直す)
+    for (auto& [key, m] : meshes_) m.used = false;
+    const std::vector<FrameObject> objects = frame_objects(scene);
+    std::vector<DrawItem> items;
+    items.reserve(objects.size());
+    for (const FrameObject& fo : objects) {
+        const auto shape = input.shape_of ? input.shape_of(*fo.object) : nullptr;
+        if (!shape || !shape->mesh) continue;
+        GpuMesh& gm = meshes_[mesh_key(input.owner, fo.object->id)];
+        gm.owner = input.owner;
+        gm.used = true;
+        if (gm.version != shape->version) {
+            gm.vertices = text3d::win::to_gpu_vertices(text3d::concat_triangles(*shape->mesh));
+            gm.version = shape->version;
+        }
+        DrawItem item;
+        item.vertices = &gm.vertices;
+        item.version = gm.version;
+        item.cache_key = &gm;
+        item.world = fo.world;
+        item.materials = &fo.materials;  // objects は render が終わるまで残る
+        items.push_back(item);
+    }
+    for (auto it = meshes_.begin(); it != meshes_.end();) {
+        if (it->second.used || it->second.owner != input.owner) {
+            ++it;
+        } else {
+            renderer_.forget(&it->second);
+            it = meshes_.erase(it);
+        }
+    }
+    report.objects = static_cast<int>(items.size());
+    return renderer_.render(target, items, p, report.render);
+}
+
+void SceneRenderer::reset() {
+    renderer_.reset();
+    meshes_.clear();
+    env_.reset();
+}
+
+}  // namespace scene3d::plugin

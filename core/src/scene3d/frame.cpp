@@ -45,6 +45,27 @@ FrameCamera make_frame_camera(const Camera* camera, float width, float height, f
     return out;
 }
 
+CameraBasis camera_basis(text3d::Vec3 eye, text3d::Vec3 target) {
+    // look_at() の行 (right, down, forward) をそのまま取り出す
+    const text3d::Mat4 v = text3d::look_at(eye, target);
+    CameraBasis b;
+    b.right = {v.m[0][0], v.m[0][1], v.m[0][2]};
+    b.down = {v.m[1][0], v.m[1][1], v.m[1][2]};
+    b.forward = {v.m[2][0], v.m[2][1], v.m[2][2]};
+    return b;
+}
+
+OrbitAngles orbit_angles(text3d::Vec3 target, text3d::Vec3 eye) {
+    constexpr float kDeg = 180.0f / 3.14159265358979f;
+    const text3d::Vec3 d = eye - target;
+    OrbitAngles a;
+    a.distance = text3d::length(d);
+    if (a.distance <= 0.0f) return a;
+    a.pitch_deg = std::asin(std::clamp(-d.y / a.distance, -1.0f, 1.0f)) * kDeg;
+    a.yaw_deg = std::atan2(-d.x, -d.z) * kDeg;
+    return a;
+}
+
 text3d::Mat4 transform_matrix(const Transform& t) {
     const text3d::Mat3 r = text3d::rotation_xyz(t.rotation.x, t.rotation.y, t.rotation.z);
     text3d::Mat3 rs = r;

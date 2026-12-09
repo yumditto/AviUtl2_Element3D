@@ -29,6 +29,22 @@ struct FrameCamera {
 FrameCamera make_frame_camera(const Camera* camera, float width, float height, float output_height,
                               float focal_scale = 1.0f);
 
+// 視点の向き (エディタのマウス操作用)。right: 画面右、down: 画面下、forward: 視線 (look_at と同じ)
+struct CameraBasis {
+    text3d::Vec3 right{1.0f, 0.0f, 0.0f};
+    text3d::Vec3 down{0.0f, 1.0f, 0.0f};
+    text3d::Vec3 forward{0.0f, 0.0f, 1.0f};
+};
+CameraBasis camera_basis(text3d::Vec3 eye, text3d::Vec3 target);
+
+// 注視点のまわりの角度 (text3d::orbit_eye の逆)。orbit_eye(target, yaw, pitch, distance) == eye
+struct OrbitAngles {
+    float yaw_deg = 0.0f;
+    float pitch_deg = 0.0f;  // 正で上から見下ろす
+    float distance = 0.0f;
+};
+OrbitAngles orbit_angles(text3d::Vec3 target, text3d::Vec3 eye);
+
 // 位置・回転 (X → Y → Z)・拡大の行列 (v' = T * R * S * v)
 text3d::Mat4 transform_matrix(const Transform& t);
 // 親をたどったワールド行列 (親子の輪は validate で弾く前提だが、念のため 64 段で止める)

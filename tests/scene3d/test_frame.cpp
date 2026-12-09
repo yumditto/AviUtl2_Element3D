@@ -116,3 +116,24 @@ TEST_CASE("描く値: カメラ (画角は出力の高さで決まり、描く�
     CHECK(std::isfinite(d.view_proj.m[0][0]));
     CHECK(std::isfinite(make_frame_camera(nullptr, 100.0f, 100.0f, 0.0f).view_proj.m[0][0]));
 }
+
+TEST_CASE("描く値: 注視点のまわりの角度は orbit_eye の逆") {
+    const Vec3 target{10.0f, -20.0f, 30.0f};
+    for (float yaw : {0.0f, 30.0f, -120.0f, 170.0f}) {
+        for (float pitch : {0.0f, 25.0f, -60.0f}) {
+            const Vec3 eye = text3d::orbit_eye(target, yaw, pitch, 800.0f);
+            const OrbitAngles a = orbit_angles(target, eye);
+            CHECK(a.distance == doctest::Approx(800.0f));
+            CHECK(a.yaw_deg == doctest::Approx(yaw).epsilon(1e-3));
+            CHECK(a.pitch_deg == doctest::Approx(pitch).epsilon(1e-3));
+        }
+    }
+    CHECK(orbit_angles(target, target).distance == 0.0f);
+}
+
+TEST_CASE("描く値: 視点の向き (正面から見ると right = +x, down = +y)") {
+    const CameraBasis b = camera_basis({0.0f, 0.0f, -1000.0f}, {0.0f, 0.0f, 0.0f});
+    CHECK(b.right.x == doctest::Approx(1.0f));
+    CHECK(b.down.y == doctest::Approx(1.0f));
+    CHECK(b.forward.z == doctest::Approx(1.0f));
+}

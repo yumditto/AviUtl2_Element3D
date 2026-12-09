@@ -65,3 +65,38 @@ jobs:
         run: cmake --build build --config Release
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
+      - name: シェーダを fxc でコンパイルできるか確かめる
+        shell: pwsh
+        run: |
+          $fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\fxc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $fxc) { Write-Error "fxc.exe が見つかりません"; exit 1 }
+          Write-Host "fxc: $($fxc.FullName)"
+          $entries = @{
+            "scene" = @(@("vsmain", "vs_5_0"), @("psmain", "ps_5_0"))
+            "post"  = @(@("vsmain", "vs_5_0"), @("psmain", "ps_5_0"))
+            "bloom" = @(@("vsmain", "vs_5_0"), @("psprefilter", "ps_5_0"), @("psdown", "ps_5_0"), @("psup", "ps_5_0"), @("psglintbright", "ps_5_0"), @("psglintrowmax", "ps_5_0"), @("psglintselect", "ps_5_0"), @("psglintstreak", "ps_5_0"), @("psshadowdown", "ps_5_0"), @("psshadowblur", "ps_5_0"))
+            "ao"    = @(@("vsmain", "vs_5_0"), @("psao", "ps_5_0"), @("psaoblur", "ps_5_0"), @("psaoapply", "ps_5_0"))
+            "dof"   = @(@("vsmain", "vs_5_0"), @("psdofcolor", "ps_5_0"), @("psdofcoc", "ps_5_0"), @("psdofdilate", "ps_5_0"), @("psdofgather", "ps_5_0"), @("psdoftent", "ps_5_0"), @("psdofapply", "ps_5_0"))
+          }
+          foreach ($s in $entries.Keys) {
+            foreach ($e in $entries[$s]) {
+              & $fxc.FullName /nologo /O3 /E $e[0] /T $e[1] /Fo "$env:RUNNER_TEMP\$s.$($e[0]).cso" "plugin/render/shaders/$s.hlsl"
+              if ($LASTEXITCODE -ne 0) { exit 1 }
+            }
+          }
+          # AO・被写界深度は深度が MSAA のときの版も
+          foreach ($e in @("psao", "psaoblur")) {
+            & $fxc.FullName /nologo /O3 /D AO_MSAA=1 /E $e /T ps_5_0 /Fo "$env:RUNNER_TEMP\ao.$e.msaa.cso" "plugin/render/shaders/ao.hlsl"
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+          foreach ($e in @("psdofcoc", "psdofapply")) {
+            & $fxc.FullName /nologo /O3 /D DOF_MSAA=1 /E $e /T ps_5_0 /Fo "$env:RUNNER_TEMP\dof.$e.msaa.cso" "plugin/render/shaders/dof.hlsl"
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+      - name: 3Dシーン プラグインを成果物として保存
+        uses: actions/upload-artifact@v4
+        with:
+          name: scene3d-aux2
+          path: build/plugin/scene3d/Release/scene3d.aux2
+          if-no-files-found: error
+          retention-days: 30

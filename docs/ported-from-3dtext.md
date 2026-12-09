@@ -30,10 +30,24 @@
 | spike_scene | 検証用の図形 |
 | alias | 本体のエイリアス文字列の読み取り。新設計は設定をシーンファイルに持つので不要 |
 | tools/preview | render_order に依存。後の段階で「シーンファイルを PNG に描く」ツールとして作り直す |
-| plugin/ 一式 | プラグイン層は新しく書く (D3D11 の描画部品は描画の段階で移す) |
+| plugin/ のその他 | プラグイン層 (項目の定義・エディタ) は新しく書く。text3d_b のエディタ窓は仕組みだけ参考にした |
 
 ## 移すときに変えたところ
 
 - `concat_triangles()` を `render_order` から `text_mesh` へ移しました (D3D11 で描くときに使うため)。中身は同じです。
 - 上の部品だけを使うテスト (`test_alias`, `test_render_order_raster`, `painter_order` / `bake_lambert` / `spike::` のテスト) を外しました。
   残りのテスト 162 件は 3Dtext と同じ内容です。
+
+## S1 で移した描画部品 (`plugin/render/`)
+
+取り込み元は core と同じコミット `f72fa89` です。名前空間 (`text3d::win`) はそのままにしています。
+
+| ファイル | 元の場所 | 変えたところ |
+|---|---|---|
+| `d3d_renderer.{hpp,cpp}` | `plugin/bcommon/` | `DrawItem::materials` を足した (オブジェクトごとに質感を変えるため。null なら従来どおり `FrameParams::materials`)。生成ヘッダの名前を `render_shaders.hpp` に変えた |
+| `shaders/*.hlsl` | `plugin/bcommon/shaders/` | なし |
+| `env_loader.{hpp,cpp}` | `plugin/bcommon/` | なし |
+| `dwrite_glyph_source.{hpp,cpp}` | `plugin/text3d/` | なし |
+
+移さなかったもの: `gpu_text_mesh` (形の作り置きは `scene3d::ShapeBuilder` に置き換え)、`material_items` / `preset_io`
+(本体の設定項目から質感を読む部品。質感はシーンファイルに持つので不要。プリセットの変換は S3 で考える)。
