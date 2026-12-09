@@ -688,6 +688,11 @@ void draw_text_inspector() {
     });
     dialog_combo("ベベルの形", kItemBevelProfile, bevel_profile_dialog_value(l.bevel.profile), profiles,
                  [](int v) { g.look.bevel.profile = bevel_profile_from_dialog(v); });
+    static const std::vector<SelectChoice> notches = bevel_notch_choices();
+    dialog_combo("ベベルのくびれ", kItemBevelNotch, static_cast<int>(l.bevel.notch), notches, [](int v) {
+        g.look.bevel.notch = v == static_cast<int>(text3d::BevelNotch::Sharp) ? text3d::BevelNotch::Sharp
+                                                                              : text3d::BevelNotch::Round;
+    });
     ImGui::TextDisabled("ここで変えると本体のダイアログも変わります (本体の「元に戻す」で戻せます)");
 }
 

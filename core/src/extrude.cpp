@@ -115,10 +115,11 @@ void add_bevel(TriangleList& out, const BevelShape& bevel, const std::vector<Bev
             const BevelCorner& c = bevel.band[t * 3 + k];
             const BevelProfilePoint& pp = profile[std::min<size_t>(c.level, profile.size() - 1)];
             const Vec2 p = c.pos + offset;
-            v[k] = {to_vec3(p, z_side + sign * pp.rise),
-                    {c.outward.x * pp.normal_out, c.outward.y * pp.normal_out, sign * pp.normal_up},
-                    {},
-                    face};
+            // 外向きが 0 の三角形は、1 つの段の上にある平らな三角形なので前面の向き
+            const bool flat = c.outward.x == 0.0f && c.outward.y == 0.0f;
+            const Vec3 normal = flat ? Vec3{0.0f, 0.0f, sign}
+                                     : Vec3{c.outward.x * pp.normal_out, c.outward.y * pp.normal_out, sign * pp.normal_up};
+            v[k] = {to_vec3(p, z_side + sign * pp.rise), normal, {}, face};
         }
         // 帯の三角形は前面側から見て時計回り。背面側は左右が反転するので逆にする
         if (front) {
@@ -141,7 +142,7 @@ BevelShape prepare_bevel(const FlatShape& shape, const ExtrudeParams& params) {
     std::vector<float> insets;
     insets.reserve(profile.size());
     for (const auto& p : profile) insets.push_back(p.inset);
-    return build_bevel_shape(shape, insets, params.smooth_angle_deg);
+    return build_bevel_shape(shape, insets, params.smooth_angle_deg, b.notch);
 }
 
 ExtrudeZ extrude_z_range(const ExtrudeParams& params, bool has_bevel) {

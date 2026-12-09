@@ -73,6 +73,7 @@ struct Bevel {
     int segments = 0;  // 0 = 自動
     // 本番の形の精度 (自動の段数と、文字の曲線を折れ線にする細かさ)。粗い形では使わない
     text3d::BevelQuality quality = text3d::BevelQuality::High;
+    text3d::BevelNotch notch = text3d::BevelNotch::Round;  // くびれ (深く凹んだ角): 円弧 / 角。縁取りのベベルも同じ
 };
 
 struct Border {

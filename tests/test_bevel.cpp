@@ -1,5 +1,6 @@
 #include <doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <set>
 
@@ -199,6 +200,107 @@ TEST_CASE("build_bevel_shape: 平滑化角度が大きいと角の法線は平�
         diagonal = diagonal || std::abs(std::abs(c.outward.x) - 0.7071f) < 1e-3f;
     }
     CHECK(diagonal);
+}
+
+TEST_CASE("build_bevel_shape: 正方形の角は外側と内側の角どうしで分かれ、1 枚の三角形の法線はそろう") {
+    const BevelShape b = build_bevel_shape(square_shape(30), {0.0f, 3.0f, 6.0f}, 30.0f);
+    REQUIRE_FALSE(b.empty());
+    // 順に結ぶと、三角形の数は輪郭の頂点数の和 (段ごとに 4 + 4)
+    CHECK(b.band.size() / 3 == 16);
+    for (size_t i = 0; i < b.band.size(); i += 3) {
+        // 角をまたぐ三角形がなければ、どの三角形も 3 頂点とも同じ辺の法線になる
+        CHECK(b.band[i].outward.x == doctest::Approx(b.band[i + 1].outward.x));
+        CHECK(b.band[i].outward.y == doctest::Approx(b.band[i + 1].outward.y));
+        CHECK(b.band[i].outward.x == doctest::Approx(b.band[i + 2].outward.x));
+        CHECK(b.band[i].outward.y == doctest::Approx(b.band[i + 2].outward.y));
+    }
+    CHECK(band_area(b) == doctest::Approx(900.0 - 324.0));
+}
+
+TEST_CASE("build_bevel_shape: 曲線の帯は細長い三角形にならない (帯に沿って遠い頂点を結ばない)") {
+    // 半径 60 の円 (256 角形)。1 辺は約 1.47。libtess2 だと帯に沿って何十辺も伸びる三角形ができていた
+    const BevelShape b = build_bevel_shape(circle_shape(60.0f, 256), {0.0f, 2.0f, 4.0f, 6.0f}, 30.0f);
+    REQUIRE_FALSE(b.empty());
+    float longest = 0.0f;
+    for (size_t i = 0; i < b.band.size(); i += 3) {
+        for (size_t k = 0; k < 3; ++k) {
+            longest = std::max(longest, length(b.band[i + k].pos - b.band[i + (k + 1) % 3].pos));
+        }
+    }
+    CHECK(longest < 3.0f);  // 辺 1 本 + 段の間 2 の対角線より短い
+    // 法線は頂点の位置の向き (円の外向き) にそろう
+    for (const auto& c : b.band) {
+        const Vec2 radial = c.pos * (1.0f / length(c.pos));
+        CHECK(dot(radial, c.outward) > 0.999f);
+    }
+    CHECK(band_area(b) == doctest::Approx(3.14159 * (60.0 * 60.0 - 54.0 * 54.0)).epsilon(0.01));
+}
+
+TEST_CASE("extrude + ベベル: 一部の線が消える形でも、順に結ぶ帯と libtess2 の帯が合わさって閉じた立体") {
+    // 太い正方形に細い棒 (太さ 2) が付いた形。幅 1.5 で棒は消え、外側の輪郭 1 本に内側の輪郭 1 本だが形が変わる。
+    // 穴のある正方形 (順に結べる) と並べ、1 つの帯の中で両方の作り方が混ざるようにする
+    Contour t{{0, 0}, {20, 0}, {20, 9}, {40, 9}, {40, 11}, {20, 11}, {20, 20}, {0, 20}};
+    const FlatShape shape = shape_of({t, square(60, 0, 30), reversed(square(70, 10, 10))});
+    for (const auto profile : {BevelProfile::Flat, BevelProfile::Round, BevelProfile::Step}) {
+        CAPTURE(static_cast<int>(profile));
+        const ExtrudedGlyph g = extrude(shape, bevel_params(20, BevelSides::Front, profile, 1.5f, 1.5f, 3));
+        check_solid(g);
+    }
+}
+
+TEST_CASE("build_bevel_shape: 深く凹んだ角は伸ばさず円弧でつなぐ (段の輪郭は元の輪郭から一定の距離)") {
+    // 下から細い切れ込みが入った四角 (切れ込みの先 (20, 10) で 170 度ほど曲がる)。角を伸ばす (Miter) と、
+    // 「3」「8」の真ん中のくびれのように長い折り目や平らに切った面ができていた (12/09 ゆむさん報告)
+    const Contour notch{{0, 0}, {40, 0}, {40, 40}, {22, 40}, {20, 10}, {18, 40}, {0, 40}};
+    const BevelShape b = build_bevel_shape(shape_of({notch}), {0.0f, 2.0f, 4.0f}, 30.0f);
+    REQUIRE_FALSE(b.empty());
+    const float insets[] = {0.0f, 2.0f, 4.0f};
+    auto distance_to_outline = [&](Vec2 p) {
+        float best = 1e9f;
+        for (size_t i = 0; i < notch.size(); ++i) {
+            const Vec2 a = notch[i];
+            const Vec2 e = notch[(i + 1) % notch.size()] - a;
+            const float t = std::clamp(dot(p - a, e) / dot(e, e), 0.0f, 1.0f);
+            best = std::min(best, length(p - (a + e * t)));
+        }
+        return best;
+    };
+    int around_tip = 0;
+    for (const auto& c : b.band) {
+        CHECK(distance_to_outline(c.pos) == doctest::Approx(insets[c.level]).epsilon(0.02));
+        if (c.level == 2 && length(c.pos - Vec2{20, 10}) < 4.01f) ++around_tip;
+    }
+    CHECK(around_tip >= 3);  // 切れ込みの先のまわりに円弧の点がある
+}
+
+TEST_CASE("build_bevel_shape: くびれを「角」にすると、深く凹んだ角も平らに切らずに伸ばす") {
+    // 切れ込みの先 (20, 10) から、二等分線 (真上) に沿って伸びた角ができる。以前は上限 (4 倍) を超えると平らに切って
+    // 平らな面ができていた
+    const Contour notch{{0, 0}, {40, 0}, {40, 40}, {22, 40}, {20, 10}, {18, 40}, {0, 40}};
+    const FlatShape shape = shape_of({notch});
+    const BevelShape b = build_bevel_shape(shape, {0.0f, 0.5f}, 30.0f, BevelNotch::Sharp);
+    REQUIRE_FALSE(b.empty());
+    // 伸ばした角: x = 20、切れ込みの辺 (傾き 2/30) から 0.5 離れる高さ。0.5 / sin(半角) ≈ 7.5
+    float tip_y = 1e9f;
+    for (const auto& c : b.band) {
+        if (c.level == 1 && std::abs(c.pos.x - 20.0f) < 1e-3f) tip_y = std::min(tip_y, c.pos.y);
+    }
+    const float half = std::atan2(2.0f, 30.0f);
+    CHECK(tip_y == doctest::Approx(10.0f - 0.5f / std::sin(half)).epsilon(1e-3));
+    for (const auto profile : {BevelProfile::Flat, BevelProfile::Round, BevelProfile::Concave}) {
+        ExtrudeParams p = bevel_params(10, BevelSides::Both, profile, 1.5f, 2, 3);
+        p.bevel.notch = BevelNotch::Sharp;
+        check_solid(extrude(shape, p));
+    }
+}
+
+TEST_CASE("build_bevel_shape: 浅い凹んだ角 (直角など) は今までどおり角を伸ばす") {
+    // L字の凹んだ角 (10, 30)。漢字の画のつなぎ目などは、くっきりした折り目のほうが自然なので円弧にしない
+    const BevelShape b = build_bevel_shape(shape_of({{{0, 0}, {10, 0}, {10, 30}, {30, 30}, {30, 40}, {0, 40}}}),
+                                           {0.0f, 2.0f}, 30.0f);
+    bool miter = false;
+    for (const auto& c : b.band) miter = miter || length(c.pos - Vec2{8, 32}) < 1e-3f;
+    CHECK(miter);
 }
 
 TEST_CASE("build_bevel_shape: 幅 0・空の形・不正な入力は空") {

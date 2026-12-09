@@ -29,6 +29,7 @@ void append_bevel(std::string& out, const text3d::BevelParams& b) {
     append_float(out, b.width);
     append_float(out, b.depth);
     append_int(out, b.segments);
+    append_int(out, static_cast<int>(b.notch));
 }
 
 float finite_or(float v, float fallback) { return std::isfinite(v) ? v : fallback; }
@@ -111,6 +112,7 @@ TextShapeRequest make_text_shape_request(const Object& object, ShapeQuality qual
                            : text3d::auto_bevel_segments(b.profile, bw, bd, bevel_quality, 4);
         if (draft) segments = std::min(segments, kDraftMaxBevelSegments);
         b.segments = std::clamp(segments, 1, text3d::kMaxBevelSegments);
+        b.notch = object.bevel.notch == text3d::BevelNotch::Sharp ? text3d::BevelNotch::Sharp : text3d::BevelNotch::Round;
     }
     for (const Border& border : object.borders) {
         if (static_cast<int>(p.borders.layers.size()) >= text3d::kMaxBorderLayers) break;
@@ -125,7 +127,9 @@ TextShapeRequest make_text_shape_request(const Object& object, ShapeQuality qual
             int segments = text3d::auto_bevel_segments(border.bevel_profile, bevel, bevel, bevel_quality, 2);
             if (draft) segments = std::min(segments, kDraftMaxBevelSegments);
             layer.bevel = {text3d::BevelSides::Front, border.bevel_profile, bevel, bevel,
-                           std::clamp(segments, 1, text3d::kMaxBevelSegments)};
+                           std::clamp(segments, 1, text3d::kMaxBevelSegments),
+                           object.bevel.notch == text3d::BevelNotch::Sharp ? text3d::BevelNotch::Sharp
+                                                                           : text3d::BevelNotch::Round};
         }
         p.borders.layers.push_back(layer);
     }
