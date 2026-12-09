@@ -9,6 +9,7 @@ AviUtl2 で、専用の3Dエディタで作ったシーン (3Dテキスト・質
 | 場所 | 中身 |
 |---|---|
 | `core/` | Windows に依存しない純粋な C++20。形づくり・質感・後処理の計算 ([3Dtext から引き継ぎ](docs/ported-from-3dtext.md))。`windows.h` や SDK ヘッダは include しない (CI で検査) |
+| `core/include/scene3d/` | 新しく書く 3Dシーンの部品: シーンのデータ・JSON の読み書き・キーフレームの計算 ([形式](docs/scene-format.md)) |
 | `tests/` | core の単体テスト (doctest) |
 | `plugin/` | AviUtl2 プラグイン層 (Windows 専用)。今は SDK ヘッダの取り込み確認だけ |
 | `third_party/aviutl2_sdk_mirror` | AviUtl2 SDK (サブモジュール、版を固定) |

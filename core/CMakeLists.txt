@@ -41,3 +41,17 @@ target_link_libraries(text3d_core PRIVATE text3d_libtess2 text3d_clipper2)
 find_package(Threads REQUIRED)
 target_link_libraries(text3d_core PUBLIC Threads::Threads)
 scene3d_configure_target(text3d_core)
+
+# scene3d_core: 新しく書く 3Dシーンの部品 (シーンのデータ・JSON の読み書き・キーフレームの計算)。
+# 名前空間 scene3d::、ヘッダは include/scene3d/。text3d_core と同じく Windows 非依存
+add_library(scene3d_core STATIC
+  src/scene3d/animation.cpp
+  src/scene3d/json.cpp
+  src/scene3d/scene.cpp
+  src/scene3d/scene_io.cpp
+)
+add_library(scene3d::core ALIAS scene3d_core)
+target_include_directories(scene3d_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_compile_features(scene3d_core PUBLIC cxx_std_20)
+target_link_libraries(scene3d_core PUBLIC text3d::core)
+scene3d_configure_target(scene3d_core)

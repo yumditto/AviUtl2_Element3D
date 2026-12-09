@@ -1,0 +1,261 @@
+#include "scene3d/animation.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+
+namespace scene3d {
+
+namespace {
+
+PropertyRef make_ref(bool affects_shape, std::initializer_list<float*> components) {
+    PropertyRef ref;
+    int i = 0;
+    for (float* c : components) ref.components[static_cast<std::size_t>(i++)] = c;
+    ref.info.dims = i;
+    ref.info.affects_shape = affects_shape;
+    return ref;
+}
+PropertyRef vec3_ref(Vec3& v) { return make_ref(false, {&v.x, &v.y, &v.z}); }
+PropertyRef scalar_ref(float& f, bool affects_shape = false) { return make_ref(affects_shape, {&f}); }
+
+PropertyRef object_property(Object& o, std::string_view name) {
+    if (name == "position") return vec3_ref(o.transform.position);
+    if (name == "rotation") return vec3_ref(o.transform.rotation);
+    if (name == "scale") return vec3_ref(o.transform.scale);
+    if (o.type != ObjectType::Text) return {};
+    if (name == "text.size") return scalar_ref(o.text.size, true);
+    if (name == "text.depth") return scalar_ref(o.text.depth, true);
+    if (name == "text.letter_spacing") return scalar_ref(o.text.letter_spacing, true);
+    if (name == "text.line_spacing") return scalar_ref(o.text.line_spacing, true);
+    if (name == "bevel.width") return scalar_ref(o.bevel.width, true);
+    if (name == "bevel.depth") return scalar_ref(o.bevel.depth, true);
+    // borders.<番号>.width
+    constexpr std::string_view kBorders = "borders.";
+    constexpr std::string_view kWidth = ".width";
+    if (name.size() > kBorders.size() + kWidth.size() && name.substr(0, kBorders.size()) == kBorders &&
+        name.substr(name.size() - kWidth.size()) == kWidth) {
+        const std::string_view num = name.substr(kBorders.size(), name.size() - kBorders.size() - kWidth.size());
+        std::size_t index = 0;
+        for (const char c : num) {
+            if (c < '0' || c > '9' || index > 1000) return {};
+            index = index * 10 + static_cast<std::size_t>(c - '0');
+        }
+        if (num.empty() || index >= o.borders.size()) return {};
+        return scalar_ref(o.borders[index].width, true);
+    }
+    return {};
+}
+
+PropertyRef camera_property(Camera& c, std::string_view name) {
+    if (name == "position") return vec3_ref(c.position);
+    if (name == "target") return vec3_ref(c.target);
+    if (name == "fov") return scalar_ref(c.fov);
+    if (name == "focus") return scalar_ref(c.focus);
+    if (name == "aperture") return scalar_ref(c.aperture);
+    return {};
+}
+
+PropertyRef light_property(Light& l, std::string_view name) {
+    if (name == "color") return vec3_ref(l.color);
+    if (name == "position") return vec3_ref(l.position);
+    if (name == "direction") return vec3_ref(l.direction);
+    if (name == "intensity") return scalar_ref(l.intensity);
+    if (name == "cone") return scalar_ref(l.cone);
+    return {};
+}
+
+PropertyRef material_property(Material& m, std::string_view name) {
+    if (name == "base_color") return vec3_ref(m.base_color);
+    if (name == "emission") return vec3_ref(m.emission);
+    if (name == "metallic") return scalar_ref(m.metallic);
+    if (name == "roughness") return scalar_ref(m.roughness);
+    return {};
+}
+
+}  // namespace
+
+PropertyRef find_property(Scene& scene, std::string_view target) {
+    const std::size_t dot = target.find('.');
+    if (dot == std::string_view::npos || dot == 0) return {};
+    const std::string_view id = target.substr(0, dot);
+    const std::string_view name = target.substr(dot + 1);
+    if (id == "environment") {
+        if (name == "intensity") return scalar_ref(scene.environment.intensity);
+        if (name == "rotation") return scalar_ref(scene.environment.rotation);
+        return {};
+    }
+    for (Object& o : scene.objects) {
+        if (o.id == id) return object_property(o, name);
+    }
+    for (Camera& c : scene.cameras) {
+        if (c.id == id) return camera_property(c, name);
+    }
+    for (Light& l : scene.lights) {
+        if (l.id == id) return light_property(l, name);
+    }
+    for (Material& m : scene.materials) {
+        if (m.id == id) return material_property(m, name);
+    }
+    return {};
+}
+
+PropertyInfo property_info(const Scene& scene, std::string_view target) {
+    // 書き込まずに形だけ調べる
+    return find_property(const_cast<Scene&>(scene), target).info;
+}
+
+//---------------------------------------------------------------------
+//	イージング
+//---------------------------------------------------------------------
+float cubic_bezier(float x1, float y1, float x2, float y2, float t) {
+    x1 = std::clamp(x1, 0.0f, 1.0f);
+    x2 = std::clamp(x2, 0.0f, 1.0f);
+    t = std::clamp(t, 0.0f, 1.0f);
+    const auto bez = [](float p1, float p2, float s) {
+        const float u = 1.0f - s;
+        return 3.0f * u * u * s * p1 + 3.0f * u * s * s * p2 + s * s * s;
+    };
+    const auto dbez = [](float p1, float p2, float s) {
+        const float u = 1.0f - s;
+        return 3.0f * u * u * p1 + 6.0f * u * s * (p2 - p1) + 3.0f * s * s * (1.0f - p2);
+    };
+    // x(s) = t を解く。まずニュートン法、収まらなければ二分法 (x は s について単調増加)
+    float s = t;
+    for (int i = 0; i < 8; ++i) {
+        const float err = bez(x1, x2, s) - t;
+        if (std::abs(err) < 1e-6f) return bez(y1, y2, s);
+        const float d = dbez(x1, x2, s);
+        if (std::abs(d) < 1e-6f) break;
+        s -= err / d;
+        if (s < 0.0f || s > 1.0f) break;
+    }
+    float lo = 0.0f, hi = 1.0f;
+    s = t;
+    for (int i = 0; i < 40; ++i) {
+        const float x = bez(x1, x2, s);
+        if (std::abs(x - t) < 1e-7f) break;
+        if (x < t) lo = s;
+        else hi = s;
+        s = 0.5f * (lo + hi);
+    }
+    return bez(y1, y2, s);
+}
+
+float apply_ease(Ease ease, float t, const std::array<float, 4>& bezier) {
+    if (!std::isfinite(t)) t = 0.0f;
+    t = std::clamp(t, 0.0f, 1.0f);
+    constexpr float kPi = std::numbers::pi_v<float>;
+    constexpr float c1 = 1.70158f;
+    constexpr float c2 = c1 * 1.525f;
+    constexpr float c3 = c1 + 1.0f;
+    switch (ease) {
+        case Ease::Linear: return t;
+        case Ease::Hold: return t >= 1.0f ? 1.0f : 0.0f;
+        case Ease::InQuad: return t * t;
+        case Ease::OutQuad: return 1.0f - (1.0f - t) * (1.0f - t);
+        case Ease::InOutQuad: return t < 0.5f ? 2.0f * t * t : 1.0f - std::pow(-2.0f * t + 2.0f, 2.0f) / 2.0f;
+        case Ease::InCubic: return t * t * t;
+        case Ease::OutCubic: return 1.0f - std::pow(1.0f - t, 3.0f);
+        case Ease::InOutCubic: return t < 0.5f ? 4.0f * t * t * t : 1.0f - std::pow(-2.0f * t + 2.0f, 3.0f) / 2.0f;
+        case Ease::InSine: return 1.0f - std::cos(t * kPi / 2.0f);
+        case Ease::OutSine: return std::sin(t * kPi / 2.0f);
+        case Ease::InOutSine: return -(std::cos(kPi * t) - 1.0f) / 2.0f;
+        case Ease::InBack: return c3 * t * t * t - c1 * t * t;
+        case Ease::OutBack: return 1.0f + c3 * std::pow(t - 1.0f, 3.0f) + c1 * std::pow(t - 1.0f, 2.0f);
+        case Ease::InOutBack:
+            return t < 0.5f ? (std::pow(2.0f * t, 2.0f) * ((c2 + 1.0f) * 2.0f * t - c2)) / 2.0f
+                            : (std::pow(2.0f * t - 2.0f, 2.0f) * ((c2 + 1.0f) * (t * 2.0f - 2.0f) + c2) + 2.0f) / 2.0f;
+        case Ease::Bezier: return cubic_bezier(bezier[0], bezier[1], bezier[2], bezier[3], t);
+        case Ease::Count: break;
+    }
+    return t;
+}
+
+bool sample_track(const Track& track, double time, std::vector<float>& out) {
+    const std::vector<Key>& keys = track.keys;
+    if (keys.empty()) return false;
+    if (!(time > keys.front().t)) {  // NaN も最初の値
+        out = keys.front().v;
+        return true;
+    }
+    if (time >= keys.back().t) {
+        out = keys.back().v;
+        return true;
+    }
+    // time を挟む区間 [a, b] (a.t <= time < b.t)
+    const auto it = std::upper_bound(keys.begin(), keys.end(), time, [](double t, const Key& k) { return t < k.t; });
+    const Key& b = *it;
+    const Key& a = *(it - 1);
+    const double span = b.t - a.t;
+    const float u = span > 0.0 ? static_cast<float>((time - a.t) / span) : 1.0f;
+    const float e = apply_ease(a.ease, u, a.bezier);
+    out.resize(a.v.size());
+    for (std::size_t i = 0; i < a.v.size(); ++i) {
+        const float va = a.v[i];
+        const float vb = i < b.v.size() ? b.v[i] : va;
+        out[i] = va + (vb - va) * e;
+    }
+    return true;
+}
+
+//---------------------------------------------------------------------
+//	その瞬間のシーン
+//---------------------------------------------------------------------
+namespace {
+
+void write_component(PropertyRef& ref, int index, float value, EvaluateReport& report) {
+    if (index < 0 || index >= ref.info.dims || !std::isfinite(value)) return;
+    float* dst = ref.components[static_cast<std::size_t>(index)];
+    if (ref.info.affects_shape && *dst != value) report.shape_animated = true;
+    *dst = value;
+}
+
+}  // namespace
+
+Scene evaluate(const Scene& base, double time, std::span<const float> controls, EvaluateReport* report_out) {
+    Scene scene = base;
+    EvaluateReport report;
+    std::vector<float> value;
+    for (const Track& track : base.animation) {
+        PropertyRef ref = find_property(scene, track.target);
+        if (!ref) {
+            ++report.unknown_targets;
+            continue;
+        }
+        if (!sample_track(track, time, value)) continue;
+        const int n = std::min(ref.info.dims, static_cast<int>(value.size()));
+        for (int i = 0; i < n; ++i) write_component(ref, i, value[static_cast<std::size_t>(i)], report);
+    }
+    for (std::size_t c = 0; c < base.controls.size(); ++c) {
+        const Control& control = base.controls[c];
+        float v = c < controls.size() && std::isfinite(controls[c]) ? controls[c] : control.default_value;
+        const float lo = std::min(control.min, control.max);
+        const float hi = std::max(control.min, control.max);
+        v = std::clamp(v, lo, hi);
+        for (const ControlBinding& bind : control.bindings) {
+            PropertyRef ref = find_property(scene, bind.target);
+            if (!ref) {
+                ++report.unknown_targets;
+                continue;
+            }
+            write_component(ref, bind.index, bind.offset + bind.scale * v, report);
+        }
+    }
+    if (report_out) *report_out = report;
+    return scene;
+}
+
+double scene_time(TimeMode mode, double object_time, double offset, double speed_percent, double direct_time,
+                  double duration) {
+    if (mode == TimeMode::Direct) return std::isfinite(direct_time) ? direct_time : 0.0;
+    double t = offset + object_time * speed_percent / 100.0;
+    if (!std::isfinite(t)) return 0.0;
+    if (mode == TimeMode::Loop && duration > 0.0) {
+        t = std::fmod(t, duration);
+        if (t < 0.0) t += duration;
+    }
+    return t;
+}
+
+}  // namespace scene3d
