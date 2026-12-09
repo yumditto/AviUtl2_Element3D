@@ -173,21 +173,25 @@ std::vector<ReflexCorner> find_reflex_corners(const std::vector<Contour>& contou
 
 // Clipper2 が凹んだ角を平らに切った 2 点 (角から inset の所で二等分線に垂直な線と、前後の辺をずらした線の交点)
 // を、角を中心とする半径 inset の円弧に置き換える。2 点が見つからない (線が細くて切り取られた) 角はそのまま
+// round_reflex_corners で、平らに切った点を段の頂点から探す距離。Clipper2 の丸め (0.001px) より十分大きく、辺の長さより十分小さい
+constexpr float kFind = 0.01f;
+
+struct CornerTarget {
+    Vec2 pos;
+    std::uint32_t corner = 0;
+    std::uint32_t which = 0;  // 0 = C1, 1 = C2
+};
+
+struct CornerFound {
+    float dist2 = kFind * kFind;
+    std::uint32_t contour = UINT32_MAX;
+    std::uint32_t vertex = 0;
+};
+
 void round_reflex_corners(std::vector<Contour>& ring, const std::vector<ReflexCorner>& corners, float inset) {
     if (corners.empty()) return;
-    constexpr float kFind = 0.01f;  // Clipper2 の丸め (0.001px) より十分大きく、辺の長さより十分小さい
     // 角ごとに、Clipper2 が平らに切った 2 点 (C1・C2) の位置を計算し、x の順に並べて段の頂点から探す
-    struct Target {
-        Vec2 pos;
-        std::uint32_t corner;
-        std::uint32_t which;  // 0 = C1, 1 = C2
-    };
-    struct Found {
-        float dist2 = kFind * kFind;
-        std::uint32_t contour = UINT32_MAX;
-        std::uint32_t vertex = 0;
-    };
-    std::vector<Target> targets;
+    std::vector<CornerTarget> targets;
     targets.reserve(corners.size() * 2);
     for (std::uint32_t i = 0; i < corners.size(); ++i) {
         const ReflexCorner& rc = corners[i];
@@ -202,17 +206,17 @@ void round_reflex_corners(std::vector<Contour>& ring, const std::vector<ReflexCo
         targets.push_back({foot2 + rc.dir_next * (dot(q - foot2, bis) / u2), i, 1});
     }
     if (targets.empty()) return;
-    std::sort(targets.begin(), targets.end(), [](const Target& l, const Target& r) { return l.pos.x < r.pos.x; });
-    std::vector<std::array<Found, 2>> found(corners.size());
+    std::sort(targets.begin(), targets.end(), [](const CornerTarget& l, const CornerTarget& r) { return l.pos.x < r.pos.x; });
+    std::vector<std::array<CornerFound, 2>> found(corners.size());
     for (std::uint32_t ci = 0; ci < ring.size(); ++ci) {
         for (std::uint32_t vi = 0; vi < ring[ci].size(); ++vi) {
             const Vec2 p = ring[ci][vi];
             auto it = std::lower_bound(targets.begin(), targets.end(), p.x - kFind,
-                                       [](const Target& t, float x) { return t.pos.x < x; });
+                                       [](const CornerTarget& t, float x) { return t.pos.x < x; });
             for (; it != targets.end() && it->pos.x <= p.x + kFind; ++it) {
                 const Vec2 d = it->pos - p;
-                Found& f = found[it->corner][it->which];
-                if (dot(d, d) <= f.dist2) f = {dot(d, d), ci, vi};
+                CornerFound& f = found[it->corner][it->which];
+                if (dot(d, d) <= f.dist2) f = CornerFound{dot(d, d), ci, vi};
             }
         }
     }
@@ -220,8 +224,8 @@ void round_reflex_corners(std::vector<Contour>& ring, const std::vector<ReflexCo
     std::vector<std::unordered_map<std::uint32_t, std::vector<Vec2>>> replace(ring.size());
     for (std::uint32_t i = 0; i < corners.size(); ++i) {
         const ReflexCorner& rc = corners[i];
-        const Found& f1 = found[i][0];
-        const Found& f2 = found[i][1];
+        const CornerFound& f1 = found[i][0];
+        const CornerFound& f2 = found[i][1];
         if (f1.contour == UINT32_MAX || f1.contour != f2.contour) continue;
         const Contour& c = ring[f1.contour];
         const auto n = static_cast<std::uint32_t>(c.size());
