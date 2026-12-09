@@ -39,8 +39,13 @@ add_test(NAME text3d_core_tests COMMAND text3d_core_tests)
 add_executable(scene3d_core_tests
   main.cpp
   scene3d/test_animation.cpp
+  scene3d/test_frame.cpp
+  scene3d/test_history.cpp
   scene3d/test_json.cpp
   scene3d/test_scene_io.cpp
+  scene3d/test_shape.cpp
+  scene3d/test_shape_worker.cpp
+  scene3d/test_text_look.cpp
 )
 target_link_libraries(scene3d_core_tests PRIVATE scene3d::core text3d_doctest)
 scene3d_configure_target(scene3d_core_tests)

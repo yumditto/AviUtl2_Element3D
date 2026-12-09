@@ -9,7 +9,7 @@ using namespace text3d;
 
 TEST_CASE("側面の溝: 当てる所のビットは側面だけ") {
     const std::uint32_t all = side_groove_slot_mask(0);
-    for (int slot = 0; slot < kMeshMaterialSlots; ++slot) CHECK(((all >> slot) & 1u) == (slot % 4 == 2 ? 1u : 0u));
+    for (int slot = 0; slot < kEffectSlots; ++slot) CHECK(((all >> slot) & 1u) == (slot % 4 == 2 ? 1u : 0u));
     CHECK(side_groove_slot_mask(1) == 0x4u);
     CHECK(side_groove_slot_mask(2) == (all & ~0x4u));
     CHECK(side_groove_slot_mask(3) == 0x40u);

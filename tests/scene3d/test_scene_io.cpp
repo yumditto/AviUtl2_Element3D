@@ -33,7 +33,23 @@ TEST_CASE("シーン: 最小構成のシーン") {
 
 TEST_CASE("シーン: 書いて読み戻すと同じ") {
     Scene s = make_default_scene(Settings{});
-    s.objects[0].borders.push_back(Border{12.0f, "m1"});
+    {
+        Border b;
+        b.width = 12.0f;
+        b.step_back = 3.5f;
+        b.thickness = 20.0f;
+        b.bevel = 2.5f;
+        b.bevel_profile = text3d::BevelProfile::Step;
+        b.material = "m1";
+        s.objects[0].borders.push_back(b);
+    }
+    s.objects[0].border_join = text3d::BorderJoin::Miter;
+    s.objects[0].bevel.sides = text3d::BevelSides::Both;
+    s.objects[0].bevel.quality = text3d::BevelQuality::Highest;
+    s.effects.exposure = 1.5f;
+    s.effects.bloom.intensity = 0.8f;
+    s.effects.glint.rays = 6;
+    s.effects.glint.spacing = 0.0f;
     s.objects[0].bevel.profile = text3d::BevelProfile::Ogee;
     s.objects[0].text.align = text3d::Align::Right;
     Object group;
@@ -74,6 +90,22 @@ TEST_CASE("シーン: 書いて読み戻すと同じ") {
     CHECK(back.animation[0].keys[1].ease == Ease::Bezier);
     CHECK(back.animation[0].keys[1].bezier[3] == 0.9f);
     CHECK(back.controls[0].bindings[0].scale == 3.6f);
+    CHECK(back.objects[0].borders[0].step_back == 3.5f);
+    CHECK(back.objects[0].borders[0].bevel_profile == text3d::BevelProfile::Step);
+    CHECK(back.objects[0].border_join == text3d::BorderJoin::Miter);
+    CHECK(back.objects[0].bevel.sides == text3d::BevelSides::Both);
+    CHECK(back.objects[0].bevel.quality == text3d::BevelQuality::Highest);
+    CHECK(back.effects.exposure == 1.5f);
+    CHECK(back.effects.bloom.intensity == 0.8f);
+    CHECK(back.effects.glint.rays == 6);
+    CHECK(back.effects.glint.spacing == 0.0f);
+}
+
+TEST_CASE("シーン: 文字を置かないシーン") {
+    const Scene s = make_default_stage(Settings{});
+    CHECK(s.objects.empty());
+    REQUIRE(active_camera(s) != nullptr);
+    CHECK(validate(s).empty());
 }
 
 TEST_CASE("シーン: 設計たたき台の例を読める") {
@@ -231,4 +263,18 @@ TEST_CASE("シーン: 使われていない id を作る") {
     CHECK(make_unique_id(s, "o") == "o2");
     CHECK(make_unique_id(s, "c") == "c2");
     CHECK(make_unique_id(s, "l") == "l1");
+}
+
+TEST_CASE("シーン: 1 行に詰めて書いても読み戻せる") {
+    Scene s = make_default_stage(Settings{});
+    s.environment.file = "C:\\画像\\studio.hdr";
+    s.effects.bloom.intensity = 0.5f;
+    const std::string line = write_scene_compact(s);
+    CHECK(line.find('\n') == std::string::npos);
+    CHECK(line.find('\r') == std::string::npos);
+    Scene back;
+    const LoadResult r = parse_scene(line, back);
+    REQUIRE_MESSAGE(r.ok, r.error);
+    CHECK(back.environment.file == s.environment.file);
+    CHECK(write_scene(back) == write_scene(s));
 }

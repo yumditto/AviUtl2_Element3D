@@ -11,7 +11,7 @@ std::uint32_t gradient_slot_mask(GradientTarget target) {
         case GradientTarget::TextSide: return 0x4u;
         case GradientTarget::AllWithSide: {
             std::uint32_t m = 0;
-            for (int layer = 0; layer <= kMaxBorderLayers; ++layer) m |= 0x7u << (layer * 4);
+            for (int layer = 0; layer <= kEffectBorderLayers; ++layer) m |= 0x7u << (layer * 4);
             return m;
         }
         default: return 0x3u;
@@ -64,7 +64,7 @@ Vec3 sample_gradient(const ColorGradient& g, float t) {
 }
 
 void apply_gradient(const ColorGradient& g, int slot, Vec3 rest, Vec2 box_lo, Vec2 box_hi, PbrMaterial& m) {
-    if (!g.enabled || g.count <= 0 || slot < 0 || slot >= 32 || ((g.slot_mask >> slot) & 1u) == 0u) return;
+    if (!g.enabled || g.count <= 0 || slot < 0 || slot >= kMeshMaterialSlots || ((g.slot_mask >> effect_slot(slot)) & 1u) == 0u) return;
     const Vec2 dir = gradient_direction(g.angle_deg);
     float lo = 0.0f, hi = 0.0f;
     gradient_extent(box_lo, box_hi, dir, lo, hi);
@@ -84,7 +84,7 @@ bool gradient_active(const ColorGradient& g) { return g.enabled && g.count > 0; 
 }  // namespace
 
 std::uint32_t border_gradient_slot_mask(int layer, GradientTarget target) {
-    if (layer < 1 || layer > kMaxBorderLayers) return 0u;
+    if (layer < 1 || layer > kEffectBorderLayers) return 0u;
     std::uint32_t faces = 0x3u;
     if (target == GradientTarget::TextWithSide || target == GradientTarget::AllWithSide) faces = 0x7u;
     if (target == GradientTarget::TextSide) faces = 0x4u;
@@ -101,9 +101,10 @@ std::uint32_t text_gradient_mask(const GradientSet& s) {
 
 void apply_gradients(const GradientSet& s, int slot, Vec3 rest, Vec2 text_lo, Vec2 text_hi, Vec2 border_lo,
                      Vec2 border_hi, PbrMaterial& m) {
-    if (slot < 0 || slot >= 32) return;
+    if (slot < 0 || slot >= kMeshMaterialSlots) return;
+    slot = effect_slot(slot);  // 5 本目以降の縁取りは 4 本目と同じ
     const int layer = slot / 4;
-    if (layer >= 1 && layer <= kMaxBorderLayers) {
+    if (layer >= 1 && layer <= kEffectBorderLayers) {
         const ColorGradient& b = s.borders[static_cast<std::size_t>(layer - 1)];
         if (gradient_active(b) && ((b.slot_mask >> slot) & 1u) != 0u) {
             apply_gradient(b, slot, rest, border_lo, border_hi, m);

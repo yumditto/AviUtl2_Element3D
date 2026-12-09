@@ -87,10 +87,15 @@ TEST_CASE("材質: 縁取りの番号ごとに引け、GPU の番号は layer * 
     CHECK(mesh_material(mm, {FaceGroup::Front, 0, 0}).roughness == doctest::Approx(0.1f));
     CHECK(mesh_material(mm, {FaceGroup::Side, 0, 1}).roughness == doctest::Approx(0.5f));
     CHECK(mesh_material(mm, {FaceGroup::Back, 0, 4}).roughness == doctest::Approx(0.8f));
-    CHECK(mesh_material(mm, {FaceGroup::Back, 0, 9}).roughness == doctest::Approx(0.8f));  // 範囲外は一番外側
+    CHECK(mesh_material(mm, {FaceGroup::Back, 0, 8}).roughness == doctest::Approx(1.2f));
+    CHECK(mesh_material(mm, {FaceGroup::Back, 0, 12}).roughness == doctest::Approx(1.2f));  // 範囲外は一番外側
     CHECK(mesh_material_slot({FaceGroup::Front, 0, 0}) == 0);
     CHECK(mesh_material_slot({FaceGroup::BackBevel, 2, 2}) == 9);
-    CHECK(mesh_material_slot({FaceGroup::Back, 0, 4}) == kMeshMaterialSlots - 1);
+    CHECK(mesh_material_slot({FaceGroup::Back, 0, 8}) == kMeshMaterialSlots - 1);
+    // 面を選ぶビットは 4 本目まで。5 本目以降は 4 本目と同じビット
+    CHECK(effect_slot(mesh_material_slot({FaceGroup::Side, 0, 3})) == 14);
+    CHECK(effect_slot(mesh_material_slot({FaceGroup::Side, 0, 7})) == 18);
+    CHECK(effect_slot(mesh_material_slot({FaceGroup::Back, 0, 8})) == kEffectSlots - 1);
 
     const PbrMaterial t = tinted(preset_material(MaterialPreset::Silver), {0.5f, 0.0f, 1.0f});
     CHECK(t.base_color.x == doctest::Approx(0.972f * 0.5f));

@@ -87,6 +87,17 @@ Scene make_default_scene(const Settings& settings) {
     return s;
 }
 
+Scene make_default_stage(const Settings& settings) {
+    Scene s;
+    s.settings = settings;
+    Camera cam;
+    cam.id = "c1";
+    cam.name = "カメラ";
+    s.cameras.push_back(cam);
+    s.active_camera = cam.id;
+    return s;
+}
+
 std::string make_unique_id(const Scene& scene, std::string_view prefix) {
     std::set<std::string> used;
     for (const auto& m : scene.materials) used.insert(m.id);

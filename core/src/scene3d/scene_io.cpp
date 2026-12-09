@@ -22,8 +22,12 @@ constexpr std::array<std::string_view, 5> kEnvNames = {"studio", "warm", "neon",
 constexpr std::array<std::string_view, 12> kMaterialPresetNames = {
     "gold",      "silver",       "copper",       "chrome",  "redMetal", "blueMetal",
     "greenMetal", "pinkGold", "whitePlastic", "blackPlastic", "crystal", "diamond"};
+constexpr std::array<std::string_view, 3> kBevelSidesNames = {"none", "front", "both"};
+constexpr std::array<std::string_view, 3> kBevelQualityNames = {"standard", "high", "highest"};
+constexpr std::array<std::string_view, 3> kJoinNames = {"round", "miter", "square"};
 constexpr std::array<std::string_view, 3> kLightNames = {"directional", "point", "spot"};
 static_assert(kBevelNames.size() == static_cast<std::size_t>(text3d::kBevelProfileCount));
+static_assert(kBevelQualityNames.size() == static_cast<std::size_t>(text3d::BevelQuality::Count));
 static_assert(kEnvNames.size() == static_cast<std::size_t>(text3d::kEnvPresetCount));
 static_assert(kMaterialPresetNames.size() == static_cast<std::size_t>(text3d::kMaterialPresetCount));
 
@@ -204,11 +208,18 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         br.read("width", o.bevel.width);
         br.read("depth", o.bevel.depth);
         br.read("segments", o.bevel.segments);
+        br.read_enum("sides", kBevelSidesNames, o.bevel.sides);
+        br.read_enum("quality", kBevelQualityNames, o.bevel.quality);
     }
+    r.read_enum("border_join", kJoinNames, o.border_join);
     each(r, "borders", [&](const json::Value& bv, const std::string& bpath) {
         Border b;
         Reader br(bv, bpath, w);
         br.read("width", b.width);
+        br.read("step_back", b.step_back);
+        br.read("thickness", b.thickness);
+        br.read("bevel", b.bevel);
+        br.read_enum("bevel_profile", kBevelNames, b.bevel_profile);
         br.read("material", b.material);
         o.borders.push_back(std::move(b));
     });
@@ -378,6 +389,25 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
             er.read("intensity", s.environment.intensity);
             er.read("rotation", s.environment.rotation);
         }
+        if (const json::Value* e = r.get("effects")) {
+            Reader er(*e, "effects", w);
+            er.read("exposure", s.effects.exposure);
+            if (const json::Value* b = er.get("bloom")) {
+                Reader br(*b, "effects.bloom", w);
+                br.read("intensity", s.effects.bloom.intensity);
+                br.read("threshold", s.effects.bloom.threshold);
+                br.read("scatter", s.effects.bloom.scatter);
+            }
+            if (const json::Value* g = er.get("glint")) {
+                Reader gr(*g, "effects.glint", w);
+                gr.read("intensity", s.effects.glint.intensity);
+                gr.read("threshold", s.effects.glint.threshold);
+                gr.read("rays", s.effects.glint.rays);
+                gr.read("angle", s.effects.glint.angle);
+                gr.read("length", s.effects.glint.length);
+                gr.read("spacing", s.effects.glint.spacing);
+            }
+        }
         if (const json::Value* rv = r.get("render")) {
             Reader rr(*rv, "render", w);
             if (const json::Value* q = rr.get("preview")) s.render.preview = read_quality(*q, "render.preview", w, s.render.preview);
@@ -439,11 +469,18 @@ json::Value scene_to_json(const Scene& s) {
             b.set("width", o.bevel.width);
             b.set("depth", o.bevel.depth);
             b.set("segments", o.bevel.segments);
+            b.set("sides", name_of(kBevelSidesNames, o.bevel.sides));
+            b.set("quality", name_of(kBevelQualityNames, o.bevel.quality));
             v.set("bevel", std::move(b));
+            v.set("border_join", name_of(kJoinNames, o.border_join));
             json::Value& borders = v.set("borders", json::Array{});
             for (const Border& br : o.borders) {
                 json::Value bv;
                 bv.set("width", br.width);
+                bv.set("step_back", br.step_back);
+                bv.set("thickness", br.thickness);
+                bv.set("bevel", br.bevel);
+                bv.set("bevel_profile", name_of(kBevelNames, br.bevel_profile));
                 bv.set("material", br.material);
                 borders.push(std::move(bv));
             }
@@ -489,6 +526,24 @@ json::Value scene_to_json(const Scene& s) {
         e.set("intensity", s.environment.intensity);
         e.set("rotation", s.environment.rotation);
         root.set("environment", std::move(e));
+    }
+    {
+        json::Value e;
+        e.set("exposure", s.effects.exposure);
+        json::Value b;
+        b.set("intensity", s.effects.bloom.intensity);
+        b.set("threshold", s.effects.bloom.threshold);
+        b.set("scatter", s.effects.bloom.scatter);
+        e.set("bloom", std::move(b));
+        json::Value g;
+        g.set("intensity", s.effects.glint.intensity);
+        g.set("threshold", s.effects.glint.threshold);
+        g.set("rays", s.effects.glint.rays);
+        g.set("angle", s.effects.glint.angle);
+        g.set("length", s.effects.glint.length);
+        g.set("spacing", s.effects.glint.spacing);
+        e.set("glint", std::move(g));
+        root.set("effects", std::move(e));
     }
     {
         const auto quality = [](const RenderQuality& q) {
@@ -556,5 +611,7 @@ LoadResult parse_scene(std::string_view text, Scene& out) {
 }
 
 std::string write_scene(const Scene& scene) { return json::write(scene_to_json(scene), 2) + "\n"; }
+
+std::string write_scene_compact(const Scene& scene) { return json::write(scene_to_json(scene), 0); }
 
 }  // namespace scene3d

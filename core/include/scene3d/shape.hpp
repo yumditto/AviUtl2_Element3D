@@ -1,0 +1,113 @@
+#pragma once
+// 3Dシーン core: オブジェクトの形を作る (作り置き付き)
+//
+// S0 の計測で、重さの主因は「形の作り直し」(1 回 94〜145ms) と分かった。そのため:
+//   - 形を決める値 (文字列・フォント・大きさ・奥行き・ベベル・縁の太さ) から「形の鍵」を作り、
+//     鍵が前回と同じオブジェクトは作り直さない (変わったオブジェクトだけ作り直す)
+//   - 作り直すときも text3d::TextMeshCache で、変わっていない文字・縁取りは使い回す
+//   - エディタでドラッグしている間は「粗い形」(Draft) で作り、離したら「本番の形」(Final) で作り直す
+//   - エディタが作った本番の形は SharedShapeCache に置き、メディアオブジェクトが同じ鍵で引けば作り直さない
+//
+// 字形 (フォント) の読み込みは Windows (DirectWrite) なので、GlyphSourceFactory として外から渡す。
+#include <cstdint>
+#include <list>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+
+#include "scene3d/scene.hpp"
+#include "text3d/text_mesh.hpp"
+
+namespace scene3d {
+
+enum class ShapeQuality {
+    Final,  // 本番: 曲線 0.1px・ベベルの段数は「高」で自動
+    Draft,  // 粗い形: ドラッグ中だけ。曲線 1px・ベベルは 2 段まで
+};
+
+// 文字オブジェクトの形を作るのに要る値。これ (key) が同じなら形も同じ
+struct TextShapeRequest {
+    std::u32string text;
+    std::string font;
+    float size = 0.0f;
+    float curve_tolerance = 0.1f;  // 文字の曲線を折れ線にするときの最大のずれ (px)
+    text3d::TextMeshParams params;
+    std::string key;  // 上の値をすべて並べた文字列 (比べる・引くのに使う)
+};
+
+inline constexpr float kDraftCurveTolerance = 1.0f;
+inline constexpr int kDraftMaxBevelSegments = 2;
+
+TextShapeRequest make_text_shape_request(const Object& object, ShapeQuality quality);
+
+// UTF-8 → コードポイント列 (壊れたバイトは U+FFFD)
+std::u32string utf8_to_utf32(std::string_view s);
+
+// 字形の供給元を作る (プラグイン層で DirectWrite を使って実装する)。null なら作れない (フォントが無いなど)
+class GlyphSourceFactory {
+public:
+    virtual ~GlyphSourceFactory() = default;
+    virtual std::unique_ptr<text3d::GlyphSource> open(std::string_view font, float size, float curve_tolerance) = 0;
+};
+
+struct BuiltShape {
+    std::shared_ptr<const text3d::TextMesh> mesh;  // 作れなければ空のメッシュ
+    std::u32string text;
+    std::string key;
+    ShapeQuality quality = ShapeQuality::Final;
+    std::uint64_t version = 0;  // 形ごとに一意 (GPU の頂点バッファを作り直すかの判断に使う)
+    double build_ms = 0.0;
+    bool ok = false;  // フォントが見つからない場合など false
+};
+
+// 作った本番の形を、エディタとメディアオブジェクトで共有する (スレッド安全)。最近使った capacity 個まで持つ
+class SharedShapeCache {
+public:
+    explicit SharedShapeCache(std::size_t capacity = 32) : capacity_(capacity) {}
+    std::shared_ptr<const BuiltShape> find(const std::string& key);
+    void put(std::shared_ptr<const BuiltShape> shape);
+    std::size_t size() const;
+
+private:
+    std::size_t capacity_;
+    mutable std::mutex mutex_;
+    std::list<std::shared_ptr<const BuiltShape>> lru_;  // 先頭が最近
+    std::unordered_map<std::string, std::list<std::shared_ptr<const BuiltShape>>::iterator> index_;
+};
+
+// オブジェクトごとの形の作り置き。1 つのスレッドから使う (エディタ・メディアオブジェクトのインスタンスごとに持つ)
+class ShapeBuilder {
+public:
+    explicit ShapeBuilder(SharedShapeCache* shared = nullptr) : shared_(shared) {}
+
+    // object の形。鍵が前回と同じなら前回のもの、共有の作り置きにあればそれ、無ければ作る。
+    // 文字オブジェクトでなければ null
+    std::shared_ptr<const BuiltShape> get(const Object& object, ShapeQuality quality, GlyphSourceFactory& factory);
+    // 作らずに、今ある形だけを返す (無ければ null)。ドラッグ中に前の形を表示し続けるのに使う
+    std::shared_ptr<const BuiltShape> last(const std::string& object_id, ShapeQuality quality) const;
+    // シーンに無くなったオブジェクトの作り置きを捨てる
+    void prune(const Scene& scene);
+
+    // これまでに作った回数と、共有の作り置きを使えた回数。テスト・ログ用
+    int built = 0;
+    int shared_hits = 0;
+
+private:
+    struct Slot {
+        std::string key;
+        std::shared_ptr<const BuiltShape> shape;
+        text3d::TextMeshCache cache;  // 文字ごとの三角形分割・ベベル・縁取りの使い回し
+    };
+    struct Entry {
+        Slot slots[2];  // [0] Final, [1] Draft (粗い形と本番の形で作り置きを分ける: 交互に作っても無駄にならない)
+    };
+    SharedShapeCache* shared_ = nullptr;
+    std::unordered_map<std::string, Entry> entries_;
+};
+
+// 新しい形の版 (全体で一意)
+std::uint64_t next_shape_version();
+
+}  // namespace scene3d

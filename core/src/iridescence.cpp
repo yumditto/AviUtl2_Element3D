@@ -15,7 +15,7 @@ float iridescence_noise(Vec3 rest, float scale) {
 }
 
 void apply_iridescence(const IridescenceParams& p, int slot, Vec3 rest, PbrMaterial& m) {
-    if (!(p.strength > 0.0f) || slot < 0 || slot >= 32 || ((p.slot_mask >> slot) & 1u) == 0u) return;
+    if (!(p.strength > 0.0f) || slot < 0 || slot >= kMeshMaterialSlots || ((p.slot_mask >> effect_slot(slot)) & 1u) == 0u) return;
     const float var = std::isfinite(p.variation) ? std::clamp(p.variation, 0.0f, 1.0f) : 0.0f;
     const float base = std::isfinite(p.thickness) ? std::max(p.thickness, 0.0f) : 400.0f;
     m.iridescence = std::min(p.strength, 1.0f);

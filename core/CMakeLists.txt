@@ -42,13 +42,19 @@ find_package(Threads REQUIRED)
 target_link_libraries(text3d_core PUBLIC Threads::Threads)
 scene3d_configure_target(text3d_core)
 
-# scene3d_core: 新しく書く 3Dシーンの部品 (シーンのデータ・JSON の読み書き・キーフレームの計算)。
+# scene3d_core: 新しく書く 3Dシーンの部品 (シーンのデータ・JSON の読み書き・キーフレームの計算・
+# 形の作り置き・描く値の計算・元に戻す)。
 # 名前空間 scene3d::、ヘッダは include/scene3d/。text3d_core と同じく Windows 非依存
 add_library(scene3d_core STATIC
   src/scene3d/animation.cpp
+  src/scene3d/frame.cpp
+  src/scene3d/history.cpp
   src/scene3d/json.cpp
   src/scene3d/scene.cpp
   src/scene3d/scene_io.cpp
+  src/scene3d/text_look.cpp
+  src/scene3d/shape.cpp
+  src/scene3d/shape_worker.cpp
 )
 add_library(scene3d::core ALIAS scene3d_core)
 target_include_directories(scene3d_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)

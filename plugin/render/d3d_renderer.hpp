@@ -1,0 +1,339 @@
+#pragma once
+// B方式 (自前 D3D11 描画) のレンダラ
+//
+// 本体の object 画像 (get_image_texture2d) から ID3D11Device を取り、自前の MSAA + 深度バッファに
+// メッシュを描いてから、object 画像へ書き戻す。手順は SDK サンプル MediaObject.cpp の case 3 を拡張したもの。
+//
+// 本体のデバイスコンテキストの状態 (シェーダ・レンダーターゲット・ビューポートなど) は描画の前後で退避・復元する。
+//   - Swap   : ID3D11DeviceContext1::SwapDeviceContextState で丸ごと入れ替える (既定)
+//   - Manual : このレンダラが触るスロットだけを Get して Set し直す (Swap が使えない環境の予備)
+// どちらでも、描画の前後で主要な状態を比べて「本体の状態が変わっていないか」を報告する (検証 #9)。
+#include <d3d11_1.h>
+#include <wrl/client.h>
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "text3d/bloom.hpp"
+#include "text3d/camera.hpp"
+#include "text3d/environment.hpp"
+#include "text3d/mesh.hpp"
+#include "text3d/pbr.hpp"
+#include "text3d/shine.hpp"
+#include "text3d/side_groove.hpp"
+#include "text3d/surface_pattern.hpp"
+#include "text3d/gradient.hpp"
+#include "text3d/letter_material.hpp"
+#include "text3d/iridescence.hpp"
+#include "text3d/text_glow.hpp"
+#include "text3d/ambient_occlusion.hpp"
+#include "text3d/depth_of_field.hpp"
+#include "text3d/drop_shadow.hpp"
+#include "text3d/text_animator.hpp"
+
+namespace text3d::win {
+
+inline constexpr int kMaxTextureSize = 16384;  // D3D11 のテクスチャの上限 (内部の大きさもこれまで)
+
+// GPU に渡す頂点。face = FaceGroup | (段番号 << 8) | (縁の番号 << 16) | (透明度 << 24)。
+// 透明度は 0 = 不透明、255 = 透明 (文字アニメの不透明度。scene.hlsl の face_alpha)
+struct GpuVertex {
+    float px, py, pz;
+    float nx, ny, nz;
+    std::uint32_t face;
+    float rx, ry, rz;    // 文字アニメで動かす前の位置 (MeshVertex::rest)。模様・グラデーションに使う
+    float glyph_box[4];  // 文字の外接矩形 (lo.x, lo.y, hi.x, hi.y)。グラデーションの「文字ごと」に使う
+    std::uint32_t letter;  // 文字列での位置 (MeshVertex::letter)。文字ごとの質感に使う
+};
+
+std::vector<GpuVertex> to_gpu_vertices(const TriangleList& tris);
+
+// シェーダのコンパイルを裏のスレッドで始める (プロセスで 1 回。起動時に呼ぶと最初の描画で待たない)
+void warm_up_shaders();
+
+// 半透明の文字 1 つ分の頂点の範囲。描くときに奥から順に並べ、文字ごとに「深度だけ → 色」の 2 回描く
+struct TranslucentRange {
+    std::uint32_t first = 0;
+    std::uint32_t count = 0;
+    Vec3 center;  // オブジェクト座標での文字の中心
+};
+
+// 文字アニメの結果 (不透明 → 半透明の順) を GPU の頂点にする。半透明の文字は face に透明度を入れ、範囲を ranges に返す
+std::vector<GpuVertex> to_gpu_vertices(const AnimatedTextMesh& mesh, std::vector<TranslucentRange>& ranges);
+// 四角形リスト (core の make_uv_sphere など) を三角形 2 枚ずつに分けて変換する。頂点順の規約は保つ
+std::vector<GpuVertex> quads_to_gpu_vertices(const QuadList& quads);
+
+enum class StateGuard : int { Swap = 0, Manual = 1 };
+
+struct DrawItem {
+    const std::vector<GpuVertex>* vertices = nullptr;  // 内容が変わったら version を変える
+    std::uint64_t version = 0;                         // 頂点バッファを作り直すかどうかの判断に使う
+    const void* cache_key = nullptr;                   // 頂点バッファのキャッシュの持ち主 (インスタンスなど)
+    Mat4 world;
+    // 半透明の範囲 (null か空なら全部不透明)。範囲は不透明な頂点より後ろに置くこと: 先頭の範囲の first までを不透明として描く
+    const std::vector<TranslucentRange>* translucent = nullptr;
+    // このメッシュの質感。null なら FrameParams::materials (3Dシーンで追加: オブジェクトごとに質感が違うため)
+    const MeshMaterials* materials = nullptr;
+};
+
+struct FrameParams {
+    Mat4 view_proj;
+    Vec3 eye;
+    // 文字と縁取りの、前面・ベベル・側面・背面ごとの質感 (core/include/text3d/pbr.hpp)
+    MeshMaterials materials;
+    // 環境マップ。null なら既定のスタジオ環境 (default_environment())。
+    // 中身を変えたら別のオブジェクトを渡すこと (ポインタが変わったときだけ GPU へ送り直す)
+    const EnvMips* environment = nullptr;
+    float exposure = 1.0f;
+    float env_rotation_deg = 0.0f;
+    float env_intensity = 1.0f;
+    float key_light = 1.0f;
+    Vec3 key_dir{-0.45f, -0.8f, -0.55f};  // 表面からキーライトへ向かう向き (core の LightingParams と同じ既定)
+    int view_mode = 0;  // 0 質感, 1 法線, 2 面の種類
+    bool culling = true;
+    bool tonemap = true;
+    float output_gamma = 1.0f / 2.2f;
+    int msaa = 4;  // 1/2/4/8。使えない値は下げる
+    BloomParams bloom;  // ブルーム (core/include/text3d/bloom.hpp)。intensity 0 ならなし
+    GlintParams glint;  // グリント (core/include/text3d/bloom.hpp)。intensity 0 ならなし
+    ShineParams shine;  // シャイン (core/include/text3d/shine.hpp)。strength 0 ならなし
+    float shine_center = 0.0f;  // 帯の中心 (shine_center(bounds, shine) で求めた値)
+    SurfacePatterns patterns{};  // 傷や模様 (core/include/text3d/surface_pattern.hpp)。type None ならなし
+    ColorGradient gradient;      // 多色グラデーション (core/include/text3d/gradient.hpp)。enabled false ならなし
+    Vec2 gradient_lo, gradient_hi;  // 「文字列全体」の範囲 (TextMesh::letters_bounds の xy)
+    // 縁取りごとのグラデーション ([i] = 縁取り i + 1)。縁取りの面では文字のグラデーションより優先する (core の GradientSet)。
+    // 範囲はその縁取りの外接矩形 (TextMesh::layer_bounds[i + 1] の xy)
+    std::array<ColorGradient, kEffectBorderLayers> border_gradients{};
+    std::array<Vec2, kEffectBorderLayers> border_gradient_lo{}, border_gradient_hi{};
+    // 文字ごとの質感 (core/include/text3d/letter_material.hpp)。letter_ids = letter_material_ids(文字列, letter_materials)。
+    // 空なら変えない
+    LetterMaterials letter_materials{};
+    std::vector<std::uint8_t> letter_ids;
+    IridescenceParams iridescence;  // 虹色の映り込み (core/include/text3d/iridescence.hpp)。strength 0 ならなし
+    AoParams ao;                    // すき間の陰り (core/include/text3d/ambient_occlusion.hpp)。strength 0 ならなし
+    // 投影のパラメータ (view_proj を作った perspective_px の値)。AO で深度から位置を戻すのに使う。0 なら AO なし
+    float proj_focal_px = 0.0f;
+    float proj_near = 1.0f;
+    float proj_far = 100000.0f;
+    // 高品質の縮小: 内部を出力の ssaa 倍 (1〜4) で描き、最後に縮める。core の supersample_scale で下げることがある。
+    // view_proj・proj_focal_px は内部の大きさ (出力 × supersample_scale(ssaa, 出力の幅, 高さ, 16384)) で作ること
+    int ssaa = 1;
+    // 被写界深度 (core/include/text3d/depth_of_field.hpp)。blur 0 ならなし。blur は出力の px (エディタは表示の倍率を掛けて渡す)。
+    // dof_focus_z は視点からピントまでの距離 (注視点までの距離 + focus_offset)。深度から戻すのに proj_near/far を使う
+    DofParams dof;
+    float dof_focus_z = 1024.0f;
+    DropShadowParams shadow;        // 文字の影 (core/include/text3d/drop_shadow.hpp)。opacity 0 ならなし
+    // 側面の溝 (core/include/text3d/side_groove.hpp)。count 0 ならなし。side_z は TextMesh::side_z (縁ごとの側面の奥行きの範囲)
+    SideGrooveParams side_groove;
+    std::array<Vec2, kMaxBorderLayers + 1> side_z{};
+    TextGlowParams text_glow;       // 文字本体の発光。strength 0 ならなし。点滅 (text_glow_pulse) は掛けてから渡す
+    StateGuard guard = StateGuard::Swap;
+    bool measure_gpu = false;  // GPU の完了を待って時間を測る (重くなる)
+};
+
+struct RenderReport {
+    bool ok = false;
+    std::wstring error;
+    int msaa_used = 0;
+    int ssaa_used = 1;  // 高品質の縮小の倍率
+    StateGuard guard_used = StateGuard::Swap;
+    bool state_unchanged = true;
+    std::wstring state_diff;  // 変わっていた状態の名前 (空なら変化なし)
+    double gpu_ms = -1.0;     // measure_gpu のときだけ。測れなければ -1
+    std::size_t triangles = 0;
+    // 初回・変化時のログ用
+    D3D11_TEXTURE2D_DESC target_desc{};
+    bool resources_recreated = false;
+    double shader_compile_ms = -1.0;  // 今回コンパイルした場合だけ
+    double shader_build_ms = -1.0;    // シェーダをコンパイルした時間 (プロセスで 1 回。裏のスレッドで作ったときも入る)
+    double env_upload_ms = -1.0;      // 今回環境マップを GPU へ送った場合だけ (既定の環境を作る時間を含む)
+};
+
+// 既定のスタジオ環境 (= preset_environment(EnvPreset::Studio))。
+// 初めて呼んだときに作る (数百 ms)。スレッド安全
+const EnvMips& default_environment();
+// 用意してある環境 (core の make_preset_environment + prefilter_environment)。種類ごとに初めて呼んだときに作る。スレッド安全
+const EnvMips& preset_environment(EnvPreset preset);
+// 読み込んだ画像から環境を作る (横 1024 に作り直してプリフィルタ。数百 ms)。空の画像なら null
+std::shared_ptr<const EnvMips> environment_from_image(const EnvImage& image);
+
+class Renderer {
+public:
+    // target: 本体の object 画像 (書き込み先)。サイズはそのまま描画の解像度になる
+    bool render(ID3D11Texture2D* target, const std::vector<DrawItem>& items, const FrameParams& params,
+                RenderReport& report);
+
+    // デバイスの情報 (ログ用)。render() の後に有効
+    std::wstring device_summary() const { return device_summary_; }
+
+    void forget(const void* cache_key);  // インスタンスの破棄時に頂点バッファを捨てる
+    void reset();
+
+private:
+    struct MeshBuffer {
+        const void* key = nullptr;
+        std::uint64_t version = 0;
+        Microsoft::WRL::ComPtr<ID3D11Buffer> vb;
+        UINT count = 0;
+    };
+
+    bool ensure_device(ID3D11Device* device, RenderReport& report);
+    bool ensure_targets(UINT width, UINT height, int msaa, RenderReport& report);
+    ID3D11Buffer* vertex_buffer(const DrawItem& item, RenderReport& report);
+    bool ensure_environment(const EnvMips& env, RenderReport& report);
+    struct BloomLevel {
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;
+        Microsoft::WRL::ComPtr<ID3D11RenderTargetView> rtv;
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
+        UINT width = 0, height = 0;
+    };
+public:
+    // bloom.hlsl の cbuffer Bloom と同じ並び (64 バイト)
+    struct GlowConstants {
+        float src_size[2];
+        float dst_size[2];
+        float threshold;
+        float knee;
+        float scatter;
+        float pad;
+        float streak_dir[2];
+        float streak_step;
+        float streak_atten;
+        float streak_gain;
+        std::int32_t glint_radius;
+        float pad2[2];
+    };
+
+    // dof.hlsl の cbuffer Dof と同じ並び (64 バイト)
+    struct DofConstants {
+        float full_size[2];
+        float small_size[2];
+        float near_z;
+        float far_z;
+        float focus_z;
+        float blur;
+        float focus_range;
+        float falloff;
+        float px_scale;
+        std::uint32_t factor;
+        float dir[2];
+        std::int32_t reach;
+        float pad;
+    };
+
+    // ao.hlsl の cbuffer Ao と同じ並び (32 バイト)
+    struct AoConstants {
+        float size[2];
+        float focal;
+        float near_z;
+        float far_z;
+        float radius;
+        float bias;
+        float strength;
+    };
+
+private:
+    static constexpr std::size_t kGlintTextures = 6;  // 明るい所・横の最大・間引いた光源・作業 2 枚・筋の合計
+    HRESULT create_level(UINT w, UINT h, DXGI_FORMAT format, BloomLevel& lv);
+    bool ensure_bloom(int levels, RenderReport& report);
+    bool ensure_glint(RenderReport& report);
+    void begin_glow_passes(ID3D11DeviceContext* ctx);
+    void glow_pass(ID3D11DeviceContext* ctx, ID3D11PixelShader* ps, ID3D11ShaderResourceView* t0, ID3D11ShaderResourceView* t1,
+                   UINT src_w, UINT src_h, const BloomLevel& dst, GlowConstants c, ID3D11BlendState* blend);
+    void end_glow_passes(ID3D11DeviceContext* ctx);
+    ID3D11ShaderResourceView* run_bloom(ID3D11DeviceContext* ctx, const FrameParams& params, RenderReport& report);
+    ID3D11ShaderResourceView* run_glint(ID3D11DeviceContext* ctx, const FrameParams& params, RenderReport& report);
+    bool ensure_shadow(RenderReport& report);
+    bool ensure_ao(RenderReport& report);
+    void run_ao(ID3D11DeviceContext* ctx, const FrameParams& params, RenderReport& report);
+    bool ensure_dof(UINT small_w, UINT small_h, RenderReport& report);
+    void run_dof(ID3D11DeviceContext* ctx, const FrameParams& params, RenderReport& report);
+    ID3D11ShaderResourceView* run_shadow(ID3D11DeviceContext* ctx, const DropShadowParams& shadow, RenderReport& report);
+    std::size_t draw_translucent(ID3D11DeviceContext* ctx, const DrawItem& item, UINT vertex_count,
+                                 const FrameParams& params);
+    bool draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, const std::vector<DrawItem>& items,
+                    const FrameParams& params, RenderReport& report);
+
+    Microsoft::WRL::ComPtr<ID3D11Device> device_;
+    Microsoft::WRL::ComPtr<ID3DDeviceContextState> state_;  // Swap 用の自前の状態
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> scene_vs_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> scene_ps_;
+    Microsoft::WRL::ComPtr<ID3D11InputLayout> layout_;
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> post_vs_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> post_ps_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> scene_cb_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> post_cb_;
+    Microsoft::WRL::ComPtr<ID3D11RasterizerState> rs_cull_;
+    Microsoft::WRL::ComPtr<ID3D11RasterizerState> rs_nocull_;
+    Microsoft::WRL::ComPtr<ID3D11RasterizerState> rs_post_;
+    Microsoft::WRL::ComPtr<ID3D11DepthStencilState> ds_test_;
+    Microsoft::WRL::ComPtr<ID3D11DepthStencilState> ds_off_;
+    Microsoft::WRL::ComPtr<ID3D11DepthStencilState> ds_equal_;      // 半透明の色: 深度が同じ所だけ、書き込まない
+    Microsoft::WRL::ComPtr<ID3D11BlendState> blend_premultiplied_;  // 半透明の色: ONE, INV_SRC_ALPHA
+    Microsoft::WRL::ComPtr<ID3D11BlendState> blend_no_color_;       // 半透明の深度だけ: 色を書かない
+    Microsoft::WRL::ComPtr<ID3D11Query> q_disjoint_;
+    Microsoft::WRL::ComPtr<ID3D11Query> q_begin_;
+    Microsoft::WRL::ComPtr<ID3D11Query> q_end_;
+    Microsoft::WRL::ComPtr<ID3D11SamplerState> env_sampler_;
+    Microsoft::WRL::ComPtr<ID3D11SamplerState> linear_clamp_;  // ブルームと最後の変換
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> bloom_vs_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> bloom_prefilter_ps_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> bloom_down_ps_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> bloom_up_ps_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> bloom_cb_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> glint_bright_ps_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> glint_rowmax_ps_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> glint_select_ps_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> glint_streak_ps_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> shadow_down_ps_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> shadow_blur_ps_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> ao_ps_[2];       // [0] 深度が MSAA でない / [1] MSAA
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> ao_blur_ps_[2];
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> ao_apply_ps_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> ao_cb_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> dof_color_ps_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> dof_coc_ps_[2];    // [0] 深度が MSAA でない / [1] MSAA
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> dof_dilate_ps_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> dof_gather_ps_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> dof_tent_ps_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> dof_apply_ps_[2];
+    Microsoft::WRL::ComPtr<ID3D11Buffer> dof_cb_;
+    Microsoft::WRL::ComPtr<ID3D11BlendState> blend_multiply_;  // AO を色に掛ける
+    Microsoft::WRL::ComPtr<ID3D11SamplerState> border_zero_;     // グリントの筋 (画像の外は 0)
+    Microsoft::WRL::ComPtr<ID3D11BlendState> blend_additive_;    // グリントの筋を足す
+
+    // 環境マップ (R16G16B16A16_FLOAT、ミップ = 粗さ)
+    const EnvMips* env_source_ = nullptr;
+    std::uint64_t env_id_ = 0;
+    float env_max_level_ = 0.0f;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> env_tex_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> env_srv_;
+
+    // サイズ依存
+    UINT width_ = 0, height_ = 0;
+    int msaa_ = 0;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> color_ms_;  // msaa > 1 のときだけ
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> color_ms_rtv_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> depth_;
+    Microsoft::WRL::ComPtr<ID3D11DepthStencilView> dsv_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> depth_srv_;  // AO で深度を読む
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> resolved_;  // R16G16B16A16_FLOAT
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> resolved_rtv_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> resolved_srv_;
+
+    std::vector<BloomLevel> bloom_down_;  // 縮小 (1/2, 1/4, …)
+    int ssaa_ = 1;                       // 今のフレームの高品質の縮小の倍率
+    std::vector<BloomLevel> ao_;         // AO: 生と ぼかした後 (元の大きさ、2 枚)
+    std::vector<BloomLevel> shadow_;     // 影: 縮小した α と作業用 (1/2 の大きさ、2 枚)
+    std::vector<BloomLevel> bloom_up_;    // 拡大して重ねた結果 (段の数 - 1)
+    std::vector<BloomLevel> glint_;       // グリント (1/2 の大きさ、kGlintTextures 枚)
+    // 被写界深度: 縮小した色・ぼけの半径と奥行き・広げ (横)・広げ (縦)・集めた色・テント (縮小の大きさ) と、元の画像のコピー
+    std::vector<BloomLevel> dof_;
+    BloomLevel dof_sharp_;
+    std::vector<MeshBuffer> meshes_;
+    std::wstring device_summary_;
+};
+
+}  // namespace text3d::win

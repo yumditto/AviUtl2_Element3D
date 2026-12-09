@@ -1,0 +1,29 @@
+#pragma once
+// 環境マップを画像ファイルから読む (B方式の共通部品)
+//
+// .hdr は core の parse_radiance_hdr、.png / .jpg / .bmp などは WIC で読む。
+// 8 ビットの画像は expand_ldr_highlights で白に近い所を持ち上げる (光源らしく映るように)。
+// 読んだ画像は横 1024 に作り直してプリフィルタする (environment_from_image)。
+// 同じファイル (パス・更新日時・大きさが同じ) は作り置きを返す。最近使った kEnvFileCacheSize 個まで持つ。
+#include <memory>
+#include <string>
+
+#include "text3d/environment.hpp"
+
+namespace text3d::win {
+
+inline constexpr int kEnvFileCacheSize = 3;
+// 8 ビット画像の白を何倍まで持ち上げるか (1 + この値)
+inline constexpr float kLdrHighlightGain = 3.0f;
+
+struct EnvFileResult {
+    std::shared_ptr<const EnvMips> env;  // 失敗なら null
+    std::wstring error;                  // 失敗の理由
+    double load_ms = -1.0;               // 今回読んだときだけ (作り置きなら -1)
+    bool high_dynamic_range = false;     // .hdr (HDR) なら true
+};
+
+// path を読む (スレッド安全)。失敗も覚えておき、ファイルが変わるまで読み直さない
+EnvFileResult load_environment_file(const std::wstring& path);
+
+}  // namespace text3d::win

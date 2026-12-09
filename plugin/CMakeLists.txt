@@ -26,8 +26,11 @@ function(scene3d_add_aux2 target)
   scene3d_add_plugin(${target} ".aux2" ${ARGN})
 endfunction()
 
-# 固定した版の SDK ヘッダが今のコンパイラ設定 (/W4 /permissive- /utf-8 /WX) で通るかの確認。
-# 本物のプラグイン (.aux2) は S1 で足す
+# 固定した版の SDK ヘッダが今のコンパイラ設定 (/W4 /permissive- /utf-8 /WX) で通るかの確認
 add_library(scene3d_sdk_check STATIC sdk_check/sdk_check.cpp)
 target_link_libraries(scene3d_sdk_check PRIVATE aviutl2_sdk text3d::core)
 scene3d_configure_target(scene3d_sdk_check)
+
+add_subdirectory(${PROJECT_SOURCE_DIR}/third_party/imgui ${CMAKE_CURRENT_BINARY_DIR}/imgui)
+add_subdirectory(render)
+add_subdirectory(scene3d)

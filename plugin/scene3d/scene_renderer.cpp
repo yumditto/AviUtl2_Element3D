@@ -1,0 +1,152 @@
+#include "scene_renderer.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+
+#include "common.hpp"
+#include "env_loader.hpp"
+#include "scene3d/frame.hpp"
+#include "text3d/supersample.hpp"
+
+namespace scene3d::plugin {
+
+using text3d::win::DrawItem;
+using text3d::win::FrameParams;
+
+void warm_up_environment() { text3d::win::default_environment(); }
+
+namespace {
+// 頂点の作り置きの上限 (頂点の数の合計)。GpuVertex は 68 バイトなので、およそ 100MB (GPU 側も同じだけ)。
+// 長い文字列 (9 文字・縁 1 本・精度 最高) で 30 万頂点ほど
+constexpr std::size_t kMaxCachedVertices = 1'500'000;
+}  // namespace
+
+void SceneRenderer::forget(const void*) {}
+
+// 今回 (keep_tick) 使っていないものを、古い順に上限まで捨てる
+void SceneRenderer::evict(std::uint64_t keep_tick) {
+    std::size_t total = 0;
+    for (const auto& [v, m] : meshes_) total += m.vertices.size();
+    while (total > kMaxCachedVertices) {
+        auto oldest = meshes_.end();
+        for (auto it = meshes_.begin(); it != meshes_.end(); ++it) {
+            if (it->second.last_used >= keep_tick) continue;
+            if (oldest == meshes_.end() || it->second.last_used < oldest->second.last_used) oldest = it;
+        }
+        if (oldest == meshes_.end()) break;
+        total -= oldest->second.vertices.size();
+        renderer_.forget(&oldest->second);
+        meshes_.erase(oldest);
+    }
+}
+
+const text3d::EnvMips* SceneRenderer::environment(const Scene& scene, const std::wstring& scene_dir,
+                                                  std::wstring& error) {
+    const Environment& e = scene.environment;
+    if (!e.file.empty()) {
+        const std::wstring path = resolve_path(scene_dir, from_utf8(e.file));
+        const text3d::win::EnvFileResult r = text3d::win::load_environment_file(path);
+        if (r.env) {
+            env_ = r.env;
+            return env_.get();
+        }
+        error = r.error + L": " + path;
+    }
+    env_.reset();
+    const int preset = std::clamp(static_cast<int>(e.preset), 0, text3d::kEnvPresetCount - 1);
+    return &text3d::win::preset_environment(static_cast<text3d::EnvPreset>(preset));
+}
+
+bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& input, SceneRenderReport& report) {
+    if (!target || !input.scene) {
+        report.render.error = L"描く先かシーンがありません";
+        return false;
+    }
+    const Scene& scene = *input.scene;
+    D3D11_TEXTURE2D_DESC desc{};
+    target->GetDesc(&desc);
+    const int out_w = static_cast<int>(desc.Width);
+    const int out_h = static_cast<int>(desc.Height);
+
+    // 高品質の縮小: 内部は縦横 k 倍で描く (大きすぎるときは core が k を下げる)
+    const int ssaa = text3d::supersample_scale(input.quality.ssaa, out_w, out_h, text3d::win::kMaxTextureSize);
+    const float scene_h = static_cast<float>(scene.settings.height > 0 ? scene.settings.height : out_h);
+    const float view_scale = static_cast<float>(out_h) / scene_h;  // 出力の大きさ / シーンの大きさ
+    const FrameCamera cam = make_frame_camera(active_camera(scene), static_cast<float>(out_w * ssaa),
+                                              static_cast<float>(out_h * ssaa), scene_h,
+                                              view_scale * static_cast<float>(ssaa));
+
+    FrameParams p;
+    p.view_proj = cam.view_proj;
+    p.eye = cam.eye;
+    p.proj_focal_px = cam.focal_px;
+    p.proj_near = cam.near_z;
+    p.proj_far = cam.far_z;
+    p.dof_focus_z = cam.focus_distance;
+    p.environment = environment(scene, input.scene_dir, report.env_error);
+    p.env_intensity = std::max(scene.environment.intensity, 0.0f);
+    p.env_rotation_deg = scene.environment.rotation;
+    // キーライト: 最初の平行光源の向きと強さ (無ければ 3Dtext と同じ既定のキーライト)
+    for (const Light& l : scene.lights) {
+        if (l.type != LightType::Directional) continue;
+        const text3d::Vec3 d = text3d::normalize(l.direction);
+        if (text3d::length(d) > 0.0f) p.key_dir = -d;  // 表面から光へ向かう向き
+        p.key_light = std::max(l.intensity, 0.0f);
+        break;
+    }
+    // 効果: 露出・ブルーム・グリント (値の意味は 3Dtext のダイアログと同じ。グリントの長さ・間隔は画像の高さに対する割合)
+    const Effects& fx = scene.effects;
+    p.exposure = std::isfinite(fx.exposure) ? std::max(fx.exposure, 0.0f) : 1.0f;
+    p.bloom.intensity = std::max(fx.bloom.intensity, 0.0f);
+    p.bloom.threshold = std::max(fx.bloom.threshold, 0.0f);
+    p.bloom.scatter = std::clamp(fx.bloom.scatter, 0.0f, 1.0f);
+    p.glint.intensity = std::max(fx.glint.intensity, 0.0f);
+    p.glint.threshold = std::max(fx.glint.threshold, 0.0f);
+    p.glint.rays = std::clamp(fx.glint.rays, 2, text3d::kMaxGlintRays);
+    p.glint.angle_deg = fx.glint.angle;
+    p.glint.length = std::clamp(fx.glint.length, 0.0f, 0.5f);
+    p.glint.spacing = std::clamp(fx.glint.spacing, 0.0f, 0.12f);
+    p.msaa = input.quality.msaa;
+    p.ssaa = ssaa;
+    p.guard = input.guard;
+    p.measure_gpu = input.measure_gpu;
+
+    // 形 → GPU の頂点 (作り置きに無い形だけ作る)
+    const std::uint64_t tick = ++tick_;
+    const std::vector<FrameObject> objects = frame_objects(scene);
+    std::vector<DrawItem> items;
+    items.reserve(objects.size());
+    for (const FrameObject& fo : objects) {
+        const auto shape = input.shape_of ? input.shape_of(*fo.object) : nullptr;
+        if (!shape || !shape->mesh) continue;
+        auto [it, inserted] = meshes_.try_emplace(shape->version);
+        GpuMesh& gm = it->second;
+        if (inserted) {
+            const auto t0 = std::chrono::steady_clock::now();
+            gm.vertices = text3d::win::to_gpu_vertices(text3d::concat_triangles(*shape->mesh));
+            report.convert_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            ++report.meshes_converted;
+        }
+        gm.last_used = tick;
+        DrawItem item;
+        item.vertices = &gm.vertices;
+        item.version = shape->version;
+        item.cache_key = &gm;
+        item.world = fo.world;
+        item.materials = &fo.materials;  // objects は render が終わるまで残る
+        items.push_back(item);
+    }
+    evict(tick);
+    report.objects = static_cast<int>(items.size());
+    return renderer_.render(target, items, p, report.render);
+}
+
+void SceneRenderer::reset() {
+    renderer_.reset();
+    meshes_.clear();
+    env_.reset();
+}
+
+}  // namespace scene3d::plugin
