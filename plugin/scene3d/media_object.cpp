@@ -43,7 +43,9 @@ FILTER_ITEM_SELECT::ITEM quality_list[] = {
 
 void open_in_editor_clicked(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, LPCWSTR item);
 
-auto scene_file_item = FILTER_ITEM_FILE(kItemSceneFile, L"", kSceneFileFilter);
+// シーン (カメラ・環境・効果など) を入れる見えない項目。エディタが書き換える
+auto scene_data_item = FILTER_ITEM_STRING(kItemSceneData, L"");
+auto scene_data_hide = FILTER_ITEM_HIDE_RULE(kItemSceneData, nullptr);  // 条件なし = いつも隠す
 auto open_editor_item = FILTER_ITEM_BUTTON(L"エディタで開く", open_in_editor_clicked);
 auto time_mode_item = FILTER_ITEM_SELECT(kItemTimeMode, static_cast<int>(TimeMode::Elapsed), time_mode_list);
 auto offset_item = FILTER_ITEM_TRACK(L"開始のずらし(秒)", 0.0, -3600.0, 3600.0, 0.01);
@@ -69,15 +71,15 @@ auto speed_hide = FILTER_ITEM_HIDE_RULE(L"速さ(%)", kItemTimeMode, FILTER_ITEM
 auto group_scene = FILTER_ITEM_GROUP(L"シーンの時間・コントロール", false);
 auto group_scene_end = FILTER_ITEM_GROUP(L"");
 
-// 並び: シーンファイル → 文字 (テキスト・形・質感・縁取り・配置) → シーンの時間など。
+// 並び: エディタで開く → 文字 (テキスト・形・質感・縁取り・配置) → シーンの時間など。
 // 非表示の条件は最後に置く (SDK の CHANGELOG: 以前は HIDE_RULE より後の項目の値が反映されない不具合があった)
 std::vector<void*> build_items() {
-    std::vector<void*> items = {&scene_file_item, &open_editor_item};
-    std::vector<void*> hides = {&scene_time_hide, &offset_hide, &speed_hide};
+    std::vector<void*> items = {&open_editor_item};
+    std::vector<void*> hides = {&scene_time_hide, &offset_hide, &speed_hide, &scene_data_hide};
     append_text_items(items, hides);
     items.insert(items.end(), {&group_scene, &time_mode_item, &offset_item, &speed_item, &scene_time_item,
                                &control1_item, &control2_item, &control3_item, &control4_item, &camera_item,
-                               &quality_item, &log_item, &group_scene_end, &internal_item});
+                               &quality_item, &log_item, &group_scene_end, &scene_data_item, &internal_item});
     items.insert(items.end(), hides.begin(), hides.end());
     items.push_back(nullptr);
     return items;
@@ -89,7 +91,10 @@ struct Instance {
     DWriteGlyphFactory glyphs{state().dwrite.Get()};
     ShapeBuilder shapes{&state().shapes};
     std::wstring last_log;
-    std::uint64_t logged_revision = 0;
+    // 「シーンデータ」を読んだ結果 (中身が変わったときだけ読み直す)
+    std::string data;
+    std::shared_ptr<const Scene> parsed;
+    bool parsed_once = false;
 };
 
 std::mutex g_render_mutex;
@@ -137,31 +142,23 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         const std::lock_guard lock(inst->mutex);
         const auto t0 = std::chrono::steady_clock::now();
 
-        // シーン: ファイルが未指定なら既定のシーン (追加してすぐ「3D」の文字が見えるように)
-        const std::wstring path = scene_file_item.value ? scene_file_item.value : L"";
-        std::shared_ptr<const Scene> base;
-        std::uint64_t revision = 0;
-        if (path.empty()) {
-            static const std::shared_ptr<const Scene> fallback = [&] {
-                Settings s;
-                s.width = video->scene->width;
-                s.height = video->scene->height;
-                return std::make_shared<const Scene>(make_default_stage(s));
-            }();
-            base = fallback;
-        } else {
-            const SceneDocument doc = SceneStore::instance().get(path);
-            if (!doc.scene) {
-                log_once(inst, L"[scene3d] " + doc.error + L": " + path, true);
-                video->set_image_data(nullptr, 0, 0);
-                return true;
+        // シーン: エディタがドラッグ中に送った途中のシーンがあればそれ、無ければ「シーンデータ」の中身
+        const LiveScene live = SceneStore::instance().get(video->object->handle);
+        std::shared_ptr<const Scene> base = live.scene;
+        const std::uint64_t revision = live.revision;
+        if (!base) {
+            const std::string data = to_utf8(scene_data_item.value ? scene_data_item.value : L"");
+            if (!inst->parsed_once || data != inst->data) {
+                Settings host;
+                host.width = video->scene->width;
+                host.height = video->scene->height;
+                std::string error;
+                inst->parsed = std::make_shared<const Scene>(scene_from_item_data(data.c_str(), host, error));
+                inst->data = data;
+                inst->parsed_once = true;
+                if (!error.empty()) log_warn(L"[scene3d] シーンデータを読めません (既定のシーンで描きます): " + from_utf8(error));
             }
-            base = doc.scene;
-            revision = doc.revision;
-            if (!doc.warnings.empty() && inst->logged_revision != doc.revision) {
-                inst->logged_revision = doc.revision;
-                for (const std::string& w : doc.warnings) log_warn(L"[scene3d] " + from_utf8(w) + L": " + path);
-            }
+            base = inst->parsed;
         }
 
         // 本体の時間 → シーン時間 → その瞬間のシーン
@@ -199,7 +196,6 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         SceneRenderInput in;
         in.scene = &scene;
         in.owner = inst;
-        in.scene_dir = directory_of(path);
         in.quality = use_final_quality() ? scene.render.final : scene.render.preview;
         in.shape_of = [&](const Object& o) { return inst->shapes.get(o, ShapeQuality::Final, inst->glyphs); };
         const auto t_shapes = std::chrono::steady_clock::now();
@@ -242,39 +238,10 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
     }
 }
 
-// 「エディタで開く」: シーンファイルが無ければ作ってから、エディタにこのオブジェクトを開かせる
-void open_in_editor_clicked(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect_name, LPCWSTR) {
+// 「エディタで開く」: このオブジェクトを選び、エディタに開かせる
+void open_in_editor_clicked(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR, LPCWSTR) {
     try {
-        if (!edit || !object || !edit->find_effect) return;
-        EFFECT_HANDLE effect = edit->find_effect(object, effect_name);
-        if (!effect) return;
-        std::wstring path;
-        if (edit->get_effect_item_value) {
-            if (const char* v = edit->get_effect_item_value(effect, kItemSceneFile)) path = from_utf8(v);
-        }
-        unsigned long long wt = 0, sz = 0;
-        if (path.empty() || !file_stamp(path, wt, sz)) {
-            std::wstring dir;
-            if (edit->get_project_file && state().edit) {
-                if (PROJECT_FILE* pf = edit->get_project_file(state().edit)) {
-                    if (pf->get_project_file_path) {
-                        if (LPCWSTR p = pf->get_project_file_path()) dir = directory_of(p);
-                    }
-                }
-            }
-            std::wstring chosen;
-            if (!choose_save_path(GetActiveWindow(), L"新しい3Dシーンの保存先", dir, L"scene.t3dscene", chosen)) return;
-            const Settings settings = edit->info ? settings_from_edit_info(*edit->info) : Settings{};
-            if (!create_scene_file(chosen, settings)) {
-                log_warn(L"[scene3d] シーンファイルを作れません: " + chosen);
-                return;
-            }
-            if (!edit->set_effect_item_value || !edit->set_effect_item_value(effect, kItemSceneFile, to_utf8(chosen).c_str())) {
-                log_warn(L"[scene3d] シーンファイルの項目を書き換えられません: " + chosen);
-                return;
-            }
-            log_info(L"[scene3d] 新しいシーンを作りました: " + chosen);
-        }
+        if (!edit || !object) return;
         if (edit->set_focus_object) edit->set_focus_object(object);
         editor_open_object(object);
     } catch (...) {

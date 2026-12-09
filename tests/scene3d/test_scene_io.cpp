@@ -264,3 +264,17 @@ TEST_CASE("シーン: 使われていない id を作る") {
     CHECK(make_unique_id(s, "c") == "c2");
     CHECK(make_unique_id(s, "l") == "l1");
 }
+
+TEST_CASE("シーン: 1 行に詰めて書いても読み戻せる") {
+    Scene s = make_default_stage(Settings{});
+    s.environment.file = "C:\\画像\\studio.hdr";
+    s.effects.bloom.intensity = 0.5f;
+    const std::string line = write_scene_compact(s);
+    CHECK(line.find('\n') == std::string::npos);
+    CHECK(line.find('\r') == std::string::npos);
+    Scene back;
+    const LoadResult r = parse_scene(line, back);
+    REQUIRE_MESSAGE(r.ok, r.error);
+    CHECK(back.environment.file == s.environment.file);
+    CHECK(write_scene(back) == write_scene(s));
+}

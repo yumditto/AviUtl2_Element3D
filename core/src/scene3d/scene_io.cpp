@@ -612,4 +612,6 @@ LoadResult parse_scene(std::string_view text, Scene& out) {
 
 std::string write_scene(const Scene& scene) { return json::write(scene_to_json(scene), 2) + "\n"; }
 
+std::string write_scene_compact(const Scene& scene) { return json::write(scene_to_json(scene), 0); }
+
 }  // namespace scene3d

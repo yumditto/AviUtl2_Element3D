@@ -25,5 +25,7 @@ json::Value scene_to_json(const Scene& scene);
 // 文字列 (UTF-8) との変換
 LoadResult parse_scene(std::string_view text, Scene& out);
 std::string write_scene(const Scene& scene);  // 末尾に改行を付ける
+// 1 行に詰めて書く (改行なし)。メディアオブジェクトの項目にシーンを入れるときに使う
+std::string write_scene_compact(const Scene& scene);
 
 }  // namespace scene3d

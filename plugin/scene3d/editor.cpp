@@ -84,9 +84,9 @@ struct Editor {
     std::unique_ptr<DWriteGlyphFactory> glyphs;
     std::unique_ptr<ShapeWorker> worker;
 
-    // 開いているシーン
+    // 開いているシーン (オブジェクトの「シーンデータ」の中身)
     bool has_doc = false;
-    std::wstring path;
+    std::string loaded_data;  // 最後に読んだ・書いた「シーンデータ」(本体の Undo などで外から変わったら読み直す)
     Scene scene;      // 編集中 (ドラッグ中の値も入る)
     Scene committed;  // 最後に確定した値 (元に戻すの履歴に積む「操作の前」)
     Scene shown;      // 描くシーン = scene + ダイアログの文字
@@ -96,7 +96,6 @@ struct Editor {
     bool has_look = false;
     std::uint64_t look_version = 0;
     History history;
-    std::wstring save_error;
     bool request_shapes = true;  // 形を頼み直す
     bool pending_commit = false;
     bool view_drag_changed = false;
@@ -110,7 +109,7 @@ struct Editor {
     OBJECT_HANDLE object = nullptr;      // 開いているシーンを描いているオブジェクト (内部データを書き換える先)
     OBJECT_HANDLE focus = nullptr;       // 選択中のオブジェクト
     bool focus_is_ours = false;
-    std::wstring focus_path;             // 選択中のオブジェクトのシーンファイル
+    std::string focus_data;              // 選択中のオブジェクトの「シーンデータ」
     int edit_state = EDIT_HANDLE::EDIT_STATE_EDIT;
     std::wstring status;
 
@@ -167,7 +166,7 @@ void refresh_focus() {
     struct Param {
         OBJECT_HANDLE focus = nullptr;
         bool ours = false;
-        std::string path;
+        std::string data;
     } p;
     edit->call_read_section_param(&p, [](void* param, EDIT_SECTION* es) {
         auto& q = *static_cast<Param*>(param);
@@ -176,12 +175,12 @@ void refresh_focus() {
         EFFECT_HANDLE effect = es->find_effect(q.focus, kFilterName);
         q.ours = effect != nullptr;
         if (effect && es->get_effect_item_value) {
-            if (const char* v = es->get_effect_item_value(effect, kItemSceneFile)) q.path = v;
+            if (const char* v = es->get_effect_item_value(effect, kItemSceneData)) q.data = v;
         }
     });
     g.focus = p.focus;
     g.focus_is_ours = p.ours;
-    g.focus_path = from_utf8(p.path);
+    g.focus_data = std::move(p.data);
     if (edit->get_edit_state) g.edit_state = edit->get_edit_state();
 }
 
@@ -234,13 +233,12 @@ void remember_scene_fonts() {
 //	シーンを開く・保存する・確定する
 //---------------------------------------------------------------------
 void close_document() {
-    if (g.has_doc) SceneStore::instance().release(g.path);
+    if (g.has_doc && g.object) SceneStore::instance().release(g.object);
     g.has_doc = false;
-    g.path.clear();
+    g.loaded_data.clear();
     g.scene = Scene{};
     g.committed = Scene{};
     g.history.clear();
-    g.save_error.clear();
     g.view_dirty = true;
 }
 
@@ -305,62 +303,88 @@ void write_dialog_select(const wchar_t* item, int value) {
     }
 }
 
-bool open_document(const std::wstring& path, OBJECT_HANDLE object) {
-    if (g.has_doc && normalize_path_key(path) == normalize_path_key(g.path)) {
-        if (g.object != object) {
-            g.object = object;
-            g.has_look = false;
-            refresh_look();
-        }
-        return true;
-    }
-    std::string bytes;
-    Scene loaded;
-    if (!read_file_bytes(path, bytes)) {
-        g.status = L"シーンファイルを読めません: " + path;
-        return false;
-    }
-    const LoadResult r = parse_scene(bytes, loaded);
-    if (!r.ok) {
-        g.status = L"シーンファイルの形式が違います (" + from_utf8(r.error) + L"): " + path;
+// 「シーンデータ」の中身 → 編集中のシーン
+Scene scene_of_data(const std::string& data) {
+    std::string error;
+    Scene s = scene_from_item_data(data.c_str(), host_settings(), error);
+    if (!error.empty()) {
+        g.status = L"シーンデータを読めません (既定のシーンにしました): " + from_utf8(error);
         log_warn(L"[scene3d] " + g.status);
-        return false;
+    }
+    return s;
+}
+
+// オブジェクトのシーンを開く (data = そのオブジェクトの「シーンデータ」)
+void open_document(OBJECT_HANDLE object, const std::string& data) {
+    if (g.has_doc && g.object == object) {
+        if (data == g.loaded_data) return;
+        // 本体の Undo などで外から変わった: 読み直す (エディタの履歴は残す)
+        g.scene = scene_of_data(data);
+        g.committed = g.scene;
+        g.loaded_data = data;
+        g.request_shapes = true;
+        g.view_dirty = true;
+        return;
     }
     close_document();
-    g.has_doc = true;
-    g.path = path;
-    g.object = object;
-    g.scene = std::move(loaded);
-    g.committed = g.scene;
     g.status.clear();
-    for (const std::string& w : r.warnings) log_warn(L"[scene3d] " + from_utf8(w) + L": " + path);
-    SceneStore::instance().publish(g.path, std::make_shared<const Scene>(g.scene));
+    g.has_doc = true;
+    g.object = object;
+    g.scene = scene_of_data(data);
+    g.committed = g.scene;
+    g.loaded_data = data;
     select_first();
     g.has_look = false;
     refresh_look();
     g.request_shapes = true;
     g.view_dirty = true;
-    return true;
 }
 
-bool save_document() {
-    if (!g.has_doc) return false;
-    if (!write_file_atomic(g.path, write_scene(g.scene))) {
-        g.save_error = L"保存できませんでした";
-        log_warn(L"[scene3d] シーンファイルを保存できません: " + g.path);
-        return false;
+// 「シーンデータ」を書き換える (本体の Undo に積まれ、オブジェクトが描き直される)
+bool write_scene_data(const std::string& data) {
+    EDIT_HANDLE* edit = state().edit;
+    if (!edit || !edit->call_edit_section_param || !g.object) return false;
+    struct Param {
+        OBJECT_HANDLE object;
+        const std::string* data;
+        bool ok = false;
+        bool same = true;
+    } p{g.object, &data};
+    const bool called = edit->call_edit_section_param(&p, [](void* param, EDIT_SECTION* es) {
+        auto& q = *static_cast<Param*>(param);
+        EFFECT_HANDLE effect = es->find_effect ? es->find_effect(q.object, kFilterName) : nullptr;
+        if (!effect || !es->set_effect_item_value) return;
+        q.ok = es->set_effect_item_value(effect, kItemSceneData, q.data->c_str());
+        // 書いた値がそのまま読み戻せるか (文字列の項目の長さや文字の制限が分からないため確かめる)
+        if (q.ok && es->get_effect_item_value) {
+            const char* back = es->get_effect_item_value(effect, kItemSceneData);
+            q.same = back && *q.data == back;
+        }
+    });
+    if (called && p.ok && !p.same) {
+        log_warn(L"[scene3d] シーンデータが書いたとおりに保存されていません (長さ " + std::to_wstring(data.size()) +
+                 L" バイト)。この表示が出たら教えてください");
     }
-    g.save_error.clear();
-    return true;
+    return called && p.ok;
 }
 
-// 本体へ今の中身を渡す (live: ドラッグ中の途中経過。ファイルには保存しない)
+// 本体へ今の中身を渡す (live: ドラッグ中の途中経過。「シーンデータ」は書き換えない)
 void push_to_host(bool live) {
-    SceneStore::instance().publish(g.path, std::make_shared<const Scene>(g.scene));
-    if (!live) save_document();
-    const bool bumped = bump_host_revision();
-    if (live) return;
-    if (bumped) {
+    if (!g.object) return;
+    if (live) {
+        SceneStore::instance().publish(g.object, std::make_shared<const Scene>(g.scene));
+        bump_host_revision();
+        return;
+    }
+    const std::string data = write_scene_compact(g.scene);
+    const bool unchanged = data == g.loaded_data;
+    const bool had_live = SceneStore::instance().get(g.object).scene != nullptr;
+    const bool written = unchanged || write_scene_data(data);
+    if (written) {
+        g.loaded_data = data;
+        SceneStore::instance().release(g.object);
+        // 値は同じだがドラッグ中に途中のシーンを送っていた: 本体を項目の中身に戻して描き直させる
+        if (unchanged && had_live) bump_host_revision();
         g.status.clear();
     } else {
         g.status = g.edit_state == EDIT_HANDLE::EDIT_STATE_EDIT
@@ -394,45 +418,31 @@ void redo() {
     push_to_host(false);
 }
 
-// 選択中の「3Dシーン」オブジェクトに新しいシーンを作って結び付ける
-void create_scene_for_focus() {
-    if (!g.focus || !g.focus_is_ours) return;
-    std::wstring chosen;
-    if (!choose_save_path(g.hwnd, L"新しい3Dシーンの保存先", L"", L"scene.t3dscene", chosen)) return;
-    if (!create_scene_file(chosen, host_settings())) {
-        g.status = L"シーンファイルを作れません: " + chosen;
-        return;
-    }
-    EDIT_HANDLE* edit = state().edit;
-    struct Param {
-        OBJECT_HANDLE object;
-        std::string path;
-        bool ok = false;
-    } p{g.focus, u8(chosen)};
-    const bool called = edit && edit->call_edit_section_param &&
-                        edit->call_edit_section_param(&p, [](void* param, EDIT_SECTION* es) {
-                            auto& q = *static_cast<Param*>(param);
-                            EFFECT_HANDLE effect = es->find_effect ? es->find_effect(q.object, kFilterName) : nullptr;
-                            q.ok = effect && es->set_effect_item_value &&
-                                   es->set_effect_item_value(effect, kItemSceneFile, q.path.c_str());
-                        });
-    if (!called || !p.ok) {
-        g.status = L"オブジェクトのシーンファイルを書き換えられません (再生・出力中?)";
-        return;
-    }
-    open_document(chosen, g.focus);
-}
-
-// 選択中のオブジェクトが変わった・「エディタで開く」が押された: そのシーンを開く
+// 選択中のオブジェクトが変わった・「エディタで開く」が押された・本体で何か変わった: そのシーンを開く
 void follow_focus(bool forced, OBJECT_HANDLE forced_object) {
     refresh_focus();
-    if (forced && forced_object) {
+    if (forced && forced_object && forced_object != g.focus) {
+        // ボタンから: 選択がまだ移っていなくても、押されたオブジェクトを開く
         g.focus = forced_object;
         g.focus_is_ours = true;
+        g.focus_data.clear();
+        EDIT_HANDLE* edit = state().edit;
+        if (edit && edit->call_read_section_param) {
+            struct Param {
+                OBJECT_HANDLE object;
+                std::string data;
+            } p{forced_object, {}};
+            edit->call_read_section_param(&p, [](void* param, EDIT_SECTION* es) {
+                auto& q = *static_cast<Param*>(param);
+                EFFECT_HANDLE effect = es->find_effect ? es->find_effect(q.object, kFilterName) : nullptr;
+                if (effect && es->get_effect_item_value) {
+                    if (const char* v = es->get_effect_item_value(effect, kItemSceneData)) q.data = v;
+                }
+            });
+            g.focus_data = std::move(p.data);
+        }
     }
-    if (g.focus && g.focus_is_ours && !g.focus_path.empty()) {
-        open_document(g.focus_path, g.focus);
-    }
+    if (g.focus && g.focus_is_ours) open_document(g.focus, g.focus_data);
     request_frame();
 }
 
@@ -563,7 +573,6 @@ void render_view() {
     SceneRenderInput in;
     in.scene = &g.shown;
     in.owner = &g;
-    in.scene_dir = directory_of(g.path);
     in.quality = g.shown.render.preview;
     in.quality.ssaa = 1;  // エディタは表示の大きさで描くので、高品質の縮小はしない
     in.guard = text3d::win::StateGuard::Manual;  // 自前のデバイスなので軽い方で
@@ -798,13 +807,7 @@ void draw_environment_inspector() {
                     chosen)) {
                 return;
             }
-            // シーンと同じフォルダかその下なら相対パスで持つ (フォルダごと動かしても切れない)
-            const std::wstring dir = directory_of(g.path);
-            std::wstring stored = chosen;
-            if (!dir.empty() && normalize_path_key(chosen).rfind(normalize_path_key(dir) + L"\\", 0) == 0) {
-                stored = chosen.substr(dir.size() + 1);
-            }
-            g.scene.environment.file = u8(stored);
+            g.scene.environment.file = u8(chosen);  // シーンファイルが無いので絶対パスで持つ
             g.view_dirty = true;
             g.pending_commit = true;
         });
@@ -984,8 +987,6 @@ void draw_toolbar() {
         ImGui::Checkbox("ドラッグ中も本体に反映", &g.live_update);
         ImGui::SetItemTooltip("オフ: 離したときに本体へ反映 (軽い)。オン: ドラッグ中も 0.15 秒ごとに反映");
         ImGui::SameLine();
-        ImGui::TextDisabled("%s%s", u8(file_name_of(g.path)).c_str(), g.save_error.empty() ? "" : " (保存できませんでした)");
-        ImGui::SameLine();
         ImGui::TextDisabled("| 視点 %.1fms 形 %.1fms", g.view_ms, g.worker ? g.worker->last_build_ms() : 0.0);
         if (g.worker && !g.worker->idle()) {
             ImGui::SameLine();
@@ -999,17 +1000,7 @@ void draw_toolbar() {
 void draw_no_document() {
     ImGui::TextWrapped("「3Dシーン」オブジェクトを選ぶと、そのシーンを編集できます。");
     ImGui::Spacing();
-    if (g.focus && g.focus_is_ours) {
-        if (g.focus_path.empty()) {
-            ImGui::TextWrapped("選択中のオブジェクトにはシーンファイルがありません。");
-            if (ImGui::Button("新しいシーンを作る...")) later(create_scene_for_focus);
-        } else {
-            ImGui::TextWrapped("シーンファイルを開けません: %s", u8(g.focus_path).c_str());
-            if (ImGui::Button("もう一度読む")) later([] { follow_focus(false, nullptr); });
-        }
-    } else {
-        ImGui::TextDisabled("本体でメディアオブジェクト「3Dシーン」を追加し、「エディタで開く」を押してください。");
-    }
+    ImGui::TextDisabled("本体でメディアオブジェクト「3Dシーン」を追加して選ぶか、「エディタで開く」を押してください。");
 }
 
 void draw_ui() {
@@ -1274,7 +1265,7 @@ void editor_shutdown() {
         ImGui::DestroyContext();
         g.imgui_ready = false;
     }
-    if (g.has_doc) SceneStore::instance().release(g.path);
+    if (g.has_doc && g.object) SceneStore::instance().release(g.object);
     g.renderer.reset();
     g.view_srv.Reset();
     g.view_tex.Reset();

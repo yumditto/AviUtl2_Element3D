@@ -14,7 +14,8 @@
 namespace scene3d::plugin {
 
 // メディアオブジェクトの設定項目の名前 (エディタからも読み書きする)
-inline constexpr wchar_t kItemSceneFile[] = L"シーンファイル";
+// シーン (カメラ・環境・効果など。文字以外) を 1 行の JSON で入れる見えない項目
+inline constexpr wchar_t kItemSceneData[] = L"シーンデータ";
 inline constexpr wchar_t kItemInternal[] = L"内部データ";
 
 // 汎用データ項目「内部データ」の中身。エディタが revision を変えると、本体がこのオブジェクトを描き直す
@@ -45,7 +46,8 @@ void publish_text_look(OBJECT_HANDLE object, const TextLook& look);
 bool find_text_look(OBJECT_HANDLE object, TextLook& out, std::uint64_t& version);
 void forget_text_look(OBJECT_HANDLE object);
 
-// 新しいシーンを path に作る (文字を置かないシーン: カメラ 1 台・スタジオの環境)。失敗なら false
-bool create_scene_file(const std::wstring& path, const Settings& settings);
+// 「シーンデータ」の中身 → シーン。空なら文字を置かないシーン (大きさ等は fallback)。
+// 読めなければ error に理由を入れ、文字を置かないシーンを返す
+Scene scene_from_item_data(const char* data, const Settings& fallback, std::string& error);
 
 }  // namespace scene3d::plugin

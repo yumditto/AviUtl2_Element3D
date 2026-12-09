@@ -64,9 +64,16 @@ void forget_text_look(OBJECT_HANDLE object) {
     g_looks.erase(object);
 }
 
-bool create_scene_file(const std::wstring& path, const Settings& settings) {
-    const Scene scene = make_default_stage(settings);
-    return write_file_atomic(path, write_scene(scene));
+Scene scene_from_item_data(const char* data, const Settings& fallback, std::string& error) {
+    error.clear();
+    if (!data || !*data) return make_default_stage(fallback);
+    Scene s;
+    const LoadResult r = parse_scene(data, s);
+    if (!r.ok) {
+        error = r.error;
+        return make_default_stage(fallback);
+    }
+    return s;
 }
 
 }  // namespace scene3d::plugin
