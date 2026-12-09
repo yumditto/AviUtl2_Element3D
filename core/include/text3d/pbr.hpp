@@ -1,0 +1,130 @@
+#pragma once
+// 3Dテキスト コア: 金属の質感 (PBR のメタリック・ラフネス方式) の材質と反射の計算式
+//
+// B方式のシェーダ (plugin/bcommon/shaders/scene.hlsl) はここの式をそのまま HLSL に写したもの。
+// CPU の試し描き (tools/preview) と単体テストもこの実装を使うので、式を変えるときは両方を揃える。
+//
+// 色はすべてリニア (ガンマをかける前) の値。
+#include <array>
+#include <cstdint>
+
+#include "text3d/math.hpp"
+#include "text3d/mesh.hpp"
+
+namespace text3d {
+
+struct PbrMaterial {
+    Vec3 base_color{1.0f, 1.0f, 1.0f};  // 金属では反射の色、非金属では拡散色 (リニア)
+    float metallic = 1.0f;              // 0 = 非金属 (プラスチックなど), 1 = 金属
+    float roughness = 0.25f;            // 0 = 鏡, 1 = つや消し
+    Vec3 emission{0.0f, 0.0f, 0.0f};    // 自分で光る明るさ (リニア HDR)。ネオンの縁など。ブルームでにじむ
+    // ---- クリスタル (透ける非金属) ----
+    float transmission = 0.0f;  // 0 = 透けない, 1 = 拡散の代わりにすべて中を通る (base_color が通る光の色)
+    float ior = 1.5f;           // 屈折率。非金属の F0 = ((ior-1)/(ior+1))^2 (1.5 で 4%)
+    float dispersion = 0.0f;    // 分散 (虹色のにじみ)。赤は ior - dispersion、青は ior + dispersion で屈折させる
+    // 透けて見える割合 (0〜1)。中を通る光のうちこの割合は、環境の代わりに後ろの映像 (出力の透明部分) を見せる。
+    // 出力のαが 1 - transmission × (1 - フレネル) × see_through になる (surface_coverage)
+    float see_through = 0.0f;
+    // ---- 虹色の映り込み (薄膜干渉。表面に薄い透明な膜があるときの、見る角度で変わる色) ----
+    float iridescence = 0.0f;       // 0 = なし, 1 = 映り込みの色を膜の色にする
+    float film_thickness = 400.0f;  // 膜の厚さ (nm)。厚さと見る角度で色が決まる
+};
+
+// 薄膜干渉の反射の色 (cos_i = 法線と視線の cos)。膜 (屈折率 kFilmIor) の表と、下の面 (振幅反射率 kFilmBaseAmplitude) で
+// 反射した光が、厚さと角度で決まる波長ごとに強め合う・弱め合う。赤 650nm・緑 532nm・青 450nm の 3 波長で計算し、
+// 明るさの平均が base_f0 の明るさになるよう合わせ、彩度を kFilmSaturation 倍にする (材質の明るさは変えない)
+inline constexpr float kFilmIor = 1.8f;
+inline constexpr float kFilmBaseAmplitude = 0.7f;
+inline constexpr float kFilmSaturation = 1.4f;
+Vec3 thin_film_reflectance(float cos_i, float thickness_nm, Vec3 base_f0);
+// m.iridescence に応じて F0 を膜の色へ近づける (shade_surface が使う)
+Vec3 iridescent_f0(const PbrMaterial& m, float n_dot_v);
+
+// 正面から見たときの反射率 F0。非金属は屈折率から (1.5 で 4%)、金属は base_color
+Vec3 specular_f0(const PbrMaterial& m);
+// 屈折率 ior の非金属の F0
+float dielectric_f0(float ior);
+// 拡散の色。金属と、透ける (transmission) 分は拡散しないので 0
+Vec3 diffuse_color(const PbrMaterial& m);
+// 表面から中へ屈折する向き (v は表面から視点へ、n は外向き。どちらも単位ベクトル)。
+// eta = 1 / 屈折率。全反射は外から入るときには起きない
+Vec3 refract_into(Vec3 v, Vec3 n, float eta);
+// クリスタルの、中を通る光の分け方。n・v は単位ベクトル (n は視点側へ向けたもの)
+//   bend: 屈折で曲がる大きさ (中へ屈折した向きと視線の差の長さ)。大きく曲がる面 (ベベルなど) ほど
+//         後ろの映像はまっすぐ見えないので、透けて見える割合を減らす
+//         (bend が kCrystalBendStart〜kCrystalBendFull で 1 → 0 へ滑らかに)
+//   env_weight: 屈折した向きの環境を足す重み、coverage: 出力のα (覆う割合。透けない材質は 1)
+struct TransmissionTerms {
+    float env_weight = 0.0f;
+    float coverage = 1.0f;
+};
+inline constexpr float kCrystalBendStart = 0.12f;
+inline constexpr float kCrystalBendFull = 0.35f;
+TransmissionTerms transmission_terms(const PbrMaterial& m, Vec3 n, Vec3 v);
+inline float surface_coverage(const PbrMaterial& m, Vec3 n, Vec3 v) { return transmission_terms(m, n, v).coverage; }
+
+// 質感のプリセット。値は代表的な実測値 (金属の F0) をもとにした目安
+enum class MaterialPreset : std::uint8_t {
+    Gold = 0,
+    Silver,
+    Copper,
+    Chrome,
+    RedMetal,     // 赤のメタリック (遊技文字の赤メタ)
+    BlueMetal,
+    GreenMetal,
+    PinkGold,
+    WhitePlastic,
+    BlackPlastic,
+    Crystal,      // クリスタル (透明、屈折率 1.55、弱い分散)
+    Diamond,      // ダイヤ (透明、屈折率 2.42、強い分散)
+    Count,
+};
+constexpr int kMaterialPresetCount = static_cast<int>(MaterialPreset::Count);
+
+PbrMaterial preset_material(MaterialPreset preset);
+
+// 面の種類ごとの材質。前面側・背面側のベベルは共通
+struct FaceMaterials {
+    PbrMaterial front;
+    PbrMaterial bevel;
+    PbrMaterial side;
+    PbrMaterial back;
+};
+const PbrMaterial& face_material(const FaceMaterials& m, FaceId face);
+// GPU の定数バッファに並べる順 (0 前面, 1 ベベル, 2 側面, 3 背面)
+int face_material_slot(FaceGroup group);
+
+// 4 面とも同じ材質
+FaceMaterials uniform_face_materials(const PbrMaterial& m);
+
+// 色を掛けた材質 (tint はリニアの色。白なら元のまま)。縁取りの「色」に使う
+PbrMaterial tinted(const PbrMaterial& m, Vec3 tint);
+
+// 文字と縁取り (FaceId::layer) ごとの材質
+struct MeshMaterials {
+    FaceMaterials text;
+    std::array<FaceMaterials, kMaxBorderLayers> borders{};
+};
+// layer が範囲外なら一番外側の縁のものを使う
+const PbrMaterial& mesh_material(const MeshMaterials& m, FaceId face);
+// GPU の定数バッファに並べる順: layer * 4 + face_material_slot(group)
+inline constexpr int kMeshMaterialSlots = (kMaxBorderLayers + 1) * 4;
+int mesh_material_slot(FaceId face);
+
+// ---- 反射の式 ----
+
+// GGX (Trowbridge-Reitz) の法線分布。a = roughness^2
+float ggx_distribution(float n_dot_h, float roughness);
+
+// 環境の映り込みの強さ (split-sum 近似の後半)。Karis "Physically Based Shading on Mobile" (2014) の近似式。
+// F0 と粗さと視線の角度から、反射のフレネルと粗さによる減衰をまとめて返す
+Vec3 env_brdf_approx(Vec3 f0, float roughness, float n_dot_v);
+
+// ACES のトーンマップ (Narkowicz 2015 の近似)。HDR → 0〜1
+Vec3 tonemap_aces(Vec3 c);
+
+float srgb_to_linear(float c);
+float linear_to_srgb(float c);
+Vec3 srgb_to_linear(Vec3 c);
+
+}  // namespace text3d

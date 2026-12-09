@@ -1,0 +1,98 @@
+#pragma once
+// 3Dテキスト コア: 文字列から押し出し済みの 3D メッシュを作る
+//
+// 字形の取得 (DirectWrite など) は GlyphSource として外から渡す。コアは Windows に依存しない
+#include <array>
+#include <cstddef>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+#include "text3d/border.hpp"
+#include "text3d/extrude.hpp"
+#include "text3d/layout.hpp"
+#include "text3d/outline.hpp"
+
+namespace text3d {
+
+struct GlyphData {
+    float advance = 0.0f;  // 文字送り (px)
+    Outline outline;       // ベースライン左端が原点のアウトライン (px)。空白なら空
+};
+
+// 字形の供給元。プラグイン層で DirectWrite を使って実装する
+class GlyphSource {
+public:
+    virtual ~GlyphSource() = default;
+    virtual FontMetrics metrics() = 0;
+    // 戻り値は次に glyph() を呼ぶまで有効であればよい。
+    // 未対応の文字でも nullptr は返さず、代わりの字形 (フォールバック先や .notdef) を返すこと
+    virtual const GlyphData& glyph(char32_t code_point) = 0;
+};
+
+struct TextMeshParams {
+    LayoutParams layout;
+    ExtrudeParams extrude;
+    BorderParams borders;  // 縁取り。layers が空なら作らない
+    // 縁取りを文字ごとに作り、各文字 (glyphs[i]) に含める (文字アニメで文字と一緒に動かすため)。
+    // false なら全文字でつながった 1 つの形 (borders)。
+    // 文字ごとのときは隣の文字の縁と面が重なってちらつかないよう、奇数番目の文字の縁を kGlyphBorderParityGap だけ奥へずらす
+    bool borders_per_glyph = false;
+};
+
+inline constexpr float kGlyphBorderParityGap = 0.25f;
+
+struct TextMesh {
+    // 形のある文字だけ (空白などは含まない)。center は文字そのもの (縁取りを除く) の中心
+    std::vector<ExtrudedGlyph> glyphs;
+    // 縁取り (内側から順、全文字でつながった 1 つの形)。頂点の face.layer に縁の番号 (1〜) が入る。
+    // painter_order() (カメラなしの A方式) は縁取りを扱わない
+    std::vector<ExtrudedGlyph> borders;
+    Bounds bounds;                      // 全頂点の外接直方体。空なら 0
+    Bounds letters_bounds;              // 文字だけ (縁取りを除く) の外接直方体。グラデーションの「文字列全体」に使う
+    // 側面 (FaceGroup::Side) の奥行きの範囲 (z の最小, 最大)。[0] = 文字、[1〜] = 縁取り。側面が無ければ (0, 0)。
+    // 側面の溝 (side_groove.hpp) の位置を決めるのに使う
+    std::array<Vec2, kMaxBorderLayers + 1> side_z{};
+    // 縁ごと ([0] = 文字、[1〜] = 縁取り) の全頂点の外接直方体。頂点が無ければ 0。
+    // 縁取りのグラデーション (gradient.hpp の GradientSet) の範囲に使う
+    std::array<Bounds, kMaxBorderLayers + 1> layer_bounds{};
+    TextLayout layout;
+    std::size_t triangle_count = 0;
+    std::size_t failed_glyphs = 0;      // アウトラインはあるのに三角形分割できなかった文字の数
+
+    bool empty() const { return glyphs.empty() && borders.empty(); }
+};
+
+// build_text_mesh() の作り置き。プラグインで項目を動かすたびに作り直すとき、変わっていない部分を使い回す:
+//   - 文字ごとの三角形分割・ベベルの 2D: アウトライン (全点) とベベルの形/幅/段数/角の角度が同じなら前回のもの
+//     (ベベルの深さ・奥行きは押し出しだけなので、2D は作り直さない)
+//   - 縁取り: BorderBuildCache (変わった縁とその外側だけ作り直す)
+// 比べるのは値そのものなので、結果は作り置きなしと同じ。直近の文字列で使った文字だけ残す
+struct TextMeshCache {
+    struct Glyph {
+        Outline outline;
+        bool has_shape = false;
+        FlatShape shape;
+        bool has_bevel = false;
+        BevelParams bevel_params;  // bevel を作ったときの値 (深さは見ない)
+        float smooth_angle_deg = 0.0f;
+        BevelShape bevel;
+        BorderBuildCache borders;  // 文字ごとの縁取り (borders_per_glyph のとき)
+    };
+    std::unordered_map<char32_t, Glyph> glyphs;
+    BorderBuildCache borders;  // 全文字でつながった縁取り
+    // 直近の build_text_mesh() で作り直した文字の数 (三角形分割・ベベルの 2D。テスト・ログ用)
+    int rebuilt_shapes = 0;
+    int rebuilt_bevels = 0;
+};
+
+// 頂点に「動かす前の位置」(rest) と文字の外接矩形を付け、letters_bounds を求める (build_text_mesh() が最後に呼ぶ)
+void stamp_rest_positions(TextMesh& mesh);
+// cache を渡すと前回から変わっていない部分を使い回す (結果は渡さないときと同じ)
+TextMesh build_text_mesh(std::u32string_view text, GlyphSource& source, const TextMeshParams& params,
+                         TextMeshCache* cache = nullptr);
+
+// すべての三角形を文字順 (各文字は側面 → キャップ、最後に縁取り) に連結する (深度テストで描く場合用)
+TriangleList concat_triangles(const TextMesh& mesh);
+
+}  // namespace text3d

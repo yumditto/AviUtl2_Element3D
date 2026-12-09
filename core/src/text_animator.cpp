@@ -1,0 +1,374 @@
+#include "text3d/text_animator.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <numeric>
+
+#include "text3d/text_mesh.hpp"
+
+namespace text3d {
+
+namespace {
+
+constexpr float kPi = 3.14159265358979f;
+
+bool is_space(char32_t c) { return c == U' ' || c == U'\t' || c == U'　' || c == U' '; }
+bool is_newline(char32_t c) { return c == U'\n' || c == U'\r'; }
+
+// 環境によらず同じ並びになる乱数 (xorshift32)。std::shuffle の結果は実装ごとに違うため使わない
+std::uint32_t next_random(std::uint32_t& state) {
+    std::uint32_t x = state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    state = x;
+    return x;
+}
+
+float bounce_out(float t) {
+    constexpr float n1 = 7.5625f;
+    constexpr float d1 = 2.75f;
+    if (t < 1.0f / d1) return n1 * t * t;
+    if (t < 2.0f / d1) {
+        t -= 1.5f / d1;
+        return n1 * t * t + 0.75f;
+    }
+    if (t < 2.5f / d1) {
+        t -= 2.25f / d1;
+        return n1 * t * t + 0.9375f;
+    }
+    t -= 2.625f / d1;
+    return n1 * t * t + 0.984375f;
+}
+
+float finite_or(float v, float fallback) { return std::isfinite(v) ? v : fallback; }
+
+}  // namespace
+
+float apply_easing(Easing easing, float t) {
+    t = std::clamp(finite_or(t, 0.0f), 0.0f, 1.0f);
+    switch (easing) {
+        case Easing::Linear:
+            return t;
+        case Easing::EaseIn:
+            return t * t * t;
+        case Easing::EaseOut: {
+            const float u = 1.0f - t;
+            return 1.0f - u * u * u;
+        }
+        case Easing::EaseInOut: {
+            if (t < 0.5f) return 4.0f * t * t * t;
+            const float u = -2.0f * t + 2.0f;
+            return 1.0f - u * u * u * 0.5f;
+        }
+        case Easing::BackOut: {
+            constexpr float c1 = 1.70158f;
+            constexpr float c3 = c1 + 1.0f;
+            const float u = t - 1.0f;
+            return 1.0f + c3 * u * u * u + c1 * u * u;
+        }
+        case Easing::ElasticOut: {
+            if (t <= 0.0f) return 0.0f;
+            if (t >= 1.0f) return 1.0f;
+            constexpr float c4 = 2.0f * kPi / 3.0f;
+            return std::pow(2.0f, -10.0f * t) * std::sin((t * 10.0f - 0.75f) * c4) + 1.0f;
+        }
+        case Easing::BounceOut:
+            return bounce_out(t);
+        case Easing::Custom:
+            break;  // 折れ線は apply_curve() で引く
+    }
+    return t;
+}
+
+float apply_curve(const TextAnimParams& params, float t) {
+    if (params.easing != Easing::Custom) return apply_easing(params.easing, t);
+    t = std::clamp(finite_or(t, 0.0f), 0.0f, 1.0f);
+    const auto& c = params.custom_curve;
+    if (c.size() < 2) return t;
+    const float x = t * static_cast<float>(c.size() - 1);
+    const std::size_t i = std::min(static_cast<std::size_t>(x), c.size() - 2);
+    const float f = x - static_cast<float>(i);
+    return c[i] + (c[i + 1] - c[i]) * f;
+}
+
+std::vector<float> normalize_custom_curve(const std::vector<float>& samples) {
+    if (samples.size() < 2) return {};
+    const float a = samples.front();
+    const float range = samples.back() - a;
+    if (!std::isfinite(range) || std::abs(range) < 1e-4f) return {};
+    std::vector<float> out;
+    out.reserve(samples.size());
+    for (float v : samples) out.push_back(std::isfinite(v) ? (v - a) / range : 0.0f);
+    out.front() = 0.0f;
+    out.back() = 1.0f;
+    return out;
+}
+
+bool anim_progress_from_time(double duration, double offset, double time, double total_time, AnimDirection& direction,
+                             float& progress) {
+    if (!std::isfinite(duration) || std::abs(duration) < 1e-4) return false;
+    if (!std::isfinite(offset)) offset = 0.0;
+    if (duration > 0.0) {
+        direction = AnimDirection::In;
+        progress = static_cast<float>(std::clamp((time - offset) / duration, 0.0, 1.0));
+    } else {
+        direction = AnimDirection::Out;
+        const double length = -duration;
+        const double start = total_time - offset - length;
+        progress = static_cast<float>(std::clamp((time - start) / length, 0.0, 1.0));
+    }
+    return true;
+}
+
+std::vector<int> assign_anim_units(std::u32string_view text, const std::vector<std::size_t>& text_indices, AnimUnit unit,
+                                   int& count) {
+    std::vector<int> out(text_indices.size(), -1);
+    count = 0;
+    if (text_indices.empty()) return out;
+
+    // 文字の位置ごとに、単語・行の番号を先に数える
+    std::vector<int> word_of(text.size(), -1);
+    std::vector<int> line_of(text.size(), 0);
+    int word = -1;
+    int line = 0;
+    bool in_word = false;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char32_t c = text[i];
+        if (is_newline(c)) {
+            // \r\n は 1 つの改行
+            if (!(c == U'\n' && i > 0 && text[i - 1] == U'\r')) ++line;
+            in_word = false;
+            line_of[i] = line;
+            continue;
+        }
+        line_of[i] = line;
+        if (is_space(c)) {
+            in_word = false;
+            continue;
+        }
+        if (!in_word) {
+            ++word;
+            in_word = true;
+        }
+        word_of[i] = word;
+    }
+
+    switch (unit) {
+        case AnimUnit::Whole:
+            std::fill(out.begin(), out.end(), 0);
+            count = 1;
+            break;
+        case AnimUnit::Characters:
+            for (std::size_t k = 0; k < out.size(); ++k) out[k] = static_cast<int>(k);
+            count = static_cast<int>(out.size());
+            break;
+        case AnimUnit::CharactersExcludingSpaces:
+            for (std::size_t k = 0; k < out.size(); ++k) {
+                const std::size_t i = text_indices[k];
+                if (i < text.size() && is_space(text[i])) continue;
+                out[k] = count++;
+            }
+            break;
+        case AnimUnit::Words: {
+            // 使われている単語の番号を 0 から詰め直す
+            std::vector<int> remap(static_cast<std::size_t>(word + 1), -1);
+            for (std::size_t k = 0; k < out.size(); ++k) {
+                const std::size_t i = text_indices[k];
+                if (i >= text.size() || word_of[i] < 0) continue;
+                int& r = remap[static_cast<std::size_t>(word_of[i])];
+                if (r < 0) r = count++;
+                out[k] = r;
+            }
+            break;
+        }
+        case AnimUnit::Lines: {
+            std::vector<int> remap(static_cast<std::size_t>(line + 1), -1);
+            for (std::size_t k = 0; k < out.size(); ++k) {
+                const std::size_t i = text_indices[k];
+                if (i >= text.size()) continue;
+                int& r = remap[static_cast<std::size_t>(line_of[i])];
+                if (r < 0) r = count++;
+                out[k] = r;
+            }
+            break;
+        }
+    }
+    return out;
+}
+
+std::vector<int> anim_unit_ranks(int count, AnimOrder order, std::uint32_t seed) {
+    const std::size_t n = static_cast<std::size_t>(std::max(count, 0));
+    std::vector<int> units(n);  // units[rank] = 単位
+    std::iota(units.begin(), units.end(), 0);
+    switch (order) {
+        case AnimOrder::Forward:
+            break;
+        case AnimOrder::Reverse:
+            std::reverse(units.begin(), units.end());
+            break;
+        case AnimOrder::Random: {
+            std::uint32_t state = seed == 0 ? 0x9E3779B9u : seed;
+            for (int k = 0; k < 4; ++k) next_random(state);
+            for (std::size_t i = n; i > 1; --i) {
+                const std::size_t j = next_random(state) % i;
+                std::swap(units[i - 1], units[j]);
+            }
+            break;
+        }
+        case AnimOrder::CenterOut:
+        case AnimOrder::OutsideIn: {
+            const float mid = (static_cast<float>(n) - 1.0f) * 0.5f;
+            const bool outward = order == AnimOrder::CenterOut;
+            std::stable_sort(units.begin(), units.end(), [&](int a, int b) {
+                const float da = std::abs(static_cast<float>(a) - mid);
+                const float db = std::abs(static_cast<float>(b) - mid);
+                return outward ? da < db : da > db;
+            });
+            break;
+        }
+    }
+    std::vector<int> rank(n);
+    for (std::size_t r = 0; r < n; ++r) rank[static_cast<std::size_t>(units[r])] = static_cast<int>(r);
+    return rank;
+}
+
+float anim_unit_weight(int rank, int count, float progress, const TextAnimParams& params) {
+    const int n = std::max(count, 1);
+    const float overlap = std::clamp(finite_or(params.overlap, 1.0f), 0.0f, 1.0f);
+    const float p = std::clamp(finite_or(progress, 0.0f), 0.0f, 1.0f);
+    const float d = 1.0f / (1.0f + static_cast<float>(n - 1) * (1.0f - overlap));
+    const float start = static_cast<float>(std::clamp(rank, 0, n - 1)) * d * (1.0f - overlap);
+    const float t = std::clamp((p - start) / d, 0.0f, 1.0f);
+    const float e = apply_curve(params, t);
+    return params.direction == AnimDirection::In ? 1.0f - e : e;
+}
+
+GlyphPose make_glyph_pose(const AnimTransform& tr, float weight, Vec3 center) {
+    GlyphPose pose;
+    pose.anchor = center + tr.pivot;
+    if (!std::isfinite(weight) || weight == 0.0f) return pose;
+    const Vec3 rot = tr.rotation_deg * weight;
+    const Vec3 s{1.0f + (finite_or(tr.scale.x, 1.0f) - 1.0f) * weight, 1.0f + (finite_or(tr.scale.y, 1.0f) - 1.0f) * weight,
+                 1.0f + (finite_or(tr.scale.z, 1.0f) - 1.0f) * weight};
+    const Mat3 r = rotation_xyz(rot.x, rot.y, rot.z);
+    Mat3 sm;
+    Mat3 inv;
+    const auto safe_inv = [](float v) {
+        constexpr float kMin = 1e-4f;
+        if (std::abs(v) < kMin) v = v < 0.0f ? -kMin : kMin;
+        return 1.0f / v;
+    };
+    sm.m[0][0] = s.x;
+    sm.m[1][1] = s.y;
+    sm.m[2][2] = s.z;
+    inv.m[0][0] = safe_inv(s.x);
+    inv.m[1][1] = safe_inv(s.y);
+    inv.m[2][2] = safe_inv(s.z);
+    pose.linear = r * sm;
+    pose.normal = r * inv;
+    pose.offset = tr.position * weight;
+    pose.opacity = std::clamp(1.0f + (finite_or(tr.opacity, 1.0f) - 1.0f) * weight, 0.0f, 1.0f);
+    pose.identity = false;
+    return pose;
+}
+
+void apply_glyph_pose(TriangleList& tris, const GlyphPose& pose) {
+    if (pose.identity) return;
+    for (auto& v : tris) {
+        v.pos = pose.linear * (v.pos - pose.anchor) + pose.anchor + pose.offset;
+        v.normal = normalize(pose.normal * v.normal);
+    }
+}
+
+namespace {
+
+// 文字ごとの変形 (mesh.glyphs と同じ並び)
+std::vector<GlyphPose> glyph_poses(const TextMesh& mesh, std::u32string_view text, const TextAnimParams& params,
+                                   float progress) {
+    std::vector<std::size_t> indices;
+    indices.reserve(mesh.glyphs.size());
+    for (const auto& g : mesh.glyphs) indices.push_back(g.text_index);
+    int count = 0;
+    const std::vector<int> units = assign_anim_units(text, indices, params.unit, count);
+    const std::vector<int> ranks = anim_unit_ranks(count, params.order, params.seed);
+    std::vector<GlyphPose> poses;
+    poses.reserve(mesh.glyphs.size());
+    for (std::size_t i = 0; i < mesh.glyphs.size(); ++i) {
+        const int unit = units[i];
+        const float w = unit < 0 ? 0.0f : anim_unit_weight(ranks[static_cast<std::size_t>(unit)], count, progress, params);
+        poses.push_back(make_glyph_pose(params.transform, w, mesh.glyphs[i].center));
+    }
+    return poses;
+}
+
+void append_posed(TriangleList& out, TriangleList& tmp, const ExtrudedGlyph& g, const GlyphPose& pose) {
+    tmp.assign(g.walls.begin(), g.walls.end());
+    tmp.insert(tmp.end(), g.caps.begin(), g.caps.end());
+    apply_glyph_pose(tmp, pose);
+    out.insert(out.end(), tmp.begin(), tmp.end());
+}
+
+void append_rest(TriangleList& out, const ExtrudedGlyph& g) {
+    out.insert(out.end(), g.walls.begin(), g.walls.end());
+    out.insert(out.end(), g.caps.begin(), g.caps.end());
+}
+
+std::size_t total_vertices(const TextMesh& mesh) {
+    std::size_t total = 0;
+    for (const auto& g : mesh.glyphs) total += g.walls.size() + g.caps.size();
+    for (const auto& g : mesh.borders) total += g.walls.size() + g.caps.size();
+    return total;
+}
+
+Vec3 posed_point(const GlyphPose& pose, Vec3 p) {
+    if (pose.identity) return p;
+    return pose.linear * (p - pose.anchor) + pose.anchor + pose.offset;
+}
+
+}  // namespace
+
+TriangleList animate_text_mesh(const TextMesh& mesh, std::u32string_view text, const TextAnimParams& params,
+                               float progress, std::vector<float>* opacities) {
+    const std::vector<GlyphPose> poses = glyph_poses(mesh, text, params, progress);
+    TriangleList out;
+    out.reserve(total_vertices(mesh));
+    if (opacities) opacities->assign(mesh.glyphs.size(), 1.0f);
+    TriangleList tmp;
+    for (std::size_t i = 0; i < mesh.glyphs.size(); ++i) {
+        if (opacities) (*opacities)[i] = poses[i].opacity;
+        append_posed(out, tmp, mesh.glyphs[i], poses[i]);
+    }
+    for (const auto& g : mesh.borders) append_rest(out, g);
+    return out;
+}
+
+AnimatedTextMesh animate_text_mesh_layered(const TextMesh& mesh, std::u32string_view text, const TextAnimParams& params,
+                                           float progress) {
+    const std::vector<GlyphPose> poses = glyph_poses(mesh, text, params, progress);
+    AnimatedTextMesh out;
+    out.triangles.reserve(total_vertices(mesh));
+    TriangleList tmp;
+    // 1. 不透明な文字と、つながった縁取り
+    for (std::size_t i = 0; i < mesh.glyphs.size(); ++i) {
+        if (poses[i].opacity >= 1.0f - kOpacityEpsilon) append_posed(out.triangles, tmp, mesh.glyphs[i], poses[i]);
+    }
+    for (const auto& g : mesh.borders) append_rest(out.triangles, g);
+    out.opaque_count = out.triangles.size();
+    // 2. 半透明の文字 (文字ごとの範囲)
+    for (std::size_t i = 0; i < mesh.glyphs.size(); ++i) {
+        const GlyphPose& pose = poses[i];
+        if (pose.opacity >= 1.0f - kOpacityEpsilon || pose.opacity <= kOpacityEpsilon) continue;
+        TranslucentGlyph tg;
+        tg.first = out.triangles.size();
+        append_posed(out.triangles, tmp, mesh.glyphs[i], pose);
+        tg.count = out.triangles.size() - tg.first;
+        if (tg.count == 0) continue;
+        tg.opacity = pose.opacity;
+        tg.center = posed_point(pose, mesh.glyphs[i].center);
+        out.translucent.push_back(tg);
+    }
+    return out;
+}
+
+}  // namespace text3d

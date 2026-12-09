@@ -1,0 +1,33 @@
+# AviUtl2 プラグイン層 (Windows 専用)。ロジックは core に置き、ここは薄く保つ
+
+set(SCENE3D_SDK_INCLUDE_DIR ${PROJECT_SOURCE_DIR}/third_party/aviutl2_sdk_mirror/include/aviutl2_sdk)
+if(NOT EXISTS ${SCENE3D_SDK_INCLUDE_DIR}/filter2.h)
+  message(FATAL_ERROR "AviUtl2 SDK が見つかりません。'git submodule update --init' を実行してください")
+endif()
+
+add_library(aviutl2_sdk INTERFACE)
+target_include_directories(aviutl2_sdk SYSTEM INTERFACE ${SCENE3D_SDK_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/common)
+target_compile_definitions(aviutl2_sdk INTERFACE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+
+# プラグイン DLL を作る (suffix: .auf2 = フィルタ, .aux2 = 汎用, .mod2 = スクリプトモジュール)。
+# 種別ごとの責務は混ぜない (メディアオブジェクトとエディタ窓は同じ .aux2 に同居させる設計)
+function(scene3d_add_plugin target suffix)
+  add_library(${target} SHARED ${ARGN})
+  set_target_properties(${target} PROPERTIES PREFIX "" SUFFIX ${suffix})
+  target_link_libraries(${target} PRIVATE aviutl2_sdk text3d::core)
+  scene3d_configure_target(${target})
+  if(MINGW)
+    # MinGW ランタイム DLL に依存しないよう静的リンク (コンパイル確認用。配布物は MSVC でビルド)
+    target_link_options(${target} PRIVATE -static -static-libgcc -static-libstdc++)
+  endif()
+endfunction()
+
+function(scene3d_add_aux2 target)
+  scene3d_add_plugin(${target} ".aux2" ${ARGN})
+endfunction()
+
+# 固定した版の SDK ヘッダが今のコンパイラ設定 (/W4 /permissive- /utf-8 /WX) で通るかの確認。
+# 本物のプラグイン (.aux2) は S1 で足す
+add_library(scene3d_sdk_check STATIC sdk_check/sdk_check.cpp)
+target_link_libraries(scene3d_sdk_check PRIVATE aviutl2_sdk text3d::core)
+scene3d_configure_target(scene3d_sdk_check)

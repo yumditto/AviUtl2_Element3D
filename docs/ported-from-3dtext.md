@@ -1,0 +1,39 @@
+# 3Dtext から引き継いだ部品
+
+前身の [yumditto/3Dtext](https://github.com/yumditto/3Dtext) から、形づくりと描画の計算 (core) をそのまま移しています。
+3Dtext 側は凍結中で不具合修正だけ入るため、直したらこちらにも同じ修正を移します。
+
+- 取り込み元: `yumditto/3Dtext` の `main`、コミット `f72fa89d9c3d3a6271caa7d7549df6d06bf22e8a` (v0.25.0 + シェーダ修正)
+- 名前空間・ヘッダの置き場所 (`text3d::`, `core/include/text3d/`) は 3Dtext と同じにしています。
+  ファイルの中身を揃えておくと、3Dtext 側の修正を差分のまま持ってこられるためです。
+  新しく書く部品 (シーン・キーフレームなど) は別の名前空間に置きます。
+
+## 移したもの
+
+| 部品 | ファイル (`core/`) |
+|---|---|
+| 文字の形 | outline, layout, tessellate, extrude, bevel, border, side_groove, text_mesh, mesh, parallel |
+| 文字ごとの質感・文字アニメ | letter_material, text_animator |
+| 質感の計算 | pbr, material, lighting, gradient, surface_pattern, iridescence, text_glow, shine, environment, half |
+| 後処理 | bloom, ambient_occlusion, depth_of_field, drop_shadow, supersample |
+| カメラと行列 | camera, math |
+| プリセットの読み書き | preset_file |
+
+同梱ライブラリ (`third_party/`): libtess2, Clipper2 2.0.1, doctest。いずれも 3Dtext と同じ版で、改変なし。
+
+## 移さなかったもの (設計たたき台の「A方式と検証用」)
+
+| ファイル | 理由 |
+|---|---|
+| render_order (`painter_order`) | 本体の draw_poly 用の並べ替え。新設計は自前の D3D11 で深度テストするので不要 |
+| shading (`bake_lambert`) | 頂点色への陰影の焼き込み。A方式専用 |
+| spike_scene | 検証用の図形 |
+| alias | 本体のエイリアス文字列の読み取り。新設計は設定をシーンファイルに持つので不要 |
+| tools/preview | render_order に依存。後の段階で「シーンファイルを PNG に描く」ツールとして作り直す |
+| plugin/ 一式 | プラグイン層は新しく書く (D3D11 の描画部品は描画の段階で移す) |
+
+## 移すときに変えたところ
+
+- `concat_triangles()` を `render_order` から `text_mesh` へ移しました (D3D11 で描くときに使うため)。中身は同じです。
+- 上の部品だけを使うテスト (`test_alias`, `test_render_order_raster`, `painter_order` / `bake_lambert` / `spike::` のテスト) を外しました。
+  残りのテスト 162 件は 3Dtext と同じ内容です。

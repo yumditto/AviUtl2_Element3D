@@ -1,0 +1,242 @@
+#include <doctest.h>
+
+#include <cmath>
+#include <cstdint>
+#include <limits>
+
+#include "text3d/environment.hpp"
+#include "text3d/half.hpp"
+#include "text3d/lighting.hpp"
+#include "text3d/pbr.hpp"
+
+using namespace text3d;
+
+namespace {
+
+EnvImage uniform_env(int width, Vec3 value) {
+    EnvImage img;
+    img.width = width;
+    img.height = width / 2;
+    img.texels.assign(static_cast<size_t>(img.width * img.height), value);
+    return img;
+}
+
+float luminance(Vec3 c) { return 0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z; }
+
+}  // namespace
+
+TEST_CASE("半精度: 代表値の往復と丸め") {
+    CHECK(float_to_half(0.0f) == 0x0000);
+    CHECK(float_to_half(-0.0f) == 0x8000);
+    CHECK(float_to_half(1.0f) == 0x3c00);
+    CHECK(float_to_half(-2.0f) == 0xc000);
+    CHECK(float_to_half(65504.0f) == 0x7bff);
+    CHECK(float_to_half(1e6f) == 0x7c00);  // 範囲外は無限大
+    CHECK(float_to_half(std::numeric_limits<float>::infinity()) == 0x7c00);
+    CHECK((float_to_half(std::numeric_limits<float>::quiet_NaN()) & 0x7fff) > 0x7c00);
+    CHECK(float_to_half(5.9604645e-8f) == 0x0001);  // 最小の非正規化数
+    CHECK(float_to_half(1e-9f) == 0x0000);
+    // 1 + 2^-11 はちょうど中間 → 偶数側 (1.0) へ
+    CHECK(float_to_half(1.0f + 1.0f / 2048.0f) == 0x3c00);
+    CHECK(float_to_half(1.0f + 3.0f / 2048.0f) == 0x3c02);
+
+    for (std::uint32_t h = 0; h < 0x7c00; h += 7) {
+        const auto bits = static_cast<std::uint16_t>(h);
+        CHECK(float_to_half(half_to_float(bits)) == bits);
+    }
+    CHECK(half_to_float(0x3555) == doctest::Approx(0.33325f).epsilon(1e-4));
+}
+
+TEST_CASE("材質: 金属の F0 は基本色、非金属は 4%") {
+    const PbrMaterial gold = preset_material(MaterialPreset::Gold);
+    const Vec3 f0 = specular_f0(gold);
+    CHECK(f0.x == doctest::Approx(1.0f));
+    CHECK(f0.y == doctest::Approx(0.766f));
+    CHECK(diffuse_color(gold).x == doctest::Approx(0.0f));
+
+    const PbrMaterial plastic = preset_material(MaterialPreset::WhitePlastic);
+    CHECK(specular_f0(plastic).y == doctest::Approx(0.04f));
+    CHECK(diffuse_color(plastic).y == doctest::Approx(0.8f));
+
+    for (int i = 0; i < kMaterialPresetCount; ++i) {
+        const PbrMaterial m = preset_material(static_cast<MaterialPreset>(i));
+        CHECK(m.roughness >= 0.0f);
+        CHECK(m.roughness <= 1.0f);
+    }
+}
+
+TEST_CASE("材質: 面の種類ごとに引ける (ベベルは前後共通)") {
+    FaceMaterials fm;
+    fm.front.roughness = 0.1f;
+    fm.bevel.roughness = 0.2f;
+    fm.side.roughness = 0.3f;
+    fm.back.roughness = 0.4f;
+    CHECK(face_material(fm, {FaceGroup::Front, 0}).roughness == doctest::Approx(0.1f));
+    CHECK(face_material(fm, {FaceGroup::FrontBevel, 3}).roughness == doctest::Approx(0.2f));
+    CHECK(face_material(fm, {FaceGroup::BackBevel, 0}).roughness == doctest::Approx(0.2f));
+    CHECK(face_material(fm, {FaceGroup::Side, 0}).roughness == doctest::Approx(0.3f));
+    CHECK(face_material(fm, {FaceGroup::Back, 0}).roughness == doctest::Approx(0.4f));
+}
+
+TEST_CASE("材質: 縁取りの番号ごとに引け、GPU の番号は layer * 4 + 面") {
+    MeshMaterials mm;
+    mm.text.front.roughness = 0.1f;
+    for (int i = 0; i < kMaxBorderLayers; ++i) {
+        mm.borders[static_cast<size_t>(i)] = uniform_face_materials({{1, 1, 1}, 1.0f, 0.5f + 0.1f * static_cast<float>(i)});
+    }
+    CHECK(mesh_material(mm, {FaceGroup::Front, 0, 0}).roughness == doctest::Approx(0.1f));
+    CHECK(mesh_material(mm, {FaceGroup::Side, 0, 1}).roughness == doctest::Approx(0.5f));
+    CHECK(mesh_material(mm, {FaceGroup::Back, 0, 4}).roughness == doctest::Approx(0.8f));
+    CHECK(mesh_material(mm, {FaceGroup::Back, 0, 9}).roughness == doctest::Approx(0.8f));  // 範囲外は一番外側
+    CHECK(mesh_material_slot({FaceGroup::Front, 0, 0}) == 0);
+    CHECK(mesh_material_slot({FaceGroup::BackBevel, 2, 2}) == 9);
+    CHECK(mesh_material_slot({FaceGroup::Back, 0, 4}) == kMeshMaterialSlots - 1);
+
+    const PbrMaterial t = tinted(preset_material(MaterialPreset::Silver), {0.5f, 0.0f, 1.0f});
+    CHECK(t.base_color.x == doctest::Approx(0.972f * 0.5f));
+    CHECK(t.base_color.y == doctest::Approx(0.0f));
+    CHECK(t.roughness == doctest::Approx(0.15f));
+}
+
+TEST_CASE("反射の式: 環境の BRDF 近似は 0〜1 で、正面より斜めが強い") {
+    const Vec3 f0{0.04f, 0.04f, 0.04f};
+    const Vec3 head_on = env_brdf_approx(f0, 0.2f, 1.0f);
+    const Vec3 grazing = env_brdf_approx(f0, 0.2f, 0.05f);
+    CHECK(head_on.x == doctest::Approx(0.04f).epsilon(0.3));
+    CHECK(grazing.x > head_on.x);
+    const Vec3 white = env_brdf_approx({1, 1, 1}, 0.0f, 1.0f);
+    CHECK(white.x > 0.9f);
+    CHECK(white.x < 1.05f);
+}
+
+TEST_CASE("sRGB とリニアの変換は往復する") {
+    for (float c : {0.0f, 0.002f, 0.04f, 0.2f, 0.5f, 0.9f, 1.0f}) {
+        CHECK(linear_to_srgb(srgb_to_linear(c)) == doctest::Approx(c).epsilon(1e-4));
+    }
+    CHECK(srgb_to_linear(0.5f) == doctest::Approx(0.214f).epsilon(0.01));
+}
+
+TEST_CASE("環境マップ: 向きと座標の対応") {
+    // 視点の方向 (-z) は横の中央、真上は上端、右 (+x) は u = 0.75
+    Vec2 uv = direction_to_equirect({0, 0, -1});
+    CHECK(uv.x == doctest::Approx(0.5f));
+    CHECK(uv.y == doctest::Approx(0.5f));
+    uv = direction_to_equirect({0, -1, 0});
+    CHECK(uv.y == doctest::Approx(0.0f).epsilon(1e-3));
+    uv = direction_to_equirect({1, 0, 0});
+    CHECK(uv.x == doctest::Approx(0.75f));
+
+    for (float u : {0.1f, 0.37f, 0.5f, 0.81f}) {
+        for (float v : {0.05f, 0.3f, 0.5f, 0.92f}) {
+            const Vec2 back = direction_to_equirect(equirect_to_direction(u, v));
+            CHECK(back.x == doctest::Approx(u).epsilon(1e-4));
+            CHECK(back.y == doctest::Approx(v).epsilon(1e-4));
+        }
+    }
+}
+
+TEST_CASE("環境マップ: 回転は縦軸まわりで、360 度で元に戻る") {
+    const Vec3 d = normalize(Vec3{0.3f, -0.4f, -0.8f});
+    const Vec3 r = rotate_environment_direction(d, 90.0f);
+    CHECK(r.y == doctest::Approx(d.y));
+    CHECK(length(r) == doctest::Approx(1.0f));
+    const Vec3 full = rotate_environment_direction(d, 360.0f);
+    CHECK(full.x == doctest::Approx(d.x).epsilon(1e-4));
+    CHECK(full.z == doctest::Approx(d.z).epsilon(1e-4));
+}
+
+TEST_CASE("プリフィルタ: 一様な環境は一様のまま (明るさを保つ)") {
+    const EnvMips mips = prefilter_environment(uniform_env(64, {2.0f, 1.0f, 0.5f}), 5, 32);
+    REQUIRE(mips.levels.size() == 5);
+    CHECK(mips.levels[1].width == 32);
+    CHECK(mips.levels[4].width == 4);
+    for (const EnvImage& lv : mips.levels) {
+        for (const Vec3& t : lv.texels) {
+            CHECK(t.x == doctest::Approx(2.0f).epsilon(1e-3));
+            CHECK(t.z == doctest::Approx(0.5f).epsilon(1e-3));
+        }
+    }
+}
+
+TEST_CASE("プリフィルタ: 粗いほど明るい光がぼけて、ピークが下がり裾が広がる") {
+    const EnvImage studio = make_studio_environment(128);
+    const EnvMips mips = prefilter_environment(studio, 6, 64);
+    REQUIRE(mips.levels.size() == 6);
+    auto peak = [](const EnvImage& img) {
+        float m = 0.0f;
+        for (const Vec3& t : img.texels) m = std::max(m, luminance(t));
+        return m;
+    };
+    CHECK(peak(mips.levels[5]) < peak(mips.levels[2]));
+    CHECK(peak(mips.levels[2]) < peak(mips.levels[0]) + 1e-3f);
+    // 全体の平均の明るさは大きくは変わらない (±20%)
+    auto mean = [](const EnvImage& img) {
+        double s = 0.0, wsum = 0.0;
+        for (int y = 0; y < img.height; ++y) {
+            const double w = std::sin((y + 0.5) / img.height * 3.14159265);
+            for (int x = 0; x < img.width; ++x) {
+                s += w * luminance(img.at(x, y));
+                wsum += w;
+            }
+        }
+        return s / wsum;
+    };
+    CHECK(mean(mips.levels[5]) == doctest::Approx(mean(mips.levels[0])).epsilon(0.2));
+}
+
+TEST_CASE("明るさの計算: 白い金属は一様な環境で環境とほぼ同じ明るさ (白い炉のテスト)") {
+    const EnvMips mips = prefilter_environment(uniform_env(32, {1, 1, 1}), 4, 16);
+    LightingParams p;
+    p.key_light = 0.0f;
+    PbrMaterial white{{1, 1, 1}, 1.0f, 0.0f};
+    for (float rough : {0.0f, 0.3f, 0.7f}) {
+        white.roughness = rough;
+        const Vec3 c = shade_surface(white, {0, 0, -1}, {0, 0, -1}, mips, p);
+        CHECK(c.x > 0.85f);
+        CHECK(c.x < 1.05f);
+    }
+}
+
+TEST_CASE("明るさの計算: 金は赤>緑>青、裏から見ても法線を裏返して同じ") {
+    const EnvMips mips = prefilter_environment(make_studio_environment(64), 4, 16);
+    const PbrMaterial gold = preset_material(MaterialPreset::Gold);
+    const LightingParams p;
+    const Vec3 n = normalize(Vec3{0.1f, -0.3f, -1.0f});
+    const Vec3 c = shade_surface(gold, n, {0, 0, -1}, mips, p);
+    CHECK(c.x > c.y);
+    CHECK(c.y > c.z);
+    const Vec3 flipped = shade_surface(gold, -n, {0, 0, -1}, mips, p);
+    CHECK(flipped.x == doctest::Approx(c.x));
+}
+
+TEST_CASE("クリスタル: 屈折率からの F0・屈折・透けて見える割合") {
+    CHECK(dielectric_f0(1.5f) == doctest::Approx(0.04f));
+    CHECK(dielectric_f0(2.42f) == doctest::Approx(0.172f).epsilon(0.01));
+    // 既存の非金属 (屈折率の既定 1.5) の F0 は従来どおり 4%
+    CHECK(specular_f0(preset_material(MaterialPreset::BlackPlastic)).x == doctest::Approx(0.04f));
+
+    // 真正面からはまっすぐ入る。斜めはスネルの法則 (sin の比 = 屈折率)
+    const Vec3 n{0, 0, -1};
+    const Vec3 straight = refract_into({0, 0, -1}, n, 1.0f / 1.5f);
+    CHECK(straight.z == doctest::Approx(1.0f));
+    const float s = std::sin(0.6f);
+    const Vec3 v{s, 0, -std::cos(0.6f)};
+    const Vec3 t = refract_into(v, n, 1.0f / 1.5f);
+    CHECK(length(t) == doctest::Approx(1.0f));
+    CHECK(-t.x == doctest::Approx(s / 1.5f));  // 視点側と反対へ曲がって進む
+
+    const PbrMaterial crystal = preset_material(MaterialPreset::Crystal);
+    CHECK(crystal.transmission == doctest::Approx(1.0f));
+    CHECK(diffuse_color(crystal).x == doctest::Approx(0.0f));
+    // 正面の面: ほとんど透ける (αが低い)。大きく傾いた面 (ベベル): 曲がりが大きいので透けない
+    const TransmissionTerms front = transmission_terms(crystal, n, {0, 0, -1});
+    CHECK(front.coverage < 0.3f);
+    CHECK(front.env_weight > 0.0f);
+    const Vec3 tilted = normalize(Vec3{2, 0, -1});  // 60 度あまり傾いた面
+    const TransmissionTerms bevel = transmission_terms(crystal, tilted, {0, 0, -1});
+    CHECK(bevel.coverage > 0.95f);
+    CHECK(bevel.env_weight > front.env_weight);
+    // 透けない材質は α 1
+    CHECK(surface_coverage(preset_material(MaterialPreset::Gold), n, {0, 0, -1}) == 1.0f);
+    CHECK(surface_coverage(preset_material(MaterialPreset::WhitePlastic), n, {0, 0, -1}) == 1.0f);
+}
