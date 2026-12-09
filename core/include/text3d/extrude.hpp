@@ -1,0 +1,68 @@
+#pragma once
+// 3Dテキスト コア: 平面形状の押し出し (前面・背面のキャップ + 側面 + ベベル)
+#include <cstddef>
+
+#include "text3d/bevel.hpp"
+#include "text3d/mesh.hpp"
+#include "text3d/tessellate.hpp"
+
+namespace text3d {
+
+struct ExtrudeParams {
+    // 奥行き (px)。前面は z = -depth/2 (手前)、背面は z = +depth/2 (奥)。0 以下なら側面を作らない
+    float depth = 0.0f;
+    // 隣り合う面の法線の角度差がこれ以下なら、境目の法線を平均して滑らかに見せる (度)。
+    // 側面と、ベベルの輪郭の角の両方に使う
+    float smooth_angle_deg = 30.0f;
+    // ベベル。奥行き方向の長さは奥行きの中から取る (前後両方なら各 depth/2 まで、前面だけなら depth まで)
+    BevelParams bevel;
+};
+
+// 1 文字分の押し出し結果。各頂点の face に面の種類 (前面/ベベル/側面/背面) が入る。
+// 色は付けない (白のまま)。描く直前に apply_face_colors() で付ける
+struct ExtrudedGlyph {
+    TriangleList walls;  // 側面とベベル (視点によって奥行きの順が変わる面)
+    TriangleList caps;   // 前面と背面 (平面)
+    Vec3 center;         // 頂点の外接直方体の中心 (並べ替え用)
+    // build_text_mesh() が付ける: 入力の文字列での位置 (文字アニメの単位を決めるため)
+    std::size_t text_index = 0;
+
+    bool empty() const { return walls.empty() && caps.empty(); }
+};
+
+// params.bevel の 2D 部分 (段ごとの輪郭と帯) を作る。文字ごとにキャッシュして extrude() に渡す。
+// ベベルなし・幅 0 のときは空を返す
+BevelShape prepare_bevel(const FlatShape& shape, const ExtrudeParams& params);
+
+// shape を offset だけ平行移動して押し出す。bevel は prepare_bevel(shape, params) の結果。
+// 法線は外向き単位ベクトル、頂点順は SDK の規約 (表面を見て時計回り) にそろえる
+ExtrudedGlyph extrude(const FlatShape& shape, const BevelShape& bevel, const ExtrudeParams& params, Vec2 offset = {});
+
+// 押し出しの z の範囲。extrude() と同じ規則で決める
+struct ExtrudeZ {
+    float front = 0.0f;       // 前面 (キャップ) の z
+    float back = 0.0f;        // 背面 (キャップ) の z
+    float side_front = 0.0f;  // 側面の手前の端 (前面側のベベルがあれば front + ベベルの深さ)
+    float side_back = 0.0f;   // 側面の奥の端
+    float bevel_depth = 0.0f; // 実際に使うベベルの奥行き方向の長さ (奥行きの中に収めた値)
+    bool front_bevel = false;
+    bool back_bevel = false;
+};
+// has_bevel: ベベルの 2D の形が作れたか (bevel_usable() の結果)
+ExtrudeZ extrude_z_range(const ExtrudeParams& params, bool has_bevel);
+// prepare_bevel() の結果を extrude() が使うか (段数が合い、空でない)
+bool bevel_usable(const BevelShape& bevel, const ExtrudeParams& params);
+
+// 平面のキャップを足す。front = true なら z の位置で -z を向く面、false なら +z を向く面。
+// 面の種類は Front / Back、色は白のまま
+void append_cap(TriangleList& out, const FlatShape& shape, float z, bool front, Vec2 offset = {});
+
+// 輪郭に沿った側面 (z = zf〜zb) を足す。法線は輪郭の外向き (塗りつぶし領域の反対側)。
+// 逆向きの輪郭を渡すと、内側を向いた壁 (溝の壁) になる。面の種類は Side
+void append_side_walls(TriangleList& out, const Contour& contour, float smooth_angle_deg, float zf, float zb,
+                       Vec2 offset = {});
+
+// prepare_bevel() も中で行う版
+ExtrudedGlyph extrude(const FlatShape& shape, const ExtrudeParams& params, Vec2 offset = {});
+
+}  // namespace text3d

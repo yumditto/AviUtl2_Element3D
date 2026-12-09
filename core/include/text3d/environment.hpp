@@ -1,0 +1,88 @@
+#pragma once
+// 3Dテキスト コア: 環境マップ (金属に映り込む周囲の景色) の生成と、粗さごとのぼかし (プリフィルタ)
+//
+// 環境マップは正距円筒図法 (横 = 方位 360°, 縦 = 真上〜真下 180°) の HDR 画像。
+// 方位と上下の取り方 (座標は core と同じ x右/y下/z奥):
+//   - 上 = -y。v = 0 が真上、v = 1 が真下
+//   - u = 0.5 が視点の方向 (-z、カメラのいる側)、u = 0 と 1 が奥 (+z)、u = 0.75 が右 (+x)
+// GPU のシェーダ (scene.hlsl の env_uv) も同じ取り方をする。
+//
+// プリフィルタは GGX の重点サンプリングで、レベル i が粗さ i / (レベル数 - 1) に対応する。
+// 各レベルの大きさは 1 つ前の半分なので、そのまま GPU テクスチャのミップマップになる。
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "text3d/math.hpp"
+#include "text3d/outline.hpp"
+
+namespace text3d {
+
+struct EnvImage {
+    int width = 0;
+    int height = 0;
+    std::vector<Vec3> texels;  // 行優先 (y * width + x)、リニアの HDR 値
+
+    bool empty() const { return texels.empty(); }
+    Vec3 at(int x, int y) const { return texels[static_cast<size_t>(y) * static_cast<size_t>(width) + static_cast<size_t>(x)]; }
+    // バイリニア。u は折り返し、v は端で止める (GPU の WRAP / CLAMP サンプラと同じ)
+    Vec3 sample_uv(float u, float v) const;
+    Vec3 sample(Vec3 dir) const;
+};
+
+// 向き → 環境マップの座標 (u, v)。dir は正規化されていなくてもよい
+Vec2 direction_to_equirect(Vec3 dir);
+// 環境マップの座標 → 単位ベクトル
+Vec3 equirect_to_direction(float u, float v);
+
+// 環境を縦軸 (y) まわりに回す。シェーダの環境の回転と同じ向き
+Vec3 rotate_environment_direction(Vec3 dir, float degrees);
+
+// 撮影スタジオ風の手続き的な環境 (ソフトボックス・ストリップライト・グラデーション板)。
+// 遊技文字の金属に、強い明暗の帯が映り込むように置いている
+Vec3 studio_radiance(Vec3 dir);
+// studio_radiance を width × width/2 の画像に焼く (width は 2 以上の偶数)
+EnvImage make_studio_environment(int width);
+
+// 用意してある環境 (どれも手続き的に作る)
+enum class EnvPreset {
+    Studio = 0,  // 撮影スタジオ (白いソフトボックスとストリップライト)。従来の既定
+    Warm = 1,    // 暖色スタジオ (琥珀色の光。金がより濃く見える)
+    Neon = 2,    // ネオン (暗い部屋に桃・水色・紫のネオン管。遊技機の筐体の映り込み風)
+    Sky = 3,     // 屋外 (青空・太陽・地面)
+    Dark = 4,    // 黒バック (ほぼ黒に鋭い白い線だけ。クロームの明暗がくっきり)
+    Count,
+};
+inline constexpr int kEnvPresetCount = static_cast<int>(EnvPreset::Count);
+Vec3 preset_radiance(EnvPreset preset, Vec3 dir);
+EnvImage make_preset_environment(EnvPreset preset, int width);
+
+// Radiance HDR (.hdr / RGBE。平らな形式と新しい RLE) を読む。向きは -Y +X (上から下、左から右) のみ。
+// 失敗したら false と error (日本語の理由)
+bool parse_radiance_hdr(const std::vector<std::uint8_t>& bytes, EnvImage& out, std::string* error = nullptr);
+// 8 ビットの sRGB 画像 (RGBA、行優先) をリニアの環境にする (PNG・JPEG などを読んだ結果用)
+EnvImage environment_from_srgb8(const std::uint8_t* rgba, int width, int height, int stride_bytes);
+// 8 ビットの画像は白が 1.0 で頭打ちのため、金属に映すと光が弱く平板になる。
+// 白に近い所 (最大の成分が 0.6〜1.0) だけを最大 1 + gain 倍まで持ち上げ、光源らしい強さにする (逆トーンマップの簡易版)
+void expand_ldr_highlights(EnvImage& img, float gain);
+// 正距円筒の画像を width × width/2 に作り直す (バイリニア。縮めるときは先に半分ずつ縮める)
+EnvImage resample_equirect(const EnvImage& src, int width);
+
+// 縦横半分に縮める (2×2 の平均)
+EnvImage downsample(const EnvImage& src);
+
+struct EnvMips {
+    std::vector<EnvImage> levels;  // [0] = 鏡 (粗さ 0) … [n-1] = 粗さ 1
+    std::uint64_t id = 0;          // 作るたびに違う番号 (GPU へ送り直すかの判定用。prefilter_environment が付ける)
+
+    bool empty() const { return levels.empty(); }
+    float level_for_roughness(float roughness) const;
+    // 粗さに応じて 2 つのレベルを線形補間して読む (GPU の SampleLevel と同じ)
+    Vec3 sample(Vec3 dir, float roughness) const;
+};
+
+// levels: 作るレベル数 (2 以上。src の幅を 2^(levels-1) で割り切れる範囲に丸める)
+// samples: 1 画素あたりのサンプル数
+EnvMips prefilter_environment(const EnvImage& src, int levels, int samples);
+
+}  // namespace text3d

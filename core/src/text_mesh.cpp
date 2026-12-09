@@ -1,0 +1,267 @@
+#include "text3d/text_mesh.hpp"
+
+#include <algorithm>
+#include <array>
+#include <unordered_map>
+
+#include "text3d/parallel.hpp"
+#include "text3d/tessellate.hpp"
+
+namespace text3d {
+
+namespace {
+
+bool same_outline(const Outline& a, const Outline& b) {
+    return a.fill_rule == b.fill_rule && same_contours(a.contours, b.contours);
+}
+
+// ベベルの 2D (prepare_bevel の結果) を決める値が同じか。深さは押し出しだけで使うので見ない
+bool same_bevel_2d(const BevelParams& a, const BevelParams& b) {
+    return a.sides == b.sides && a.profile == b.profile && a.width == b.width && a.segments == b.segments;
+}
+
+}  // namespace
+
+TextMesh build_text_mesh(std::u32string_view text, GlyphSource& source, const TextMeshParams& params,
+                         TextMeshCache* cache) {
+    TextMesh mesh;
+    TextMeshCache local;
+    TextMeshCache& tc = cache ? *cache : local;
+    tc.rebuilt_shapes = 0;
+    tc.rebuilt_bevels = 0;
+    const FontMetrics metrics = source.metrics();
+    mesh.layout = layout_text(text, metrics, params.layout, [&](char32_t c) { return source.glyph(c).advance; });
+
+    // 同じ文字の三角形分割・ベベルの輪郭づくりは1回だけ行う (作り置きがあれば前回のものを使う)
+    std::unordered_map<char32_t, TextMeshCache::Glyph> used;  // この文字列で使った文字 (最後に作り置きと入れ替える)
+    const bool per_glyph_borders = params.borders_per_glyph && !params.borders.layers.empty();
+    const bool text_bevel = params.extrude.bevel.sides != BevelSides::None && params.extrude.bevel.width > 0.0f;
+    const ExtrudeZ text_z = extrude_z_range(params.extrude, text_bevel);
+    bool has_bounds = false;
+    const auto add_bounds = [&](const ExtrudedGlyph& g) {
+        const Bounds gb = compute_bounds(g.caps.empty() ? g.walls : g.caps);
+        const Bounds wb = g.walls.empty() ? gb : compute_bounds(g.walls);
+        const Vec3 lo{std::min(gb.min.x, wb.min.x), std::min(gb.min.y, wb.min.y), std::min(gb.min.z, wb.min.z)};
+        const Vec3 hi{std::max(gb.max.x, wb.max.x), std::max(gb.max.y, wb.max.y), std::max(gb.max.z, wb.max.z)};
+        if (!has_bounds) {
+            mesh.bounds = {lo, hi};
+            has_bounds = true;
+        } else {
+            mesh.bounds.min = {std::min(mesh.bounds.min.x, lo.x), std::min(mesh.bounds.min.y, lo.y),
+                               std::min(mesh.bounds.min.z, lo.z)};
+            mesh.bounds.max = {std::max(mesh.bounds.max.x, hi.x), std::max(mesh.bounds.max.y, hi.y),
+                               std::max(mesh.bounds.max.z, hi.z)};
+        }
+    };
+    // 文字の 2D (三角形分割とベベル) を用意する。前回と同じアウトライン・ベベルなら作り直さない。
+    // 字形は順に読み (GlyphSource はスレッドに対応していない)、作り直しは文字ごとに独立なのでコアに分ける
+    std::vector<char32_t> unique_cps;
+    for (const auto& placed : mesh.layout.glyphs) {
+        if (used.count(placed.code_point)) continue;
+        const GlyphData& data = source.glyph(placed.code_point);
+        TextMeshCache::Glyph g;
+        const auto old = tc.glyphs.find(placed.code_point);
+        if (old != tc.glyphs.end() && old->second.has_shape && same_outline(old->second.outline, data.outline)) {
+            g = std::move(old->second);
+            old->second.has_shape = false;  // 中身は移したので、途中で例外になっても使わない
+        } else {
+            g.outline = data.outline;
+        }
+        used.emplace(placed.code_point, std::move(g));
+        unique_cps.push_back(placed.code_point);
+    }
+    std::vector<TextMeshCache::Glyph*> work(unique_cps.size());
+    std::vector<char> new_shape(unique_cps.size(), 0), new_bevel(unique_cps.size(), 0);
+    for (size_t i = 0; i < unique_cps.size(); ++i) work[i] = &used.at(unique_cps[i]);
+    parallel_for(work.size(), [&](size_t i) {
+        TextMeshCache::Glyph& g = *work[i];
+        if (!g.has_shape) {
+            g.shape = tessellate(g.outline);
+            g.has_shape = true;
+            new_shape[i] = 1;
+        }
+        if (!g.has_bevel || !same_bevel_2d(g.bevel_params, params.extrude.bevel) ||
+            g.smooth_angle_deg != params.extrude.smooth_angle_deg) {
+            g.bevel = prepare_bevel(g.shape, params.extrude);
+            g.bevel_params = params.extrude.bevel;
+            g.smooth_angle_deg = params.extrude.smooth_angle_deg;
+            g.has_bevel = true;
+            new_bevel[i] = 1;
+        }
+    });
+    for (size_t i = 0; i < work.size(); ++i) {
+        tc.rebuilt_shapes += new_shape[i];
+        tc.rebuilt_bevels += new_bevel[i];
+        if (work[i]->shape.empty() && !work[i]->outline.empty()) ++mesh.failed_glyphs;
+    }
+    // 縁取りの土台: 並べた位置での全文字の境界輪郭
+    const bool want_borders = !params.borders.layers.empty();
+    BorderBase border_base;
+    for (const auto& placed : mesh.layout.glyphs) {
+        TextMeshCache::Glyph& prepared = used.at(placed.code_point);
+        if (prepared.shape.empty()) continue;
+        ExtrudedGlyph g = extrude(prepared.shape, prepared.bevel, params.extrude, placed.origin);
+        if (g.empty()) continue;
+        g.text_index = placed.text_index;
+        if (per_glyph_borders) {
+            BorderBase base;
+            base.boundaries = prepared.shape.boundaries;
+            base.z = text_z;
+            const std::vector<BorderLayerMesh> layers = build_borders(base, params.borders, &prepared.borders);
+            const Vec3 shift{placed.origin.x, placed.origin.y, (mesh.glyphs.size() % 2 == 1) ? kGlyphBorderParityGap : 0.0f};
+            for (const auto& layer : layers) {
+                TriangleList walls = layer.mesh.walls;
+                TriangleList caps = layer.mesh.caps;
+                translate(walls, shift);
+                translate(caps, shift);
+                g.walls.insert(g.walls.end(), walls.begin(), walls.end());
+                g.caps.insert(g.caps.end(), caps.begin(), caps.end());
+            }
+        }
+        mesh.triangle_count += (g.walls.size() + g.caps.size()) / 3;
+        add_bounds(g);
+        if (want_borders && !per_glyph_borders) {
+            for (const auto& c : prepared.shape.boundaries) {
+                Contour moved;
+                moved.reserve(c.size());
+                for (const auto& p : c) moved.push_back(p + placed.origin);
+                border_base.boundaries.push_back(std::move(moved));
+            }
+        }
+        mesh.glyphs.push_back(std::move(g));
+    }
+
+    if (want_borders && !per_glyph_borders && !border_base.boundaries.empty()) {
+        // 文字の z の範囲は extrude() と同じ規則。ベベルの 2D が作れなかった文字があっても、指定どおりとみなす
+        border_base.z = text_z;
+        for (auto& layer : build_borders(border_base, params.borders, &tc.borders)) {
+            if (layer.mesh.empty()) continue;
+            mesh.triangle_count += (layer.mesh.walls.size() + layer.mesh.caps.size()) / 3;
+            add_bounds(layer.mesh);
+            mesh.borders.push_back(std::move(layer.mesh));
+        }
+    }
+    tc.glyphs = std::move(used);
+    stamp_rest_positions(mesh);
+    return mesh;
+}
+
+void stamp_rest_positions(TextMesh& mesh) {
+    // 文字ごとの外接矩形 (文字そのもの = layer 0 の頂点。文字ごとの縁取りは含めない)
+    bool any = false;
+    Vec3 all_lo{}, all_hi{};
+    std::vector<std::array<float, 4>> boxes(mesh.glyphs.size());
+    for (std::size_t i = 0; i < mesh.glyphs.size(); ++i) {
+        const ExtrudedGlyph& g = mesh.glyphs[i];
+        bool found = false;
+        std::array<float, 4> b{};
+        Vec3 zlo{}, zhi{};
+        for (const TriangleList* list : {&g.caps, &g.walls}) {
+            for (const MeshVertex& v : *list) {
+                if (v.face.layer != 0) continue;
+                if (!found) {
+                    b = {v.pos.x, v.pos.y, v.pos.x, v.pos.y};
+                    zlo = zhi = v.pos;
+                    found = true;
+                }
+                b[0] = std::min(b[0], v.pos.x);
+                b[1] = std::min(b[1], v.pos.y);
+                b[2] = std::max(b[2], v.pos.x);
+                b[3] = std::max(b[3], v.pos.y);
+                zlo.z = std::min(zlo.z, v.pos.z);
+                zhi.z = std::max(zhi.z, v.pos.z);
+            }
+        }
+        boxes[i] = b;
+        if (!found) continue;
+        if (!any) {
+            all_lo = {b[0], b[1], zlo.z};
+            all_hi = {b[2], b[3], zhi.z};
+            any = true;
+        } else {
+            all_lo = {std::min(all_lo.x, b[0]), std::min(all_lo.y, b[1]), std::min(all_lo.z, zlo.z)};
+            all_hi = {std::max(all_hi.x, b[2]), std::max(all_hi.y, b[3]), std::max(all_hi.z, zhi.z)};
+        }
+    }
+    mesh.letters_bounds = any ? Bounds{all_lo, all_hi} : Bounds{};
+    const std::array<float, 4> whole{all_lo.x, all_lo.y, all_hi.x, all_hi.y};
+    const auto stamp = [](TriangleList& list, const std::array<float, 4>& own, const std::array<float, 4>& border_box,
+                          std::uint32_t letter) {
+        for (MeshVertex& v : list) {
+            v.rest = v.pos;
+            v.letter = letter;
+            const std::array<float, 4>& b = v.face.layer == 0 ? own : border_box;
+            v.glyph_lo_x = b[0];
+            v.glyph_lo_y = b[1];
+            v.glyph_hi_x = b[2];
+            v.glyph_hi_y = b[3];
+        }
+    };
+    for (std::size_t i = 0; i < mesh.glyphs.size(); ++i) {
+        const auto letter = static_cast<std::uint32_t>(std::min<std::size_t>(mesh.glyphs[i].text_index, kNoLetter - 1));
+        stamp(mesh.glyphs[i].caps, boxes[i], whole, letter);
+        stamp(mesh.glyphs[i].walls, boxes[i], whole, letter);
+    }
+    for (ExtrudedGlyph& b : mesh.borders) {
+        stamp(b.caps, whole, whole, kNoLetter);
+        stamp(b.walls, whole, whole, kNoLetter);
+    }
+    // 側面の奥行きの範囲 (縁ごと)
+    std::array<bool, kMaxBorderLayers + 1> seen{};
+    const auto side_range = [&](const TriangleList& list) {
+        for (const MeshVertex& v : list) {
+            if (v.face.group != FaceGroup::Side || v.face.layer > kMaxBorderLayers) continue;
+            Vec2& r = mesh.side_z[v.face.layer];
+            if (!seen[v.face.layer]) {
+                r = {v.pos.z, v.pos.z};
+                seen[v.face.layer] = true;
+            } else {
+                r = {std::min(r.x, v.pos.z), std::max(r.y, v.pos.z)};
+            }
+        }
+    };
+    for (const ExtrudedGlyph& g : mesh.glyphs) side_range(g.walls);
+    for (const ExtrudedGlyph& b : mesh.borders) side_range(b.walls);
+    // 縁ごとの外接直方体
+    std::array<bool, kMaxBorderLayers + 1> seen_layer{};
+    const auto layer_range = [&](const TriangleList& list) {
+        for (const MeshVertex& v : list) {
+            if (v.face.layer > kMaxBorderLayers) continue;
+            Bounds& b = mesh.layer_bounds[v.face.layer];
+            if (!seen_layer[v.face.layer]) {
+                b = {v.pos, v.pos};
+                seen_layer[v.face.layer] = true;
+            } else {
+                b.min = {std::min(b.min.x, v.pos.x), std::min(b.min.y, v.pos.y), std::min(b.min.z, v.pos.z)};
+                b.max = {std::max(b.max.x, v.pos.x), std::max(b.max.y, v.pos.y), std::max(b.max.z, v.pos.z)};
+            }
+        }
+    };
+    for (const ExtrudedGlyph& g : mesh.glyphs) {
+        layer_range(g.caps);
+        layer_range(g.walls);
+    }
+    for (const ExtrudedGlyph& b : mesh.borders) {
+        layer_range(b.caps);
+        layer_range(b.walls);
+    }
+}
+
+TriangleList concat_triangles(const TextMesh& mesh) {
+    std::size_t n = 0;
+    for (const auto& g : mesh.glyphs) n += g.walls.size() + g.caps.size();
+    for (const auto& g : mesh.borders) n += g.walls.size() + g.caps.size();
+    TriangleList out;
+    out.reserve(n);
+    for (const auto& g : mesh.glyphs) {
+        out.insert(out.end(), g.walls.begin(), g.walls.end());
+        out.insert(out.end(), g.caps.begin(), g.caps.end());
+    }
+    for (const auto& g : mesh.borders) {
+        out.insert(out.end(), g.walls.begin(), g.walls.end());
+        out.insert(out.end(), g.caps.begin(), g.caps.end());
+    }
+    return out;
+}
+
+}  // namespace text3d

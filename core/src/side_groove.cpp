@@ -1,0 +1,51 @@
+#include "text3d/side_groove.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+#include "text3d/pbr.hpp"
+
+namespace text3d {
+
+std::uint32_t side_groove_slot_mask(int target) {
+    // 面 2 = 側面 (mesh_material_slot = layer * 4 + 面)
+    std::uint32_t m = 0;
+    for (int layer = 0; layer <= kMaxBorderLayers; ++layer) {
+        bool on = false;
+        switch (target) {
+            case 0: on = true; break;
+            case 1: on = layer == 0; break;
+            case 2: on = layer > 0; break;
+            default: on = target >= 3 && target <= 6 && layer == target - 2; break;
+        }
+        if (on) m |= 0x4u << (layer * 4);
+    }
+    return m;
+}
+
+SideGrooveShade side_groove_shade(float z, float z0, float z1, const SideGrooveParams& p) {
+    SideGrooveShade s;
+    const int n = std::min(p.count, kMaxSideGrooves);
+    if (n <= 0 || !(z1 > z0) || !(p.width > 0.0f)) return s;
+    const float spacing = (z1 - z0) / static_cast<float>(n + 1);
+    const float k = std::clamp(std::round((z - z0) / spacing), 1.0f, static_cast<float>(n));
+    const float zc = z0 + k * spacing;
+    const float hw = std::min(p.width * 0.5f, spacing * 0.5f);
+    const float u = (z - zc) / hw;
+    if (!(std::abs(u) < 1.0f)) return s;
+    constexpr float kPi = 3.14159265358979f;
+    const float h = 0.5f + 0.5f * std::cos(kPi * u);              // cos²(πu/2)
+    const float dh_du = -0.5f * kPi * std::sin(kPi * u);
+    s.tilt = std::max(p.depth, 0.0f) * dh_du / hw;
+    s.occlusion = 1.0f - std::clamp(p.darkness, 0.0f, 1.0f) * h;
+    return s;
+}
+
+float apply_side_groove(const SideGrooveParams& p, int slot, float z, Vec2 range, Vec3& n) {
+    if (p.count <= 0 || slot < 0 || slot >= 32 || ((p.slot_mask >> slot) & 1u) == 0u) return 1.0f;
+    const SideGrooveShade s = side_groove_shade(z, range.x, range.y, p);
+    if (s.tilt != 0.0f) n = normalize(Vec3{n.x, n.y, n.z + s.tilt});
+    return s.occlusion;
+}
+
+}  // namespace text3d

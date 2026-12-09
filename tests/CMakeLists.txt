@@ -1,0 +1,36 @@
+# doctest は third_party に版固定で同梱 (v2.5.3, MIT)
+add_library(text3d_doctest INTERFACE)
+target_include_directories(text3d_doctest SYSTEM INTERFACE ${PROJECT_SOURCE_DIR}/third_party/doctest)
+
+add_executable(text3d_core_tests
+  main.cpp
+  test_ambient_occlusion.cpp
+  test_bevel.cpp
+  test_bloom.cpp
+  test_border.cpp
+  test_camera.cpp
+  test_drop_shadow.cpp
+  test_environment.cpp
+  test_extrude.cpp
+  test_gradient.cpp
+  test_iridescence.cpp
+  test_layout.cpp
+  test_math.cpp
+  test_mesh.cpp
+  test_outline.cpp
+  test_preset_file.cpp
+  test_pbr.cpp
+  test_shine.cpp
+  test_supersample.cpp
+  test_depth_of_field.cpp
+  test_side_groove.cpp
+  test_letter_material.cpp
+  test_surface_pattern.cpp
+  test_tessellate.cpp
+  test_text_animator.cpp
+  test_text_glow.cpp
+  test_text_mesh.cpp
+)
+target_link_libraries(text3d_core_tests PRIVATE text3d::core text3d_doctest)
+scene3d_configure_target(text3d_core_tests)
+add_test(NAME text3d_core_tests COMMAND text3d_core_tests)
