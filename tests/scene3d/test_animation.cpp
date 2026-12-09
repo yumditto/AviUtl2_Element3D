@@ -1,6 +1,7 @@
 #include <doctest.h>
 
 #include <cmath>
+#include <string>
 #include <vector>
 
 #include "scene3d/animation.hpp"
@@ -11,7 +12,8 @@ TEST_CASE("アニメ: どのイージングも 0 で始まり 1 で終わる") {
     const std::array<float, 4> bez{0.25f, 0.1f, 0.25f, 1.0f};
     for (int i = 0; i < static_cast<int>(Ease::Count); ++i) {
         const Ease e = static_cast<Ease>(i);
-        CAPTURE(ease_name(e));
+        const std::string name(ease_name(e));  // MSVC の doctest は string_view を表示できない
+        CAPTURE(name);
         CHECK(apply_ease(e, 0.0f, bez) == doctest::Approx(0.0f).epsilon(1e-5));
         CHECK(apply_ease(e, 1.0f, bez) == doctest::Approx(1.0f).epsilon(1e-5));
         // 範囲外は収める
