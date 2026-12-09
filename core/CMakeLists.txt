@@ -52,6 +52,7 @@ add_library(scene3d_core STATIC
   src/scene3d/json.cpp
   src/scene3d/scene.cpp
   src/scene3d/scene_io.cpp
+  src/scene3d/text_look.cpp
   src/scene3d/shape.cpp
   src/scene3d/shape_worker.cpp
 )
