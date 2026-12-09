@@ -4,7 +4,9 @@
 // 「シーン・時間・コントロールの値 → その瞬間のシーン」を返す純粋な関数 evaluate() が中心。
 // 本体の時間からシーン時間への変換 (scene_time) もここに置く。
 #include <span>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "scene3d/scene.hpp"
 
@@ -20,6 +22,8 @@ namespace scene3d {
 //   ライト: color / position / direction (3)、intensity / cone (1)
 //   質感: base_color / emission (3)、metallic / roughness (1)
 //   環境: "environment.intensity" / "environment.rotation" (1)
+//   効果: "effects.exposure"、"effects.bloom.intensity / threshold / scatter"、
+//         "effects.glint.intensity / threshold / angle / length / spacing" (1)
 inline constexpr int kMaxPropertyDims = 3;
 
 struct PropertyInfo {
@@ -39,6 +43,8 @@ struct PropertyRef {
 // 無いプロパティなら dims == 0
 PropertyRef find_property(Scene& scene, std::string_view target);
 PropertyInfo property_info(const Scene& scene, std::string_view target);
+// シーンにある動かせるプロパティの target をすべて (環境・効果・カメラ・ライト・質感・オブジェクトの順)
+std::vector<std::string> list_properties(const Scene& scene);
 
 //---------------------------------------------------------------------
 //	イージングとキーフレーム

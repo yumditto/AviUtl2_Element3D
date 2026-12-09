@@ -10,9 +10,12 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <iterator>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -25,6 +28,7 @@
 #include "plugin_state.hpp"
 #include "scene3d/frame.hpp"
 #include "scene3d/history.hpp"
+#include "scene3d/keyframe_edit.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/shape_worker.hpp"
 #include "scene3d/text_look.hpp"
@@ -53,6 +57,7 @@ constexpr UINT_PTR kFrameTimer = 1;           // 操作中・入力中に画面�
 constexpr UINT kFrameTimerMs = 16;
 constexpr auto kWheelCommitDelay = std::chrono::milliseconds(400);  // ホイールが止まってから保存するまで
 constexpr auto kLiveCommitInterval = std::chrono::milliseconds(150);  // 「ドラッグ中も本体に反映」の間隔
+constexpr auto kSeekInterval = std::chrono::milliseconds(60);         // 時間をドラッグ中に本体のカーソルを動かす間隔
 constexpr int kMaxViewportSize = 4096;
 
 const char* const kEnvNames[] = {"スタジオ", "暖色スタジオ", "ネオン", "屋外", "黒バック"};
@@ -60,7 +65,7 @@ static_assert(std::size(kEnvNames) == text3d::kEnvPresetCount, "EnvPreset と合
 
 // 文字はダイアログで編集する (エディタでは見るのと、質感・ベベルの形の切り替えだけ)。
 // エディタはシーン全体 (カメラ・ライティング・環境・効果・設定) を受け持つ
-enum class Selection { None, Text, Camera, Lighting, Environment, Effects, Settings };
+enum class Selection { None, Text, Camera, Lighting, Environment, Effects, Controls, Settings };
 
 struct Editor {
     HWND hwnd = nullptr;
@@ -89,7 +94,26 @@ struct Editor {
     std::string loaded_data;  // 最後に読んだ・書いた「シーンデータ」(本体の Undo などで外から変わったら読み直す)
     Scene scene;      // 編集中 (ドラッグ中の値も入る)
     Scene committed;  // 最後に確定した値 (元に戻すの履歴に積む「操作の前」)
-    Scene shown;      // 描くシーン = scene + ダイアログの文字
+    Scene shown;      // 描くシーン = その瞬間のシーン + ダイアログの文字
+    // 画面の右 (設定) と視点の操作は「その瞬間のシーン」(eval) を書き換え、フレームの終わりに apply_edit で
+    // scene へ戻す (アニメしている値はその時間のキーへ、していない値は元の値へ)
+    Scene eval;
+    Scene eval_before;
+    bool edited = false;
+
+    // 時間 (シーン時間、秒)。本体のカーソルに合わせる (メディアオブジェクトが描いたときに知らせる時間)
+    double time = 0.0;
+    ObjectTime host_time;
+    bool has_host_time = false;
+    std::uint64_t host_time_version = 0;
+    bool scrubbing = false;    // タイムラインで時間をドラッグ中 (本体からの時間で上書きしない)
+    bool seek_pending = false;  // 本体のカーソルを動かす
+    std::chrono::steady_clock::time_point last_seek{};
+
+    // タイムラインで選んでいるキー
+    std::string key_target;
+    int key_index = -1;
+    bool key_dragging = false;
 
     // ダイアログの文字 (メディアオブジェクトが最後に描いた値)
     TextLook look;
@@ -138,11 +162,47 @@ void request_frame() {
 // フレームを描き終えてから行う (WM_APP_DEFERRED)
 void later(std::function<void()> fn) { g.deferred.push_back(std::move(fn)); }
 
+// 画面で編集するカメラ (その瞬間のシーンの)
 Camera* edit_camera() {
-    for (Camera& c : g.scene.cameras) {
-        if (c.id == g.scene.active_camera) return &c;
+    for (Camera& c : g.eval.cameras) {
+        if (c.id == g.eval.active_camera) return &c;
     }
-    return g.scene.cameras.empty() ? nullptr : &g.scene.cameras.front();
+    return g.eval.cameras.empty() ? nullptr : &g.eval.cameras.front();
+}
+
+//---------------------------------------------------------------------
+//	時間
+//---------------------------------------------------------------------
+double edit_fps() {
+    const double fps = g.has_host_time ? g.host_time.fps : g.scene.settings.fps;
+    return fps > 0.0 ? fps : 60.0;
+}
+// 同じ時間とみなす幅 (半フレーム)
+double key_tolerance() { return 0.5 / edit_fps(); }
+// フレームの境目に合わせる
+double snap_time(double t) { return std::max(std::round(t * edit_fps()) / edit_fps(), 0.0); }
+
+// 本体の「コントロール1〜4」の値 (まだ本体が描いていなければ、シーンの既定値)
+std::span<const float> host_controls() {
+    if (!g.has_host_time) return {};
+    const std::size_t n = std::min(g.scene.controls.size(), kControlCount);
+    return std::span<const float>(g.host_time.controls.data(), n);
+}
+
+// その瞬間のシーンを作り直す
+void refresh_eval() { g.eval = evaluate(g.scene, g.time, host_controls()); }
+
+// メディアオブジェクトが描いた時間を読む (本体のカーソルが動いた・再生中)
+void refresh_host_time() {
+    ObjectTime t;
+    std::uint64_t version = 0;
+    if (!g.object || !find_object_time(g.object, t, version)) return;
+    if (g.has_host_time && version == g.host_time_version) return;
+    g.host_time = t;
+    g.host_time_version = version;
+    g.has_host_time = true;
+    if (!g.scrubbing && !g.seek_pending) g.time = t.scene_time;
+    g.view_dirty = true;
 }
 
 //---------------------------------------------------------------------
@@ -239,6 +299,11 @@ void close_document() {
     g.scene = Scene{};
     g.committed = Scene{};
     g.history.clear();
+    g.has_host_time = false;
+    g.host_time_version = 0;
+    g.time = 0.0;
+    g.key_target.clear();
+    g.key_index = -1;
     g.view_dirty = true;
 }
 
@@ -270,10 +335,11 @@ void refresh_look() {
 
 // 描くシーン: シーン (文字以外) + ダイアログの文字。まだ本体が描いていなければ文字なし
 void update_shown() {
+    const Scene at = evaluate(g.scene, g.time, host_controls());
     if (g.has_look) {
-        g.shown = compose_text_scene(g.scene, g.look);
+        g.shown = compose_text_scene(at, g.look);
     } else {
-        g.shown = g.scene;
+        g.shown = at;
         std::erase_if(g.shown.objects, [](const Object& o) { return o.type == ObjectType::Text; });
     }
 }
@@ -336,6 +402,7 @@ void open_document(OBJECT_HANDLE object, const std::string& data) {
     select_first();
     g.has_look = false;
     refresh_look();
+    refresh_host_time();
     g.request_shapes = true;
     g.view_dirty = true;
 }
@@ -592,6 +659,7 @@ void track(bool changed) {
     if (changed) {
         g.request_shapes = true;
         g.view_dirty = true;
+        g.edited = true;
     }
     // ドラッグ・入力欄は離したとき、コンボ・チェック・ボタンは押したときに確定
     if (ImGui::IsItemDeactivatedAfterEdit() || (changed && !ImGui::IsItemActive())) g.pending_commit = true;
@@ -629,6 +697,92 @@ bool combo_enum(const char* label, Enum* value, const char* const* names, int co
 }
 
 //---------------------------------------------------------------------
+//	画面: キーのボタン
+//---------------------------------------------------------------------
+// target のどれかの成分がコントロールに結び付いているか (1 から始まるコントロールの番号。無ければ 0)
+int bound_control(const std::string& target) {
+    for (std::size_t c = 0; c < g.scene.controls.size(); ++c) {
+        for (const ControlBinding& b : g.scene.controls[c].bindings) {
+            if (b.target == target) return static_cast<int>(c) + 1;
+        }
+    }
+    return 0;
+}
+
+void draw_diamond(ImDrawList* dl, ImVec2 c, float r, ImU32 col, bool filled) {
+    const ImVec2 p[4] = {ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y), ImVec2(c.x, c.y + r), ImVec2(c.x - r, c.y)};
+    if (filled) {
+        dl->AddQuadFilled(p[0], p[1], p[2], p[3], col);
+    } else {
+        dl->AddQuad(p[0], p[1], p[2], p[3], col, 1.5f);
+    }
+}
+
+// 項目の左の ◇ / ◆。押すと今の時間にキーを打つ (キーがあれば消す)。
+//   灰色の ◇: アニメしていない / 黄色の ◇: アニメしているが今の時間にキーが無い / 黄色の ◆: 今の時間にキーがある
+void key_button(const std::string& target) {
+    const float sz = ImGui::GetFrameHeight();
+    ImGui::PushID(target.c_str());
+    ImGui::InvisibleButton("##key", ImVec2(sz * 0.8f, sz));
+    const bool hovered = ImGui::IsItemHovered();
+    const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+    const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+    const ImVec2 c((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f);
+    const Track* tr = find_track(g.scene, target);
+    const int key = tr ? find_key(*tr, g.time, key_tolerance()) : -1;
+    const int control = bound_control(target);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (control > 0) {
+        char buf[8];
+        std::snprintf(buf, sizeof(buf), "C%d", control);
+        const ImVec2 ts = ImGui::CalcTextSize(buf);
+        dl->AddText(ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), IM_COL32(120, 200, 255, 255), buf);
+        ImGui::SetItemTooltip("コントロール%d で動かしています (「コントロール」で外せます)", control);
+    } else {
+        ImU32 col = tr ? IM_COL32(255, 200, 60, 255) : IM_COL32(140, 140, 140, 255);
+        if (hovered) col = tr ? IM_COL32(255, 230, 140, 255) : IM_COL32(220, 220, 220, 255);
+        draw_diamond(dl, c, sz * 0.26f, col, key >= 0);
+        ImGui::SetItemTooltip(key >= 0 ? "今の時間のキーを消す" : tr ? "今の時間にキーを打つ" : "今の時間にキーを打ってアニメさせる");
+        if (clicked) {
+            if (key >= 0) {
+                remove_key(g.scene, target, key);
+            } else {
+                const std::vector<float> v = read_property(g.eval, target);
+                set_key(g.scene, target, snap_time(g.time), v, key_tolerance());
+            }
+            g.view_dirty = true;
+            g.request_shapes = true;
+            g.pending_commit = true;
+        }
+    }
+    ImGui::PopID();
+    ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+}
+
+// キーのボタンの分の空き (キーを打てない項目を揃える)
+void key_space() {
+    ImGui::Dummy(ImVec2(ImGui::GetFrameHeight() * 0.8f, ImGui::GetFrameHeight()));
+    ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+}
+
+bool drag_float_key(const char* label, float* v, float speed, float lo, float hi, const char* fmt,
+                    const std::string& target) {
+    key_button(target);
+    ImGui::BeginDisabled(bound_control(target) > 0);
+    const bool c = drag_float(label, v, speed, lo, hi, fmt);
+    ImGui::EndDisabled();
+    return c;
+}
+
+bool drag_vec3_key(const char* label, Vec3* v, float speed, const std::string& target) {
+    key_button(target);
+    ImGui::BeginDisabled(bound_control(target) > 0);
+    const bool c = drag_vec3(label, v, speed);
+    ImGui::EndDisabled();
+    return c;
+}
+
+//---------------------------------------------------------------------
 //	画面: 左 (一覧)
 //---------------------------------------------------------------------
 void draw_outliner() {
@@ -639,6 +793,7 @@ void draw_outliner() {
     if (ImGui::Selectable("ライティング", g.sel == Selection::Lighting)) g.sel = Selection::Lighting;
     if (ImGui::Selectable("環境", g.sel == Selection::Environment)) g.sel = Selection::Environment;
     if (ImGui::Selectable("効果", g.sel == Selection::Effects)) g.sel = Selection::Effects;
+    if (ImGui::Selectable("コントロール", g.sel == Selection::Controls)) g.sel = Selection::Controls;
     if (ImGui::Selectable("設定", g.sel == Selection::Settings)) g.sel = Selection::Settings;
 }
 
@@ -701,21 +856,24 @@ void draw_camera_inspector() {
     if (!c) {
         if (ImGui::Button("カメラを作る")) {
             Camera cam;
-            cam.id = make_unique_id(g.scene, "c");
+            cam.id = make_unique_id(g.eval, "c");
             cam.name = "カメラ";
-            g.scene.cameras.push_back(cam);
-            g.scene.active_camera = cam.id;
+            g.eval.cameras.push_back(cam);
+            g.eval.active_camera = cam.id;
             track(true);
         }
         return;
     }
-    ImGui::InputText("名前", &c->name);
-    track(false);
-    drag_vec3("位置", &c->position, 1.0f);
-    drag_vec3("注視点", &c->target, 1.0f);
-    drag_float("画角 (縦、度)", &c->fov, 0.1f, 1.0f, 170.0f);
+    key_space();
+    track(ImGui::InputText("名前", &c->name));
+    const std::string id = c->id;
+    drag_vec3_key("位置", &c->position, 1.0f, id + ".position");
+    drag_vec3_key("注視点", &c->target, 1.0f, id + ".target");
+    drag_float_key("画角 (縦、度)", &c->fov, 0.1f, 1.0f, 170.0f, "%.1f", id + ".fov");
     ImGui::BeginDisabled();
+    key_space();
     drag_float("ピントの距離", &c->focus, 1.0f, 0.0f, 100000.0f);
+    key_space();
     drag_float("絞り", &c->aperture, 0.01f, 0.0f, 100.0f, "%.2f");
     ImGui::EndDisabled();
     ImGui::SetItemTooltip("被写界深度は S3 で使えるようにします");
@@ -730,21 +888,21 @@ void draw_camera_inspector() {
 
 // キーライト = 最初の平行光源 (描画もこれだけ使う)。create なら無いとき作る
 Light* key_light(bool create) {
-    for (Light& l : g.scene.lights) {
+    for (Light& l : g.eval.lights) {
         if (l.type == LightType::Directional) return &l;
     }
     if (!create) return nullptr;
     Light l;
-    l.id = make_unique_id(g.scene, "l");
+    l.id = make_unique_id(g.eval, "l");
     l.name = "キーライト";
     l.type = LightType::Directional;
     l.direction = {0.45f, 0.8f, 0.55f};  // 3Dtext の既定のキーライトと同じ向き
-    g.scene.lights.push_back(l);
-    return &g.scene.lights.back();
+    g.eval.lights.push_back(l);
+    return &g.eval.lights.back();
 }
 
 void draw_lighting_inspector() {
-    drag_float("露出", &g.scene.effects.exposure, 0.01f, 0.0f, 8.0f, "%.2f");
+    drag_float_key("露出", &g.eval.effects.exposure, 0.01f, 0.0f, 8.0f, "%.2f", "effects.exposure");
     ImGui::SeparatorText("キーライト");
     Light* existing = key_light(false);
     // まだ無ければ既定の値を見せ、触ったときに作る
@@ -756,15 +914,28 @@ void draw_lighting_inspector() {
     const Vec3 from = text3d::normalize(-l.direction);
     float elevation = std::asin(std::clamp(-from.y, -1.0f, 1.0f)) * 180.0f / 3.14159265f;
     float azimuth = std::atan2(from.x, -from.z) * 180.0f / 3.14159265f;
-    bool changed = drag_float("強さ", &intensity, 0.01f, 0.0f, 8.0f, "%.2f");
-    changed |= drag_float("左右 (度)", &azimuth, 0.5f, -180.0f, 180.0f);
-    changed |= drag_float("高さ (度)", &elevation, 0.5f, -89.0f, 89.0f);
-    if (changed) {
+    bool power = false, aim = false;
+    if (existing) {
+        power = drag_float_key("強さ", &intensity, 0.01f, 0.0f, 8.0f, "%.2f", existing->id + ".intensity");
+        aim |= drag_float_key("左右 (度)", &azimuth, 0.5f, -180.0f, 180.0f, "%.1f", existing->id + ".direction");
+        aim |= drag_float_key("高さ (度)", &elevation, 0.5f, -89.0f, 89.0f, "%.1f", existing->id + ".direction");
+    } else {
+        key_space();
+        power = drag_float("強さ", &intensity, 0.01f, 0.0f, 8.0f, "%.2f");
+        key_space();
+        aim |= drag_float("左右 (度)", &azimuth, 0.5f, -180.0f, 180.0f);
+        key_space();
+        aim |= drag_float("高さ (度)", &elevation, 0.5f, -89.0f, 89.0f);
+    }
+    if (power || aim) {
         Light& target = existing ? *existing : *key_light(true);
-        const float a = azimuth * 3.14159265f / 180.0f, e = elevation * 3.14159265f / 180.0f;
-        const Vec3 f{std::cos(e) * std::sin(a), -std::sin(e), -std::cos(e) * std::cos(a)};
-        target.direction = -f;
-        target.intensity = intensity;
+        // 変えた方だけ書く (アニメしている向きに、強さを変えただけでキーが増えないように)
+        if (aim) {
+            const float a = azimuth * 3.14159265f / 180.0f, e = elevation * 3.14159265f / 180.0f;
+            const Vec3 f{std::cos(e) * std::sin(a), -std::sin(e), -std::cos(e) * std::cos(a)};
+            target.direction = -f;
+        }
+        if (power) target.intensity = intensity;
     }
     ImGui::TextDisabled("周りからの光は「環境」で変えます");
 }
@@ -777,29 +948,38 @@ bool drag_percent(const char* label, float* v, float speed, float lo, float hi) 
     return c;
 }
 
+bool drag_percent_key(const char* label, float* v, float speed, float lo, float hi, const std::string& target) {
+    key_button(target);
+    ImGui::BeginDisabled(bound_control(target) > 0);
+    const bool c = drag_percent(label, v, speed, lo, hi);
+    ImGui::EndDisabled();
+    return c;
+}
+
 void draw_effects_inspector() {
-    Effects& fx = g.scene.effects;
+    Effects& fx = g.eval.effects;
     ImGui::SeparatorText("ブルーム");
     ImGui::TextDisabled("明るい所 (発光する縁・強いハイライト) が周りににじむ");
-    drag_percent("強さ##bloom", &fx.bloom.intensity, 0.5f, 0.0f, 1000.0f);
-    drag_float("しきい値##bloom", &fx.bloom.threshold, 0.01f, 0.0f, 10.0f, "%.2f");
-    drag_percent("広がり##bloom", &fx.bloom.scatter, 0.2f, 0.0f, 100.0f);
+    drag_percent_key("強さ##bloom", &fx.bloom.intensity, 0.5f, 0.0f, 1000.0f, "effects.bloom.intensity");
+    drag_float_key("しきい値##bloom", &fx.bloom.threshold, 0.01f, 0.0f, 10.0f, "%.2f", "effects.bloom.threshold");
+    drag_percent_key("広がり##bloom", &fx.bloom.scatter, 0.2f, 0.0f, 100.0f, "effects.bloom.scatter");
     ImGui::SeparatorText("グリント");
     ImGui::TextDisabled("強いハイライトから星形に伸びる光の筋");
-    drag_percent("強さ##glint", &fx.glint.intensity, 1.0f, 0.0f, 5000.0f);
-    drag_float("しきい値##glint", &fx.glint.threshold, 0.01f, 0.0f, 20.0f, "%.2f");
+    drag_percent_key("強さ##glint", &fx.glint.intensity, 1.0f, 0.0f, 5000.0f, "effects.glint.intensity");
+    drag_float_key("しきい値##glint", &fx.glint.threshold, 0.01f, 0.0f, 20.0f, "%.2f", "effects.glint.threshold");
+    key_space();
     int rays = fx.glint.rays;
     const bool c = ImGui::DragInt("本数", &rays, 0.05f, 2, text3d::kMaxGlintRays, "%d", ImGuiSliderFlags_AlwaysClamp);
     if (c) fx.glint.rays = rays;
     track(c);
-    drag_float("角度", &fx.glint.angle, 0.5f, -360.0f, 360.0f);
-    drag_percent("長さ", &fx.glint.length, 0.05f, 0.0f, 50.0f);
-    drag_percent("間隔", &fx.glint.spacing, 0.05f, 0.0f, 12.0f);
+    drag_float_key("角度", &fx.glint.angle, 0.5f, -360.0f, 360.0f, "%.1f", "effects.glint.angle");
+    drag_percent_key("長さ", &fx.glint.length, 0.05f, 0.0f, 50.0f, "effects.glint.length");
+    drag_percent_key("間隔", &fx.glint.spacing, 0.05f, 0.0f, 12.0f, "effects.glint.spacing");
     ImGui::TextDisabled("間隔 0%% = 間引かない (明るい所すべてから筋が出る)");
 }
 
 void draw_environment_inspector() {
-    Environment& e = g.scene.environment;
+    Environment& e = g.eval.environment;
     combo_enum("種類", &e.preset, kEnvNames, text3d::kEnvPresetCount);
     std::string file = e.file.empty() ? "(なし: 上の種類を使う)" : e.file;
     ImGui::TextWrapped("画像: %s", file.c_str());
@@ -824,12 +1004,12 @@ void draw_environment_inspector() {
             track(true);
         }
     }
-    drag_float("明るさ", &e.intensity, 0.01f, 0.0f, 16.0f, "%.2f");
-    drag_float("回転 (度)", &e.rotation, 0.5f, -3600.0f, 3600.0f);
+    drag_float_key("明るさ", &e.intensity, 0.01f, 0.0f, 16.0f, "%.2f", "environment.intensity");
+    drag_float_key("回転 (度)", &e.rotation, 0.5f, -3600.0f, 3600.0f, "%.1f", "environment.rotation");
 }
 
 void draw_settings_inspector() {
-    Settings& s = g.scene.settings;
+    Settings& s = g.eval.settings;
     int size[2] = {s.width, s.height};
     const bool c = ImGui::DragInt2("大きさ (px)", size, 1.0f, 16, text3d::win::kMaxTextureSize, "%d",
                                    ImGuiSliderFlags_AlwaysClamp);
@@ -852,9 +1032,9 @@ void draw_settings_inspector() {
     ImGui::SeparatorText("プレビューの品質");
     const char* const msaa_names[] = {"なし", "2倍", "4倍", "8倍"};
     const int msaa_values[] = {1, 2, 4, 8};
-    for (RenderQuality* q : {&g.scene.render.preview, &g.scene.render.final}) {
+    for (RenderQuality* q : {&g.eval.render.preview, &g.eval.render.final}) {
         ImGui::PushID(q);
-        if (q == &g.scene.render.final) ImGui::SeparatorText("出力の品質");
+        if (q == &g.eval.render.final) ImGui::SeparatorText("出力の品質");
         int idx = 0;
         for (int i = 0; i < 4; ++i) {
             if (msaa_values[i] == q->msaa) idx = i;
@@ -870,6 +1050,146 @@ void draw_settings_inspector() {
             track(true);
         }
         ImGui::PopID();
+    }
+}
+
+//---------------------------------------------------------------------
+//	プロパティの名前 (タイムライン・コントロールの一覧に出す)
+//---------------------------------------------------------------------
+const char* const kEaseNames[] = {
+    "直線", "止める (次のキーで切り替え)", "加速 (弱)", "減速 (弱)", "加減速 (弱)", "加速", "減速", "加減速",
+    "加速 (なめらか)", "減速 (なめらか)", "加減速 (なめらか)", "少し戻ってから進む", "行き過ぎて戻る",
+    "戻って行き過ぎる", "ベジェ曲線",
+};
+static_assert(std::size(kEaseNames) == static_cast<std::size_t>(Ease::Count), "Ease と合わせる");
+const char* const kAxisNames[] = {"X", "Y", "Z"};
+
+std::string property_label(const Scene& s, const std::string& target) {
+    const std::size_t dot = target.find('.');
+    if (dot == std::string::npos) return target;
+    const std::string id = target.substr(0, dot);
+    const std::string name = target.substr(dot + 1);
+    struct Name {
+        const char* key;
+        const char* label;
+    };
+    static const Name kNames[] = {
+        {"position", "位置"}, {"target", "注視点"}, {"fov", "画角"}, {"focus", "ピントの距離"}, {"aperture", "絞り"},
+        {"color", "色"}, {"direction", "向き"}, {"intensity", "強さ"}, {"cone", "広がり"}, {"rotation", "回転"},
+        {"scale", "拡大率"}, {"base_color", "色"}, {"emission", "発光"}, {"metallic", "金属感"},
+        {"roughness", "粗さ"}, {"exposure", "露出"}, {"bloom.intensity", "ブルームの強さ"},
+        {"bloom.threshold", "ブルームのしきい値"}, {"bloom.scatter", "ブルームの広がり"},
+        {"glint.intensity", "グリントの強さ"}, {"glint.threshold", "グリントのしきい値"},
+        {"glint.angle", "グリントの角度"}, {"glint.length", "グリントの長さ"}, {"glint.spacing", "グリントの間隔"},
+        {"text.size", "サイズ"}, {"text.depth", "奥行き"}, {"text.letter_spacing", "字間"},
+        {"text.line_spacing", "行間"}, {"bevel.width", "ベベルの幅"}, {"bevel.depth", "ベベルの深さ"},
+    };
+    std::string what = name;
+    for (const Name& n : kNames) {
+        if (name == n.key) what = n.label;
+    }
+    if (name.rfind("borders.", 0) == 0) what = "縁取り" + std::to_string(std::atoi(name.c_str() + 8) + 1) + "の太さ";
+    std::string who = id;
+    if (id == "environment") {
+        who = "環境";
+        if (name == "intensity") what = "明るさ";
+    } else if (id == "effects") {
+        who = "効果";
+    } else {
+        for (const Camera& c : s.cameras) {
+            if (c.id == id) who = c.name.empty() ? "カメラ" : c.name;
+        }
+        for (const Light& l : s.lights) {
+            if (l.id == id) who = l.name.empty() ? "ライト" : l.name;
+        }
+        for (const Material& m : s.materials) {
+            if (m.id == id) who = m.name.empty() ? "質感" : m.name;
+        }
+        for (const Object& o : s.objects) {
+            if (o.id == id) who = o.name.empty() ? "オブジェクト" : o.name;
+        }
+    }
+    return who + ": " + what;
+}
+
+void draw_controls_inspector() {
+    ImGui::TextWrapped("本体の「コントロール1〜4」のトラックバーで、シーンの好きな値を動かせます。");
+    ImGui::TextDisabled("値 = ずらし + 倍率 × コントロールの値 (キーより優先)");
+    std::vector<Control>& cs = g.eval.controls;
+    const std::vector<std::string> targets = list_properties(g.eval);
+    int remove = -1;
+    for (std::size_t i = 0; i < cs.size() && i < kControlCount; ++i) {
+        Control& c = cs[i];
+        ImGui::PushID(static_cast<int>(i));
+        char title[48];
+        std::snprintf(title, sizeof(title), "コントロール%d", static_cast<int>(i) + 1);
+        ImGui::SeparatorText(title);
+        if (g.has_host_time) ImGui::TextDisabled("本体の値: %.2f", static_cast<double>(g.host_time.controls[i]));
+        track(ImGui::InputText("名前", &c.name));
+        drag_float("既定値", &c.default_value, 0.1f, 0.0f, 0.0f, "%.2f");
+        float range[2] = {c.min, c.max};
+        const bool rc = ImGui::DragFloat2("範囲", range, 0.1f, 0.0f, 0.0f, "%.2f");
+        if (rc) {
+            c.min = range[0];
+            c.max = range[1];
+        }
+        track(rc);
+        ImGui::SetItemTooltip("本体の値をこの範囲に収めます (最小・最大)");
+        for (std::size_t b = 0; b < c.bindings.size(); ++b) {
+            ControlBinding& bd = c.bindings[b];
+            ImGui::PushID(static_cast<int>(b));
+            ImGui::Spacing();
+            const std::string current = property_label(g.eval, bd.target);
+            if (ImGui::BeginCombo("動かす値", current.c_str())) {
+                for (const std::string& t : targets) {
+                    const std::string label = property_label(g.eval, t);
+                    if (ImGui::Selectable(label.c_str(), t == bd.target) && t != bd.target) {
+                        bd.target = t;
+                        bd.index = 0;
+                        track(true);
+                    }
+                }
+                ImGui::EndCombo();
+            }
+            const int dims = property_info(g.eval, bd.target).dims;
+            if (dims > 1) {
+                int axis = std::clamp(bd.index, 0, dims - 1);
+                if (ImGui::Combo("成分", &axis, kAxisNames, dims)) {
+                    bd.index = axis;
+                    track(true);
+                }
+            }
+            drag_float("倍率", &bd.scale, 0.01f, 0.0f, 0.0f, "%.3f");
+            drag_float("ずらし", &bd.offset, 0.1f, 0.0f, 0.0f, "%.2f");
+            const bool drop = ImGui::SmallButton("この値を外す");
+            ImGui::PopID();
+            if (drop) {
+                c.bindings.erase(c.bindings.begin() + static_cast<std::ptrdiff_t>(b));
+                track(true);
+                break;
+            }
+        }
+        if (ImGui::Button("値を結び付ける") && !targets.empty()) {
+            ControlBinding bd;
+            bd.target = targets.front();
+            c.bindings.push_back(bd);
+            track(true);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("このコントロールを消す")) remove = static_cast<int>(i);
+        ImGui::SetItemTooltip("後ろのコントロールは番号が 1 つずつ前に詰まります");
+        ImGui::PopID();
+    }
+    if (remove >= 0) {
+        cs.erase(cs.begin() + remove);
+        track(true);
+    }
+    if (cs.size() < kControlCount && ImGui::Button("コントロールを足す")) {
+        Control c;
+        c.id = make_unique_id(g.eval, "k");
+        c.name = "コントロール" + std::to_string(cs.size() + 1);
+        cs.push_back(c);
+        track(true);
     }
 }
 
@@ -889,6 +1209,9 @@ void draw_inspector() {
             return;
         case Selection::Environment:
             draw_environment_inspector();
+            return;
+        case Selection::Controls:
+            draw_controls_inspector();
             return;
         case Selection::Settings:
             draw_settings_inspector();
@@ -921,6 +1244,7 @@ void handle_view_mouse(ImVec2 size) {
                 a.pitch_deg = std::clamp(a.pitch_deg - dy * 0.3f, -89.0f, 89.0f);
                 cam->position = text3d::orbit_eye(cam->target, a.yaw_deg, a.pitch_deg, a.distance);
                 g.view_drag_changed = true;
+                g.edited = true;
             }
         } else {
             // 平行移動 (絵がマウスに付いてくる向き)
@@ -929,6 +1253,7 @@ void handle_view_mouse(ImVec2 size) {
             cam->position = cam->position + shift;
             cam->target = cam->target + shift;
             g.view_drag_changed = true;
+            g.edited = true;
         }
         g.view_dirty = true;
     }
@@ -943,6 +1268,7 @@ void handle_view_mouse(ImVec2 size) {
         const float cur = text3d::length(d);
         if (cur > 0.0f) cam->position = cam->target + d * (len / cur);
         g.view_dirty = true;
+        g.edited = true;
         g.wheel_pending = true;
         g.wheel_deadline = std::chrono::steady_clock::now() + kWheelCommitDelay;
     }
@@ -974,6 +1300,320 @@ void draw_view() {
                            ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight |
                                ImGuiButtonFlags_MouseButtonMiddle);
     handle_view_mouse(size);
+}
+
+//---------------------------------------------------------------------
+//	画面: 下 (タイムライン)
+//---------------------------------------------------------------------
+// 本体のカーソルを今の時間へ動かす (フレームの外で。call_edit_section を使うため)
+void seek_host() {
+    g.seek_pending = false;
+    g.last_seek = std::chrono::steady_clock::now();
+    if (!g.object || !g.has_host_time) return;
+    const ObjectTime& h = g.host_time;
+    const std::optional<double> ot =
+        object_time_for_scene_time(h.mode, g.time, h.offset, h.speed, g.scene.settings.duration, h.object_time);
+    if (!ot) {
+        g.status = h.mode == TimeMode::Direct ? L"「時間の指定」が直接指定なので、本体のカーソルは動かしません"
+                                              : L"この時間は本体のオブジェクトの前です (開始のずらし・速さを見てください)";
+        return;
+    }
+    EDIT_HANDLE* edit = state().edit;
+    if (!edit || !edit->call_edit_section_param) return;
+    struct Param {
+        OBJECT_HANDLE object;
+        double object_time;
+        double fps;
+        int start, end, layer;
+        bool clamped = false;
+        bool moved = false;
+    } p{g.object, *ot, h.fps, h.frame_start, h.frame_end, h.layer};
+    const bool called = edit->call_edit_section_param(&p, [](void* param, EDIT_SECTION* es) {
+        auto& q = *static_cast<Param*>(param);
+        if (es->get_object_layer_frame) {
+            const OBJECT_LAYER_FRAME lf = es->get_object_layer_frame(q.object);
+            q.start = lf.start;
+            q.end = lf.end;
+            q.layer = lf.layer;
+        }
+        if (!es->set_cursor_layer_frame) return;
+        long long frame = q.start + std::llround(q.object_time * q.fps);
+        if (frame > q.end) {
+            frame = q.end;
+            q.clamped = true;
+        }
+        es->set_cursor_layer_frame(q.layer, static_cast<int>(frame));
+        q.moved = true;
+    });
+    if (!called || !p.moved) {
+        g.status = L"本体のカーソルを動かせませんでした (再生・出力中?)";
+    } else if (p.clamped) {
+        g.status = L"この時間は本体のオブジェクトの後です (カーソルはオブジェクトの終わりに置きました)";
+    } else if (g.status.find(L"カーソル") != std::wstring::npos || g.status.find(L"オブジェクトの前") != std::wstring::npos) {
+        g.status.clear();
+    }
+}
+
+void set_time(double t) {
+    g.time = snap_time(t);
+    g.seek_pending = true;
+    g.view_dirty = true;
+    g.request_shapes = true;
+}
+
+double timeline_length() {
+    double len = g.scene.settings.duration;
+    for (const Track& t : g.scene.animation) {
+        if (!t.keys.empty()) len = std::max(len, t.keys.back().t);
+    }
+    return std::max({len, g.time, 1.0});
+}
+
+// キーを選んでいるときの設定 (イージング)
+void draw_key_panel() {
+    Track* tr = find_track(g.scene, g.key_target);
+    if (!tr || g.key_index < 0 || g.key_index >= static_cast<int>(tr->keys.size())) {
+        g.key_index = -1;
+        return;
+    }
+    Key& k = tr->keys[static_cast<std::size_t>(g.key_index)];
+    ImGui::SameLine();
+    ImGui::TextDisabled("| キー %.2f秒", k.t);
+    ImGui::SameLine();
+    const bool last = g.key_index + 1 >= static_cast<int>(tr->keys.size());
+    ImGui::BeginDisabled(last);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 11.0f);
+    int ease = std::clamp(static_cast<int>(k.ease), 0, static_cast<int>(Ease::Count) - 1);
+    if (ImGui::Combo("##ease", &ease, kEaseNames, static_cast<int>(Ease::Count))) {
+        k.ease = static_cast<Ease>(ease);
+        g.view_dirty = true;
+        g.pending_commit = true;
+    }
+    ImGui::SetItemTooltip(last ? "最後のキーです (イージングは次のキーまでの動き方)" : "このキーから次のキーまでの動き方");
+    if (k.ease == Ease::Bezier) {
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14.0f);
+        const bool c = ImGui::DragFloat4("##bezier", k.bezier.data(), 0.01f, -1.0f, 2.0f, "%.2f");
+        if (c) {
+            k.bezier[0] = std::clamp(k.bezier[0], 0.0f, 1.0f);
+            k.bezier[2] = std::clamp(k.bezier[2], 0.0f, 1.0f);
+            g.view_dirty = true;
+        }
+        if (ImGui::IsItemDeactivatedAfterEdit()) g.pending_commit = true;
+        ImGui::SetItemTooltip("CSS の cubic-bezier と同じ (x1, y1, x2, y2)");
+    }
+    // 動き方の形を小さく描く
+    ImGui::SameLine();
+    const float h = ImGui::GetFrameHeight();
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(h * 1.6f, h));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRect(p0, ImVec2(p0.x + h * 1.6f, p0.y + h), IM_COL32(90, 90, 90, 255));
+    ImVec2 prev = p0;
+    for (int i = 0; i <= 24; ++i) {
+        const float u = static_cast<float>(i) / 24.0f;
+        const float v = apply_ease(last ? Ease::Linear : k.ease, u, k.bezier);
+        const ImVec2 q(p0.x + u * h * 1.6f, p0.y + h - std::clamp(v, -0.2f, 1.2f) * h * 0.8f - h * 0.1f);
+        if (i > 0) dl->AddLine(prev, q, IM_COL32(255, 200, 60, 255), 1.5f);
+        prev = q;
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::SmallButton("キーを消す")) {
+        remove_key(g.scene, g.key_target, g.key_index);
+        g.key_index = -1;
+        g.view_dirty = true;
+        g.request_shapes = true;
+        g.pending_commit = true;
+    }
+}
+
+void draw_timeline() {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float dpi = style.FontScaleDpi;
+    const double fps = edit_fps();
+
+    // 上の行: 前・次のキー、今の時間、選んだキーの設定
+    if (ImGui::ArrowButton("##prev", ImGuiDir_Left)) {
+        if (const auto t = previous_key_time(g.scene, g.time, key_tolerance())) set_time(*t);
+    }
+    ImGui::SetItemTooltip("前のキーへ");
+    ImGui::SameLine();
+    if (ImGui::ArrowButton("##next", ImGuiDir_Right)) {
+        if (const auto t = next_key_time(g.scene, g.time, key_tolerance())) set_time(*t);
+    }
+    ImGui::SetItemTooltip("次のキーへ");
+    ImGui::SameLine();
+    ImGui::Text("%.2f 秒 (%lld フレーム)", g.time, static_cast<long long>(std::llround(g.time * fps)));
+    if (!g.has_host_time) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("(本体のプレビューにこのオブジェクトが出ると、本体のカーソルに合わせます)");
+    } else if (g.host_time.mode == TimeMode::Direct) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("(時間の指定: 直接指定)");
+    }
+    draw_key_panel();
+
+    // 時間の目盛り (ドラッグで時間を動かす。本体のカーソルも動く)
+    const float label_w = 180.0f * dpi;
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const float area_x0 = origin.x + label_w;
+    const float area_w = std::max(ImGui::GetContentRegionAvail().x - label_w - 10.0f * dpi, 50.0f);
+    const double len = timeline_length();
+    const auto x_of = [&](double t) { return area_x0 + static_cast<float>(t / len) * area_w; };
+    const auto t_of = [&](float x) { return std::clamp(static_cast<double>((x - area_x0) / area_w) * len, 0.0, len); };
+    const float ruler_h = ImGui::GetFrameHeight();
+    ImGui::SetCursorScreenPos(ImVec2(area_x0, origin.y));
+    ImGui::InvisibleButton("##ruler", ImVec2(area_w, ruler_h));
+    if (ImGui::IsItemActive()) {
+        g.scrubbing = true;
+        const double t = snap_time(t_of(ImGui::GetIO().MousePos.x));
+        if (t != g.time) set_time(t);
+    }
+    if (ImGui::IsItemDeactivated()) {
+        g.scrubbing = false;
+        g.seek_pending = true;
+    }
+    ImGui::SetItemTooltip("ドラッグで時間を動かす (本体のカーソルも動きます)");
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(ImVec2(area_x0, origin.y), ImVec2(area_x0 + area_w, origin.y + ruler_h), IM_COL32(35, 35, 40, 255));
+    static const double kSteps[] = {0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 300.0};
+    double step = kSteps[std::size(kSteps) - 1];
+    for (const double s : kSteps) {
+        if (s / len * area_w >= 60.0f * dpi) {
+            step = s;
+            break;
+        }
+    }
+    for (int i = 0;; ++i) {
+        const double t = step * i;
+        if (t > len + 1e-9) break;
+        const float x = x_of(t);
+        dl->AddLine(ImVec2(x, origin.y + ruler_h * 0.55f), ImVec2(x, origin.y + ruler_h), IM_COL32(120, 120, 120, 255));
+        char buf[24];
+        std::snprintf(buf, sizeof(buf), "%gs", t);
+        dl->AddText(ImVec2(x + 3.0f, origin.y), IM_COL32(170, 170, 170, 255), buf);
+    }
+    // シーンの長さ (設定の「長さ」) の終わり
+    if (g.scene.settings.duration > 0.0 && g.scene.settings.duration < len) {
+        const float x = x_of(g.scene.settings.duration);
+        dl->AddLine(ImVec2(x, origin.y), ImVec2(x, origin.y + ruler_h), IM_COL32(90, 160, 255, 255), 1.5f);
+    }
+
+    // トラック (1 行 = 1 つのプロパティ)
+    const float rows_top = origin.y + ruler_h + style.ItemSpacing.y;
+    ImGui::SetCursorScreenPos(ImVec2(origin.x, rows_top));
+    ImGui::BeginChild("##tracks", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
+    ImDrawList* rdl = ImGui::GetWindowDrawList();
+    const float row_h = ImGui::GetFrameHeight();
+    if (g.scene.animation.empty()) {
+        ImGui::TextDisabled("キーはまだありません。右の設定の ◇ を押すと、今の時間にキーを打てます。");
+    }
+    bool changed_keys = false;
+    for (std::size_t ti = 0; ti < g.scene.animation.size() && !changed_keys; ++ti) {
+        Track& tr = g.scene.animation[ti];
+        ImGui::PushID(static_cast<int>(ti));
+        const ImVec2 row = ImGui::GetCursorScreenPos();
+        const bool selected_row = tr.target == g.key_target;
+        rdl->AddRectFilled(ImVec2(area_x0, row.y), ImVec2(area_x0 + area_w, row.y + row_h),
+                           selected_row ? IM_COL32(50, 50, 58, 255) : IM_COL32(40, 40, 46, 255));
+        const std::string label = property_label(g.scene, tr.target);
+        rdl->PushClipRect(row, ImVec2(area_x0 - 4.0f, row.y + row_h), true);
+        rdl->AddText(ImVec2(row.x + 4.0f, row.y + (row_h - ImGui::GetFontSize()) * 0.5f), IM_COL32(210, 210, 210, 255),
+                     label.c_str());
+        rdl->PopClipRect();
+        // キーとキーの間に線 (動いている区間)
+        for (std::size_t k = 1; k < tr.keys.size(); ++k) {
+            const float y = row.y + row_h * 0.5f;
+            const bool hold = tr.keys[k - 1].ease == Ease::Hold;
+            rdl->AddLine(ImVec2(x_of(tr.keys[k - 1].t), y), ImVec2(x_of(tr.keys[k].t), y),
+                         hold ? IM_COL32(110, 110, 110, 255) : IM_COL32(150, 125, 60, 255), 1.0f);
+        }
+        for (std::size_t k = 0; k < tr.keys.size(); ++k) {
+            const ImVec2 c(x_of(tr.keys[k].t), row.y + row_h * 0.5f);
+            ImGui::SetCursorScreenPos(ImVec2(c.x - row_h * 0.4f, row.y));
+            ImGui::PushID(static_cast<int>(k));
+            ImGui::InvisibleButton("##key", ImVec2(row_h * 0.8f, row_h),
+                                   ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+            const bool selected = selected_row && g.key_index == static_cast<int>(k);
+            if (ImGui::IsItemActivated() || ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+                g.key_target = tr.target;
+                g.key_index = static_cast<int>(k);
+            }
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) ImGui::OpenPopup("##keymenu");
+            ImU32 col = selected ? IM_COL32(255, 240, 170, 255) : IM_COL32(255, 200, 60, 255);
+            if (ImGui::IsItemHovered()) col = IM_COL32(255, 255, 220, 255);
+            draw_diamond(rdl, c, row_h * 0.3f, col, true);
+            if (selected) draw_diamond(rdl, c, row_h * 0.38f, IM_COL32(255, 255, 255, 255), false);
+            ImGui::SetItemTooltip("%.2f秒 (ドラッグで動かす・右クリックでイージング)", tr.keys[k].t);
+            // ドラッグで時間を動かす (動かしている間はキーの番号が変わるので、下でまとめて扱う)
+            if (ImGui::IsItemActive() && !g.key_dragging && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2.0f)) {
+                g.key_target = tr.target;
+                g.key_index = static_cast<int>(k);
+                g.key_dragging = true;
+            }
+            if (ImGui::BeginPopup("##keymenu")) {
+                ImGui::TextDisabled("このキーから次のキーまで");
+                for (int e = 0; e < static_cast<int>(Ease::Count) && !changed_keys; ++e) {
+                    if (ImGui::Selectable(kEaseNames[e], static_cast<int>(tr.keys[k].ease) == e)) {
+                        tr.keys[k].ease = static_cast<Ease>(e);
+                        g.view_dirty = true;
+                        g.pending_commit = true;
+                    }
+                }
+                ImGui::Separator();
+                if (ImGui::Selectable("キーを消す")) {
+                    remove_key(g.scene, tr.target, static_cast<int>(k));
+                    g.key_index = -1;
+                    g.view_dirty = true;
+                    g.request_shapes = true;
+                    g.pending_commit = true;
+                    changed_keys = true;
+                }
+                ImGui::EndPopup();
+            }
+            ImGui::PopID();
+            if (changed_keys) break;
+        }
+        ImGui::SetCursorScreenPos(ImVec2(row.x, row.y + row_h + 2.0f * dpi));
+        ImGui::PopID();
+    }
+    ImGui::Dummy(ImVec2(1.0f, 1.0f));
+    // キーのドラッグ: 選んだキーをマウスの時間へ。別のキーがある時間には置かない (飛び越えはする)
+    if (g.key_dragging) {
+        Track* dragged = find_track(g.scene, g.key_target);
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) || !dragged || g.key_index < 0 ||
+            g.key_index >= static_cast<int>(dragged->keys.size())) {
+            g.key_dragging = false;
+            g.pending_commit = true;
+        } else {
+            const double t = snap_time(t_of(ImGui::GetIO().MousePos.x));
+            const int other = find_key(*dragged, t, key_tolerance());
+            if (t != dragged->keys[static_cast<std::size_t>(g.key_index)].t && (other < 0 || other == g.key_index)) {
+                g.key_index = move_key(g.scene, g.key_target, g.key_index, t, key_tolerance());
+                g.view_dirty = true;
+            }
+        }
+    }
+    // 今の時間の線
+    {
+        const float x = x_of(g.time);
+        const ImVec2 wmin = ImGui::GetWindowPos();
+        const ImVec2 wsize = ImGui::GetWindowSize();
+        rdl->AddLine(ImVec2(x, wmin.y), ImVec2(x, wmin.y + wsize.y), IM_COL32(255, 80, 80, 255), 1.5f);
+    }
+    // Delete キーで選んだキーを消す
+    if (g.key_index >= 0 && ImGui::IsWindowFocused() && !ImGui::GetIO().WantTextInput &&
+        ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
+        remove_key(g.scene, g.key_target, g.key_index);
+        g.key_index = -1;
+        g.view_dirty = true;
+        g.request_shapes = true;
+        g.pending_commit = true;
+    }
+    ImGui::EndChild();
+    const float x = x_of(g.time);
+    dl->AddLine(ImVec2(x, origin.y), ImVec2(x, origin.y + ruler_h), IM_COL32(255, 80, 80, 255), 2.0f);
 }
 
 //---------------------------------------------------------------------
@@ -1027,20 +1667,26 @@ void draw_ui() {
     ImGui::BeginDisabled(locked);
     const float left_w = 190.0f * ImGui::GetStyle().FontScaleDpi;
     const float right_w = 330.0f * ImGui::GetStyle().FontScaleDpi;
-    ImGui::BeginChild("outliner", ImVec2(left_w, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX);
+    const float timeline_h = 170.0f * ImGui::GetStyle().FontScaleDpi;
+    const float top_h = std::max(ImGui::GetContentRegionAvail().y - timeline_h - ImGui::GetStyle().ItemSpacing.y, 100.0f);
+    ImGui::BeginChild("outliner", ImVec2(left_w, top_h), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX);
     draw_outliner();
     ImGui::EndChild();
     ImGui::SameLine();
     const float mid_w = std::max(ImGui::GetContentRegionAvail().x - right_w - ImGui::GetStyle().ItemSpacing.x, 50.0f);
-    ImGui::BeginChild("view", ImVec2(mid_w, 0.0f), ImGuiChildFlags_None,
+    ImGui::BeginChild("view", ImVec2(mid_w, top_h), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     draw_view();
     ImGui::EndChild();
     ImGui::SameLine();
-    ImGui::BeginChild("inspector", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders);
+    ImGui::BeginChild("inspector", ImVec2(0.0f, top_h), ImGuiChildFlags_Borders);
     ImGui::PushItemWidth(-ImGui::GetFontSize() * 7.0f);
     draw_inspector();
     ImGui::PopItemWidth();
+    ImGui::EndChild();
+    ImGui::BeginChild("timeline", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    draw_timeline();
     ImGui::EndChild();
     ImGui::EndDisabled();
 
@@ -1065,9 +1711,19 @@ void frame() {
     ImGui_ImplDX11_NewFrame();
     ImGui_ImplWin32_NewFrame();
     ImGui::NewFrame();
+    if (g.has_doc) {
+        refresh_eval();
+        g.eval_before = g.eval;
+        g.edited = false;
+    }
     draw_ui();
     ImGui::Render();
     g.in_frame = false;
+    // 画面で変えた値をシーンへ戻す (アニメしている値は今の時間のキーへ)
+    if (g.has_doc && g.edited) {
+        g.scene = apply_edit(g.scene, g.eval_before, g.eval, snap_time(g.time), key_tolerance());
+        g.view_dirty = true;
+    }
 
     // 操作の確定・形の頼み直し
     const auto now = std::chrono::steady_clock::now();
@@ -1081,6 +1737,11 @@ void frame() {
         if (!g.pending_commit && g.live_update && interacting && g.view_dirty && now - g.last_live >= kLiveCommitInterval) {
             g.last_live = now;
             g.live_push = true;
+        }
+        // 本体のカーソルを動かす (時間をドラッグしている間は間引く)
+        if (g.seek_pending && (!g.scrubbing || now - g.last_seek >= kSeekInterval)) {
+            g.seek_pending = false;
+            later(seek_host);
         }
         if (g.worker && (g.request_shapes || interacting != g.interacting)) {
             g.worker->request(g.shown, interacting);
@@ -1205,8 +1866,10 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
             if (g.has_doc) {
                 const std::uint64_t before = g.look_version;
                 const bool had = g.has_look;
+                const std::uint64_t time_before = g.host_time_version;
                 refresh_look();
-                if (g.look_version != before || g.has_look != had) request_frame();
+                refresh_host_time();
+                if (g.look_version != before || g.has_look != had || g.host_time_version != time_before) request_frame();
             }
             return 0;
         case WM_APP_SHAPES:

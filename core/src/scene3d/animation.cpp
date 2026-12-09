@@ -73,6 +73,19 @@ PropertyRef material_property(Material& m, std::string_view name) {
     return {};
 }
 
+PropertyRef effects_property(Effects& fx, std::string_view name) {
+    if (name == "exposure") return scalar_ref(fx.exposure);
+    if (name == "bloom.intensity") return scalar_ref(fx.bloom.intensity);
+    if (name == "bloom.threshold") return scalar_ref(fx.bloom.threshold);
+    if (name == "bloom.scatter") return scalar_ref(fx.bloom.scatter);
+    if (name == "glint.intensity") return scalar_ref(fx.glint.intensity);
+    if (name == "glint.threshold") return scalar_ref(fx.glint.threshold);
+    if (name == "glint.angle") return scalar_ref(fx.glint.angle);
+    if (name == "glint.length") return scalar_ref(fx.glint.length);
+    if (name == "glint.spacing") return scalar_ref(fx.glint.spacing);
+    return {};
+}
+
 }  // namespace
 
 PropertyRef find_property(Scene& scene, std::string_view target) {
@@ -85,6 +98,7 @@ PropertyRef find_property(Scene& scene, std::string_view target) {
         if (name == "rotation") return scalar_ref(scene.environment.rotation);
         return {};
     }
+    if (id == "effects") return effects_property(scene.effects, name);
     for (Object& o : scene.objects) {
         if (o.id == id) return object_property(o, name);
     }
@@ -103,6 +117,33 @@ PropertyRef find_property(Scene& scene, std::string_view target) {
 PropertyInfo property_info(const Scene& scene, std::string_view target) {
     // 書き込まずに形だけ調べる
     return find_property(const_cast<Scene&>(scene), target).info;
+}
+
+std::vector<std::string> list_properties(const Scene& scene) {
+    std::vector<std::string> out;
+    const auto add = [&](std::string_view id, std::initializer_list<std::string_view> names) {
+        for (const std::string_view n : names) {
+            std::string t(id);
+            t += '.';
+            t += n;
+            out.push_back(std::move(t));
+        }
+    };
+    add("environment", {"intensity", "rotation"});
+    add("effects", {"exposure", "bloom.intensity", "bloom.threshold", "bloom.scatter", "glint.intensity",
+                    "glint.threshold", "glint.angle", "glint.length", "glint.spacing"});
+    for (const Camera& c : scene.cameras) add(c.id, {"position", "target", "fov", "focus", "aperture"});
+    for (const Light& l : scene.lights) add(l.id, {"color", "position", "direction", "intensity", "cone"});
+    for (const Material& m : scene.materials) add(m.id, {"base_color", "emission", "metallic", "roughness"});
+    for (const Object& o : scene.objects) {
+        add(o.id, {"position", "rotation", "scale"});
+        if (o.type != ObjectType::Text) continue;
+        add(o.id, {"text.size", "text.depth", "text.letter_spacing", "text.line_spacing", "bevel.width", "bevel.depth"});
+        for (std::size_t i = 0; i < o.borders.size(); ++i) {
+            out.push_back(o.id + ".borders." + std::to_string(i) + ".width");
+        }
+    }
+    return out;
 }
 
 //---------------------------------------------------------------------
