@@ -50,6 +50,9 @@ struct GpuVertex {
 
 std::vector<GpuVertex> to_gpu_vertices(const TriangleList& tris);
 
+// シェーダのコンパイルを裏のスレッドで始める (プロセスで 1 回。起動時に呼ぶと最初の描画で待たない)
+void warm_up_shaders();
+
 // 半透明の文字 1 つ分の頂点の範囲。描くときに奥から順に並べ、文字ごとに「深度だけ → 色」の 2 回描く
 struct TranslucentRange {
     std::uint32_t first = 0;
@@ -144,6 +147,7 @@ struct RenderReport {
     D3D11_TEXTURE2D_DESC target_desc{};
     bool resources_recreated = false;
     double shader_compile_ms = -1.0;  // 今回コンパイルした場合だけ
+    double shader_build_ms = -1.0;    // シェーダをコンパイルした時間 (プロセスで 1 回。裏のスレッドで作ったときも入る)
     double env_upload_ms = -1.0;      // 今回環境マップを GPU へ送った場合だけ (既定の環境を作る時間を含む)
 };
 

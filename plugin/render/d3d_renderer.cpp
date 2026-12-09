@@ -10,6 +10,7 @@
 #include <cstring>
 #include <iterator>
 #include <memory>
+#include <future>
 #include <mutex>
 #include <utility>
 
@@ -178,6 +179,75 @@ bool compile(const char* src, size_t len, const char* entry, const char* target,
         return false;
     }
     return true;
+}
+
+// シェーダの中間コード (デバイスによらない)。D3DCompile は 27 回で数百 ms〜数秒かかるので、
+// プロセスで 1 回だけ作り、メディアオブジェクトとエディタの両方の Renderer で使う。
+// 起動時に warm_up_shaders() で裏のスレッドで作り始め、最初の描画で待つ時間を減らす
+struct ShaderBlobs {
+    ComPtr<ID3DBlob> vs, ps, post_vs, post_ps, bloom_vs, bloom_pre, bloom_down, bloom_up, glint_bright, glint_rowmax,
+        glint_select, glint_streak, shadow_down, shadow_blur, ao_ps[2], ao_blur[2], ao_apply, dof_color, dof_coc[2], dof_dilate,
+        dof_gather, dof_tent, dof_apply[2];
+    std::wstring error;
+    double compile_ms = 0.0;
+};
+
+void compile_all(ShaderBlobs& b) {
+    const auto t0 = std::chrono::steady_clock::now();
+
+    const char* scene = shaders::k_scene;
+    const char* ao = shaders::k_ao;
+    const D3D_SHADER_MACRO ao_msaa[] = {{"AO_MSAA", "1"}, {nullptr, nullptr}};
+    const char* dof = shaders::k_dof;
+    const std::size_t dof_len = sizeof(shaders::k_dof) - 1;
+    const D3D_SHADER_MACRO dof_msaa[] = {{"DOF_MSAA", "1"}, {nullptr, nullptr}};
+    const char* post = shaders::k_post;
+    const char* bloom = shaders::k_bloom;
+    if (!compile(scene, sizeof(shaders::k_scene) - 1, "vsmain", "vs_5_0", b.vs, b.error) ||
+        !compile(scene, sizeof(shaders::k_scene) - 1, "psmain", "ps_5_0", b.ps, b.error) ||
+        !compile(post, sizeof(shaders::k_post) - 1, "vsmain", "vs_5_0", b.post_vs, b.error) ||
+        !compile(post, sizeof(shaders::k_post) - 1, "psmain", "ps_5_0", b.post_ps, b.error) ||
+        !compile(bloom, sizeof(shaders::k_bloom) - 1, "vsmain", "vs_5_0", b.bloom_vs, b.error) ||
+        !compile(bloom, sizeof(shaders::k_bloom) - 1, "psprefilter", "ps_5_0", b.bloom_pre, b.error) ||
+        !compile(bloom, sizeof(shaders::k_bloom) - 1, "psdown", "ps_5_0", b.bloom_down, b.error) ||
+        !compile(bloom, sizeof(shaders::k_bloom) - 1, "psup", "ps_5_0", b.bloom_up, b.error) ||
+        !compile(bloom, sizeof(shaders::k_bloom) - 1, "psglintbright", "ps_5_0", b.glint_bright, b.error) ||
+        !compile(bloom, sizeof(shaders::k_bloom) - 1, "psglintrowmax", "ps_5_0", b.glint_rowmax, b.error) ||
+        !compile(bloom, sizeof(shaders::k_bloom) - 1, "psglintselect", "ps_5_0", b.glint_select, b.error) ||
+        !compile(bloom, sizeof(shaders::k_bloom) - 1, "psglintstreak", "ps_5_0", b.glint_streak, b.error) ||
+        !compile(bloom, sizeof(shaders::k_bloom) - 1, "psshadowdown", "ps_5_0", b.shadow_down, b.error) ||
+        !compile(bloom, sizeof(shaders::k_bloom) - 1, "psshadowblur", "ps_5_0", b.shadow_blur, b.error) ||
+        !compile(ao, sizeof(shaders::k_ao) - 1, "psao", "ps_5_0", b.ao_ps[0], b.error) ||
+        !compile(ao, sizeof(shaders::k_ao) - 1, "psao", "ps_5_0", b.ao_ps[1], b.error, ao_msaa) ||
+        !compile(ao, sizeof(shaders::k_ao) - 1, "psaoblur", "ps_5_0", b.ao_blur[0], b.error) ||
+        !compile(ao, sizeof(shaders::k_ao) - 1, "psaoblur", "ps_5_0", b.ao_blur[1], b.error, ao_msaa) ||
+        !compile(ao, sizeof(shaders::k_ao) - 1, "psaoapply", "ps_5_0", b.ao_apply, b.error) ||
+        !compile(dof, dof_len, "psdofcolor", "ps_5_0", b.dof_color, b.error) ||
+        !compile(dof, dof_len, "psdofcoc", "ps_5_0", b.dof_coc[0], b.error) ||
+        !compile(dof, dof_len, "psdofcoc", "ps_5_0", b.dof_coc[1], b.error, dof_msaa) ||
+        !compile(dof, dof_len, "psdofdilate", "ps_5_0", b.dof_dilate, b.error) ||
+        !compile(dof, dof_len, "psdofgather", "ps_5_0", b.dof_gather, b.error) ||
+        !compile(dof, dof_len, "psdoftent", "ps_5_0", b.dof_tent, b.error) ||
+        !compile(dof, dof_len, "psdofapply", "ps_5_0", b.dof_apply[0], b.error) ||
+        !compile(dof, dof_len, "psdofapply", "ps_5_0", b.dof_apply[1], b.error, dof_msaa)) {
+        return;
+    }
+    b.compile_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+std::mutex g_blob_mutex;
+std::shared_future<std::shared_ptr<const ShaderBlobs>> g_blobs;
+
+std::shared_future<std::shared_ptr<const ShaderBlobs>> shader_blobs_future() {
+    const std::lock_guard lock(g_blob_mutex);
+    if (!g_blobs.valid()) {
+        g_blobs = std::async(std::launch::async, [] {
+                      auto b = std::make_shared<ShaderBlobs>();
+                      compile_all(*b);
+                      return std::shared_ptr<const ShaderBlobs>(std::move(b));
+                  }).share();
+    }
+    return g_blobs;
 }
 
 // 描画の前後で比べる、本体側の主要な状態 (検証 #9)。ポインタの一致だけを見る
@@ -398,6 +468,8 @@ void Renderer::forget(const void* cache_key) {
     std::erase_if(meshes_, [cache_key](const MeshBuffer& m) { return m.key == cache_key; });
 }
 
+void warm_up_shaders() { shader_blobs_future(); }
+
 bool Renderer::ensure_device(ID3D11Device* device, RenderReport& report) {
     if (device_.Get() == device && scene_ps_) return true;
     reset();
@@ -411,85 +483,54 @@ bool Renderer::ensure_device(ID3D11Device* device, RenderReport& report) {
         device_summary_ = buf;
     }
 
+    // シェーダ: プロセスで 1 回だけコンパイルしたものを使う (まだなら出来るまで待つ)
     const auto t0 = std::chrono::steady_clock::now();
-    ComPtr<ID3DBlob> vs, ps, post_vs, post_ps, bloom_vs, bloom_pre, bloom_down, bloom_up, glint_bright, glint_rowmax,
-        glint_select, glint_streak, shadow_down, shadow_blur, ao_ps[2], ao_blur[2], ao_apply, dof_color, dof_coc[2], dof_dilate,
-        dof_gather, dof_tent, dof_apply[2];
-    const char* scene = shaders::k_scene;
-    const char* ao = shaders::k_ao;
-    const D3D_SHADER_MACRO ao_msaa[] = {{"AO_MSAA", "1"}, {nullptr, nullptr}};
-    const char* dof = shaders::k_dof;
-    const std::size_t dof_len = sizeof(shaders::k_dof) - 1;
-    const D3D_SHADER_MACRO dof_msaa[] = {{"DOF_MSAA", "1"}, {nullptr, nullptr}};
-    const char* post = shaders::k_post;
-    const char* bloom = shaders::k_bloom;
-    if (!compile(scene, sizeof(shaders::k_scene) - 1, "vsmain", "vs_5_0", vs, report.error) ||
-        !compile(scene, sizeof(shaders::k_scene) - 1, "psmain", "ps_5_0", ps, report.error) ||
-        !compile(post, sizeof(shaders::k_post) - 1, "vsmain", "vs_5_0", post_vs, report.error) ||
-        !compile(post, sizeof(shaders::k_post) - 1, "psmain", "ps_5_0", post_ps, report.error) ||
-        !compile(bloom, sizeof(shaders::k_bloom) - 1, "vsmain", "vs_5_0", bloom_vs, report.error) ||
-        !compile(bloom, sizeof(shaders::k_bloom) - 1, "psprefilter", "ps_5_0", bloom_pre, report.error) ||
-        !compile(bloom, sizeof(shaders::k_bloom) - 1, "psdown", "ps_5_0", bloom_down, report.error) ||
-        !compile(bloom, sizeof(shaders::k_bloom) - 1, "psup", "ps_5_0", bloom_up, report.error) ||
-        !compile(bloom, sizeof(shaders::k_bloom) - 1, "psglintbright", "ps_5_0", glint_bright, report.error) ||
-        !compile(bloom, sizeof(shaders::k_bloom) - 1, "psglintrowmax", "ps_5_0", glint_rowmax, report.error) ||
-        !compile(bloom, sizeof(shaders::k_bloom) - 1, "psglintselect", "ps_5_0", glint_select, report.error) ||
-        !compile(bloom, sizeof(shaders::k_bloom) - 1, "psglintstreak", "ps_5_0", glint_streak, report.error) ||
-        !compile(bloom, sizeof(shaders::k_bloom) - 1, "psshadowdown", "ps_5_0", shadow_down, report.error) ||
-        !compile(bloom, sizeof(shaders::k_bloom) - 1, "psshadowblur", "ps_5_0", shadow_blur, report.error) ||
-        !compile(ao, sizeof(shaders::k_ao) - 1, "psao", "ps_5_0", ao_ps[0], report.error) ||
-        !compile(ao, sizeof(shaders::k_ao) - 1, "psao", "ps_5_0", ao_ps[1], report.error, ao_msaa) ||
-        !compile(ao, sizeof(shaders::k_ao) - 1, "psaoblur", "ps_5_0", ao_blur[0], report.error) ||
-        !compile(ao, sizeof(shaders::k_ao) - 1, "psaoblur", "ps_5_0", ao_blur[1], report.error, ao_msaa) ||
-        !compile(ao, sizeof(shaders::k_ao) - 1, "psaoapply", "ps_5_0", ao_apply, report.error) ||
-        !compile(dof, dof_len, "psdofcolor", "ps_5_0", dof_color, report.error) ||
-        !compile(dof, dof_len, "psdofcoc", "ps_5_0", dof_coc[0], report.error) ||
-        !compile(dof, dof_len, "psdofcoc", "ps_5_0", dof_coc[1], report.error, dof_msaa) ||
-        !compile(dof, dof_len, "psdofdilate", "ps_5_0", dof_dilate, report.error) ||
-        !compile(dof, dof_len, "psdofgather", "ps_5_0", dof_gather, report.error) ||
-        !compile(dof, dof_len, "psdoftent", "ps_5_0", dof_tent, report.error) ||
-        !compile(dof, dof_len, "psdofapply", "ps_5_0", dof_apply[0], report.error) ||
-        !compile(dof, dof_len, "psdofapply", "ps_5_0", dof_apply[1], report.error, dof_msaa)) {
+    const std::shared_ptr<const ShaderBlobs> blobs = shader_blobs_future().get();
+    if (!blobs->error.empty()) {
+        report.error = blobs->error;
         return false;
     }
+    const ShaderBlobs& b = *blobs;
+    // 待った時間 (裏で作り終わっていれば 0 に近い)。作るのにかかった時間はログの別の値
     report.shader_compile_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    report.shader_build_ms = b.compile_ms;
 
-    HRESULT hr = device->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &scene_vs_);
-    if (SUCCEEDED(hr)) hr = device->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &scene_ps_);
+    HRESULT hr = device->CreateVertexShader(b.vs->GetBufferPointer(), b.vs->GetBufferSize(), nullptr, &scene_vs_);
+    if (SUCCEEDED(hr)) hr = device->CreatePixelShader(b.ps->GetBufferPointer(), b.ps->GetBufferSize(), nullptr, &scene_ps_);
     if (SUCCEEDED(hr))
-        hr = device->CreateVertexShader(post_vs->GetBufferPointer(), post_vs->GetBufferSize(), nullptr, &post_vs_);
+        hr = device->CreateVertexShader(b.post_vs->GetBufferPointer(), b.post_vs->GetBufferSize(), nullptr, &post_vs_);
     if (SUCCEEDED(hr))
-        hr = device->CreatePixelShader(post_ps->GetBufferPointer(), post_ps->GetBufferSize(), nullptr, &post_ps_);
+        hr = device->CreatePixelShader(b.post_ps->GetBufferPointer(), b.post_ps->GetBufferSize(), nullptr, &post_ps_);
     if (SUCCEEDED(hr))
-        hr = device->CreateVertexShader(bloom_vs->GetBufferPointer(), bloom_vs->GetBufferSize(), nullptr, &bloom_vs_);
+        hr = device->CreateVertexShader(b.bloom_vs->GetBufferPointer(), b.bloom_vs->GetBufferSize(), nullptr, &bloom_vs_);
     if (SUCCEEDED(hr))
-        hr = device->CreatePixelShader(bloom_pre->GetBufferPointer(), bloom_pre->GetBufferSize(), nullptr,
+        hr = device->CreatePixelShader(b.bloom_pre->GetBufferPointer(), b.bloom_pre->GetBufferSize(), nullptr,
                                        &bloom_prefilter_ps_);
     if (SUCCEEDED(hr))
-        hr = device->CreatePixelShader(bloom_down->GetBufferPointer(), bloom_down->GetBufferSize(), nullptr, &bloom_down_ps_);
+        hr = device->CreatePixelShader(b.bloom_down->GetBufferPointer(), b.bloom_down->GetBufferSize(), nullptr, &bloom_down_ps_);
     if (SUCCEEDED(hr))
-        hr = device->CreatePixelShader(bloom_up->GetBufferPointer(), bloom_up->GetBufferSize(), nullptr, &bloom_up_ps_);
+        hr = device->CreatePixelShader(b.bloom_up->GetBufferPointer(), b.bloom_up->GetBufferSize(), nullptr, &bloom_up_ps_);
     const auto make_ps = [&](ID3DBlob* blob, ComPtr<ID3D11PixelShader>& out) {
         if (SUCCEEDED(hr)) hr = device->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &out);
     };
-    make_ps(glint_bright.Get(), glint_bright_ps_);
-    make_ps(glint_rowmax.Get(), glint_rowmax_ps_);
-    make_ps(glint_select.Get(), glint_select_ps_);
-    make_ps(glint_streak.Get(), glint_streak_ps_);
-    make_ps(shadow_down.Get(), shadow_down_ps_);
-    make_ps(shadow_blur.Get(), shadow_blur_ps_);
+    make_ps(b.glint_bright.Get(), glint_bright_ps_);
+    make_ps(b.glint_rowmax.Get(), glint_rowmax_ps_);
+    make_ps(b.glint_select.Get(), glint_select_ps_);
+    make_ps(b.glint_streak.Get(), glint_streak_ps_);
+    make_ps(b.shadow_down.Get(), shadow_down_ps_);
+    make_ps(b.shadow_blur.Get(), shadow_blur_ps_);
     for (int i = 0; i < 2; ++i) {
-        make_ps(ao_ps[i].Get(), ao_ps_[i]);
-        make_ps(ao_blur[i].Get(), ao_blur_ps_[i]);
+        make_ps(b.ao_ps[i].Get(), ao_ps_[i]);
+        make_ps(b.ao_blur[i].Get(), ao_blur_ps_[i]);
     }
-    make_ps(ao_apply.Get(), ao_apply_ps_);
-    make_ps(dof_color.Get(), dof_color_ps_);
-    make_ps(dof_dilate.Get(), dof_dilate_ps_);
-    make_ps(dof_gather.Get(), dof_gather_ps_);
-    make_ps(dof_tent.Get(), dof_tent_ps_);
+    make_ps(b.ao_apply.Get(), ao_apply_ps_);
+    make_ps(b.dof_color.Get(), dof_color_ps_);
+    make_ps(b.dof_dilate.Get(), dof_dilate_ps_);
+    make_ps(b.dof_gather.Get(), dof_gather_ps_);
+    make_ps(b.dof_tent.Get(), dof_tent_ps_);
     for (int i = 0; i < 2; ++i) {
-        make_ps(dof_coc[i].Get(), dof_coc_ps_[i]);
-        make_ps(dof_apply[i].Get(), dof_apply_ps_[i]);
+        make_ps(b.dof_coc[i].Get(), dof_coc_ps_[i]);
+        make_ps(b.dof_apply[i].Get(), dof_apply_ps_[i]);
     }
     if (FAILED(hr)) {
         report.error = hr_text(L"シェーダの作成に失敗", hr);
@@ -505,8 +546,8 @@ bool Renderer::ensure_device(ID3D11Device* device, RenderReport& report) {
         {"LETTER", 0, DXGI_FORMAT_R32_UINT, 0, 56, D3D11_INPUT_PER_VERTEX_DATA, 0},
     };
     static_assert(sizeof(GpuVertex) == 60);
-    hr = device->CreateInputLayout(elements, static_cast<UINT>(std::size(elements)), vs->GetBufferPointer(),
-                                   vs->GetBufferSize(), &layout_);
+    hr = device->CreateInputLayout(elements, static_cast<UINT>(std::size(elements)), b.vs->GetBufferPointer(),
+                                   b.vs->GetBufferSize(), &layout_);
     if (FAILED(hr)) {
         report.error = hr_text(L"InputLayout の作成に失敗", hr);
         return false;

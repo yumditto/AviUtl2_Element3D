@@ -102,6 +102,8 @@ SceneRenderer g_renderer;  // 本体のデバイスで描く (オブジェクト
 
 void* func_create(int64_t) {
     try {
+        // 本体がいつインスタンスを作り直すか (レイヤーを隠して出し直したときなど) を確かめるため
+        if (log_item.value) log_info(L"[scene3d] インスタンスを作りました");
         return new Instance();
     } catch (...) {
         return nullptr;
@@ -111,6 +113,7 @@ void* func_create(int64_t) {
 void func_destroy(int64_t, void* userdata) {
     auto* inst = static_cast<Instance*>(userdata);
     if (!inst) return;
+    if (log_item.value) log_info(L"[scene3d] インスタンスを捨てました");
     {
         const std::lock_guard lock(g_render_mutex);
         g_renderer.forget(inst);
@@ -145,6 +148,7 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         // シーン: エディタがドラッグ中に送った途中のシーンがあればそれ、無ければ「シーンデータ」の中身
         const LiveScene live = SceneStore::instance().get(video->object->handle);
         std::shared_ptr<const Scene> base = live.scene;
+        double parse_ms = -1.0;
         const std::uint64_t revision = live.revision;
         if (!base) {
             const std::string data = to_utf8(scene_data_item.value ? scene_data_item.value : L"");
@@ -153,7 +157,9 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
                 host.width = video->scene->width;
                 host.height = video->scene->height;
                 std::string error;
+                const auto t_parse = std::chrono::steady_clock::now();
                 inst->parsed = std::make_shared<const Scene>(scene_from_item_data(data.c_str(), host, error));
+                parse_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_parse).count();
                 inst->data = data;
                 inst->parsed_once = true;
                 if (!error.empty()) log_warn(L"[scene3d] シーンデータを読めません (既定のシーンで描きます): " + from_utf8(error));
@@ -226,8 +232,13 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
                                        report.objects, report.render.triangles, report.render.msaa_used);
             if (report.render.ssaa_used > 1) line += format(L" ssaa=%dx%d", report.render.ssaa_used, report.render.ssaa_used);
             if (built > 0) line += format(L" 形の作り直し=%d (%.1fms)", built, build_ms);
+            if (report.meshes_converted > 0) line += format(L" 頂点=%d (%.1fms)", report.meshes_converted, report.convert_ms);
+            if (parse_ms >= 0.0) line += format(L" シーンデータ=%.1fms", parse_ms);
             line += format(L" 合計=%.1fms rev=%llu", total_ms, static_cast<unsigned long long>(revision));
-            if (report.render.shader_compile_ms >= 0.0) line += format(L" shader=%.1fms", report.render.shader_compile_ms);
+            if (report.render.shader_compile_ms >= 0.0) {
+                line += format(L" シェーダ待ち=%.1fms (コンパイル %.1fms)", report.render.shader_compile_ms,
+                               report.render.shader_build_ms);
+            }
             if (report.render.env_upload_ms >= 0.0) line += format(L" env=%.1fms", report.render.env_upload_ms);
             log_once(inst, line, false);
         }

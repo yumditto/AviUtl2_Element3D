@@ -32,27 +32,31 @@ struct SceneRenderReport {
     text3d::win::RenderReport render;
     std::wstring env_error;  // 環境の画像を読めなかった理由 (スタジオで描いた)
     int objects = 0;
+    int meshes_converted = 0;   // 形を GPU の頂点に直した数 (作り置きに無かった)
+    double convert_ms = 0.0;    // その時間 (頂点バッファの作成は render.* に含まれる)
 };
 
 class SceneRenderer {
 public:
     bool render(ID3D11Texture2D* target, const SceneRenderInput& input, SceneRenderReport& report);
-    // owner の頂点の作り置きを捨てる (インスタンスの破棄時)
+    // 何もしない (頂点の作り置きは形ごとに持ち、使われなくなったものから捨てる)。
+    // 以前はインスタンスの破棄で捨てていたが、レイヤーを隠して出し直すと本体がインスタンスを作り直すことがあり、
+    // そのたびに頂点を作り直していた
     void forget(const void* owner);
     void reset();
 
 private:
+    // 形 (BuiltShape::version) ごとの GPU の頂点。同じ形なら、どのインスタンス・オブジェクトからでも使い回す
     struct GpuMesh {
-        std::uint64_t version = 0;
         std::vector<text3d::win::GpuVertex> vertices;
-        const void* owner = nullptr;
-        bool used = false;
+        std::uint64_t last_used = 0;
     };
-    static std::string mesh_key(const void* owner, const std::string& id);
+    void evict(std::uint64_t keep_tick);
     const text3d::EnvMips* environment(const Scene& scene, const std::wstring& scene_dir, std::wstring& error);
 
     text3d::win::Renderer renderer_;
-    std::unordered_map<std::string, GpuMesh> meshes_;  // 持ち主 + オブジェクトの id → 頂点 (要素の場所は変わらない)
+    std::unordered_map<std::uint64_t, GpuMesh> meshes_;  // 形の版 → 頂点 (要素の場所は変わらない)
+    std::uint64_t tick_ = 0;
     std::shared_ptr<const text3d::EnvMips> env_;
 };
 

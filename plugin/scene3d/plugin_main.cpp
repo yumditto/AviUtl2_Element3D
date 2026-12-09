@@ -63,6 +63,8 @@ EXTERN_C __declspec(dllexport) void RegisterPlugin(HOST_APP_TABLE* host) {
         }
     }
     try {
+        // シェーダのコンパイル (数百 ms〜数秒) も裏で始める。最初にオブジェクトを置いたときに待たないように
+        text3d::win::warm_up_shaders();
         g_env_warmup = std::thread([] { warm_up_environment(); });
     } catch (...) {
         // スレッドを作れなければ最初の描画で作る
