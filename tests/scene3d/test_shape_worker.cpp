@@ -6,6 +6,7 @@
 #include <string>
 
 #include "scene3d/shape_worker.hpp"
+#include "shape_string_maker.hpp"
 
 using namespace scene3d;
 
