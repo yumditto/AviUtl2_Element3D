@@ -17,7 +17,8 @@ bool same_outline(const Outline& a, const Outline& b) {
 
 // ベベルの 2D (prepare_bevel の結果) を決める値が同じか。深さは押し出しだけで使うので見ない
 bool same_bevel_2d(const BevelParams& a, const BevelParams& b) {
-    return a.sides == b.sides && a.profile == b.profile && a.width == b.width && a.segments == b.segments;
+    return a.sides == b.sides && a.profile == b.profile && a.width == b.width && a.segments == b.segments &&
+           a.notch == b.notch;
 }
 
 }  // namespace

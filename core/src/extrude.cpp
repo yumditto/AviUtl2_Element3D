@@ -142,7 +142,7 @@ BevelShape prepare_bevel(const FlatShape& shape, const ExtrudeParams& params) {
     std::vector<float> insets;
     insets.reserve(profile.size());
     for (const auto& p : profile) insets.push_back(p.inset);
-    return build_bevel_shape(shape, insets, params.smooth_angle_deg);
+    return build_bevel_shape(shape, insets, params.smooth_angle_deg, b.notch);
 }
 
 ExtrudeZ extrude_z_range(const ExtrudeParams& params, bool has_bevel) {

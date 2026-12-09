@@ -44,7 +44,7 @@ constexpr float kArcTolerance = 0.15f;
 // 凹んだ角をこの角度 (度) より大きく曲がるときだけ円弧にする。これより浅い角は角を伸ばしてもほぼ円弧と同じ
 constexpr float kRoundCornerDeg = 100.0f;
 // 段の輪郭で、内側へずらしたときに角が届く距離の目安 (ずらす量の何倍まで)。外側と内側の角を対応させるのに使う
-constexpr float kCornerReach = 4.0f;
+constexpr float kCornerReach = 16.0f;
 constexpr float kMinTriangleArea = 1e-6f;
 // tessellate.cpp と同じ値
 constexpr float kCollinearSin = 1.0e-5f;
@@ -276,11 +276,15 @@ void round_reflex_corners(std::vector<Contour>& ring, const std::vector<ReflexCo
 // 輪郭からの距離が等しい線になり、2D のベベルと同じく幅を上げても破綻しにくい。
 // Clipper2 の Round はゆるい凹んだ曲線の点ごとにも 2 点ずつ出して重くなるので、Clipper2 では浅い角は伸ばし、
 // 深い角だけ平らに切ってもらい (Miter の上限で Square になる)、切った 2 点をあとから円弧に置き換える
+// notch が Sharp なら角はすべて伸ばす (上限なし。以前は上限 4 倍を超えた角を平らに切っていて、くびれに平らな面が
+// できていた)。伸びた角は線の反対側まで届くこともあるが、Clipper2 が重なりを取り除く
 std::vector<Contour> inset_ring(const Clipper2Lib::PathsD& base, bool transposed, float inset,
-                                const std::vector<ReflexCorner>& corners) {
+                                const std::vector<ReflexCorner>& corners, BevelNotch notch) {
     // Miter の上限 1/cos(角度/2): これより深く曲がる角は Square (平らに切る)
-    static const double miter_limit =
+    static const double round_miter_limit =
         1.0 / std::cos(static_cast<double>(kRoundCornerDeg) * std::numbers::pi / 360.0);
+    constexpr double kSharpMiterLimit = 1.0e4;
+    const double miter_limit = notch == BevelNotch::Sharp ? kSharpMiterLimit : round_miter_limit;
     Clipper2Lib::PathsD result =
         Clipper2Lib::InflatePaths(base, -static_cast<double>(inset), Clipper2Lib::JoinType::Miter,
                                   Clipper2Lib::EndType::Polygon, miter_limit, kClipperPrecision);
@@ -294,7 +298,7 @@ std::vector<Contour> inset_ring(const Clipper2Lib::PathsD& base, bool transposed
         ring.push_back(std::move(c));
     }
     orient(ring);  // 円弧に置き換える角を、段 0 と同じ回る向きで探す
-    round_reflex_corners(ring, corners, inset);
+    if (notch == BevelNotch::Round) round_reflex_corners(ring, corners, inset);
     ring = clean(ring, kMinRingEdgeLength);
     orient(ring);
     return ring;
@@ -906,7 +910,8 @@ std::vector<BevelProfilePoint> sample_bevel_profile(BevelProfile profile, int se
     return points;
 }
 
-BevelShape build_bevel_shape(const FlatShape& shape, const std::vector<float>& insets, float smooth_angle_deg) {
+BevelShape build_bevel_shape(const FlatShape& shape, const std::vector<float>& insets, float smooth_angle_deg,
+                             BevelNotch notch) {
     BevelShape bevel;
     if (shape.empty() || insets.size() < 2 || insets.size() > static_cast<size_t>(kMaxBevelSegments) + 1) return bevel;
     const float last_inset = insets.back();
@@ -947,8 +952,11 @@ BevelShape build_bevel_shape(const FlatShape& shape, const std::vector<float>& i
     // 段ごとの輪郭は元の輪郭から直接ずらすので、互いに独立。コアに分けて作る
     const size_t n = used_levels.size();
     std::vector<std::vector<Contour>> rings(n);
-    const std::vector<ReflexCorner> corners = find_reflex_corners(outer, last_inset);
-    parallel_for(n, [&](size_t i) { rings[i] = inset_ring(base, transposed, insets[used_levels[i]], corners); });
+    const std::vector<ReflexCorner> corners =
+        notch == BevelNotch::Round ? find_reflex_corners(outer, last_inset) : std::vector<ReflexCorner>{};
+    parallel_for(n, [&](size_t i) {
+        rings[i] = inset_ring(base, transposed, insets[used_levels[i]], corners, notch);
+    });
     // 線が細くて消えた段まで使う (そこで帯は平らな山として閉じている)
     size_t band_count = n;
     for (size_t i = 0; i < n; ++i) {

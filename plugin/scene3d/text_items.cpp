@@ -57,6 +57,12 @@ FILTER_ITEM_SELECT::ITEM bevel_sides_list[] = {
     {L"前後", static_cast<int>(BevelSides::Both)},
     {nullptr, 0},
 };
+// くびれ (「3」「8」の真ん中のような深く凹んだ角)。縁取りのベベルにも同じものを使う
+FILTER_ITEM_SELECT::ITEM bevel_notch_list[] = {
+    {L"円弧", static_cast<int>(text3d::BevelNotch::Round)},
+    {L"角", static_cast<int>(text3d::BevelNotch::Sharp)},
+    {nullptr, 0},
+};
 FILTER_ITEM_SELECT::ITEM bevel_quality_list[] = {
     {L"標準", static_cast<int>(BevelQuality::Standard)},
     {L"高", static_cast<int>(BevelQuality::High)},
@@ -103,6 +109,7 @@ auto group_shape = FILTER_ITEM_GROUP(L"形");
 auto depth_item = FILTER_ITEM_TRACK(L"奥行き", 40.0, 0.0, 2000.0, 0.1);
 auto bevel_profile_item = FILTER_ITEM_SELECT(kItemBevelProfile, 0, bevel_profile_list);
 auto bevel_sides_item = FILTER_ITEM_SELECT(L"ベベルの向き", static_cast<int>(BevelSides::Front), bevel_sides_list);
+auto bevel_notch_item = FILTER_ITEM_SELECT(kItemBevelNotch, static_cast<int>(text3d::BevelNotch::Round), bevel_notch_list);
 auto bevel_width_item = FILTER_ITEM_TRACK(L"ベベルの幅", 6.0, 0.0, 200.0, 0.1);
 auto bevel_depth_item = FILTER_ITEM_TRACK(L"ベベルの深さ", 6.0, 0.0, 1000.0, 0.1);
 auto bevel_segments_item =
@@ -214,6 +221,7 @@ std::vector<SelectChoice> choices(const FILTER_ITEM_SELECT::ITEM* list) {
 const FILTER_ITEM_SELECT::ITEM* list_of(const wchar_t* item) {
     if (std::wcscmp(item, kItemMaterial) == 0) return material_list;
     if (std::wcscmp(item, kItemBevelProfile) == 0) return bevel_profile_list;
+    if (std::wcscmp(item, kItemBevelNotch) == 0) return bevel_notch_list;
     return nullptr;
 }
 
@@ -222,7 +230,7 @@ const FILTER_ITEM_SELECT::ITEM* list_of(const wchar_t* item) {
 void append_text_items(std::vector<void*>& items, std::vector<void*>& hide_rules) {
     items.insert(items.end(), {&text_item, &font_item, &size_item, &letter_spacing_item, &line_spacing_item, &align_item});
     items.insert(items.end(), {&group_shape, &depth_item, &bevel_profile_item, &bevel_sides_item, &bevel_width_item,
-                               &bevel_depth_item, &bevel_segments_item, &bevel_quality_item});
+                               &bevel_depth_item, &bevel_segments_item, &bevel_notch_item, &bevel_quality_item});
     hide_rules.push_back(&bevel_segments_hide);
     items.insert(items.end(), {&group_material, &material_item, &roughness_item});
     items.insert(items.end(), {&group_border, &border_count_item, &border_join_item});
@@ -253,6 +261,8 @@ TextLook text_look_from_items() {
     look.bevel.segments = static_cast<int>(std::lround(bevel_segments_item.value));
     look.bevel.quality =
         enum_of(bevel_quality_item.value, static_cast<int>(BevelQuality::Count), BevelQuality::Highest);
+    look.bevel.notch =
+        enum_of(bevel_notch_item.value, static_cast<int>(text3d::BevelNotch::Count), text3d::BevelNotch::Round);
 
     look.face_material = enum_of(material_item.value, text3d::kMaterialPresetCount, MaterialPreset::Gold);
     look.side_material = look.face_material;
@@ -307,5 +317,7 @@ int bevel_profile_dialog_value(text3d::BevelProfile profile) {
 }
 
 text3d::BevelProfile bevel_profile_from_dialog(int value) { return profile_of(value); }
+
+std::vector<SelectChoice> bevel_notch_choices() { return choices(bevel_notch_list); }
 
 }  // namespace scene3d::plugin

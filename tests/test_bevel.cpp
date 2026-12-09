@@ -273,6 +273,27 @@ TEST_CASE("build_bevel_shape: 深く凹んだ角は伸ばさず円弧でつな�
     CHECK(around_tip >= 3);  // 切れ込みの先のまわりに円弧の点がある
 }
 
+TEST_CASE("build_bevel_shape: くびれを「角」にすると、深く凹んだ角も平らに切らずに伸ばす") {
+    // 切れ込みの先 (20, 10) から、二等分線 (真上) に沿って伸びた角ができる。以前は上限 (4 倍) を超えると平らに切って
+    // 平らな面ができていた
+    const Contour notch{{0, 0}, {40, 0}, {40, 40}, {22, 40}, {20, 10}, {18, 40}, {0, 40}};
+    const FlatShape shape = shape_of({notch});
+    const BevelShape b = build_bevel_shape(shape, {0.0f, 0.5f}, 30.0f, BevelNotch::Sharp);
+    REQUIRE_FALSE(b.empty());
+    // 伸ばした角: x = 20、切れ込みの辺 (傾き 2/30) から 0.5 離れる高さ。0.5 / sin(半角) ≈ 7.5
+    float tip_y = 1e9f;
+    for (const auto& c : b.band) {
+        if (c.level == 1 && std::abs(c.pos.x - 20.0f) < 1e-3f) tip_y = std::min(tip_y, c.pos.y);
+    }
+    const float half = std::atan2(2.0f, 30.0f);
+    CHECK(tip_y == doctest::Approx(10.0f - 0.5f / std::sin(half)).epsilon(1e-3));
+    for (const auto profile : {BevelProfile::Flat, BevelProfile::Round, BevelProfile::Concave}) {
+        ExtrudeParams p = bevel_params(10, BevelSides::Both, profile, 1.5f, 2, 3);
+        p.bevel.notch = BevelNotch::Sharp;
+        check_solid(extrude(shape, p));
+    }
+}
+
 TEST_CASE("build_bevel_shape: 浅い凹んだ角 (直角など) は今までどおり角を伸ばす") {
     // L字の凹んだ角 (10, 30)。漢字の画のつなぎ目などは、くっきりした折り目のほうが自然なので円弧にしない
     const BevelShape b = build_bevel_shape(shape_of({{{0, 0}, {10, 0}, {10, 30}, {30, 30}, {30, 40}, {0, 40}}}),

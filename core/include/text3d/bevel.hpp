@@ -60,12 +60,20 @@ float bevel_quality_curve_tolerance(BevelQuality quality);
 inline constexpr float kMinAutoSegmentLength = 0.4f;
 int auto_bevel_segments(BevelProfile profile, float width, float depth, BevelQuality quality, int fallback);
 
+// 深く凹んだ角 (「3」「8」の真ん中のくびれなど) のベベルの形
+enum class BevelNotch : std::uint8_t {
+    Round = 0,  // 円弧でつなぐ (輪郭からの距離が等しい線。なめらかな入り江になる)
+    Sharp = 1,  // 角を伸ばす (角の二等分線に沿ったくっきりした折り目。彫った文字のような V 字の谷)
+    Count,
+};
+
 struct BevelParams {
     BevelSides sides = BevelSides::None;
     BevelProfile profile = BevelProfile::Flat;
     float width = 0.0f;  // 輪郭から内側へ削る幅 (px)
     float depth = 0.0f;  // 奥行き方向の長さ (px)。押し出しの奥行きの中から取る
     int segments = 1;    // 段数 (1〜kMaxBevelSegments に丸める)
+    BevelNotch notch = BevelNotch::Round;
 };
 
 // 断面の段の境目の1点。index 0 が側面とつながる外周、最後が前面とつながる内側
@@ -106,6 +114,8 @@ struct BevelShape {
 // insets: 断面の各点の inset (insets[0] = 0、単調増加)。間隔が 0.01px 未満の段は飛ばす
 // smooth_angle_deg: 輪郭の角の折れ曲がりがこれ以下なら法線を平均し、より鋭ければ辺ごとに分ける
 // 失敗・幅 0 の場合は空の BevelShape を返す (例外は投げない)
-BevelShape build_bevel_shape(const FlatShape& shape, const std::vector<float>& insets, float smooth_angle_deg);
+// notch: 深く凹んだ角を円弧でつなぐか、角を伸ばすか (浅い角は どちらでも角を伸ばす)
+BevelShape build_bevel_shape(const FlatShape& shape, const std::vector<float>& insets, float smooth_angle_deg,
+                             BevelNotch notch = BevelNotch::Round);
 
 }  // namespace text3d

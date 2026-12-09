@@ -18,7 +18,7 @@
 |---|---|
 | `settings` | `width` `height` `fps` `duration` (秒) |
 | `materials[]` | `id` `name` `preset` (`gold` `silver` `copper` `chrome` `redMetal` `blueMetal` `greenMetal` `pinkGold` `whitePlastic` `blackPlastic` `crystal` `diamond`) `base_color` `metallic` `roughness` `emission`。`preset` の値から始め、書かれた値で上書き |
-| `objects[]` | `id` `name` `type` (`empty` / `text`) `parent` `visible` `transform` {`position` `rotation` `scale`}。文字は `text` {`string` `font` `size` `depth` `letter_spacing` `line_spacing` `align`} `bevel` {`profile` `width` `depth` `segments`} `borders[]` {`width` `material`} `materials` {`front` `bevel` `side` `back`} |
+| `objects[]` | `id` `name` `type` (`empty` / `text`) `parent` `visible` `transform` {`position` `rotation` `scale`}。文字は `text` {`string` `font` `size` `depth` `letter_spacing` `line_spacing` `align`} `bevel` {`profile` `width` `depth` `segments` `sides` `quality` `notch` (`round` くびれを円弧 / `sharp` 角)} `borders[]` {`width` `material`} `materials` {`front` `bevel` `side` `back`} |
 | `cameras[]` / `active_camera` | `id` `name` `position` `target` `fov` (縦・度) `focus` `aperture`。`active_camera` が空なら先頭 |
 | `lights[]` | `id` `name` `type` (`directional` `point` `spot`) `color` `intensity` `position` `direction` `cone` |
 | `environment` | `preset` (`studio` `warm` `neon` `sky` `dark`) `file` (シーンからの相対パス) `intensity` `rotation` |

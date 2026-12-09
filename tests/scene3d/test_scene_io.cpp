@@ -46,6 +46,7 @@ TEST_CASE("シーン: 書いて読み戻すと同じ") {
     s.objects[0].border_join = text3d::BorderJoin::Miter;
     s.objects[0].bevel.sides = text3d::BevelSides::Both;
     s.objects[0].bevel.quality = text3d::BevelQuality::Highest;
+    s.objects[0].bevel.notch = text3d::BevelNotch::Sharp;
     s.effects.exposure = 1.5f;
     s.effects.bloom.intensity = 0.8f;
     s.effects.glint.rays = 6;
@@ -95,6 +96,7 @@ TEST_CASE("シーン: 書いて読み戻すと同じ") {
     CHECK(back.objects[0].border_join == text3d::BorderJoin::Miter);
     CHECK(back.objects[0].bevel.sides == text3d::BevelSides::Both);
     CHECK(back.objects[0].bevel.quality == text3d::BevelQuality::Highest);
+    CHECK(back.objects[0].bevel.notch == text3d::BevelNotch::Sharp);
     CHECK(back.effects.exposure == 1.5f);
     CHECK(back.effects.bloom.intensity == 0.8f);
     CHECK(back.effects.glint.rays == 6);

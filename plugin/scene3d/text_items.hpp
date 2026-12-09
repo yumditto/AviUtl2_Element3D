@@ -14,6 +14,7 @@ namespace scene3d::plugin {
 // エディタから書き戻す項目の名前
 inline constexpr wchar_t kItemMaterial[] = L"文字の質感";
 inline constexpr wchar_t kItemBevelProfile[] = L"ベベルの形";
+inline constexpr wchar_t kItemBevelNotch[] = L"ベベルのくびれ";
 
 // 文字の項目を items に、非表示の条件を hide_rules に足す (非表示の条件は全項目の後ろに置くため分ける)
 void append_text_items(std::vector<void*>& items, std::vector<void*>& hide_rules);
@@ -34,5 +35,6 @@ std::vector<SelectChoice> material_choices();
 std::vector<SelectChoice> bevel_profile_choices();  // 値はダイアログの値 (enum の番号ではない)
 int bevel_profile_dialog_value(text3d::BevelProfile profile);
 text3d::BevelProfile bevel_profile_from_dialog(int value);
+std::vector<SelectChoice> bevel_notch_choices();  // 値は text3d::BevelNotch の番号
 
 }  // namespace scene3d::plugin

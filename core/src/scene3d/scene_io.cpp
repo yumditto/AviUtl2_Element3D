@@ -28,6 +28,8 @@ constexpr std::array<std::string_view, 3> kJoinNames = {"round", "miter", "squar
 constexpr std::array<std::string_view, 3> kLightNames = {"directional", "point", "spot"};
 static_assert(kBevelNames.size() == static_cast<std::size_t>(text3d::kBevelProfileCount));
 static_assert(kBevelQualityNames.size() == static_cast<std::size_t>(text3d::BevelQuality::Count));
+constexpr std::array<std::string_view, 2> kBevelNotchNames = {"round", "sharp"};
+static_assert(kBevelNotchNames.size() == static_cast<std::size_t>(text3d::BevelNotch::Count));
 static_assert(kEnvNames.size() == static_cast<std::size_t>(text3d::kEnvPresetCount));
 static_assert(kMaterialPresetNames.size() == static_cast<std::size_t>(text3d::kMaterialPresetCount));
 
@@ -210,6 +212,7 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         br.read("segments", o.bevel.segments);
         br.read_enum("sides", kBevelSidesNames, o.bevel.sides);
         br.read_enum("quality", kBevelQualityNames, o.bevel.quality);
+        br.read_enum("notch", kBevelNotchNames, o.bevel.notch);
     }
     r.read_enum("border_join", kJoinNames, o.border_join);
     each(r, "borders", [&](const json::Value& bv, const std::string& bpath) {
@@ -471,6 +474,7 @@ json::Value scene_to_json(const Scene& s) {
             b.set("segments", o.bevel.segments);
             b.set("sides", name_of(kBevelSidesNames, o.bevel.sides));
             b.set("quality", name_of(kBevelQualityNames, o.bevel.quality));
+            b.set("notch", name_of(kBevelNotchNames, o.bevel.notch));
             v.set("bevel", std::move(b));
             v.set("border_join", name_of(kJoinNames, o.border_join));
             json::Value& borders = v.set("borders", json::Array{});
