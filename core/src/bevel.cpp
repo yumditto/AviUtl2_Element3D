@@ -17,6 +17,7 @@
 #include "text3d/parallel.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -38,8 +39,12 @@ constexpr float kMinInsetStep = 0.01f;
 constexpr int kClipperPrecision = 3;
 // 内側の段の輪郭で詰める短い辺 (Clipper2 の丸めの数倍)。丸めで 0.001px だけずれた点の組を1つにする
 constexpr float kMinRingEdgeLength = 0.0025f;
-// 尖った角を伸ばす上限 (ずらす量の何倍まで)。これより鋭い角は平らに切る
-constexpr double kMiterLimit = 4.0;
+// 凹んだ角の円弧を折れ線にするときの最大のずれ (px)
+constexpr float kArcTolerance = 0.15f;
+// 凹んだ角をこの角度 (度) より大きく曲がるときだけ円弧にする。これより浅い角は角を伸ばしてもほぼ円弧と同じ
+constexpr float kRoundCornerDeg = 100.0f;
+// 段の輪郭で、内側へずらしたときに角が届く距離の目安 (ずらす量の何倍まで)。外側と内側の角を対応させるのに使う
+constexpr float kCornerReach = 4.0f;
 constexpr float kMinTriangleArea = 1e-6f;
 // tessellate.cpp と同じ値
 constexpr float kCollinearSin = 1.0e-5f;
@@ -126,11 +131,155 @@ std::vector<Contour> clean(const std::vector<Contour>& contours, float min_edge)
     return out;
 }
 
-// base: 段 0 の輪郭。transposed なら x と y を入れ替えたもの (横長の形を速く処理するため。clipper_transpose.hpp)
-std::vector<Contour> inset_ring(const Clipper2Lib::PathsD& base, bool transposed, float inset) {
+// 段 0 の輪郭の凹んだ角 (塗りの側から見て内側へ曲がる角) のうち、kRoundCornerDeg より大きく曲がるもの
+struct ReflexCorner {
+    Vec2 pos;
+    Vec2 in_prev, in_next;  // 前後の辺の内向き単位法線
+    Vec2 dir_prev, dir_next;  // 前の辺・次の辺の進む向き (単位ベクトル)
+    float angle = 0.0f;       // 円弧の角度 (ラジアン)
+    int steps = 1;            // 円弧を何本の線にするか (全部の段で同じ角度で分け、段どうしの線が交わらないようにする)
+};
+
+// max_inset: 最も内側の段の inset。円弧の分け方はこの半径での許容誤差で決める
+std::vector<ReflexCorner> find_reflex_corners(const std::vector<Contour>& contours, float max_inset) {
+    const float cos_limit = std::cos(kRoundCornerDeg * std::numbers::pi_v<float> / 180.0f);
+    const float arc_step =
+        2.0f * std::acos(std::clamp(1.0f - kArcTolerance / std::max(max_inset, kArcTolerance), -1.0f, 1.0f));
+    std::vector<ReflexCorner> corners;
+    for (const auto& c : contours) {
+        const size_t n = c.size();
+        for (size_t i = 0; i < n; ++i) {
+            const Vec2 prev = c[(i + n - 1) % n];
+            const Vec2 cur = c[i];
+            const Vec2 next = c[(i + 1) % n];
+            const Vec2 d1 = normalize2(cur - prev);
+            const Vec2 d2 = normalize2(next - cur);
+            // 塗りは進む向きの右。y 下向きで外積が負なら左へ曲がる = 凹んだ角
+            if (cross(d1, d2) >= 0.0f || dot(d1, d2) > cos_limit) continue;
+            ReflexCorner rc;
+            rc.pos = cur;
+            rc.in_prev = edge_outward_normal(prev, cur) * -1.0f;
+            rc.in_next = edge_outward_normal(cur, next) * -1.0f;
+            rc.dir_prev = d1;
+            rc.dir_next = d2;
+            if (length(rc.in_prev) == 0.0f || length(rc.in_next) == 0.0f) continue;
+            rc.angle = std::acos(std::clamp(dot(rc.in_prev, rc.in_next), -1.0f, 1.0f));
+            rc.steps = std::clamp(static_cast<int>(std::ceil(rc.angle / std::max(arc_step, 1e-3f))), 1, 64);
+            corners.push_back(rc);
+        }
+    }
+    return corners;
+}
+
+// Clipper2 が凹んだ角を平らに切った 2 点 (角から inset の所で二等分線に垂直な線と、前後の辺をずらした線の交点)
+// を、角を中心とする半径 inset の円弧に置き換える。2 点が見つからない (線が細くて切り取られた) 角はそのまま
+void round_reflex_corners(std::vector<Contour>& ring, const std::vector<ReflexCorner>& corners, float inset) {
+    if (corners.empty()) return;
+    constexpr float kFind = 0.01f;  // Clipper2 の丸め (0.001px) より十分大きく、辺の長さより十分小さい
+    // 角ごとに、Clipper2 が平らに切った 2 点 (C1・C2) の位置を計算し、x の順に並べて段の頂点から探す
+    struct Target {
+        Vec2 pos;
+        std::uint32_t corner;
+        std::uint32_t which;  // 0 = C1, 1 = C2
+    };
+    struct Found {
+        float dist2 = kFind * kFind;
+        std::uint32_t contour = UINT32_MAX;
+        std::uint32_t vertex = 0;
+    };
+    std::vector<Target> targets;
+    targets.reserve(corners.size() * 2);
+    for (std::uint32_t i = 0; i < corners.size(); ++i) {
+        const ReflexCorner& rc = corners[i];
+        const Vec2 foot1 = rc.pos + rc.in_prev * inset;
+        const Vec2 foot2 = rc.pos + rc.in_next * inset;
+        const Vec2 bis = normalize2(rc.in_prev + rc.in_next);
+        const float u1 = dot(rc.dir_prev, bis);
+        const float u2 = dot(rc.dir_next, bis);
+        if (length(bis) == 0.0f || std::abs(u1) < 1e-4f || std::abs(u2) < 1e-4f) continue;
+        const Vec2 q = rc.pos + bis * inset;
+        targets.push_back({foot1 + rc.dir_prev * (dot(q - foot1, bis) / u1), i, 0});
+        targets.push_back({foot2 + rc.dir_next * (dot(q - foot2, bis) / u2), i, 1});
+    }
+    if (targets.empty()) return;
+    std::sort(targets.begin(), targets.end(), [](const Target& l, const Target& r) { return l.pos.x < r.pos.x; });
+    std::vector<std::array<Found, 2>> found(corners.size());
+    for (std::uint32_t ci = 0; ci < ring.size(); ++ci) {
+        for (std::uint32_t vi = 0; vi < ring[ci].size(); ++vi) {
+            const Vec2 p = ring[ci][vi];
+            auto it = std::lower_bound(targets.begin(), targets.end(), p.x - kFind,
+                                       [](const Target& t, float x) { return t.pos.x < x; });
+            for (; it != targets.end() && it->pos.x <= p.x + kFind; ++it) {
+                const Vec2 d = it->pos - p;
+                Found& f = found[it->corner][it->which];
+                if (dot(d, d) <= f.dist2) f = {dot(d, d), ci, vi};
+            }
+        }
+    }
+    // 置き換え: contour ごとに (C1 の番号 → 円弧の点) を集めてから作り直す
+    std::vector<std::unordered_map<std::uint32_t, std::vector<Vec2>>> replace(ring.size());
+    for (std::uint32_t i = 0; i < corners.size(); ++i) {
+        const ReflexCorner& rc = corners[i];
+        const Found& f1 = found[i][0];
+        const Found& f2 = found[i][1];
+        if (f1.contour == UINT32_MAX || f1.contour != f2.contour) continue;
+        const Contour& c = ring[f1.contour];
+        const auto n = static_cast<std::uint32_t>(c.size());
+        if (n < 4 || (f1.vertex + 1) % n != f2.vertex) continue;
+        // 円弧の端 (辺をずらした線の上の足) が、前後の点と C1・C2 の間にあること
+        const Vec2 foot1 = rc.pos + rc.in_prev * inset;
+        const Vec2 foot2 = rc.pos + rc.in_next * inset;
+        const Vec2 before = c[(f1.vertex + n - 1) % n];
+        const Vec2 after = c[(f2.vertex + 1) % n];
+        if (dot(foot1 - before, rc.dir_prev) <= 0.0f || dot(after - foot2, rc.dir_next) <= 0.0f) continue;
+        // in_prev から in_next へ、短い向きに回す (どの段でも同じ角度で分ける)
+        const float turn = cross(rc.in_prev, rc.in_next) >= 0.0f ? 1.0f : -1.0f;
+        std::vector<Vec2> arc;
+        arc.reserve(static_cast<size_t>(rc.steps) + 1);
+        for (int k = 0; k <= rc.steps; ++k) {
+            const float a = rc.angle * static_cast<float>(k) / static_cast<float>(rc.steps) * turn;
+            const float ca = std::cos(a);
+            const float sa = std::sin(a);
+            const Vec2 dir{rc.in_prev.x * ca - rc.in_prev.y * sa, rc.in_prev.x * sa + rc.in_prev.y * ca};
+            arc.push_back(rc.pos + dir * inset);
+        }
+        replace[f1.contour][f1.vertex] = std::move(arc);
+    }
+    for (size_t ci = 0; ci < ring.size(); ++ci) {
+        if (replace[ci].empty()) continue;
+        const Contour& c = ring[ci];
+        const auto n = static_cast<std::uint32_t>(c.size());
+        // C1 → 円弧、C2 は円弧の終わり (foot2) に置き換わるので飛ばす。C2 が先頭 (番号 0) の場合も扱う
+        std::vector<char> drop(n, 0);
+        for (const auto& [vi1, arc] : replace[ci]) drop[(vi1 + 1) % n] = 1;
+        Contour out;
+        out.reserve(n + replace[ci].size() * 8);
+        for (std::uint32_t vi = 0; vi < n; ++vi) {
+            const auto it = replace[ci].find(vi);
+            if (it != replace[ci].end()) {
+                out.insert(out.end(), it->second.begin(), it->second.end());
+            } else if (!drop[vi]) {
+                out.push_back(c[vi]);
+            }
+        }
+        ring[ci] = std::move(out);
+    }
+}
+
+// base: 段 0 の輪郭。transposed なら x と y を入れ替えたもの (横長の形を速く処理するため。clipper_transpose.hpp)。
+// 凹んだ角 (「3」「8」の真ん中のくびれなど) は、角を伸ばさず角の点から一定の距離の円弧でつなぐ
+// (Miter だと角の二等分線に沿った長い折り目や平らに切った面ができていた。12/09 ゆむさん報告)。
+// 輪郭からの距離が等しい線になり、2D のベベルと同じく幅を上げても破綻しにくい。
+// Clipper2 の Round はゆるい凹んだ曲線の点ごとにも 2 点ずつ出して重くなるので、Clipper2 では浅い角は伸ばし、
+// 深い角だけ平らに切ってもらい (Miter の上限で Square になる)、切った 2 点をあとから円弧に置き換える
+std::vector<Contour> inset_ring(const Clipper2Lib::PathsD& base, bool transposed, float inset,
+                                const std::vector<ReflexCorner>& corners) {
+    // Miter の上限 1/cos(角度/2): これより深く曲がる角は Square (平らに切る)
+    static const double miter_limit =
+        1.0 / std::cos(static_cast<double>(kRoundCornerDeg) * std::numbers::pi / 360.0);
     Clipper2Lib::PathsD result =
         Clipper2Lib::InflatePaths(base, -static_cast<double>(inset), Clipper2Lib::JoinType::Miter,
-                                  Clipper2Lib::EndType::Polygon, kMiterLimit, kClipperPrecision);
+                                  Clipper2Lib::EndType::Polygon, miter_limit, kClipperPrecision);
     if (transposed) detail::clipper_transpose(result, true);
     std::vector<Contour> ring;
     ring.reserve(result.size());
@@ -140,6 +289,8 @@ std::vector<Contour> inset_ring(const Clipper2Lib::PathsD& base, bool transposed
         for (const auto& p : path) c.push_back({static_cast<float>(p.x), static_cast<float>(p.y)});
         ring.push_back(std::move(c));
     }
+    orient(ring);  // 円弧に置き換える角を、段 0 と同じ回る向きで探す
+    round_reflex_corners(ring, corners, inset);
     ring = clean(ring, kMinRingEdgeLength);
     orient(ring);
     return ring;
@@ -280,8 +431,10 @@ BandResult add_band(BevelShape& shape, const std::vector<float>& insets, const s
             inset[k] = insets[v[k]->level];
         }
         const Vec2 outward_dir = descent_direction(p, inset);
+        // 3 頂点とも同じ段なら平らな三角形 (段の輪郭のくびれの中)。外向きは 0 = 前面の向きにする
+        const bool flat = v[0]->level == v[1]->level && v[0]->level == v[2]->level;
         for (int k = 0; k < 3; ++k) {
-            shape.band.push_back({p[k], v[k]->level, corner_outward(*v[k], centroid, outward_dir)});
+            shape.band.push_back({p[k], v[k]->level, flat ? Vec2{} : corner_outward(*v[k], centroid, outward_dir)});
         }
         shape.band_segment.push_back(segment);
     }
@@ -318,9 +471,16 @@ RingLoop make_loop(const Contour& c, std::uint16_t level, float cos_limit) {
     return loop;
 }
 
-// 辺 (外向き法線 ref) に沿う三角形での、頂点 v の外向き法線。角では ref に近い側の辺の法線を使う
+// 辺 (外向き法線 ref) に沿う三角形での、頂点 v の外向き法線。角では ref に近い側の辺の法線を使う。
+// 凹んだ角の内側は円弧でつないだ扇形になるので、ref が角の前後の辺の法線の間にあれば ref をそのまま使う
+// (円錐の頂点のように、扇の三角形ごとに向きが回る)
 Vec2 outward_along(const RingVertex& v, Vec2 ref) {
     if (v.smooth) return v.normal_avg;
+    const float turn = cross(v.normal_prev, v.normal_next);
+    if (length(ref) > 0.0f && dot(ref, v.normal_prev + v.normal_next) > 0.0f &&
+        cross(v.normal_prev, ref) * turn >= 0.0f && cross(ref, v.normal_next) * turn >= 0.0f) {
+        return ref;
+    }
     const Vec2 n = dot(v.normal_prev, ref) >= dot(v.normal_next, ref) ? v.normal_prev : v.normal_next;
     if (length(n) > 0.0f) return n;
     return length(v.normal_avg) > 0.0f ? v.normal_avg : (length(v.normal_prev) > 0.0f ? v.normal_prev : v.normal_next);
@@ -502,9 +662,8 @@ bool stitch_band(BevelShape& shape, BandPairs& pairs, const std::vector<Contour>
         }
         if (pair_of[j] != SIZE_MAX) ++chosen[pair_of[j]];
     }
-    // 角どうしが届く距離: 尖った角はずらす量の kMiterLimit 倍まで伸びる
-    const float max_dist =
-        std::max((inner_inset - outer_inset) * static_cast<float>(kMiterLimit) * 1.05f, 0.0f) + 0.01f;
+    // 角どうしが届く距離の目安 (これより鋭い角は対応させずに結ぶ)
+    const float max_dist = std::max((inner_inset - outer_inset) * kCornerReach * 1.05f, 0.0f) + 0.01f;
     bool all = true;
     int next_id = 0;
     for (size_t j = 0; j < in.size(); ++j) {
@@ -784,7 +943,8 @@ BevelShape build_bevel_shape(const FlatShape& shape, const std::vector<float>& i
     // 段ごとの輪郭は元の輪郭から直接ずらすので、互いに独立。コアに分けて作る
     const size_t n = used_levels.size();
     std::vector<std::vector<Contour>> rings(n);
-    parallel_for(n, [&](size_t i) { rings[i] = inset_ring(base, transposed, insets[used_levels[i]]); });
+    const std::vector<ReflexCorner> corners = find_reflex_corners(outer, last_inset);
+    parallel_for(n, [&](size_t i) { rings[i] = inset_ring(base, transposed, insets[used_levels[i]], corners); });
     // 線が細くて消えた段まで使う (そこで帯は平らな山として閉じている)
     size_t band_count = n;
     for (size_t i = 0; i < n; ++i) {

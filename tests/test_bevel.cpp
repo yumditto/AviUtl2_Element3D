@@ -248,6 +248,40 @@ TEST_CASE("extrude + ベベル: 一部の線が消える形でも、順に結ぶ
     }
 }
 
+TEST_CASE("build_bevel_shape: 深く凹んだ角は伸ばさず円弧でつなぐ (段の輪郭は元の輪郭から一定の距離)") {
+    // 下から細い切れ込みが入った四角 (切れ込みの先 (20, 10) で 170 度ほど曲がる)。角を伸ばす (Miter) と、
+    // 「3」「8」の真ん中のくびれのように長い折り目や平らに切った面ができていた (12/09 ゆむさん報告)
+    const Contour notch{{0, 0}, {40, 0}, {40, 40}, {22, 40}, {20, 10}, {18, 40}, {0, 40}};
+    const BevelShape b = build_bevel_shape(shape_of({notch}), {0.0f, 2.0f, 4.0f}, 30.0f);
+    REQUIRE_FALSE(b.empty());
+    const float insets[] = {0.0f, 2.0f, 4.0f};
+    auto distance_to_outline = [&](Vec2 p) {
+        float best = 1e9f;
+        for (size_t i = 0; i < notch.size(); ++i) {
+            const Vec2 a = notch[i];
+            const Vec2 e = notch[(i + 1) % notch.size()] - a;
+            const float t = std::clamp(dot(p - a, e) / dot(e, e), 0.0f, 1.0f);
+            best = std::min(best, length(p - (a + e * t)));
+        }
+        return best;
+    };
+    int around_tip = 0;
+    for (const auto& c : b.band) {
+        CHECK(distance_to_outline(c.pos) == doctest::Approx(insets[c.level]).epsilon(0.02));
+        if (c.level == 2 && length(c.pos - Vec2{20, 10}) < 4.01f) ++around_tip;
+    }
+    CHECK(around_tip >= 3);  // 切れ込みの先のまわりに円弧の点がある
+}
+
+TEST_CASE("build_bevel_shape: 浅い凹んだ角 (直角など) は今までどおり角を伸ばす") {
+    // L字の凹んだ角 (10, 30)。漢字の画のつなぎ目などは、くっきりした折り目のほうが自然なので円弧にしない
+    const BevelShape b = build_bevel_shape(shape_of({{{0, 0}, {10, 0}, {10, 30}, {30, 30}, {30, 40}, {0, 40}}}),
+                                           {0.0f, 2.0f}, 30.0f);
+    bool miter = false;
+    for (const auto& c : b.band) miter = miter || length(c.pos - Vec2{8, 32}) < 1e-3f;
+    CHECK(miter);
+}
+
 TEST_CASE("build_bevel_shape: 幅 0・空の形・不正な入力は空") {
     CHECK(build_bevel_shape(square_shape(30), {0.0f, 0.0f}, 30.0f).empty());
     CHECK(build_bevel_shape(FlatShape{}, {0.0f, 1.0f}, 30.0f).empty());
