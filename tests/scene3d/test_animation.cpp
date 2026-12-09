@@ -79,7 +79,11 @@ TEST_CASE("アニメ: トラックの値") {
 namespace {
 Scene animated_scene() {
     Scene s = make_default_scene(Settings{});
-    s.objects[0].borders.push_back(Border{10.0f, ""});
+    {
+        Border b;
+        b.width = 10.0f;
+        s.objects[0].borders.push_back(b);
+    }
     s.animation.push_back(Track{"c1.position", {Key{0.0, {0.0f, 0.0f, -1400.0f}, Ease::Linear, {}},
                                                 Key{2.0, {0.0f, 0.0f, -1000.0f}, Ease::Linear, {}}}});
     s.animation.push_back(Track{"o1.rotation", {Key{0.0, {0.0f, 0.0f, 0.0f}, Ease::Linear, {}},

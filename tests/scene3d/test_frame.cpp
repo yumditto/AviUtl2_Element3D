@@ -81,7 +81,10 @@ TEST_CASE("描く値: 面ごとの質感 (空は前面と同じ、無い id は�
     Object o = text("o1");
     o.materials.front = "red";
     o.materials.side = "blue";
-    o.borders = {{8.0f, "blue"}, {4.0f, ""}};
+    o.borders.resize(2);
+    o.borders[0].width = 8.0f;
+    o.borders[0].material = "blue";
+    o.borders[1].width = 4.0f;
     const text3d::MeshMaterials m = object_materials(s, o);
     CHECK(m.text.front.base_color.x == doctest::Approx(1.0f));
     CHECK(m.text.bevel.base_color.x == doctest::Approx(1.0f));  // 空 → 前面

@@ -90,7 +90,13 @@ TEST_CASE("形: 鍵は形に効く値だけで変わる") {
              [](Object& x) { x.text.align = text3d::Align::Left; },
              [](Object& x) { x.bevel.width = 5.0f; },
              [](Object& x) { x.bevel.profile = text3d::BevelProfile::Flat; },
-             [](Object& x) { x.borders.push_back({8.0f, ""}); },
+             [](Object& x) { x.borders.push_back(Border{}); },
+             [](Object& x) { x.bevel.sides = text3d::BevelSides::Both; },
+             [](Object& x) { x.bevel.quality = text3d::BevelQuality::Highest; },
+             [](Object& x) {
+                 x.borders.push_back(Border{});
+                 x.border_join = text3d::BorderJoin::Square;
+             },
          }) {
         Object c = o;
         change(c);
@@ -113,11 +119,43 @@ TEST_CASE("形: 粗い形は曲線とベベルの段数を落とす") {
     CHECK(make_text_shape_request(o, ShapeQuality::Final).params.extrude.bevel.sides == text3d::BevelSides::None);
 }
 
+TEST_CASE("形: 縁取りの細かい値とベベルの向き・精度") {
+    Object o = text_object("o1", "A");
+    Border b;
+    b.width = 8.0f;
+    b.step_back = 4.0f;
+    b.thickness = 30.0f;
+    b.bevel = 3.0f;
+    b.bevel_profile = text3d::BevelProfile::Flat;
+    o.borders.push_back(b);
+    o.border_join = text3d::BorderJoin::Miter;
+    o.bevel.sides = text3d::BevelSides::Both;
+    o.bevel.quality = text3d::BevelQuality::Standard;
+    const TextShapeRequest r = make_text_shape_request(o, ShapeQuality::Final);
+    REQUIRE(r.params.borders.layers.size() == 1);
+    const text3d::BorderLayerParams& l = r.params.borders.layers[0];
+    CHECK(l.step_back == 4.0f);
+    CHECK(l.thickness == 30.0f);
+    CHECK(l.join == text3d::BorderJoin::Miter);
+    CHECK(l.bevel.sides == text3d::BevelSides::Front);
+    CHECK(l.bevel.profile == text3d::BevelProfile::Flat);
+    CHECK(l.bevel.width == 3.0f);
+    CHECK(r.params.extrude.bevel.sides == text3d::BevelSides::Both);
+    CHECK(r.curve_tolerance == doctest::Approx(text3d::bevel_quality_curve_tolerance(text3d::BevelQuality::Standard)));
+    // 向き「なし」ならベベルなし
+    o.bevel.sides = text3d::BevelSides::None;
+    CHECK(make_text_shape_request(o, ShapeQuality::Final).params.extrude.bevel.sides == text3d::BevelSides::None);
+}
+
 TEST_CASE("形: おかしな値は丸める") {
     Object o = text_object("o1", "A");
     o.text.size = -5.0f;
     o.text.depth = std::numeric_limits<float>::quiet_NaN();
-    o.borders.assign(10, Border{-3.0f, ""});
+    {
+        Border negative;
+        negative.width = -3.0f;
+        o.borders.assign(10, negative);
+    }
     const TextShapeRequest r = make_text_shape_request(o, ShapeQuality::Final);
     CHECK(r.size > 0.0f);
     CHECK(r.params.extrude.depth == 0.0f);

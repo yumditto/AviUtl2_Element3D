@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "text3d/bevel.hpp"
+#include "text3d/border.hpp"
 #include "text3d/environment.hpp"
 #include "text3d/layout.hpp"
 #include "text3d/math.hpp"
@@ -66,13 +67,20 @@ struct TextShape {
 
 struct Bevel {
     text3d::BevelProfile profile = text3d::BevelProfile::Round;
+    text3d::BevelSides sides = text3d::BevelSides::Front;
     float width = 0.0f;
     float depth = 0.0f;
     int segments = 0;  // 0 = 自動
+    // 本番の形の精度 (自動の段数と、文字の曲線を折れ線にする細かさ)。粗い形では使わない
+    text3d::BevelQuality quality = text3d::BevelQuality::High;
 };
 
 struct Border {
     float width = 0.0f;
+    float step_back = 2.0f;  // 奥ずらし: 内側の前面からこの縁の前面までの距離
+    float thickness = 0.0f;  // 厚み。0 なら文字の奥行きと同じ
+    float bevel = 0.0f;      // 縁のベベルの幅と深さ。0 ならなし
+    text3d::BevelProfile bevel_profile = text3d::BevelProfile::Round;
     std::string material;  // 質感の id。空なら文字と同じ
 };
 
@@ -95,6 +103,7 @@ struct Object {
     TextShape text;
     Bevel bevel;
     std::vector<Border> borders;  // 内側から順
+    text3d::BorderJoin border_join = text3d::BorderJoin::Round;
     FaceMaterialIds materials;
 };
 
@@ -127,6 +136,26 @@ struct Environment {
     std::string file;
     float intensity = 1.0f;
     float rotation = 0.0f;  // 度
+};
+
+// 画面全体の効果。ブルーム・グリントは text3d の部品 (core/include/text3d/bloom.hpp) の値をそのまま持つ
+struct Bloom {
+    float intensity = 0.0f;  // 0 ならなし
+    float threshold = 1.0f;
+    float scatter = 0.7f;    // 0〜1
+};
+struct Glint {
+    float intensity = 0.0f;  // 0 ならなし
+    float threshold = 2.0f;
+    int rays = 4;            // 2〜16
+    float angle = 45.0f;     // 度
+    float length = 0.1f;     // 画像の高さに対する割合
+    float spacing = 0.05f;   // 画像の高さに対する割合。0 なら間引かない
+};
+struct Effects {
+    float exposure = 1.0f;
+    Bloom bloom;
+    Glint glint;
 };
 
 // 描画の品質。プレビュー用と出力用の 2 組を持つ (効果の細かい設定は S3 で足す)
@@ -198,6 +227,7 @@ struct Scene {
     std::string active_camera;  // カメラの id。空なら先頭のカメラ
     std::vector<Light> lights;
     Environment environment;
+    Effects effects;
     RenderSettings render;
     std::vector<Track> animation;
     std::vector<Control> controls;
@@ -219,6 +249,10 @@ text3d::PbrMaterial resolve_material(const Material& m);
 
 // 最小構成のシーン: 文字 1 つ (「3D」、金)・カメラ 1 台・スタジオの環境。大きさ等は settings に合わせる
 Scene make_default_scene(const Settings& settings);
+
+// 文字を置かないシーン (カメラ 1 台・スタジオの環境)。文字はメディアオブジェクトのダイアログで作るので、
+// 本体から新しく作るシーンファイルはこれから始める
+Scene make_default_stage(const Settings& settings);
 
 // まだ使われていない id を作る (prefix + 番号)
 std::string make_unique_id(const Scene& scene, std::string_view prefix);

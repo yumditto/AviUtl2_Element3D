@@ -81,7 +81,12 @@ std::u32string utf8_to_utf32(std::string_view s) {
 
 TextShapeRequest make_text_shape_request(const Object& object, ShapeQuality quality) {
     const bool draft = quality == ShapeQuality::Draft;
-    const text3d::BevelQuality bevel_quality = draft ? text3d::BevelQuality::Standard : text3d::BevelQuality::High;
+    const auto clamp_quality = [](text3d::BevelQuality q) {
+        const int v = std::clamp(static_cast<int>(q), 0, static_cast<int>(text3d::BevelQuality::Count) - 1);
+        return static_cast<text3d::BevelQuality>(v);
+    };
+    const text3d::BevelQuality bevel_quality =
+        draft ? text3d::BevelQuality::Standard : clamp_quality(object.bevel.quality);
     TextShapeRequest r;
     r.text = utf8_to_utf32(object.text.string);
     r.font = object.text.font;
@@ -95,9 +100,9 @@ TextShapeRequest make_text_shape_request(const Object& object, ShapeQuality qual
     p.extrude.depth = std::max(finite_or(object.text.depth, 0.0f), 0.0f);
     const float bw = std::max(finite_or(object.bevel.width, 0.0f), 0.0f);
     const float bd = std::max(finite_or(object.bevel.depth, 0.0f), 0.0f);
-    if (bw > 0.0f && bd > 0.0f) {
+    if (bw > 0.0f && bd > 0.0f && object.bevel.sides != text3d::BevelSides::None) {
         text3d::BevelParams& b = p.extrude.bevel;
-        b.sides = text3d::BevelSides::Front;
+        b.sides = object.bevel.sides == text3d::BevelSides::Both ? text3d::BevelSides::Both : text3d::BevelSides::Front;
         b.profile = object.bevel.profile;
         b.width = bw;
         b.depth = bd;
@@ -111,6 +116,17 @@ TextShapeRequest make_text_shape_request(const Object& object, ShapeQuality qual
         if (static_cast<int>(p.borders.layers.size()) >= text3d::kMaxBorderLayers) break;
         text3d::BorderLayerParams layer;
         layer.width = std::max(finite_or(border.width, 0.0f), 0.0f);  // 0 の縁は core が飛ばす (番号は詰めない)
+        layer.step_back = std::max(finite_or(border.step_back, 0.0f), 0.0f);
+        layer.thickness = std::max(finite_or(border.thickness, 0.0f), 0.0f);
+        layer.join = object.border_join;
+        const float bevel = std::max(finite_or(border.bevel, 0.0f), 0.0f);
+        if (bevel > 0.0f) {
+            // 縁のベベルの段数は精度から自動 (階段は 2 段)。3Dtext と同じ
+            int segments = text3d::auto_bevel_segments(border.bevel_profile, bevel, bevel, bevel_quality, 2);
+            if (draft) segments = std::min(segments, kDraftMaxBevelSegments);
+            layer.bevel = {text3d::BevelSides::Front, border.bevel_profile, bevel, bevel,
+                           std::clamp(segments, 1, text3d::kMaxBevelSegments)};
+        }
         p.borders.layers.push_back(layer);
     }
 
