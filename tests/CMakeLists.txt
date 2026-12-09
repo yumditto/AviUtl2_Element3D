@@ -34,3 +34,14 @@ add_executable(text3d_core_tests
 target_link_libraries(text3d_core_tests PRIVATE text3d::core text3d_doctest)
 scene3d_configure_target(text3d_core_tests)
 add_test(NAME text3d_core_tests COMMAND text3d_core_tests)
+
+# 3Dシーンの部品 (scene3d::) のテスト
+add_executable(scene3d_core_tests
+  main.cpp
+  scene3d/test_animation.cpp
+  scene3d/test_json.cpp
+  scene3d/test_scene_io.cpp
+)
+target_link_libraries(scene3d_core_tests PRIVATE scene3d::core text3d_doctest)
+scene3d_configure_target(scene3d_core_tests)
+add_test(NAME scene3d_core_tests COMMAND scene3d_core_tests)

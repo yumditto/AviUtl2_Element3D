@@ -1,0 +1,163 @@
+#include <doctest.h>
+
+#include <cmath>
+#include <string>
+#include <vector>
+
+#include "scene3d/animation.hpp"
+
+using namespace scene3d;
+
+TEST_CASE("アニメ: どのイージングも 0 で始まり 1 で終わる") {
+    const std::array<float, 4> bez{0.25f, 0.1f, 0.25f, 1.0f};
+    for (int i = 0; i < static_cast<int>(Ease::Count); ++i) {
+        const Ease e = static_cast<Ease>(i);
+        const std::string name(ease_name(e));  // MSVC の doctest は string_view を表示できない
+        CAPTURE(name);
+        CHECK(apply_ease(e, 0.0f, bez) == doctest::Approx(0.0f).epsilon(1e-5));
+        CHECK(apply_ease(e, 1.0f, bez) == doctest::Approx(1.0f).epsilon(1e-5));
+        // 範囲外は収める
+        CHECK(apply_ease(e, -1.0f, bez) == doctest::Approx(0.0f).epsilon(1e-5));
+        CHECK(apply_ease(e, 2.0f, bez) == doctest::Approx(1.0f).epsilon(1e-5));
+        CHECK(ease_from_name(ease_name(e)) == e);
+    }
+    CHECK_FALSE(ease_from_name("wobble").has_value());
+}
+
+TEST_CASE("アニメ: イージングの途中の値") {
+    const std::array<float, 4> bez{};
+    CHECK(apply_ease(Ease::Linear, 0.3f, bez) == doctest::Approx(0.3f));
+    CHECK(apply_ease(Ease::Hold, 0.99f, bez) == 0.0f);
+    CHECK(apply_ease(Ease::InQuad, 0.5f, bez) == doctest::Approx(0.25f));
+    CHECK(apply_ease(Ease::OutQuad, 0.5f, bez) == doctest::Approx(0.75f));
+    CHECK(apply_ease(Ease::InOutCubic, 0.5f, bez) == doctest::Approx(0.5f));
+    CHECK(apply_ease(Ease::OutCubic, 0.5f, bez) == doctest::Approx(0.875f));
+    CHECK(apply_ease(Ease::InOutSine, 0.25f, bez) == doctest::Approx(0.1464466f));
+    CHECK(apply_ease(Ease::InBack, 0.3f, bez) < 0.0f);   // 一度戻ってから進む
+    CHECK(apply_ease(Ease::OutBack, 0.7f, bez) > 1.0f);  // 行き過ぎてから戻る
+}
+
+TEST_CASE("アニメ: ベジェ曲線") {
+    // (0,0,1,1) は直線
+    for (float t = 0.0f; t <= 1.0f; t += 0.125f) CHECK(cubic_bezier(0.0f, 0.0f, 1.0f, 1.0f, t) == doctest::Approx(t).epsilon(1e-4));
+    // CSS の ease (0.25, 0.1, 0.25, 1) の 0.5 は約 0.8024
+    CHECK(cubic_bezier(0.25f, 0.1f, 0.25f, 1.0f, 0.5f) == doctest::Approx(0.8024f).epsilon(1e-3));
+    // 急な曲線でも単調に増える
+    float prev = -1.0f;
+    for (int i = 0; i <= 100; ++i) {
+        const float y = cubic_bezier(0.9f, 0.0f, 0.1f, 1.0f, static_cast<float>(i) / 100.0f);
+        CHECK(y >= prev - 1e-5f);
+        prev = y;
+    }
+    const std::array<float, 4> b{0.42f, 0.0f, 0.58f, 1.0f};
+    CHECK(apply_ease(Ease::Bezier, 0.5f, b) == doctest::Approx(0.5f).epsilon(1e-3));
+}
+
+TEST_CASE("アニメ: トラックの値") {
+    Track t;
+    t.target = "c1.position";
+    t.keys.push_back(Key{1.0, {0.0f, 10.0f, -1400.0f}, Ease::Linear, {}});
+    t.keys.push_back(Key{2.0, {100.0f, 10.0f, -1000.0f}, Ease::Hold, {}});
+    t.keys.push_back(Key{3.0, {200.0f, 20.0f, -500.0f}, Ease::Linear, {}});
+    std::vector<float> v;
+    REQUIRE(sample_track(t, 0.0, v));  // 最初より前
+    CHECK(v == std::vector<float>{0.0f, 10.0f, -1400.0f});
+    REQUIRE(sample_track(t, 1.5, v));
+    CHECK(v[0] == doctest::Approx(50.0f));
+    CHECK(v[2] == doctest::Approx(-1200.0f));
+    REQUIRE(sample_track(t, 2.0, v));  // ちょうどキー
+    CHECK(v[0] == doctest::Approx(100.0f));
+    REQUIRE(sample_track(t, 2.9, v));  // Hold: 次のキーまで変えない
+    CHECK(v[0] == doctest::Approx(100.0f));
+    REQUIRE(sample_track(t, 9.0, v));  // 最後より後
+    CHECK(v[0] == doctest::Approx(200.0f));
+    REQUIRE(sample_track(t, std::nan(""), v));
+    CHECK(v[0] == 0.0f);
+    CHECK_FALSE(sample_track(Track{}, 0.0, v));
+}
+
+namespace {
+Scene animated_scene() {
+    Scene s = make_default_scene(Settings{});
+    s.objects[0].borders.push_back(Border{10.0f, ""});
+    s.animation.push_back(Track{"c1.position", {Key{0.0, {0.0f, 0.0f, -1400.0f}, Ease::Linear, {}},
+                                                Key{2.0, {0.0f, 0.0f, -1000.0f}, Ease::Linear, {}}}});
+    s.animation.push_back(Track{"o1.rotation", {Key{0.0, {0.0f, 0.0f, 0.0f}, Ease::Linear, {}},
+                                                Key{1.0, {0.0f, 90.0f, 0.0f}, Ease::Linear, {}}}});
+    Control c;
+    c.id = "k1";
+    c.default_value = 50.0f;
+    c.min = 0.0f;
+    c.max = 100.0f;
+    c.bindings.push_back(ControlBinding{"o1.rotation", 2, 3.6f, 0.0f});  // 0〜100 → Z 軸 0〜360 度
+    c.bindings.push_back(ControlBinding{"environment.intensity", 0, 0.01f, 0.5f});
+    s.controls.push_back(c);
+    return s;
+}
+}  // namespace
+
+TEST_CASE("アニメ: その瞬間のシーン") {
+    const Scene base = animated_scene();
+    REQUIRE(validate(base).empty());
+    EvaluateReport rep;
+    const float ctl[] = {25.0f};
+    const Scene s = evaluate(base, 1.0, ctl, &rep);
+    CHECK(rep.unknown_targets == 0);
+    CHECK_FALSE(rep.shape_animated);
+    CHECK(s.cameras[0].position.z == doctest::Approx(-1200.0f));
+    CHECK(s.objects[0].transform.rotation.y == doctest::Approx(90.0f));
+    CHECK(s.objects[0].transform.rotation.z == doctest::Approx(90.0f));  // コントロール 25 × 3.6
+    CHECK(s.environment.intensity == doctest::Approx(0.75f));
+    // 元のシーンは変えない
+    CHECK(base.cameras[0].position.z == -1000.0f);
+
+    // コントロールを渡さなければ既定値、範囲外は収める
+    CHECK(evaluate(base, 0.0).objects[0].transform.rotation.z == doctest::Approx(180.0f));
+    const float over[] = {1000.0f};
+    CHECK(evaluate(base, 0.0, over).objects[0].transform.rotation.z == doctest::Approx(360.0f));
+    const float nan_ctl[] = {std::nanf("")};
+    CHECK(evaluate(base, 0.0, nan_ctl).objects[0].transform.rotation.z == doctest::Approx(180.0f));
+}
+
+TEST_CASE("アニメ: 形が変わるプロパティと無い行き先") {
+    Scene base = animated_scene();
+    base.animation.push_back(Track{"o1.borders.0.width", {Key{0.0, {10.0f}, Ease::Linear, {}},
+                                                          Key{1.0, {20.0f}, Ease::Linear, {}}}});
+    base.animation.push_back(Track{"o1.nothing", {Key{0.0, {1.0f}, Ease::Linear, {}}}});
+    base.animation.push_back(Track{"zz.position", {Key{0.0, {1.0f, 1.0f, 1.0f}, Ease::Linear, {}}}});
+    EvaluateReport rep;
+    Scene s = evaluate(base, 0.0, {}, &rep);
+    CHECK(rep.unknown_targets == 2);
+    CHECK_FALSE(rep.shape_animated);  // 0 秒では元の値と同じ
+    s = evaluate(base, 0.5, {}, &rep);
+    CHECK(rep.shape_animated);
+    CHECK(s.objects[0].borders[0].width == doctest::Approx(15.0f));
+}
+
+TEST_CASE("アニメ: プロパティの一覧") {
+    const Scene s = animated_scene();
+    CHECK(property_info(s, "o1.position").dims == 3);
+    CHECK_FALSE(property_info(s, "o1.position").affects_shape);
+    CHECK(property_info(s, "o1.text.size").affects_shape);
+    CHECK(property_info(s, "o1.bevel.width").affects_shape);
+    CHECK(property_info(s, "o1.borders.0.width").dims == 1);
+    CHECK(property_info(s, "o1.borders.1.width").dims == 0);  // 縁は 1 本だけ
+    CHECK(property_info(s, "o1.borders.x.width").dims == 0);
+    CHECK(property_info(s, "c1.fov").dims == 1);
+    CHECK(property_info(s, "m1.base_color").dims == 3);
+    CHECK(property_info(s, "environment.rotation").dims == 1);
+    CHECK(property_info(s, "c1").dims == 0);
+    CHECK(property_info(s, ".fov").dims == 0);
+    CHECK(property_info(s, "").dims == 0);
+}
+
+TEST_CASE("アニメ: 本体の時間からシーン時間へ") {
+    CHECK(scene_time(TimeMode::Elapsed, 2.0, 0.5, 100.0, 0.0, 5.0) == doctest::Approx(2.5));
+    CHECK(scene_time(TimeMode::Elapsed, 2.0, 0.0, 50.0, 0.0, 5.0) == doctest::Approx(1.0));
+    CHECK(scene_time(TimeMode::Elapsed, 8.0, 0.0, 100.0, 0.0, 5.0) == doctest::Approx(8.0));  // 止めない
+    CHECK(scene_time(TimeMode::Direct, 2.0, 0.5, 100.0, 3.25, 5.0) == doctest::Approx(3.25));
+    CHECK(scene_time(TimeMode::Loop, 7.0, 0.0, 100.0, 0.0, 5.0) == doctest::Approx(2.0));
+    CHECK(scene_time(TimeMode::Loop, 1.0, 0.0, -100.0, 0.0, 5.0) == doctest::Approx(4.0));  // 逆再生も 0〜長さ
+    CHECK(scene_time(TimeMode::Loop, 7.0, 0.0, 100.0, 0.0, 0.0) == doctest::Approx(7.0));
+    CHECK(scene_time(TimeMode::Elapsed, std::nan(""), 0.0, 100.0, 0.0, 5.0) == 0.0);
+}

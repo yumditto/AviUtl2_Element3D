@@ -1,0 +1,230 @@
+#pragma once
+// 3Dシーン core: シーンのデータ (設計たたき台「シーンの形式」)
+//
+// エディタで編集し、シーンファイル (JSON) に保存し、メディアオブジェクトが描く 1 つのシーン。
+// 形・質感・効果の計算は text3d:: の部品をそのまま使うので、種類 (ベベルの形・環境・質感のプリセットなど) は
+// text3d:: の enum を使う。座標は x 右・y 下・z 奥、1 単位 = 視点距離の面で 1px (3Dtext と同じ)。
+//
+// 中身 (質感・オブジェクト・カメラ・ライト・コントロール) にはすべて変わらない id を振る。
+// アニメーションやコントロールは "<id>.<プロパティ>" で指すので、名前を変えても切れない。
+#include <array>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "text3d/bevel.hpp"
+#include "text3d/environment.hpp"
+#include "text3d/layout.hpp"
+#include "text3d/math.hpp"
+#include "text3d/pbr.hpp"
+
+namespace scene3d {
+
+using text3d::Vec3;
+
+// シーンファイルの版。古い版は読み込み時に新しい版へ直す (scene_io.cpp)
+inline constexpr int kSceneFormat = 1;
+
+// 基準の解像度・フレームレート・長さ (本体のシーンに合わせて初期化する)
+struct Settings {
+    int width = 1920;
+    int height = 1080;
+    double fps = 60.0;
+    double duration = 5.0;  // 秒
+};
+
+struct Transform {
+    Vec3 position{0.0f, 0.0f, 0.0f};
+    Vec3 rotation{0.0f, 0.0f, 0.0f};  // 度。X → Y → Z の順に回す
+    Vec3 scale{1.0f, 1.0f, 1.0f};
+};
+
+// 素材としての質感。preset があればその値から始め、書かれた値で上書きする。
+// 今は基本の 4 つだけ持つ (クリスタル・虹色などは S3 で足す)
+struct Material {
+    std::string id;
+    std::string name;
+    std::optional<text3d::MaterialPreset> preset;
+    Vec3 base_color{1.0f, 1.0f, 1.0f};  // リニア
+    float metallic = 1.0f;
+    float roughness = 0.25f;
+    Vec3 emission{0.0f, 0.0f, 0.0f};
+};
+
+enum class ObjectType { Empty, Text };
+
+struct TextShape {
+    std::string string;  // UTF-8
+    std::string font;    // フォント名 (UTF-8)
+    float size = 200.0f;
+    float depth = 40.0f;
+    float letter_spacing = 0.0f;
+    float line_spacing = 0.0f;
+    text3d::Align align = text3d::Align::Center;
+};
+
+struct Bevel {
+    text3d::BevelProfile profile = text3d::BevelProfile::Round;
+    float width = 0.0f;
+    float depth = 0.0f;
+    int segments = 0;  // 0 = 自動
+};
+
+struct Border {
+    float width = 0.0f;
+    std::string material;  // 質感の id。空なら文字と同じ
+};
+
+// 面ごとの質感の id。空なら front と同じ (front も空なら既定の質感)
+struct FaceMaterialIds {
+    std::string front;
+    std::string bevel;
+    std::string side;
+    std::string back;
+};
+
+struct Object {
+    std::string id;
+    std::string name;
+    ObjectType type = ObjectType::Empty;
+    std::string parent;  // 親のオブジェクトの id。空なら親なし
+    bool visible = true;
+    Transform transform;
+    // type == Text のときだけ使う
+    TextShape text;
+    Bevel bevel;
+    std::vector<Border> borders;  // 内側から順
+    FaceMaterialIds materials;
+};
+
+struct Camera {
+    std::string id;
+    std::string name;
+    Vec3 position{0.0f, 0.0f, -1000.0f};
+    Vec3 target{0.0f, 0.0f, 0.0f};
+    float fov = 40.0f;        // 縦の画角 (度)
+    float focus = 1000.0f;    // ピントの距離
+    float aperture = 0.0f;    // 絞り (ぼけの強さ)。0 なら被写界深度なし
+};
+
+enum class LightType { Directional, Point, Spot };
+
+struct Light {
+    std::string id;
+    std::string name;
+    LightType type = LightType::Directional;
+    Vec3 color{1.0f, 1.0f, 1.0f};
+    float intensity = 1.0f;
+    Vec3 position{0.0f, -500.0f, -500.0f};  // 点光源・スポット
+    Vec3 direction{0.0f, 0.5f, 1.0f};       // 平行光源・スポット (光の進む向き)
+    float cone = 30.0f;                     // スポットの広がり (度)
+};
+
+// 環境光 (環境マップ)。file が空でなければ画像 (シーンからの相対パス)、空なら preset
+struct Environment {
+    text3d::EnvPreset preset = text3d::EnvPreset::Studio;
+    std::string file;
+    float intensity = 1.0f;
+    float rotation = 0.0f;  // 度
+};
+
+// 描画の品質。プレビュー用と出力用の 2 組を持つ (効果の細かい設定は S3 で足す)
+struct RenderQuality {
+    int msaa = 4;
+    int ssaa = 1;
+};
+struct RenderSettings {
+    RenderQuality preview{4, 1};
+    RenderQuality final{4, 2};
+};
+
+// イージング。キーに付け、そのキーから次のキーまでの動き方を決める
+enum class Ease {
+    Linear,
+    Hold,  // 次のキーまで値を変えない
+    InQuad,
+    OutQuad,
+    InOutQuad,
+    InCubic,
+    OutCubic,
+    InOutCubic,
+    InSine,
+    OutSine,
+    InOutSine,
+    InBack,
+    OutBack,
+    InOutBack,
+    Bezier,  // ベジェ曲線 (CSS の cubic-bezier と同じ。bezier = {x1, y1, x2, y2})
+    Count,
+};
+
+struct Key {
+    double t = 0.0;          // シーン時間 (秒)
+    std::vector<float> v;    // 値 (プロパティの次元数)
+    Ease ease = Ease::Linear;
+    std::array<float, 4> bezier{0.25f, 0.1f, 0.25f, 1.0f};
+};
+
+// 1 つのプロパティのキーフレーム。target = "<id>.<プロパティ>" (animation.hpp の find_property)
+struct Track {
+    std::string target;
+    std::vector<Key> keys;  // t の小さい順 (読み込み時に並べ直す)
+};
+
+// コントロールの結び付け: プロパティの index 番目の成分 = offset + scale × コントロールの値
+struct ControlBinding {
+    std::string target;
+    int index = 0;
+    float scale = 1.0f;
+    float offset = 0.0f;
+};
+
+// 本体から動かせる名前付きの値 (本体の「コントロール1〜4」に順に対応する)
+struct Control {
+    std::string id;
+    std::string name;
+    float default_value = 0.0f;
+    float min = 0.0f;
+    float max = 100.0f;
+    std::vector<ControlBinding> bindings;
+};
+
+struct Scene {
+    Settings settings;
+    std::vector<Material> materials;
+    std::vector<Object> objects;
+    std::vector<Camera> cameras;
+    std::string active_camera;  // カメラの id。空なら先頭のカメラ
+    std::vector<Light> lights;
+    Environment environment;
+    RenderSettings render;
+    std::vector<Track> animation;
+    std::vector<Control> controls;
+};
+
+// 名前と enum の対応 (シーンファイルに書く名前)
+std::string_view ease_name(Ease e);
+std::optional<Ease> ease_from_name(std::string_view name);
+
+// id で探す。無ければ null
+const Material* find_material(const Scene& scene, std::string_view id);
+const Object* find_object(const Scene& scene, std::string_view id);
+const Camera* find_camera(const Scene& scene, std::string_view id);
+// 使うカメラ (active_camera、無ければ先頭)。カメラが 1 台も無ければ null
+const Camera* active_camera(const Scene& scene);
+
+// 質感の実際の値 (preset から始めて上書き)
+text3d::PbrMaterial resolve_material(const Material& m);
+
+// 最小構成のシーン: 文字 1 つ (「3D」、金)・カメラ 1 台・スタジオの環境。大きさ等は settings に合わせる
+Scene make_default_scene(const Settings& settings);
+
+// まだ使われていない id を作る (prefix + 番号)
+std::string make_unique_id(const Scene& scene, std::string_view prefix);
+
+// 中身の矛盾を調べる。問題があれば理由を返す (空なら問題なし)。
+// id の重複・空、親が無い・親子の輪、アニメやコントロールの target が無いプロパティを指す、など
+std::vector<std::string> validate(const Scene& scene);
+
+}  // namespace scene3d

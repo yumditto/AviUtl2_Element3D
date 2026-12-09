@@ -1,0 +1,179 @@
+#include "scene3d/scene.hpp"
+
+#include <set>
+#include <string>
+
+#include "scene3d/animation.hpp"
+
+namespace scene3d {
+
+namespace {
+constexpr std::string_view kEaseNames[] = {
+    "linear", "hold",  "inQuad", "outQuad", "inOutQuad", "inCubic", "outCubic", "inOutCubic",
+    "inSine", "outSine", "inOutSine", "inBack", "outBack", "inOutBack", "bezier",
+};
+static_assert(std::size(kEaseNames) == static_cast<std::size_t>(Ease::Count));
+
+template <class T>
+const T* find_by_id(const std::vector<T>& list, std::string_view id) {
+    for (const T& item : list) {
+        if (item.id == id) return &item;
+    }
+    return nullptr;
+}
+}  // namespace
+
+std::string_view ease_name(Ease e) {
+    const auto i = static_cast<std::size_t>(e);
+    return i < std::size(kEaseNames) ? kEaseNames[i] : kEaseNames[0];
+}
+
+std::optional<Ease> ease_from_name(std::string_view name) {
+    for (std::size_t i = 0; i < std::size(kEaseNames); ++i) {
+        if (kEaseNames[i] == name) return static_cast<Ease>(i);
+    }
+    return std::nullopt;
+}
+
+const Material* find_material(const Scene& scene, std::string_view id) { return find_by_id(scene.materials, id); }
+const Object* find_object(const Scene& scene, std::string_view id) { return find_by_id(scene.objects, id); }
+const Camera* find_camera(const Scene& scene, std::string_view id) { return find_by_id(scene.cameras, id); }
+
+const Camera* active_camera(const Scene& scene) {
+    if (const Camera* c = find_camera(scene, scene.active_camera)) return c;
+    return scene.cameras.empty() ? nullptr : &scene.cameras.front();
+}
+
+text3d::PbrMaterial resolve_material(const Material& m) {
+    text3d::PbrMaterial p = m.preset ? text3d::preset_material(*m.preset) : text3d::PbrMaterial{};
+    p.base_color = m.base_color;
+    p.metallic = m.metallic;
+    p.roughness = m.roughness;
+    p.emission = m.emission;
+    return p;
+}
+
+Scene make_default_scene(const Settings& settings) {
+    Scene s;
+    s.settings = settings;
+    Material gold;
+    gold.id = "m1";
+    gold.name = "金";
+    gold.preset = text3d::MaterialPreset::Gold;
+    const text3d::PbrMaterial g = text3d::preset_material(text3d::MaterialPreset::Gold);
+    gold.base_color = g.base_color;
+    gold.metallic = g.metallic;
+    gold.roughness = g.roughness;
+    gold.emission = g.emission;
+    s.materials.push_back(gold);
+
+    Object text;
+    text.id = "o1";
+    text.name = "文字";
+    text.type = ObjectType::Text;
+    text.text.string = "3D";
+    text.text.size = static_cast<float>(settings.height) * 0.25f;
+    text.text.depth = text.text.size * 0.2f;
+    text.bevel.width = text.text.size * 0.03f;
+    text.bevel.depth = text.bevel.width;
+    text.materials.front = "m1";
+    s.objects.push_back(text);
+
+    Camera cam;
+    cam.id = "c1";
+    cam.name = "カメラ";
+    s.cameras.push_back(cam);
+    s.active_camera = cam.id;
+    return s;
+}
+
+std::string make_unique_id(const Scene& scene, std::string_view prefix) {
+    std::set<std::string> used;
+    for (const auto& m : scene.materials) used.insert(m.id);
+    for (const auto& o : scene.objects) used.insert(o.id);
+    for (const auto& c : scene.cameras) used.insert(c.id);
+    for (const auto& l : scene.lights) used.insert(l.id);
+    for (const auto& c : scene.controls) used.insert(c.id);
+    for (int n = 1;; ++n) {
+        std::string id = std::string(prefix) + std::to_string(n);
+        if (!used.count(id)) return id;
+    }
+}
+
+std::vector<std::string> validate(const Scene& scene) {
+    std::vector<std::string> problems;
+    std::set<std::string, std::less<>> ids;
+    const auto check_id = [&](const std::string& id, const char* what) {
+        if (id.empty()) {
+            problems.push_back(std::string(what) + " の id が空です");
+        } else if (id == "environment" || id.find('.') != std::string::npos) {
+            problems.push_back(std::string(what) + " の id「" + id + "」は使えません");
+        } else if (!ids.insert(id).second) {
+            problems.push_back("id「" + id + "」が重複しています");
+        }
+    };
+    for (const auto& m : scene.materials) check_id(m.id, "質感");
+    for (const auto& o : scene.objects) check_id(o.id, "オブジェクト");
+    for (const auto& c : scene.cameras) check_id(c.id, "カメラ");
+    for (const auto& l : scene.lights) check_id(l.id, "ライト");
+    for (const auto& c : scene.controls) check_id(c.id, "コントロール");
+
+    // 親子: 親が在ること、輪になっていないこと (親を辿る回数はオブジェクトの数まで)
+    for (const Object& o : scene.objects) {
+        if (o.parent.empty()) continue;
+        if (!find_object(scene, o.parent)) {
+            problems.push_back("オブジェクト「" + o.id + "」の親「" + o.parent + "」がありません");
+            continue;
+        }
+        const Object* p = &o;
+        std::size_t steps = 0;
+        while (p && !p->parent.empty() && steps <= scene.objects.size()) {
+            p = find_object(scene, p->parent);
+            ++steps;
+        }
+        if (steps > scene.objects.size()) problems.push_back("オブジェクト「" + o.id + "」の親子が輪になっています");
+    }
+
+    // 質感の参照
+    const auto check_material = [&](const std::string& id, const std::string& owner) {
+        if (!id.empty() && !find_material(scene, id)) problems.push_back(owner + " の質感「" + id + "」がありません");
+    };
+    for (const Object& o : scene.objects) {
+        check_material(o.materials.front, o.id);
+        check_material(o.materials.bevel, o.id);
+        check_material(o.materials.side, o.id);
+        check_material(o.materials.back, o.id);
+        for (const Border& b : o.borders) check_material(b.material, o.id);
+    }
+    if (!scene.active_camera.empty() && !find_camera(scene, scene.active_camera)) {
+        problems.push_back("使うカメラ「" + scene.active_camera + "」がありません");
+    }
+
+    // アニメ・コントロールの行き先
+    for (const Track& t : scene.animation) {
+        const PropertyInfo info = property_info(scene, t.target);
+        if (info.dims == 0) {
+            problems.push_back("アニメの行き先「" + t.target + "」がありません");
+            continue;
+        }
+        for (const Key& k : t.keys) {
+            if (static_cast<int>(k.v.size()) != info.dims) {
+                problems.push_back("アニメ「" + t.target + "」のキーの値の数が " + std::to_string(info.dims) + " ではありません");
+                break;
+            }
+        }
+    }
+    for (const Control& c : scene.controls) {
+        for (const ControlBinding& b : c.bindings) {
+            const PropertyInfo info = property_info(scene, b.target);
+            if (info.dims == 0) {
+                problems.push_back("コントロール「" + c.id + "」の行き先「" + b.target + "」がありません");
+            } else if (b.index < 0 || b.index >= info.dims) {
+                problems.push_back("コントロール「" + c.id + "」の成分の番号 " + std::to_string(b.index) + " が範囲外です");
+            }
+        }
+    }
+    return problems;
+}
+
+}  // namespace scene3d

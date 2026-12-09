@@ -1,0 +1,83 @@
+#pragma once
+// 3Dシーン core: キーフレームの計算 (設計たたき台「アニメの持たせ方」)
+//
+// 「シーン・時間・コントロールの値 → その瞬間のシーン」を返す純粋な関数 evaluate() が中心。
+// 本体の時間からシーン時間への変換 (scene_time) もここに置く。
+#include <span>
+#include <string_view>
+
+#include "scene3d/scene.hpp"
+
+namespace scene3d {
+
+//---------------------------------------------------------------------
+//	プロパティ
+//---------------------------------------------------------------------
+// アニメ・コントロールで動かせるプロパティ。target = "<id>.<名前>"
+//   オブジェクト: position / rotation / scale (3)、text.size / text.depth / text.letter_spacing /
+//                 text.line_spacing / bevel.width / bevel.depth / borders.<番号>.width (1、形が変わる)
+//   カメラ: position / target (3)、fov / focus / aperture (1)
+//   ライト: color / position / direction (3)、intensity / cone (1)
+//   質感: base_color / emission (3)、metallic / roughness (1)
+//   環境: "environment.intensity" / "environment.rotation" (1)
+inline constexpr int kMaxPropertyDims = 3;
+
+struct PropertyInfo {
+    int dims = 0;
+    // 形を作り直す値 (文字の大きさ・奥行き・ベベル・縁の太さ)。アニメさせると毎フレーム形を作り直すので、
+    // エディタでは「重い」印を付けて知らせる
+    bool affects_shape = false;
+};
+
+// 書き込み先。成分ごとのポインタ (Vec3 の x, y, z は別のメンバなので、1 つのポインタからは辿らない)
+struct PropertyRef {
+    std::array<float*, kMaxPropertyDims> components{};
+    PropertyInfo info;
+    explicit operator bool() const { return info.dims > 0; }
+};
+
+// 無いプロパティなら dims == 0
+PropertyRef find_property(Scene& scene, std::string_view target);
+PropertyInfo property_info(const Scene& scene, std::string_view target);
+
+//---------------------------------------------------------------------
+//	イージングとキーフレーム
+//---------------------------------------------------------------------
+// t (0〜1) の進み具合をイージングで変える。Hold は 1 未満なら 0
+float apply_ease(Ease ease, float t, const std::array<float, 4>& bezier);
+
+// CSS の cubic-bezier(x1, y1, x2, y2) の値。x1, x2 は 0〜1 に収める
+float cubic_bezier(float x1, float y1, float x2, float y2, float t);
+
+// トラックの time での値を out に入れる (out はキーの値の次元数にそろえる)。
+// 最初のキーより前は最初の値、最後のキーより後は最後の値。キーが無ければ false
+bool sample_track(const Track& track, double time, std::vector<float>& out);
+
+//---------------------------------------------------------------------
+//	その瞬間のシーン
+//---------------------------------------------------------------------
+struct EvaluateReport {
+    int unknown_targets = 0;   // 無いプロパティを指していたトラック・結び付けの数 (飛ばす)
+    bool shape_animated = false;  // 形が変わるプロパティを動かした (値が元と違う)
+};
+
+// base のアニメーションを time (シーン時間、秒) で計算し、コントロールの値を当てはめたシーンを返す。
+// controls[i] は base.controls[i] の値 (足りなければ既定値)。値は min〜max に収める。
+// コントロールはキーフレームの後に当てはめる (同じプロパティならコントロールが勝つ)
+Scene evaluate(const Scene& base, double time, std::span<const float> controls = {}, EvaluateReport* report = nullptr);
+
+//---------------------------------------------------------------------
+//	本体の時間 → シーン時間
+//---------------------------------------------------------------------
+enum class TimeMode {
+    Elapsed,  // 経過時間: 開始のずらし + オブジェクトの時間 × 速さ
+    Direct,   // 直接指定: 本体のトラック「シーン時間」の値をそのまま使う
+    Loop,     // 繰り返し: 経過時間をシーンの長さで繰り返す
+};
+
+// object_time: オブジェクトの先頭からの秒。offset: シーンの何秒目から始めるか。speed_percent: 100 で等速。
+// duration <= 0 なら Loop は Elapsed と同じ
+double scene_time(TimeMode mode, double object_time, double offset, double speed_percent, double direct_time,
+                  double duration);
+
+}  // namespace scene3d

@@ -1,0 +1,560 @@
+#include "scene3d/scene_io.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <initializer_list>
+#include <optional>
+
+#include "scene3d/animation.hpp"
+
+namespace scene3d {
+
+namespace {
+
+//---------------------------------------------------------------------
+//	enum の名前 (シーンファイルに書く名前。並びは enum と同じ)
+//---------------------------------------------------------------------
+constexpr std::array<std::string_view, 2> kObjectTypeNames = {"empty", "text"};
+constexpr std::array<std::string_view, 3> kAlignNames = {"left", "center", "right"};
+constexpr std::array<std::string_view, 8> kBevelNames = {"flat", "round", "concave", "step", "double", "ogee", "groove", "bead"};
+constexpr std::array<std::string_view, 5> kEnvNames = {"studio", "warm", "neon", "sky", "dark"};
+constexpr std::array<std::string_view, 12> kMaterialPresetNames = {
+    "gold",      "silver",       "copper",       "chrome",  "redMetal", "blueMetal",
+    "greenMetal", "pinkGold", "whitePlastic", "blackPlastic", "crystal", "diamond"};
+constexpr std::array<std::string_view, 3> kLightNames = {"directional", "point", "spot"};
+static_assert(kBevelNames.size() == static_cast<std::size_t>(text3d::kBevelProfileCount));
+static_assert(kEnvNames.size() == static_cast<std::size_t>(text3d::kEnvPresetCount));
+static_assert(kMaterialPresetNames.size() == static_cast<std::size_t>(text3d::kMaterialPresetCount));
+
+template <std::size_t N>
+std::optional<int> index_of(const std::array<std::string_view, N>& names, std::string_view name) {
+    for (std::size_t i = 0; i < N; ++i) {
+        if (names[i] == name) return static_cast<int>(i);
+    }
+    return std::nullopt;
+}
+
+template <class E, std::size_t N>
+std::string_view name_of(const std::array<std::string_view, N>& names, E e) {
+    const auto i = static_cast<std::size_t>(e);
+    return i < N ? names[i] : names[0];
+}
+
+//---------------------------------------------------------------------
+//	読む
+//---------------------------------------------------------------------
+// 1 つの JSON オブジェクトを読む。読んだキーを覚えておき、最後に知らないキーを警告する
+class Reader {
+public:
+    Reader(const json::Value& v, std::string path, std::vector<std::string>& warnings)
+        : v_(v), path_(std::move(path)), warnings_(warnings) {
+        if (!v.is_object()) warn(path_ + " がオブジェクトではありません");
+    }
+    ~Reader() {
+        for (const json::Member& m : v_.as_object()) {
+            if (std::find(seen_.begin(), seen_.end(), m.key) == seen_.end()) warn("知らない項目 " + at(m.key) + " (読み飛ばします)");
+        }
+    }
+    Reader(const Reader&) = delete;
+    Reader& operator=(const Reader&) = delete;
+
+    const json::Value* get(std::string_view key) {
+        seen_.emplace_back(key);
+        return v_.find(key);
+    }
+    std::string at(std::string_view key) const { return path_.empty() ? std::string(key) : path_ + "." + std::string(key); }
+    void warn(std::string message) { warnings_.push_back(std::move(message)); }
+    std::vector<std::string>& warnings() { return warnings_; }
+
+    void read(std::string_view key, std::string& out) {
+        if (const json::Value* v = get(key)) {
+            if (v->is_string()) out = v->as_string();
+            else type_warning(key, "文字列");
+        }
+    }
+    void read(std::string_view key, bool& out) {
+        if (const json::Value* v = get(key)) {
+            if (v->is_bool()) out = v->as_bool();
+            else type_warning(key, "true / false");
+        }
+    }
+    void read(std::string_view key, double& out) {
+        if (const json::Value* v = get(key)) {
+            if (v->is_number()) out = v->as_number();
+            else type_warning(key, "数");
+        }
+    }
+    void read(std::string_view key, float& out) {
+        double d = out;
+        read(key, d);
+        out = to_float(d);
+    }
+    void read(std::string_view key, int& out) {
+        double d = out;
+        read(key, d);
+        if (d >= -2147483648.0 && d <= 2147483647.0) out = static_cast<int>(std::lround(d));
+    }
+    void read(std::string_view key, Vec3& out) {
+        if (const json::Value* v = get(key)) {
+            const json::Array& a = v->as_array();
+            if (a.size() == 3 && a[0].is_number() && a[1].is_number() && a[2].is_number()) {
+                out = {to_float(a[0].as_number()), to_float(a[1].as_number()), to_float(a[2].as_number())};
+            } else {
+                type_warning(key, "数 3 つの配列");
+            }
+        }
+    }
+    template <class E, std::size_t N>
+    void read_enum(std::string_view key, const std::array<std::string_view, N>& names, E& out) {
+        if (const json::Value* v = get(key)) {
+            const std::optional<int> i = index_of(names, v->as_string());
+            if (i) out = static_cast<E>(*i);
+            else warn(at(key) + " の「" + v->as_string() + "」は知らない種類です (既定のままにします)");
+        }
+    }
+
+private:
+    const json::Value& v_;
+    std::string path_;
+    std::vector<std::string>& warnings_;
+    std::vector<std::string> seen_;
+
+    static float to_float(double d) {
+        if (!std::isfinite(d)) return 0.0f;
+        return static_cast<float>(std::clamp(d, -1e30, 1e30));
+    }
+    void type_warning(std::string_view key, const char* expected) {
+        warn(at(key) + " は" + expected + "ではありません (既定のままにします)");
+    }
+};
+
+std::string index_path(std::string_view list, std::size_t i) { return std::string(list) + "[" + std::to_string(i) + "]"; }
+
+// 配列の要素ごとに f(要素, パス) を呼ぶ
+template <class F>
+void each(Reader& r, std::string_view key, F&& f) {
+    const json::Value* v = r.get(key);
+    if (!v) return;
+    if (!v->is_array()) {
+        r.warn(r.at(key) + " が配列ではありません (読み飛ばします)");
+        return;
+    }
+    const json::Array& a = v->as_array();
+    for (std::size_t i = 0; i < a.size(); ++i) f(a[i], index_path(r.at(key), i));
+}
+
+Transform read_transform(const json::Value& v, const std::string& path, std::vector<std::string>& w) {
+    Transform t;
+    Reader r(v, path, w);
+    r.read("position", t.position);
+    r.read("rotation", t.rotation);
+    r.read("scale", t.scale);
+    return t;
+}
+
+Material read_material(const json::Value& v, const std::string& path, std::vector<std::string>& w) {
+    Material m;
+    Reader r(v, path, w);
+    r.read("id", m.id);
+    r.read("name", m.name);
+    if (const json::Value* p = r.get("preset")) {
+        const std::optional<int> i = index_of(kMaterialPresetNames, p->as_string());
+        if (i) {
+            m.preset = static_cast<text3d::MaterialPreset>(*i);
+            // プリセットの値から始め、書かれた値で上書きする
+            const text3d::PbrMaterial base = text3d::preset_material(*m.preset);
+            m.base_color = base.base_color;
+            m.metallic = base.metallic;
+            m.roughness = base.roughness;
+            m.emission = base.emission;
+        } else if (!p->is_null()) {
+            r.warn(r.at("preset") + " の「" + p->as_string() + "」は知らないプリセットです");
+        }
+    }
+    r.read("base_color", m.base_color);
+    r.read("metallic", m.metallic);
+    r.read("roughness", m.roughness);
+    r.read("emission", m.emission);
+    return m;
+}
+
+Object read_object(const json::Value& v, const std::string& path, std::vector<std::string>& w) {
+    Object o;
+    Reader r(v, path, w);
+    r.read("id", o.id);
+    r.read("name", o.name);
+    r.read_enum("type", kObjectTypeNames, o.type);
+    r.read("parent", o.parent);
+    r.read("visible", o.visible);
+    if (const json::Value* t = r.get("transform")) o.transform = read_transform(*t, r.at("transform"), w);
+    if (const json::Value* t = r.get("text")) {
+        Reader tr(*t, r.at("text"), w);
+        tr.read("string", o.text.string);
+        tr.read("font", o.text.font);
+        tr.read("size", o.text.size);
+        tr.read("depth", o.text.depth);
+        tr.read("letter_spacing", o.text.letter_spacing);
+        tr.read("line_spacing", o.text.line_spacing);
+        tr.read_enum("align", kAlignNames, o.text.align);
+    }
+    if (const json::Value* b = r.get("bevel")) {
+        Reader br(*b, r.at("bevel"), w);
+        br.read_enum("profile", kBevelNames, o.bevel.profile);
+        br.read("width", o.bevel.width);
+        br.read("depth", o.bevel.depth);
+        br.read("segments", o.bevel.segments);
+    }
+    each(r, "borders", [&](const json::Value& bv, const std::string& bpath) {
+        Border b;
+        Reader br(bv, bpath, w);
+        br.read("width", b.width);
+        br.read("material", b.material);
+        o.borders.push_back(std::move(b));
+    });
+    if (const json::Value* m = r.get("materials")) {
+        Reader mr(*m, r.at("materials"), w);
+        mr.read("front", o.materials.front);
+        mr.read("bevel", o.materials.bevel);
+        mr.read("side", o.materials.side);
+        mr.read("back", o.materials.back);
+    }
+    return o;
+}
+
+Camera read_camera(const json::Value& v, const std::string& path, std::vector<std::string>& w) {
+    Camera c;
+    Reader r(v, path, w);
+    r.read("id", c.id);
+    r.read("name", c.name);
+    r.read("position", c.position);
+    r.read("target", c.target);
+    r.read("fov", c.fov);
+    r.read("focus", c.focus);
+    r.read("aperture", c.aperture);
+    return c;
+}
+
+Light read_light(const json::Value& v, const std::string& path, std::vector<std::string>& w) {
+    Light l;
+    Reader r(v, path, w);
+    r.read("id", l.id);
+    r.read("name", l.name);
+    r.read_enum("type", kLightNames, l.type);
+    r.read("color", l.color);
+    r.read("intensity", l.intensity);
+    r.read("position", l.position);
+    r.read("direction", l.direction);
+    r.read("cone", l.cone);
+    return l;
+}
+
+RenderQuality read_quality(const json::Value& v, const std::string& path, std::vector<std::string>& w, RenderQuality q) {
+    Reader r(v, path, w);
+    r.read("msaa", q.msaa);
+    r.read("ssaa", q.ssaa);
+    return q;
+}
+
+Track read_track(const json::Value& v, const std::string& path, std::vector<std::string>& w) {
+    Track t;
+    Reader r(v, path, w);
+    r.read("target", t.target);
+    each(r, "keys", [&](const json::Value& kv, const std::string& kpath) {
+        Key k;
+        Reader kr(kv, kpath, w);
+        kr.read("t", k.t);
+        if (const json::Value* val = kr.get("v")) {
+            // 1 次元の値は数のまま書いてもよい
+            if (val->is_number()) {
+                k.v = {static_cast<float>(val->as_number())};
+            } else {
+                for (const json::Value& e : val->as_array()) {
+                    if (e.is_number() && std::isfinite(e.as_number())) k.v.push_back(static_cast<float>(e.as_number()));
+                }
+            }
+        }
+        if (const json::Value* e = kr.get("ease")) {
+            if (const std::optional<Ease> ease = ease_from_name(e->as_string())) k.ease = *ease;
+            else kr.warn(kr.at("ease") + " の「" + e->as_string() + "」は知らないイージングです (直線にします)");
+        }
+        if (const json::Value* b = kr.get("bezier")) {
+            const json::Array& a = b->as_array();
+            if (a.size() == 4) {
+                for (std::size_t i = 0; i < 4; ++i) k.bezier[i] = static_cast<float>(a[i].as_number(k.bezier[i]));
+            } else {
+                kr.warn(kr.at("bezier") + " は数 4 つの配列ではありません");
+            }
+        }
+        if (!std::isfinite(k.t) || k.v.empty()) {
+            kr.warn(kpath + " は時間か値が無いので読み飛ばします");
+            return;
+        }
+        t.keys.push_back(std::move(k));
+    });
+    std::stable_sort(t.keys.begin(), t.keys.end(), [](const Key& a, const Key& b) { return a.t < b.t; });
+    return t;
+}
+
+Control read_control(const json::Value& v, const std::string& path, std::vector<std::string>& w) {
+    Control c;
+    Reader r(v, path, w);
+    r.read("id", c.id);
+    r.read("name", c.name);
+    r.read("default", c.default_value);
+    r.read("min", c.min);
+    r.read("max", c.max);
+    each(r, "bindings", [&](const json::Value& bv, const std::string& bpath) {
+        ControlBinding b;
+        Reader br(bv, bpath, w);
+        br.read("target", b.target);
+        br.read("index", b.index);
+        br.read("scale", b.scale);
+        br.read("offset", b.offset);
+        c.bindings.push_back(std::move(b));
+    });
+    return c;
+}
+
+//---------------------------------------------------------------------
+//	書く
+//---------------------------------------------------------------------
+json::Value vec3(const Vec3& v) { return json::Array{json::Value(v.x), json::Value(v.y), json::Value(v.z)}; }
+
+json::Value transform_json(const Transform& t) {
+    json::Value v;
+    v.set("position", vec3(t.position));
+    v.set("rotation", vec3(t.rotation));
+    v.set("scale", vec3(t.scale));
+    return v;
+}
+
+}  // namespace
+
+LoadResult scene_from_json(const json::Value& root, Scene& out) {
+    LoadResult res;
+    if (!root.is_object()) {
+        res.error = "シーンファイルの中身がオブジェクトではありません";
+        return res;
+    }
+    const json::Value* format = root.find("format");
+    if (!format || !format->is_number()) {
+        res.error = "format (ファイルの版) がありません";
+        return res;
+    }
+    const double version = format->as_number();
+    if (version > kSceneFormat) {
+        res.error = "新しい版 (format " + std::to_string(static_cast<long long>(version)) +
+                    ") のシーンファイルです。プラグインを新しくしてください";
+        return res;
+    }
+    if (version < 1 || version != std::floor(version)) {
+        res.error = "format の値が正しくありません";
+        return res;
+    }
+    // 古い版から新しい版への変換はここに足す (今は版 1 だけ)
+
+    Scene s;
+    std::vector<std::string>& w = res.warnings;
+    {
+        Reader r(root, "", w);
+        r.get("format");
+        if (const json::Value* st = r.get("settings")) {
+            Reader sr(*st, "settings", w);
+            sr.read("width", s.settings.width);
+            sr.read("height", s.settings.height);
+            sr.read("fps", s.settings.fps);
+            sr.read("duration", s.settings.duration);
+        }
+        each(r, "materials", [&](const json::Value& v, const std::string& p) { s.materials.push_back(read_material(v, p, w)); });
+        each(r, "objects", [&](const json::Value& v, const std::string& p) { s.objects.push_back(read_object(v, p, w)); });
+        each(r, "cameras", [&](const json::Value& v, const std::string& p) { s.cameras.push_back(read_camera(v, p, w)); });
+        r.read("active_camera", s.active_camera);
+        each(r, "lights", [&](const json::Value& v, const std::string& p) { s.lights.push_back(read_light(v, p, w)); });
+        if (const json::Value* e = r.get("environment")) {
+            Reader er(*e, "environment", w);
+            er.read_enum("preset", kEnvNames, s.environment.preset);
+            er.read("file", s.environment.file);
+            er.read("intensity", s.environment.intensity);
+            er.read("rotation", s.environment.rotation);
+        }
+        if (const json::Value* rv = r.get("render")) {
+            Reader rr(*rv, "render", w);
+            if (const json::Value* q = rr.get("preview")) s.render.preview = read_quality(*q, "render.preview", w, s.render.preview);
+            if (const json::Value* q = rr.get("final")) s.render.final = read_quality(*q, "render.final", w, s.render.final);
+        }
+        each(r, "animation", [&](const json::Value& v, const std::string& p) { s.animation.push_back(read_track(v, p, w)); });
+        each(r, "controls", [&](const json::Value& v, const std::string& p) { s.controls.push_back(read_control(v, p, w)); });
+    }
+    for (std::string& problem : validate(s)) w.push_back(std::move(problem));
+    out = std::move(s);
+    res.ok = true;
+    return res;
+}
+
+json::Value scene_to_json(const Scene& s) {
+    json::Value root;
+    root.set("format", kSceneFormat);
+    {
+        json::Value st;
+        st.set("width", s.settings.width);
+        st.set("height", s.settings.height);
+        st.set("fps", s.settings.fps);
+        st.set("duration", s.settings.duration);
+        root.set("settings", std::move(st));
+    }
+    json::Value& materials = root.set("materials", json::Array{});
+    for (const Material& m : s.materials) {
+        json::Value v;
+        v.set("id", m.id);
+        v.set("name", m.name);
+        if (m.preset) v.set("preset", name_of(kMaterialPresetNames, *m.preset));
+        v.set("base_color", vec3(m.base_color));
+        v.set("metallic", m.metallic);
+        v.set("roughness", m.roughness);
+        v.set("emission", vec3(m.emission));
+        materials.push(std::move(v));
+    }
+    json::Value& objects = root.set("objects", json::Array{});
+    for (const Object& o : s.objects) {
+        json::Value v;
+        v.set("id", o.id);
+        v.set("name", o.name);
+        v.set("type", name_of(kObjectTypeNames, o.type));
+        if (!o.parent.empty()) v.set("parent", o.parent);
+        v.set("visible", o.visible);
+        v.set("transform", transform_json(o.transform));
+        if (o.type == ObjectType::Text) {
+            json::Value t;
+            t.set("string", o.text.string);
+            t.set("font", o.text.font);
+            t.set("size", o.text.size);
+            t.set("depth", o.text.depth);
+            t.set("letter_spacing", o.text.letter_spacing);
+            t.set("line_spacing", o.text.line_spacing);
+            t.set("align", name_of(kAlignNames, o.text.align));
+            v.set("text", std::move(t));
+            json::Value b;
+            b.set("profile", name_of(kBevelNames, o.bevel.profile));
+            b.set("width", o.bevel.width);
+            b.set("depth", o.bevel.depth);
+            b.set("segments", o.bevel.segments);
+            v.set("bevel", std::move(b));
+            json::Value& borders = v.set("borders", json::Array{});
+            for (const Border& br : o.borders) {
+                json::Value bv;
+                bv.set("width", br.width);
+                bv.set("material", br.material);
+                borders.push(std::move(bv));
+            }
+            json::Value m;
+            m.set("front", o.materials.front);
+            m.set("bevel", o.materials.bevel);
+            m.set("side", o.materials.side);
+            m.set("back", o.materials.back);
+            v.set("materials", std::move(m));
+        }
+        objects.push(std::move(v));
+    }
+    json::Value& cameras = root.set("cameras", json::Array{});
+    for (const Camera& c : s.cameras) {
+        json::Value v;
+        v.set("id", c.id);
+        v.set("name", c.name);
+        v.set("position", vec3(c.position));
+        v.set("target", vec3(c.target));
+        v.set("fov", c.fov);
+        v.set("focus", c.focus);
+        v.set("aperture", c.aperture);
+        cameras.push(std::move(v));
+    }
+    root.set("active_camera", s.active_camera);
+    json::Value& lights = root.set("lights", json::Array{});
+    for (const Light& l : s.lights) {
+        json::Value v;
+        v.set("id", l.id);
+        v.set("name", l.name);
+        v.set("type", name_of(kLightNames, l.type));
+        v.set("color", vec3(l.color));
+        v.set("intensity", l.intensity);
+        v.set("position", vec3(l.position));
+        v.set("direction", vec3(l.direction));
+        v.set("cone", l.cone);
+        lights.push(std::move(v));
+    }
+    {
+        json::Value e;
+        e.set("preset", name_of(kEnvNames, s.environment.preset));
+        e.set("file", s.environment.file);
+        e.set("intensity", s.environment.intensity);
+        e.set("rotation", s.environment.rotation);
+        root.set("environment", std::move(e));
+    }
+    {
+        const auto quality = [](const RenderQuality& q) {
+            json::Value v;
+            v.set("msaa", q.msaa);
+            v.set("ssaa", q.ssaa);
+            return v;
+        };
+        json::Value r;
+        r.set("preview", quality(s.render.preview));
+        r.set("final", quality(s.render.final));
+        root.set("render", std::move(r));
+    }
+    json::Value& animation = root.set("animation", json::Array{});
+    for (const Track& t : s.animation) {
+        json::Value v;
+        v.set("target", t.target);
+        json::Value& keys = v.set("keys", json::Array{});
+        for (const Key& k : t.keys) {
+            json::Value kv;
+            kv.set("t", k.t);
+            json::Value& val = kv.set("v", json::Array{});
+            for (const float f : k.v) val.push(f);
+            kv.set("ease", ease_name(k.ease));
+            if (k.ease == Ease::Bezier) {
+                kv.set("bezier", json::Array{json::Value(k.bezier[0]), json::Value(k.bezier[1]), json::Value(k.bezier[2]),
+                                             json::Value(k.bezier[3])});
+            }
+            keys.push(std::move(kv));
+        }
+        animation.push(std::move(v));
+    }
+    json::Value& controls = root.set("controls", json::Array{});
+    for (const Control& c : s.controls) {
+        json::Value v;
+        v.set("id", c.id);
+        v.set("name", c.name);
+        v.set("default", c.default_value);
+        v.set("min", c.min);
+        v.set("max", c.max);
+        json::Value& bindings = v.set("bindings", json::Array{});
+        for (const ControlBinding& b : c.bindings) {
+            json::Value bv;
+            bv.set("target", b.target);
+            bv.set("index", b.index);
+            bv.set("scale", b.scale);
+            bv.set("offset", b.offset);
+            bindings.push(std::move(bv));
+        }
+        controls.push(std::move(v));
+    }
+    return root;
+}
+
+LoadResult parse_scene(std::string_view text, Scene& out) {
+    json::ParseError err;
+    const json::Value root = json::parse(text, &err);
+    if (!err.message.empty()) {
+        LoadResult res;
+        res.error = "JSON を読めません (" + std::to_string(err.line) + " 行 " + std::to_string(err.column) + " 文字目): " +
+                    err.message;
+        return res;
+    }
+    return scene_from_json(root, out);
+}
+
+std::string write_scene(const Scene& scene) { return json::write(scene_to_json(scene), 2) + "\n"; }
+
+}  // namespace scene3d
