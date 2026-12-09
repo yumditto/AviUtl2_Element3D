@@ -78,7 +78,7 @@ TEST_CASE("グラデーション: 当てる所のビット (側面も選べる)"
     CHECK(gradient_slot_mask(GradientTarget::TextWithSide) == 0x7u);
     CHECK(gradient_slot_mask(GradientTarget::TextSide) == 0x4u);
     const std::uint32_t all = gradient_slot_mask(GradientTarget::AllWithSide);
-    for (int slot = 0; slot < kMeshMaterialSlots; ++slot) CHECK(((all >> slot) & 1u) == (slot % 4 != 3 ? 1u : 0u));
+    for (int slot = 0; slot < kEffectSlots; ++slot) CHECK(((all >> slot) & 1u) == (slot % 4 != 3 ? 1u : 0u));
     // 側面 (面 2) にも同じ xy の位置の色が掛かる
     ColorGradient g;
     g.enabled = true;

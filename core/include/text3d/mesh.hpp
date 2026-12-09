@@ -24,8 +24,18 @@ enum class FaceGroup : std::uint8_t {
     Back = 4,        // 背面 (+z を向くキャップ)
 };
 
-// 縁取りの本数の上限 (FaceId::layer は 0〜kMaxBorderLayers)
-inline constexpr int kMaxBorderLayers = 4;
+// 縁取りの本数の上限 (FaceId::layer は 0〜kMaxBorderLayers)。12/09 ゆむさんの要望で 4 → 8
+inline constexpr int kMaxBorderLayers = 8;
+
+// 面を選ぶビット (シャイン・模様・グラデーション・側面の溝などの「当てる所」) と、縁取りごとの効果
+// (縁取りごとのグラデーション・溝の奥行きの範囲) は 4 本目まで。ビットを 32 に収めるため、
+// 5 本目以降の縁取りは 4 本目のビットと効果を使う (材質は 8 本それぞれに持つ)
+inline constexpr int kEffectBorderLayers = 4;
+constexpr int effect_layer(int layer) { return layer < kEffectBorderLayers ? layer : kEffectBorderLayers; }
+// 材質の番号 (mesh_material_slot = layer * 4 + 面) → 面を選ぶビットの番号
+constexpr int effect_slot(int slot) { return effect_layer(slot / 4) * 4 + slot % 4; }
+inline constexpr int kEffectSlots = (kEffectBorderLayers + 1) * 4;
+static_assert(kEffectSlots <= 32, "面を選ぶビットは 32 ビットに収める");
 
 struct FaceId {
     FaceGroup group = FaceGroup::Front;

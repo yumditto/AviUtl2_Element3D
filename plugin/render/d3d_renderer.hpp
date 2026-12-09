@@ -102,8 +102,8 @@ struct FrameParams {
     Vec2 gradient_lo, gradient_hi;  // 「文字列全体」の範囲 (TextMesh::letters_bounds の xy)
     // 縁取りごとのグラデーション ([i] = 縁取り i + 1)。縁取りの面では文字のグラデーションより優先する (core の GradientSet)。
     // 範囲はその縁取りの外接矩形 (TextMesh::layer_bounds[i + 1] の xy)
-    std::array<ColorGradient, kMaxBorderLayers> border_gradients{};
-    std::array<Vec2, kMaxBorderLayers> border_gradient_lo{}, border_gradient_hi{};
+    std::array<ColorGradient, kEffectBorderLayers> border_gradients{};
+    std::array<Vec2, kEffectBorderLayers> border_gradient_lo{}, border_gradient_hi{};
     // 文字ごとの質感 (core/include/text3d/letter_material.hpp)。letter_ids = letter_material_ids(文字列, letter_materials)。
     // 空なら変えない
     LetterMaterials letter_materials{};

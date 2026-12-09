@@ -11,12 +11,12 @@ std::uint32_t shine_slot_mask(ShineTarget target) {
             return 0x3u;
         case ShineTarget::AllFrontBevel: {
             std::uint32_t m = 0;
-            for (int layer = 0; layer <= kMaxBorderLayers; ++layer) m |= 0x3u << (layer * 4);
+            for (int layer = 0; layer <= kEffectBorderLayers; ++layer) m |= 0x3u << (layer * 4);
             return m;
         }
         case ShineTarget::Everything:
         default:
-            return (1u << ((kMaxBorderLayers + 1) * 4)) - 1u;
+            return (1u << ((kEffectBorderLayers + 1) * 4)) - 1u;
     }
 }
 

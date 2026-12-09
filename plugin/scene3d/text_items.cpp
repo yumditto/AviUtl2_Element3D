@@ -79,7 +79,8 @@ FILTER_ITEM_SELECT::ITEM material_list[] = {
     {nullptr, 0},
 };
 FILTER_ITEM_SELECT::ITEM border_count_list[] = {
-    {L"なし", 0}, {L"1本", 1}, {L"2本", 2}, {L"3本", 3}, {L"4本", 4}, {nullptr, 0},
+    {L"なし", 0}, {L"1本", 1}, {L"2本", 2}, {L"3本", 3}, {L"4本", 4},
+    {L"5本", 5},  {L"6本", 6}, {L"7本", 7}, {L"8本", 8}, {nullptr, 0},
 };
 static_assert(std::size(border_count_list) == text3d::kMaxBorderLayers + 2, "縁取りの最大数と合わせる");
 FILTER_ITEM_SELECT::ITEM border_join_list[] = {
@@ -164,13 +165,14 @@ private:
                                      FILTER_ITEM_HIDE_RULE::OPERATOR::LESS, n);
     }
 };
-// 既定は遊技文字の定番に寄せた 黒 → 紫 → 緑 → 黒 (3Dtext と同じ)
+// 既定は遊技文字の定番に寄せた 黒 → 紫 → 緑 → 黒 (3Dtext と同じ)。5 本目からは 銀 → 黒 → 金 → 黒
 BorderItems border_items[text3d::kMaxBorderLayers] = {
-    {1, 8.0, MaterialPreset::BlackPlastic, 0xffffff},
-    {2, 6.0, MaterialPreset::Silver, 0xa040ff},
-    {3, 6.0, MaterialPreset::GreenMetal, 0xffffff},
-    {4, 6.0, MaterialPreset::BlackPlastic, 0xffffff},
+    {1, 8.0, MaterialPreset::BlackPlastic, 0xffffff}, {2, 6.0, MaterialPreset::Silver, 0xa040ff},
+    {3, 6.0, MaterialPreset::GreenMetal, 0xffffff},   {4, 6.0, MaterialPreset::BlackPlastic, 0xffffff},
+    {5, 6.0, MaterialPreset::Silver, 0xffffff},       {6, 6.0, MaterialPreset::BlackPlastic, 0xffffff},
+    {7, 6.0, MaterialPreset::Gold, 0xffffff},         {8, 6.0, MaterialPreset::BlackPlastic, 0xffffff},
 };
+static_assert(text3d::kMaxBorderLayers == 8, "border_items と border_count_list の数を合わせる");
 
 // 配置: 3D の中での文字の位置と向き (本体の「標準描画」の X/Y/回転は描いた画像に掛かる)
 auto group_place = FILTER_ITEM_GROUP(L"文字の配置");

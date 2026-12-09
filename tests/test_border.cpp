@@ -185,7 +185,7 @@ TEST_CASE("build_borders: 前面がそろっても文字の前面と重ならな
 
 TEST_CASE("build_borders: 複数の縁は内側から順に広がり、奥へずれる") {
     BorderParams p;
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < kMaxBorderLayers + 2; ++i) {
         BorderLayerParams lp;
         lp.width = (i == 1) ? 0.0f : 2.0f;  // 2 番目は太さ 0 で飛ばす
         lp.step_back = 1.5f;
@@ -194,11 +194,11 @@ TEST_CASE("build_borders: 複数の縁は内側から順に広がり、奥へず
         p.layers.push_back(lp);
     }
     const auto layers = build_borders(square_base(true), p);
-    // 6 本のうち kMaxBorderLayers (4) 本まで、太さ 0 の 1 本を除く
-    REQUIRE(layers.size() == 3);
+    // kMaxBorderLayers + 2 本のうち kMaxBorderLayers (8) 本まで、太さ 0 の 1 本を除く
+    REQUIRE(layers.size() == static_cast<std::size_t>(kMaxBorderLayers - 1));
     CHECK(layers[0].layer == 1);
     CHECK(layers[1].layer == 3);
-    CHECK(layers[2].layer == 4);
+    CHECK(layers.back().layer == kMaxBorderLayers);
     float prev_front = -5.0f;
     double prev_area = 100.0;
     for (const auto& l : layers) {
@@ -215,8 +215,9 @@ TEST_CASE("build_borders: 複数の縁は内側から順に広がり、奥へず
         }
         CHECK(has_bevel);
     }
-    // 外側ほど広い: 最後の縁は 10 + 2*3*2 = 22 角
-    CHECK(prev_area == doctest::Approx(22.0 * 22.0).epsilon(0.001));
+    // 外側ほど広い: 最後の縁は 10 + 2 × (本数) × 2 角
+    const double side = 10.0 + 2.0 * static_cast<double>(layers.size()) * 2.0;
+    CHECK(prev_area == doctest::Approx(side * side).epsilon(0.001));
 }
 
 TEST_CASE("build_borders: 丸い角の縁は文字から太さの合計で広げ、内側をはみ出さず、点が増えすぎない") {

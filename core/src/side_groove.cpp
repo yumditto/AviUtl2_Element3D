@@ -10,7 +10,7 @@ namespace text3d {
 std::uint32_t side_groove_slot_mask(int target) {
     // 面 2 = 側面 (mesh_material_slot = layer * 4 + 面)
     std::uint32_t m = 0;
-    for (int layer = 0; layer <= kMaxBorderLayers; ++layer) {
+    for (int layer = 0; layer <= kEffectBorderLayers; ++layer) {
         bool on = false;
         switch (target) {
             case 0: on = true; break;
@@ -42,7 +42,7 @@ SideGrooveShade side_groove_shade(float z, float z0, float z1, const SideGrooveP
 }
 
 float apply_side_groove(const SideGrooveParams& p, int slot, float z, Vec2 range, Vec3& n) {
-    if (p.count <= 0 || slot < 0 || slot >= 32 || ((p.slot_mask >> slot) & 1u) == 0u) return 1.0f;
+    if (p.count <= 0 || slot < 0 || slot >= kMeshMaterialSlots || ((p.slot_mask >> effect_slot(slot)) & 1u) == 0u) return 1.0f;
     const SideGrooveShade s = side_groove_shade(z, range.x, range.y, p);
     if (s.tilt != 0.0f) n = normalize(Vec3{n.x, n.y, n.z + s.tilt});
     return s.occlusion;

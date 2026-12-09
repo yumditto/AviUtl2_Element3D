@@ -25,8 +25,8 @@ cbuffer Scene : register(b0) {
     float3 eye_pos;      float exposure;
     float env_rotation;  float env_intensity; uint view_mode; float key_light;
     float env_max_level; float3 key_dir;
-    // 縁の番号 (0 = 文字, 1〜4 = 縁取り) * 4 + 面 (0 前面, 1 ベベル, 2 側面, 3 背面)。core の mesh_material_slot
-    Material materials[20];
+    // 縁の番号 (0 = 文字, 1〜8 = 縁取り) * 4 + 面 (0 前面, 1 ベベル, 2 側面, 3 背面)。core の mesh_material_slot
+    Material materials[36];
     // シャイン (core/include/text3d/shine.hpp)。shine_strength 0 ならなし
     float2 shine_dir;     float shine_center;   float shine_width;
     float3 shine_color;   float shine_softness;
@@ -98,6 +98,10 @@ VSOut vsmain(VSIn i) {
 
 static const float PI = 3.14159265;
 
+// 材質の番号 → 面を選ぶビットの番号 (core の effect_slot と同じ。5 本目以降の縁取りは 4 本目と同じビット)
+uint effect_slot(uint slot) { return min(slot / 4u, 4u) * 4u + (slot % 4u); }
+bool slot_on(uint mask, uint slot) { return ((mask >> effect_slot(slot)) & 1u) != 0u; }
+
 // FaceGroup → 材質の番号 (core の face_material_slot と同じ)
 uint material_slot(uint group) {
     if (group == 1 || group == 3) return 1;  // 前面側・背面側のベベル
@@ -108,7 +112,7 @@ uint material_slot(uint group) {
 
 // 頂点の face (group | segment << 8 | layer << 16) → 材質の番号 (core の mesh_material_slot と同じ)
 uint mesh_material_slot(uint face) {
-    uint layer = min((face >> 16) & 0xff, 4u);
+    uint layer = min((face >> 16) & 0xff, 8u);
     return layer * 4 + material_slot(face & 0xff);
 }
 
@@ -163,7 +167,7 @@ float face_alpha(uint face) {
 
 // シャインの帯の明るさ (core の shine_profile と同じ)
 float3 shine_light(float3 p, uint slot) {
-    if (shine_strength <= 0.0 || ((shine_mask >> slot) & 1u) == 0u) return float3(0, 0, 0);
+    if (shine_strength <= 0.0 || !slot_on(shine_mask, slot)) return float3(0, 0, 0);
     float half_w = max(shine_width, 0.0) * 0.5;
     if (half_w <= 0.0) return float3(0, 0, 0);
     float d = abs(dot(p.xy, shine_dir) - shine_center);
@@ -303,7 +307,7 @@ void apply_patterns(uint slot, float3 p, inout float3 N, inout Material m) {
     float3 n0 = N;
     [unroll] for (uint k = 0; k < 2u; ++k) {
         Pattern pt = patterns[k];
-        bool hit = pt.type != 0 && pt.type <= 7 && pt.strength > 0.0 && ((pt.mask >> slot) & 1u) != 0u;
+        bool hit = pt.type != 0 && pt.type <= 7 && pt.strength > 0.0 && slot_on(pt.mask, slot);
         if (hit) {
             float strength = saturate(pt.strength);
             float scale = max(pt.scale, 0.1);
@@ -370,17 +374,17 @@ float gradient_position(float2 p, float2 dir, float4 box) {
 
 // core の apply_gradients: 縁取りの面は、その縁取り自身のグラデーションがあればそれ、なければ文字のもの
 void apply_gradient(uint slot, float3 rest, float4 gbox, inout Material m) {
-    uint layer = slot / 4u;
+    uint layer = effect_slot(slot) / 4u;
     if (layer >= 1u && layer <= 4u) {
         uint4 info = bgrad_info[layer - 1u];
-        if (info.x != 0u && ((info.y >> slot) & 1u) != 0u) {
+        if (info.x != 0u && slot_on(info.y, slot)) {
             float t = gradient_position(rest.xy, bgrad_dir[layer - 1u].xy, bgrad_box[layer - 1u]);
             float3 bc = sample_gradient(true, (layer - 1u) * 8u, info.x, t);
             m.base_color = info.z == 1u ? bc : m.base_color * bc;
             return;
         }
     }
-    if (grad_count == 0 || ((grad_mask >> slot) & 1u) == 0u) return;
+    if (grad_count == 0 || !slot_on(grad_mask, slot)) return;
     float t = gradient_position(rest.xy, grad_dir, grad_range == 1 ? gbox : grad_whole);
     float3 c = sample_gradient(false, 0u, grad_count, t);
     m.base_color = grad_blend == 1 ? c : m.base_color * c;
@@ -428,14 +432,14 @@ float iridescence_noise(float3 rest, float scale) {
 
 // 文字本体の発光 (core の apply_text_glow と同じ)。グラデーション・模様の後の色で光る
 void apply_text_glow(uint slot, inout Material m) {
-    if (glow_strength > 0.0 && ((glow_mask >> slot) & 1u) != 0u) {
+    if (glow_strength > 0.0 && slot_on(glow_mask, slot)) {
         m.emission += (glow_mode == 1u ? m.base_color : glow_color) * glow_strength;
     }
 }
 
 // 側面の溝 (core の side_groove_shade / apply_side_groove と同じ)。on (回転前の法線) を傾け、光に掛ける倍率を返す
 float apply_side_groove(uint slot, float z, inout float3 on) {
-    if (groove_count == 0u || ((groove_mask >> slot) & 1u) == 0u) return 1.0;
+    if (groove_count == 0u || !slot_on(groove_mask, slot)) return 1.0;
     float2 range = groove_range[min(slot / 4u, 4u)].xy;
     int n = (int)min(groove_count, 8u);
     if (!(range.y > range.x) || !(groove_width > 0.0)) return 1.0;
@@ -470,7 +474,7 @@ float4 psmain(VSOut i) : SV_Target {
     float3 N = normalize(i.nrm);
     // 多色グラデーション (動かす前の位置で決める)。文字ごとの質感の文字は「グラデーションも掛ける」ときだけ
     if (lid == 0u || ((letter_flags.x >> (lid - 1u)) & 1u) != 0u) apply_gradient(slot, i.rest, i.gbox, m);
-    bool grooved = view_mode == 0 && groove_count != 0u && ((groove_mask >> slot) & 1u) != 0u;
+    bool grooved = view_mode == 0 && groove_count != 0u && slot_on(groove_mask, slot);
     float groove_occ = 1.0;
     if (view_mode == 0 && (patterns[0].type != 0 || patterns[1].type != 0 || grooved)) {
         // 傷や模様・側面の溝: 動かす前の位置で法線・色・粗さを変え、法線を world で回す
@@ -482,7 +486,7 @@ float4 psmain(VSOut i) : SV_Target {
     apply_text_glow(slot, m);  // 文字本体の発光
     // 虹色の映り込み: 膜の強さと厚さ (色は下で見る角度から決める)
     float iri = 0.0, film = iri_thickness;
-    if (iri_strength > 0.0 && ((iri_mask >> slot) & 1u) != 0u) {
+    if (iri_strength > 0.0 && slot_on(iri_mask, slot)) {
         iri = min(iri_strength, 1.0);
         film = max(iri_thickness, 0.0) * (1.0 + saturate(iri_variation) * iridescence_noise(i.rest, iri_scale));
     }

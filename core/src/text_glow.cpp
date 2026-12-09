@@ -16,7 +16,7 @@ float text_glow_pulse(const TextGlowParams& p, double time) {
 }
 
 void apply_text_glow(const TextGlowParams& p, int slot, PbrMaterial& m) {
-    if (!(p.strength > 0.0f) || !std::isfinite(p.strength) || slot < 0 || slot >= 32 || ((p.slot_mask >> slot) & 1u) == 0u) {
+    if (!(p.strength > 0.0f) || !std::isfinite(p.strength) || slot < 0 || slot >= kMeshMaterialSlots || ((p.slot_mask >> effect_slot(slot)) & 1u) == 0u) {
         return;
     }
     const Vec3 c = p.mode == TextGlowColor::Surface ? m.base_color : p.color;

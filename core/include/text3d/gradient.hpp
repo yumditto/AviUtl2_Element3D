@@ -80,10 +80,10 @@ void apply_gradient(const ColorGradient& g, int slot, Vec3 rest, Vec2 box_lo, Ve
 // (TextMesh::layer_bounds の xy) で、range は見ない (縁取りは全文字でつながった 1 つの形のため)
 struct GradientSet {
     ColorGradient text;                                   // 文字のグラデーション
-    std::array<ColorGradient, kMaxBorderLayers> borders;  // borders[i] = 縁取り i + 1
+    std::array<ColorGradient, kEffectBorderLayers> borders;  // borders[i] = 縁取り i + 1
 };
 
-// 縁取り layer (1〜kMaxBorderLayers) の当てる所のビット。target は 前面とベベル / 前面・ベベル・側面 / 側面
+// 縁取り layer (1〜kEffectBorderLayers) の当てる所のビット。target は 前面とベベル / 前面・ベベル・側面 / 側面
 // (TextFrontBevel / TextWithSide / TextSide。AllWithSide は TextWithSide と同じ)。layer が範囲外なら 0
 std::uint32_t border_gradient_slot_mask(int layer, GradientTarget target);
 

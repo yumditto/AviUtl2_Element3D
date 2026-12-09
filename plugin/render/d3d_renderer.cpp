@@ -100,25 +100,25 @@ struct SceneConstants {
     float groove_dark;
     std::uint32_t groove_mask;
     float groove_pad[3];
-    float groove_range[kMaxBorderLayers + 1][4];  // 縁ごとの側面の奥行きの範囲 (z0, z1, -, -)
+    float groove_range[kEffectBorderLayers + 1][4];  // 縁ごとの側面の奥行きの範囲 (z0, z1, -, -)
     // 縁取りごとのグラデーション ([i] = 縁取り i + 1)。色の並びは grad_stops と同じ
-    float bgrad_stops[kMaxBorderLayers][kMaxGradientStops][4];
-    float bgrad_box[kMaxBorderLayers][4];          // 範囲 = 縁取りの外接矩形 (lo.x, lo.y, hi.x, hi.y)
-    float bgrad_dir[kMaxBorderLayers][4];          // 向き (x, y, -, -)
-    std::uint32_t bgrad_info[kMaxBorderLayers][4];  // 色の数 (0 ならなし), 当てる面のビット, 0 掛ける / 1 置き換える, -
+    float bgrad_stops[kEffectBorderLayers][kMaxGradientStops][4];
+    float bgrad_box[kEffectBorderLayers][4];          // 範囲 = 縁取りの外接矩形 (lo.x, lo.y, hi.x, hi.y)
+    float bgrad_dir[kEffectBorderLayers][4];          // 向き (x, y, -, -)
+    std::uint32_t bgrad_info[kEffectBorderLayers][4];  // 色の数 (0 ならなし), 当てる面のビット, 0 掛ける / 1 置き換える, -
     // 文字ごとの質感: [(番号 - 1) * 4 + 面] の材質、文字のグラデーションも掛けるか (ビット 番号 - 1)、
     // 位置ごとの番号 (4 ビットずつ、1 つの uint に 8 文字)
     GpuMaterial letter_mats[kMaxLetterMaterials * 4];
     std::uint32_t letter_flags[4];
     std::uint32_t letter_ids[kMaxLetterMaterialLetters / 8];
 };
-static_assert(kMeshMaterialSlots == 20, "scene.hlsl の materials[] の数と合わせる");
+static_assert(kMeshMaterialSlots == 36, "scene.hlsl の materials[] の数と合わせる");
 static_assert(kMaxSurfacePatterns == 2, "scene.hlsl の patterns[] の数と合わせる");
 static_assert(kMaxGradientStops == 8, "scene.hlsl の grad_stops[] の数と合わせる");
-static_assert(sizeof(SceneConstants) == 176 + 48 * kMeshMaterialSlots + 48 + 32 * kMaxSurfacePatterns + 16 * kMaxGradientStops + 48 + 32 + 32 + 32 + 16 * (kMaxBorderLayers + 1) +
-              16 * kMaxGradientStops * kMaxBorderLayers + 48 * kMaxBorderLayers + 48 * 4 * kMaxLetterMaterials + 16 +
+static_assert(sizeof(SceneConstants) == 176 + 48 * kMeshMaterialSlots + 48 + 32 * kMaxSurfacePatterns + 16 * kMaxGradientStops + 48 + 32 + 32 + 32 + 16 * (kEffectBorderLayers + 1) +
+              16 * kMaxGradientStops * kEffectBorderLayers + 48 * kEffectBorderLayers + 48 * 4 * kMaxLetterMaterials + 16 +
               4 * (kMaxLetterMaterialLetters / 8));
-static_assert(kMaxBorderLayers == 4, "scene.hlsl の bgrad_* の数と合わせる");
+static_assert(kEffectBorderLayers == 4, "scene.hlsl の bgrad_*・groove_range の数と合わせる");
 static_assert(kMaxLetterMaterials == 3 && kMaxLetterMaterialLetters == 1024, "scene.hlsl の letter_* の数と合わせる");
 static_assert(offsetof(SceneConstants, letter_ids) % 16 == 0);
 
@@ -1352,7 +1352,7 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
             c.grad_whole[3] = params.gradient_hi.y;
             c.grad_blend = grad.blend == GradientBlend::Replace ? 1u : 0u;
             c.grad_range = grad.range == GradientRange::PerGlyph ? 1u : 0u;
-            for (int l = 0; l < kMaxBorderLayers; ++l) {
+            for (int l = 0; l < kEffectBorderLayers; ++l) {
                 const auto li = static_cast<std::size_t>(l);
                 ColorGradient bg = params.border_gradients[li];
                 sort_gradient_stops(bg);
@@ -1410,7 +1410,7 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
             c.groove_depth = std::isfinite(sg.depth) ? std::max(sg.depth, 0.0f) : 0.0f;
             c.groove_dark = std::isfinite(sg.darkness) ? std::clamp(sg.darkness, 0.0f, 1.0f) : 0.0f;
             c.groove_mask = sg.slot_mask;
-            for (int l = 0; l <= kMaxBorderLayers; ++l) {
+            for (int l = 0; l <= kEffectBorderLayers; ++l) {
                 c.groove_range[l][0] = params.side_z[static_cast<std::size_t>(l)].x;
                 c.groove_range[l][1] = params.side_z[static_cast<std::size_t>(l)].y;
             }

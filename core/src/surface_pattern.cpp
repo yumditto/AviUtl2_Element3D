@@ -52,12 +52,12 @@ std::uint32_t pattern_slot_mask(PatternTarget target) {
         case PatternTarget::Border4:
             return 0xfu << (4 * (static_cast<int>(target) - static_cast<int>(PatternTarget::Border1) + 1));
         case PatternTarget::BordersAll:
-            return ((1u << ((kMaxBorderLayers + 1) * 4)) - 1u) & ~0xfu;
+            return ((1u << ((kEffectBorderLayers + 1) * 4)) - 1u) & ~0xfu;
         case PatternTarget::Everything:
         case PatternTarget::Count:
             break;
     }
-    return (1u << ((kMaxBorderLayers + 1) * 4)) - 1u;
+    return (1u << ((kEffectBorderLayers + 1) * 4)) - 1u;
 }
 
 float pattern_hash(int x, int y, std::uint32_t seed) {
@@ -143,8 +143,8 @@ float pattern_value(PatternType type, float u, float v) {
 void apply_surface_patterns(const SurfacePatterns& patterns, int slot, Vec3 p, Vec3& n, PbrMaterial& m) {
     const Vec3 n0 = n;  // 投影する平面は模様をかける前の法線で選ぶ (重ねても同じ平面)
     for (const SurfacePattern& pat : patterns) {
-        if (pat.type == PatternType::None || pat.strength <= 0.0f || slot < 0 || slot >= 32 ||
-            ((pat.slot_mask >> slot) & 1u) == 0u)
+        if (pat.type == PatternType::None || pat.strength <= 0.0f || slot < 0 || slot >= kMeshMaterialSlots ||
+            ((pat.slot_mask >> effect_slot(slot)) & 1u) == 0u)
             continue;
         const float strength = std::clamp(pat.strength, 0.0f, 1.0f);
         const float scale = std::max(std::isfinite(pat.scale) ? pat.scale : 1.0f, 0.1f);
