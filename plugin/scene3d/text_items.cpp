@@ -25,15 +25,31 @@ FILTER_ITEM_SELECT::ITEM align_list[] = {
     {L"右揃え", static_cast<int>(Align::Right)},
     {nullptr, 0},
 };
+// ベベルの形。ダイアログの値は enum の番号ではなく、段数が効く形を 0〜、効かない形 (形で段が決まる) を
+// kNoSegmentsValue〜 にする。「ベベルの段数」を 1 つの非表示の条件 (値 > kNoSegmentsValue - 1) で隠すため
+// (同じ項目に非表示の条件を複数付けたときの動きが SDK のヘッダから分からないので、1 つで済むようにする)
+constexpr int kNoSegmentsValue = 100;
+struct ProfileEntry {
+    const wchar_t* name;
+    BevelProfile profile;
+    int value;
+};
+constexpr ProfileEntry kProfiles[] = {
+    {L"丸み", BevelProfile::Round, 0},
+    {L"くぼみ", BevelProfile::Concave, 1},
+    {L"階段", BevelProfile::Step, 2},
+    {L"S字", BevelProfile::Ogee, 3},
+    {L"玉縁", BevelProfile::Bead, 4},
+    {L"平ら", BevelProfile::Flat, kNoSegmentsValue},
+    {L"二段面取り", BevelProfile::Double, kNoSegmentsValue + 1},
+    {L"溝", BevelProfile::Groove, kNoSegmentsValue + 2},
+};
+static_assert(std::size(kProfiles) == static_cast<std::size_t>(text3d::kBevelProfileCount), "BevelProfile と合わせる");
 FILTER_ITEM_SELECT::ITEM bevel_profile_list[] = {
-    {L"丸み", static_cast<int>(BevelProfile::Round)},
-    {L"平ら", static_cast<int>(BevelProfile::Flat)},
-    {L"くぼみ", static_cast<int>(BevelProfile::Concave)},
-    {L"階段", static_cast<int>(BevelProfile::Step)},
-    {L"二段面取り", static_cast<int>(BevelProfile::Double)},
-    {L"S字", static_cast<int>(BevelProfile::Ogee)},
-    {L"溝", static_cast<int>(BevelProfile::Groove)},
-    {L"玉縁", static_cast<int>(BevelProfile::Bead)},
+    {kProfiles[0].name, kProfiles[0].value}, {kProfiles[1].name, kProfiles[1].value},
+    {kProfiles[2].name, kProfiles[2].value}, {kProfiles[3].name, kProfiles[3].value},
+    {kProfiles[4].name, kProfiles[4].value}, {kProfiles[5].name, kProfiles[5].value},
+    {kProfiles[6].name, kProfiles[6].value}, {kProfiles[7].name, kProfiles[7].value},
     {nullptr, 0},
 };
 FILTER_ITEM_SELECT::ITEM bevel_sides_list[] = {
@@ -84,17 +100,21 @@ auto align_item = FILTER_ITEM_SELECT(L"揃え", static_cast<int>(Align::Center),
 
 auto group_shape = FILTER_ITEM_GROUP(L"形");
 auto depth_item = FILTER_ITEM_TRACK(L"奥行き", 40.0, 0.0, 2000.0, 0.1);
-auto bevel_profile_item = FILTER_ITEM_SELECT(kItemBevelProfile, static_cast<int>(BevelProfile::Round), bevel_profile_list);
+auto bevel_profile_item = FILTER_ITEM_SELECT(kItemBevelProfile, 0, bevel_profile_list);
 auto bevel_sides_item = FILTER_ITEM_SELECT(L"ベベルの向き", static_cast<int>(BevelSides::Front), bevel_sides_list);
 auto bevel_width_item = FILTER_ITEM_TRACK(L"ベベルの幅", 6.0, 0.0, 200.0, 0.1);
 auto bevel_depth_item = FILTER_ITEM_TRACK(L"ベベルの深さ", 6.0, 0.0, 1000.0, 0.1);
 auto bevel_segments_item =
     FILTER_ITEM_TRACK(L"ベベルの段数", 0.0, 0.0, static_cast<double>(text3d::kMaxBevelSegments), 1.0, L"自動");
-auto bevel_quality_item = FILTER_ITEM_SELECT(L"ベベルの精度", static_cast<int>(BevelQuality::High), bevel_quality_list);
+// 既定は最高 (12/09 ゆむさん: 最高しか使わない)
+auto bevel_quality_item = FILTER_ITEM_SELECT(L"ベベルの精度", static_cast<int>(BevelQuality::Highest), bevel_quality_list);
+// 段数は、段数が効く形のときだけ出す
+auto bevel_segments_hide = FILTER_ITEM_HIDE_RULE(L"ベベルの段数", kItemBevelProfile, FILTER_ITEM_HIDE_RULE::OPERATOR::GREATER,
+                                                 kNoSegmentsValue - 1);
 
 auto group_material = FILTER_ITEM_GROUP(L"質感");
-auto face_material_item = FILTER_ITEM_SELECT(kItemFaceMaterial, static_cast<int>(MaterialPreset::Gold), material_list);
-auto side_material_item = FILTER_ITEM_SELECT(kItemSideMaterial, static_cast<int>(MaterialPreset::Gold), material_list);
+// 前面・ベベル・側面で 1 つ (12/09 ゆむさんの要望で統合)
+auto material_item = FILTER_ITEM_SELECT(kItemMaterial, static_cast<int>(MaterialPreset::Gold), material_list);
 auto roughness_item = FILTER_ITEM_TRACK(L"粗さの倍率(%)", 100.0, 0.0, 400.0, 1.0);
 
 auto group_border = FILTER_ITEM_GROUP(L"縁取り");
@@ -129,7 +149,7 @@ struct BorderItems {
           step_back(names[1].c_str(), 2.0, 0.0, 500.0, 0.1),
           thickness(names[2].c_str(), 0.0, 0.0, 2000.0, 0.1, L"文字と同じ"),
           bevel(names[3].c_str(), 2.0, 0.0, 100.0, 0.1, L"なし"),
-          bevel_profile(names[4].c_str(), static_cast<int>(BevelProfile::Round), bevel_profile_list),
+          bevel_profile(names[4].c_str(), 0, bevel_profile_list),
           material(names[5].c_str(), static_cast<int>(default_material), material_list),
           color(names[6].c_str(), default_color),
           glow(names[7].c_str(), 0.0, 0.0, 1000.0, 0.1),
@@ -169,6 +189,13 @@ Vec3 color_to_linear(const FILTER_ITEM_COLOR& item) {
         Vec3{static_cast<float>(v.r) / 255.0f, static_cast<float>(v.g) / 255.0f, static_cast<float>(v.b) / 255.0f});
 }
 
+BevelProfile profile_of(int value) {
+    for (const ProfileEntry& e : kProfiles) {
+        if (e.value == value) return e.profile;
+    }
+    return BevelProfile::Round;
+}
+
 template <class E>
 E enum_of(int value, int count, E fallback) {
     return value >= 0 && value < count ? static_cast<E>(value) : fallback;
@@ -183,7 +210,7 @@ std::vector<SelectChoice> choices(const FILTER_ITEM_SELECT::ITEM* list) {
 }
 
 const FILTER_ITEM_SELECT::ITEM* list_of(const wchar_t* item) {
-    if (std::wcscmp(item, kItemFaceMaterial) == 0 || std::wcscmp(item, kItemSideMaterial) == 0) return material_list;
+    if (std::wcscmp(item, kItemMaterial) == 0) return material_list;
     if (std::wcscmp(item, kItemBevelProfile) == 0) return bevel_profile_list;
     return nullptr;
 }
@@ -194,7 +221,8 @@ void append_text_items(std::vector<void*>& items, std::vector<void*>& hide_rules
     items.insert(items.end(), {&text_item, &font_item, &size_item, &letter_spacing_item, &line_spacing_item, &align_item});
     items.insert(items.end(), {&group_shape, &depth_item, &bevel_profile_item, &bevel_sides_item, &bevel_width_item,
                                &bevel_depth_item, &bevel_segments_item, &bevel_quality_item});
-    items.insert(items.end(), {&group_material, &face_material_item, &side_material_item, &roughness_item});
+    hide_rules.push_back(&bevel_segments_hide);
+    items.insert(items.end(), {&group_material, &material_item, &roughness_item});
     items.insert(items.end(), {&group_border, &border_count_item, &border_join_item});
     for (BorderItems& b : border_items) {
         items.insert(items.end(), {&b.group, &b.width, &b.step_back, &b.thickness, &b.bevel, &b.bevel_profile,
@@ -216,16 +244,16 @@ TextLook text_look_from_items() {
     look.text.align = enum_of(align_item.value, 3, Align::Center);
     look.text.depth = f(depth_item.value);
 
-    look.bevel.profile = enum_of(bevel_profile_item.value, text3d::kBevelProfileCount, BevelProfile::Round);
+    look.bevel.profile = profile_of(bevel_profile_item.value);
     look.bevel.sides = bevel_sides_item.value == static_cast<int>(BevelSides::Both) ? BevelSides::Both : BevelSides::Front;
     look.bevel.width = f(bevel_width_item.value);
     look.bevel.depth = f(bevel_depth_item.value);
     look.bevel.segments = static_cast<int>(std::lround(bevel_segments_item.value));
     look.bevel.quality =
-        enum_of(bevel_quality_item.value, static_cast<int>(BevelQuality::Count), BevelQuality::High);
+        enum_of(bevel_quality_item.value, static_cast<int>(BevelQuality::Count), BevelQuality::Highest);
 
-    look.face_material = enum_of(face_material_item.value, text3d::kMaterialPresetCount, MaterialPreset::Gold);
-    look.side_material = enum_of(side_material_item.value, text3d::kMaterialPresetCount, MaterialPreset::Gold);
+    look.face_material = enum_of(material_item.value, text3d::kMaterialPresetCount, MaterialPreset::Gold);
+    look.side_material = look.face_material;
     look.roughness_scale = f(roughness_item.value / 100.0);
 
     look.border_count = std::clamp(border_count_item.value, 0, text3d::kMaxBorderLayers);
@@ -237,7 +265,7 @@ TextLook text_look_from_items() {
         out.step_back = f(b.step_back.value);
         out.thickness = f(b.thickness.value);
         out.bevel = f(b.bevel.value);
-        out.bevel_profile = enum_of(b.bevel_profile.value, text3d::kBevelProfileCount, BevelProfile::Round);
+        out.bevel_profile = profile_of(b.bevel_profile.value);
         out.material = enum_of(b.material.value, text3d::kMaterialPresetCount, MaterialPreset::BlackPlastic);
         out.color = color_to_linear(b.color);
         out.glow = f(std::max(b.glow.value, 0.0) / 100.0);
@@ -268,5 +296,14 @@ std::string select_item_value(const wchar_t* item, int value, const char* curren
 
 std::vector<SelectChoice> material_choices() { return choices(material_list); }
 std::vector<SelectChoice> bevel_profile_choices() { return choices(bevel_profile_list); }
+
+int bevel_profile_dialog_value(text3d::BevelProfile profile) {
+    for (const ProfileEntry& e : kProfiles) {
+        if (e.profile == profile) return e.value;
+    }
+    return 0;
+}
+
+text3d::BevelProfile bevel_profile_from_dialog(int value) { return profile_of(value); }
 
 }  // namespace scene3d::plugin

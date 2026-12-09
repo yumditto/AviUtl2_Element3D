@@ -673,12 +673,12 @@ void draw_text_inspector() {
     ImGui::SeparatorText("ダイアログと共通");
     static const std::vector<SelectChoice> materials = material_choices();
     static const std::vector<SelectChoice> profiles = bevel_profile_choices();
-    dialog_combo("前面・ベベルの質感", kItemFaceMaterial, static_cast<int>(l.face_material), materials,
-                 [](int v) { g.look.face_material = static_cast<text3d::MaterialPreset>(v); });
-    dialog_combo("側面の質感", kItemSideMaterial, static_cast<int>(l.side_material), materials,
-                 [](int v) { g.look.side_material = static_cast<text3d::MaterialPreset>(v); });
-    dialog_combo("ベベルの形", kItemBevelProfile, static_cast<int>(l.bevel.profile), profiles,
-                 [](int v) { g.look.bevel.profile = static_cast<text3d::BevelProfile>(v); });
+    dialog_combo("文字の質感", kItemMaterial, static_cast<int>(l.face_material), materials, [](int v) {
+        g.look.face_material = static_cast<text3d::MaterialPreset>(v);
+        g.look.side_material = g.look.face_material;
+    });
+    dialog_combo("ベベルの形", kItemBevelProfile, bevel_profile_dialog_value(l.bevel.profile), profiles,
+                 [](int v) { g.look.bevel.profile = bevel_profile_from_dialog(v); });
     ImGui::TextDisabled("ここで変えると本体のダイアログも変わります (本体の「元に戻す」で戻せます)");
 }
 

@@ -12,8 +12,7 @@
 namespace scene3d::plugin {
 
 // エディタから書き戻す項目の名前
-inline constexpr wchar_t kItemFaceMaterial[] = L"前面・ベベルの質感";
-inline constexpr wchar_t kItemSideMaterial[] = L"側面の質感";
+inline constexpr wchar_t kItemMaterial[] = L"文字の質感";
 inline constexpr wchar_t kItemBevelProfile[] = L"ベベルの形";
 
 // 文字の項目を items に、非表示の条件を hide_rules に足す (非表示の条件は全項目の後ろに置くため分ける)
@@ -32,6 +31,8 @@ struct SelectChoice {
     int value = 0;
 };
 std::vector<SelectChoice> material_choices();
-std::vector<SelectChoice> bevel_profile_choices();
+std::vector<SelectChoice> bevel_profile_choices();  // 値はダイアログの値 (enum の番号ではない)
+int bevel_profile_dialog_value(text3d::BevelProfile profile);
+text3d::BevelProfile bevel_profile_from_dialog(int value);
 
 }  // namespace scene3d::plugin
