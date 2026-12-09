@@ -1,0 +1,238 @@
+#include "scene3d/shape.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+
+#include "text3d/bevel.hpp"
+
+namespace scene3d {
+
+namespace {
+
+void append_float(std::string& out, float v) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.9g|", static_cast<double>(v));
+    out += buf;
+}
+
+void append_int(std::string& out, int v) {
+    out += std::to_string(v);
+    out += '|';
+}
+
+void append_bevel(std::string& out, const text3d::BevelParams& b) {
+    append_int(out, static_cast<int>(b.sides));
+    append_int(out, static_cast<int>(b.profile));
+    append_float(out, b.width);
+    append_float(out, b.depth);
+    append_int(out, b.segments);
+}
+
+float finite_or(float v, float fallback) { return std::isfinite(v) ? v : fallback; }
+
+}  // namespace
+
+std::u32string utf8_to_utf32(std::string_view s) {
+    std::u32string out;
+    out.reserve(s.size());
+    std::size_t i = 0;
+    while (i < s.size()) {
+        const auto c0 = static_cast<unsigned char>(s[i]);
+        char32_t cp = 0xFFFD;
+        std::size_t len = 1;
+        if (c0 < 0x80) {
+            cp = c0;
+        } else if ((c0 & 0xE0) == 0xC0) {
+            len = 2;
+        } else if ((c0 & 0xF0) == 0xE0) {
+            len = 3;
+        } else if ((c0 & 0xF8) == 0xF0) {
+            len = 4;
+        }
+        if (len > 1) {
+            if (i + len > s.size()) {
+                out.push_back(0xFFFD);
+                break;
+            }
+            char32_t v = c0 & (0xFF >> (len + 1));
+            bool ok = true;
+            for (std::size_t k = 1; k < len; ++k) {
+                const auto c = static_cast<unsigned char>(s[i + k]);
+                if ((c & 0xC0) != 0x80) {
+                    ok = false;
+                    break;
+                }
+                v = (v << 6) | (c & 0x3F);
+            }
+            if (!ok) {
+                len = 1;  // 壊れた並び: 1 バイト進めて置き換え文字
+            } else {
+                cp = v;
+            }
+        }
+        out.push_back(cp);
+        i += len;
+    }
+    return out;
+}
+
+TextShapeRequest make_text_shape_request(const Object& object, ShapeQuality quality) {
+    const bool draft = quality == ShapeQuality::Draft;
+    const text3d::BevelQuality bevel_quality = draft ? text3d::BevelQuality::Standard : text3d::BevelQuality::High;
+    TextShapeRequest r;
+    r.text = utf8_to_utf32(object.text.string);
+    r.font = object.text.font;
+    r.size = std::max(finite_or(object.text.size, 1.0f), 0.1f);
+    r.curve_tolerance = draft ? kDraftCurveTolerance : text3d::bevel_quality_curve_tolerance(bevel_quality);
+
+    text3d::TextMeshParams& p = r.params;
+    p.layout.align = object.text.align;
+    p.layout.letter_spacing = finite_or(object.text.letter_spacing, 0.0f);
+    p.layout.line_spacing = finite_or(object.text.line_spacing, 0.0f);
+    p.extrude.depth = std::max(finite_or(object.text.depth, 0.0f), 0.0f);
+    const float bw = std::max(finite_or(object.bevel.width, 0.0f), 0.0f);
+    const float bd = std::max(finite_or(object.bevel.depth, 0.0f), 0.0f);
+    if (bw > 0.0f && bd > 0.0f) {
+        text3d::BevelParams& b = p.extrude.bevel;
+        b.sides = text3d::BevelSides::Front;
+        b.profile = object.bevel.profile;
+        b.width = bw;
+        b.depth = bd;
+        int segments = object.bevel.segments > 0
+                           ? object.bevel.segments
+                           : text3d::auto_bevel_segments(b.profile, bw, bd, bevel_quality, 4);
+        if (draft) segments = std::min(segments, kDraftMaxBevelSegments);
+        b.segments = std::clamp(segments, 1, text3d::kMaxBevelSegments);
+    }
+    for (const Border& border : object.borders) {
+        if (static_cast<int>(p.borders.layers.size()) >= text3d::kMaxBorderLayers) break;
+        text3d::BorderLayerParams layer;
+        layer.width = std::max(finite_or(border.width, 0.0f), 0.0f);  // 0 の縁は core が飛ばす (番号は詰めない)
+        p.borders.layers.push_back(layer);
+    }
+
+    // 鍵: 形に効く値をすべて並べる
+    std::string& k = r.key;
+    k.reserve(object.text.string.size() + object.text.font.size() + 256);
+    k += draft ? "D|" : "F|";
+    append_float(k, r.size);
+    append_float(k, r.curve_tolerance);
+    append_int(k, static_cast<int>(p.layout.align));
+    append_float(k, p.layout.letter_spacing);
+    append_float(k, p.layout.line_spacing);
+    append_float(k, p.extrude.depth);
+    append_float(k, p.extrude.smooth_angle_deg);
+    append_bevel(k, p.extrude.bevel);
+    append_float(k, p.borders.smooth_angle_deg);
+    for (const text3d::BorderLayerParams& b : p.borders.layers) {
+        k += "B";
+        append_float(k, b.width);
+        append_float(k, b.thickness);
+        append_float(k, b.step_back);
+        append_int(k, static_cast<int>(b.join));
+        append_bevel(k, b.bevel);
+    }
+    append_int(k, p.borders_per_glyph ? 1 : 0);
+    k += object.text.font;
+    k += '\x1f';
+    k += object.text.string;
+    return r;
+}
+
+std::uint64_t next_shape_version() {
+    static std::atomic<std::uint64_t> counter{0};
+    return ++counter;
+}
+
+//---------------------------------------------------------------------
+//	SharedShapeCache
+//---------------------------------------------------------------------
+std::shared_ptr<const BuiltShape> SharedShapeCache::find(const std::string& key) {
+    const std::lock_guard lock(mutex_);
+    const auto it = index_.find(key);
+    if (it == index_.end()) return nullptr;
+    lru_.splice(lru_.begin(), lru_, it->second);
+    return *it->second;
+}
+
+void SharedShapeCache::put(std::shared_ptr<const BuiltShape> shape) {
+    if (!shape || capacity_ == 0) return;
+    const std::lock_guard lock(mutex_);
+    const auto it = index_.find(shape->key);
+    if (it != index_.end()) {
+        lru_.erase(it->second);
+        index_.erase(it);
+    }
+    lru_.push_front(std::move(shape));
+    index_[lru_.front()->key] = lru_.begin();
+    while (lru_.size() > capacity_) {
+        index_.erase(lru_.back()->key);
+        lru_.pop_back();
+    }
+}
+
+std::size_t SharedShapeCache::size() const {
+    const std::lock_guard lock(mutex_);
+    return lru_.size();
+}
+
+//---------------------------------------------------------------------
+//	ShapeBuilder
+//---------------------------------------------------------------------
+std::shared_ptr<const BuiltShape> ShapeBuilder::get(const Object& object, ShapeQuality quality,
+                                                    GlyphSourceFactory& factory) {
+    if (object.type != ObjectType::Text) return nullptr;
+    Slot& slot = entries_[object.id].slots[quality == ShapeQuality::Draft ? 1 : 0];
+    TextShapeRequest req = make_text_shape_request(object, quality);
+    if (slot.shape && slot.key == req.key) return slot.shape;
+
+    // 本番の形は、他 (エディタ / 別のインスタンス) が作ったものを使えることがある
+    if (shared_ && quality == ShapeQuality::Final) {
+        if (auto hit = shared_->find(req.key)) {
+            ++shared_hits;
+            slot.key = req.key;
+            slot.shape = hit;
+            return slot.shape;
+        }
+    }
+
+    const auto t0 = std::chrono::steady_clock::now();
+    auto shape = std::make_shared<BuiltShape>();
+    shape->key = req.key;
+    shape->quality = quality;
+    shape->text = req.text;
+    shape->version = next_shape_version();
+    std::unique_ptr<text3d::GlyphSource> source = factory.open(req.font, req.size, req.curve_tolerance);
+    if (source) {
+        shape->mesh = std::make_shared<text3d::TextMesh>(
+            text3d::build_text_mesh(req.text, *source, req.params, &slot.cache));
+        shape->ok = true;
+    } else {
+        shape->mesh = std::make_shared<text3d::TextMesh>();
+    }
+    shape->build_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    ++built;
+    slot.key = std::move(req.key);
+    slot.shape = std::move(shape);
+    if (shared_ && quality == ShapeQuality::Final && slot.shape->ok) shared_->put(slot.shape);
+    return slot.shape;
+}
+
+std::shared_ptr<const BuiltShape> ShapeBuilder::last(const std::string& object_id, ShapeQuality quality) const {
+    const auto it = entries_.find(object_id);
+    if (it == entries_.end()) return nullptr;
+    return it->second.slots[quality == ShapeQuality::Draft ? 1 : 0].shape;
+}
+
+void ShapeBuilder::prune(const Scene& scene) {
+    for (auto it = entries_.begin(); it != entries_.end();) {
+        const bool alive = std::any_of(scene.objects.begin(), scene.objects.end(),
+                                       [&](const Object& o) { return o.id == it->first && o.type == ObjectType::Text; });
+        it = alive ? std::next(it) : entries_.erase(it);
+    }
+}
+
+}  // namespace scene3d
