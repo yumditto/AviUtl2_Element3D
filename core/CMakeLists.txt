@@ -53,6 +53,7 @@ add_library(scene3d_core STATIC
   src/scene3d/scene.cpp
   src/scene3d/scene_io.cpp
   src/scene3d/shape.cpp
+  src/scene3d/shape_worker.cpp
 )
 add_library(scene3d::core ALIAS scene3d_core)
 target_include_directories(scene3d_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)

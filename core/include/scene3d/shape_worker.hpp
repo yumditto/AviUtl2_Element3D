@@ -1,0 +1,71 @@
+#pragma once
+// 3Dシーン core: 形づくりを裏のスレッドで行う (エディタ用)
+//
+// 形の作り直しは 1 回 100ms 前後かかることがある (S0 の計測)。エディタの画面のスレッドで作ると、その間
+// 画面が固まるので、裏のスレッドで作り、出来上がったら on_ready で知らせる。画面は出来上がるまで前の形を描く。
+//   - 頼みは「最新の 1 つ」だけ持つ。作っている途中で新しい頼みが来たら、今のオブジェクトを作り終えた所で
+//     新しい頼みに移る (古い値の形を作り続けない)
+//   - ドラッグ中 (interacting) は、形が変わったオブジェクトだけ粗い形で作る。形が変わっていない (本番の形が
+//     もうある) オブジェクトはそのまま使う。離したら本番の形を作る
+#include <condition_variable>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "scene3d/shape.hpp"
+
+namespace scene3d {
+
+class ShapeWorker {
+public:
+    // factory は裏のスレッドから呼ぶ。on_ready は形が 1 つ出来るたびに裏のスレッドから呼ぶ (null 可)
+    ShapeWorker(GlyphSourceFactory& factory, SharedShapeCache* shared, std::function<void()> on_ready);
+    ~ShapeWorker();
+    ShapeWorker(const ShapeWorker&) = delete;
+    ShapeWorker& operator=(const ShapeWorker&) = delete;
+
+    // scene の文字オブジェクトの形を頼む (前の頼みは捨てる)
+    void request(const Scene& scene, bool interacting);
+    // object の最新の形 (粗い形のことも、少し古い値の形のこともある)。まだ無ければ null
+    std::shared_ptr<const BuiltShape> shape(const std::string& object_id) const;
+    // 頼まれた形をすべて作り終えている
+    bool idle() const;
+    // 作り終えるまで待つ (テスト用)
+    void wait_idle();
+
+    // 統計 (ログ用)。作った回数と、最後に作った形の時間
+    int built_count() const;
+    double last_build_ms() const;
+
+private:
+    struct Request {
+        std::vector<Object> objects;  // 文字オブジェクトだけ
+        bool interacting = false;
+        std::uint64_t serial = 0;
+    };
+    void run();
+
+    GlyphSourceFactory& factory_;
+    std::function<void()> on_ready_;
+    ShapeBuilder builder_;  // 裏のスレッドだけが触る
+    SharedShapeCache* shared_;
+
+    mutable std::mutex mutex_;
+    std::condition_variable wake_;
+    std::condition_variable done_;
+    bool stop_ = false;
+    bool has_request_ = false;
+    bool working_ = false;
+    Request pending_;
+    std::uint64_t serial_ = 0;
+    std::map<std::string, std::shared_ptr<const BuiltShape>> shapes_;
+    int built_count_ = 0;
+    double last_build_ms_ = 0.0;
+    std::thread thread_;
+};
+
+}  // namespace scene3d

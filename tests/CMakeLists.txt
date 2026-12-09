@@ -44,6 +44,7 @@ add_executable(scene3d_core_tests
   scene3d/test_json.cpp
   scene3d/test_scene_io.cpp
   scene3d/test_shape.cpp
+  scene3d/test_shape_worker.cpp
 )
 target_link_libraries(scene3d_core_tests PRIVATE scene3d::core text3d_doctest)
 scene3d_configure_target(scene3d_core_tests)
