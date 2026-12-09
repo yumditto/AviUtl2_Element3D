@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <memory>
 #include <numbers>
@@ -82,23 +83,24 @@ std::uint64_t key_of(Vec2 p) {
 
 using RingMap = std::unordered_map<std::uint64_t, RingVertex>;
 
+RingVertex make_ring_vertex(Vec2 prev, Vec2 cur, Vec2 next, std::uint16_t level, float cos_limit) {
+    RingVertex v;
+    v.pos = cur;
+    v.level = level;
+    v.normal_prev = edge_outward_normal(prev, cur);
+    v.normal_next = edge_outward_normal(cur, next);
+    v.normal_avg = normalize2(v.normal_prev + v.normal_next);
+    v.smooth = dot(v.normal_prev, v.normal_next) >= cos_limit && length(v.normal_avg) > 0.0f;
+    v.dir_prev = normalize2(prev - cur);
+    v.dir_next = normalize2(next - cur);
+    return v;
+}
+
 void add_ring(RingMap& map, const std::vector<Contour>& ring, std::uint16_t level, float cos_limit) {
     for (const auto& c : ring) {
         const size_t n = c.size();
         for (size_t i = 0; i < n; ++i) {
-            const Vec2 prev = c[(i + n - 1) % n];
-            const Vec2 cur = c[i];
-            const Vec2 next = c[(i + 1) % n];
-            RingVertex v;
-            v.pos = cur;
-            v.level = level;
-            v.normal_prev = edge_outward_normal(prev, cur);
-            v.normal_next = edge_outward_normal(cur, next);
-            v.normal_avg = normalize2(v.normal_prev + v.normal_next);
-            v.smooth = dot(v.normal_prev, v.normal_next) >= cos_limit && length(v.normal_avg) > 0.0f;
-            v.dir_prev = normalize2(prev - cur);
-            v.dir_next = normalize2(next - cur);
-            map[key_of(cur)] = v;
+            map[key_of(c[i])] = make_ring_vertex(c[(i + n - 1) % n], c[i], c[(i + 1) % n], level, cos_limit);
         }
     }
 }
@@ -198,22 +200,50 @@ bool add_contours(TESStesselator* tess, const std::vector<Contour>& contours) {
     return any;
 }
 
+// 輪郭ごとの「順に結んだ組の番号」(stitch_band)。-1 は結んでいない輪郭
+struct BandPairs {
+    std::vector<int> outer;
+    std::vector<int> inner;
+};
+
+enum class BandResult { Ok, Failed, Mixed };
+
+// 頂点の位置 → その頂点が乗る輪郭の組の番号。違う組の輪郭が同じ位置を持つなら kSharedPoint
+constexpr int kSharedPoint = -2;
+void add_pair_ids(std::unordered_map<std::uint64_t, int>& ids, const std::vector<Contour>& ring,
+                  const std::vector<int>& pair) {
+    for (size_t c = 0; c < ring.size(); ++c) {
+        const int id = c < pair.size() ? pair[c] : -1;
+        for (const Vec2 p : ring[c]) {
+            const auto [it, added] = ids.emplace(key_of(p), id);
+            if (!added && it->second != id) it->second = kSharedPoint;
+        }
+    }
+}
+
 // 外側の段 outer と内側の段 inner の間の帯を三角形に分割して shape に足す。
-// inner は outer の内側に含まれるので、偶奇規則で「outer の中で inner の外」だけが残る
-bool add_band(BevelShape& shape, const std::vector<float>& insets, const std::vector<Contour>& outer,
-              std::uint16_t outer_level, const std::vector<Contour>& inner, std::uint16_t inner_level,
-              std::uint8_t segment, float cos_limit) {
+// inner は outer の内側に含まれるので、偶奇規則で「outer の中で inner の外」だけが残る。
+// skip があれば、順に結び済みの組 (skip の番号が 0 以上の輪郭) の帯の三角形は足さない。
+// 結び済みの組の輪郭と、ほかの輪郭をまたぐ三角形があれば (組の帯が独立していない) Mixed を返す
+BandResult add_band(BevelShape& shape, const std::vector<float>& insets, const std::vector<Contour>& outer,
+                    std::uint16_t outer_level, const std::vector<Contour>& inner, std::uint16_t inner_level,
+                    std::uint8_t segment, float cos_limit, const BandPairs* skip) {
+    std::unordered_map<std::uint64_t, int> pair_ids;
+    if (skip) {
+        add_pair_ids(pair_ids, outer, skip->outer);
+        add_pair_ids(pair_ids, inner, skip->inner);
+    }
     RingMap map;
     add_ring(map, outer, outer_level, cos_limit);
     add_ring(map, inner, inner_level, cos_limit);  // 同じ位置なら内側の段を優先 (起きない想定)
 
     TessPtr tess(tessNewTess(nullptr));
-    if (!tess) return false;
+    if (!tess) return BandResult::Failed;
     bool any = add_contours(tess.get(), outer);
     any = add_contours(tess.get(), inner) || any;
-    if (!any || tessGetStatus(tess.get()) != TESS_STATUS_OK) return false;
+    if (!any || tessGetStatus(tess.get()) != TESS_STATUS_OK) return BandResult::Failed;
     const TESSreal normal[3] = {0.0f, 0.0f, 1.0f};
-    if (!tessTesselate(tess.get(), TESS_WINDING_ODD, TESS_POLYGONS, 3, 2, normal)) return false;
+    if (!tessTesselate(tess.get(), TESS_WINDING_ODD, TESS_POLYGONS, 3, 2, normal)) return BandResult::Failed;
 
     const TESSreal* verts = tessGetVertices(tess.get());
     const TESSindex* elems = tessGetElements(tess.get());
@@ -225,6 +255,17 @@ bool add_band(BevelShape& shape, const std::vector<float>& insets, const std::ve
         for (int k = 0; k < 3; ++k) {
             const size_t idx = static_cast<size_t>(tri[k]) * 2;
             p[k] = {verts[idx], verts[idx + 1]};
+        }
+        if (skip) {
+            int id[3];
+            for (int k = 0; k < 3; ++k) {
+                const auto it = pair_ids.find(key_of(p[k]));
+                id[k] = it != pair_ids.end() ? it->second : -1;
+            }
+            if (id[0] >= 0 && id[0] == id[1] && id[0] == id[2]) continue;  // 順に結んだ帯の中
+            for (int k = 0; k < 3; ++k) {
+                if (id[k] != -1) return BandResult::Mixed;
+            }
         }
         const float area2 = cross(p[1] - p[0], p[2] - p[0]);
         // 面積ゼロの三角形も T字接合を作らないよう残す (tessellate.cpp と同じ)
@@ -244,9 +285,276 @@ bool add_band(BevelShape& shape, const std::vector<float>& insets, const std::ve
         }
         shape.band_segment.push_back(segment);
     }
+    return BandResult::Ok;
+}
+
+// ---- 段どうしを順に結ぶ帯 (stitch_band) ----
+//
+// libtess2 は帯 (細い環) を走査線の向きで区切って三角形にするので、帯が走査線と平行に近い所では
+// 帯に沿って遠く離れた頂点を結ぶ細長い三角形ができる。頂点の法線はその三角形の中で直線的に補間されるので、
+// 曲線の上で法線がずれ、映り込みや光沢がジャギジャギに見える (12/09 ゆむさん報告)。
+// そこで、外側の段と内側の段の輪郭が 1 対 1 に対応するときは、2 本の輪郭を先頭から順に (ジッパーのように)
+// 結ぶ。三角形は常に隣り合う 2 頂点 + 向かいの 1 頂点になり、帯に沿って長く伸びない。
+// 角 (法線を平均しない頂点) は、外側と内側で同じ角どうしを必ず結ぶ (角の両側で法線がくっきり分かれる)。
+// 対応が取れない帯 (線が細くて輪郭が分かれた・消えたなど) は今までどおり libtess2 で分割する。
+
+struct RingLoop {
+    std::vector<RingVertex> v;
+    double area = 0.0;
+    Vec2 lo, hi;  // 外接矩形
+};
+
+RingLoop make_loop(const Contour& c, std::uint16_t level, float cos_limit) {
+    RingLoop loop;
+    const size_t n = c.size();
+    loop.v.reserve(n);
+    loop.lo = loop.hi = c.empty() ? Vec2{} : c[0];
+    for (size_t i = 0; i < n; ++i) {
+        loop.v.push_back(make_ring_vertex(c[(i + n - 1) % n], c[i], c[(i + 1) % n], level, cos_limit));
+        loop.lo = {std::min(loop.lo.x, c[i].x), std::min(loop.lo.y, c[i].y)};
+        loop.hi = {std::max(loop.hi.x, c[i].x), std::max(loop.hi.y, c[i].y)};
+    }
+    loop.area = signed_area(c);
+    return loop;
+}
+
+// 辺 (外向き法線 ref) に沿う三角形での、頂点 v の外向き法線。角では ref に近い側の辺の法線を使う
+Vec2 outward_along(const RingVertex& v, Vec2 ref) {
+    if (v.smooth) return v.normal_avg;
+    const Vec2 n = dot(v.normal_prev, ref) >= dot(v.normal_next, ref) ? v.normal_prev : v.normal_next;
+    if (length(n) > 0.0f) return n;
+    return length(v.normal_avg) > 0.0f ? v.normal_avg : (length(v.normal_prev) > 0.0f ? v.normal_prev : v.normal_next);
+}
+
+void push_triangle(BevelShape& shape, std::uint8_t segment, const RingVertex& a, const RingVertex& b,
+                   const RingVertex& c, Vec2 ref) {
+    shape.band.push_back({a.pos, a.level, outward_along(a, ref)});
+    shape.band.push_back({b.pos, b.level, outward_along(b, ref)});
+    shape.band.push_back({c.pos, c.level, outward_along(c, ref)});
+    shape.band_segment.push_back(segment);
+}
+
+// 外側 o の oi から osteps 辺、内側 in の ii から isteps 辺を、短い対角線を選びながら結ぶ。
+// 裏返った三角形しか作れなくなったら false
+bool zip(BevelShape& shape, std::uint8_t segment, const RingLoop& o, size_t oi, size_t osteps, const RingLoop& in,
+         size_t ii, size_t isteps) {
+    const size_t n = o.v.size();
+    const size_t m = in.v.size();
+    while (osteps > 0 || isteps > 0) {
+        const RingVertex& a = o.v[oi];
+        const RingVertex& b = in.v[ii];
+        const RingVertex& a2 = o.v[(oi + 1) % n];
+        const RingVertex& b2 = in.v[(ii + 1) % m];
+        // 外側を進める三角形 (a, a2, b) と内側を進める三角形 (a, b2, b)。どちらも y 下向きで時計回り (外積が正)
+        const bool ok_outer = osteps > 0 && cross(a2.pos - a.pos, b.pos - a.pos) >= -kMinTriangleArea;
+        const bool ok_inner = isteps > 0 && cross(b2.pos - a.pos, b.pos - a.pos) >= -kMinTriangleArea;
+        bool advance_outer;
+        if (ok_outer && ok_inner) {
+            const Vec2 d_outer = a2.pos - b.pos;
+            const Vec2 d_inner = b2.pos - a.pos;
+            advance_outer = dot(d_outer, d_outer) <= dot(d_inner, d_inner);
+        } else if (ok_outer || ok_inner) {
+            advance_outer = ok_outer;
+        } else {
+            return false;
+        }
+        if (advance_outer) {
+            push_triangle(shape, segment, a, a2, b, a.normal_next);
+            oi = (oi + 1) % n;
+            --osteps;
+        } else {
+            push_triangle(shape, segment, a, b2, b, b.normal_next);
+            ii = (ii + 1) % m;
+            --isteps;
+        }
+    }
     return true;
 }
 
+std::int64_t cell_key(Vec2 p, float cell) {
+    const auto cx = static_cast<std::int64_t>(std::floor(p.x / cell));
+    const auto cy = static_cast<std::int64_t>(std::floor(p.y / cell));
+    return (cx << 32) ^ (cy & 0xffffffffLL);
+}
+
+// 外側の角に対応する内側の角 (前後の辺の向きがそろっていて、ずらした距離から届く範囲で最も近いもの)。
+// 対応は輪郭を回る順にそろっていなければならない (そろわなければ角の対応は使わない)
+std::vector<std::pair<size_t, size_t>> match_corners(const RingLoop& o, const RingLoop& in, float max_dist) {
+    constexpr float kSameDirection = 0.98f;
+    std::vector<std::pair<size_t, size_t>> anchors;
+    std::unordered_map<std::int64_t, std::vector<size_t>> grid;
+    for (size_t j = 0; j < in.v.size(); ++j) {
+        if (!in.v[j].smooth) grid[cell_key(in.v[j].pos, max_dist)].push_back(j);
+    }
+    if (grid.empty()) return anchors;
+    std::vector<char> used(in.v.size(), 0);
+    for (size_t i = 0; i < o.v.size(); ++i) {
+        const RingVertex& a = o.v[i];
+        if (a.smooth) continue;
+        const auto cx = static_cast<std::int64_t>(std::floor(a.pos.x / max_dist));
+        const auto cy = static_cast<std::int64_t>(std::floor(a.pos.y / max_dist));
+        size_t best = SIZE_MAX;
+        float best_d = max_dist * max_dist;
+        for (std::int64_t dx = -1; dx <= 1; ++dx) {
+            for (std::int64_t dy = -1; dy <= 1; ++dy) {
+                const auto it = grid.find(((cx + dx) << 32) ^ ((cy + dy) & 0xffffffffLL));
+                if (it == grid.end()) continue;
+                for (const size_t j : it->second) {
+                    const RingVertex& b = in.v[j];
+                    if (used[j] || dot(a.normal_prev, b.normal_prev) < kSameDirection ||
+                        dot(a.normal_next, b.normal_next) < kSameDirection) {
+                        continue;
+                    }
+                    const Vec2 d = b.pos - a.pos;
+                    const float dd = dot(d, d);
+                    if (dd <= best_d) {
+                        best_d = dd;
+                        best = j;
+                    }
+                }
+            }
+        }
+        if (best != SIZE_MAX) {
+            used[best] = 1;
+            anchors.emplace_back(i, best);
+        }
+    }
+    // 内側の番号も (1 周で) 増えていく順になっているか
+    const size_t m = in.v.size();
+    if (anchors.size() >= 2) {
+        size_t total = 0;
+        for (size_t k = 0; k < anchors.size(); ++k) {
+            const size_t a = anchors[k].second;
+            const size_t b = anchors[(k + 1) % anchors.size()].second;
+            const size_t step = (b + m - a) % m;
+            if (step == 0) return {};
+            total += step;
+        }
+        if (total != m) return {};
+    }
+    return anchors;
+}
+
+// 外側の輪郭 o と内側の輪郭 in (o を内側へずらしたもの) の間を結ぶ
+bool stitch_loops(BevelShape& shape, std::uint8_t segment, const RingLoop& o, const RingLoop& in, float max_dist) {
+    const size_t n = o.v.size();
+    const size_t m = in.v.size();
+    const auto anchors = match_corners(o, in, max_dist);
+    if (anchors.empty()) {
+        // 角がなければ、外側の先頭に最も近い内側の頂点から始める
+        size_t start = 0;
+        float best = std::numeric_limits<float>::max();
+        for (size_t j = 0; j < m; ++j) {
+            const Vec2 d = in.v[j].pos - o.v[0].pos;
+            if (dot(d, d) < best) {
+                best = dot(d, d);
+                start = j;
+            }
+        }
+        return zip(shape, segment, o, 0, n, in, start, m);
+    }
+    for (size_t k = 0; k < anchors.size(); ++k) {
+        const auto [oa, ia] = anchors[k];
+        const auto [ob, ib] = anchors[(k + 1) % anchors.size()];
+        const size_t osteps = anchors.size() == 1 ? n : (ob + n - oa) % n;
+        const size_t isteps = anchors.size() == 1 ? m : (ib + m - ia) % m;
+        if (!zip(shape, segment, o, oa, osteps, in, ia, isteps)) return false;
+    }
+    return true;
+}
+
+// 外側の段 outer と内側の段 inner の輪郭のうち、1 対 1 に対応する組を順に結んで shape に足す。
+// pairs に輪郭ごとの組の番号 (結べなかった輪郭は -1) を入れ、全部の輪郭を結べたら true
+bool stitch_band(BevelShape& shape, BandPairs& pairs, const std::vector<Contour>& outer, std::uint16_t outer_level,
+                 float outer_inset, const std::vector<Contour>& inner, std::uint16_t inner_level, float inner_inset,
+                 std::uint8_t segment, float cos_limit) {
+    pairs.outer.assign(outer.size(), -1);
+    pairs.inner.assign(inner.size(), -1);
+    std::vector<RingLoop> o, in;
+    o.reserve(outer.size());
+    in.reserve(inner.size());
+    for (const auto& c : outer) o.push_back(make_loop(c, outer_level, cos_limit));
+    for (const auto& c : inner) in.push_back(make_loop(c, inner_level, cos_limit));
+    // 内側の輪郭ごとに、外側の輪郭を選ぶ: 向き (外周か穴か) が同じで、外周なら外側の矩形の中に、
+    // 穴なら外側の矩形を含む (穴はずらすと広がる) もののうち、矩形の差が最も小さいもの。
+    // 2 つ以上の内側の輪郭が同じ外側の輪郭を選んだら (線が細くて分かれた)、その輪郭は結ばない
+    constexpr float kEps = 1e-3f;
+    std::vector<size_t> pair_of(in.size(), SIZE_MAX);
+    std::vector<int> chosen(o.size(), 0);
+    for (size_t j = 0; j < in.size(); ++j) {
+        const RingLoop& b = in[j];
+        float best = std::numeric_limits<float>::max();
+        for (size_t i = 0; i < o.size(); ++i) {
+            const RingLoop& a = o[i];
+            if ((a.area > 0.0) != (b.area > 0.0)) continue;
+            const RingLoop& big = a.area > 0.0 ? a : b;
+            const RingLoop& small = a.area > 0.0 ? b : a;
+            if (small.lo.x < big.lo.x - kEps || small.lo.y < big.lo.y - kEps || small.hi.x > big.hi.x + kEps ||
+                small.hi.y > big.hi.y + kEps) {
+                continue;
+            }
+            const float diff = (small.lo.x - big.lo.x) + (small.lo.y - big.lo.y) + (big.hi.x - small.hi.x) +
+                               (big.hi.y - small.hi.y);
+            if (diff < best) {
+                best = diff;
+                pair_of[j] = i;
+            }
+        }
+        if (pair_of[j] != SIZE_MAX) ++chosen[pair_of[j]];
+    }
+    // 角どうしが届く距離: 尖った角はずらす量の kMiterLimit 倍まで伸びる
+    const float max_dist =
+        std::max((inner_inset - outer_inset) * static_cast<float>(kMiterLimit) * 1.05f, 0.0f) + 0.01f;
+    bool all = true;
+    int next_id = 0;
+    for (size_t j = 0; j < in.size(); ++j) {
+        const size_t i = pair_of[j];
+        if (i == SIZE_MAX || chosen[i] != 1) {
+            all = false;
+            continue;
+        }
+        // 結べなかった (輪郭の一部が細くて消えたなど) ときは、途中まで足した三角形を戻す
+        const size_t tris_before = shape.band_segment.size();
+        if (!stitch_loops(shape, segment, o[i], in[j], max_dist)) {
+            shape.band.resize(tris_before * 3);
+            shape.band_segment.resize(tris_before);
+            all = false;
+            continue;
+        }
+        pairs.outer[i] = next_id;
+        pairs.inner[j] = next_id;
+        ++next_id;
+    }
+    for (const int id : pairs.outer) all = all && id >= 0;
+    return all;
+}
+
+// 外側の段と内側の段の間の帯を作る。対応する輪郭の組は順に結び、残りを libtess2 で分割する
+bool build_band(BevelShape& shape, const std::vector<float>& insets, const std::vector<Contour>& outer,
+                std::uint16_t outer_level, const std::vector<Contour>& inner, std::uint16_t inner_level,
+                std::uint8_t segment, float cos_limit) {
+    BandPairs pairs;
+    BevelShape stitched;
+    if (stitch_band(stitched, pairs, outer, outer_level, insets[outer_level], inner, inner_level, insets[inner_level],
+                    segment, cos_limit)) {
+        shape = std::move(stitched);
+        return true;
+    }
+    BevelShape rest;
+    BandResult r = add_band(rest, insets, outer, outer_level, inner, inner_level, segment, cos_limit, &pairs);
+    if (r == BandResult::Mixed) {
+        // 結んだ組の帯がほかの輪郭とつながっていた。帯全体を libtess2 で作り直す
+        rest = {};
+        stitched = {};
+        r = add_band(rest, insets, outer, outer_level, inner, inner_level, segment, cos_limit, nullptr);
+    }
+    if (r != BandResult::Ok) return false;
+    shape.band = std::move(stitched.band);
+    shape.band_segment = std::move(stitched.band_segment);
+    shape.band.insert(shape.band.end(), rest.band.begin(), rest.band.end());
+    shape.band_segment.insert(shape.band_segment.end(), rest.band_segment.begin(), rest.band_segment.end());
+    return true;
+}
 }  // namespace
 
 namespace {
@@ -493,7 +801,7 @@ BevelShape build_bevel_shape(const FlatShape& shape, const std::vector<float>& i
         const std::uint16_t outer_level = i == 0 ? 0 : used_levels[i - 1];
         const auto segment = static_cast<std::uint8_t>(std::min<int>(outer_level, 255));
         band_ok[i] = static_cast<char>(
-            add_band(bands[i], insets, outer_ring, outer_level, rings[i], used_levels[i], segment, cos_limit));
+            build_band(bands[i], insets, outer_ring, outer_level, rings[i], used_levels[i], segment, cos_limit));
     });
     for (size_t i = 0; i < band_count; ++i) {
         if (!band_ok[i]) return {};

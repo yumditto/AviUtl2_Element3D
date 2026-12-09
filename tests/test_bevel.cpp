@@ -1,5 +1,6 @@
 #include <doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <set>
 
@@ -199,6 +200,52 @@ TEST_CASE("build_bevel_shape: 平滑化角度が大きいと角の法線は平�
         diagonal = diagonal || std::abs(std::abs(c.outward.x) - 0.7071f) < 1e-3f;
     }
     CHECK(diagonal);
+}
+
+TEST_CASE("build_bevel_shape: 正方形の角は外側と内側の角どうしで分かれ、1 枚の三角形の法線はそろう") {
+    const BevelShape b = build_bevel_shape(square_shape(30), {0.0f, 3.0f, 6.0f}, 30.0f);
+    REQUIRE_FALSE(b.empty());
+    // 順に結ぶと、三角形の数は輪郭の頂点数の和 (段ごとに 4 + 4)
+    CHECK(b.band.size() / 3 == 16);
+    for (size_t i = 0; i < b.band.size(); i += 3) {
+        // 角をまたぐ三角形がなければ、どの三角形も 3 頂点とも同じ辺の法線になる
+        CHECK(b.band[i].outward.x == doctest::Approx(b.band[i + 1].outward.x));
+        CHECK(b.band[i].outward.y == doctest::Approx(b.band[i + 1].outward.y));
+        CHECK(b.band[i].outward.x == doctest::Approx(b.band[i + 2].outward.x));
+        CHECK(b.band[i].outward.y == doctest::Approx(b.band[i + 2].outward.y));
+    }
+    CHECK(band_area(b) == doctest::Approx(900.0 - 324.0));
+}
+
+TEST_CASE("build_bevel_shape: 曲線の帯は細長い三角形にならない (帯に沿って遠い頂点を結ばない)") {
+    // 半径 60 の円 (256 角形)。1 辺は約 1.47。libtess2 だと帯に沿って何十辺も伸びる三角形ができていた
+    const BevelShape b = build_bevel_shape(circle_shape(60.0f, 256), {0.0f, 2.0f, 4.0f, 6.0f}, 30.0f);
+    REQUIRE_FALSE(b.empty());
+    float longest = 0.0f;
+    for (size_t i = 0; i < b.band.size(); i += 3) {
+        for (size_t k = 0; k < 3; ++k) {
+            longest = std::max(longest, length(b.band[i + k].pos - b.band[i + (k + 1) % 3].pos));
+        }
+    }
+    CHECK(longest < 3.0f);  // 辺 1 本 + 段の間 2 の対角線より短い
+    // 法線は頂点の位置の向き (円の外向き) にそろう
+    for (const auto& c : b.band) {
+        const Vec2 radial = c.pos * (1.0f / length(c.pos));
+        CHECK(dot(radial, c.outward) > 0.999f);
+    }
+    CHECK(band_area(b) == doctest::Approx(3.14159 * (60.0 * 60.0 - 54.0 * 54.0)).epsilon(0.01));
+}
+
+TEST_CASE("extrude + ベベル: 一部の線が消える形でも、順に結ぶ帯と libtess2 の帯が合わさって閉じた立体") {
+    // 太い正方形に細い棒 (太さ 2) が付いた形。幅 1.5 で棒は消え、外側の輪郭 1 本に内側の輪郭 1 本だが形が変わる。
+    // 穴のある正方形 (順に結べる) と並べ、1 つの帯の中で両方の作り方が混ざるようにする
+    Contour t{{0, 0}, {20, 0}, {20, 9}, {40, 9}, {40, 11}, {20, 11}, {20, 20}, {0, 20}};
+    const FlatShape shape = shape_of({t, square(60, 0, 30), reversed(square(70, 10, 10))});
+    for (const auto profile : {BevelProfile::Flat, BevelProfile::Round, BevelProfile::Step}) {
+        CAPTURE(static_cast<int>(profile));
+        const ExtrudedGlyph g = extrude(shape, bevel_params(20, BevelSides::Front, profile, 1.5f, 1.5f, 3));
+        check_solid(g);
+    }
 }
 
 TEST_CASE("build_bevel_shape: 幅 0・空の形・不正な入力は空") {
