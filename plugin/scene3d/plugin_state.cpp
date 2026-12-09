@@ -1,6 +1,8 @@
 #include "plugin_state.hpp"
 
 #include <cmath>
+#include <map>
+#include <mutex>
 
 #include "common.hpp"
 #include "scene3d/scene_io.hpp"
@@ -20,8 +22,50 @@ Settings settings_from_edit_info(const EDIT_INFO& info) {
     return s;
 }
 
+namespace {
+struct LookEntry {
+    TextLook look;
+    std::string key;  // 比べるための文字列 (変わったときだけ version を増やす)
+    std::uint64_t version = 0;
+};
+std::mutex g_look_mutex;
+std::map<OBJECT_HANDLE, LookEntry> g_looks;
+std::uint64_t g_look_version = 0;
+
+std::string look_key(const TextLook& look) {
+    // 形の鍵 + 質感の値。シーンファイルに書く形で並べる (同じ値なら同じ文字列)
+    Scene s = compose_text_scene(Scene{}, look);
+    return write_scene(s);
+}
+}  // namespace
+
+void publish_text_look(OBJECT_HANDLE object, const TextLook& look) {
+    if (!object) return;
+    std::string key = look_key(look);
+    const std::lock_guard lock(g_look_mutex);
+    LookEntry& e = g_looks[object];
+    if (e.version != 0 && e.key == key) return;
+    e.look = look;
+    e.key = std::move(key);
+    e.version = ++g_look_version;
+}
+
+bool find_text_look(OBJECT_HANDLE object, TextLook& out, std::uint64_t& version) {
+    const std::lock_guard lock(g_look_mutex);
+    const auto it = g_looks.find(object);
+    if (it == g_looks.end()) return false;
+    out = it->second.look;
+    version = it->second.version;
+    return true;
+}
+
+void forget_text_look(OBJECT_HANDLE object) {
+    const std::lock_guard lock(g_look_mutex);
+    g_looks.erase(object);
+}
+
 bool create_scene_file(const std::wstring& path, const Settings& settings) {
-    const Scene scene = make_default_scene(settings);
+    const Scene scene = make_default_stage(settings);
     return write_file_atomic(path, write_scene(scene));
 }
 

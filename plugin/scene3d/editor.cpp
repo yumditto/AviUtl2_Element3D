@@ -27,8 +27,10 @@
 #include "scene3d/history.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/shape_worker.hpp"
+#include "scene3d/text_look.hpp"
 #include "scene_renderer.hpp"
 #include "scene_store.hpp"
+#include "text_items.hpp"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
 
@@ -46,23 +48,19 @@ constexpr UINT WM_APP_SHAPES = WM_APP + 3;    // 裏のスレッドで形が出�
 // 画面を描き終えてから行う処理 (ファイル選択・本体への書き戻し)。これらは中でメッセージを回すことがあり、
 // ImGui のフレームの途中で WM_PAINT が入れ子になると壊れるため、フレームの外で行う
 constexpr UINT WM_APP_DEFERRED = WM_APP + 4;
+constexpr UINT WM_APP_RENDERED = WM_APP + 5;  // メディアオブジェクトが描いた (ダイアログの文字が変わったかもしれない)
 constexpr UINT_PTR kFrameTimer = 1;           // 操作中・入力中に画面を描き続けるタイマー
 constexpr UINT kFrameTimerMs = 16;
 constexpr auto kWheelCommitDelay = std::chrono::milliseconds(400);  // ホイールが止まってから保存するまで
 constexpr auto kLiveCommitInterval = std::chrono::milliseconds(150);  // 「ドラッグ中も本体に反映」の間隔
 constexpr int kMaxViewportSize = 4096;
 
-const char* const kBevelNames[] = {"平ら", "丸み", "くぼみ", "階段", "二段面取り", "S字", "溝", "玉縁"};
 const char* const kEnvNames[] = {"スタジオ", "暖色スタジオ", "ネオン", "屋外", "黒バック"};
-const char* const kMaterialNames[] = {"金",        "銀",          "銅",           "クローム",
-                                      "赤メタ",    "青メタ",      "緑メタ",       "ピンクゴールド",
-                                      "白プラスチック", "黒プラスチック", "クリスタル", "ダイヤ"};
-const char* const kAlignNames[] = {"左揃え", "中央揃え", "右揃え"};
-static_assert(std::size(kBevelNames) == text3d::kBevelProfileCount, "BevelProfile と合わせる");
 static_assert(std::size(kEnvNames) == text3d::kEnvPresetCount, "EnvPreset と合わせる");
-static_assert(std::size(kMaterialNames) == text3d::kMaterialPresetCount, "MaterialPreset と合わせる");
 
-enum class Selection { None, Object, Material, Camera, Environment, Settings };
+// 文字はダイアログで編集する (エディタでは見るのと、質感・ベベルの形の切り替えだけ)。
+// エディタはシーン全体 (カメラ・ライティング・環境・効果・設定) を受け持つ
+enum class Selection { None, Text, Camera, Lighting, Environment, Effects, Settings };
 
 struct Editor {
     HWND hwnd = nullptr;
@@ -91,6 +89,12 @@ struct Editor {
     std::wstring path;
     Scene scene;      // 編集中 (ドラッグ中の値も入る)
     Scene committed;  // 最後に確定した値 (元に戻すの履歴に積む「操作の前」)
+    Scene shown;      // 描くシーン = scene + ダイアログの文字
+
+    // ダイアログの文字 (メディアオブジェクトが最後に描いた値)
+    TextLook look;
+    bool has_look = false;
+    std::uint64_t look_version = 0;
     History history;
     std::wstring save_error;
     bool request_shapes = true;  // 形を頼み直す
@@ -114,11 +118,6 @@ struct Editor {
     Selection sel = Selection::None;
     std::string sel_id;
 
-    // フォント名の一覧 (本体の enum_font_name)
-    std::vector<std::string> fonts;
-    bool fonts_loaded = false;
-    std::string font_filter;
-
     int extra_frames = 2;  // 入力の後に描く回数 (ImGui はホバーなどの反映に 1〜2 フレーム要る)
     bool in_frame = false;  // ImGui のフレームの途中
     bool live_push = false;
@@ -136,26 +135,9 @@ void request_frame() {
     if (g.hwnd) InvalidateRect(g.hwnd, nullptr, FALSE);
 }
 
-const char* or_dash(const std::string& s) { return s.empty() ? "(名前なし)" : s.c_str(); }
 
 // フレームを描き終えてから行う (WM_APP_DEFERRED)
 void later(std::function<void()> fn) { g.deferred.push_back(std::move(fn)); }
-
-Object* selected_object() {
-    if (g.sel != Selection::Object) return nullptr;
-    for (Object& o : g.scene.objects) {
-        if (o.id == g.sel_id) return &o;
-    }
-    return nullptr;
-}
-
-Material* selected_material() {
-    if (g.sel != Selection::Material) return nullptr;
-    for (Material& m : g.scene.materials) {
-        if (m.id == g.sel_id) return &m;
-    }
-    return nullptr;
-}
 
 Camera* edit_camera() {
     for (Camera& c : g.scene.cameras) {
@@ -225,28 +207,13 @@ bool bump_host_revision() {
     return called && p.ok;
 }
 
-// 本体のフォント名の一覧 (初めて要るときに読む)
-void load_fonts() {
-    if (g.fonts_loaded) return;
-    g.fonts_loaded = true;
-    EDIT_HANDLE* edit = state().edit;
-    if (!edit || !edit->enum_font_name) return;
-    edit->enum_font_name(&g.fonts, [](void* param, LPCWSTR name) {
-        if (name) static_cast<std::vector<std::string>*>(param)->push_back(to_utf8(name));
-    });
-    std::sort(g.fonts.begin(), g.fonts.end());
-    g.fonts.erase(std::unique(g.fonts.begin(), g.fonts.end()), g.fonts.end());
-}
-
 // 本体が持つフォント (本体のフォントフォルダの分を含む) を、裏のスレッドで使えるように覚える
 void remember_scene_fonts() {
     EDIT_HANDLE* edit = state().edit;
     if (!g.glyphs || !edit || !edit->call_read_section_param) return;
     std::vector<std::string> wanted;
-    for (const Object& o : g.scene.objects) {
-        if (o.type == ObjectType::Text && !o.text.font.empty() && !g.glyphs->knows_font(o.text.font)) {
-            wanted.push_back(o.text.font);
-        }
+    if (g.has_look && !g.look.text.font.empty() && !g.glyphs->knows_font(g.look.text.font)) {
+        wanted.push_back(g.look.text.font);
     }
     if (wanted.empty()) return;
     struct Param {
@@ -278,18 +245,73 @@ void close_document() {
 }
 
 void select_first() {
-    if (!g.scene.objects.empty()) {
-        g.sel = Selection::Object;
-        g.sel_id = g.scene.objects.front().id;
+    g.sel = Selection::Text;
+    g.sel_id.clear();
+}
+
+// ダイアログの文字を読み直す。変わっていれば描き直す
+void refresh_look() {
+    TextLook look;
+    std::uint64_t version = 0;
+    if (!g.object || !find_text_look(g.object, look, version)) {
+        if (g.has_look) {
+            g.has_look = false;
+            g.request_shapes = true;
+            g.view_dirty = true;
+        }
+        return;
+    }
+    if (g.has_look && version == g.look_version) return;
+    g.look = std::move(look);
+    g.look_version = version;
+    g.has_look = true;
+    remember_scene_fonts();
+    g.request_shapes = true;
+    g.view_dirty = true;
+}
+
+// 描くシーン: シーン (文字以外) + ダイアログの文字。まだ本体が描いていなければ文字なし
+void update_shown() {
+    if (g.has_look) {
+        g.shown = compose_text_scene(g.scene, g.look);
     } else {
-        g.sel = Selection::Camera;
-        g.sel_id.clear();
+        g.shown = g.scene;
+        std::erase_if(g.shown.objects, [](const Object& o) { return o.type == ObjectType::Text; });
+    }
+}
+
+// ダイアログの選択項目を書き換える (本体の Undo に積まれ、オブジェクトが描き直される)
+void write_dialog_select(const wchar_t* item, int value) {
+    EDIT_HANDLE* edit = state().edit;
+    if (!edit || !edit->call_edit_section_param || !g.object) return;
+    struct Param {
+        OBJECT_HANDLE object;
+        const wchar_t* item;
+        int value;
+        bool ok = false;
+    } p{g.object, item, value};
+    const bool called = edit->call_edit_section_param(&p, [](void* param, EDIT_SECTION* es) {
+        auto& q = *static_cast<Param*>(param);
+        EFFECT_HANDLE effect = es->find_effect ? es->find_effect(q.object, kFilterName) : nullptr;
+        if (!effect || !es->set_effect_item_value) return;
+        const char* current = es->get_effect_item_value ? es->get_effect_item_value(effect, q.item) : nullptr;
+        const std::string v = select_item_value(q.item, q.value, current);
+        q.ok = es->set_effect_item_value(effect, q.item, v.c_str());
+    });
+    if (!called || !p.ok) {
+        g.status = std::wstring(L"本体のダイアログを書き換えられません (再生・出力中?): ") + item;
+    } else {
+        g.status.clear();
     }
 }
 
 bool open_document(const std::wstring& path, OBJECT_HANDLE object) {
     if (g.has_doc && normalize_path_key(path) == normalize_path_key(g.path)) {
-        g.object = object;
+        if (g.object != object) {
+            g.object = object;
+            g.has_look = false;
+            refresh_look();
+        }
         return true;
     }
     std::string bytes;
@@ -314,7 +336,8 @@ bool open_document(const std::wstring& path, OBJECT_HANDLE object) {
     for (const std::string& w : r.warnings) log_warn(L"[scene3d] " + from_utf8(w) + L": " + path);
     SceneStore::instance().publish(g.path, std::make_shared<const Scene>(g.scene));
     select_first();
-    remember_scene_fonts();
+    g.has_look = false;
+    refresh_look();
     g.request_shapes = true;
     g.view_dirty = true;
     return true;
@@ -538,10 +561,10 @@ void render_view() {
     g.view_dirty = false;
     const auto t0 = std::chrono::steady_clock::now();
     SceneRenderInput in;
-    in.scene = &g.scene;
+    in.scene = &g.shown;
     in.owner = &g;
     in.scene_dir = directory_of(g.path);
-    in.quality = g.scene.render.preview;
+    in.quality = g.shown.render.preview;
     in.quality.ssaa = 1;  // エディタは表示の大きさで描くので、高品質の縮小はしない
     in.guard = text3d::win::StateGuard::Manual;  // 自前のデバイスなので軽い方で
     in.shape_of = [](const Object& o) { return g.worker ? g.worker->shape(o.id) : nullptr; };
@@ -596,246 +619,67 @@ bool combo_enum(const char* label, Enum* value, const char* const* names, int co
     return changed;
 }
 
-// 質感の id を選ぶ (allow_empty: 「前面と同じ」などの空の選択肢)
-bool combo_material(const char* label, std::string* id, const char* empty_label) {
-    const Material* cur = id->empty() ? nullptr : find_material(g.scene, *id);
-    const std::string preview = cur ? or_dash(cur->name) : (id->empty() ? empty_label : "(無い質感)");
-    bool changed = false;
-    if (ImGui::BeginCombo(label, preview.c_str())) {
-        if (empty_label && ImGui::Selectable(empty_label, id->empty()) && !id->empty()) {
-            id->clear();
-            changed = true;
-            track(true);
-        }
-        for (const Material& m : g.scene.materials) {
-            ImGui::PushID(m.id.c_str());
-            if (ImGui::Selectable(or_dash(m.name), m.id == *id) && m.id != *id) {
-                *id = m.id;
-                changed = true;
-                track(true);
-            }
-            ImGui::PopID();
-        }
-        ImGui::EndCombo();
-    }
-    return changed;
-}
-
 //---------------------------------------------------------------------
 //	画面: 左 (一覧)
 //---------------------------------------------------------------------
-void add_text_object() {
-    Object o;
-    o.id = make_unique_id(g.scene, "o");
-    o.name = "文字";
-    o.type = ObjectType::Text;
-    o.text.string = "大当り";
-    o.text.size = static_cast<float>(g.scene.settings.height) * 0.2f;
-    o.text.depth = o.text.size * 0.2f;
-    o.bevel.width = o.text.size * 0.03f;
-    o.bevel.depth = o.bevel.width;
-    if (!g.scene.materials.empty()) o.materials.front = g.scene.materials.front().id;
-    g.scene.objects.push_back(o);
-    g.sel = Selection::Object;
-    g.sel_id = o.id;
-    g.request_shapes = true;
-    g.view_dirty = true;
-    g.pending_commit = true;
-}
-
-void add_material() {
-    Material m;
-    m.id = make_unique_id(g.scene, "m");
-    m.name = "銀";
-    m.preset = text3d::MaterialPreset::Silver;
-    const text3d::PbrMaterial p = text3d::preset_material(*m.preset);
-    m.base_color = p.base_color;
-    m.metallic = p.metallic;
-    m.roughness = p.roughness;
-    m.emission = p.emission;
-    g.scene.materials.push_back(m);
-    g.sel = Selection::Material;
-    g.sel_id = m.id;
-    g.view_dirty = true;
-    g.pending_commit = true;
-}
-
-void delete_selected() {
-    if (g.sel == Selection::Object) {
-        auto& v = g.scene.objects;
-        const auto it = std::find_if(v.begin(), v.end(), [](const Object& o) { return o.id == g.sel_id; });
-        if (it == v.end()) return;
-        // 子は親なしにする (アニメの行き先は validate で警告になるので、ここでは消さない)
-        for (Object& o : v) {
-            if (o.parent == g.sel_id) o.parent.clear();
-        }
-        v.erase(it);
-    } else if (g.sel == Selection::Material) {
-        auto& v = g.scene.materials;
-        const auto it = std::find_if(v.begin(), v.end(), [](const Material& m) { return m.id == g.sel_id; });
-        if (it == v.end()) return;
-        // この質感を使っていた所は「既定」に戻す
-        for (Object& o : g.scene.objects) {
-            for (std::string* id : {&o.materials.front, &o.materials.bevel, &o.materials.side, &o.materials.back}) {
-                if (*id == g.sel_id) id->clear();
-            }
-            for (Border& b : o.borders) {
-                if (b.material == g.sel_id) b.material.clear();
-            }
-        }
-        v.erase(it);
-    } else {
-        return;
-    }
-    g.sel = Selection::None;
-    g.sel_id.clear();
-    g.request_shapes = true;
-    g.view_dirty = true;
-    g.pending_commit = true;
-}
-
 void draw_outliner() {
-    ImGui::SeparatorText("オブジェクト");
-    for (const Object& o : g.scene.objects) {
-        ImGui::PushID(o.id.c_str());
-        const bool selected = g.sel == Selection::Object && g.sel_id == o.id;
-        const std::string label = (o.type == ObjectType::Text ? "文字: " : "空: ") + std::string(or_dash(o.name));
-        if (ImGui::Selectable(label.c_str(), selected)) {
-            g.sel = Selection::Object;
-            g.sel_id = o.id;
-        }
-        ImGui::PopID();
-    }
-    if (ImGui::Button("+ 文字")) add_text_object();
-
-    ImGui::SeparatorText("質感");
-    for (const Material& m : g.scene.materials) {
-        ImGui::PushID(m.id.c_str());
-        if (ImGui::Selectable(or_dash(m.name), g.sel == Selection::Material && g.sel_id == m.id)) {
-            g.sel = Selection::Material;
-            g.sel_id = m.id;
-        }
-        ImGui::PopID();
-    }
-    if (ImGui::Button("+ 質感")) add_material();
-
+    ImGui::SeparatorText("このオブジェクト");
+    if (ImGui::Selectable("文字", g.sel == Selection::Text)) g.sel = Selection::Text;
     ImGui::SeparatorText("シーン");
     if (ImGui::Selectable("カメラ", g.sel == Selection::Camera)) g.sel = Selection::Camera;
+    if (ImGui::Selectable("ライティング", g.sel == Selection::Lighting)) g.sel = Selection::Lighting;
     if (ImGui::Selectable("環境", g.sel == Selection::Environment)) g.sel = Selection::Environment;
+    if (ImGui::Selectable("効果", g.sel == Selection::Effects)) g.sel = Selection::Effects;
     if (ImGui::Selectable("設定", g.sel == Selection::Settings)) g.sel = Selection::Settings;
 }
 
 //---------------------------------------------------------------------
 //	画面: 右 (設定)
 //---------------------------------------------------------------------
-void font_combo(std::string* font) {
-    const std::string preview = font->empty() ? "(既定: Yu Gothic UI)" : *font;
-    if (ImGui::BeginCombo("フォント", preview.c_str(), ImGuiComboFlags_HeightLarge)) {
-        load_fonts();
-        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-        ImGui::InputTextWithHint("##filter", "絞り込み", &g.font_filter);
-        for (const std::string& f : g.fonts) {
-            if (!g.font_filter.empty() && f.find(g.font_filter) == std::string::npos) continue;
-            if (ImGui::Selectable(f.c_str(), f == *font) && f != *font) {
-                *font = f;
-                track(true);
-            }
-        }
-        if (g.fonts.empty()) ImGui::TextDisabled("本体からフォントの一覧を読めませんでした");
-        ImGui::EndCombo();
+// ダイアログの選択項目と同じ一覧から選び、選んだらダイアログへ書き戻す
+void dialog_combo(const char* label, const wchar_t* item, int current, const std::vector<SelectChoice>& list,
+                  const std::function<void(int)>& apply_local) {
+    const char* preview = "?";
+    for (const SelectChoice& c : list) {
+        if (c.value == current) preview = c.label.c_str();
     }
-}
-
-void draw_object_inspector(Object& o) {
-    ImGui::InputText("名前", &o.name);
-    track(false);
-    if (ImGui::Checkbox("表示する", &o.visible)) track(true);
-
-    if (o.type == ObjectType::Text && ImGui::CollapsingHeader("文字", ImGuiTreeNodeFlags_DefaultOpen)) {
-        const bool c = ImGui::InputTextMultiline("##text", &o.text.string, ImVec2(-1.0f, ImGui::GetTextLineHeight() * 3.5f));
-        track(c);
-        font_combo(&o.text.font);
-        drag_float("大きさ", &o.text.size, 1.0f, 1.0f, 4000.0f);
-        drag_float("奥行き", &o.text.depth, 0.5f, 0.0f, 4000.0f);
-        drag_float("字間", &o.text.letter_spacing, 0.5f, -1000.0f, 1000.0f);
-        drag_float("行間", &o.text.line_spacing, 0.5f, -1000.0f, 1000.0f);
-        combo_enum("揃え", &o.text.align, kAlignNames, 3);
-    }
-    if (o.type == ObjectType::Text && ImGui::CollapsingHeader("ベベル", ImGuiTreeNodeFlags_DefaultOpen)) {
-        combo_enum("形", &o.bevel.profile, kBevelNames, text3d::kBevelProfileCount);
-        drag_float("幅", &o.bevel.width, 0.1f, 0.0f, 500.0f);
-        drag_float("深さ", &o.bevel.depth, 0.1f, 0.0f, 2000.0f);
-        int seg = o.bevel.segments;
-        const bool c = ImGui::DragInt("段数", &seg, 0.1f, 0, text3d::kMaxBevelSegments, seg == 0 ? "自動" : "%d",
-                                      ImGuiSliderFlags_AlwaysClamp);
-        if (c) o.bevel.segments = seg;
-        track(c);
-    }
-    if (o.type == ObjectType::Text && ImGui::CollapsingHeader("縁取り", ImGuiTreeNodeFlags_DefaultOpen)) {
-        int remove = -1;
-        for (std::size_t i = 0; i < o.borders.size(); ++i) {
-            ImGui::PushID(static_cast<int>(i));
-            ImGui::Text("縁 %d", static_cast<int>(i + 1));
-            ImGui::SameLine();
-            if (ImGui::SmallButton("削除")) remove = static_cast<int>(i);
-            drag_float("太さ", &o.borders[i].width, 0.1f, 0.0f, 1000.0f);
-            combo_material("質感", &o.borders[i].material, "文字の前面と同じ");
-            ImGui::PopID();
-        }
-        if (remove >= 0) {
-            o.borders.erase(o.borders.begin() + remove);
-            track(true);
-        }
-        if (static_cast<int>(o.borders.size()) < text3d::kMaxBorderLayers && ImGui::Button("+ 縁")) {
-            const float w = o.borders.empty() ? std::max(o.text.size * 0.04f, 1.0f) : o.borders.back().width;
-            o.borders.push_back({w, ""});
-            track(true);
-        }
-    }
-    if (o.type == ObjectType::Text && ImGui::CollapsingHeader("質感", ImGuiTreeNodeFlags_DefaultOpen)) {
-        combo_material("前面", &o.materials.front, "既定 (金)");
-        combo_material("ベベル", &o.materials.bevel, "前面と同じ");
-        combo_material("側面", &o.materials.side, "前面と同じ");
-        combo_material("背面", &o.materials.back, "側面と同じ");
-    }
-    if (ImGui::CollapsingHeader("位置・回転・拡大", ImGuiTreeNodeFlags_DefaultOpen)) {
-        drag_vec3("位置", &o.transform.position, 1.0f);
-        drag_vec3("回転", &o.transform.rotation, 0.5f);
-        drag_vec3("拡大", &o.transform.scale, 0.01f, "%.3f");
-    }
-    ImGui::Separator();
-    if (ImGui::Button("このオブジェクトを削除")) delete_selected();
-}
-
-void draw_material_inspector(Material& m) {
-    ImGui::InputText("名前", &m.name);
-    track(false);
-    int preset = m.preset ? static_cast<int>(*m.preset) : 0;
-    if (ImGui::BeginCombo("元にするプリセット", m.preset ? kMaterialNames[preset] : "(なし)")) {
-        for (int i = 0; i < text3d::kMaterialPresetCount; ++i) {
-            if (ImGui::Selectable(kMaterialNames[i], m.preset && i == preset)) {
-                // プリセットの値で置き換える
-                m.preset = static_cast<text3d::MaterialPreset>(i);
-                const text3d::PbrMaterial p = text3d::preset_material(*m.preset);
-                m.base_color = p.base_color;
-                m.metallic = p.metallic;
-                m.roughness = p.roughness;
-                m.emission = p.emission;
-                track(true);
+    if (ImGui::BeginCombo(label, preview)) {
+        for (const SelectChoice& c : list) {
+            if (ImGui::Selectable(c.label.c_str(), c.value == current) && c.value != current) {
+                apply_local(c.value);  // 本体が描き直すまでの間もエディタはすぐ変える
+                g.request_shapes = true;
+                g.view_dirty = true;
+                const int v = c.value;
+                later([item, v] { write_dialog_select(item, v); });
             }
         }
         ImGui::EndCombo();
     }
-    float srgb[3] = {text3d::linear_to_srgb(m.base_color.x), text3d::linear_to_srgb(m.base_color.y),
-                     text3d::linear_to_srgb(m.base_color.z)};
-    const bool c = ImGui::ColorEdit3("色", srgb);
-    if (c) m.base_color = text3d::srgb_to_linear(Vec3{srgb[0], srgb[1], srgb[2]});
-    track(c);
-    drag_float("金属らしさ", &m.metallic, 0.01f, 0.0f, 1.0f, "%.2f");
-    drag_float("粗さ", &m.roughness, 0.005f, 0.0f, 1.0f, "%.3f");
-    drag_vec3("発光", &m.emission, 0.01f, "%.2f");
-    ImGui::Separator();
-    if (ImGui::Button("この質感を削除")) delete_selected();
+}
+
+void draw_text_inspector() {
+    ImGui::TextWrapped("テキスト・フォント・形・縁取り・配置は、本体のオブジェクトのダイアログで変えます。");
+    if (!g.has_look) {
+        ImGui::Spacing();
+        ImGui::TextDisabled("本体のプレビューにこのオブジェクトが一度表示されると、ここに文字が出ます。");
+        return;
+    }
+    TextLook& l = g.look;
+    ImGui::SeparatorText("文字");
+    ImGui::TextWrapped("%s", l.text.string.empty() ? "(空)" : l.text.string.c_str());
+    ImGui::TextDisabled("%s / サイズ %.1f / 奥行き %.1f / 縁取り %d 本", l.text.font.c_str(), static_cast<double>(l.text.size),
+                        static_cast<double>(l.text.depth), l.border_count);
+
+    ImGui::SeparatorText("ダイアログと共通");
+    static const std::vector<SelectChoice> materials = material_choices();
+    static const std::vector<SelectChoice> profiles = bevel_profile_choices();
+    dialog_combo("前面・ベベルの質感", kItemFaceMaterial, static_cast<int>(l.face_material), materials,
+                 [](int v) { g.look.face_material = static_cast<text3d::MaterialPreset>(v); });
+    dialog_combo("側面の質感", kItemSideMaterial, static_cast<int>(l.side_material), materials,
+                 [](int v) { g.look.side_material = static_cast<text3d::MaterialPreset>(v); });
+    dialog_combo("ベベルの形", kItemBevelProfile, static_cast<int>(l.bevel.profile), profiles,
+                 [](int v) { g.look.bevel.profile = static_cast<text3d::BevelProfile>(v); });
+    ImGui::TextDisabled("ここで変えると本体のダイアログも変わります (本体の「元に戻す」で戻せます)");
 }
 
 void draw_camera_inspector() {
@@ -868,6 +712,76 @@ void draw_camera_inspector() {
         track(true);
     }
     ImGui::TextDisabled("視点の上で: 左ドラッグ=回り込み / 右・中ドラッグ=平行移動 / ホイール=近づく");
+}
+
+// キーライト = 最初の平行光源 (描画もこれだけ使う)。create なら無いとき作る
+Light* key_light(bool create) {
+    for (Light& l : g.scene.lights) {
+        if (l.type == LightType::Directional) return &l;
+    }
+    if (!create) return nullptr;
+    Light l;
+    l.id = make_unique_id(g.scene, "l");
+    l.name = "キーライト";
+    l.type = LightType::Directional;
+    l.direction = {0.45f, 0.8f, 0.55f};  // 3Dtext の既定のキーライトと同じ向き
+    g.scene.lights.push_back(l);
+    return &g.scene.lights.back();
+}
+
+void draw_lighting_inspector() {
+    drag_float("露出", &g.scene.effects.exposure, 0.01f, 0.0f, 8.0f, "%.2f");
+    ImGui::SeparatorText("キーライト");
+    Light* existing = key_light(false);
+    // まだ無ければ既定の値を見せ、触ったときに作る
+    Light preview;
+    preview.direction = {0.45f, 0.8f, 0.55f};
+    Light& l = existing ? *existing : preview;
+    float intensity = l.intensity;
+    // 向き: 光が来る方向を 左右 (0 = 正面、+ = 右から) と 高さ (+ = 上から) で
+    const Vec3 from = text3d::normalize(-l.direction);
+    float elevation = std::asin(std::clamp(-from.y, -1.0f, 1.0f)) * 180.0f / 3.14159265f;
+    float azimuth = std::atan2(from.x, -from.z) * 180.0f / 3.14159265f;
+    bool changed = drag_float("強さ", &intensity, 0.01f, 0.0f, 8.0f, "%.2f");
+    changed |= drag_float("左右 (度)", &azimuth, 0.5f, -180.0f, 180.0f);
+    changed |= drag_float("高さ (度)", &elevation, 0.5f, -89.0f, 89.0f);
+    if (changed) {
+        Light& target = existing ? *existing : *key_light(true);
+        const float a = azimuth * 3.14159265f / 180.0f, e = elevation * 3.14159265f / 180.0f;
+        const Vec3 f{std::cos(e) * std::sin(a), -std::sin(e), -std::cos(e) * std::cos(a)};
+        target.direction = -f;
+        target.intensity = intensity;
+    }
+    ImGui::TextDisabled("周りからの光は「環境」で変えます");
+}
+
+// % で見せる値 (中は割合)
+bool drag_percent(const char* label, float* v, float speed, float lo, float hi) {
+    float pct = *v * 100.0f;
+    const bool c = drag_float(label, &pct, speed, lo, hi, "%.1f%%");
+    if (c) *v = pct / 100.0f;
+    return c;
+}
+
+void draw_effects_inspector() {
+    Effects& fx = g.scene.effects;
+    ImGui::SeparatorText("ブルーム");
+    ImGui::TextDisabled("明るい所 (発光する縁・強いハイライト) が周りににじむ");
+    drag_percent("強さ##bloom", &fx.bloom.intensity, 0.5f, 0.0f, 1000.0f);
+    drag_float("しきい値##bloom", &fx.bloom.threshold, 0.01f, 0.0f, 10.0f, "%.2f");
+    drag_percent("広がり##bloom", &fx.bloom.scatter, 0.2f, 0.0f, 100.0f);
+    ImGui::SeparatorText("グリント");
+    ImGui::TextDisabled("強いハイライトから星形に伸びる光の筋");
+    drag_percent("強さ##glint", &fx.glint.intensity, 1.0f, 0.0f, 5000.0f);
+    drag_float("しきい値##glint", &fx.glint.threshold, 0.01f, 0.0f, 20.0f, "%.2f");
+    int rays = fx.glint.rays;
+    const bool c = ImGui::DragInt("本数", &rays, 0.05f, 2, text3d::kMaxGlintRays, "%d", ImGuiSliderFlags_AlwaysClamp);
+    if (c) fx.glint.rays = rays;
+    track(c);
+    drag_float("角度", &fx.glint.angle, 0.5f, -360.0f, 360.0f);
+    drag_percent("長さ", &fx.glint.length, 0.05f, 0.0f, 50.0f);
+    drag_percent("間隔", &fx.glint.spacing, 0.05f, 0.0f, 12.0f);
+    ImGui::TextDisabled("間隔 0%% = 間引かない (明るい所すべてから筋が出る)");
 }
 
 void draw_environment_inspector() {
@@ -953,22 +867,15 @@ void draw_settings_inspector() {
 
 void draw_inspector() {
     switch (g.sel) {
-        case Selection::Object:
-            if (Object* o = selected_object()) {
-                ImGui::PushID(o->id.c_str());
-                draw_object_inspector(*o);
-                ImGui::PopID();
-                return;
-            }
-            break;
-        case Selection::Material:
-            if (Material* m = selected_material()) {
-                ImGui::PushID(m->id.c_str());
-                draw_material_inspector(*m);
-                ImGui::PopID();
-                return;
-            }
-            break;
+        case Selection::Text:
+            draw_text_inspector();
+            return;
+        case Selection::Lighting:
+            draw_lighting_inspector();
+            return;
+        case Selection::Effects:
+            draw_effects_inspector();
+            return;
         case Selection::Camera:
             draw_camera_inspector();
             return;
@@ -998,14 +905,7 @@ void handle_view_mouse(ImVec2 size) {
     if (ImGui::IsItemActive() && (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f)) {
         const float dx = io.MouseDelta.x, dy = io.MouseDelta.y;
         const CameraBasis b = camera_basis(cam->position, cam->target);
-        if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && io.KeyCtrl) {
-            // 選択中のオブジェクトを画面と平行に動かす
-            if (Object* o = selected_object()) {
-                const float depth = std::max(text3d::dot(o->transform.position - cam->position, b.forward), 1.0f);
-                o->transform.position = o->transform.position + (b.right * dx + b.down * dy) * (depth / focal_view);
-                g.view_drag_changed = true;
-            }
-        } else if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
             // 注視点のまわりを回る
             OrbitAngles a = orbit_angles(cam->target, cam->position);
             if (a.distance > 0.0f) {
@@ -1176,6 +1076,7 @@ void frame() {
     // 操作の確定・形の頼み直し
     const auto now = std::chrono::steady_clock::now();
     const bool interacting = ImGui::IsAnyItemActive();
+    if (g.has_doc && (g.request_shapes || g.view_dirty)) update_shown();
     if (g.has_doc) {
         if (g.wheel_pending && now >= g.wheel_deadline && !interacting) {
             g.wheel_pending = false;
@@ -1186,7 +1087,7 @@ void frame() {
             g.live_push = true;
         }
         if (g.worker && (g.request_shapes || interacting != g.interacting)) {
-            g.worker->request(g.scene, interacting);
+            g.worker->request(g.shown, interacting);
             g.request_shapes = false;
         }
     }
@@ -1304,6 +1205,14 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
             request_frame();
             return 0;
         }
+        case WM_APP_RENDERED:
+            if (g.has_doc) {
+                const std::uint64_t before = g.look_version;
+                const bool had = g.has_look;
+                refresh_look();
+                if (g.look_version != before || g.has_look != had) request_frame();
+            }
+            return 0;
         case WM_APP_SHAPES:
             g.view_dirty = true;
             InvalidateRect(hwnd, nullptr, FALSE);
@@ -1353,7 +1262,8 @@ void editor_open_object(OBJECT_HANDLE object) {
 }
 
 void editor_notify_rendered(OBJECT_HANDLE) {
-    // S1 では使わない (本体が描いた結果をエディタで見せるのは S2 のタイムライン同期で考える)
+    // ダイアログの文字が変わったかもしれない (本体のスレッドから。窓のスレッドで調べる)
+    if (g.hwnd) PostMessageW(g.hwnd, WM_APP_RENDERED, 0, 0);
 }
 
 void editor_shutdown() {

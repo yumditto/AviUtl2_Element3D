@@ -9,6 +9,7 @@
 
 #include "scene3d/scene.hpp"
 #include "scene3d/shape.hpp"
+#include "scene3d/text_look.hpp"
 
 namespace scene3d::plugin {
 
@@ -38,7 +39,13 @@ void editor_open_object(OBJECT_HANDLE object);
 // メディアオブジェクトが描き終えた (エディタは本体が読んだ版を知る)
 void editor_notify_rendered(OBJECT_HANDLE object);
 
-// 新しいシーンを path に作る (既定のシーン: 文字 1 つ・カメラ 1 台・スタジオの環境)。失敗なら false
+// メディアオブジェクトが最後に描いたダイアログの文字 (エディタが同じ文字を描くため)。
+// version は中身が変わるたびに増える
+void publish_text_look(OBJECT_HANDLE object, const TextLook& look);
+bool find_text_look(OBJECT_HANDLE object, TextLook& out, std::uint64_t& version);
+void forget_text_look(OBJECT_HANDLE object);
+
+// 新しいシーンを path に作る (文字を置かないシーン: カメラ 1 台・スタジオの環境)。失敗なら false
 bool create_scene_file(const std::wstring& path, const Settings& settings);
 
 }  // namespace scene3d::plugin

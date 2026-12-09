@@ -14,8 +14,10 @@
 #include "scene3d/animation.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/shape.hpp"
+#include "scene3d/text_look.hpp"
 #include "scene_renderer.hpp"
 #include "scene_store.hpp"
+#include "text_items.hpp"
 
 namespace scene3d::plugin {
 
@@ -64,13 +66,23 @@ auto offset_hide = FILTER_ITEM_HIDE_RULE(L"開始のずらし(秒)", kItemTimeMo
 auto speed_hide = FILTER_ITEM_HIDE_RULE(L"速さ(%)", kItemTimeMode, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL,
                                         static_cast<int>(TimeMode::Direct));
 
-void* items[] = {
-    &scene_file_item, &open_editor_item, &time_mode_item, &offset_item, &speed_item, &scene_time_item,
-    &control1_item,   &control2_item,    &control3_item,  &control4_item, &camera_item, &quality_item,
-    &log_item,        &internal_item,
-    // 非表示の条件は最後に置く (SDK の CHANGELOG: 以前は HIDE_RULE より後の項目の値が反映されない不具合があった)
-    &scene_time_hide, &offset_hide,      &speed_hide,     nullptr,
-};
+auto group_scene = FILTER_ITEM_GROUP(L"シーンの時間・コントロール", false);
+auto group_scene_end = FILTER_ITEM_GROUP(L"");
+
+// 並び: シーンファイル → 文字 (テキスト・形・質感・縁取り・配置) → シーンの時間など。
+// 非表示の条件は最後に置く (SDK の CHANGELOG: 以前は HIDE_RULE より後の項目の値が反映されない不具合があった)
+std::vector<void*> build_items() {
+    std::vector<void*> items = {&scene_file_item, &open_editor_item};
+    std::vector<void*> hides = {&scene_time_hide, &offset_hide, &speed_hide};
+    append_text_items(items, hides);
+    items.insert(items.end(), {&group_scene, &time_mode_item, &offset_item, &speed_item, &scene_time_item,
+                               &control1_item, &control2_item, &control3_item, &control4_item, &camera_item,
+                               &quality_item, &log_item, &group_scene_end, &internal_item});
+    items.insert(items.end(), hides.begin(), hides.end());
+    items.push_back(nullptr);
+    return items;
+}
+std::vector<void*> items = build_items();
 
 struct Instance {
     std::mutex mutex;
@@ -134,7 +146,7 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
                 Settings s;
                 s.width = video->scene->width;
                 s.height = video->scene->height;
-                return std::make_shared<const Scene>(make_default_scene(s));
+                return std::make_shared<const Scene>(make_default_stage(s));
             }();
             base = fallback;
         } else {
@@ -160,7 +172,10 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
             static_cast<float>(control1_item.value), static_cast<float>(control2_item.value),
             static_cast<float>(control3_item.value), static_cast<float>(control4_item.value)};
         const std::size_t control_count = std::min(base->controls.size(), kControlCount);
-        Scene scene = evaluate(*base, t, std::span<const float>(controls.data(), control_count));
+        // シーン (カメラ・環境・効果など) にダイアログの文字を入れる
+        const TextLook look = text_look_from_items();
+        Scene scene = compose_text_scene(evaluate(*base, t, std::span<const float>(controls.data(), control_count)), look);
+        publish_text_look(video->object->handle, look);
         // 「カメラ」項目: id か名前で選ぶ (空ならシーンの既定)
         const std::string camera_name = to_utf8(camera_item.value ? camera_item.value : L"");
         if (!camera_name.empty()) {
@@ -272,7 +287,7 @@ FILTER_PLUGIN_TABLE filter_plugin_table = {
     kFilterName,
     L"3Dシーン",
     kVersionText,
-    items,
+    items.data(),
     func_proc_video,
     nullptr,
     func_create,

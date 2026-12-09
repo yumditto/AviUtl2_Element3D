@@ -1,0 +1,37 @@
+#pragma once
+// 3Dシーン プラグイン: メディアオブジェクトのダイアログの「文字」の項目
+//
+// テキスト・形・質感・縁取り・配置を本体のダイアログに置く (トラックバーのスクリプトを使えるように。12/09 ゆむさんの方針)。
+// 項目と並びは 3Dtext (plugin/text3d_b) から移した。グラデーション・模様・文字ごとの質感・文字アニメなどは後で移す。
+#include <string>
+#include <vector>
+
+#include "aviutl2_sdk.hpp"
+#include "scene3d/text_look.hpp"
+
+namespace scene3d::plugin {
+
+// エディタから書き戻す項目の名前
+inline constexpr wchar_t kItemFaceMaterial[] = L"前面・ベベルの質感";
+inline constexpr wchar_t kItemSideMaterial[] = L"側面の質感";
+inline constexpr wchar_t kItemBevelProfile[] = L"ベベルの形";
+
+// 文字の項目を items に、非表示の条件を hide_rules に足す (非表示の条件は全項目の後ろに置くため分ける)
+void append_text_items(std::vector<void*>& items, std::vector<void*>& hide_rules);
+
+// 今の項目の値 (func_proc_video の中で呼ぶ)
+TextLook text_look_from_items();
+
+// 選択項目に書く値: 今の値 current (get_effect_item_value の結果) が数字なら数字、そうでなければ表示名で書く
+// (エイリアスの選択項目の書き方を SDK のヘッダから確かめられないため。どちらでも合うようにする)
+std::string select_item_value(const wchar_t* item, int value, const char* current);
+
+// 一覧の表示名 (UTF-8)。エディタの選択肢に使う。並びはダイアログと同じ
+struct SelectChoice {
+    std::string label;
+    int value = 0;
+};
+std::vector<SelectChoice> material_choices();
+std::vector<SelectChoice> bevel_profile_choices();
+
+}  // namespace scene3d::plugin

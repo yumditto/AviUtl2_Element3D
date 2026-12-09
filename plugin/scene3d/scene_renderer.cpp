@@ -87,6 +87,18 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         p.key_light = std::max(l.intensity, 0.0f);
         break;
     }
+    // 効果: 露出・ブルーム・グリント (値の意味は 3Dtext のダイアログと同じ。グリントの長さ・間隔は画像の高さに対する割合)
+    const Effects& fx = scene.effects;
+    p.exposure = std::isfinite(fx.exposure) ? std::max(fx.exposure, 0.0f) : 1.0f;
+    p.bloom.intensity = std::max(fx.bloom.intensity, 0.0f);
+    p.bloom.threshold = std::max(fx.bloom.threshold, 0.0f);
+    p.bloom.scatter = std::clamp(fx.bloom.scatter, 0.0f, 1.0f);
+    p.glint.intensity = std::max(fx.glint.intensity, 0.0f);
+    p.glint.threshold = std::max(fx.glint.threshold, 0.0f);
+    p.glint.rays = std::clamp(fx.glint.rays, 2, text3d::kMaxGlintRays);
+    p.glint.angle_deg = fx.glint.angle;
+    p.glint.length = std::clamp(fx.glint.length, 0.0f, 0.5f);
+    p.glint.spacing = std::clamp(fx.glint.spacing, 0.0f, 0.12f);
     p.msaa = input.quality.msaa;
     p.ssaa = ssaa;
     p.guard = input.guard;
