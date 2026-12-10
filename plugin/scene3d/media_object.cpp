@@ -25,7 +25,6 @@ namespace {
 
 constexpr wchar_t kItemTimeMode[] = L"時間の指定";
 constexpr wchar_t kItemSceneTime[] = L"シーン時間(秒)";
-constexpr std::size_t kControlCount = 4;
 
 FILTER_ITEM_SELECT::ITEM time_mode_list[] = {
     {L"経過時間", static_cast<int>(TimeMode::Elapsed)},
@@ -179,6 +178,24 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         const TextLook look = text_look_from_items();
         Scene scene = compose_text_scene(evaluate(*base, t, std::span<const float>(controls.data(), control_count)), look);
         publish_text_look(video->object->handle, look);
+        // エディタが本体のカーソルの時間を出せるように (前後のフレームを参照する描画・出力中は知らせない)
+        if (!video->scene->is_reference_frame() && !(state().edit && state().edit->get_edit_state &&
+                                                     state().edit->get_edit_state() == EDIT_HANDLE::EDIT_STATE_SAVE)) {
+            ObjectTime ot;
+            ot.scene_time = t;
+            ot.object_time = video->object->time;
+            ot.controls = controls;
+            ot.mode = mode;
+            ot.offset = offset_item.value;
+            ot.speed = speed_item.value;
+            if (video->scene->rate > 0 && video->scene->scale > 0) {
+                ot.fps = static_cast<double>(video->scene->rate) / static_cast<double>(video->scene->scale);
+            }
+            ot.frame_start = video->object->frame_s;
+            ot.frame_end = video->object->frame_e;
+            ot.layer = video->object->layer;
+            publish_object_time(video->object->handle, ot);
+        }
         // 「カメラ」項目: id か名前で選ぶ (空ならシーンの既定)
         const std::string camera_name = to_utf8(camera_item.value ? camera_item.value : L"");
         if (!camera_name.empty()) {

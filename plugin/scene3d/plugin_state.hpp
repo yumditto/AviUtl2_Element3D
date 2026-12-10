@@ -5,8 +5,10 @@
 #include <dwrite_2.h>
 #include <wrl/client.h>
 
+#include <array>
 #include <cstdint>
 
+#include "scene3d/animation.hpp"
 #include "scene3d/scene.hpp"
 #include "scene3d/shape.hpp"
 #include "scene3d/text_look.hpp"
@@ -45,6 +47,24 @@ void editor_notify_rendered(OBJECT_HANDLE object);
 void publish_text_look(OBJECT_HANDLE object, const TextLook& look);
 bool find_text_look(OBJECT_HANDLE object, TextLook& out, std::uint64_t& version);
 void forget_text_look(OBJECT_HANDLE object);
+
+// メディアオブジェクトが最後に描いた時間 (エディタが本体のカーソルに合わせるため)
+inline constexpr std::size_t kControlCount = 4;
+struct ObjectTime {
+    double scene_time = 0.0;   // シーン時間 (秒)
+    double object_time = 0.0;  // オブジェクトの先頭からの秒
+    std::array<float, kControlCount> controls{};  // 本体の「コントロール1〜4」の値
+    TimeMode mode = TimeMode::Elapsed;
+    double offset = 0.0;         // 開始のずらし (秒)
+    double speed = 100.0;        // 速さ (%)
+    double fps = 60.0;           // 本体のシーンのフレームレート
+    int frame_start = 0;         // 本体のシーン基準の、オブジェクトの開始・終了フレーム
+    int frame_end = 0;
+    int layer = 0;
+    bool operator==(const ObjectTime&) const = default;
+};
+void publish_object_time(OBJECT_HANDLE object, const ObjectTime& time);
+bool find_object_time(OBJECT_HANDLE object, ObjectTime& out, std::uint64_t& version);
 
 // 「シーンデータ」の中身 → シーン。空なら文字を置かないシーン (大きさ等は fallback)。
 // 読めなければ error に理由を入れ、文字を置かないシーンを返す

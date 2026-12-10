@@ -45,6 +45,15 @@ FrameCamera make_frame_camera(const Camera* camera, float width, float height, f
     return out;
 }
 
+text3d::Vec3 dolly_zoom_eye(text3d::Vec3 eye, text3d::Vec3 target, float fov_from_deg, float fov_to_deg) {
+    const auto half_tan = [](float deg) {
+        return std::tan(std::clamp(std::isfinite(deg) ? deg : 40.0f, 1.0f, 170.0f) * 0.5f * 3.14159265358979f / 180.0f);
+    };
+    // 注視点の面の 1 単位の写る大きさ = 焦点距離 / 距離、焦点距離 ∝ 1 / tan(画角 / 2)
+    const float ratio = half_tan(fov_from_deg) / half_tan(fov_to_deg);
+    return target + (eye - target) * ratio;
+}
+
 CameraBasis camera_basis(text3d::Vec3 eye, text3d::Vec3 target) {
     // look_at() の行 (right, down, forward) をそのまま取り出す
     const text3d::Mat4 v = text3d::look_at(eye, target);

@@ -4,7 +4,9 @@
 // 「シーン・時間・コントロールの値 → その瞬間のシーン」を返す純粋な関数 evaluate() が中心。
 // 本体の時間からシーン時間への変換 (scene_time) もここに置く。
 #include <span>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "scene3d/scene.hpp"
 
@@ -20,6 +22,8 @@ namespace scene3d {
 //   ライト: color / position / direction (3)、intensity / cone (1)
 //   質感: base_color / emission (3)、metallic / roughness (1)
 //   環境: "environment.intensity" / "environment.rotation" (1)
+//   効果: "effects.exposure"、"effects.bloom.intensity / threshold / scatter"、
+//         "effects.glint.intensity / threshold / angle / length / spacing" (1)
 inline constexpr int kMaxPropertyDims = 3;
 
 struct PropertyInfo {
@@ -39,6 +43,8 @@ struct PropertyRef {
 // 無いプロパティなら dims == 0
 PropertyRef find_property(Scene& scene, std::string_view target);
 PropertyInfo property_info(const Scene& scene, std::string_view target);
+// シーンにある動かせるプロパティの target をすべて (環境・効果・カメラ・ライト・質感・オブジェクトの順)
+std::vector<std::string> list_properties(const Scene& scene);
 
 //---------------------------------------------------------------------
 //	イージングとキーフレーム
@@ -48,6 +54,12 @@ float apply_ease(Ease ease, float t, const std::array<float, 4>& bezier);
 
 // CSS の cubic-bezier(x1, y1, x2, y2) の値。x1, x2 は 0〜1 に収める
 float cubic_bezier(float x1, float y1, float x2, float y2, float t);
+
+// 中継点のあるベジェ曲線 (ends = Key::bezier、mids = Key::curve) の t (0〜1) での進み具合。
+// 区間ごとの 3 次ベジェで、ハンドルの横位置はその区間に収めて計算する (時間が戻らないように)
+float bezier_curve(const std::array<float, 4>& ends, std::span<const CurvePoint> mids, float t);
+// キーから次のキーまでの進み具合 (ease と bezier・curve から)
+float apply_key_ease(const Key& key, float t);
 
 // トラックの time での値を out に入れる (out はキーの値の次元数にそろえる)。
 // 最初のキーより前は最初の値、最後のキーより後は最後の値。キーが無ければ false

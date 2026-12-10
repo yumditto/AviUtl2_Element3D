@@ -45,6 +45,10 @@ struct OrbitAngles {
 };
 OrbitAngles orbit_angles(text3d::Vec3 target, text3d::Vec3 eye);
 
+// レンズ (ドリーズーム): 画角を fov_from から fov_to に変えたとき、注視点の面の大きさが変わらない視点。
+// 注視点への向きはそのままで距離だけ変える (画角を広げると近づき、遠近が強くなる)
+text3d::Vec3 dolly_zoom_eye(text3d::Vec3 eye, text3d::Vec3 target, float fov_from_deg, float fov_to_deg);
+
 // 位置・回転 (X → Y → Z)・拡大の行列 (v' = T * R * S * v)
 text3d::Mat4 transform_matrix(const Transform& t);
 // 親をたどったワールド行列 (親子の輪は validate で弾く前提だが、念のため 64 段で止める)

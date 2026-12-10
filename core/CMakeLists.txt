@@ -49,6 +49,7 @@ add_library(scene3d_core STATIC
   src/scene3d/animation.cpp
   src/scene3d/frame.cpp
   src/scene3d/history.cpp
+  src/scene3d/keyframe_edit.cpp
   src/scene3d/json.cpp
   src/scene3d/scene.cpp
   src/scene3d/scene_io.cpp

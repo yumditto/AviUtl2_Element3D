@@ -56,9 +56,9 @@ TEST_CASE("アニメ: ベジェ曲線") {
 TEST_CASE("アニメ: トラックの値") {
     Track t;
     t.target = "c1.position";
-    t.keys.push_back(Key{1.0, {0.0f, 10.0f, -1400.0f}, Ease::Linear, {}});
-    t.keys.push_back(Key{2.0, {100.0f, 10.0f, -1000.0f}, Ease::Hold, {}});
-    t.keys.push_back(Key{3.0, {200.0f, 20.0f, -500.0f}, Ease::Linear, {}});
+    t.keys.push_back(Key{1.0, {0.0f, 10.0f, -1400.0f}, Ease::Linear, {}, {}});
+    t.keys.push_back(Key{2.0, {100.0f, 10.0f, -1000.0f}, Ease::Hold, {}, {}});
+    t.keys.push_back(Key{3.0, {200.0f, 20.0f, -500.0f}, Ease::Linear, {}, {}});
     std::vector<float> v;
     REQUIRE(sample_track(t, 0.0, v));  // 最初より前
     CHECK(v == std::vector<float>{0.0f, 10.0f, -1400.0f});
@@ -84,10 +84,10 @@ Scene animated_scene() {
         b.width = 10.0f;
         s.objects[0].borders.push_back(b);
     }
-    s.animation.push_back(Track{"c1.position", {Key{0.0, {0.0f, 0.0f, -1400.0f}, Ease::Linear, {}},
-                                                Key{2.0, {0.0f, 0.0f, -1000.0f}, Ease::Linear, {}}}});
-    s.animation.push_back(Track{"o1.rotation", {Key{0.0, {0.0f, 0.0f, 0.0f}, Ease::Linear, {}},
-                                                Key{1.0, {0.0f, 90.0f, 0.0f}, Ease::Linear, {}}}});
+    s.animation.push_back(Track{"c1.position", {Key{0.0, {0.0f, 0.0f, -1400.0f}, Ease::Linear, {}, {}},
+                                                Key{2.0, {0.0f, 0.0f, -1000.0f}, Ease::Linear, {}, {}}}});
+    s.animation.push_back(Track{"o1.rotation", {Key{0.0, {0.0f, 0.0f, 0.0f}, Ease::Linear, {}, {}},
+                                                Key{1.0, {0.0f, 90.0f, 0.0f}, Ease::Linear, {}, {}}}});
     Control c;
     c.id = "k1";
     c.default_value = 50.0f;
@@ -125,10 +125,10 @@ TEST_CASE("アニメ: その瞬間のシーン") {
 
 TEST_CASE("アニメ: 形が変わるプロパティと無い行き先") {
     Scene base = animated_scene();
-    base.animation.push_back(Track{"o1.borders.0.width", {Key{0.0, {10.0f}, Ease::Linear, {}},
-                                                          Key{1.0, {20.0f}, Ease::Linear, {}}}});
-    base.animation.push_back(Track{"o1.nothing", {Key{0.0, {1.0f}, Ease::Linear, {}}}});
-    base.animation.push_back(Track{"zz.position", {Key{0.0, {1.0f, 1.0f, 1.0f}, Ease::Linear, {}}}});
+    base.animation.push_back(Track{"o1.borders.0.width", {Key{0.0, {10.0f}, Ease::Linear, {}, {}},
+                                                          Key{1.0, {20.0f}, Ease::Linear, {}, {}}}});
+    base.animation.push_back(Track{"o1.nothing", {Key{0.0, {1.0f}, Ease::Linear, {}, {}}}});
+    base.animation.push_back(Track{"zz.position", {Key{0.0, {1.0f, 1.0f, 1.0f}, Ease::Linear, {}, {}}}});
     EvaluateReport rep;
     Scene s = evaluate(base, 0.0, {}, &rep);
     CHECK(rep.unknown_targets == 2);
@@ -164,4 +164,32 @@ TEST_CASE("アニメ: 本体の時間からシーン時間へ") {
     CHECK(scene_time(TimeMode::Loop, 1.0, 0.0, -100.0, 0.0, 5.0) == doctest::Approx(4.0));  // 逆再生も 0〜長さ
     CHECK(scene_time(TimeMode::Loop, 7.0, 0.0, 100.0, 0.0, 0.0) == doctest::Approx(7.0));
     CHECK(scene_time(TimeMode::Elapsed, std::nan(""), 0.0, 100.0, 0.0, 5.0) == 0.0);
+}
+
+TEST_CASE("アニメ: 中継点のあるベジェ曲線") {
+    const std::array<float, 4> ends{0.25f, 0.1f, 0.25f, 1.0f};
+    // 中継点なしは cubic_bezier と同じ
+    for (float t = 0.0f; t <= 1.0f; t += 0.1f) {
+        CHECK(bezier_curve(ends, {}, t) == doctest::Approx(cubic_bezier(0.25f, 0.1f, 0.25f, 1.0f, t)));
+    }
+    // (0.5, 0.8) を通る中継点: 0.5 で 0.8、端は 0 と 1
+    std::vector<CurvePoint> mids{CurvePoint{0.5f, 0.8f, 0.4f, 0.8f, 0.6f, 0.8f, false}};
+    CHECK(bezier_curve(ends, mids, 0.5f) == doctest::Approx(0.8f).epsilon(1e-4));
+    CHECK(bezier_curve(ends, mids, 0.0f) == doctest::Approx(0.0f).epsilon(1e-5));
+    CHECK(bezier_curve(ends, mids, 1.0f) == doctest::Approx(1.0f).epsilon(1e-5));
+    // ハンドルが区間の外に出ていても、時間は戻らない (結果は有限で、x の順に計算できる)
+    std::vector<CurvePoint> wild{CurvePoint{0.3f, 1.2f, 0.9f, 1.5f, -0.5f, 0.9f, true}};
+    for (int i = 0; i <= 50; ++i) {
+        const float y = bezier_curve(ends, wild, static_cast<float>(i) / 50.0f);
+        CHECK(std::isfinite(y));
+    }
+    CHECK(bezier_curve(ends, wild, 0.3f) == doctest::Approx(1.2f).epsilon(1e-3));
+    // キーから使う: Bezier のときだけ中継点が効く
+    Key k;
+    k.ease = Ease::Bezier;
+    k.bezier = ends;
+    k.curve = mids;
+    CHECK(apply_key_ease(k, 0.5f) == doctest::Approx(0.8f).epsilon(1e-4));
+    k.ease = Ease::Linear;
+    CHECK(apply_key_ease(k, 0.5f) == doctest::Approx(0.5f));
 }

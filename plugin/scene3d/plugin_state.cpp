@@ -31,6 +31,11 @@ struct LookEntry {
 std::mutex g_look_mutex;
 std::map<OBJECT_HANDLE, LookEntry> g_looks;
 std::uint64_t g_look_version = 0;
+struct TimeEntry {
+    ObjectTime time;
+    std::uint64_t version = 0;
+};
+std::map<OBJECT_HANDLE, TimeEntry> g_times;
 
 std::string look_key(const TextLook& look) {
     // 形の鍵 + 質感の値。シーンファイルに書く形で並べる (同じ値なら同じ文字列)
@@ -62,6 +67,25 @@ bool find_text_look(OBJECT_HANDLE object, TextLook& out, std::uint64_t& version)
 void forget_text_look(OBJECT_HANDLE object) {
     const std::lock_guard lock(g_look_mutex);
     g_looks.erase(object);
+    g_times.erase(object);
+}
+
+void publish_object_time(OBJECT_HANDLE object, const ObjectTime& time) {
+    if (!object) return;
+    const std::lock_guard lock(g_look_mutex);
+    TimeEntry& e = g_times[object];
+    if (e.version != 0 && e.time == time) return;
+    e.time = time;
+    e.version = ++g_look_version;
+}
+
+bool find_object_time(OBJECT_HANDLE object, ObjectTime& out, std::uint64_t& version) {
+    const std::lock_guard lock(g_look_mutex);
+    const auto it = g_times.find(object);
+    if (it == g_times.end()) return false;
+    out = it->second.time;
+    version = it->second.version;
+    return true;
 }
 
 Scene scene_from_item_data(const char* data, const Settings& fallback, std::string& error) {

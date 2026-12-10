@@ -1,0 +1,161 @@
+#include <doctest.h>
+
+#include <vector>
+
+#include "scene3d/keyframe_edit.hpp"
+
+using namespace scene3d;
+
+namespace {
+constexpr double kTol = 1.0 / 120.0;  // 60fps の半フレーム
+
+Scene stage() {
+    Scene s = make_default_stage(Settings{});
+    return s;
+}
+}  // namespace
+
+TEST_CASE("キー編集: 動かせるプロパティの一覧はどれも find_property で引ける") {
+    Scene s = stage();
+    Light l;
+    l.id = "l1";
+    s.lights.push_back(l);
+    const std::vector<std::string> all = list_properties(s);
+    CHECK(all.size() >= 2 + 9 + 5 + 5);
+    for (const std::string& t : all) {
+        CAPTURE(t);
+        CHECK(property_info(s, t).dims > 0);
+    }
+    CHECK(property_info(s, "effects.bloom.intensity").dims == 1);
+    CHECK(property_info(s, "effects.nothing").dims == 0);
+}
+
+TEST_CASE("キー編集: キーを置く・置き換える・消す") {
+    Scene s = stage();
+    const std::string cam = s.cameras.front().id + ".fov";
+    const float a[] = {40.0f};
+    const float b[] = {20.0f};
+    CHECK(set_key(s, cam, 1.0, a, kTol) == 0);
+    CHECK(set_key(s, cam, 0.0, b, kTol) == 0);  // 前に足すと番号 0
+    REQUIRE(find_track(s, cam));
+    CHECK(find_track(s, cam)->keys.size() == 2);
+    CHECK(find_track(s, cam)->keys[1].t == 1.0);
+    // 半フレーム以内なら置き換え
+    const float c[] = {30.0f};
+    CHECK(set_key(s, cam, 1.0 + kTol * 0.5, c, kTol) == 1);
+    CHECK(find_track(s, cam)->keys.size() == 2);
+    CHECK(find_track(s, cam)->keys[1].v[0] == 30.0f);
+    // 値の数が違えば置かない
+    const float v3[] = {1.0f, 2.0f, 3.0f};
+    CHECK(set_key(s, cam, 2.0, v3, kTol) == -1);
+    // 消す: 最後のキーはその値を元の値にしてトラックごと消える
+    CHECK(remove_key(s, cam, 0));
+    CHECK(remove_key(s, cam, 0));
+    CHECK_FALSE(find_track(s, cam));
+    CHECK(s.cameras.front().fov == 30.0f);
+}
+
+TEST_CASE("キー編集: 新しいキーのイージングは前のキーと同じ") {
+    Scene s = stage();
+    const std::string t = "environment.rotation";
+    const float a[] = {0.0f};
+    set_key(s, t, 0.0, a, kTol);
+    find_track(s, t)->keys[0].ease = Ease::OutCubic;
+    set_key(s, t, 2.0, a, kTol);
+    CHECK(find_track(s, t)->keys[1].ease == Ease::OutCubic);
+}
+
+TEST_CASE("キー編集: キーを動かすと並び直し、重なったキーは消える") {
+    Scene s = stage();
+    const std::string t = "effects.exposure";
+    for (int i = 0; i < 3; ++i) {
+        const float v[] = {static_cast<float>(i)};
+        set_key(s, t, static_cast<double>(i), v, kTol);
+    }
+    CHECK(move_key(s, t, 0, 1.5, kTol) == 1);
+    CHECK(find_track(s, t)->keys[1].v[0] == 0.0f);
+    CHECK(move_key(s, t, 1, 2.0, kTol) == 1);  // 2 秒のキーに重ねる
+    REQUIRE(find_track(s, t)->keys.size() == 2);
+    CHECK(find_track(s, t)->keys[1].v[0] == 0.0f);
+    CHECK(move_key(s, t, 0, -3.0, kTol) == 0);  // 0 秒より前には行かない
+    CHECK(find_track(s, t)->keys[0].t == 0.0);
+}
+
+TEST_CASE("キー編集: 前・次のキー") {
+    Scene s = stage();
+    const float v[] = {1.0f};
+    set_key(s, "effects.exposure", 1.0, v, kTol);
+    set_key(s, "environment.intensity", 3.0, v, kTol);
+    CHECK(next_key_time(s, 1.0, kTol) == 3.0);
+    CHECK(previous_key_time(s, 1.0, kTol) == std::nullopt);
+    CHECK(previous_key_time(s, 2.0, kTol) == 1.0);
+    CHECK(next_key_time(s, 3.0, kTol) == std::nullopt);
+}
+
+TEST_CASE("キー編集: 画面の編集を取り込む") {
+    Scene base = stage();
+    const std::string cam = base.cameras.front().id;
+    // fov は 0 秒 20 → 2 秒 60 で動く
+    const float f0[] = {20.0f}, f1[] = {60.0f};
+    set_key(base, cam + ".fov", 0.0, f0, kTol);
+    set_key(base, cam + ".fov", 2.0, f1, kTol);
+    const double time = 1.0;
+    const Scene before = evaluate(base, time);
+    CHECK(before.cameras.front().fov == doctest::Approx(40.0f));
+
+    SUBCASE("アニメしている値を変えると、その時間にキーが足される") {
+        Scene after = before;
+        after.cameras.front().fov = 50.0f;
+        const Scene r = apply_edit(base, before, after, time, kTol);
+        REQUIRE(find_track(r, cam + ".fov"));
+        CHECK(find_track(r, cam + ".fov")->keys.size() == 3);
+        CHECK(evaluate(r, time).cameras.front().fov == doctest::Approx(50.0f));
+        CHECK(r.cameras.front().fov == base.cameras.front().fov);  // 元の値はそのまま
+    }
+    SUBCASE("アニメしていない値は元の値が変わり、アニメの値は元のまま") {
+        Scene after = before;
+        after.cameras.front().position.x = 123.0f;
+        after.cameras.front().name = "新しい名前";
+        const Scene r = apply_edit(base, before, after, time, kTol);
+        CHECK(r.cameras.front().position.x == 123.0f);
+        CHECK(r.cameras.front().name == "新しい名前");
+        CHECK(find_track(r, cam + ".fov")->keys.size() == 2);
+        CHECK(r.cameras.front().fov == base.cameras.front().fov);
+    }
+    SUBCASE("コントロールに結び付いた成分は画面の値を取り込まない") {
+        Control c;
+        c.id = "k1";
+        c.bindings.push_back(ControlBinding{"environment.rotation", 0, 1.0f, 0.0f});
+        base.controls.push_back(c);
+        const float controls[] = {90.0f};
+        const Scene b2 = evaluate(base, time, controls);
+        CHECK(b2.environment.rotation == 90.0f);
+        Scene after = b2;
+        after.environment.intensity = 2.0f;
+        const Scene r = apply_edit(base, b2, after, time, kTol);
+        CHECK(r.environment.rotation == base.environment.rotation);
+        CHECK(r.environment.intensity == 2.0f);
+    }
+    SUBCASE("カメラを消すと、そのトラックも消える") {
+        Scene after = before;
+        after.cameras.clear();
+        const Scene r = apply_edit(base, before, after, time, kTol);
+        CHECK(r.animation.empty());
+    }
+}
+
+TEST_CASE("キー編集: シーン時間からオブジェクトの時間へ") {
+    // 経過時間: シーン時間 = 1 + ot × 2
+    CHECK(*object_time_for_scene_time(TimeMode::Elapsed, 5.0, 1.0, 200.0, 0.0, 0.0) == doctest::Approx(2.0));
+    CHECK_FALSE(object_time_for_scene_time(TimeMode::Elapsed, 0.5, 1.0, 100.0, 0.0, 0.0).has_value());
+    CHECK_FALSE(object_time_for_scene_time(TimeMode::Direct, 1.0, 0.0, 100.0, 0.0, 0.0).has_value());
+    CHECK_FALSE(object_time_for_scene_time(TimeMode::Elapsed, 1.0, 0.0, 0.0, 0.0, 0.0).has_value());
+    // 繰り返し (長さ 4 秒): 今 9 秒の所にいれば、シーン時間 2 秒は 10 秒 (3 周目)
+    CHECK(*object_time_for_scene_time(TimeMode::Loop, 2.0, 0.0, 100.0, 4.0, 9.0) == doctest::Approx(10.0));
+    CHECK(*object_time_for_scene_time(TimeMode::Loop, 2.0, 0.0, 100.0, 4.0, 0.0) == doctest::Approx(2.0));
+    // 逆にたどって元に戻る
+    for (const TimeMode m : {TimeMode::Elapsed, TimeMode::Loop}) {
+        const double ot = *object_time_for_scene_time(m, 3.25, 0.5, 150.0, 4.0, 7.0);
+        CHECK(scene_time(m, ot, 0.5, 150.0, 0.0, 4.0) == doctest::Approx(3.25));
+    }
+}

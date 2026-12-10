@@ -73,6 +73,19 @@ PropertyRef material_property(Material& m, std::string_view name) {
     return {};
 }
 
+PropertyRef effects_property(Effects& fx, std::string_view name) {
+    if (name == "exposure") return scalar_ref(fx.exposure);
+    if (name == "bloom.intensity") return scalar_ref(fx.bloom.intensity);
+    if (name == "bloom.threshold") return scalar_ref(fx.bloom.threshold);
+    if (name == "bloom.scatter") return scalar_ref(fx.bloom.scatter);
+    if (name == "glint.intensity") return scalar_ref(fx.glint.intensity);
+    if (name == "glint.threshold") return scalar_ref(fx.glint.threshold);
+    if (name == "glint.angle") return scalar_ref(fx.glint.angle);
+    if (name == "glint.length") return scalar_ref(fx.glint.length);
+    if (name == "glint.spacing") return scalar_ref(fx.glint.spacing);
+    return {};
+}
+
 }  // namespace
 
 PropertyRef find_property(Scene& scene, std::string_view target) {
@@ -85,6 +98,7 @@ PropertyRef find_property(Scene& scene, std::string_view target) {
         if (name == "rotation") return scalar_ref(scene.environment.rotation);
         return {};
     }
+    if (id == "effects") return effects_property(scene.effects, name);
     for (Object& o : scene.objects) {
         if (o.id == id) return object_property(o, name);
     }
@@ -103,6 +117,33 @@ PropertyRef find_property(Scene& scene, std::string_view target) {
 PropertyInfo property_info(const Scene& scene, std::string_view target) {
     // 書き込まずに形だけ調べる
     return find_property(const_cast<Scene&>(scene), target).info;
+}
+
+std::vector<std::string> list_properties(const Scene& scene) {
+    std::vector<std::string> out;
+    const auto add = [&](std::string_view id, std::initializer_list<std::string_view> names) {
+        for (const std::string_view n : names) {
+            std::string t(id);
+            t += '.';
+            t += n;
+            out.push_back(std::move(t));
+        }
+    };
+    add("environment", {"intensity", "rotation"});
+    add("effects", {"exposure", "bloom.intensity", "bloom.threshold", "bloom.scatter", "glint.intensity",
+                    "glint.threshold", "glint.angle", "glint.length", "glint.spacing"});
+    for (const Camera& c : scene.cameras) add(c.id, {"position", "target", "fov", "focus", "aperture"});
+    for (const Light& l : scene.lights) add(l.id, {"color", "position", "direction", "intensity", "cone"});
+    for (const Material& m : scene.materials) add(m.id, {"base_color", "emission", "metallic", "roughness"});
+    for (const Object& o : scene.objects) {
+        add(o.id, {"position", "rotation", "scale"});
+        if (o.type != ObjectType::Text) continue;
+        add(o.id, {"text.size", "text.depth", "text.letter_spacing", "text.line_spacing", "bevel.width", "bevel.depth"});
+        for (std::size_t i = 0; i < o.borders.size(); ++i) {
+            out.push_back(o.id + ".borders." + std::to_string(i) + ".width");
+        }
+    }
+    return out;
 }
 
 //---------------------------------------------------------------------
@@ -172,6 +213,56 @@ float apply_ease(Ease ease, float t, const std::array<float, 4>& bezier) {
     return t;
 }
 
+namespace {
+// 1 区間の 3 次ベジェ。x は区間の中で単調に増える前提 (ハンドルの x を区間に収めてあれば成り立つ)
+float bezier_segment(float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3, float t) {
+    const auto at = [](float p0, float p1, float p2, float p3, float s) {
+        const float u = 1.0f - s;
+        return u * u * u * p0 + 3.0f * u * u * s * p1 + 3.0f * u * s * s * p2 + s * s * s * p3;
+    };
+    if (x3 - x0 <= 1e-7f) return y3;
+    float lo = 0.0f, hi = 1.0f, s = (t - x0) / (x3 - x0);
+    for (int i = 0; i < 50; ++i) {
+        const float x = at(x0, x1, x2, x3, s);
+        if (std::abs(x - t) < 1e-7f) break;
+        if (x < t) lo = s;
+        else hi = s;
+        s = 0.5f * (lo + hi);
+    }
+    return at(y0, y1, y2, y3, s);
+}
+}  // namespace
+
+float bezier_curve(const std::array<float, 4>& ends, std::span<const CurvePoint> mids, float t) {
+    if (!std::isfinite(t)) t = 0.0f;
+    t = std::clamp(t, 0.0f, 1.0f);
+    if (mids.empty()) return cubic_bezier(ends[0], ends[1], ends[2], ends[3], t);
+    // 点の並び: (0,0) → 中継点 → (1,1)。中継点の x は前の点より右に収める
+    struct Anchor {
+        float x, y, in_x, in_y, out_x, out_y;
+    };
+    std::vector<Anchor> a;
+    a.reserve(mids.size() + 2);
+    a.push_back({0.0f, 0.0f, 0.0f, 0.0f, ends[0], ends[1]});
+    for (const CurvePoint& p : mids) {
+        const float x = std::clamp(std::isfinite(p.x) ? p.x : 0.5f, a.back().x, 1.0f);
+        a.push_back({x, p.y, p.in_x, p.in_y, p.out_x, p.out_y});
+    }
+    a.push_back({1.0f, 1.0f, ends[2], ends[3], 1.0f, 1.0f});
+    std::size_t i = 0;
+    while (i + 2 < a.size() && t > a[i + 1].x) ++i;
+    const Anchor& p = a[i];
+    const Anchor& q = a[i + 1];
+    const float x1 = std::clamp(p.out_x, p.x, q.x);
+    const float x2 = std::clamp(q.in_x, p.x, q.x);
+    return bezier_segment(p.x, p.y, x1, p.out_y, x2, q.in_y, q.x, q.y, t);
+}
+
+float apply_key_ease(const Key& key, float t) {
+    if (key.ease == Ease::Bezier && !key.curve.empty()) return bezier_curve(key.bezier, key.curve, t);
+    return apply_ease(key.ease, t, key.bezier);
+}
+
 bool sample_track(const Track& track, double time, std::vector<float>& out) {
     const std::vector<Key>& keys = track.keys;
     if (keys.empty()) return false;
@@ -189,7 +280,7 @@ bool sample_track(const Track& track, double time, std::vector<float>& out) {
     const Key& a = *(it - 1);
     const double span = b.t - a.t;
     const float u = span > 0.0 ? static_cast<float>((time - a.t) / span) : 1.0f;
-    const float e = apply_ease(a.ease, u, a.bezier);
+    const float e = apply_key_ease(a, u);
     out.resize(a.v.size());
     for (std::size_t i = 0; i < a.v.size(); ++i) {
         const float va = a.v[i];

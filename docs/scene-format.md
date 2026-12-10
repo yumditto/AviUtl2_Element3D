@@ -33,6 +33,7 @@
 - ライト: `color` `position` `direction` `intensity` `cone`
 - 質感: `base_color` `emission` `metallic` `roughness`
 - 環境: `environment.intensity` `environment.rotation`
+- 効果: `effects.exposure`、`effects.bloom.intensity` `effects.bloom.threshold` `effects.bloom.scatter`、`effects.glint.intensity` `effects.glint.threshold` `effects.glint.angle` `effects.glint.length` `effects.glint.spacing`
 
 ### イージング
 `linear` `hold` (次のキーまで変えない) `inQuad` `outQuad` `inOutQuad` `inCubic` `outCubic` `inOutCubic`

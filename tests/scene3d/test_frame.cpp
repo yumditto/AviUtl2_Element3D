@@ -140,3 +140,19 @@ TEST_CASE("描く値: 視点の向き (正面から見ると right = +x, down = 
     CHECK(b.down.y == doctest::Approx(1.0f));
     CHECK(b.forward.z == doctest::Approx(1.0f));
 }
+
+TEST_CASE("フレーム: レンズ (ドリーズーム) は注視点の面の大きさを保つ") {
+    const text3d::Vec3 target{10.0f, -20.0f, 0.0f};
+    const text3d::Vec3 eye{10.0f, -20.0f, -1000.0f};
+    for (const float to : {10.0f, 40.0f, 90.0f, 140.0f}) {
+        const text3d::Vec3 e2 = dolly_zoom_eye(eye, target, 40.0f, to);
+        const float before = text3d::focal_px_from_fov_y(1080.0f, 40.0f) / text3d::length(eye - target);
+        const float after = text3d::focal_px_from_fov_y(1080.0f, to) / text3d::length(e2 - target);
+        CHECK(after == doctest::Approx(before).epsilon(1e-4));
+        // 向きは変わらない
+        CHECK(e2.x == doctest::Approx(10.0f));
+        CHECK(e2.y == doctest::Approx(-20.0f));
+    }
+    // 広げると近づく
+    CHECK(text3d::length(dolly_zoom_eye(eye, target, 40.0f, 90.0f) - target) < 1000.0f);
+}
