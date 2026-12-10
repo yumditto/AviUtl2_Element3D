@@ -114,6 +114,7 @@ struct Camera {
     Vec3 position{0.0f, 0.0f, -1000.0f};
     Vec3 target{0.0f, 0.0f, 0.0f};
     float fov = 40.0f;        // 縦の画角 (度)
+    float roll = 0.0f;        // 傾き (度)。視線まわりに回す。正で画面の絵が時計回りに回る
     float focus = 1000.0f;    // ピントの距離
     float aperture = 0.0f;    // 絞り (ぼけの強さ)。0 なら被写界深度なし
 };

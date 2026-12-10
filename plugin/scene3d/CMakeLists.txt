@@ -3,6 +3,7 @@ scene3d_add_aux2(scene3d
   common.cpp
   editor.cpp
   glyph_factory.cpp
+  host_camera_module.cpp
   media_object.cpp
   plugin_main.cpp
   plugin_state.cpp

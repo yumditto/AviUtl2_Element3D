@@ -93,10 +93,18 @@ jobs:
             & $fxc.FullName /nologo /O3 /D DOF_MSAA=1 /E $e /T ps_5_0 /Fo "$env:RUNNER_TEMP\dof.$e.msaa.cso" "plugin/render/shaders/dof.hlsl"
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }
+      - name: 成果物をまとめる (プラグインとカメラ効果スクリプト)
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\scene3d-package"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Copy-Item build/plugin/scene3d/Release/scene3d.aux2 $dir
+          Copy-Item plugin/scene3d/scripts/*.cam2 $dir
+          Get-ChildItem $dir
       - name: 3Dシーン プラグインを成果物として保存
         uses: actions/upload-artifact@v4
         with:
           name: scene3d-aux2
-          path: build/plugin/scene3d/Release/scene3d.aux2
+          path: ${{ runner.temp }}/scene3d-package/
           if-no-files-found: error
           retention-days: 30

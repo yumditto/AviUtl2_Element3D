@@ -4,6 +4,7 @@
 //	1 つの汎用プラグイン (.aux2) の中で、次の 2 つを登録する (設計たたき台「エディタと本体プラグインの役割分担」)。
 //	  - メディアオブジェクト「3Dシーン」(register_filter_plugin): ダイアログの文字とシーンデータを描いて本体へ渡す
 //	  - ウィンドウ「3Dシーン エディタ」(register_window_client): シーンを編集してファイルに保存する
+//	  - スクリプトモジュール「scene3d」(register_script_module_name): 本体のカメラ制御の値を受け取る
 //	同じ DLL なので、エディタが編集中のシーンはメディアオブジェクトがメモリのまま読む (scene_store)。
 //----------------------------------------------------------------------------------
 #include "aviutl2_sdk.hpp"
@@ -13,6 +14,7 @@
 #include "common.hpp"
 #include "dwrite_glyph_source.hpp"
 #include "editor.hpp"
+#include "host_camera_module.hpp"
 #include "media_object.hpp"
 #include "plugin_state.hpp"
 #include "scene_renderer.hpp"
@@ -54,6 +56,11 @@ EXTERN_C __declspec(dllexport) COMMON_PLUGIN_TABLE* GetCommonPluginTable(void) {
 EXTERN_C __declspec(dllexport) void RegisterPlugin(HOST_APP_TABLE* host) {
     using namespace scene3d::plugin;
     host->register_filter_plugin(media_object_table());
+    if (host->register_script_module_name) {
+        host->register_script_module_name(host_camera_module_table(), kScriptModuleName);
+    } else {
+        log_warn(L"[scene3d] 本体が古く、スクリプトモジュールを登録できません (本体のカメラとの連携は使えません)");
+    }
     state().edit = host->create_edit_handle();
     editor_create(host);
     if (host->register_event_listener) {

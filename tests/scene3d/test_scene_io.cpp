@@ -283,3 +283,14 @@ TEST_CASE("シーン: 1 行に詰めて書いても読み戻せる") {
     CHECK(back.environment.file == s.environment.file);
     CHECK(write_scene(back) == write_scene(s));
 }
+
+TEST_CASE("シーン: カメラの傾きは 0 でなければ書き、読み戻せる") {
+    Scene s = make_default_scene(Settings{});
+    REQUIRE_FALSE(s.cameras.empty());
+    CHECK(write_scene(s).find("\"roll\"") == std::string::npos);
+    s.cameras[0].roll = 12.5f;
+    Scene back;
+    REQUIRE(parse_scene(write_scene(s), back).ok);
+    REQUIRE_FALSE(back.cameras.empty());
+    CHECK(back.cameras[0].roll == doctest::Approx(12.5f));
+}

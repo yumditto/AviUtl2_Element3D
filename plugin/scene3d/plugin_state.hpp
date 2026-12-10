@@ -9,6 +9,7 @@
 #include <cstdint>
 
 #include "scene3d/animation.hpp"
+#include "scene3d/host_camera.hpp"
 #include "scene3d/scene.hpp"
 #include "scene3d/shape.hpp"
 #include "scene3d/text_look.hpp"
@@ -48,6 +49,18 @@ void publish_text_look(OBJECT_HANDLE object, const TextLook& look);
 bool find_text_look(OBJECT_HANDLE object, TextLook& out, std::uint64_t& version);
 void forget_text_look(OBJECT_HANDLE object);
 
+// 本体のカメラから作ったカメラ (エディタの「本体のカメラで見る」用。比べられるように数だけ持つ)
+struct LinkedCamera {
+    bool valid = false;
+    float eye[3] = {};
+    float target[3] = {};
+    float fov = 40.0f;
+    float roll = 0.0f;
+    bool operator==(const LinkedCamera&) const = default;
+};
+LinkedCamera linked_camera_from(const Camera& c);
+void apply_linked_camera(const LinkedCamera& l, Camera& c);
+
 // メディアオブジェクトが最後に描いた時間 (エディタが本体のカーソルに合わせるため)
 inline constexpr std::size_t kControlCount = 4;
 struct ObjectTime {
@@ -61,10 +74,22 @@ struct ObjectTime {
     int frame_start = 0;         // 本体のシーン基準の、オブジェクトの開始・終了フレーム
     int frame_end = 0;
     int layer = 0;
+    // 本体のカメラ制御との連携
+    bool link_camera = false;    // ダイアログ「本体のカメラに合わせる」
+    int camera_mode = 0;         // 本体のカメラ制御の状態 (CAMERA_MODE: 0 = 対象外 / 1 = 対象 / 2 = 対象・編集用の視点)
+    LinkedCamera host_camera;    // 本体のカメラで描いたとき、そのカメラ
     bool operator==(const ObjectTime&) const = default;
 };
 void publish_object_time(OBJECT_HANDLE object, const ObjectTime& time);
 bool find_object_time(OBJECT_HANDLE object, ObjectTime& out, std::uint64_t& version);
+
+// 本体のカメラ (カメラ制御に付けたカメラ効果スクリプト「3Dシーンのカメラ」が、描くたびに知らせる)。
+// 同じ描画 (scene_id と rendering_id が同じ) の中で、カメラ制御の後に 3Dシーンのオブジェクトが読む
+inline constexpr wchar_t kScriptModuleName[] = L"scene3d";
+void publish_host_camera(int scene_id, std::int64_t rendering_id, const HostCamera& camera);
+bool find_host_camera(int scene_id, std::int64_t rendering_id, HostCamera& out);
+// スクリプトから一度でも知らせが来たか (来ていなければ、スクリプトを付けていない)
+bool host_camera_script_seen();
 
 // 「シーンデータ」の中身 → シーン。空なら文字を置かないシーン (大きさ等は fallback)。
 // 読めなければ error に理由を入れ、文字を置かないシーンを返す

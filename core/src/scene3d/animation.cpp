@@ -51,6 +51,7 @@ PropertyRef camera_property(Camera& c, std::string_view name) {
     if (name == "position") return vec3_ref(c.position);
     if (name == "target") return vec3_ref(c.target);
     if (name == "fov") return scalar_ref(c.fov);
+    if (name == "roll") return scalar_ref(c.roll);
     if (name == "focus") return scalar_ref(c.focus);
     if (name == "aperture") return scalar_ref(c.aperture);
     return {};
@@ -132,7 +133,7 @@ std::vector<std::string> list_properties(const Scene& scene) {
     add("environment", {"intensity", "rotation"});
     add("effects", {"exposure", "bloom.intensity", "bloom.threshold", "bloom.scatter", "glint.intensity",
                     "glint.threshold", "glint.angle", "glint.length", "glint.spacing"});
-    for (const Camera& c : scene.cameras) add(c.id, {"position", "target", "fov", "focus", "aperture"});
+    for (const Camera& c : scene.cameras) add(c.id, {"position", "target", "fov", "roll", "focus", "aperture"});
     for (const Light& l : scene.lights) add(l.id, {"color", "position", "direction", "intensity", "cone"});
     for (const Material& m : scene.materials) add(m.id, {"base_color", "emission", "metallic", "roughness"});
     for (const Object& o : scene.objects) {

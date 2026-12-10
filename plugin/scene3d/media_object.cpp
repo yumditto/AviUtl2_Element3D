@@ -12,6 +12,7 @@
 #include "glyph_factory.hpp"
 #include "plugin_state.hpp"
 #include "scene3d/animation.hpp"
+#include "scene3d/host_camera.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/shape.hpp"
 #include "scene3d/text_look.hpp"
@@ -55,6 +56,8 @@ auto control2_item = FILTER_ITEM_TRACK(L"コントロール2", 0.0, -10000.0, 10
 auto control3_item = FILTER_ITEM_TRACK(L"コントロール3", 0.0, -10000.0, 10000.0, 0.01);
 auto control4_item = FILTER_ITEM_TRACK(L"コントロール4", 0.0, -10000.0, 10000.0, 0.01);
 auto camera_item = FILTER_ITEM_STRING(L"カメラ", L"");
+// 本体のカメラ制御に「3Dシーンのカメラ」スクリプトを付けていれば、そのカメラで描く
+auto link_camera_item = FILTER_ITEM_CHECK(L"本体のカメラに合わせる", true);
 auto quality_item = FILTER_ITEM_SELECT(L"品質", static_cast<int>(QualityMode::Auto), quality_list);
 auto log_item = FILTER_ITEM_CHECK(L"ログ出力", false);
 FILTER_ITEM_DATA<InternalData> internal_item = {kItemInternal};
@@ -78,6 +81,7 @@ std::vector<void*> build_items() {
     append_text_items(items, hides);
     items.insert(items.end(), {&group_scene, &time_mode_item, &offset_item, &speed_item, &scene_time_item,
                                &control1_item, &control2_item, &control3_item, &control4_item, &camera_item,
+                               &link_camera_item,
                                &quality_item, &log_item, &group_scene_end, &scene_data_item, &internal_item});
     items.insert(items.end(), hides.begin(), hides.end());
     items.push_back(nullptr);
@@ -179,6 +183,8 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         Scene scene = compose_text_scene(evaluate(*base, t, std::span<const float>(controls.data(), control_count)), look);
         publish_text_look(video->object->handle, look);
         // エディタが本体のカーソルの時間を出せるように (前後のフレームを参照する描画・出力中は知らせない)
+        ObjectTime pending_ot;
+        bool publish_ot = false;
         if (!video->scene->is_reference_frame() && !(state().edit && state().edit->get_edit_state &&
                                                      state().edit->get_edit_state() == EDIT_HANDLE::EDIT_STATE_SAVE)) {
             ObjectTime ot;
@@ -194,7 +200,8 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
             ot.frame_start = video->object->frame_s;
             ot.frame_end = video->object->frame_e;
             ot.layer = video->object->layer;
-            publish_object_time(video->object->handle, ot);
+            publish_ot = true;
+            pending_ot = ot;
         }
         // 「カメラ」項目: id か名前で選ぶ (空ならシーンの既定)
         const std::string camera_name = to_utf8(camera_item.value ? camera_item.value : L"");
@@ -205,6 +212,46 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
                     break;
                 }
             }
+        }
+        // 本体のカメラ制御と連携: スクリプトが同じ描画の中で知らせたカメラがあれば、使うカメラをそれに置き換える
+        const int camera_mode = video->get_camera_mode ? static_cast<int>(video->get_camera_mode()) : 0;
+        HostCamera host_cam;
+        const bool use_host_camera =
+            link_camera_item.value && find_host_camera(video->scene->id, video->scene->rendering_id, host_cam);
+        LinkedCamera linked;
+        if (use_host_camera) {
+            if (scene.cameras.empty()) {
+                Camera c;
+                c.id = "host";
+                c.name = "本体のカメラ";
+                scene.cameras.push_back(c);
+                scene.active_camera = c.id;
+            }
+            Camera* active = nullptr;
+            for (Camera& c : scene.cameras) {
+                if (c.id == scene.active_camera) active = &c;
+            }
+            if (!active) active = &scene.cameras.front();
+            *active = camera_from_host(host_cam, static_cast<float>(std::max(video->scene->height, 1)), *active);
+            linked = linked_camera_from(*active);
+            if (camera_mode == static_cast<int>(CAMERA_MODE::ON)) {
+                log_once(inst,
+                         L"[scene3d] このオブジェクトがカメラ制御の対象になっているので、本体のカメラで 2 回写されます。"
+                         L"オブジェクトの「カメラ制御の対象」を外してください",
+                         true);
+            }
+        } else if (link_camera_item.value && camera_mode != static_cast<int>(CAMERA_MODE::OFF) &&
+                   !host_camera_script_seen()) {
+            log_once(inst,
+                     L"[scene3d] 本体のカメラに合わせるには、カメラ制御に「3Dシーンのカメラ」(カメラ効果) を付けてください",
+                     false);
+        }
+
+        if (publish_ot) {
+            pending_ot.link_camera = link_camera_item.value;
+            pending_ot.camera_mode = camera_mode;
+            pending_ot.host_camera = linked;
+            publish_object_time(video->object->handle, pending_ot);
         }
 
         const int width = std::clamp(scene.settings.width, 1, text3d::win::kMaxTextureSize);
@@ -252,6 +299,16 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
             if (report.meshes_converted > 0) line += format(L" 頂点=%d (%.1fms)", report.meshes_converted, report.convert_ms);
             if (parse_ms >= 0.0) line += format(L" シーンデータ=%.1fms", parse_ms);
             line += format(L" 合計=%.1fms rev=%llu", total_ms, static_cast<unsigned long long>(revision));
+            if (use_host_camera) {
+                // 本体のカメラの値 (上方向・傾き・d の意味を実機で確かめるため、そのまま出す)
+                line += format(L" 本体カメラ=視点(%.1f,%.1f,%.1f) 注視点(%.1f,%.1f,%.1f) 上(%.3f,%.3f,%.3f) rz=%.1f d=%.1f"
+                               L" → 画角%.1f 傾き%.1f mode=%d",
+                               host_cam.eye.x, host_cam.eye.y, host_cam.eye.z, host_cam.target.x, host_cam.target.y,
+                               host_cam.target.z, host_cam.up.x, host_cam.up.y, host_cam.up.z, host_cam.tilt,
+                               host_cam.screen_distance, linked.fov, linked.roll, camera_mode);
+            } else if (link_camera_item.value) {
+                line += format(L" 本体カメラ=なし mode=%d", camera_mode);
+            }
             if (report.render.shader_compile_ms >= 0.0) {
                 line += format(L" シェーダ待ち=%.1fms (コンパイル %.1fms)", report.render.shader_compile_ms,
                                report.render.shader_build_ms);

@@ -134,6 +134,7 @@ struct Editor {
     bool live_update = false;  // ドラッグ中も本体に反映
     bool wheel_lens = false;   // ホイール: false = カメラ位置 (近づく・離れる) / true = レンズ (画角)。Ctrl で逆
     bool lens_keep_size = true;  // 画角を変えても注視点の面の大きさを保つ (レンズ。視点を前後に動かす)
+    bool view_host_camera = false;  // 視点を本体のカメラにする (本体のカメラ制御と連携しているとき)
     bool block_context_menu = false;  // 右クリックで本体の窓のメニューを出さない (項目・視点・曲線の上)
     ImVec2 view_min{}, view_max{};    // 視点の区画 (窓の中の座標)。ここでの右クリックは本体のメニューに渡さない
     bool right_down_in_view = false;  // 右ボタンを視点の中で押した (外で離しても本体のメニューに渡さない)
@@ -346,6 +347,8 @@ void refresh_look() {
 }
 
 // 描くシーン: シーン (文字以外) + ダイアログの文字。まだ本体が描いていなければ文字なし
+bool showing_host_camera() { return g.view_host_camera && g.has_host_time && g.host_time.host_camera.valid; }
+
 void update_shown() {
     const Scene at = evaluate(g.scene, g.time, host_controls());
     if (g.has_look) {
@@ -354,6 +357,38 @@ void update_shown() {
         g.shown = at;
         std::erase_if(g.shown.objects, [](const Object& o) { return o.type == ObjectType::Text; });
     }
+    if (showing_host_camera()) {
+        // 本体が最後に描いたときのカメラで見る (本体のカーソルの時間のカメラ)
+        if (g.shown.cameras.empty()) {
+            Camera c;
+            c.id = "host";
+            g.shown.cameras.push_back(c);
+            g.shown.active_camera = c.id;
+        }
+        Camera* active = nullptr;
+        for (Camera& c : g.shown.cameras) {
+            if (c.id == g.shown.active_camera) active = &c;
+        }
+        if (!active) active = &g.shown.cameras.front();
+        apply_linked_camera(g.host_time.host_camera, *active);
+    }
+}
+
+// このオブジェクトを本体のカメラ制御の対象から外す (本体のカメラで 2 回写されないように。本体の Undo に積まれる)
+void clear_camera_target() {
+    EDIT_HANDLE* edit = state().edit;
+    if (!edit || !edit->call_edit_section_param || !g.object) return;
+    struct Param {
+        OBJECT_HANDLE object;
+        bool ok = false;
+    } p{g.object};
+    const bool called = edit->call_edit_section_param(&p, [](void* param, EDIT_SECTION* es) {
+        auto& q = *static_cast<Param*>(param);
+        if (!es->set_object_flag) return;
+        es->set_object_flag(q.object, OBJECT_FLAG_TYPE::ENABLE_CAMERA, false);
+        q.ok = true;
+    });
+    if (!called || !p.ok) g.status = L"カメラ制御の対象を外せません (再生・出力中?)";
 }
 
 // ダイアログの選択項目を書き換える (本体の Undo に積まれ、オブジェクトが描き直される)
@@ -863,6 +898,33 @@ void draw_text_inspector() {
     ImGui::TextDisabled("ここで変えると本体のダイアログも変わります (本体の「元に戻す」で戻せます)");
 }
 
+// 本体のカメラ制御との連携の状態
+void draw_host_camera_section() {
+    ImGui::SeparatorText("本体のカメラ制御");
+    if (!g.has_host_time) {
+        ImGui::TextDisabled("本体がまだこのオブジェクトを描いていません");
+        return;
+    }
+    const ObjectTime& h = g.host_time;
+    if (!h.link_camera) {
+        ImGui::TextDisabled("ダイアログの「本体のカメラに合わせる」がオフです");
+    } else if (h.host_camera.valid) {
+        ImGui::TextUnformatted("本体のカメラで描いています");
+        ImGui::TextDisabled("本体の画角 %.1f 度・傾き %.1f 度", static_cast<double>(h.host_camera.fov),
+                            static_cast<double>(h.host_camera.roll));
+    } else {
+        ImGui::TextWrapped("本体のカメラに合わせるには、カメラ制御に「3Dシーンのカメラ」(カメラ効果) を付けてください");
+    }
+    ImGui::BeginDisabled(!h.host_camera.valid);
+    if (ImGui::Checkbox("視点を本体のカメラにする", &g.view_host_camera)) g.view_dirty = true;
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("本体のカーソルの時間のカメラで見ます。その間はマウスでカメラを動かせません");
+    if (h.host_camera.valid && h.camera_mode == static_cast<int>(CAMERA_MODE::ON)) {
+        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "このオブジェクトがカメラ制御の対象なので、2 回写されます");
+        if (ImGui::Button("カメラ制御の対象から外す")) later([] { clear_camera_target(); });
+    }
+}
+
 void draw_camera_inspector() {
     Camera* c = edit_camera();
     if (!c) {
@@ -888,6 +950,8 @@ void draw_camera_inspector() {
     }
     ImGui::SetItemTooltip(g.lens_keep_size ? "大きくすると広角 (遠近が強い)。注視点の大きさは保ちます (カメラ位置が前後に動きます)"
                                            : "大きくすると広角。カメラ位置はそのままなので、絵が小さくなります");
+    drag_float_key("傾き (度)", &c->roll, 0.1f, -180.0f, 180.0f, "%.1f", id + ".roll");
+    ImGui::SetItemTooltip("視線のまわりに回します。正で絵が時計回りに回ります");
     key_space();
     ImGui::Checkbox("画角を変えても大きさを保つ (レンズ)", &g.lens_keep_size);
     key_space();
@@ -903,10 +967,12 @@ void draw_camera_inspector() {
     drag_float("絞り", &c->aperture, 0.01f, 0.0f, 100.0f, "%.2f");
     ImGui::EndDisabled();
     ImGui::SetItemTooltip("被写界深度は S3 で使えるようにします");
+    draw_host_camera_section();
     if (ImGui::Button("正面に戻す")) {
         c->target = {0.0f, 0.0f, 0.0f};
         c->position = {0.0f, 0.0f, -1000.0f};
         c->fov = 40.0f;
+        c->roll = 0.0f;
         track(true);
     }
     ImGui::TextDisabled("視点の上で: 右ドラッグ=回り込み / 中ドラッグか Shift+右ドラッグ=平行移動 / ホイール=上で選んだ動き (Ctrl で逆)");
@@ -1118,7 +1184,7 @@ std::string property_label(const Scene& s, const std::string& target) {
         const char* label;
     };
     static const Name kNames[] = {
-        {"position", "位置"}, {"target", "注視点"}, {"fov", "画角"}, {"focus", "ピントの距離"}, {"aperture", "絞り"},
+        {"position", "位置"}, {"target", "注視点"}, {"fov", "画角"}, {"roll", "傾き"}, {"focus", "ピントの距離"}, {"aperture", "絞り"},
         {"color", "色"}, {"direction", "向き"}, {"intensity", "強さ"}, {"cone", "広がり"}, {"rotation", "回転"},
         {"scale", "拡大率"}, {"base_color", "色"}, {"emission", "発光"}, {"metallic", "金属感"},
         {"roughness", "粗さ"}, {"exposure", "露出"}, {"bloom.intensity", "ブルームの強さ"},
@@ -1273,6 +1339,13 @@ void handle_view_mouse(ImVec2 size) {
     ImGuiIO& io = ImGui::GetIO();
     Camera* cam = edit_camera();
     if (!cam) return;
+    if (showing_host_camera()) {
+        // 本体のカメラで見ている間は、エディタのカメラを動かさない
+        if (ImGui::IsItemHovered() && (ImGui::IsMouseClicked(ImGuiMouseButton_Right) || io.MouseWheel != 0.0f)) {
+            g.status = L"本体のカメラで見ています (カメラを動かすには「視点を本体のカメラにする」を外してください)";
+        }
+        return;
+    }
     const float scene_h = static_cast<float>(std::max(g.scene.settings.height, 1));
     // 視点の 1px が、注視点の距離で何単位か (出力の焦点距離 × 表示の倍率)
     const float focal_view = text3d::focal_px_from_fov_y(scene_h, std::clamp(cam->fov, 1.0f, 170.0f)) * (size.y / scene_h);
