@@ -1,0 +1,8 @@
+--information:3Dシーン: 本体のカメラを「3Dシーン」オブジェクトに渡します (カメラ制御のカメラ効果に付けます)
+-- 使い方: カメラ制御オブジェクトにこのカメラ効果を付けます。手ぶれなど他のカメラ効果より下 (後) に置くと、
+-- それらを通った後のカメラが渡ります。「3Dシーン」オブジェクトはカメラ制御の対象から外してください
+-- (対象のままだと、本体がもう一度カメラで写すので二重になります)。
+local ok, m = pcall(obj.module, "scene3d")
+if ok and m and m.set_camera then
+	m.set_camera(obj.scene_id, obj.getinfo("rendering_id"), obj.getoption("camera_param"))
+end

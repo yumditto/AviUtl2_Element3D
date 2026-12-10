@@ -24,6 +24,7 @@ FrameCamera make_frame_camera(const Camera* camera, float width, float height, f
     text3d::Camera cam;
     cam.eye = c.position;
     cam.target = c.target;
+    cam.roll_deg = std::isfinite(c.roll) ? c.roll : 0.0f;
     // 視点と注視点が同じだと向きが決まらないので、少し手前に引く
     if (text3d::length(cam.target - cam.eye) < 1e-3f) cam.eye = cam.target + text3d::Vec3{0.0f, 0.0f, -1.0f};
     const float fov = std::clamp(std::isfinite(c.fov) ? c.fov : 40.0f, 1.0f, 170.0f);

@@ -1,5 +1,7 @@
 #include "plugin_state.hpp"
 
+#include <array>
+#include <atomic>
 #include <cmath>
 #include <map>
 #include <mutex>
@@ -87,6 +89,69 @@ bool find_object_time(OBJECT_HANDLE object, ObjectTime& out, std::uint64_t& vers
     version = it->second.version;
     return true;
 }
+
+LinkedCamera linked_camera_from(const Camera& c) {
+    LinkedCamera l;
+    l.valid = true;
+    l.eye[0] = c.position.x;
+    l.eye[1] = c.position.y;
+    l.eye[2] = c.position.z;
+    l.target[0] = c.target.x;
+    l.target[1] = c.target.y;
+    l.target[2] = c.target.z;
+    l.fov = c.fov;
+    l.roll = c.roll;
+    return l;
+}
+
+void apply_linked_camera(const LinkedCamera& l, Camera& c) {
+    if (!l.valid) return;
+    c.position = {l.eye[0], l.eye[1], l.eye[2]};
+    c.target = {l.target[0], l.target[1], l.target[2]};
+    c.fov = l.fov;
+    c.roll = l.roll;
+}
+
+namespace {
+struct HostCameraEntry {
+    int scene_id = 0;
+    std::int64_t rendering_id = -1;
+    HostCamera camera;
+};
+// 最近の描画の分だけ持つ (描画は順に進むので、古いものは要らない)
+constexpr std::size_t kHostCameraSlots = 64;
+std::mutex g_camera_mutex;
+std::array<HostCameraEntry, kHostCameraSlots> g_cameras;
+std::size_t g_camera_next = 0;
+std::atomic<bool> g_camera_seen{false};
+}  // namespace
+
+void publish_host_camera(int scene_id, std::int64_t rendering_id, const HostCamera& camera) {
+    g_camera_seen = true;
+    const std::lock_guard lock(g_camera_mutex);
+    // 同じ描画で 2 回来たら (カメラ効果を 2 つ付けたなど) 後のもので上書きする
+    for (HostCameraEntry& e : g_cameras) {
+        if (e.rendering_id == rendering_id && e.scene_id == scene_id) {
+            e.camera = camera;
+            return;
+        }
+    }
+    g_cameras[g_camera_next] = HostCameraEntry{scene_id, rendering_id, camera};
+    g_camera_next = (g_camera_next + 1) % kHostCameraSlots;
+}
+
+bool find_host_camera(int scene_id, std::int64_t rendering_id, HostCamera& out) {
+    const std::lock_guard lock(g_camera_mutex);
+    for (const HostCameraEntry& e : g_cameras) {
+        if (e.rendering_id == rendering_id && e.scene_id == scene_id) {
+            out = e.camera;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool host_camera_script_seen() { return g_camera_seen; }
 
 Scene scene_from_item_data(const char* data, const Settings& fallback, std::string& error) {
     error.clear();
