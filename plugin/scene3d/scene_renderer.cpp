@@ -108,6 +108,25 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     p.glint.angle_deg = fx.glint.angle;
     p.glint.length = std::clamp(fx.glint.length, 0.0f, 0.5f);
     p.glint.spacing = std::clamp(fx.glint.spacing, 0.0f, 0.12f);
+    // すき間の陰り (半径はシーンの単位なので、描く大きさによらない)
+    p.ao.strength = std::isfinite(fx.ao.strength) ? std::clamp(fx.ao.strength, 0.0f, 1.0f) : 0.0f;
+    p.ao.radius = std::isfinite(fx.ao.radius) ? std::clamp(fx.ao.radius, 1.0f, 1000.0f) : 24.0f;
+    // 影: 距離・ぼかしは出力の px なので、エディタの表示の大きさに合わせて縮める
+    const DropShadow& sh = fx.shadow;
+    p.shadow.opacity = std::isfinite(sh.opacity) ? std::clamp(sh.opacity, 0.0f, 1.0f) : 0.0f;
+    p.shadow.color = {std::clamp(sh.color.x, 0.0f, 1.0f), std::clamp(sh.color.y, 0.0f, 1.0f),
+                      std::clamp(sh.color.z, 0.0f, 1.0f)};
+    p.shadow.distance = std::max(std::isfinite(sh.distance) ? sh.distance : 0.0f, 0.0f) * view_scale;
+    p.shadow.angle_deg = std::isfinite(sh.angle) ? sh.angle : 45.0f;
+    p.shadow.blur = std::max(std::isfinite(sh.blur) ? sh.blur : 0.0f, 0.0f) * view_scale;
+    // 被写界深度: ぼけの半径は出力の px (エディタは縮める)。ピントの距離は make_frame_camera が決める
+    if (const Camera* c = active_camera(scene)) {
+        const float blur = std::isfinite(c->aperture) ? std::clamp(c->aperture, 0.0f, text3d::kDofMaxBlur) : 0.0f;
+        p.dof.blur = blur * view_scale;
+        p.dof.focus_offset = 0.0f;
+        p.dof.focus_range = std::isfinite(c->focus_range) ? std::max(c->focus_range, 0.0f) : 20.0f;
+        p.dof.falloff = std::isfinite(c->focus_falloff) ? std::max(c->focus_falloff, 0.0f) : 200.0f;
+    }
     p.msaa = input.quality.msaa;
     p.ssaa = ssaa;
     p.guard = input.guard;

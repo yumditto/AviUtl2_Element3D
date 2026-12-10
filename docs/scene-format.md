@@ -19,9 +19,10 @@
 | `settings` | `width` `height` `fps` `duration` (秒) |
 | `materials[]` | `id` `name` `preset` (`gold` `silver` `copper` `chrome` `redMetal` `blueMetal` `greenMetal` `pinkGold` `whitePlastic` `blackPlastic` `crystal` `diamond`) `base_color` `metallic` `roughness` `emission`。`preset` の値から始め、書かれた値で上書き |
 | `objects[]` | `id` `name` `type` (`empty` / `text`) `parent` `visible` `transform` {`position` `rotation` `scale`}。文字は `text` {`string` `font` `size` `depth` `letter_spacing` `line_spacing` `align`} `bevel` {`profile` `width` `depth` `segments` `sides` `quality` `notch` (`round` くびれを円弧 / `sharp` 角)} `borders[]` {`width` `material`} `materials` {`front` `bevel` `side` `back`} |
-| `cameras[]` / `active_camera` | `id` `name` `position` `target` `fov` (縦・度) `roll` (傾き・度。0 なら書かない) `focus` `aperture`。`active_camera` が空なら先頭 |
+| `cameras[]` / `active_camera` | `id` `name` `position` `target` `fov` (縦・度) `roll` (傾き・度。0 なら書かない) `focus` (ピントの距離。0 以下なら注視点) `aperture` (ぼけの強さ = 一番ぼけた所の半径、出力の px) `focus_range` `focus_falloff`。`active_camera` が空なら先頭 |
 | `lights[]` | `id` `name` `type` (`directional` `point` `spot`) `color` `intensity` `position` `direction` `cone` |
 | `environment` | `preset` (`studio` `warm` `neon` `sky` `dark`) `file` (シーンからの相対パス) `intensity` `rotation` |
+| `effects` | `exposure` `bloom` {`intensity` `threshold` `scatter`} `glint` {`intensity` `threshold` `rays` `angle` `length` `spacing`} `ao` (すき間の陰り) {`strength` 0〜1 `radius`} `shadow` (影) {`opacity` 0〜1 `color` (表示の色) `distance` `angle` `blur` (出力の px)} |
 | `render` | `preview` / `final` それぞれ {`msaa` `ssaa`} |
 | `animation[]` | `target` (`"<id>.<プロパティ>"`) `keys[]` {`t` (秒) `v` (値の配列。1 次元なら数でもよい) `ease` `bezier` [x1, y1, x2, y2]} |
 | `controls[]` | `id` `name` `default` `min` `max` `bindings[]` {`target` `index` `scale` `offset`}。本体の「コントロール1〜4」に順に対応 |
@@ -29,11 +30,11 @@
 ### アニメできるプロパティ
 - オブジェクト: `position` `rotation` `scale`、文字は `text.size` `text.depth` `text.letter_spacing` `text.line_spacing`
   `bevel.width` `bevel.depth` `borders.<番号>.width` (この 7 つは形を作り直すので「重い」)
-- カメラ: `position` `target` `fov` `roll` `focus` `aperture`
+- カメラ: `position` `target` `fov` `roll` `focus` `aperture` `focus_range` `focus_falloff`
 - ライト: `color` `position` `direction` `intensity` `cone`
 - 質感: `base_color` `emission` `metallic` `roughness`
 - 環境: `environment.intensity` `environment.rotation`
-- 効果: `effects.exposure`、`effects.bloom.intensity` `effects.bloom.threshold` `effects.bloom.scatter`、`effects.glint.intensity` `effects.glint.threshold` `effects.glint.angle` `effects.glint.length` `effects.glint.spacing`
+- 効果: `effects.exposure`、`effects.bloom.intensity` `effects.bloom.threshold` `effects.bloom.scatter`、`effects.glint.intensity` `effects.glint.threshold` `effects.glint.angle` `effects.glint.length` `effects.glint.spacing`、`effects.ao.strength` `effects.ao.radius`、`effects.shadow.opacity` `effects.shadow.color` `effects.shadow.distance` `effects.shadow.angle` `effects.shadow.blur`
 
 ### イージング
 `linear` `hold` (次のキーまで変えない) `inQuad` `outQuad` `inOutQuad` `inCubic` `outCubic` `inOutCubic`

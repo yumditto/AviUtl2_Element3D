@@ -115,8 +115,11 @@ struct Camera {
     Vec3 target{0.0f, 0.0f, 0.0f};
     float fov = 40.0f;        // 縦の画角 (度)
     float roll = 0.0f;        // 傾き (度)。視線まわりに回す。正で画面の絵が時計回りに回る
-    float focus = 1000.0f;    // ピントの距離
-    float aperture = 0.0f;    // 絞り (ぼけの強さ)。0 なら被写界深度なし
+    // 被写界深度 (text3d の DofParams の値)
+    float focus = 0.0f;       // ピントの距離 (視点から)。0 以下なら注視点までの距離
+    float aperture = 0.0f;    // ぼけの強さ: 一番ぼけた所のぼけの半径 (出力の px、〜200)。0 なら被写界深度なし
+    float focus_range = 20.0f;    // ピントが合っている奥行きの幅。この中はぼけない
+    float focus_falloff = 200.0f; // ピントの範囲の端から、ぼけきるまでの奥行き。0 なら範囲の外はすぐぼける
 };
 
 enum class LightType { Directional, Point, Spot };
@@ -154,10 +157,25 @@ struct Glint {
     float length = 0.1f;     // 画像の高さに対する割合
     float spacing = 0.05f;   // 画像の高さに対する割合。0 なら間引かない
 };
+// すき間の陰り (text3d の AoParams)。文字の付け根・縁取りのすき間を暗くする
+struct AmbientOcclusion {
+    float strength = 0.0f;  // 0〜1。0 ならなし
+    float radius = 24.0f;   // 調べる範囲 (シーンの単位)
+};
+// 影 (text3d の DropShadowParams)。描いた絵の形の影を後ろにずらして重ねる
+struct DropShadow {
+    float opacity = 0.0f;              // 濃さ 0〜1。0 ならなし
+    Vec3 color{0.0f, 0.0f, 0.0f};      // 表示の色 (sRGB 0〜1)
+    float distance = 12.0f;            // ずらす距離 (出力の px)
+    float angle = 45.0f;               // ずらす向き (度)。0 = 右、90 = 下
+    float blur = 8.0f;                 // ぼかし (出力の px)
+};
 struct Effects {
     float exposure = 1.0f;
     Bloom bloom;
     Glint glint;
+    AmbientOcclusion ao;
+    DropShadow shadow;
 };
 
 // 描画の品質。プレビュー用と出力用の 2 組を持つ (効果の細かい設定は S3 で足す)

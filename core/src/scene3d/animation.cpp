@@ -54,6 +54,8 @@ PropertyRef camera_property(Camera& c, std::string_view name) {
     if (name == "roll") return scalar_ref(c.roll);
     if (name == "focus") return scalar_ref(c.focus);
     if (name == "aperture") return scalar_ref(c.aperture);
+    if (name == "focus_range") return scalar_ref(c.focus_range);
+    if (name == "focus_falloff") return scalar_ref(c.focus_falloff);
     return {};
 }
 
@@ -84,6 +86,13 @@ PropertyRef effects_property(Effects& fx, std::string_view name) {
     if (name == "glint.angle") return scalar_ref(fx.glint.angle);
     if (name == "glint.length") return scalar_ref(fx.glint.length);
     if (name == "glint.spacing") return scalar_ref(fx.glint.spacing);
+    if (name == "ao.strength") return scalar_ref(fx.ao.strength);
+    if (name == "ao.radius") return scalar_ref(fx.ao.radius);
+    if (name == "shadow.opacity") return scalar_ref(fx.shadow.opacity);
+    if (name == "shadow.color") return vec3_ref(fx.shadow.color);
+    if (name == "shadow.distance") return scalar_ref(fx.shadow.distance);
+    if (name == "shadow.angle") return scalar_ref(fx.shadow.angle);
+    if (name == "shadow.blur") return scalar_ref(fx.shadow.blur);
     return {};
 }
 
@@ -132,8 +141,9 @@ std::vector<std::string> list_properties(const Scene& scene) {
     };
     add("environment", {"intensity", "rotation"});
     add("effects", {"exposure", "bloom.intensity", "bloom.threshold", "bloom.scatter", "glint.intensity",
-                    "glint.threshold", "glint.angle", "glint.length", "glint.spacing"});
-    for (const Camera& c : scene.cameras) add(c.id, {"position", "target", "fov", "roll", "focus", "aperture"});
+                    "glint.threshold", "glint.angle", "glint.length", "glint.spacing", "ao.strength", "ao.radius",
+                    "shadow.opacity", "shadow.color", "shadow.distance", "shadow.angle", "shadow.blur"});
+    for (const Camera& c : scene.cameras) add(c.id, {"position", "target", "fov", "roll", "focus", "aperture", "focus_range", "focus_falloff"});
     for (const Light& l : scene.lights) add(l.id, {"color", "position", "direction", "intensity", "cone"});
     for (const Material& m : scene.materials) add(m.id, {"base_color", "emission", "metallic", "roughness"});
     for (const Object& o : scene.objects) {
