@@ -108,12 +108,18 @@ struct Editor {
     std::uint64_t host_time_version = 0;
     bool scrubbing = false;    // タイムラインで時間をドラッグ中 (本体からの時間で上書きしない)
     bool seek_pending = false;  // 本体のカーソルを動かす
+    // エディタだけの再生 (本体は動かさない。止めたときに本体のカーソルを合わせる)
+    bool playing = false;
+    std::chrono::steady_clock::time_point play_wall{};
+    double play_from = 0.0;
     std::chrono::steady_clock::time_point last_seek{};
 
     // タイムラインで選んでいるキー
     std::string key_target;
     int key_index = -1;
     bool key_dragging = false;
+    bool curve_open = false;  // 「イージングの曲線」の窓
+    int curve_drag = -1;      // 曲線の窓でドラッグ中の点 (curve_point_pos の番号)
 
     // ダイアログの文字 (メディアオブジェクトが最後に描いた値)
     TextLook look;
@@ -126,6 +132,7 @@ struct Editor {
     bool wheel_pending = false;
     std::chrono::steady_clock::time_point wheel_deadline{};
     bool live_update = false;  // ドラッグ中も本体に反映
+    bool wheel_zoom = false;   // ホイール: false = 近づく・離れる (視点を動かす) / true = ズーム (レンズ)。Ctrl で逆
     std::chrono::steady_clock::time_point last_live{};
     bool interacting = false;
 
@@ -201,7 +208,7 @@ void refresh_host_time() {
     g.host_time = t;
     g.host_time_version = version;
     g.has_host_time = true;
-    if (!g.scrubbing && !g.seek_pending) g.time = t.scene_time;
+    if (!g.scrubbing && !g.seek_pending && !g.playing) g.time = t.scene_time;
     g.view_dirty = true;
 }
 
@@ -302,6 +309,7 @@ void close_document() {
     g.has_host_time = false;
     g.host_time_version = 0;
     g.time = 0.0;
+    g.playing = false;
     g.key_target.clear();
     g.key_index = -1;
     g.view_dirty = true;
@@ -870,6 +878,13 @@ void draw_camera_inspector() {
     drag_vec3_key("位置", &c->position, 1.0f, id + ".position");
     drag_vec3_key("注視点", &c->target, 1.0f, id + ".target");
     drag_float_key("画角 (縦、度)", &c->fov, 0.1f, 1.0f, 170.0f, "%.1f", id + ".fov");
+    drag_float_key("ズーム (%)", &c->zoom, 0.5f, 1.0f, 100000.0f, "%.1f", id + ".zoom");
+    ImGui::SetItemTooltip("レンズの拡大。視点の位置は変えずに、絵を大きく・小さくします (100%% = 画角どおり)");
+    key_space();
+    int wheel = g.wheel_zoom ? 1 : 0;
+    const char* const wheel_names[] = {"近づく・離れる", "ズーム (レンズ)"};
+    if (ImGui::Combo("ホイール", &wheel, wheel_names, 2)) g.wheel_zoom = wheel == 1;
+    ImGui::SetItemTooltip("視点の上でホイールを回したときの動き。Ctrl を押しながら回すと、もう一方になります");
     ImGui::BeginDisabled();
     key_space();
     drag_float("ピントの距離", &c->focus, 1.0f, 0.0f, 100000.0f);
@@ -881,9 +896,10 @@ void draw_camera_inspector() {
         c->target = {0.0f, 0.0f, 0.0f};
         c->position = {0.0f, 0.0f, -1000.0f};
         c->fov = 40.0f;
+        c->zoom = 100.0f;
         track(true);
     }
-    ImGui::TextDisabled("視点の上で: 左ドラッグ=回り込み / 右・中ドラッグ=平行移動 / ホイール=近づく");
+    ImGui::TextDisabled("視点の上で: 左ドラッグ=回り込み / 右・中ドラッグ=平行移動 / ホイール=上で選んだ動き (Ctrl で逆)");
 }
 
 // キーライト = 最初の平行光源 (描画もこれだけ使う)。create なら無いとき作る
@@ -1231,7 +1247,9 @@ void handle_view_mouse(ImVec2 size) {
     if (!cam) return;
     const float scene_h = static_cast<float>(std::max(g.scene.settings.height, 1));
     // 視点の 1px が、注視点の距離で何単位か (出力の焦点距離 × 表示の倍率)
-    const float focal_view = text3d::focal_px_from_fov_y(scene_h, std::clamp(cam->fov, 1.0f, 170.0f)) * (size.y / scene_h);
+    const float zoom = std::clamp(std::isfinite(cam->zoom) ? cam->zoom : 100.0f, 1.0f, 100000.0f) / 100.0f;
+    const float focal_view =
+        text3d::focal_px_from_fov_y(scene_h, std::clamp(cam->fov, 1.0f, 170.0f)) * (size.y / scene_h) * zoom;
 
     if (ImGui::IsItemActive() && (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f)) {
         const float dx = io.MouseDelta.x, dy = io.MouseDelta.y;
@@ -1262,11 +1280,16 @@ void handle_view_mouse(ImVec2 size) {
         g.pending_commit = true;
     }
     if (ImGui::IsItemHovered() && io.MouseWheel != 0.0f) {
-        const Vec3 d = cam->position - cam->target;
-        const float scale = std::pow(0.9f, io.MouseWheel);
-        const float len = std::clamp(text3d::length(d) * scale, 10.0f, 1.0e6f);
-        const float cur = text3d::length(d);
-        if (cur > 0.0f) cam->position = cam->target + d * (len / cur);
+        if (g.wheel_zoom != io.KeyCtrl) {
+            // ズーム (レンズ): 視点は動かさず、焦点距離を変える
+            cam->zoom = std::clamp(cam->zoom * std::pow(1.1f, io.MouseWheel), 1.0f, 100000.0f);
+        } else {
+            const Vec3 d = cam->position - cam->target;
+            const float scale = std::pow(0.9f, io.MouseWheel);
+            const float len = std::clamp(text3d::length(d) * scale, 10.0f, 1.0e6f);
+            const float cur = text3d::length(d);
+            if (cur > 0.0f) cam->position = cam->target + d * (len / cur);
+        }
         g.view_dirty = true;
         g.edited = true;
         g.wheel_pending = true;
@@ -1355,10 +1378,56 @@ void seek_host() {
 }
 
 void set_time(double t) {
+    g.playing = false;
     g.time = snap_time(t);
     g.seek_pending = true;
     g.view_dirty = true;
     g.request_shapes = true;
+}
+
+// 再生の長さ: 「設定」の長さ (0 ならキーの最後まで)
+double play_length() {
+    double len = g.scene.settings.duration;
+    if (len <= 0.0) {
+        for (const Track& t : g.scene.animation) {
+            if (!t.keys.empty()) len = std::max(len, t.keys.back().t);
+        }
+    }
+    return len;
+}
+
+void start_playback() {
+    if (play_length() <= 0.0) return;
+    g.playing = true;
+    g.play_from = g.time >= play_length() - 0.5 / edit_fps() ? 0.0 : g.time;
+    g.play_wall = std::chrono::steady_clock::now();
+    request_frame();
+}
+
+void stop_playback() {
+    if (!g.playing) return;
+    g.playing = false;
+    g.time = snap_time(g.time);
+    g.seek_pending = true;  // 止めた所へ本体のカーソルを合わせる
+    g.view_dirty = true;
+    request_frame();
+}
+
+// 再生中: 実時間で進め、長さの終わりで先頭に戻る
+void advance_playback() {
+    if (!g.playing) return;
+    const double len = play_length();
+    if (len <= 0.0) {
+        stop_playback();
+        return;
+    }
+    const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - g.play_wall).count();
+    const double t = std::fmod(g.play_from + elapsed, len);
+    const double snapped = snap_time(t);
+    if (snapped != g.time) {
+        g.time = snapped;
+        g.view_dirty = true;
+    }
 }
 
 double timeline_length() {
@@ -1386,21 +1455,14 @@ void draw_key_panel() {
     int ease = std::clamp(static_cast<int>(k.ease), 0, static_cast<int>(Ease::Count) - 1);
     if (ImGui::Combo("##ease", &ease, kEaseNames, static_cast<int>(Ease::Count))) {
         k.ease = static_cast<Ease>(ease);
+        if (k.ease == Ease::Bezier) g.curve_open = true;
         g.view_dirty = true;
         g.pending_commit = true;
     }
     ImGui::SetItemTooltip(last ? "最後のキーです (イージングは次のキーまでの動き方)" : "このキーから次のキーまでの動き方");
     if (k.ease == Ease::Bezier) {
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14.0f);
-        const bool c = ImGui::DragFloat4("##bezier", k.bezier.data(), 0.01f, -1.0f, 2.0f, "%.2f");
-        if (c) {
-            k.bezier[0] = std::clamp(k.bezier[0], 0.0f, 1.0f);
-            k.bezier[2] = std::clamp(k.bezier[2], 0.0f, 1.0f);
-            g.view_dirty = true;
-        }
-        if (ImGui::IsItemDeactivatedAfterEdit()) g.pending_commit = true;
-        ImGui::SetItemTooltip("CSS の cubic-bezier と同じ (x1, y1, x2, y2)");
+        if (ImGui::SmallButton("曲線を編集")) g.curve_open = true;
     }
     // 動き方の形を小さく描く
     ImGui::SameLine();
@@ -1412,7 +1474,7 @@ void draw_key_panel() {
     ImVec2 prev = p0;
     for (int i = 0; i <= 24; ++i) {
         const float u = static_cast<float>(i) / 24.0f;
-        const float v = apply_ease(last ? Ease::Linear : k.ease, u, k.bezier);
+        const float v = last ? u : apply_key_ease(k, u);
         const ImVec2 q(p0.x + u * h * 1.6f, p0.y + h - std::clamp(v, -0.2f, 1.2f) * h * 0.8f - h * 0.1f);
         if (i > 0) dl->AddLine(prev, q, IM_COL32(255, 200, 60, 255), 1.5f);
         prev = q;
@@ -1433,7 +1495,16 @@ void draw_timeline() {
     const float dpi = style.FontScaleDpi;
     const double fps = edit_fps();
 
-    // 上の行: 前・次のキー、今の時間、選んだキーの設定
+    // 上の行: 再生、前・次のキー、今の時間、選んだキーの設定
+    if (ImGui::Button(g.playing ? "停止" : "再生")) {
+        if (g.playing) {
+            stop_playback();
+        } else {
+            start_playback();
+        }
+    }
+    ImGui::SetItemTooltip("エディタの中だけで再生します (スペースキー)。止めた所へ本体のカーソルを合わせます");
+    ImGui::SameLine();
     if (ImGui::ArrowButton("##prev", ImGuiDir_Left)) {
         if (const auto t = previous_key_time(g.scene, g.time, key_tolerance())) set_time(*t);
     }
@@ -1466,6 +1537,7 @@ void draw_timeline() {
     ImGui::SetCursorScreenPos(ImVec2(area_x0, origin.y));
     ImGui::InvisibleButton("##ruler", ImVec2(area_w, ruler_h));
     if (ImGui::IsItemActive()) {
+        g.playing = false;
         g.scrubbing = true;
         const double t = snap_time(t_of(ImGui::GetIO().MousePos.x));
         if (t != g.time) set_time(t);
@@ -1557,6 +1629,7 @@ void draw_timeline() {
                 for (int e = 0; e < static_cast<int>(Ease::Count) && !changed_keys; ++e) {
                     if (ImGui::Selectable(kEaseNames[e], static_cast<int>(tr.keys[k].ease) == e)) {
                         tr.keys[k].ease = static_cast<Ease>(e);
+                        if (tr.keys[k].ease == Ease::Bezier) g.curve_open = true;
                         g.view_dirty = true;
                         g.pending_commit = true;
                     }
@@ -1614,6 +1687,255 @@ void draw_timeline() {
     ImGui::EndChild();
     const float x = x_of(g.time);
     dl->AddLine(ImVec2(x, origin.y), ImVec2(x, origin.y + ruler_h), IM_COL32(255, 80, 80, 255), 2.0f);
+}
+
+//---------------------------------------------------------------------
+//	画面: イージングの曲線 (ベジェ曲線をグラフで編集する窓)
+//---------------------------------------------------------------------
+// 曲線の点の番号: 0 = 始点から出るハンドル、1 = 終点に入るハンドル、
+// 2 + 3i = 中継点 i、3 + 3i = その入るハンドル、4 + 3i = その出るハンドル
+ImVec2 curve_point_pos(const Key& k, int id) {
+    if (id == 0) return ImVec2(k.bezier[0], k.bezier[1]);
+    if (id == 1) return ImVec2(k.bezier[2], k.bezier[3]);
+    const CurvePoint& p = k.curve[static_cast<std::size_t>((id - 2) / 3)];
+    switch ((id - 2) % 3) {
+        case 0: return ImVec2(p.x, p.y);
+        case 1: return ImVec2(p.in_x, p.in_y);
+        default: return ImVec2(p.out_x, p.out_y);
+    }
+}
+
+// 点の左右の端 (中継点・ハンドルが時間を戻さないように x を収める範囲)
+void curve_neighbors(const Key& k, std::size_t i, float& lo, float& hi) {
+    lo = i == 0 ? 0.0f : k.curve[i - 1].x;
+    hi = i + 1 < k.curve.size() ? k.curve[i + 1].x : 1.0f;
+}
+
+// ハンドルを連動させる: moved を動かしたら、反対側を一直線に (長さはそのまま)
+void mirror_handle(CurvePoint& p, bool moved_out) {
+    if (p.split) return;
+    const float mx = moved_out ? p.out_x - p.x : p.in_x - p.x;
+    const float my = moved_out ? p.out_y - p.y : p.in_y - p.y;
+    const float ml = std::sqrt(mx * mx + my * my);
+    float& ox = moved_out ? p.in_x : p.out_x;
+    float& oy = moved_out ? p.in_y : p.out_y;
+    const float ol = std::sqrt((ox - p.x) * (ox - p.x) + (oy - p.y) * (oy - p.y));
+    if (ml < 1e-6f) return;
+    ox = p.x - mx / ml * ol;
+    oy = p.y - my / ml * ol;
+}
+
+void set_curve_point(Key& k, int id, float x, float y) {
+    y = std::clamp(y, -1.0f, 2.0f);
+    if (id == 0 || id == 1) {
+        k.bezier[id == 0 ? 0 : 2] = std::clamp(x, 0.0f, 1.0f);
+        k.bezier[id == 0 ? 1 : 3] = y;
+        return;
+    }
+    const std::size_t i = static_cast<std::size_t>((id - 2) / 3);
+    CurvePoint& p = k.curve[i];
+    float lo = 0.0f, hi = 1.0f;
+    curve_neighbors(k, i, lo, hi);
+    switch ((id - 2) % 3) {
+        case 0: {
+            // 中継点: ハンドルも一緒に動かす
+            const float nx = std::clamp(x, lo + 0.001f, hi - 0.001f);
+            const float dx = nx - p.x, dy = y - p.y;
+            p.x = nx;
+            p.y = y;
+            p.in_x += dx;
+            p.in_y += dy;
+            p.out_x += dx;
+            p.out_y += dy;
+            break;
+        }
+        case 1:
+            p.in_x = std::clamp(x, lo, p.x);
+            p.in_y = y;
+            mirror_handle(p, false);
+            break;
+        default:
+            p.out_x = std::clamp(x, p.x, hi);
+            p.out_y = y;
+            mirror_handle(p, true);
+            break;
+    }
+}
+
+// x の所に中継点を足す (曲線の上に、そこの傾きに沿ったハンドルで)
+void add_curve_point(Key& k, float x) {
+    x = std::clamp(x, 0.02f, 0.98f);
+    const float y = apply_key_ease(k, x);
+    const float d = 0.01f;
+    const float slope = (apply_key_ease(k, std::min(x + d, 1.0f)) - apply_key_ease(k, std::max(x - d, 0.0f))) / (2.0f * d);
+    float lo = 0.0f, hi = 1.0f;
+    for (const CurvePoint& p : k.curve) {
+        if (p.x < x) lo = p.x;
+        else if (p.x > x) {
+            hi = p.x;
+            break;
+        }
+    }
+    const float h = std::min({0.1f, (x - lo) * 0.5f, (hi - x) * 0.5f});
+    CurvePoint p{x, y, x - h, y - slope * h, x + h, y + slope * h, false};
+    k.curve.push_back(p);
+    std::stable_sort(k.curve.begin(), k.curve.end(), [](const CurvePoint& a, const CurvePoint& b) { return a.x < b.x; });
+}
+
+void draw_curve_editor() {
+    if (!g.curve_open) return;
+    Track* tr = find_track(g.scene, g.key_target);
+    if (!tr || g.key_index < 0 || g.key_index >= static_cast<int>(tr->keys.size()) ||
+        tr->keys[static_cast<std::size_t>(g.key_index)].ease != Ease::Bezier) {
+        g.curve_open = false;
+        g.curve_drag = -1;
+        return;
+    }
+    Key& k = tr->keys[static_cast<std::size_t>(g.key_index)];
+    const float dpi = ImGui::GetStyle().FontScaleDpi;
+    ImGui::SetNextWindowSize(ImVec2(360.0f * dpi, 440.0f * dpi), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("イージングの曲線", &g.curve_open, ImGuiWindowFlags_NoCollapse)) {
+        ImGui::End();
+        return;
+    }
+    bool changed = false;
+    if (ImGui::Button("中継点を足す")) {
+        // いちばん広い区間の真ん中に
+        float best_lo = 0.0f, best_w = -1.0f, prev = 0.0f;
+        for (std::size_t i = 0; i <= k.curve.size(); ++i) {
+            const float next = i < k.curve.size() ? k.curve[i].x : 1.0f;
+            if (next - prev > best_w) {
+                best_w = next - prev;
+                best_lo = prev;
+            }
+            prev = next;
+        }
+        add_curve_point(k, best_lo + best_w * 0.5f);
+        changed = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("直線に戻す")) {
+        k.curve.clear();
+        k.bezier = {1.0f / 3.0f, 1.0f / 3.0f, 2.0f / 3.0f, 2.0f / 3.0f};
+        changed = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("なめらか")) {
+        k.curve.clear();
+        k.bezier = {0.25f, 0.1f, 0.25f, 1.0f};
+        changed = true;
+    }
+    ImGui::TextDisabled("点をドラッグ / ダブルクリックで中継点を足す / 中継点を右クリックでハンドル分離・削除");
+
+    // グラフ: 横 = 時間 (0〜1)、縦 = 進み具合。行き過ぎも見えるよう縦は -0.25〜1.25
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const ImVec2 size(std::max(avail.x, 100.0f), std::max(avail.y, 100.0f));
+    const ImVec2 o = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("##curve", size, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+    const bool hovered = ImGui::IsItemHovered();
+    constexpr float kYMin = -0.25f, kYMax = 1.25f;
+    const float pad = 14.0f * dpi;
+    const float gw = size.x - pad * 2.0f, gh = size.y - pad * 2.0f;
+    const auto to_screen = [&](ImVec2 p) {
+        return ImVec2(o.x + pad + p.x * gw, o.y + pad + (kYMax - p.y) / (kYMax - kYMin) * gh);
+    };
+    const auto from_screen = [&](ImVec2 q) {
+        return ImVec2((q.x - o.x - pad) / gw, kYMax - (q.y - o.y - pad) / gh * (kYMax - kYMin));
+    };
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(o, ImVec2(o.x + size.x, o.y + size.y), IM_COL32(30, 30, 34, 255));
+    for (int i = 0; i <= 4; ++i) {
+        const float f = static_cast<float>(i) / 4.0f;
+        const ImU32 col = (i == 0 || i == 4) ? IM_COL32(110, 110, 110, 255) : IM_COL32(60, 60, 66, 255);
+        dl->AddLine(to_screen(ImVec2(f, kYMin)), to_screen(ImVec2(f, kYMax)), col);
+        dl->AddLine(to_screen(ImVec2(0.0f, f)), to_screen(ImVec2(1.0f, f)), col);
+    }
+    // 曲線 (実際の計算で描く)
+    ImVec2 prev = to_screen(ImVec2(0.0f, 0.0f));
+    for (int i = 1; i <= 120; ++i) {
+        const float u = static_cast<float>(i) / 120.0f;
+        const ImVec2 q = to_screen(ImVec2(u, apply_key_ease(k, u)));
+        dl->AddLine(prev, q, IM_COL32(255, 200, 60, 255), 2.0f);
+        prev = q;
+    }
+    // ハンドルの線
+    const ImU32 handle_col = IM_COL32(150, 190, 255, 255);
+    dl->AddLine(to_screen(ImVec2(0.0f, 0.0f)), to_screen(curve_point_pos(k, 0)), handle_col);
+    dl->AddLine(to_screen(ImVec2(1.0f, 1.0f)), to_screen(curve_point_pos(k, 1)), handle_col);
+    for (std::size_t i = 0; i < k.curve.size(); ++i) {
+        const CurvePoint& p = k.curve[i];
+        dl->AddLine(to_screen(ImVec2(p.in_x, p.in_y)), to_screen(ImVec2(p.x, p.y)), handle_col);
+        dl->AddLine(to_screen(ImVec2(p.x, p.y)), to_screen(ImVec2(p.out_x, p.out_y)), handle_col);
+    }
+    // 点
+    const int count = 2 + static_cast<int>(k.curve.size()) * 3;
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    int hit = -1;
+    float hit_d = 9.0f * dpi;
+    for (int id = 0; id < count; ++id) {
+        const ImVec2 q = to_screen(curve_point_pos(k, id));
+        const float d = std::sqrt((q.x - mouse.x) * (q.x - mouse.x) + (q.y - mouse.y) * (q.y - mouse.y));
+        if (d < hit_d) {
+            hit_d = d;
+            hit = id;
+        }
+    }
+    for (int id = 0; id < count; ++id) {
+        const ImVec2 q = to_screen(curve_point_pos(k, id));
+        const bool hot = id == hit || id == g.curve_drag;
+        const bool anchor = id >= 2 && (id - 2) % 3 == 0;
+        if (anchor) {
+            const float r = 5.0f * dpi;
+            dl->AddRectFilled(ImVec2(q.x - r, q.y - r), ImVec2(q.x + r, q.y + r),
+                              hot ? IM_COL32(255, 255, 255, 255) : IM_COL32(255, 200, 60, 255));
+        } else {
+            dl->AddCircleFilled(q, 4.5f * dpi, hot ? IM_COL32(255, 255, 255, 255) : handle_col);
+        }
+    }
+    dl->AddCircleFilled(to_screen(ImVec2(0.0f, 0.0f)), 3.5f * dpi, IM_COL32(200, 200, 200, 255));
+    dl->AddCircleFilled(to_screen(ImVec2(1.0f, 1.0f)), 3.5f * dpi, IM_COL32(200, 200, 200, 255));
+
+    // 操作
+    if (ImGui::IsItemActivated() && ImGui::IsMouseDown(ImGuiMouseButton_Left)) g.curve_drag = hit;
+    if (g.curve_drag >= 0 && g.curve_drag < count && ImGui::IsItemActive() && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        const ImVec2 p = from_screen(mouse);
+        set_curve_point(k, g.curve_drag, p.x, p.y);
+        g.view_dirty = true;
+    }
+    if (ImGui::IsItemDeactivated() && g.curve_drag >= 0) {
+        g.curve_drag = -1;
+        g.pending_commit = true;
+    }
+    if (hovered && hit < 0 && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        g.curve_drag = -1;
+        add_curve_point(k, from_screen(mouse).x);
+        changed = true;
+    }
+    static int menu_point = -1;
+    if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right) && hit >= 2) {
+        menu_point = (hit - 2) / 3;
+        ImGui::OpenPopup("##curvemenu");
+    }
+    if (ImGui::BeginPopup("##curvemenu")) {
+        if (menu_point >= 0 && menu_point < static_cast<int>(k.curve.size())) {
+            CurvePoint& p = k.curve[static_cast<std::size_t>(menu_point)];
+            if (ImGui::Selectable(p.split ? "ハンドルを連動させる" : "ハンドルを分離する")) {
+                p.split = !p.split;
+                if (!p.split) mirror_handle(p, true);
+                changed = true;
+            }
+            if (ImGui::Selectable("中継点を消す")) {
+                k.curve.erase(k.curve.begin() + menu_point);
+                changed = true;
+            }
+        }
+        ImGui::EndPopup();
+    }
+    if (changed) {
+        g.view_dirty = true;
+        g.pending_commit = true;
+    }
+    ImGui::End();
 }
 
 //---------------------------------------------------------------------
@@ -1692,6 +2014,13 @@ void draw_ui() {
 
     // 元に戻す・やり直す (入力欄で文字を打っているときは入力欄の方が優先)
     if (!locked && !ImGui::GetIO().WantTextInput) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Space, false) && !ImGui::GetIO().KeyCtrl) {
+            if (g.playing) {
+                stop_playback();
+            } else {
+                start_playback();
+            }
+        }
         if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Z)) later(undo);
         if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Y) ||
             ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z)) {
@@ -1699,6 +2028,7 @@ void draw_ui() {
         }
     }
     ImGui::End();
+    if (!locked) draw_curve_editor();
 }
 
 // 1 フレーム描く
@@ -1712,6 +2042,8 @@ void frame() {
     ImGui_ImplWin32_NewFrame();
     ImGui::NewFrame();
     if (g.has_doc) {
+        if (g.playing && g.edit_state != EDIT_HANDLE::EDIT_STATE_EDIT) g.playing = false;
+        advance_playback();
         refresh_eval();
         g.eval_before = g.eval;
         g.edited = false;
@@ -1723,6 +2055,7 @@ void frame() {
     if (g.has_doc && g.edited) {
         g.scene = apply_edit(g.scene, g.eval_before, g.eval, snap_time(g.time), key_tolerance());
         g.view_dirty = true;
+        stop_playback();  // 値を変えたら止める (動いている時間にキーを打たないように)
     }
 
     // 操作の確定・形の頼み直し
@@ -1762,7 +2095,7 @@ void frame() {
     // 操作中・入力中・確定待ちは描き続ける。それ以外は入力が来るまで描かない
     if (!g.deferred.empty() || g.pending_commit || g.live_push) PostMessageW(g.hwnd, WM_APP_DEFERRED, 0, 0);
     if (g.extra_frames > 0) --g.extra_frames;
-    const bool keep = interacting || ImGui::GetIO().WantTextInput || g.extra_frames > 0 || g.wheel_pending ||
+    const bool keep = interacting || g.playing || ImGui::GetIO().WantTextInput || g.extra_frames > 0 || g.wheel_pending ||
                       (g.worker && !g.worker->idle());
     if (keep) {
         SetTimer(g.hwnd, kFrameTimer, kFrameTimerMs, nullptr);

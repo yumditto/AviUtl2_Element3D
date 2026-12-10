@@ -65,10 +65,11 @@ TEST_CASE("シーン: 書いて読み戻すと同じ") {
     s.lights.push_back(light);
     s.environment.preset = text3d::EnvPreset::Neon;
     s.environment.rotation = 33.3f;
+    s.cameras[0].zoom = 150.0f;
     Track track;
     track.target = "c1.position";
-    track.keys.push_back(Key{0.0, {0.0f, 0.0f, -1400.0f}, Ease::OutCubic, {}});
-    Key bez{1.5, {0.0f, 0.0f, -1000.0f}, Ease::Bezier, {0.1f, 0.2f, 0.3f, 0.9f}};
+    track.keys.push_back(Key{0.0, {0.0f, 0.0f, -1400.0f}, Ease::OutCubic, {}, {}});
+    Key bez{1.5, {0.0f, 0.0f, -1000.0f}, Ease::Bezier, {0.1f, 0.2f, 0.3f, 0.9f}, {CurvePoint{0.5f, 0.7f, 0.4f, 0.6f, 0.6f, 0.8f, true}}};
     track.keys.push_back(bez);
     s.animation.push_back(track);
     Control ctl;
@@ -90,6 +91,10 @@ TEST_CASE("シーン: 書いて読み戻すと同じ") {
     CHECK(back.environment.rotation == 33.3f);
     CHECK(back.animation[0].keys[1].ease == Ease::Bezier);
     CHECK(back.animation[0].keys[1].bezier[3] == 0.9f);
+    REQUIRE(back.animation[0].keys[1].curve.size() == 1);
+    CHECK(back.animation[0].keys[1].curve[0].y == 0.7f);
+    CHECK(back.animation[0].keys[1].curve[0].split);
+    CHECK(back.cameras[0].zoom == 150.0f);
     CHECK(back.controls[0].bindings[0].scale == 3.6f);
     CHECK(back.objects[0].borders[0].step_back == 3.5f);
     CHECK(back.objects[0].borders[0].bevel_profile == text3d::BevelProfile::Step);
@@ -243,7 +248,7 @@ TEST_CASE("シーン: 中身の矛盾を見つける") {
     CHECK_FALSE(validate(bad_track).empty());
 
     Scene bad_dims = s;
-    bad_dims.animation.push_back(Track{"o1.position", {Key{0.0, {1.0f}, Ease::Linear, {}}}});
+    bad_dims.animation.push_back(Track{"o1.position", {Key{0.0, {1.0f}, Ease::Linear, {}, {}}}});
     CHECK_FALSE(validate(bad_dims).empty());
 
     Scene bad_ctl = s;

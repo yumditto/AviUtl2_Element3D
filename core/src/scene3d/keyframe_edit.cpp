@@ -83,6 +83,7 @@ int set_key(Scene& scene, std::string_view target, double time, std::span<const 
         if (other.t < time) {
             k.ease = other.ease;
             k.bezier = other.bezier;
+            k.curve = other.curve;
         }
     }
     track->keys.push_back(std::move(k));

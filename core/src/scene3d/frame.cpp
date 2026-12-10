@@ -29,7 +29,9 @@ FrameCamera make_frame_camera(const Camera* camera, float width, float height, f
     const float fov = std::clamp(std::isfinite(c.fov) ? c.fov : 40.0f, 1.0f, 170.0f);
     const float out_h = output_height > 0.0f ? output_height : height;
     const float scale = std::isfinite(focal_scale) && focal_scale > 0.0f ? focal_scale : 1.0f;
-    cam.focal_px = text3d::focal_px_from_fov_y(out_h, fov) * scale;
+    // ズーム: 焦点距離を伸ばす (レンズの拡大)。1〜100000%
+    const float zoom = std::clamp(std::isfinite(c.zoom) ? c.zoom : 100.0f, 1.0f, 100000.0f) / 100.0f;
+    cam.focal_px = text3d::focal_px_from_fov_y(out_h, fov) * scale * zoom;
     const float distance = text3d::length(cam.target - cam.eye);
     cam.near_z = 1.0f;
     cam.far_z = std::max(100000.0f, distance * 4.0f + 20000.0f);

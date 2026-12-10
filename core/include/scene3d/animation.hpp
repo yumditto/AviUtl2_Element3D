@@ -18,7 +18,7 @@ namespace scene3d {
 // アニメ・コントロールで動かせるプロパティ。target = "<id>.<名前>"
 //   オブジェクト: position / rotation / scale (3)、text.size / text.depth / text.letter_spacing /
 //                 text.line_spacing / bevel.width / bevel.depth / borders.<番号>.width (1、形が変わる)
-//   カメラ: position / target (3)、fov / focus / aperture (1)
+//   カメラ: position / target (3)、fov / zoom / focus / aperture (1)
 //   ライト: color / position / direction (3)、intensity / cone (1)
 //   質感: base_color / emission (3)、metallic / roughness (1)
 //   環境: "environment.intensity" / "environment.rotation" (1)
@@ -54,6 +54,12 @@ float apply_ease(Ease ease, float t, const std::array<float, 4>& bezier);
 
 // CSS の cubic-bezier(x1, y1, x2, y2) の値。x1, x2 は 0〜1 に収める
 float cubic_bezier(float x1, float y1, float x2, float y2, float t);
+
+// 中継点のあるベジェ曲線 (ends = Key::bezier、mids = Key::curve) の t (0〜1) での進み具合。
+// 区間ごとの 3 次ベジェで、ハンドルの横位置はその区間に収めて計算する (時間が戻らないように)
+float bezier_curve(const std::array<float, 4>& ends, std::span<const CurvePoint> mids, float t);
+// キーから次のキーまでの進み具合 (ease と bezier・curve から)
+float apply_key_ease(const Key& key, float t);
 
 // トラックの time での値を out に入れる (out はキーの値の次元数にそろえる)。
 // 最初のキーより前は最初の値、最後のキーより後は最後の値。キーが無ければ false

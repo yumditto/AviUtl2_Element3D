@@ -114,6 +114,7 @@ struct Camera {
     Vec3 position{0.0f, 0.0f, -1000.0f};
     Vec3 target{0.0f, 0.0f, 0.0f};
     float fov = 40.0f;        // 縦の画角 (度)
+    float zoom = 100.0f;      // ズーム (%)。レンズの拡大: 焦点距離 (画角から求めた値) に掛ける。視点は動かさない
     float focus = 1000.0f;    // ピントの距離
     float aperture = 0.0f;    // 絞り (ぼけの強さ)。0 なら被写界深度なし
 };
@@ -189,11 +190,22 @@ enum class Ease {
     Count,
 };
 
+// ベジェ曲線の中継点。進み具合のグラフ (横 = 時間 0〜1、縦 = 進み具合) の上の点と、その前後のハンドル (絶対位置)。
+// split = false ならハンドルは一直線に連動する (エディタの操作の決まり。計算では区別しない)
+struct CurvePoint {
+    float x = 0.5f, y = 0.5f;
+    float in_x = 0.4f, in_y = 0.5f;
+    float out_x = 0.6f, out_y = 0.5f;
+    bool split = false;
+};
+
 struct Key {
     double t = 0.0;          // シーン時間 (秒)
     std::vector<float> v;    // 値 (プロパティの次元数)
     Ease ease = Ease::Linear;
+    // ベジェ曲線: (0,0) から出るハンドル (x1, y1) と (1,1) に入るハンドル (x2, y2)。CSS の cubic-bezier と同じ
     std::array<float, 4> bezier{0.25f, 0.1f, 0.25f, 1.0f};
+    std::vector<CurvePoint> curve;  // ベジェ曲線の中継点 (x の小さい順)。空なら 1 本の曲線
 };
 
 // 1 つのプロパティのキーフレーム。target = "<id>.<プロパティ>" (animation.hpp の find_property)

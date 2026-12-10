@@ -244,6 +244,7 @@ Camera read_camera(const json::Value& v, const std::string& path, std::vector<st
     r.read("position", c.position);
     r.read("target", c.target);
     r.read("fov", c.fov);
+    r.read("zoom", c.zoom);
     r.read("focus", c.focus);
     r.read("aperture", c.aperture);
     return c;
@@ -299,6 +300,27 @@ Track read_track(const json::Value& v, const std::string& path, std::vector<std:
             } else {
                 kr.warn(kr.at("bezier") + " は数 4 つの配列ではありません");
             }
+        }
+        // ベジェ曲線の中継点: [[x, y, 入るハンドルの x, y, 出るハンドルの x, y, 分離 (0/1)], ...]
+        if (const json::Value* c = kr.get("curve")) {
+            for (const json::Value& e : c->as_array()) {
+                const json::Array& a = e.as_array();
+                if (a.size() < 6) {
+                    kr.warn(kr.at("curve") + " の中継点は数 6〜7 個の配列です (読み飛ばします)");
+                    continue;
+                }
+                CurvePoint p;
+                float* dst[6] = {&p.x, &p.y, &p.in_x, &p.in_y, &p.out_x, &p.out_y};
+                bool ok = true;
+                for (std::size_t i = 0; i < 6; ++i) {
+                    const double d = a[i].as_number(std::nan(""));
+                    ok = ok && std::isfinite(d);
+                    *dst[i] = static_cast<float>(d);
+                }
+                if (a.size() > 6) p.split = a[6].as_number(0.0) != 0.0 || a[6].as_bool(false);
+                if (ok) k.curve.push_back(p);
+            }
+            std::stable_sort(k.curve.begin(), k.curve.end(), [](const CurvePoint& p1, const CurvePoint& p2) { return p1.x < p2.x; });
         }
         if (!std::isfinite(k.t) || k.v.empty()) {
             kr.warn(kpath + " は時間か値が無いので読み飛ばします");
@@ -505,6 +527,7 @@ json::Value scene_to_json(const Scene& s) {
         v.set("position", vec3(c.position));
         v.set("target", vec3(c.target));
         v.set("fov", c.fov);
+        v.set("zoom", c.zoom);
         v.set("focus", c.focus);
         v.set("aperture", c.aperture);
         cameras.push(std::move(v));
@@ -575,6 +598,13 @@ json::Value scene_to_json(const Scene& s) {
             if (k.ease == Ease::Bezier) {
                 kv.set("bezier", json::Array{json::Value(k.bezier[0]), json::Value(k.bezier[1]), json::Value(k.bezier[2]),
                                              json::Value(k.bezier[3])});
+                if (!k.curve.empty()) {
+                    json::Value& curve = kv.set("curve", json::Array{});
+                    for (const CurvePoint& p : k.curve) {
+                        curve.push(json::Array{json::Value(p.x), json::Value(p.y), json::Value(p.in_x), json::Value(p.in_y),
+                                               json::Value(p.out_x), json::Value(p.out_y), json::Value(p.split ? 1 : 0)});
+                    }
+                }
             }
             keys.push(std::move(kv));
         }
