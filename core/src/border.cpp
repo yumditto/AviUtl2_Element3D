@@ -214,7 +214,10 @@ void apply_side_steps(TriangleList& walls, BorderBuildCache::Layer& e, const Sid
         const Vec2 b = side_groove_band(k, n, st.width, z0, z1);
         if (b.y > b.x) bands.push_back(b);
     }
-    if (bands.empty()) return;
+    if (bands.empty()) {
+        for (const auto& c : e.shape.boundaries) append_side_walls(walls, c, smooth_angle_deg, z0, z1);
+        return;
+    }
     if (!e.has_step || e.step_height != st.height) {
         e.step_contours = offset_region(e.shape.boundaries, st.height, join);
         Outline o;
@@ -225,14 +228,7 @@ void apply_side_steps(TriangleList& walls, BorderBuildCache::Layer& e, const Sid
         e.step_height = st.height;
         e.has_step = true;
     }
-    // 押し出しで作ったふつうの側面を外し、帯の外の範囲だけ作り直す
-    TriangleList kept;
-    kept.reserve(walls.size());
-    for (std::size_t i = 0; i + 2 < walls.size(); i += 3) {
-        if (walls[i].face.group == FaceGroup::Side) continue;
-        kept.insert(kept.end(), {walls[i], walls[i + 1], walls[i + 2]});
-    }
-    walls = std::move(kept);
+    // ふつうの側面は帯の外の範囲だけ (押し出しでは側面を作っていない)
     float from = z0;
     for (const Vec2& b : bands) {
         if (b.x > from) {
@@ -290,7 +286,14 @@ BorderLayerMesh build_layer_3d(int layer_number, const BorderLayerParams& lp, co
     BorderLayerMesh layer;
     layer.layer = layer_number;
     layer.footprint = e.footprint;
-    layer.mesh = extrude(e.shape, e.bevel, ep);
+    const bool steps = side_steps_active(lp.steps);
+    if (steps) {
+        ExtrudeParams no_side = ep;
+        no_side.side_walls = false;  // 側面は apply_side_steps が帯ごとに分けて作る
+        layer.mesh = extrude(e.shape, e.bevel, no_side);
+    } else {
+        layer.mesh = extrude(e.shape, e.bevel, ep);
+    }
     layer.z = extrude_z_range(ep, bevel_usable(e.bevel, ep));
     // 見える輪 (外形 - 内側の外形) の三角形分割。0 = 外形そのまま、1 = ベベルの内側の面。z によらないので覚えておく
     const auto ring_of = [&e](bool bevel_face) -> const FlatShape& {
@@ -309,7 +312,9 @@ BorderLayerMesh build_layer_3d(int layer_number, const BorderLayerParams& lp, co
     shift_z(layer.mesh.walls, dz);
     shift_z(layer.mesh.caps, dz);
     const ExtrudeZ& z = layer.z;
-    apply_side_steps(layer.mesh.walls, e, lp.steps, lp.join, z.side_front, z.side_back, smooth_angle_deg);
+    if (steps) {
+        apply_side_steps(layer.mesh.walls, e, lp.steps, lp.join, z.side_front, z.side_back, smooth_angle_deg);
+    }
 
     // 前面・背面が内側の立体の中にあるなら、内側に隠れる部分を除いた輪だけにする
     const bool front_ring = z.front >= inner_z.front && z.front <= inner_z.back;
