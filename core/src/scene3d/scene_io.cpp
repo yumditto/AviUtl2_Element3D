@@ -244,7 +244,6 @@ Camera read_camera(const json::Value& v, const std::string& path, std::vector<st
     r.read("position", c.position);
     r.read("target", c.target);
     r.read("fov", c.fov);
-    r.read("zoom", c.zoom);
     r.read("focus", c.focus);
     r.read("aperture", c.aperture);
     return c;
@@ -527,7 +526,6 @@ json::Value scene_to_json(const Scene& s) {
         v.set("position", vec3(c.position));
         v.set("target", vec3(c.target));
         v.set("fov", c.fov);
-        v.set("zoom", c.zoom);
         v.set("focus", c.focus);
         v.set("aperture", c.aperture);
         cameras.push(std::move(v));

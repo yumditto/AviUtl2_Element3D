@@ -132,7 +132,9 @@ struct Editor {
     bool wheel_pending = false;
     std::chrono::steady_clock::time_point wheel_deadline{};
     bool live_update = false;  // ドラッグ中も本体に反映
-    bool wheel_zoom = false;   // ホイール: false = 近づく・離れる (視点を動かす) / true = ズーム (レンズ)。Ctrl で逆
+    bool wheel_lens = false;   // ホイール: false = カメラ位置 (近づく・離れる) / true = レンズ (画角)。Ctrl で逆
+    bool lens_keep_size = true;  // 画角を変えても注視点の面の大きさを保つ (レンズ。視点を前後に動かす)
+    bool block_context_menu = false;  // 右クリックで本体の窓のメニューを出さない (項目・視点・曲線の上)
     std::chrono::steady_clock::time_point last_live{};
     bool interacting = false;
 
@@ -877,14 +879,21 @@ void draw_camera_inspector() {
     const std::string id = c->id;
     drag_vec3_key("位置", &c->position, 1.0f, id + ".position");
     drag_vec3_key("注視点", &c->target, 1.0f, id + ".target");
-    drag_float_key("画角 (縦、度)", &c->fov, 0.1f, 1.0f, 170.0f, "%.1f", id + ".fov");
-    drag_float_key("ズーム (%)", &c->zoom, 0.5f, 1.0f, 100000.0f, "%.1f", id + ".zoom");
-    ImGui::SetItemTooltip("レンズの拡大。視点の位置は変えずに、絵を大きく・小さくします (100%% = 画角どおり)");
+    const float fov_before = c->fov;
+    if (drag_float_key("画角 (縦、度)", &c->fov, 0.1f, 1.0f, 170.0f, "%.1f", id + ".fov") && g.lens_keep_size) {
+        // レンズ: 注視点の大きさを保って、遠近の強さだけ変える (広げると近づいて遠近が強くなる)
+        c->position = dolly_zoom_eye(c->position, c->target, fov_before, c->fov);
+    }
+    ImGui::SetItemTooltip(g.lens_keep_size ? "大きくすると広角 (遠近が強い)。注視点の大きさは保ちます (カメラ位置が前後に動きます)"
+                                           : "大きくすると広角。カメラ位置はそのままなので、絵が小さくなります");
     key_space();
-    int wheel = g.wheel_zoom ? 1 : 0;
-    const char* const wheel_names[] = {"近づく・離れる", "ズーム (レンズ)"};
-    if (ImGui::Combo("ホイール", &wheel, wheel_names, 2)) g.wheel_zoom = wheel == 1;
-    ImGui::SetItemTooltip("視点の上でホイールを回したときの動き。Ctrl を押しながら回すと、もう一方になります");
+    ImGui::Checkbox("画角を変えても大きさを保つ (レンズ)", &g.lens_keep_size);
+    key_space();
+    int wheel = g.wheel_lens ? 1 : 0;
+    const char* const wheel_names[] = {"カメラ位置", "レンズ (画角)"};
+    if (ImGui::Combo("ホイール", &wheel, wheel_names, 2)) g.wheel_lens = wheel == 1;
+    ImGui::SetItemTooltip("視点の上でホイールを回したときの動き。Ctrl を押しながら回すと、もう一方になります。\n"
+                          "レンズは注視点の大きさを保って画角を変えます");
     ImGui::BeginDisabled();
     key_space();
     drag_float("ピントの距離", &c->focus, 1.0f, 0.0f, 100000.0f);
@@ -896,10 +905,9 @@ void draw_camera_inspector() {
         c->target = {0.0f, 0.0f, 0.0f};
         c->position = {0.0f, 0.0f, -1000.0f};
         c->fov = 40.0f;
-        c->zoom = 100.0f;
         track(true);
     }
-    ImGui::TextDisabled("視点の上で: 左ドラッグ=回り込み / 右・中ドラッグ=平行移動 / ホイール=上で選んだ動き (Ctrl で逆)");
+    ImGui::TextDisabled("視点の上で: 右ドラッグ=回り込み / 中ドラッグか Shift+右ドラッグ=平行移動 / ホイール=上で選んだ動き (Ctrl で逆)");
 }
 
 // キーライト = 最初の平行光源 (描画もこれだけ使う)。create なら無いとき作る
@@ -1247,15 +1255,17 @@ void handle_view_mouse(ImVec2 size) {
     if (!cam) return;
     const float scene_h = static_cast<float>(std::max(g.scene.settings.height, 1));
     // 視点の 1px が、注視点の距離で何単位か (出力の焦点距離 × 表示の倍率)
-    const float zoom = std::clamp(std::isfinite(cam->zoom) ? cam->zoom : 100.0f, 1.0f, 100000.0f) / 100.0f;
-    const float focal_view =
-        text3d::focal_px_from_fov_y(scene_h, std::clamp(cam->fov, 1.0f, 170.0f)) * (size.y / scene_h) * zoom;
+    const float focal_view = text3d::focal_px_from_fov_y(scene_h, std::clamp(cam->fov, 1.0f, 170.0f)) * (size.y / scene_h);
 
     if (ImGui::IsItemActive() && (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f)) {
         const float dx = io.MouseDelta.x, dy = io.MouseDelta.y;
         const CameraBasis b = camera_basis(cam->position, cam->target);
-        if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-            // 注視点のまわりを回る
+        const bool pan = ImGui::IsMouseDown(ImGuiMouseButton_Middle) ||
+                         (ImGui::IsMouseDown(ImGuiMouseButton_Right) && io.KeyShift);
+        if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && !pan) {
+            // 左ドラッグではカメラを動かさない (後でオブジェクトの選択・移動に使う)
+        } else if (!pan) {
+            // 右ドラッグ: 注視点のまわりを回る
             OrbitAngles a = orbit_angles(cam->target, cam->position);
             if (a.distance > 0.0f) {
                 a.yaw_deg -= dx * 0.3f;
@@ -1280,9 +1290,12 @@ void handle_view_mouse(ImVec2 size) {
         g.pending_commit = true;
     }
     if (ImGui::IsItemHovered() && io.MouseWheel != 0.0f) {
-        if (g.wheel_zoom != io.KeyCtrl) {
-            // ズーム (レンズ): 視点は動かさず、焦点距離を変える
-            cam->zoom = std::clamp(cam->zoom * std::pow(1.1f, io.MouseWheel), 1.0f, 100000.0f);
+        if (g.wheel_lens != io.KeyCtrl) {
+            // レンズ: 画角を変え、注視点の大きさを保つよう視点を前後に動かす (奥へ回すと広角)
+            const float from = std::clamp(cam->fov, 1.0f, 170.0f);
+            const float to = std::clamp(from * std::pow(1.1f, -io.MouseWheel), 1.0f, 150.0f);
+            cam->fov = to;
+            cam->position = dolly_zoom_eye(cam->position, cam->target, from, to);
         } else {
             const Vec3 d = cam->position - cam->target;
             const float scale = std::pow(0.9f, io.MouseWheel);
@@ -2049,6 +2062,9 @@ void frame() {
         g.edited = false;
     }
     draw_ui();
+    // 項目・視点・曲線の上、メニューを出しているときは、右クリックで本体の窓のメニューを出さない
+    g.block_context_menu = ImGui::IsAnyItemHovered() || ImGui::IsAnyItemActive() ||
+                           ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
     ImGui::Render();
     g.in_frame = false;
     // 画面で変えた値をシーンへ戻す (アニメしている値は今の時間のキーへ)
@@ -2152,6 +2168,10 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
         case WM_KILLFOCUS:
         case WM_MOUSELEAVE:
             request_frame();
+            break;
+        case WM_CONTEXTMENU:
+            // 右クリック・右ドラッグはエディタで使うので、本体の窓のメニューに渡さない (何もない所では渡す)
+            if (g.block_context_menu) return 0;
             break;
         case WM_GETDLGCODE:
             // 矢印キー・Tab・Enter も自分で受け取る (本体のダイアログ処理に取られないように)

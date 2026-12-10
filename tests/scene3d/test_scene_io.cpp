@@ -65,7 +65,6 @@ TEST_CASE("シーン: 書いて読み戻すと同じ") {
     s.lights.push_back(light);
     s.environment.preset = text3d::EnvPreset::Neon;
     s.environment.rotation = 33.3f;
-    s.cameras[0].zoom = 150.0f;
     Track track;
     track.target = "c1.position";
     track.keys.push_back(Key{0.0, {0.0f, 0.0f, -1400.0f}, Ease::OutCubic, {}, {}});
@@ -94,7 +93,6 @@ TEST_CASE("シーン: 書いて読み戻すと同じ") {
     REQUIRE(back.animation[0].keys[1].curve.size() == 1);
     CHECK(back.animation[0].keys[1].curve[0].y == 0.7f);
     CHECK(back.animation[0].keys[1].curve[0].split);
-    CHECK(back.cameras[0].zoom == 150.0f);
     CHECK(back.controls[0].bindings[0].scale == 3.6f);
     CHECK(back.objects[0].borders[0].step_back == 3.5f);
     CHECK(back.objects[0].borders[0].bevel_profile == text3d::BevelProfile::Step);

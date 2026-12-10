@@ -18,7 +18,7 @@ namespace scene3d {
 // アニメ・コントロールで動かせるプロパティ。target = "<id>.<名前>"
 //   オブジェクト: position / rotation / scale (3)、text.size / text.depth / text.letter_spacing /
 //                 text.line_spacing / bevel.width / bevel.depth / borders.<番号>.width (1、形が変わる)
-//   カメラ: position / target (3)、fov / zoom / focus / aperture (1)
+//   カメラ: position / target (3)、fov / focus / aperture (1)
 //   ライト: color / position / direction (3)、intensity / cone (1)
 //   質感: base_color / emission (3)、metallic / roughness (1)
 //   環境: "environment.intensity" / "environment.rotation" (1)

@@ -114,7 +114,6 @@ struct Camera {
     Vec3 position{0.0f, 0.0f, -1000.0f};
     Vec3 target{0.0f, 0.0f, 0.0f};
     float fov = 40.0f;        // 縦の画角 (度)
-    float zoom = 100.0f;      // ズーム (%)。レンズの拡大: 焦点距離 (画角から求めた値) に掛ける。視点は動かさない
     float focus = 1000.0f;    // ピントの距離
     float aperture = 0.0f;    // 絞り (ぼけの強さ)。0 なら被写界深度なし
 };
