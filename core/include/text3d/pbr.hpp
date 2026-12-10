@@ -77,6 +77,7 @@ enum class MaterialPreset : std::uint8_t {
     BlackPlastic,
     Crystal,      // クリスタル (透明、屈折率 1.55、弱い分散)
     Diamond,      // ダイヤ (透明、屈折率 2.42、強い分散)
+    ColorMetal,   // 色のメタル: 白い金属。色 (tinted) を掛けて指定の色の金属にする (3Dシーンで追加 12/10)
     Count,
 };
 constexpr int kMaterialPresetCount = static_cast<int>(MaterialPreset::Count);

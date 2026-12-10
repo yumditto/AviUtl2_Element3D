@@ -106,7 +106,7 @@ struct SceneConstants {
     float bgrad_stops[kEffectBorderLayers][kMaxGradientStops][4];
     float bgrad_box[kEffectBorderLayers][4];          // 範囲 = 縁取りの外接矩形 (lo.x, lo.y, hi.x, hi.y)
     float bgrad_dir[kEffectBorderLayers][4];          // 向き (x, y, -, -)
-    std::uint32_t bgrad_info[kEffectBorderLayers][4];  // 色の数 (0 ならなし), 当てる面のビット, 0 掛ける / 1 置き換える, -
+    std::uint32_t bgrad_info[kEffectBorderLayers][4];  // 色の数 (0 ならなし), 当てる面のビット, 0 掛ける / 1 置き換える, 発光の強さ (float のビット)
     // 文字ごとの質感: [(番号 - 1) * 4 + 面] の材質、文字のグラデーションも掛けるか (ビット 番号 - 1)、
     // 位置ごとの番号 (4 ビットずつ、1 つの uint に 8 文字)
     GpuMaterial letter_mats[kMaxLetterMaterials * 4];
@@ -1401,6 +1401,8 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
                 c.bgrad_info[l][0] = on ? static_cast<std::uint32_t>(bg.count) : 0u;
                 c.bgrad_info[l][1] = bg.slot_mask;
                 c.bgrad_info[l][2] = bg.blend == GradientBlend::Replace ? 1u : 0u;
+                const float glow = std::isfinite(params.border_glow[li]) ? std::max(params.border_glow[li], 0.0f) : 0.0f;
+                std::memcpy(&c.bgrad_info[l][3], &glow, sizeof(float));
                 for (int k = 0; k < bg.count; ++k) {
                     const GradientStop& st = bg.stops[static_cast<std::size_t>(k)];
                     c.bgrad_stops[l][k][0] = st.color.x;

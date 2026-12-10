@@ -159,6 +159,28 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     }
     evict(tick);
     report.objects = static_cast<int>(items.size());
+    // 文字の質感の効果: 描画の部品は 1 組しか持てないので、最初に描く文字のものを使う
+    for (const FrameObject& fo : objects) {
+        if (fo.object->type != ObjectType::Text) continue;
+        const auto shape = input.shape_of ? input.shape_of(*fo.object) : nullptr;
+        if (!shape || !shape->mesh) continue;
+        const TextEffects& e = fo.object->effects;
+        const text3d::TextMesh& mesh = *shape->mesh;
+        p.gradient = e.gradient;
+        p.gradient_lo = {mesh.letters_bounds.min.x, mesh.letters_bounds.min.y};
+        p.gradient_hi = {mesh.letters_bounds.max.x, mesh.letters_bounds.max.y};
+        p.border_gradients = e.border_gradients;
+        p.border_glow = e.border_glow;
+        for (std::size_t i = 0; i < p.border_gradient_lo.size(); ++i) {
+            const text3d::Bounds& b = mesh.layer_bounds[i + 1];
+            p.border_gradient_lo[i] = {b.min.x, b.min.y};
+            p.border_gradient_hi[i] = {b.max.x, b.max.y};
+        }
+        p.text_glow = e.glow;
+        p.side_groove = e.groove;
+        p.side_z = mesh.side_z;
+        break;
+    }
     return renderer_.render(target, items, p, report.render);
 }
 

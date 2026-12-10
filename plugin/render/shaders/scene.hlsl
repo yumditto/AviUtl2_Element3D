@@ -51,7 +51,7 @@ cbuffer Scene : register(b0) {
     float4 bgrad_stops[32];  // [縁取り * 8 + k]。rgb = 色, a = 位置
     float4 bgrad_box[4];     // 範囲 = 縁取りの外接矩形 (lo.xy, hi.xy)
     float4 bgrad_dir[4];     // 向き (xy)
-    uint4 bgrad_info[4];     // 色の数 (0 ならなし), 当てる面のビット, 0 掛ける / 1 置き換える, -
+    uint4 bgrad_info[4];     // 色の数 (0 ならなし), 当てる面のビット, 0 掛ける / 1 置き換える, 発光の強さ (asfloat)
     // 文字ごとの質感 (core/include/text3d/letter_material.hpp)
     Material letter_mats[12];  // [(番号 - 1) * 4 + 面 (0 前面, 1 ベベル, 2 側面, 3 背面)]
     uint4 letter_flags;        // x: 文字のグラデーションも掛けるか (ビット 番号 - 1)
@@ -381,6 +381,9 @@ void apply_gradient(uint slot, float3 rest, float4 gbox, inout Material m) {
             float t = gradient_position(rest.xy, bgrad_dir[layer - 1u].xy, bgrad_box[layer - 1u]);
             float3 bc = sample_gradient(true, (layer - 1u) * 8u, info.x, t);
             m.base_color = info.z == 1u ? bc : m.base_color * bc;
+            // 発光する縁取りはグラデーションの色で光る (core の apply_gradients と同じ)
+            float glow = asfloat(info.w);
+            if (glow > 0.0) m.emission = info.z == 1u ? bc * glow : m.emission * bc;
             return;
         }
     }

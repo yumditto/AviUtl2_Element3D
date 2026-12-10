@@ -145,3 +145,41 @@ TEST_CASE("グラデーション: 縁取りごとのグラデーションは縁�
     CHECK(text_gradient_mask(s) == s.text.slot_mask);
     CHECK(shade(4, {5.0f, -10.0f, 0.0f}).y == doctest::Approx(0.0f));
 }
+
+TEST_CASE("グラデーション: 縁取りの発光はグラデーションの色で光る") {
+    GradientSet s;
+    ColorGradient& b = s.borders[0];
+    b.enabled = true;
+    b.count = 2;
+    b.stops[0] = {{1, 0, 0}, 0.0f};
+    b.stops[1] = {{0, 0, 1}, 1.0f};
+    b.angle_deg = 0.0f;  // 上 → 下
+    b.blend = GradientBlend::Replace;
+    b.slot_mask = border_gradient_slot_mask(1, GradientTarget::TextWithSide);
+    s.border_glow[0] = 2.0f;
+    const int slot = 4;  // 縁取り 1 の前面
+    PbrMaterial m;
+    m.emission = {1.0f, 1.0f, 1.0f};  // 縁取りの色 (白) × 発光
+    // 下端 (y = 100) は青で光る
+    apply_gradients(s, slot, {0.0f, 100.0f, 0.0f}, {}, {}, {-50.0f, -100.0f}, {50.0f, 100.0f}, m);
+    CHECK(m.base_color.z == doctest::Approx(1.0f));
+    CHECK(m.emission.x == doctest::Approx(0.0f));
+    CHECK(m.emission.z == doctest::Approx(2.0f));
+
+    // 発光なしなら発光は変えない
+    s.border_glow[0] = 0.0f;
+    PbrMaterial n;
+    n.emission = {0.0f, 0.0f, 0.0f};
+    apply_gradients(s, slot, {0.0f, -100.0f, 0.0f}, {}, {}, {-50.0f, -100.0f}, {50.0f, 100.0f}, n);
+    CHECK(n.base_color.x == doctest::Approx(1.0f));
+    CHECK(n.emission.x == doctest::Approx(0.0f));
+
+    // 掛けるなら 元の発光 × グラデーションの色
+    s.border_glow[0] = 3.0f;
+    b.blend = GradientBlend::Multiply;
+    PbrMaterial k;
+    k.emission = {0.5f, 0.5f, 0.5f};
+    apply_gradients(s, slot, {0.0f, -100.0f, 0.0f}, {}, {}, {-50.0f, -100.0f}, {50.0f, 100.0f}, k);
+    CHECK(k.emission.x == doctest::Approx(0.5f));
+    CHECK(k.emission.z == doctest::Approx(0.0f));
+}

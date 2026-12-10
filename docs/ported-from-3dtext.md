@@ -60,3 +60,5 @@
 |---|---|
 | mesh.hpp・縁取りの効果 (shine など)・scene.hlsl | 縁取りを 8 本まで (効果を選ぶビットは 4 本目まで。#3) |
 | bevel.cpp・extrude.cpp | 段どうしの帯を、輪郭を順に結んで作る (libtess2 は対応が取れない所だけ)。曲線・角のジャギ対策。深く凹んだ角 (100 度より大きく曲がる) は段の輪郭を円弧でつなぐ (BevelParams::notch で「角」も選べる。角は上限なしで伸ばす)。1 つの段の上の平らな三角形は前面向き (#4) |
+| pbr.hpp・pbr.cpp | 質感の種類に `ColorMetal` (白い金属。色を掛けて使う) を足した (S3-2) |
+| gradient.hpp・gradient.cpp・scene.hlsl・d3d_renderer | 縁取りのグラデーションに発光の強さ (`border_glow`) を足し、グラデーションの色で光らせる (S3-2) |

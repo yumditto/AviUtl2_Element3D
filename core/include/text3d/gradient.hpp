@@ -81,6 +81,9 @@ void apply_gradient(const ColorGradient& g, int slot, Vec3 rest, Vec2 box_lo, Ve
 struct GradientSet {
     ColorGradient text;                                   // 文字のグラデーション
     std::array<ColorGradient, kEffectBorderLayers> borders;  // borders[i] = 縁取り i + 1
+    // 縁取りの発光の強さ (3Dシーンで追加 12/10)。縁取りのグラデーションを当てた面が光るなら、グラデーションの色で光らせる:
+    // 置き換えなら グラデーションの色 × 強さ、掛けるなら 元の発光 × グラデーションの色
+    std::array<float, kEffectBorderLayers> border_glow{};
 };
 
 // 縁取り layer (1〜kEffectBorderLayers) の当てる所のビット。target は 前面とベベル / 前面・ベベル・側面 / 側面

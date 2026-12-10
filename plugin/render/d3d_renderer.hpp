@@ -107,6 +107,8 @@ struct FrameParams {
     // 範囲はその縁取りの外接矩形 (TextMesh::layer_bounds[i + 1] の xy)
     std::array<ColorGradient, kEffectBorderLayers> border_gradients{};
     std::array<Vec2, kEffectBorderLayers> border_gradient_lo{}, border_gradient_hi{};
+    // 縁取りの発光の強さ ([i] = 縁取り i + 1)。縁取りのグラデーションを当てた面はグラデーションの色で光る (core の GradientSet::border_glow)
+    std::array<float, kEffectBorderLayers> border_glow{};
     // 文字ごとの質感 (core/include/text3d/letter_material.hpp)。letter_ids = letter_material_ids(文字列, letter_materials)。
     // 空なら変えない
     LetterMaterials letter_materials{};
