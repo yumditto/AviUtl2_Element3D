@@ -179,7 +179,8 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
             static_cast<float>(control3_item.value), static_cast<float>(control4_item.value)};
         const std::size_t control_count = std::min(base->controls.size(), kControlCount);
         // シーン (カメラ・環境・効果など) にダイアログの文字を入れる
-        const TextLook look = text_look_from_items();
+        TextLook look = text_look_from_items();
+        resolve_shine_time(look, video->object->time);  // 自動で流すシャインはオブジェクトの時間で位置を決める
         Scene scene = compose_text_scene(evaluate(*base, t, std::span<const float>(controls.data(), control_count)), look);
         publish_text_look(video->object->handle, look);
         // エディタが本体のカーソルの時間を出せるように (前後のフレームを参照する描画・出力中は知らせない)

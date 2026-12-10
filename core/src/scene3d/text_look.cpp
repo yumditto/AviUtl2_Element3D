@@ -146,7 +146,40 @@ TextEffects make_text_effects(const TextLook& look) {
                 inlay.material.roughness * std::max(finite_or(look.roughness_scale, 1.0f), 0.0f), 0.0f, 1.0f);
         }
     }
+    // シャイン
+    const ShineLook& sh = look.shine;
+    const float shine = std::max(finite_or(sh.strength, 0.0f), 0.0f);
+    if (shine > 0.0f) {
+        e.shine.strength = shine;
+        e.shine.position = finite_or(sh.position, 0.5f);
+        e.shine.angle_deg = finite_or(sh.angle, 30.0f);
+        e.shine.width = std::max(finite_or(sh.width, 0.0f), 0.0f);
+        e.shine.softness = std::clamp(finite_or(sh.softness, 0.5f), 0.0f, 1.0f);
+        e.shine.color = sh.color;
+        const int t = std::clamp(static_cast<int>(sh.target), 0, 2);
+        e.shine.slot_mask = text3d::shine_slot_mask(static_cast<text3d::ShineTarget>(t));
+    }
+    // 傷や模様
+    for (std::size_t i = 0; i < e.patterns.size(); ++i) {
+        const PatternLook& pl = look.patterns[i];
+        const int type = static_cast<int>(pl.type);
+        if (type <= 0 || type >= text3d::kPatternTypeCount) continue;
+        text3d::SurfacePattern& p = e.patterns[i];
+        p.type = pl.type;
+        const int t = std::clamp(static_cast<int>(pl.target), 0, static_cast<int>(text3d::PatternTarget::Count) - 1);
+        p.slot_mask = text3d::pattern_slot_mask(static_cast<text3d::PatternTarget>(t));
+        p.strength = std::clamp(finite_or(pl.strength, 0.5f), 0.0f, 1.0f);
+        p.scale = std::max(finite_or(pl.scale, 8.0f), 0.1f);
+        p.angle_deg = finite_or(pl.angle, 0.0f);
+        p.color = pl.color;
+    }
     return e;
+}
+
+void resolve_shine_time(TextLook& look, double object_time) {
+    ShineLook& s = look.shine;
+    if (!(s.duration > 0.0f) || !std::isfinite(object_time)) return;
+    s.position = text3d::shine_auto_position(object_time, finite_or(s.delay, 0.0f), finite_or(s.interval, 0.0f), s.duration);
 }
 
 std::string text_effects_key(const TextEffects& e) {
@@ -182,6 +215,18 @@ std::string text_effects_key(const TextEffects& e) {
                       in.from_inner ? 1 : 0, static_cast<double>(in.material.base_color.x),
                       static_cast<double>(in.material.base_color.y), static_cast<double>(in.material.base_color.z),
                       static_cast<double>(in.material.metallic), static_cast<double>(in.material.roughness));
+        out += buf;
+    }
+    const text3d::ShineParams& sh = e.shine;
+    std::snprintf(buf, sizeof(buf), "h%g,%g,%g,%g,%g,%g,%g,%g,%u;", static_cast<double>(sh.strength),
+                  static_cast<double>(sh.position), static_cast<double>(sh.angle_deg), static_cast<double>(sh.width),
+                  static_cast<double>(sh.softness), static_cast<double>(sh.color.x), static_cast<double>(sh.color.y),
+                  static_cast<double>(sh.color.z), sh.slot_mask);
+    out += buf;
+    for (const text3d::SurfacePattern& p : e.patterns) {
+        std::snprintf(buf, sizeof(buf), "p%d,%u,%g,%g,%g,%g,%g,%g;", static_cast<int>(p.type), p.slot_mask,
+                      static_cast<double>(p.strength), static_cast<double>(p.scale), static_cast<double>(p.angle_deg),
+                      static_cast<double>(p.color.x), static_cast<double>(p.color.y), static_cast<double>(p.color.z));
         out += buf;
     }
     return out;

@@ -19,7 +19,9 @@
 #include "text3d/gradient.hpp"
 #include "text3d/layout.hpp"
 #include "text3d/math.hpp"
+#include "text3d/shine.hpp"
 #include "text3d/side_groove.hpp"
+#include "text3d/surface_pattern.hpp"
 #include "text3d/text_glow.hpp"
 #include "text3d/pbr.hpp"
 
@@ -108,6 +110,8 @@ struct TextEffects {
     // 側面の溝 (縁取りの厚みの分割)。[縁の番号 (0 = 文字, 1〜4 = 縁取り)]。底まで切った溝の底は inlays の質感
     std::array<text3d::SideGrooveParams, text3d::kEffectBorderLayers + 1> grooves{};
     std::array<text3d::SideGrooveInlay, text3d::kEffectBorderLayers + 1> inlays{};
+    text3d::ShineParams shine;           // シャイン (strength 0 ならなし)。position はその時間の位置
+    text3d::SurfacePatterns patterns{};  // 傷や模様 (type None ならなし)
 };
 
 struct Object {

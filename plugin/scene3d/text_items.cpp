@@ -202,6 +202,89 @@ auto glow_color_item = FILTER_ITEM_COLOR(L"発光の色", 0xff9e2e);
 auto glow_color_hide = FILTER_ITEM_HIDE_RULE(L"発光の色", kItemGlowMode, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL,
                                              static_cast<int>(text3d::TextGlowColor::Surface));
 
+// シャイン: 文字の上を流れる光の帯。「流れる時間」が 0 なら「位置」で動かす (トラックバーに移動を付ける)。text3d_b と同じ
+FILTER_ITEM_SELECT::ITEM shine_target_list[] = {
+    {L"文字の前面とベベル", static_cast<int>(text3d::ShineTarget::TextFrontBevel)},
+    {L"文字と縁取りの前面とベベル", static_cast<int>(text3d::ShineTarget::AllFrontBevel)},
+    {L"すべての面", static_cast<int>(text3d::ShineTarget::Everything)},
+    {nullptr, 0},
+};
+auto group_shine = FILTER_ITEM_GROUP(L"シャイン", false);
+auto shine_strength_item = FILTER_ITEM_TRACK(L"シャイン::強さ(%)", 0.0, 0.0, 2000.0, 0.1, L"なし");
+auto shine_position_item = FILTER_ITEM_TRACK(L"シャイン::位置(%)", 50.0, -50.0, 150.0, 0.01);
+auto shine_duration_item = FILTER_ITEM_TRACK(L"シャイン::流れる時間(秒)", 0.0, 0.0, 100.0, 0.01, L"位置で指定");
+auto shine_delay_item = FILTER_ITEM_TRACK(L"シャイン::開始(秒)", 0.0, 0.0, 1000.0, 0.01);
+auto shine_interval_item = FILTER_ITEM_TRACK(L"シャイン::間隔(秒)", 0.0, 0.0, 100.0, 0.01, L"1回だけ");
+auto shine_angle_item = FILTER_ITEM_TRACK(L"シャイン::角度", 30.0, -90.0, 90.0, 0.1);
+auto shine_width_item = FILTER_ITEM_TRACK(L"シャイン::幅", 60.0, 0.0, 2000.0, 0.1);
+auto shine_softness_item = FILTER_ITEM_TRACK(L"シャイン::ぼかし(%)", 60.0, 0.0, 100.0, 0.1);
+auto shine_color_item = FILTER_ITEM_COLOR(L"シャイン::色", 0xffffff);
+auto shine_target_item =
+    FILTER_ITEM_SELECT(L"シャイン::当てる所", static_cast<int>(text3d::ShineTarget::TextFrontBevel), shine_target_list);
+
+// 傷や模様 (core/include/text3d/surface_pattern.hpp)。2 つまで重ねられる。text3d_b と同じ。
+//   凹凸 (ヘアライン・傷・梨地) は法線を傾けて質感の映り込みを乱す。柄 (縞・市松・水玉・六角) は質感の色を「色」に近づける
+FILTER_ITEM_SELECT::ITEM pattern_type_list[] = {
+    {L"なし", static_cast<int>(text3d::PatternType::None)},   {L"ヘアライン", static_cast<int>(text3d::PatternType::Hairline)},
+    {L"傷", static_cast<int>(text3d::PatternType::Scratch)},  {L"梨地", static_cast<int>(text3d::PatternType::Satin)},
+    {L"縞", static_cast<int>(text3d::PatternType::Stripe)},   {L"市松", static_cast<int>(text3d::PatternType::Checker)},
+    {L"水玉", static_cast<int>(text3d::PatternType::Dot)},    {L"六角", static_cast<int>(text3d::PatternType::Hex)},
+    {nullptr, 0},
+};
+static_assert(std::size(pattern_type_list) == text3d::kPatternTypeCount + 1, "PatternType と合わせる");
+FILTER_ITEM_SELECT::ITEM pattern_target_list[] = {
+    {L"文字の前面", static_cast<int>(text3d::PatternTarget::TextFront)},
+    {L"文字のベベル", static_cast<int>(text3d::PatternTarget::TextBevel)},
+    {L"文字の側面", static_cast<int>(text3d::PatternTarget::TextSide)},
+    {L"文字のすべての面", static_cast<int>(text3d::PatternTarget::TextAll)},
+    {L"縁取り1", static_cast<int>(text3d::PatternTarget::Border1)},
+    {L"縁取り2", static_cast<int>(text3d::PatternTarget::Border2)},
+    {L"縁取り3", static_cast<int>(text3d::PatternTarget::Border3)},
+    {L"縁取り4", static_cast<int>(text3d::PatternTarget::Border4)},
+    {L"すべての縁取り", static_cast<int>(text3d::PatternTarget::BordersAll)},
+    {L"文字と縁取りのすべて", static_cast<int>(text3d::PatternTarget::Everything)},
+    {nullptr, 0},
+};
+static_assert(std::size(pattern_target_list) == static_cast<std::size_t>(text3d::PatternTarget::Count) + 1,
+              "PatternTarget と合わせる");
+struct PatternItems {
+    std::wstring prefix;
+    std::array<std::wstring, 6> names;
+    FILTER_ITEM_GROUP group;
+    FILTER_ITEM_SELECT type;
+    FILTER_ITEM_SELECT target;
+    FILTER_ITEM_TRACK strength;
+    FILTER_ITEM_TRACK scale;
+    FILTER_ITEM_TRACK angle;
+    FILTER_ITEM_COLOR color;
+    // 種類が「なし」なら残りを隠す。色は柄 (縞〜六角) のときだけ見せる
+    std::array<FILTER_ITEM_HIDE_RULE, 5> hide_items;
+    explicit PatternItems(int n)
+        : prefix(L"模様" + std::to_wstring(n)),
+          names{prefix + L"::種類", prefix + L"::当てる所", prefix + L"::強さ(%)", prefix + L"::大きさ(px)",
+                prefix + L"::角度", prefix + L"::色"},
+          group(prefix.c_str(), false),
+          type(names[0].c_str(), 0, pattern_type_list),
+          target(names[1].c_str(), 0, pattern_target_list),
+          strength(names[2].c_str(), 50.0, 0.0, 100.0, 0.1),
+          scale(names[3].c_str(), 8.0, 0.1, 500.0, 0.1),
+          angle(names[4].c_str(), 0.0, -360.0, 360.0, 0.01),
+          color(names[5].c_str(), 0x202020),
+          hide_items{hide(1), hide(2), hide(3), hide(4),
+                     FILTER_ITEM_HIDE_RULE(names[5].c_str(), names[0].c_str(), FILTER_ITEM_HIDE_RULE::OPERATOR::LESS,
+                                           static_cast<int>(text3d::PatternType::Stripe))} {}
+    PatternItems(const PatternItems&) = delete;
+    PatternItems& operator=(const PatternItems&) = delete;
+
+private:
+    FILTER_ITEM_HIDE_RULE hide(int i) const {
+        return FILTER_ITEM_HIDE_RULE(names[static_cast<std::size_t>(i)].c_str(), names[0].c_str(),
+                                     FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0);
+    }
+};
+PatternItems pattern_items[text3d::kMaxSurfacePatterns] = {PatternItems(1), PatternItems(2)};
+static_assert(text3d::kMaxSurfacePatterns == 2, "pattern_items の数と合わせる");
+
 auto group_border = FILTER_ITEM_GROUP(L"縁取り");
 auto border_count_item = FILTER_ITEM_SELECT(kItemBorderCount, 1, border_count_list);
 auto border_join_item = FILTER_ITEM_SELECT(L"縁取りの角", static_cast<int>(BorderJoin::Round), border_join_list);
@@ -354,6 +437,13 @@ void append_text_items(std::vector<void*>& items, std::vector<void*>& hide_rules
     for (FILTER_ITEM_HIDE_RULE& h : gradient_hides) hide_rules.push_back(&h);
     items.insert(items.end(), {&group_glow, &glow_item, &glow_mode_item, &glow_color_item});
     hide_rules.push_back(&glow_color_hide);
+    items.insert(items.end(), {&group_shine, &shine_strength_item, &shine_position_item, &shine_duration_item,
+                               &shine_delay_item, &shine_interval_item, &shine_angle_item, &shine_width_item,
+                               &shine_softness_item, &shine_color_item, &shine_target_item});
+    for (PatternItems& p : pattern_items) {
+        items.insert(items.end(), {&p.group, &p.type, &p.target, &p.strength, &p.scale, &p.angle, &p.color});
+        for (FILTER_ITEM_HIDE_RULE& h : p.hide_items) hide_rules.push_back(&h);
+    }
     items.insert(items.end(), {&group_border, &border_count_item, &border_join_item});
     for (BorderItems& b : border_items) {
         items.insert(items.end(), {&b.group, &b.width, &b.step_back, &b.thickness, &b.bevel, &b.bevel_profile,
@@ -417,6 +507,28 @@ TextLook text_look_from_items() {
     look.glow.strength = f(std::max(glow_item.value, 0.0) / 100.0);
     look.glow.mode = enum_of(glow_mode_item.value, 2, text3d::TextGlowColor::Surface);
     look.glow.color = color_to_linear(glow_color_item);
+
+    look.shine.strength = f(std::max(shine_strength_item.value, 0.0) / 100.0);
+    look.shine.position = f(shine_position_item.value / 100.0);
+    look.shine.duration = f(shine_duration_item.value);
+    look.shine.delay = f(shine_delay_item.value);
+    look.shine.interval = f(shine_interval_item.value);
+    look.shine.angle = f(shine_angle_item.value);
+    look.shine.width = f(shine_width_item.value);
+    look.shine.softness = f(shine_softness_item.value / 100.0);
+    look.shine.color = color_to_linear(shine_color_item);
+    look.shine.target = enum_of(shine_target_item.value, 3, text3d::ShineTarget::TextFrontBevel);
+    for (std::size_t k = 0; k < look.patterns.size(); ++k) {
+        const PatternItems& it = pattern_items[k];
+        PatternLook& pl = look.patterns[k];
+        pl.type = enum_of(it.type.value, text3d::kPatternTypeCount, text3d::PatternType::None);
+        pl.target = enum_of(it.target.value, static_cast<int>(text3d::PatternTarget::Count),
+                            text3d::PatternTarget::TextFront);
+        pl.strength = f(it.strength.value / 100.0);
+        pl.scale = f(it.scale.value);
+        pl.angle = f(it.angle.value);
+        pl.color = color_to_linear(it.color);
+    }
 
     look.border_count = std::clamp(border_count_item.value, 0, text3d::kMaxBorderLayers);
     look.border_join = enum_of(border_join_item.value, 3, BorderJoin::Round);

@@ -180,6 +180,9 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         p.side_grooves = e.grooves;
         p.groove_inlays = e.inlays;
         p.side_z = mesh.side_z;
+        p.shine = e.shine;
+        if (e.shine.strength > 0.0f) p.shine_center = text3d::shine_center(mesh.bounds, e.shine);
+        p.patterns = e.patterns;
         break;
     }
     return renderer_.render(target, items, p, report.render);
