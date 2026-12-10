@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <string>
 
+#include "scene3d/animation.hpp"
 #include "scene3d/scene_io.hpp"
 
 using namespace scene3d;
@@ -293,4 +294,64 @@ TEST_CASE("シーン: カメラの傾きは 0 でなければ書き、読み戻�
     REQUIRE(parse_scene(write_scene(s), back).ok);
     REQUIRE_FALSE(back.cameras.empty());
     CHECK(back.cameras[0].roll == doctest::Approx(12.5f));
+}
+
+TEST_CASE("シーン: すき間の陰り・影・被写界深度を書いて読み戻せる (無い古いシーンは既定値)") {
+    Scene s = make_default_scene(Settings{});
+    s.effects.ao.strength = 0.6f;
+    s.effects.ao.radius = 40.0f;
+    s.effects.shadow.opacity = 0.5f;
+    s.effects.shadow.color = {0.1f, 0.2f, 0.3f};
+    s.effects.shadow.distance = 30.0f;
+    s.effects.shadow.angle = 120.0f;
+    s.effects.shadow.blur = 4.0f;
+    REQUIRE_FALSE(s.cameras.empty());
+    s.cameras[0].aperture = 12.0f;
+    s.cameras[0].focus = 900.0f;
+    s.cameras[0].focus_range = 50.0f;
+    s.cameras[0].focus_falloff = 300.0f;
+    Scene back;
+    REQUIRE(parse_scene(write_scene(s), back).ok);
+    CHECK(back.effects.ao.strength == doctest::Approx(0.6f));
+    CHECK(back.effects.ao.radius == doctest::Approx(40.0f));
+    CHECK(back.effects.shadow.opacity == doctest::Approx(0.5f));
+    CHECK(back.effects.shadow.color.z == doctest::Approx(0.3f));
+    CHECK(back.effects.shadow.distance == doctest::Approx(30.0f));
+    CHECK(back.effects.shadow.angle == doctest::Approx(120.0f));
+    CHECK(back.effects.shadow.blur == doctest::Approx(4.0f));
+    CHECK(back.cameras[0].aperture == doctest::Approx(12.0f));
+    CHECK(back.cameras[0].focus == doctest::Approx(900.0f));
+    CHECK(back.cameras[0].focus_range == doctest::Approx(50.0f));
+    CHECK(back.cameras[0].focus_falloff == doctest::Approx(300.0f));
+
+    // ao・shadow の無い古いシーン
+    std::string text = write_scene(make_default_scene(Settings{}));
+    const auto cut = [&](const std::string& key) {
+        const std::size_t at = text.find("\"" + key + "\"");
+        REQUIRE(at != std::string::npos);
+        const std::size_t open = text.find('{', at);
+        const std::size_t close = text.find('}', open);
+        std::size_t from = at;
+        while (from > 0 && text[from - 1] != ',') --from;
+        text.erase(from - 1, close + 1 - (from - 1));
+    };
+    cut("ao");
+    cut("shadow");
+    REQUIRE(text.find("\"shadow\"") == std::string::npos);
+    Scene old;
+    REQUIRE(parse_scene(text, old).ok);
+    CHECK(old.effects.ao.strength == doctest::Approx(0.0f));
+    CHECK(old.effects.shadow.opacity == doctest::Approx(0.0f));
+}
+
+TEST_CASE("アニメ: すき間の陰り・影・ピントの値もキーを打てる") {
+    Scene s = make_default_scene(Settings{});
+    s.animation.push_back(Track{"effects.shadow.opacity", {Key{0.0, {0.0f}, Ease::Linear, {}, {}}, Key{1.0, {1.0f}, Ease::Linear, {}, {}}}});
+    s.animation.push_back(Track{"effects.shadow.color", {Key{0.0, {0.0f, 0.0f, 0.0f}, Ease::Linear, {}, {}}, Key{1.0, {1.0f, 0.5f, 0.0f}, Ease::Linear, {}, {}}}});
+    s.animation.push_back(Track{s.cameras[0].id + ".focus_range", {Key{0.0, {10.0f}, Ease::Linear, {}, {}}, Key{1.0, {30.0f}, Ease::Linear, {}, {}}}});
+    CHECK(validate(s).empty());
+    const Scene at = evaluate(s, 0.5);
+    CHECK(at.effects.shadow.opacity == doctest::Approx(0.5f));
+    CHECK(at.effects.shadow.color.y == doctest::Approx(0.25f));
+    CHECK(at.cameras[0].focus_range == doctest::Approx(20.0f));
 }

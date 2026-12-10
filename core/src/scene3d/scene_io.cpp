@@ -247,6 +247,8 @@ Camera read_camera(const json::Value& v, const std::string& path, std::vector<st
     r.read("roll", c.roll);
     r.read("focus", c.focus);
     r.read("aperture", c.aperture);
+    r.read("focus_range", c.focus_range);
+    r.read("focus_falloff", c.focus_falloff);
     return c;
 }
 
@@ -432,6 +434,19 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
                 gr.read("length", s.effects.glint.length);
                 gr.read("spacing", s.effects.glint.spacing);
             }
+            if (const json::Value* a = er.get("ao")) {
+                Reader ar(*a, "effects.ao", w);
+                ar.read("strength", s.effects.ao.strength);
+                ar.read("radius", s.effects.ao.radius);
+            }
+            if (const json::Value* d = er.get("shadow")) {
+                Reader dr(*d, "effects.shadow", w);
+                dr.read("opacity", s.effects.shadow.opacity);
+                dr.read("color", s.effects.shadow.color);
+                dr.read("distance", s.effects.shadow.distance);
+                dr.read("angle", s.effects.shadow.angle);
+                dr.read("blur", s.effects.shadow.blur);
+            }
         }
         if (const json::Value* rv = r.get("render")) {
             Reader rr(*rv, "render", w);
@@ -530,6 +545,8 @@ json::Value scene_to_json(const Scene& s) {
         if (c.roll != 0.0f) v.set("roll", c.roll);
         v.set("focus", c.focus);
         v.set("aperture", c.aperture);
+        v.set("focus_range", c.focus_range);
+        v.set("focus_falloff", c.focus_falloff);
         cameras.push(std::move(v));
     }
     root.set("active_camera", s.active_camera);
@@ -570,6 +587,17 @@ json::Value scene_to_json(const Scene& s) {
         g.set("length", s.effects.glint.length);
         g.set("spacing", s.effects.glint.spacing);
         e.set("glint", std::move(g));
+        json::Value a;
+        a.set("strength", s.effects.ao.strength);
+        a.set("radius", s.effects.ao.radius);
+        e.set("ao", std::move(a));
+        json::Value d;
+        d.set("opacity", s.effects.shadow.opacity);
+        d.set("color", vec3(s.effects.shadow.color));
+        d.set("distance", s.effects.shadow.distance);
+        d.set("angle", s.effects.shadow.angle);
+        d.set("blur", s.effects.shadow.blur);
+        e.set("shadow", std::move(d));
         root.set("effects", std::move(e));
     }
     {

@@ -821,6 +821,18 @@ bool drag_float_key(const char* label, float* v, float speed, float lo, float hi
     return c;
 }
 
+// 色 (表示の色 0〜1) の選択。キーも打てる
+bool color_edit_key(const char* label, Vec3* v, const std::string& target) {
+    key_button(target);
+    ImGui::BeginDisabled(bound_control(target) > 0);
+    float rgb[3] = {v->x, v->y, v->z};
+    const bool c = ImGui::ColorEdit3(label, rgb, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_PickerHueWheel);
+    if (c) *v = {rgb[0], rgb[1], rgb[2]};
+    ImGui::EndDisabled();
+    track(c);
+    return c;
+}
+
 bool drag_vec3_key(const char* label, Vec3* v, float speed, const std::string& target) {
     key_button(target);
     ImGui::BeginDisabled(bound_control(target) > 0);
@@ -960,13 +972,26 @@ void draw_camera_inspector() {
     if (ImGui::Combo("ホイール", &wheel, wheel_names, 2)) g.wheel_lens = wheel == 1;
     ImGui::SetItemTooltip("視点の上でホイールを回したときの動き。Ctrl を押しながら回すと、もう一方になります。\n"
                           "レンズは注視点の大きさを保って画角を変えます");
-    ImGui::BeginDisabled();
+    ImGui::SeparatorText("被写界深度 (ピントとぼけ)");
+    drag_float_key("ぼけの強さ (px)", &c->aperture, 0.1f, 0.0f, text3d::kDofMaxBlur, "%.1f", id + ".aperture");
+    ImGui::SetItemTooltip("一番ぼけた所のぼけの半径 (出力の px)。0 なら被写界深度なし");
+    ImGui::BeginDisabled(c->aperture <= 0.0f);
+    drag_float_key("ピントの距離", &c->focus, 1.0f, 0.0f, 100000.0f, "%.0f", id + ".focus");
+    ImGui::SetItemTooltip("カメラからピントが合う所までの距離。0 なら注視点に合わせます");
+    if (c->focus <= 0.0f) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("(注視点)");
+    }
+    drag_float_key("ピントの幅", &c->focus_range, 0.5f, 0.0f, 100000.0f, "%.0f", id + ".focus_range");
+    ImGui::SetItemTooltip("ピントが合っている奥行きの幅。この中はぼけません");
+    drag_float_key("ぼけきるまで", &c->focus_falloff, 1.0f, 0.0f, 100000.0f, "%.0f", id + ".focus_falloff");
+    ImGui::SetItemTooltip("ピントの幅の端から、一番ぼけるまでの奥行き。0 なら幅の外はすぐぼけます");
     key_space();
-    drag_float("ピントの距離", &c->focus, 1.0f, 0.0f, 100000.0f);
-    key_space();
-    drag_float("絞り", &c->aperture, 0.01f, 0.0f, 100.0f, "%.2f");
+    if (ImGui::Button("ピントを注視点に")) {
+        c->focus = 0.0f;
+        track(true);
+    }
     ImGui::EndDisabled();
-    ImGui::SetItemTooltip("被写界深度は S3 で使えるようにします");
     draw_host_camera_section();
     if (ImGui::Button("正面に戻す")) {
         c->target = {0.0f, 0.0f, 0.0f};
@@ -1068,6 +1093,19 @@ void draw_effects_inspector() {
     drag_percent_key("長さ", &fx.glint.length, 0.05f, 0.0f, 50.0f, "effects.glint.length");
     drag_percent_key("間隔", &fx.glint.spacing, 0.05f, 0.0f, 12.0f, "effects.glint.spacing");
     ImGui::TextDisabled("間隔 0%% = 間引かない (明るい所すべてから筋が出る)");
+    ImGui::SeparatorText("すき間の陰り");
+    ImGui::TextDisabled("文字の付け根や縁取りのすき間など、光が届きにくい所を暗くする");
+    drag_percent_key("強さ##ao", &fx.ao.strength, 0.5f, 0.0f, 100.0f, "effects.ao.strength");
+    drag_float_key("範囲##ao", &fx.ao.radius, 0.5f, 1.0f, 1000.0f, "%.1f", "effects.ao.radius");
+    ImGui::SetItemTooltip("どこまでのすき間を調べるか (シーンの単位。文字の大きさ 200 なら 10〜50 くらい)");
+    ImGui::SeparatorText("影");
+    ImGui::TextDisabled("描いた文字の形の影を、ずらして後ろに重ねる");
+    drag_percent_key("濃さ##shadow", &fx.shadow.opacity, 0.5f, 0.0f, 100.0f, "effects.shadow.opacity");
+    color_edit_key("色##shadow", &fx.shadow.color, "effects.shadow.color");
+    drag_float_key("距離##shadow", &fx.shadow.distance, 0.2f, 0.0f, 2000.0f, "%.1f", "effects.shadow.distance");
+    drag_float_key("向き (度)##shadow", &fx.shadow.angle, 0.5f, -360.0f, 360.0f, "%.1f", "effects.shadow.angle");
+    ImGui::SetItemTooltip("0 = 右、90 = 下 (時計回り)");
+    drag_float_key("ぼかし##shadow", &fx.shadow.blur, 0.2f, 0.0f, 500.0f, "%.1f", "effects.shadow.blur");
 }
 
 void draw_environment_inspector() {
@@ -1184,13 +1222,16 @@ std::string property_label(const Scene& s, const std::string& target) {
         const char* label;
     };
     static const Name kNames[] = {
-        {"position", "位置"}, {"target", "注視点"}, {"fov", "画角"}, {"roll", "傾き"}, {"focus", "ピントの距離"}, {"aperture", "絞り"},
+        {"position", "位置"}, {"target", "注視点"}, {"fov", "画角"}, {"roll", "傾き"}, {"focus", "ピントの距離"}, {"aperture", "ぼけの強さ"},
         {"color", "色"}, {"direction", "向き"}, {"intensity", "強さ"}, {"cone", "広がり"}, {"rotation", "回転"},
         {"scale", "拡大率"}, {"base_color", "色"}, {"emission", "発光"}, {"metallic", "金属感"},
         {"roughness", "粗さ"}, {"exposure", "露出"}, {"bloom.intensity", "ブルームの強さ"},
         {"bloom.threshold", "ブルームのしきい値"}, {"bloom.scatter", "ブルームの広がり"},
         {"glint.intensity", "グリントの強さ"}, {"glint.threshold", "グリントのしきい値"},
         {"glint.angle", "グリントの角度"}, {"glint.length", "グリントの長さ"}, {"glint.spacing", "グリントの間隔"},
+        {"ao.strength", "陰りの強さ"}, {"ao.radius", "陰りの範囲"}, {"shadow.opacity", "影の濃さ"},
+        {"shadow.color", "影の色"}, {"shadow.distance", "影の距離"}, {"shadow.angle", "影の向き"},
+        {"shadow.blur", "影のぼかし"}, {"focus_range", "ピントの幅"}, {"focus_falloff", "ぼけきるまで"},
         {"text.size", "サイズ"}, {"text.depth", "奥行き"}, {"text.letter_spacing", "字間"},
         {"text.line_spacing", "行間"}, {"bevel.width", "ベベルの幅"}, {"bevel.depth", "ベベルの深さ"},
     };

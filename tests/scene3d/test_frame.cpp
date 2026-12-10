@@ -103,7 +103,10 @@ TEST_CASE("描く値: カメラ (画角は出力の高さで決まり、描く�
     c.fov = 40.0f;
     const FrameCamera full = make_frame_camera(&c, 1920.0f, 1080.0f, 1080.0f);
     CHECK(full.focal_px == doctest::Approx(text3d::focal_px_from_fov_y(1080.0f, 40.0f)));
-    CHECK(full.focus_distance == doctest::Approx(c.focus));
+    // ピントの距離が 0 (既定) なら注視点までの距離
+    CHECK(full.focus_distance == doctest::Approx(1000.0f));
+    c.focus = 640.0f;
+    CHECK(make_frame_camera(&c, 1920.0f, 1080.0f, 1080.0f).focus_distance == doctest::Approx(640.0f));
     // 半分の大きさで描く (エディタ): 焦点距離も半分
     const FrameCamera half = make_frame_camera(&c, 960.0f, 540.0f, 1080.0f, 0.5f);
     CHECK(half.focal_px == doctest::Approx(full.focal_px * 0.5f));
