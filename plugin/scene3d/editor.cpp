@@ -135,6 +135,8 @@ struct Editor {
     bool wheel_lens = false;   // ホイール: false = カメラ位置 (近づく・離れる) / true = レンズ (画角)。Ctrl で逆
     bool lens_keep_size = true;  // 画角を変えても注視点の面の大きさを保つ (レンズ。視点を前後に動かす)
     bool block_context_menu = false;  // 右クリックで本体の窓のメニューを出さない (項目・視点・曲線の上)
+    ImVec2 view_min{}, view_max{};    // 視点の区画 (窓の中の座標)。ここでの右クリックは本体のメニューに渡さない
+    bool right_down_in_view = false;  // 右ボタンを視点の中で押した (外で離しても本体のメニューに渡さない)
     std::chrono::steady_clock::time_point last_live{};
     bool interacting = false;
 
@@ -1081,11 +1083,29 @@ void draw_settings_inspector() {
 //	プロパティの名前 (タイムライン・コントロールの一覧に出す)
 //---------------------------------------------------------------------
 const char* const kEaseNames[] = {
-    "直線", "止める (次のキーで切り替え)", "加速 (弱)", "減速 (弱)", "加減速 (弱)", "加速", "減速", "加減速",
+    "直線", "止める (次のキーで切り替え)", "加速", "減速", "加減速", "加速 (強)", "減速 (強)", "加減速 (強)",
     "加速 (なめらか)", "減速 (なめらか)", "加減速 (なめらか)", "少し戻ってから進む", "行き過ぎて戻る",
     "戻って行き過ぎる", "ベジェ曲線",
 };
 static_assert(std::size(kEaseNames) == static_cast<std::size_t>(Ease::Count), "Ease と合わせる");
+// 選べるイージング (12/10 ゆむさん指定の 5 つと順番)。加速・減速は本体の移動と同じ 2 乗。
+// ほかの種類は読み込んだキーにあれば名前を出して残す (データとしては今までどおり使える)
+constexpr Ease kEaseMenu[] = {Ease::Linear, Ease::Bezier, Ease::InQuad, Ease::OutQuad, Ease::InOutQuad};
+const char* ease_label(Ease e) {
+    const int i = static_cast<int>(e);
+    return i >= 0 && i < static_cast<int>(Ease::Count) ? kEaseNames[i] : "?";
+}
+// イージングを選ぶ一覧。選んだら true
+bool ease_menu_items(Ease& ease) {
+    bool changed = false;
+    for (const Ease e : kEaseMenu) {
+        if (ImGui::Selectable(ease_label(e), ease == e) && ease != e) {
+            ease = e;
+            changed = true;
+        }
+    }
+    return changed;
+}
 const char* const kAxisNames[] = {"X", "Y", "Z"};
 
 std::string property_label(const Scene& s, const std::string& target) {
@@ -1265,11 +1285,11 @@ void handle_view_mouse(ImVec2 size) {
         if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && !pan) {
             // 左ドラッグではカメラを動かさない (後でオブジェクトの選択・移動に使う)
         } else if (!pan) {
-            // 右ドラッグ: 注視点のまわりを回る
+            // 右ドラッグ: 注視点のまわりを回る (向きは本体のカメラ制御に合わせる)
             OrbitAngles a = orbit_angles(cam->target, cam->position);
             if (a.distance > 0.0f) {
-                a.yaw_deg -= dx * 0.3f;
-                a.pitch_deg = std::clamp(a.pitch_deg - dy * 0.3f, -89.0f, 89.0f);
+                a.yaw_deg += dx * 0.3f;
+                a.pitch_deg = std::clamp(a.pitch_deg + dy * 0.3f, -89.0f, 89.0f);
                 cam->position = text3d::orbit_eye(cam->target, a.yaw_deg, a.pitch_deg, a.distance);
                 g.view_drag_changed = true;
                 g.edited = true;
@@ -1465,12 +1485,13 @@ void draw_key_panel() {
     const bool last = g.key_index + 1 >= static_cast<int>(tr->keys.size());
     ImGui::BeginDisabled(last);
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 11.0f);
-    int ease = std::clamp(static_cast<int>(k.ease), 0, static_cast<int>(Ease::Count) - 1);
-    if (ImGui::Combo("##ease", &ease, kEaseNames, static_cast<int>(Ease::Count))) {
-        k.ease = static_cast<Ease>(ease);
-        if (k.ease == Ease::Bezier) g.curve_open = true;
-        g.view_dirty = true;
-        g.pending_commit = true;
+    if (ImGui::BeginCombo("##ease", ease_label(k.ease))) {
+        if (ease_menu_items(k.ease)) {
+            if (k.ease == Ease::Bezier) g.curve_open = true;
+            g.view_dirty = true;
+            g.pending_commit = true;
+        }
+        ImGui::EndCombo();
     }
     ImGui::SetItemTooltip(last ? "最後のキーです (イージングは次のキーまでの動き方)" : "このキーから次のキーまでの動き方");
     if (k.ease == Ease::Bezier) {
@@ -1639,13 +1660,10 @@ void draw_timeline() {
             }
             if (ImGui::BeginPopup("##keymenu")) {
                 ImGui::TextDisabled("このキーから次のキーまで");
-                for (int e = 0; e < static_cast<int>(Ease::Count) && !changed_keys; ++e) {
-                    if (ImGui::Selectable(kEaseNames[e], static_cast<int>(tr.keys[k].ease) == e)) {
-                        tr.keys[k].ease = static_cast<Ease>(e);
-                        if (tr.keys[k].ease == Ease::Bezier) g.curve_open = true;
-                        g.view_dirty = true;
-                        g.pending_commit = true;
-                    }
+                if (!changed_keys && ease_menu_items(tr.keys[k].ease)) {
+                    if (tr.keys[k].ease == Ease::Bezier) g.curve_open = true;
+                    g.view_dirty = true;
+                    g.pending_commit = true;
                 }
                 ImGui::Separator();
                 if (ImGui::Selectable("キーを消す")) {
@@ -2011,6 +2029,8 @@ void draw_ui() {
     const float mid_w = std::max(ImGui::GetContentRegionAvail().x - right_w - ImGui::GetStyle().ItemSpacing.x, 50.0f);
     ImGui::BeginChild("view", ImVec2(mid_w, top_h), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    g.view_min = ImGui::GetWindowPos();
+    g.view_max = ImVec2(g.view_min.x + ImGui::GetWindowSize().x, g.view_min.y + ImGui::GetWindowSize().y);
     draw_view();
     ImGui::EndChild();
     ImGui::SameLine();
@@ -2145,8 +2165,12 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
         case WM_TIMER:
             if (wparam == kFrameTimer) InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
+        case WM_RBUTTONDOWN: {
+            const auto x = static_cast<float>(GET_X_LPARAM(lparam)), y = static_cast<float>(GET_Y_LPARAM(lparam));
+            g.right_down_in_view = x >= g.view_min.x && x < g.view_max.x && y >= g.view_min.y && y < g.view_max.y;
+            [[fallthrough]];
+        }
         case WM_LBUTTONDOWN:
-        case WM_RBUTTONDOWN:
         case WM_MBUTTONDOWN:
             // 本体の中にはめ込まれた窓でもキーボード (日本語入力を含む) を受け取れるように
             if (GetFocus() != hwnd) SetFocus(hwnd);
@@ -2171,7 +2195,18 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
             break;
         case WM_CONTEXTMENU:
             // 右クリック・右ドラッグはエディタで使うので、本体の窓のメニューに渡さない (何もない所では渡す)
-            if (g.block_context_menu) return 0;
+            if (g.block_context_menu || g.right_down_in_view) {
+                g.right_down_in_view = false;
+                return 0;
+            }
+            {
+                // 視点 (絵のまわりの暗い所も含む) は右ドラッグで使うので、項目の状態によらず止める
+                POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+                if (pt.x == -1 && pt.y == -1) break;  // キーボードから (Shift+F10 など)
+                ScreenToClient(hwnd, &pt);
+                const auto x = static_cast<float>(pt.x), y = static_cast<float>(pt.y);
+                if (x >= g.view_min.x && x < g.view_max.x && y >= g.view_min.y && y < g.view_max.y) return 0;
+            }
             break;
         case WM_GETDLGCODE:
             // 矢印キー・Tab・Enter も自分で受け取る (本体のダイアログ処理に取られないように)
