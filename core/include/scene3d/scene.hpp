@@ -22,6 +22,7 @@
 #include "text3d/shine.hpp"
 #include "text3d/side_groove.hpp"
 #include "text3d/surface_pattern.hpp"
+#include "text3d/text_animator.hpp"
 #include "text3d/text_glow.hpp"
 #include "text3d/pbr.hpp"
 
@@ -102,6 +103,17 @@ struct FaceMaterialIds {
 
 // 文字の質感の効果 (text3d の部品の値をそのまま持つ)。今は本体のダイアログの文字だけが使う (シーンの JSON には書かない)。
 // 描くときは、最初に見える文字のものを画面全体の効果として使う (描画の部品が 1 組しか持てないため)
+// 文字アニメ (text3d の text_animator)。ダイアログから毎フレーム決める (シーンの JSON には書かない)
+struct TextAnimation {
+    bool enabled = false;  // 使う (形: 単位が「全体」以外なら縁取りを文字ごとに作り、文字と一緒に動かす)
+    bool active = false;   // この時間に動かす (enabled で、時間が 0 でない)
+    text3d::TextAnimParams params;
+    float progress = 1.0f;  // 全体の進み具合 0〜1 (params.direction の向き)
+};
+
+// 動き終わり (登場の最後・退場の前) や動かさないときは元の形のまま描ける
+bool text_anim_at_rest(const TextAnimation& a);
+
 struct TextEffects {
     text3d::ColorGradient gradient;  // 文字のグラデーション
     std::array<text3d::ColorGradient, text3d::kEffectBorderLayers> border_gradients{};  // 縁取り 1〜4 のグラデーション
@@ -112,6 +124,7 @@ struct TextEffects {
     std::array<text3d::SideGrooveInlay, text3d::kEffectBorderLayers + 1> inlays{};
     text3d::ShineParams shine;           // シャイン (strength 0 ならなし)。position はその時間の位置
     text3d::SurfacePatterns patterns{};  // 傷や模様 (type None ならなし)
+    TextAnimation anim;                  // 文字アニメ (文字ごとに動かす)
 };
 
 struct Object {

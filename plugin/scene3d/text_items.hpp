@@ -2,7 +2,7 @@
 // 3Dシーン プラグイン: メディアオブジェクトのダイアログの「文字」の項目
 //
 // テキスト・形・質感・縁取り・配置を本体のダイアログに置く (トラックバーのスクリプトを使えるように。12/09 ゆむさんの方針)。
-// 項目と並びは 3Dtext (plugin/text3d_b) から移した。グラデーション・模様・文字ごとの質感・文字アニメなどは後で移す。
+// 項目と並びは 3Dtext (plugin/text3d_b) から移した。文字ごとの質感は後で検討 (12/10 ゆむさん)。
 #include <string>
 #include <vector>
 
@@ -15,12 +15,16 @@ namespace scene3d::plugin {
 inline constexpr wchar_t kItemMaterial[] = L"文字の質感";
 inline constexpr wchar_t kItemBevelProfile[] = L"ベベルの形";
 inline constexpr wchar_t kItemBevelNotch[] = L"ベベルのくびれ";
+// 文字アニメの「時間制御」のトラックバー (移動の形をカーブにする。get_effect_track_value で読む)
+inline constexpr wchar_t kItemAnimCurve[] = L"文字アニメ::時間制御";
 
 // 文字の項目を items に、非表示の条件を hide_rules に足す (非表示の条件は全項目の後ろに置くため分ける)
 void append_text_items(std::vector<void*>& items, std::vector<void*>& hide_rules);
 
 // 今の項目の値 (func_proc_video の中で呼ぶ)
 TextLook text_look_from_items();
+// 「文字アニメ::時間制御」の今の値 (トラックバーを読めたフレームの基準を確かめるのに使う)
+double anim_curve_value();
 
 // 選択項目に書く値: 今の値 current (get_effect_item_value の結果) が数字なら数字、そうでなければ表示名で書く
 // (エイリアスの選択項目の書き方を SDK のヘッダから確かめられないため。どちらでも合うようにする)

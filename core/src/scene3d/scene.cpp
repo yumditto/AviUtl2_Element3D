@@ -35,6 +35,11 @@ std::optional<Ease> ease_from_name(std::string_view name) {
     return std::nullopt;
 }
 
+bool text_anim_at_rest(const TextAnimation& a) {
+    if (!a.enabled || !a.active) return true;
+    return a.params.direction == text3d::AnimDirection::In ? a.progress >= 1.0f : a.progress <= 0.0f;
+}
+
 const Material* find_material(const Scene& scene, std::string_view id) { return find_by_id(scene.materials, id); }
 const Object* find_object(const Scene& scene, std::string_view id) { return find_by_id(scene.objects, id); }
 const Camera* find_camera(const Scene& scene, std::string_view id) { return find_by_id(scene.cameras, id); }

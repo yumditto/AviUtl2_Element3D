@@ -2,11 +2,13 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "common.hpp"
 #include "glyph_factory.hpp"
@@ -134,6 +136,51 @@ void log_once(Instance* inst, const std::wstring& line, bool warn) {
     }
 }
 
+// 文字アニメの「時間制御」: トラックバーに付けた移動の形を、オブジェクトの長さで 65 点読んでカーブにする (3Dtext と同じ)。
+// get_effect_track_value の frame がオブジェクト基準かシーン基準かはヘッダから分からないので、
+// 今のフレームで読んだ値が今の値と合う方を使う (最初に 1 回決める)
+std::atomic<int> g_track_frame_base{0};  // 0 未確定, 1 オブジェクト基準, 2 シーン基準
+std::atomic<bool> g_curve_warned{false};
+
+std::vector<float> sample_anim_curve(FILTER_PROC_VIDEO* video) {
+    constexpr int kSamples = 65;
+    EDIT_SECTION* edit = video->edit;
+    if (!edit || !edit->get_effect_track_value) return {};
+    EFFECT_HANDLE effect = video->object->effect_handle;
+    if (!effect && edit->find_effect) effect = edit->find_effect(video->object->handle, kFilterName);
+    if (!effect) return {};
+    const double current = anim_curve_value();
+    const double rel_now = video->object->frame;
+    const double scene_offset = video->object->frame_s;
+    int base = g_track_frame_base.load();
+    if (base == 0) {
+        double v_rel = 0.0, v_abs = 0.0;
+        const bool ok_rel = edit->get_effect_track_value(effect, kItemAnimCurve, rel_now, &v_rel);
+        const bool ok_abs = edit->get_effect_track_value(effect, kItemAnimCurve, rel_now + scene_offset, &v_abs);
+        const bool match_rel = ok_rel && std::abs(v_rel - current) < 1e-6;
+        const bool match_abs = ok_abs && std::abs(v_abs - current) < 1e-6;
+        if (match_rel != match_abs) {
+            base = match_rel ? 1 : 2;
+            g_track_frame_base.store(base);
+            log_info(format(L"[scene3d] 時間制御: get_effect_track_value のフレームは%ls基準", base == 1 ? L"オブジェクト" : L"シーン"));
+        } else if (!ok_rel && !ok_abs) {
+            if (!g_curve_warned.exchange(true)) log_warn(L"[scene3d] 時間制御のトラックバーを読めません (直線で動かします)");
+            return {};
+        }
+        // どちらとも合う (移動なし・先頭のフレームなど) ならまだ決めない。読むのはオブジェクト基準で
+    }
+    const double start = base == 2 ? scene_offset : 0.0;
+    const double last = std::max(video->object->frame_total - 1, 1);
+    std::vector<float> samples;
+    samples.reserve(kSamples);
+    for (int i = 0; i < kSamples; ++i) {
+        double v = 0.0;
+        if (!edit->get_effect_track_value(effect, kItemAnimCurve, start + last * i / (kSamples - 1), &v)) return {};
+        samples.push_back(static_cast<float>(v));
+    }
+    return text3d::normalize_custom_curve(samples);
+}
+
 bool use_final_quality() {
     const auto mode = static_cast<QualityMode>(std::clamp(quality_item.value, 0, 2));
     if (mode != QualityMode::Auto) return mode == QualityMode::Final;
@@ -181,6 +228,12 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         // シーン (カメラ・環境・効果など) にダイアログの文字を入れる
         TextLook look = text_look_from_items();
         resolve_shine_time(look, video->object->time);  // 自動で流すシャインはオブジェクトの時間で位置を決める
+        // 文字アニメはオブジェクトの時間・長さで進み具合を決める。時間制御ならトラックバーの移動の形を読む
+        resolve_text_anim(look, video->object->time, video->object->time_total);
+        const bool anim_moving = look.anim.active && (look.anim.direction == text3d::AnimDirection::In
+                                                          ? look.anim.progress < 1.0f
+                                                          : look.anim.progress > 0.0f);
+        if (anim_moving && look.anim.easing == text3d::Easing::Custom) look.anim.custom_curve = sample_anim_curve(video);
         Scene scene = compose_text_scene(evaluate(*base, t, std::span<const float>(controls.data(), control_count)), look);
         publish_text_look(video->object->handle, look);
         // エディタが本体のカーソルの時間を出せるように (前後のフレームを参照する描画・出力中は知らせない)
@@ -298,6 +351,7 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
             if (report.render.ssaa_used > 1) line += format(L" ssaa=%dx%d", report.render.ssaa_used, report.render.ssaa_used);
             if (built > 0) line += format(L" 形の作り直し=%d (%.1fms)", built, build_ms);
             if (report.meshes_converted > 0) line += format(L" 頂点=%d (%.1fms)", report.meshes_converted, report.convert_ms);
+            if (report.anims_built > 0) line += format(L" 文字アニメ=%.1fms", report.anim_ms);
             if (parse_ms >= 0.0) line += format(L" シーンデータ=%.1fms", parse_ms);
             line += format(L" 合計=%.1fms rev=%llu", total_ms, static_cast<unsigned long long>(revision));
             if (use_host_camera) {

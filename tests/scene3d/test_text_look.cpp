@@ -233,3 +233,59 @@ TEST_CASE("ダイアログの文字: シャインと模様") {
     resolve_shine_time(look, 5.0);
     CHECK(look.shine.position == doctest::Approx(0.3f));
 }
+
+TEST_CASE("ダイアログの文字: 文字アニメ") {
+    TextLook look;
+    look.text.string = "ABC";
+    // 使わなければ動かさない・形も同じ
+    resolve_text_anim(look, 0.2, 3.0);
+    CHECK_FALSE(look.anim.active);
+    const TextEffects off = make_text_effects(look);
+    CHECK_FALSE(off.anim.enabled);
+    CHECK(text_anim_at_rest(off.anim));
+    const Object plain = make_text_object(look);
+
+    // 登場 1 秒: 0.5 秒で途中、1 秒を過ぎたら元の形
+    look.anim.enabled = true;
+    look.anim.duration = 1.0f;
+    look.anim.overlap = 2.0f;  // 1 に丸める
+    look.anim.transform.opacity = 0.0f;
+    resolve_text_anim(look, 0.5, 3.0);
+    CHECK(look.anim.active);
+    CHECK(look.anim.direction == text3d::AnimDirection::In);
+    CHECK(look.anim.progress == doctest::Approx(0.5f));
+    const TextEffects mid = make_text_effects(look);
+    CHECK(mid.anim.enabled);
+    CHECK(mid.anim.active);
+    CHECK(mid.anim.params.overlap == doctest::Approx(1.0f));
+    CHECK(mid.anim.params.transform.opacity == doctest::Approx(0.0f));
+    CHECK(mid.anim.params.transform.position.z == doctest::Approx(-300.0f));
+    CHECK_FALSE(text_anim_at_rest(mid.anim));
+    CHECK(text_effects_key(mid) != text_effects_key(off));
+    resolve_text_anim(look, 1.5, 3.0);
+    CHECK(text_anim_at_rest(make_text_effects(look).anim));
+    CHECK(text_effects_key(make_text_effects(look)) != text_effects_key(mid));
+
+    // 退場 (時間が負): 終わり 1 秒前から動き始める
+    look.anim.duration = -1.0f;
+    resolve_text_anim(look, 1.0, 3.0);
+    CHECK(text_anim_at_rest(make_text_effects(look).anim));
+    resolve_text_anim(look, 2.5, 3.0);
+    CHECK(look.anim.direction == text3d::AnimDirection::Out);
+    CHECK(look.anim.progress == doctest::Approx(0.5f));
+    CHECK_FALSE(text_anim_at_rest(make_text_effects(look).anim));
+
+    // 時間 0 は動かさない
+    look.anim.duration = 0.0f;
+    resolve_text_anim(look, 0.5, 3.0);
+    CHECK_FALSE(look.anim.active);
+    CHECK(text_anim_at_rest(make_text_effects(look).anim));
+
+    // 単位が「全体」以外なら縁取りを文字ごとに作る (形の鍵が変わる)。「全体」なら元の形と同じ
+    const std::string plain_key = make_text_shape_request(plain, ShapeQuality::Final).key;
+    CHECK(make_text_shape_request(make_text_object(look), ShapeQuality::Final).params.borders_per_glyph);
+    CHECK(make_text_shape_request(make_text_object(look), ShapeQuality::Final).key != plain_key);
+    look.anim.unit = text3d::AnimUnit::Whole;
+    CHECK_FALSE(make_text_shape_request(make_text_object(look), ShapeQuality::Final).params.borders_per_glyph);
+    CHECK(make_text_shape_request(make_text_object(look), ShapeQuality::Final).key == plain_key);
+}

@@ -174,7 +174,41 @@ TextEffects make_text_effects(const TextLook& look) {
         p.angle_deg = finite_or(pl.angle, 0.0f);
         p.color = pl.color;
     }
+    // 文字アニメ (時間は resolve_text_anim で決めたもの)
+    const TextAnimLook& al = look.anim;
+    if (al.enabled) {
+        TextAnimation& a = e.anim;
+        a.enabled = true;
+        text3d::TextAnimParams& ap = a.params;
+        ap.unit = static_cast<text3d::AnimUnit>(std::clamp(static_cast<int>(al.unit), 0, 4));
+        ap.order = static_cast<text3d::AnimOrder>(std::clamp(static_cast<int>(al.order), 0, 4));
+        ap.easing = static_cast<text3d::Easing>(std::clamp(static_cast<int>(al.easing), 0, 7));
+        ap.overlap = std::clamp(finite_or(al.overlap, 0.6f), 0.0f, 1.0f);
+        ap.seed = std::max<std::uint32_t>(al.seed, 1u);
+        const text3d::AnimTransform& t = al.transform;
+        const auto fin3 = [](Vec3 v, float d) { return Vec3{finite_or(v.x, d), finite_or(v.y, d), finite_or(v.z, d)}; };
+        ap.transform.position = fin3(t.position, 0.0f);
+        ap.transform.rotation_deg = fin3(t.rotation_deg, 0.0f);
+        const Vec3 sc = fin3(t.scale, 1.0f);
+        ap.transform.scale = {std::max(sc.x, 0.0f), std::max(sc.y, 0.0f), std::max(sc.z, 0.0f)};
+        ap.transform.opacity = std::clamp(finite_or(t.opacity, 1.0f), 0.0f, 1.0f);
+        ap.transform.pivot = fin3(t.pivot, 0.0f);
+        if (ap.easing == text3d::Easing::Custom) ap.custom_curve = al.custom_curve;
+        ap.direction = al.direction;
+        a.active = al.active;
+        a.progress = std::clamp(finite_or(al.progress, 1.0f), 0.0f, 1.0f);
+    }
     return e;
+}
+
+void resolve_text_anim(TextLook& look, double object_time, double total_time) {
+    TextAnimLook& a = look.anim;
+    a.active = false;
+    a.direction = text3d::AnimDirection::In;
+    a.progress = 1.0f;
+    if (!a.enabled || !std::isfinite(object_time) || !std::isfinite(total_time)) return;
+    a.active = text3d::anim_progress_from_time(finite_or(a.duration, 0.0f), finite_or(a.timing, 0.0f), object_time,
+                                               total_time, a.direction, a.progress);
 }
 
 void resolve_shine_time(TextLook& look, double object_time) {
@@ -183,9 +217,34 @@ void resolve_shine_time(TextLook& look, double object_time) {
     s.position = text3d::shine_auto_position(object_time, finite_or(s.delay, 0.0f), finite_or(s.interval, 0.0f), s.duration);
 }
 
+std::string text_anim_key(const TextAnimation& a) {
+    if (!a.enabled) return {};
+    std::string out;
+    char buf[320];
+    const text3d::TextAnimParams& ap = a.params;
+    const text3d::AnimTransform& t = ap.transform;
+    std::snprintf(buf, sizeof(buf), "a%d,%d,%d,%d,%d,%d,%g,%u,%g;", a.active ? 1 : 0, static_cast<int>(ap.unit),
+                  static_cast<int>(ap.order), static_cast<int>(ap.direction), static_cast<int>(ap.easing),
+                  static_cast<int>(ap.custom_curve.size()), static_cast<double>(ap.overlap), ap.seed,
+                  static_cast<double>(a.progress));
+    out += buf;
+    std::snprintf(buf, sizeof(buf), "%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g;", static_cast<double>(t.position.x),
+                  static_cast<double>(t.position.y), static_cast<double>(t.position.z),
+                  static_cast<double>(t.rotation_deg.x), static_cast<double>(t.rotation_deg.y),
+                  static_cast<double>(t.rotation_deg.z), static_cast<double>(t.scale.x), static_cast<double>(t.scale.y),
+                  static_cast<double>(t.scale.z), static_cast<double>(t.opacity), static_cast<double>(t.pivot.x),
+                  static_cast<double>(t.pivot.y), static_cast<double>(t.pivot.z));
+    out += buf;
+    for (float c : ap.custom_curve) {
+        std::snprintf(buf, sizeof(buf), "%g,", static_cast<double>(c));
+        out += buf;
+    }
+    return out;
+}
+
 std::string text_effects_key(const TextEffects& e) {
     std::string out;
-    char buf[160];
+    char buf[320];
     const auto gradient = [&](const text3d::ColorGradient& g) {
         std::snprintf(buf, sizeof(buf), "g%d,%d,%g,%d,%d,%u;", g.enabled ? 1 : 0, g.count, static_cast<double>(g.angle_deg),
                       static_cast<int>(g.blend), static_cast<int>(g.range), g.slot_mask);
@@ -230,6 +289,8 @@ std::string text_effects_key(const TextEffects& e) {
                       static_cast<double>(p.color.x), static_cast<double>(p.color.y), static_cast<double>(p.color.z));
         out += buf;
     }
+    // 文字アニメ (動かしている間は進み具合が毎フレーム変わる)
+    out += text_anim_key(e.anim);
     return out;
 }
 

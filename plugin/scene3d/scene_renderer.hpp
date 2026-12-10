@@ -6,9 +6,12 @@
 #include <d3d11_1.h>
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "d3d_renderer.hpp"
 #include "scene3d/scene.hpp"
@@ -34,6 +37,8 @@ struct SceneRenderReport {
     int objects = 0;
     int meshes_converted = 0;   // 形を GPU の頂点に直した数 (作り置きに無かった)
     double convert_ms = 0.0;    // その時間 (頂点バッファの作成は render.* に含まれる)
+    int anims_built = 0;        // 文字アニメで動かした頂点を作った数 (作り置きに無かった)
+    double anim_ms = 0.0;       // その時間
 };
 
 class SceneRenderer {
@@ -54,7 +59,19 @@ private:
     void evict(std::uint64_t keep_tick);
     const text3d::EnvMips* environment(const Scene& scene, const std::wstring& scene_dir, std::wstring& error);
 
+    // 文字アニメで動かした頂点 (持ち主とオブジェクトごとに 1 つ。値が同じフレームなら使い回す)
+    struct AnimMesh {
+        std::uint64_t shape_version = 0;
+        std::string key;  // text_anim_key
+        std::vector<text3d::win::GpuVertex> vertices;
+        std::vector<text3d::win::TranslucentRange> translucent;
+        std::uint64_t version = 0;
+        std::uint64_t last_used = 0;
+    };
+
     text3d::win::Renderer renderer_;
+    std::map<std::pair<const void*, std::string>, AnimMesh> anims_;  // (持ち主, オブジェクトの id) → 頂点
+    std::uint64_t anim_version_ = 0;
     std::unordered_map<std::uint64_t, GpuMesh> meshes_;  // 形の版 → 頂点 (要素の場所は変わらない)
     std::uint64_t tick_ = 0;
     std::shared_ptr<const text3d::EnvMips> env_;

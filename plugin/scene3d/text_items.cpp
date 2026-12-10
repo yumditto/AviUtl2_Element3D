@@ -299,6 +299,77 @@ PatternItems pattern_items[text3d::kMaxSurfacePatterns] = {
 };
 static_assert(text3d::kMaxSurfacePatterns == 4, "pattern_items と pattern_count_list の数を合わせる");
 
+// 文字アニメ (文字ごとの登場・退場。core/include/text3d/text_animator.hpp)。3Dtext (text3d_b) と同じ項目・既定値。
+// オフのときは中の項目を隠す
+FILTER_ITEM_SELECT::ITEM anim_unit_list[] = {
+    {L"文字", static_cast<int>(text3d::AnimUnit::Characters)},
+    {L"文字 (空白を除く)", static_cast<int>(text3d::AnimUnit::CharactersExcludingSpaces)},
+    {L"単語", static_cast<int>(text3d::AnimUnit::Words)},
+    {L"行", static_cast<int>(text3d::AnimUnit::Lines)},
+    {L"全体", static_cast<int>(text3d::AnimUnit::Whole)},
+    {nullptr, 0},
+};
+FILTER_ITEM_SELECT::ITEM anim_order_list[] = {
+    {L"先頭から", static_cast<int>(text3d::AnimOrder::Forward)},  {L"末尾から", static_cast<int>(text3d::AnimOrder::Reverse)},
+    {L"ランダム", static_cast<int>(text3d::AnimOrder::Random)},    {L"中央から", static_cast<int>(text3d::AnimOrder::CenterOut)},
+    {L"外側から", static_cast<int>(text3d::AnimOrder::OutsideIn)}, {nullptr, 0},
+};
+FILTER_ITEM_SELECT::ITEM anim_easing_list[] = {
+    {L"時間制御", static_cast<int>(text3d::Easing::Custom)},
+    {L"直線", static_cast<int>(text3d::Easing::Linear)},
+    {L"加速", static_cast<int>(text3d::Easing::EaseIn)},
+    {L"減速", static_cast<int>(text3d::Easing::EaseOut)},
+    {L"加速→減速", static_cast<int>(text3d::Easing::EaseInOut)},
+    {L"行き過ぎて戻る", static_cast<int>(text3d::Easing::BackOut)},
+    {L"ばね", static_cast<int>(text3d::Easing::ElasticOut)},
+    {L"バウンド", static_cast<int>(text3d::Easing::BounceOut)},
+    {nullptr, 0},
+};
+constexpr wchar_t kItemAnimEnable[] = L"文字アニメを使う";
+auto group_anim = FILTER_ITEM_GROUP(L"文字アニメ", false);
+auto anim_enable_item = FILTER_ITEM_CHECK(kItemAnimEnable, false);
+// 時間: 正なら登場 (始まりから)、負なら退場 (終わりに向かって)、0 なら動かさない (FlowType と同じ考え方)。
+// 中間点で区間ごとに正・負を変えれば、1 つのオブジェクトで登場と退場ができる
+auto anim_duration_item = FILTER_ITEM_TRACK(L"文字アニメ::時間(秒)", 1.0, -100.0, 100.0, 0.01, L"なし");
+auto anim_timing_item = FILTER_ITEM_TRACK(L"文字アニメ::タイミング(秒)", 0.0, -100.0, 100.0, 0.01);
+auto anim_unit_item = FILTER_ITEM_SELECT(L"文字アニメ::単位", static_cast<int>(text3d::AnimUnit::CharactersExcludingSpaces),
+                                         anim_unit_list);
+auto anim_order_item = FILTER_ITEM_SELECT(L"文字アニメ::順番", static_cast<int>(text3d::AnimOrder::Forward), anim_order_list);
+auto anim_overlap_item = FILTER_ITEM_TRACK(L"文字アニメ::重なり(%)", 60.0, 0.0, 100.0, 0.1);
+auto anim_easing_item = FILTER_ITEM_SELECT(L"文字アニメ::カーブ", static_cast<int>(text3d::Easing::Custom), anim_easing_list);
+// カーブが「時間制御」のとき、このトラックバーに付けた移動 (0 → 1) の形がカーブになる。移動なしなら直線
+auto anim_curve_item = FILTER_ITEM_TRACK(kItemAnimCurve, 0.0, 0.0, 1.0, 0.001);
+auto anim_seed_item = FILTER_ITEM_TRACK(L"文字アニメ::乱数", 1.0, 1.0, 10000.0, 1.0);
+auto anim_x_item = FILTER_ITEM_TRACK(L"文字アニメ::X", 0.0, -10000.0, 10000.0, 0.1);
+auto anim_y_item = FILTER_ITEM_TRACK(L"文字アニメ::Y", 0.0, -10000.0, 10000.0, 0.1);
+auto anim_z_item = FILTER_ITEM_TRACK(L"文字アニメ::Z", -300.0, -10000.0, 10000.0, 0.1);
+auto anim_rx_item = FILTER_ITEM_TRACK(L"文字アニメ::X軸回転", 0.0, -3600.0, 3600.0, 0.01);
+auto anim_ry_item = FILTER_ITEM_TRACK(L"文字アニメ::Y軸回転", 90.0, -3600.0, 3600.0, 0.01);
+auto anim_rz_item = FILTER_ITEM_TRACK(L"文字アニメ::Z軸回転", 0.0, -3600.0, 3600.0, 0.01);
+auto anim_scale_item = FILTER_ITEM_TRACK(L"文字アニメ::拡大率(%)", 0.0, 0.0, 1000.0, 0.1);
+auto anim_opacity_item = FILTER_ITEM_TRACK(L"文字アニメ::不透明度(%)", 100.0, 0.0, 100.0, 0.1);
+// 回転・拡大の中心を、文字の中心からずらす量 (px)
+auto anim_pivot_x_item = FILTER_ITEM_TRACK(L"文字アニメ::中心X", 0.0, -10000.0, 10000.0, 0.1);
+auto anim_pivot_y_item = FILTER_ITEM_TRACK(L"文字アニメ::中心Y", 0.0, -10000.0, 10000.0, 0.1);
+auto anim_pivot_z_item = FILTER_ITEM_TRACK(L"文字アニメ::中心Z", 0.0, -10000.0, 10000.0, 0.1);
+#define SCENE3D_ANIM_HIDE(NAME) FILTER_ITEM_HIDE_RULE(NAME, kItemAnimEnable, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0)
+FILTER_ITEM_HIDE_RULE anim_hides[] = {
+    SCENE3D_ANIM_HIDE(L"文字アニメ::時間(秒)"),   SCENE3D_ANIM_HIDE(L"文字アニメ::タイミング(秒)"),
+    SCENE3D_ANIM_HIDE(L"文字アニメ::単位"),       SCENE3D_ANIM_HIDE(L"文字アニメ::順番"),
+    SCENE3D_ANIM_HIDE(L"文字アニメ::重なり(%)"),  SCENE3D_ANIM_HIDE(L"文字アニメ::カーブ"),
+    SCENE3D_ANIM_HIDE(kItemAnimCurve),            SCENE3D_ANIM_HIDE(L"文字アニメ::乱数"),
+    SCENE3D_ANIM_HIDE(L"文字アニメ::X"),          SCENE3D_ANIM_HIDE(L"文字アニメ::Y"),
+    SCENE3D_ANIM_HIDE(L"文字アニメ::Z"),          SCENE3D_ANIM_HIDE(L"文字アニメ::X軸回転"),
+    SCENE3D_ANIM_HIDE(L"文字アニメ::Y軸回転"),    SCENE3D_ANIM_HIDE(L"文字アニメ::Z軸回転"),
+    SCENE3D_ANIM_HIDE(L"文字アニメ::拡大率(%)"),  SCENE3D_ANIM_HIDE(L"文字アニメ::不透明度(%)"),
+    SCENE3D_ANIM_HIDE(L"文字アニメ::中心X"),      SCENE3D_ANIM_HIDE(L"文字アニメ::中心Y"),
+    SCENE3D_ANIM_HIDE(L"文字アニメ::中心Z"),
+};
+#undef SCENE3D_ANIM_HIDE
+// 時間制御のトラックバーは「カーブ」が時間制御のときだけ見せる (同じ項目に 2 つ目の条件。どちらかで隠れる)
+auto anim_curve_hide = FILTER_ITEM_HIDE_RULE(kItemAnimCurve, L"文字アニメ::カーブ", FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL,
+                                             static_cast<int>(text3d::Easing::Custom));
+
 auto group_border = FILTER_ITEM_GROUP(L"縁取り");
 auto border_count_item = FILTER_ITEM_SELECT(kItemBorderCount, 1, border_count_list);
 auto border_join_item = FILTER_ITEM_SELECT(L"縁取りの角", static_cast<int>(BorderJoin::Round), border_join_list);
@@ -477,9 +548,18 @@ void append_text_items(std::vector<void*>& items, std::vector<void*>& hide_rules
             hide_rules.push_back(&b.hide_split_color);
         }
     }
+    items.insert(items.end(), {&group_anim, &anim_enable_item, &anim_duration_item, &anim_timing_item, &anim_unit_item,
+                               &anim_order_item, &anim_overlap_item, &anim_easing_item, &anim_curve_item, &anim_seed_item,
+                               &anim_x_item, &anim_y_item, &anim_z_item, &anim_rx_item, &anim_ry_item, &anim_rz_item,
+                               &anim_scale_item, &anim_opacity_item, &anim_pivot_x_item, &anim_pivot_y_item,
+                               &anim_pivot_z_item});
+    for (FILTER_ITEM_HIDE_RULE& h : anim_hides) hide_rules.push_back(&h);
+    hide_rules.push_back(&anim_curve_hide);
     items.insert(items.end(), {&group_place, &pos_x_item, &pos_y_item, &pos_z_item, &rot_x_item, &rot_y_item,
                                &rot_z_item, &scale_item, &group_end});
 }
+
+double anim_curve_value() { return anim_curve_item.value; }
 
 TextLook text_look_from_items() {
     TextLook look;
@@ -547,6 +627,22 @@ TextLook text_look_from_items() {
         pl.angle = f(it.angle.value);
         pl.color = color_to_linear(it.color);
     }
+
+    TextAnimLook& an = look.anim;
+    an.enabled = anim_enable_item.value;
+    an.duration = f(anim_duration_item.value);
+    an.timing = f(anim_timing_item.value);
+    an.unit = enum_of(anim_unit_item.value, 5, text3d::AnimUnit::CharactersExcludingSpaces);
+    an.order = enum_of(anim_order_item.value, 5, text3d::AnimOrder::Forward);
+    an.overlap = f(anim_overlap_item.value / 100.0);
+    an.easing = enum_of(anim_easing_item.value, 8, text3d::Easing::Custom);
+    an.seed = static_cast<std::uint32_t>(std::clamp(std::lround(anim_seed_item.value), 1L, 1000000L));
+    an.transform.position = {f(anim_x_item.value), f(anim_y_item.value), f(anim_z_item.value)};
+    an.transform.rotation_deg = {f(anim_rx_item.value), f(anim_ry_item.value), f(anim_rz_item.value)};
+    const float anim_scale = f(anim_scale_item.value / 100.0);
+    an.transform.scale = {anim_scale, anim_scale, anim_scale};
+    an.transform.opacity = f(anim_opacity_item.value / 100.0);
+    an.transform.pivot = {f(anim_pivot_x_item.value), f(anim_pivot_y_item.value), f(anim_pivot_z_item.value)};
 
     look.border_count = std::clamp(border_count_item.value, 0, text3d::kMaxBorderLayers);
     look.border_join = enum_of(border_join_item.value, 3, BorderJoin::Round);
