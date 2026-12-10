@@ -161,8 +161,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
             std::string key = text_anim_key(anim);
             if (am.shape_version != shape->version || am.key != key || am.version == 0) {
                 const auto t0 = std::chrono::steady_clock::now();
-                am.vertices = text3d::win::to_gpu_vertices(
-                    text3d::animate_text_mesh_layered(*shape->mesh, shape->text, anim.params, anim.progress), am.translucent);
+                am.vertices = text3d::win::to_gpu_vertices(animate_text(*shape->mesh, shape->text, anim), am.translucent);
                 am.shape_version = shape->version;
                 am.key = std::move(key);
                 am.version = ++anim_version_;

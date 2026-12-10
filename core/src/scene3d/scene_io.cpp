@@ -26,6 +26,13 @@ constexpr std::array<std::string_view, 3> kBevelSidesNames = {"none", "front", "
 constexpr std::array<std::string_view, 3> kBevelQualityNames = {"standard", "high", "highest"};
 constexpr std::array<std::string_view, 3> kJoinNames = {"round", "miter", "square"};
 constexpr std::array<std::string_view, 3> kLightNames = {"directional", "point", "spot"};
+constexpr std::array<std::string_view, 2> kTextAnimKindNames = {"entrance", "delay"};
+constexpr std::array<std::string_view, 5> kAnimUnitNames = {"characters", "charactersExcludingSpaces", "words", "lines",
+                                                             "whole"};
+constexpr std::array<std::string_view, 5> kAnimOrderNames = {"forward", "reverse", "random", "centerOut", "outsideIn"};
+constexpr std::array<std::string_view, 2> kAnimDirectionNames = {"in", "out"};
+constexpr std::array<std::string_view, 8> kAnimEasingNames = {"linear", "easeIn", "easeOut", "easeInOut",
+                                                              "backOut", "elasticOut", "bounceOut", "custom"};
 static_assert(kBevelNames.size() == static_cast<std::size_t>(text3d::kBevelProfileCount));
 static_assert(kBevelQualityNames.size() == static_cast<std::size_t>(text3d::BevelQuality::Count));
 constexpr std::array<std::string_view, 2> kBevelNotchNames = {"round", "sharp"};
@@ -266,6 +273,32 @@ Light read_light(const json::Value& v, const std::string& path, std::vector<std:
     return l;
 }
 
+TextAnimator read_text_animator(const json::Value& v, const std::string& path, std::vector<std::string>& w) {
+    TextAnimator a;
+    Reader r(v, path, w);
+    r.read_enum("kind", kTextAnimKindNames, a.kind);
+    a = make_text_animator(a.kind, "");
+    r.read("id", a.id);
+    r.read("name", a.name);
+    r.read("enabled", a.enabled);
+    r.read_enum("unit", kAnimUnitNames, a.unit);
+    r.read_enum("order", kAnimOrderNames, a.order);
+    r.read("seed", a.seed);
+    r.read_enum("direction", kAnimDirectionNames, a.direction);
+    r.read("start", a.start);
+    r.read("duration", a.duration);
+    r.read("overlap", a.overlap);
+    r.read_enum("easing", kAnimEasingNames, a.easing);
+    if (a.easing == text3d::Easing::Custom) a.easing = text3d::Easing::EaseOut;  // 時間制御はダイアログだけ
+    r.read("delay", a.delay);
+    r.read("position", a.position);
+    r.read("rotation", a.rotation);
+    r.read("scale", a.scale);
+    r.read("opacity", a.opacity);
+    r.read("pivot", a.pivot);
+    return a;
+}
+
 RenderQuality read_quality(const json::Value& v, const std::string& path, std::vector<std::string>& w, RenderQuality q) {
     Reader r(v, path, w);
     r.read("msaa", q.msaa);
@@ -455,6 +488,13 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
         }
         each(r, "animation", [&](const json::Value& v, const std::string& p) { s.animation.push_back(read_track(v, p, w)); });
         each(r, "controls", [&](const json::Value& v, const std::string& p) { s.controls.push_back(read_control(v, p, w)); });
+        each(r, "text_animators", [&](const json::Value& v, const std::string& p) {
+            if (static_cast<int>(s.text_animators.size()) < kMaxTextAnimators) {
+                s.text_animators.push_back(read_text_animator(v, p, w));
+            } else {
+                w.push_back(p + " は文字アニメの上限 (" + std::to_string(kMaxTextAnimators) + " つ) を超えています (読み飛ばします)");
+            }
+        });
     }
     for (std::string& problem : validate(s)) w.push_back(std::move(problem));
     out = std::move(s);
@@ -656,6 +696,34 @@ json::Value scene_to_json(const Scene& s) {
             bindings.push(std::move(bv));
         }
         controls.push(std::move(v));
+    }
+    if (!s.text_animators.empty()) {  // 無ければ書かない (前の版のシーンデータと同じ中身になるように)
+        json::Value& anims = root.set("text_animators", json::Array{});
+        for (const TextAnimator& a : s.text_animators) {
+            json::Value v;
+            v.set("id", a.id);
+            v.set("name", a.name);
+            v.set("enabled", a.enabled);
+            v.set("kind", name_of(kTextAnimKindNames, a.kind));
+            v.set("unit", name_of(kAnimUnitNames, a.unit));
+            v.set("order", name_of(kAnimOrderNames, a.order));
+            v.set("seed", a.seed);
+            if (a.kind == TextAnimKind::Entrance) {
+                v.set("direction", name_of(kAnimDirectionNames, a.direction));
+                v.set("start", a.start);
+                v.set("duration", a.duration);
+                v.set("overlap", a.overlap);
+                v.set("easing", name_of(kAnimEasingNames, a.easing));
+            } else {
+                v.set("delay", a.delay);
+            }
+            v.set("position", vec3(a.position));
+            v.set("rotation", vec3(a.rotation));
+            v.set("scale", a.scale);
+            v.set("opacity", a.opacity);
+            v.set("pivot", vec3(a.pivot));
+            anims.push(std::move(v));
+        }
     }
     return root;
 }

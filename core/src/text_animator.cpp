@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <numeric>
 
 #include "text3d/parallel.hpp"
@@ -307,8 +308,8 @@ namespace {
 Vec3 bounds_center(const Bounds& b) { return (b.min + b.max) * 0.5f; }
 
 // 「全体」のときは、つながった縁取りも文字と同じ変形で動かす (どの文字も同じ変形)
-bool borders_follow(const TextMesh& mesh, const TextAnimParams& params, const std::vector<GlyphPose>& poses) {
-    return params.unit == AnimUnit::Whole && !mesh.glyphs.empty() && !poses.empty() && !poses.front().identity;
+bool borders_follow(const TextMesh& mesh, const std::vector<GlyphPose>& poses) {
+    return !mesh.glyphs.empty() && !poses.empty() && !poses.front().identity;
 }
 
 // 文字ごとの変形 (mesh.glyphs と同じ並び)
@@ -359,6 +360,69 @@ Vec3 posed_point(const GlyphPose& pose, Vec3 p) {
 
 }  // namespace
 
+std::vector<GlyphPose> text_glyph_poses(const TextMesh& mesh, std::u32string_view text, const TextAnimParams& params,
+                                        float progress) {
+    return glyph_poses(mesh, text, params, progress);
+}
+
+std::vector<GlyphPose> ranked_glyph_poses(const TextMesh& mesh, std::u32string_view text, AnimUnit unit, AnimOrder order,
+                                          std::uint32_t seed, const std::function<AnimTransform(int)>& transform_of_rank) {
+    std::vector<std::size_t> indices;
+    indices.reserve(mesh.glyphs.size());
+    for (const auto& g : mesh.glyphs) indices.push_back(g.text_index);
+    int count = 0;
+    const std::vector<int> units = assign_anim_units(text, indices, unit, count);
+    const std::vector<int> ranks = anim_unit_ranks(count, order, seed);
+    const Vec3 whole_center = bounds_center(mesh.letters_bounds);
+    // 同じ単位 (順番) の文字は同じ変形なので、順番ごとに 1 回だけ求める
+    std::vector<AnimTransform> by_rank(static_cast<std::size_t>(std::max(count, 0)));
+    std::vector<bool> known(by_rank.size(), false);
+    std::vector<GlyphPose> poses;
+    poses.reserve(mesh.glyphs.size());
+    for (std::size_t i = 0; i < mesh.glyphs.size(); ++i) {
+        const int u = units[i];
+        const Vec3 center = unit == AnimUnit::Whole ? whole_center : mesh.glyphs[i].center;
+        if (u < 0 || !transform_of_rank) {  // 空白など単位に入らない文字は動かさない
+            GlyphPose rest;
+            rest.anchor = center;
+            poses.push_back(rest);
+            continue;
+        }
+        const auto r = static_cast<std::size_t>(ranks[static_cast<std::size_t>(u)]);
+        if (!known[r]) {
+            by_rank[r] = transform_of_rank(static_cast<int>(r));
+            known[r] = true;
+        }
+        poses.push_back(make_glyph_pose(by_rank[r], 1.0f, center));
+    }
+    return poses;
+}
+
+std::vector<GlyphPose> delay_glyph_poses(const TextMesh& mesh, std::u32string_view text, const DelayAnimParams& params,
+                                         double time, const std::function<AnimTransform(double)>& transform_at) {
+    if (!transform_at) return ranked_glyph_poses(mesh, text, params.unit, params.order, params.seed, {});
+    const double delay = std::isfinite(params.delay) ? static_cast<double>(params.delay) : 0.0;
+    return ranked_glyph_poses(mesh, text, params.unit, params.order, params.seed,
+                              [&](int rank) { return transform_at(time - static_cast<double>(rank) * delay); });
+}
+
+GlyphPose compose_glyph_pose(const GlyphPose& first, const GlyphPose& then) {
+    if (then.identity) return first;
+    if (first.identity) {
+        GlyphPose out = then;
+        return out;
+    }
+    // then(first(v)) = B (A (v - c1) + c1 + o1 - c2) + c2 + o2
+    GlyphPose out;
+    out.linear = then.linear * first.linear;
+    out.normal = then.normal * first.normal;
+    out.anchor = first.anchor;
+    out.offset = then.linear * (first.anchor + first.offset - then.anchor) + then.anchor + then.offset - first.anchor;
+    out.opacity = first.opacity * then.opacity;
+    out.identity = false;
+    return out;
+}
+
 TriangleList animate_text_mesh(const TextMesh& mesh, std::u32string_view text, const TextAnimParams& params,
                                float progress, std::vector<float>* opacities) {
     const std::vector<GlyphPose> poses = glyph_poses(mesh, text, params, progress);
@@ -370,7 +434,7 @@ TriangleList animate_text_mesh(const TextMesh& mesh, std::u32string_view text, c
         append_posed(out, mesh.glyphs[i], poses[i]);
     }
     for (const auto& g : mesh.borders) {
-        if (borders_follow(mesh, params, poses)) {
+        if (params.unit == AnimUnit::Whole && borders_follow(mesh, poses)) {
             append_posed(out, g, poses.front());
         } else {
             append_rest(out, g);
@@ -382,7 +446,16 @@ TriangleList animate_text_mesh(const TextMesh& mesh, std::u32string_view text, c
 AnimatedTextMesh animate_text_mesh_layered(const TextMesh& mesh, std::u32string_view text, const TextAnimParams& params,
                                            float progress) {
     const std::vector<GlyphPose> poses = glyph_poses(mesh, text, params, progress);
+    return pose_text_mesh_layered(mesh, poses, params.unit == AnimUnit::Whole);
+}
+
+AnimatedTextMesh pose_text_mesh_layered(const TextMesh& mesh, const std::vector<GlyphPose>& poses, bool whole_unit) {
     AnimatedTextMesh out;
+    if (poses.size() != mesh.glyphs.size()) {
+        out.triangles = concat_triangles(mesh);
+        out.opaque_count = out.triangles.size();
+        return out;
+    }
     out.triangles.reserve(total_vertices(mesh));
     // 先に並べて (コピー)、動かすのは文字ごとに複数のスレッドで行う (毎フレーム全頂点を回るため)
     struct Posed {
@@ -395,7 +468,7 @@ AnimatedTextMesh animate_text_mesh_layered(const TextMesh& mesh, std::u32string_
         append_rest(out.triangles, mesh.glyphs[i]);
         if (!poses[i].identity) posed.push_back({first, out.triangles.size(), i});
     };
-    const bool whole = borders_follow(mesh, params, poses);
+    const bool whole = whole_unit && borders_follow(mesh, poses);
     const auto append_borders = [&] {
         for (const auto& g : mesh.borders) {
             const std::size_t first = out.triangles.size();

@@ -306,3 +306,94 @@ TEST_CASE("文字アニメ: 「全体」はつながった縁取りも一緒に�
     CHECK(done.translucent.empty());
     for (std::size_t i = 0; i < done.triangles.size(); ++i) CHECK(done.triangles[i].pos.z == doctest::Approx(rest[i].pos.z));
 }
+
+TEST_CASE("文字アニメ: ディレイは単位の順番ごとに遅れて同じ動きをする") {
+    SquareGlyphs src;
+    TextMeshParams mp;
+    mp.extrude.depth = 10.0f;
+    const std::u32string text = U"AB C";
+    const TextMesh mesh = build_text_mesh(text, src, mp);
+    REQUIRE(mesh.glyphs.size() == 3);
+
+    DelayAnimParams dp;
+    dp.unit = AnimUnit::CharactersExcludingSpaces;
+    dp.delay = 0.5f;
+    // 時刻 t の動き: y = -100 * t (0〜1 秒)、それより後は 0 に戻る
+    const auto at = [](double t) {
+        AnimTransform tr;
+        if (t >= 0.0 && t <= 1.0) tr.position = {0.0f, static_cast<float>(-100.0 * t), 0.0f};
+        return tr;
+    };
+    const std::vector<GlyphPose> p = delay_glyph_poses(mesh, text, dp, 1.0, at);
+    REQUIRE(p.size() == 3);
+    // 1 文字目は t=1、2 文字目は t=0.5、3 文字目 (空白の後) は t=0
+    CHECK(p[0].offset.y == doctest::Approx(-100.0f));
+    CHECK(p[1].offset.y == doctest::Approx(-50.0f));
+    CHECK(p[2].identity == false);
+    CHECK(p[2].offset.y == doctest::Approx(0.0f));
+    // 末尾から: 3 文字目が先
+    dp.order = AnimOrder::Reverse;
+    const std::vector<GlyphPose> r = delay_glyph_poses(mesh, text, dp, 1.0, at);
+    CHECK(r[2].offset.y == doctest::Approx(-100.0f));
+    CHECK(r[0].offset.y == doctest::Approx(0.0f));
+    // 不透明度・拡大率は値そのもの
+    const auto fade = [](double) {
+        AnimTransform tr;
+        tr.opacity = 0.25f;
+        tr.scale = {2.0f, 2.0f, 2.0f};
+        return tr;
+    };
+    const std::vector<GlyphPose> f = delay_glyph_poses(mesh, text, dp, 0.0, fade);
+    CHECK(f[0].opacity == doctest::Approx(0.25f));
+    CHECK(f[0].linear.m[0][0] == doctest::Approx(2.0f));
+}
+
+TEST_CASE("文字アニメ: 2 つの変形を続けてかける (重ね掛け)") {
+    AnimTransform a;
+    a.position = {10, 0, 0};
+    a.opacity = 0.5f;
+    AnimTransform b;
+    b.rotation_deg = {0, 0, 90};
+    b.opacity = 0.5f;
+    const Vec3 center{5, 0, 0};
+    const GlyphPose pa = make_glyph_pose(a, 1.0f, center);
+    const GlyphPose pb = make_glyph_pose(b, 1.0f, center);
+    const GlyphPose both = compose_glyph_pose(pa, pb);
+    CHECK(both.opacity == doctest::Approx(0.25f));
+    // 頂点 (6,0,0): a で (16,0,0)、b で中心 (5,0,0) のまわりに 90 度 → (5, 11, 0) か (5, -11, 0)
+    TriangleList t1(1), t2(1);
+    t1[0].pos = t2[0].pos = {6, 0, 0};
+    t1[0].normal = t2[0].normal = {1, 0, 0};
+    apply_glyph_pose(t1, pa);
+    apply_glyph_pose(t1, pb);
+    apply_glyph_pose(t2, both);
+    CHECK(t2[0].pos.x == doctest::Approx(t1[0].pos.x));
+    CHECK(t2[0].pos.y == doctest::Approx(t1[0].pos.y));
+    CHECK(t2[0].pos.z == doctest::Approx(t1[0].pos.z));
+    CHECK(t2[0].normal.y == doctest::Approx(t1[0].normal.y));
+    CHECK(std::abs(t2[0].pos.y) == doctest::Approx(11.0f));
+    // 変形なしと重ねても同じ
+    const GlyphPose none = make_glyph_pose(AnimTransform{}, 1.0f, center);
+    CHECK(compose_glyph_pose(pa, none).offset.x == doctest::Approx(pa.offset.x));
+    CHECK(compose_glyph_pose(none, pa).offset.x == doctest::Approx(pa.offset.x));
+}
+
+TEST_CASE("文字アニメ: 変形済みの並び (pose_text_mesh_layered) は animate_text_mesh_layered と同じ") {
+    SquareGlyphs src;
+    TextMeshParams mp;
+    mp.extrude.depth = 10.0f;
+    const std::u32string text = U"ABC";
+    const TextMesh mesh = build_text_mesh(text, src, mp);
+    TextAnimParams p;
+    p.unit = AnimUnit::Characters;
+    p.transform.opacity = 0.0f;
+    p.transform.position = {0, -100, 0};
+    const AnimatedTextMesh a = animate_text_mesh_layered(mesh, text, p, 0.5f);
+    const AnimatedTextMesh b = pose_text_mesh_layered(mesh, text_glyph_poses(mesh, text, p, 0.5f), false);
+    REQUIRE(a.triangles.size() == b.triangles.size());
+    CHECK(a.opaque_count == b.opaque_count);
+    CHECK(a.translucent.size() == b.translucent.size());
+    for (std::size_t i = 0; i < a.triangles.size(); i += 7) CHECK(a.triangles[i].pos.y == doctest::Approx(b.triangles[i].pos.y));
+    // 数が合わなければ元の形
+    CHECK(pose_text_mesh_layered(mesh, {}, false).triangles.size() == concat_triangles(mesh).size());
+}

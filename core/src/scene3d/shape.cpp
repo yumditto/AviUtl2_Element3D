@@ -139,7 +139,7 @@ TextShapeRequest make_text_shape_request(const Object& object, ShapeQuality qual
     }
 
     // 文字アニメで単位が「全体」以外なら、縁取りも文字と一緒に動くよう文字ごとに作る (3Dtext と同じ)
-    p.borders_per_glyph = object.effects.anim.enabled && object.effects.anim.params.unit != text3d::AnimUnit::Whole;
+    p.borders_per_glyph = text_anim_per_glyph(object.effects.anim);
 
     // 鍵: 形に効く値をすべて並べる
     std::string& k = r.key;

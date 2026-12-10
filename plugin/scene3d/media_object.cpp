@@ -235,6 +235,7 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
                                                           : look.anim.progress > 0.0f);
         if (anim_moving && look.anim.easing == text3d::Easing::Custom) look.anim.custom_curve = sample_anim_curve(video);
         Scene scene = compose_text_scene(evaluate(*base, t, std::span<const float>(controls.data(), control_count)), look);
+        apply_text_animators(*base, t, scene);  // エディタの文字アニメ (シーン時間で。ディレイはキーを遅れた時刻で読む)
         publish_text_look(video->object->handle, look);
         // エディタが本体のカーソルの時間を出せるように (前後のフレームを参照する描画・出力中は知らせない)
         ObjectTime pending_ot;

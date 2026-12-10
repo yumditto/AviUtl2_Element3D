@@ -65,7 +65,7 @@ static_assert(std::size(kEnvNames) == text3d::kEnvPresetCount, "EnvPreset と合
 
 // 文字はダイアログで編集する (エディタでは見るのと、質感・ベベルの形の切り替えだけ)。
 // エディタはシーン全体 (カメラ・ライティング・環境・効果・設定) を受け持つ
-enum class Selection { None, Text, Camera, Lighting, Environment, Effects, Controls, Settings };
+enum class Selection { None, Text, TextAnim, Camera, Lighting, Environment, Effects, Controls, Settings };
 
 struct Editor {
     HWND hwnd = nullptr;
@@ -353,6 +353,7 @@ void update_shown() {
     const Scene at = evaluate(g.scene, g.time, host_controls());
     if (g.has_look) {
         g.shown = compose_text_scene(at, g.look);
+        apply_text_animators(g.scene, g.time, g.shown);  // エディタの文字アニメはエディタの時間で動く
     } else {
         g.shown = at;
         std::erase_if(g.shown.objects, [](const Object& o) { return o.type == ObjectType::Text; });
@@ -847,6 +848,7 @@ bool drag_vec3_key(const char* label, Vec3* v, float speed, const std::string& t
 void draw_outliner() {
     ImGui::SeparatorText("このオブジェクト");
     if (ImGui::Selectable("文字", g.sel == Selection::Text)) g.sel = Selection::Text;
+    if (ImGui::Selectable("文字アニメ", g.sel == Selection::TextAnim)) g.sel = Selection::TextAnim;
     ImGui::SeparatorText("シーン");
     if (ImGui::Selectable("カメラ", g.sel == Selection::Camera)) g.sel = Selection::Camera;
     if (ImGui::Selectable("ライティング", g.sel == Selection::Lighting)) g.sel = Selection::Lighting;
@@ -1073,6 +1075,112 @@ bool drag_percent_key(const char* label, float* v, float speed, float lo, float 
     return c;
 }
 
+// 文字アニメ (エディタ): 登場・退場とディレイを上から順に重ねる。値は ◇ でキーを打てる
+void draw_text_anim_inspector() {
+    static const char* const kUnits[] = {"文字", "文字 (空白を除く)", "単語", "行", "全体"};
+    static const char* const kOrders[] = {"先頭から", "末尾から", "ランダム", "中央から", "外側から"};
+    static const char* const kDirections[] = {"登場", "退場"};
+    static const char* const kEasings[] = {"直線", "加速", "減速", "加速→減速", "行き過ぎて戻る", "ばね", "バウンド"};
+    ImGui::TextWrapped("文字を 1 文字ずつ動かします。上から順に重ねてかかります (ダイアログの文字アニメはその前)。"
+                       "値の左の ◇ でキーを打てます。");
+    std::vector<TextAnimator>& list = g.eval.text_animators;
+    const bool full = static_cast<int>(list.size()) >= kMaxTextAnimators;
+    ImGui::BeginDisabled(full);
+    const auto add = [&](TextAnimKind kind) {
+        TextAnimator a = make_text_animator(kind, make_unique_id(g.eval, "textanim"));
+        if (kind == TextAnimKind::Entrance) a.start = static_cast<float>(snap_time(g.time));
+        list.push_back(std::move(a));
+        g.edited = true;
+        g.request_shapes = true;
+        g.view_dirty = true;
+        g.pending_commit = true;
+    };
+    if (ImGui::Button("＋ 登場・退場")) add(TextAnimKind::Entrance);
+    ImGui::SetItemTooltip("始まりから長さの間に、1 文字ずつ「変形した状態 → 元の位置」(登場) か「元の位置 → 変形した状態」(退場) へ動く");
+    ImGui::SameLine();
+    if (ImGui::Button("＋ ディレイ")) add(TextAnimKind::Delay);
+    ImGui::SetItemTooltip("位置・回転などにキーを打って作った動きを、1 文字ずつ遅らせて同じように動かす");
+    ImGui::EndDisabled();
+    if (full) ImGui::TextDisabled("文字アニメは %d つまでです", kMaxTextAnimators);
+    if (list.empty()) {
+        ImGui::Spacing();
+        ImGui::TextDisabled("まだありません。上のボタンで足します。");
+        return;
+    }
+    int remove = -1, move_up = -1;
+    for (int i = 0; i < static_cast<int>(list.size()); ++i) {
+        TextAnimator& a = list[static_cast<std::size_t>(i)];
+        ImGui::PushID(a.id.c_str());
+        const bool entrance = a.kind == TextAnimKind::Entrance;
+        char title[128];
+        std::snprintf(title, sizeof(title), "%d. %s%s###head", i + 1, entrance ? "登場・退場" : "ディレイ",
+                      a.enabled ? "" : " (オフ)");
+        const bool open = ImGui::CollapsingHeader(title, ImGuiTreeNodeFlags_DefaultOpen);
+        if (open) {
+            bool on = a.enabled;
+            const bool toggled = ImGui::Checkbox("使う", &on);
+            if (toggled) a.enabled = on;
+            track(toggled);
+            ImGui::SameLine();
+            ImGui::BeginDisabled(i == 0);
+            if (ImGui::SmallButton("上へ")) move_up = i;
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::BeginDisabled(i + 1 >= static_cast<int>(list.size()));
+            if (ImGui::SmallButton("下へ")) move_up = i + 1;
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            if (ImGui::SmallButton("消す")) remove = i;
+
+            key_space();
+            combo_enum("単位", &a.unit, kUnits, 5);
+            key_space();
+            combo_enum("順番", &a.order, kOrders, 5);
+            if (a.order == text3d::AnimOrder::Random) {
+                key_space();
+                int seed = a.seed;
+                const bool c = ImGui::DragInt("乱数", &seed, 0.2f, 1, 100000, "%d", ImGuiSliderFlags_AlwaysClamp);
+                if (c) a.seed = seed;
+                track(c);
+            }
+            if (entrance) {
+                key_space();
+                combo_enum("向き", &a.direction, kDirections, 2);
+                drag_float_key("始まり (秒)", &a.start, 0.01f, -10000.0f, 10000.0f, "%.2f", a.id + ".start");
+                drag_float_key("長さ (秒)", &a.duration, 0.01f, 0.0f, 10000.0f, "%.2f", a.id + ".duration");
+                drag_float_key("重なり (%)", &a.overlap, 0.5f, 0.0f, 100.0f, "%.1f", a.id + ".overlap");
+                ImGui::SetItemTooltip("100%% で全部同時、0%% で前の文字が終わってから次");
+                key_space();
+                combo_enum("カーブ", &a.easing, kEasings, 7);
+                ImGui::TextDisabled(a.direction == text3d::AnimDirection::In ? "下の値は動き始めの状態 (そこから元の位置へ)"
+                                                                             : "下の値は動き終わりの状態 (元の位置から)");
+            } else {
+                drag_float_key("ディレイ (秒)", &a.delay, 0.002f, -10.0f, 10.0f, "%.3f", a.id + ".delay");
+                ImGui::SetItemTooltip("1 文字ごとの遅れ。2 文字目はこの秒数、3 文字目は 2 倍遅れて同じ動きをする");
+                ImGui::TextDisabled("下の値にキーを打って動きを作ります (1 文字目の動き)");
+            }
+            drag_vec3_key("位置", &a.position, 0.5f, a.id + ".position");
+            drag_vec3_key("回転 (度)", &a.rotation, 0.5f, a.id + ".rotation");
+            drag_float_key("拡大率 (%)", &a.scale, 0.5f, 0.0f, 10000.0f, "%.1f", a.id + ".scale");
+            drag_float_key("不透明度 (%)", &a.opacity, 0.5f, 0.0f, 100.0f, "%.1f", a.id + ".opacity");
+            drag_vec3_key("中心", &a.pivot, 0.5f, a.id + ".pivot");
+            ImGui::SetItemTooltip("回転・拡大の中心を、文字の中心 (単位が「全体」なら文字列の中心) からずらす");
+        }
+        ImGui::PopID();
+    }
+    if (move_up > 0) {
+        std::swap(list[static_cast<std::size_t>(move_up - 1)], list[static_cast<std::size_t>(move_up)]);
+    } else if (remove >= 0) {
+        list.erase(list.begin() + remove);
+    }
+    if (move_up > 0 || remove >= 0) {
+        g.edited = true;
+        g.request_shapes = true;
+        g.view_dirty = true;
+        g.pending_commit = true;
+    }
+}
+
 void draw_effects_inspector() {
     Effects& fx = g.eval.effects;
     ImGui::SeparatorText("ブルーム");
@@ -1234,6 +1342,8 @@ std::string property_label(const Scene& s, const std::string& target) {
         {"shadow.blur", "影のぼかし"}, {"focus_range", "ピントの幅"}, {"focus_falloff", "ぼけきるまで"},
         {"text.size", "サイズ"}, {"text.depth", "奥行き"}, {"text.letter_spacing", "字間"},
         {"text.line_spacing", "行間"}, {"bevel.width", "ベベルの幅"}, {"bevel.depth", "ベベルの深さ"},
+        {"opacity", "不透明度"}, {"pivot", "中心"}, {"delay", "ディレイ"}, {"start", "始まり"}, {"duration", "長さ"},
+        {"overlap", "重なり"},
     };
     std::string what = name;
     for (const Name& n : kNames) {
@@ -1258,6 +1368,12 @@ std::string property_label(const Scene& s, const std::string& target) {
         }
         for (const Object& o : s.objects) {
             if (o.id == id) who = o.name.empty() ? "オブジェクト" : o.name;
+        }
+        for (std::size_t i = 0; i < s.text_animators.size(); ++i) {
+            const TextAnimator& a = s.text_animators[i];
+            if (a.id != id) continue;
+            who = "文字アニメ" + std::to_string(i + 1) + " (" +
+                  (a.kind == TextAnimKind::Entrance ? std::string("登場・退場") : std::string("ディレイ")) + ")";
         }
     }
     return who + ": " + what;
@@ -1348,6 +1464,9 @@ void draw_inspector() {
     switch (g.sel) {
         case Selection::Text:
             draw_text_inspector();
+            return;
+        case Selection::TextAnim:
+            draw_text_anim_inspector();
             return;
         case Selection::Lighting:
             draw_lighting_inspector();

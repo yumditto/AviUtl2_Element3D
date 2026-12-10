@@ -26,6 +26,7 @@
 | `render` | `preview` / `final` それぞれ {`msaa` `ssaa`} |
 | `animation[]` | `target` (`"<id>.<プロパティ>"`) `keys[]` {`t` (秒) `v` (値の配列。1 次元なら数でもよい) `ease` `bezier` [x1, y1, x2, y2]} |
 | `controls[]` | `id` `name` `default` `min` `max` `bindings[]` {`target` `index` `scale` `offset`}。本体の「コントロール1〜4」に順に対応 |
+| `text_animators[]` | 文字アニメ (エディタ、最大 4 つ、上から順に重ねる。無ければ書かない)。`id` `name` `enabled` `kind` (`entrance` 登場・退場 / `delay` ディレイ) `unit` (`characters` `charactersExcludingSpaces` `words` `lines` `whole`) `order` (`forward` `reverse` `random` `centerOut` `outsideIn`) `seed`、登場・退場は `direction` (`in` `out`) `start` `duration` (秒、シーン時間) `overlap` (%) `easing` (`linear` `easeIn` `easeOut` `easeInOut` `backOut` `elasticOut` `bounceOut`)、ディレイは `delay` (秒)、共通の変形 `position` `rotation` `scale` (%) `opacity` (%) `pivot` |
 
 ### アニメできるプロパティ
 - オブジェクト: `position` `rotation` `scale`、文字は `text.size` `text.depth` `text.letter_spacing` `text.line_spacing`
@@ -34,6 +35,8 @@
 - ライト: `color` `position` `direction` `intensity` `cone`
 - 質感: `base_color` `emission` `metallic` `roughness`
 - 環境: `environment.intensity` `environment.rotation`
+- 文字アニメ: `position` `rotation` `scale` `opacity` `pivot`、登場・退場は `start` `duration` `overlap`、ディレイは `delay`
+  (ディレイは変形のキーを、単位ごとに `delay` 秒ずつ遅れた時刻で読む)
 - 効果: `effects.exposure`、`effects.bloom.intensity` `effects.bloom.threshold` `effects.bloom.scatter`、`effects.glint.intensity` `effects.glint.threshold` `effects.glint.angle` `effects.glint.length` `effects.glint.spacing`、`effects.ao.strength` `effects.ao.radius`、`effects.shadow.opacity` `effects.shadow.color` `effects.shadow.distance` `effects.shadow.angle` `effects.shadow.blur`
 
 ### イージング

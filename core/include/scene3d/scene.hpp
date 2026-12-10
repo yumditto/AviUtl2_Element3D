@@ -8,6 +8,7 @@
 // 中身 (質感・オブジェクト・カメラ・ライト・コントロール) にはすべて変わらない id を振る。
 // アニメーションやコントロールは "<id>.<プロパティ>" で指すので、名前を変えても切れない。
 #include <array>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -103,13 +104,28 @@ struct FaceMaterialIds {
 
 // 文字の質感の効果 (text3d の部品の値をそのまま持つ)。今は本体のダイアログの文字だけが使う (シーンの JSON には書かない)。
 // 描くときは、最初に見える文字のものを画面全体の効果として使う (描画の部品が 1 組しか持てないため)
-// 文字アニメ (text3d の text_animator)。ダイアログから毎フレーム決める (シーンの JSON には書かない)
+// エディタの文字アニメ 1 つ分を、その時間で決めたもの (重ね掛けの 1 段)
+struct TextAnimLayer {
+    bool delay = false;  // false: 登場・退場 (params と progress)、true: ディレイ (by_rank)
+    text3d::TextAnimParams params;
+    float progress = 1.0f;
+    text3d::DelayAnimParams delay_params;
+    // ディレイ: 順番 rank の単位の変形 (その単位の時刻の値)。足りない順番は変形なし
+    std::vector<text3d::AnimTransform> by_rank;
+};
+
+// 文字アニメ (text3d の text_animator)。毎フレーム決める (シーンの JSON には書かない)
 struct TextAnimation {
-    bool enabled = false;  // 使う (形: 単位が「全体」以外なら縁取りを文字ごとに作り、文字と一緒に動かす)
+    bool enabled = false;  // ダイアログの文字アニメを使う (形: 単位が「全体」以外なら縁取りを文字ごとに作る)
     bool active = false;   // この時間に動かす (enabled で、時間が 0 でない)
     text3d::TextAnimParams params;
     float progress = 1.0f;  // 全体の進み具合 0〜1 (params.direction の向き)
+    // エディタの文字アニメ (シーンの text_animators を、その時間で決めたもの)。ダイアログのものの後に上から順にかける
+    std::vector<TextAnimLayer> layers;
 };
+
+// 縁取りを文字ごとに作るか (どれかの文字アニメの単位が「全体」以外)
+bool text_anim_per_glyph(const TextAnimation& a);
 
 // 動き終わり (登場の最後・退場の前) や動かさないときは元の形のまま描ける
 bool text_anim_at_rest(const TextAnimation& a);
@@ -285,6 +301,40 @@ struct Control {
     std::vector<ControlBinding> bindings;
 };
 
+// エディタの文字アニメ (シーンに置く。値に ◇ でキーを打てる)。上から順に重ねてかける
+enum class TextAnimKind : std::uint8_t {
+    Entrance = 0,  // 登場・退場: 始まり〜長さの間に「変形した状態 ↔ 元の位置」へ 1 単位ずつ
+    Delay = 1,     // ディレイ: キーで作った変形を、1 単位ごとに delay 秒遅らせてかける
+};
+inline constexpr int kMaxTextAnimators = 4;
+
+struct TextAnimator {
+    std::string id;    // "textanim1" など (キーの target の前半)
+    std::string name;
+    bool enabled = true;
+    TextAnimKind kind = TextAnimKind::Delay;
+    text3d::AnimUnit unit = text3d::AnimUnit::CharactersExcludingSpaces;
+    text3d::AnimOrder order = text3d::AnimOrder::Forward;
+    int seed = 1;
+    // 登場・退場
+    text3d::AnimDirection direction = text3d::AnimDirection::In;
+    float start = 0.0f;     // 動き始め (シーン時間、秒)
+    float duration = 1.0f;  // 長さ (秒)
+    float overlap = 60.0f;  // 重なり (%)
+    text3d::Easing easing = text3d::Easing::EaseOut;
+    // ディレイ
+    float delay = 0.05f;  // 1 単位ごとの遅れ (秒)
+    // 変形 (登場・退場: 動き始め/終わりの状態、ディレイ: そのままかける値)。キーを打てる
+    Vec3 position{0.0f, 0.0f, 0.0f};
+    Vec3 rotation{0.0f, 0.0f, 0.0f};  // 度
+    float scale = 100.0f;    // %
+    float opacity = 100.0f;  // %
+    Vec3 pivot{0.0f, 0.0f, 0.0f};
+};
+
+// 種類ごとの既定値 (登場・退場はダイアログの文字アニメと同じ: 奥から Y 軸に回りながら大きくなって出る)
+TextAnimator make_text_animator(TextAnimKind kind, std::string id);
+
 struct Scene {
     Settings settings;
     std::vector<Material> materials;
@@ -297,6 +347,7 @@ struct Scene {
     RenderSettings render;
     std::vector<Track> animation;
     std::vector<Control> controls;
+    std::vector<TextAnimator> text_animators;  // 文字アニメ (最大 kMaxTextAnimators)
 };
 
 // 名前と enum の対応 (シーンファイルに書く名前)

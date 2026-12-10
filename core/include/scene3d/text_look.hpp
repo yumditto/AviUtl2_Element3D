@@ -8,9 +8,11 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "scene3d/scene.hpp"
+#include "text3d/text_mesh.hpp"
 
 namespace scene3d {
 
@@ -137,6 +139,14 @@ std::string text_effects_key(const TextEffects& e);
 // 文字アニメだけの文字列 (使わないなら空)。動かした頂点の作り置きを比べるのに使う
 std::string text_anim_key(const TextAnimation& a);
 std::vector<Material> make_text_materials(const TextLook& look);
+
+// シーンの文字アニメ (エディタで作る、text_animators) を time (シーン時間) で決め、shown の文字のオブジェクトの
+// effects.anim.layers に入れる。base はキーのあるシーン (evaluate する前)、shown は evaluate と compose_text_scene の後。
+// ディレイは base のキーを単位ごとに遅れた時刻で読む
+void apply_text_animators(const Scene& base, double time, Scene& shown);
+
+// 文字アニメ (ダイアログのもの → エディタのものを上から順に) を重ねてかけた、描く並び
+text3d::AnimatedTextMesh animate_text(const text3d::TextMesh& mesh, std::u32string_view text, const TextAnimation& anim);
 
 // シーン (文字以外) にダイアログの文字を入れたシーン。シーンの中の文字のオブジェクトは使わない
 // (空のオブジェクトは親として残す)

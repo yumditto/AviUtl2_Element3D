@@ -96,6 +96,19 @@ PropertyRef effects_property(Effects& fx, std::string_view name) {
     return {};
 }
 
+PropertyRef text_animator_property(TextAnimator& a, std::string_view name) {
+    if (name == "position") return vec3_ref(a.position);
+    if (name == "rotation") return vec3_ref(a.rotation);
+    if (name == "scale") return scalar_ref(a.scale);
+    if (name == "opacity") return scalar_ref(a.opacity);
+    if (name == "pivot") return vec3_ref(a.pivot);
+    if (name == "delay") return scalar_ref(a.delay);
+    if (name == "start") return scalar_ref(a.start);
+    if (name == "duration") return scalar_ref(a.duration);
+    if (name == "overlap") return scalar_ref(a.overlap);
+    return {};
+}
+
 }  // namespace
 
 PropertyRef find_property(Scene& scene, std::string_view target) {
@@ -120,6 +133,9 @@ PropertyRef find_property(Scene& scene, std::string_view target) {
     }
     for (Material& m : scene.materials) {
         if (m.id == id) return material_property(m, name);
+    }
+    for (TextAnimator& a : scene.text_animators) {
+        if (a.id == id) return text_animator_property(a, name);
     }
     return {};
 }
@@ -146,6 +162,14 @@ std::vector<std::string> list_properties(const Scene& scene) {
     for (const Camera& c : scene.cameras) add(c.id, {"position", "target", "fov", "roll", "focus", "aperture", "focus_range", "focus_falloff"});
     for (const Light& l : scene.lights) add(l.id, {"color", "position", "direction", "intensity", "cone"});
     for (const Material& m : scene.materials) add(m.id, {"base_color", "emission", "metallic", "roughness"});
+    for (const TextAnimator& a : scene.text_animators) {
+        if (a.kind == TextAnimKind::Entrance) {
+            add(a.id, {"start", "duration", "overlap"});
+        } else {
+            add(a.id, {"delay"});
+        }
+        add(a.id, {"position", "rotation", "scale", "opacity", "pivot"});
+    }
     for (const Object& o : scene.objects) {
         add(o.id, {"position", "rotation", "scale"});
         if (o.type != ObjectType::Text) continue;
