@@ -27,7 +27,7 @@ enum class PatternType : std::uint8_t {
     Count,
 };
 inline constexpr int kPatternTypeCount = static_cast<int>(PatternType::Count);
-inline constexpr int kMaxSurfacePatterns = 2;
+inline constexpr int kMaxSurfacePatterns = 4;  // 3Dシーンで 2 → 4 (12/10 ゆむさん: 縁取りと同じく数で増やす)
 
 // 凹凸の模様か (法線を傾ける)。それ以外は柄 (色を変える)
 bool pattern_is_relief(PatternType type);

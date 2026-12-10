@@ -160,7 +160,8 @@ TextEffects make_text_effects(const TextLook& look) {
         e.shine.slot_mask = text3d::shine_slot_mask(static_cast<text3d::ShineTarget>(t));
     }
     // 傷や模様
-    for (std::size_t i = 0; i < e.patterns.size(); ++i) {
+    const auto pattern_count = static_cast<std::size_t>(std::clamp(look.pattern_count, 0, text3d::kMaxSurfacePatterns));
+    for (std::size_t i = 0; i < pattern_count; ++i) {
         const PatternLook& pl = look.patterns[i];
         const int type = static_cast<int>(pl.type);
         if (type <= 0 || type >= text3d::kPatternTypeCount) continue;

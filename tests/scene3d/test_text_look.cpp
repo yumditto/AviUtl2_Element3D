@@ -199,6 +199,7 @@ TEST_CASE("ダイアログの文字: シャインと模様") {
     look.shine.width = 80.0f;
     look.shine.softness = 2.0f;  // 1 に丸める
     look.shine.target = text3d::ShineTarget::Everything;
+    look.pattern_count = 2;
     look.patterns[1].type = text3d::PatternType::Hairline;
     look.patterns[1].target = text3d::PatternTarget::Border2;
     look.patterns[1].strength = 0.7f;
@@ -215,6 +216,10 @@ TEST_CASE("ダイアログの文字: シャインと模様") {
     CHECK(e.patterns[1].strength == doctest::Approx(0.7f));
     CHECK(e.patterns[1].scale == doctest::Approx(0.1f));
     CHECK(text_effects_key(e) != text_effects_key(none));
+    // 数より後ろの模様は使わない
+    TextLook fewer = look;
+    fewer.pattern_count = 1;
+    CHECK(make_text_effects(fewer).patterns[1].type == text3d::PatternType::None);
 
     // 流れる時間があれば、位置はオブジェクトの時間で決まる (開始 1 秒、1 秒で流れる → 1.5 秒で真ん中)
     look.shine.duration = 1.0f;

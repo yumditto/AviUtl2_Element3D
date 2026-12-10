@@ -90,6 +90,7 @@ struct TextLook {
     TextGradientLook gradient;
     text3d::TextGlowParams glow;   // 文字本体の発光
     ShineLook shine;
+    int pattern_count = 0;  // 使う模様の数 (0〜kMaxSurfacePatterns)。縁取りと同じく数で増やす
     std::array<PatternLook, text3d::kMaxSurfacePatterns> patterns{};
     int border_count = 0;          // 使う縁取りの数 (0〜kMaxBorderLayers)
     text3d::BorderJoin border_join = text3d::BorderJoin::Round;

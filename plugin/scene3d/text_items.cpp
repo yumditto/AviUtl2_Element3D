@@ -224,14 +224,20 @@ auto shine_target_item =
 
 // 傷や模様 (core/include/text3d/surface_pattern.hpp)。2 つまで重ねられる。text3d_b と同じ。
 //   凹凸 (ヘアライン・傷・梨地) は法線を傾けて質感の映り込みを乱す。柄 (縞・市松・水玉・六角) は質感の色を「色」に近づける
+// 模様は「模様の数」で増やす (縁取りと同じ、12/10 ゆむさん)。種類に「なし」は置かない
+constexpr wchar_t kItemPatternCount[] = L"模様の数";
+FILTER_ITEM_SELECT::ITEM pattern_count_list[] = {
+    {L"なし", 0}, {L"1つ", 1}, {L"2つ", 2}, {L"3つ", 3}, {L"4つ", 4}, {nullptr, 0},
+};
+static_assert(std::size(pattern_count_list) == text3d::kMaxSurfacePatterns + 2, "模様の最大数と合わせる");
 FILTER_ITEM_SELECT::ITEM pattern_type_list[] = {
-    {L"なし", static_cast<int>(text3d::PatternType::None)},   {L"ヘアライン", static_cast<int>(text3d::PatternType::Hairline)},
+    {L"ヘアライン", static_cast<int>(text3d::PatternType::Hairline)},
     {L"傷", static_cast<int>(text3d::PatternType::Scratch)},  {L"梨地", static_cast<int>(text3d::PatternType::Satin)},
     {L"縞", static_cast<int>(text3d::PatternType::Stripe)},   {L"市松", static_cast<int>(text3d::PatternType::Checker)},
     {L"水玉", static_cast<int>(text3d::PatternType::Dot)},    {L"六角", static_cast<int>(text3d::PatternType::Hex)},
     {nullptr, 0},
 };
-static_assert(std::size(pattern_type_list) == text3d::kPatternTypeCount + 1, "PatternType と合わせる");
+static_assert(std::size(pattern_type_list) == text3d::kPatternTypeCount, "PatternType (なし以外) と合わせる");
 FILTER_ITEM_SELECT::ITEM pattern_target_list[] = {
     {L"文字の前面", static_cast<int>(text3d::PatternTarget::TextFront)},
     {L"文字のベベル", static_cast<int>(text3d::PatternTarget::TextBevel)},
@@ -247,6 +253,9 @@ FILTER_ITEM_SELECT::ITEM pattern_target_list[] = {
 };
 static_assert(std::size(pattern_target_list) == static_cast<std::size_t>(text3d::PatternTarget::Count) + 1,
               "PatternTarget と合わせる");
+auto group_pattern = FILTER_ITEM_GROUP(L"模様", false);
+auto pattern_count_item = FILTER_ITEM_SELECT(kItemPatternCount, 0, pattern_count_list);
+// 模様 1 つ分。設定名は「模様N::種類」の形。「模様の数」より後ろはグループと項目を隠す
 struct PatternItems {
     std::wstring prefix;
     std::array<std::wstring, 6> names;
@@ -257,33 +266,38 @@ struct PatternItems {
     FILTER_ITEM_TRACK scale;
     FILTER_ITEM_TRACK angle;
     FILTER_ITEM_COLOR color;
-    // 種類が「なし」なら残りを隠す。色は柄 (縞〜六角) のときだけ見せる
-    std::array<FILTER_ITEM_HIDE_RULE, 5> hide_items;
-    explicit PatternItems(int n)
+    FILTER_ITEM_HIDE_RULE hide_group;
+    std::array<FILTER_ITEM_HIDE_RULE, 6> hide_items;  // 「模様の数」より後ろなら隠す
+    FILTER_ITEM_HIDE_RULE hide_color;  // 色は柄 (縞〜六角) のときだけ見せる
+    PatternItems(int n, text3d::PatternType default_type)
         : prefix(L"模様" + std::to_wstring(n)),
           names{prefix + L"::種類", prefix + L"::当てる所", prefix + L"::強さ(%)", prefix + L"::大きさ(px)",
                 prefix + L"::角度", prefix + L"::色"},
           group(prefix.c_str(), false),
-          type(names[0].c_str(), 0, pattern_type_list),
+          type(names[0].c_str(), static_cast<int>(default_type), pattern_type_list),
           target(names[1].c_str(), 0, pattern_target_list),
           strength(names[2].c_str(), 50.0, 0.0, 100.0, 0.1),
           scale(names[3].c_str(), 8.0, 0.1, 500.0, 0.1),
           angle(names[4].c_str(), 0.0, -360.0, 360.0, 0.01),
           color(names[5].c_str(), 0x202020),
-          hide_items{hide(1), hide(2), hide(3), hide(4),
-                     FILTER_ITEM_HIDE_RULE(names[5].c_str(), names[0].c_str(), FILTER_ITEM_HIDE_RULE::OPERATOR::LESS,
-                                           static_cast<int>(text3d::PatternType::Stripe))} {}
+          hide_group(prefix.c_str(), kItemPatternCount, FILTER_ITEM_HIDE_RULE::OPERATOR::LESS, n),
+          hide_items{hide(n, 0), hide(n, 1), hide(n, 2), hide(n, 3), hide(n, 4), hide(n, 5)},
+          hide_color(names[5].c_str(), names[0].c_str(), FILTER_ITEM_HIDE_RULE::OPERATOR::LESS,
+                     static_cast<int>(text3d::PatternType::Stripe)) {}
     PatternItems(const PatternItems&) = delete;
     PatternItems& operator=(const PatternItems&) = delete;
 
 private:
-    FILTER_ITEM_HIDE_RULE hide(int i) const {
-        return FILTER_ITEM_HIDE_RULE(names[static_cast<std::size_t>(i)].c_str(), names[0].c_str(),
-                                     FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0);
+    FILTER_ITEM_HIDE_RULE hide(int n, int i) const {
+        return FILTER_ITEM_HIDE_RULE(names[static_cast<std::size_t>(i)].c_str(), kItemPatternCount,
+                                     FILTER_ITEM_HIDE_RULE::OPERATOR::LESS, n);
     }
 };
-PatternItems pattern_items[text3d::kMaxSurfacePatterns] = {PatternItems(1), PatternItems(2)};
-static_assert(text3d::kMaxSurfacePatterns == 2, "pattern_items の数と合わせる");
+PatternItems pattern_items[text3d::kMaxSurfacePatterns] = {
+    {1, text3d::PatternType::Hairline}, {2, text3d::PatternType::Satin},
+    {3, text3d::PatternType::Stripe},   {4, text3d::PatternType::Dot},
+};
+static_assert(text3d::kMaxSurfacePatterns == 4, "pattern_items と pattern_count_list の数を合わせる");
 
 auto group_border = FILTER_ITEM_GROUP(L"縁取り");
 auto border_count_item = FILTER_ITEM_SELECT(kItemBorderCount, 1, border_count_list);
@@ -440,9 +454,12 @@ void append_text_items(std::vector<void*>& items, std::vector<void*>& hide_rules
     items.insert(items.end(), {&group_shine, &shine_strength_item, &shine_position_item, &shine_duration_item,
                                &shine_delay_item, &shine_interval_item, &shine_angle_item, &shine_width_item,
                                &shine_softness_item, &shine_color_item, &shine_target_item});
+    items.insert(items.end(), {&group_pattern, &pattern_count_item});
     for (PatternItems& p : pattern_items) {
         items.insert(items.end(), {&p.group, &p.type, &p.target, &p.strength, &p.scale, &p.angle, &p.color});
+        hide_rules.push_back(&p.hide_group);
         for (FILTER_ITEM_HIDE_RULE& h : p.hide_items) hide_rules.push_back(&h);
+        hide_rules.push_back(&p.hide_color);
     }
     items.insert(items.end(), {&group_border, &border_count_item, &border_join_item});
     for (BorderItems& b : border_items) {
@@ -518,10 +535,11 @@ TextLook text_look_from_items() {
     look.shine.softness = f(shine_softness_item.value / 100.0);
     look.shine.color = color_to_linear(shine_color_item);
     look.shine.target = enum_of(shine_target_item.value, 3, text3d::ShineTarget::TextFrontBevel);
+    look.pattern_count = std::clamp(pattern_count_item.value, 0, text3d::kMaxSurfacePatterns);
     for (std::size_t k = 0; k < look.patterns.size(); ++k) {
         const PatternItems& it = pattern_items[k];
         PatternLook& pl = look.patterns[k];
-        pl.type = enum_of(it.type.value, text3d::kPatternTypeCount, text3d::PatternType::None);
+        pl.type = enum_of(it.type.value, text3d::kPatternTypeCount, text3d::PatternType::Hairline);
         pl.target = enum_of(it.target.value, static_cast<int>(text3d::PatternTarget::Count),
                             text3d::PatternTarget::TextFront);
         pl.strength = f(it.strength.value / 100.0);
