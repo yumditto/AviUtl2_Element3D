@@ -121,6 +121,8 @@ PbrMaterial preset_material(MaterialPreset preset) {
             return {{0.960f, 0.980f, 1.000f}, 0.0f, 0.03f, {}, 1.0f, 1.55f, 0.02f, 0.85f};
         case MaterialPreset::Diamond:
             return {{1.000f, 1.000f, 1.000f}, 0.0f, 0.01f, {}, 1.0f, 2.42f, 0.05f, 0.7f};
+        case MaterialPreset::ColorMetal:
+            return {{1.000f, 1.000f, 1.000f}, 1.0f, 0.20f};
         case MaterialPreset::Count:
             break;
     }

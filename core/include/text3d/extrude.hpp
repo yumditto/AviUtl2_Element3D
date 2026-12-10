@@ -16,6 +16,8 @@ struct ExtrudeParams {
     float smooth_angle_deg = 30.0f;
     // ベベル。奥行き方向の長さは奥行きの中から取る (前後両方なら各 depth/2 まで、前面だけなら depth まで)
     BevelParams bevel;
+    // 側面を作るか (3Dシーンで追加: 縁取りの段 (SideStepParams) は側面を帯ごとに分けて自分で作る)
+    bool side_walls = true;
 };
 
 // 1 文字分の押し出し結果。各頂点の face に面の種類 (前面/ベベル/側面/背面) が入る。

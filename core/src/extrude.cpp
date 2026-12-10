@@ -182,7 +182,7 @@ ExtrudedGlyph extrude(const FlatShape& shape, const BevelShape& bevel, const Ext
         add_bevel(g.walls, bevel, profile, z.side_front, true, offset);
         if (z.back_bevel) add_bevel(g.walls, bevel, profile, z.side_back, false, offset);
     }
-    if (z.side_back > z.side_front) {
+    if (params.side_walls && z.side_back > z.side_front) {
         for (const auto& contour : shape.boundaries) {
             append_side_walls(g.walls, contour, params.smooth_angle_deg, z.side_front, z.side_back, offset);
         }

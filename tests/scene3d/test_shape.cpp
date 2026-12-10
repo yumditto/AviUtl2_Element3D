@@ -145,6 +145,15 @@ TEST_CASE("形: 縁取りの細かい値とベベルの向き・精度") {
     // 向き「なし」ならベベルなし
     o.bevel.sides = text3d::BevelSides::None;
     CHECK(make_text_shape_request(o, ShapeQuality::Final).params.extrude.bevel.sides == text3d::BevelSides::None);
+    // 側面の段: 鍵が変わり、core に渡る
+    const std::string before = make_text_shape_request(o, ShapeQuality::Final).key;
+    o.borders[0].steps = {3, 4.0f, 2.0f};
+    const TextShapeRequest stepped = make_text_shape_request(o, ShapeQuality::Final);
+    CHECK(stepped.key != before);
+    CHECK(stepped.params.borders.layers[0].steps.count == 3);
+    CHECK(stepped.params.borders.layers[0].steps.height == 2.0f);
+    o.borders[0].steps.height = 0.0f;  // 高さ 0 は段なし (鍵も元どおり)
+    CHECK(make_text_shape_request(o, ShapeQuality::Final).key == before);
 }
 
 TEST_CASE("形: おかしな値は丸める") {

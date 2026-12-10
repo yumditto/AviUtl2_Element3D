@@ -17,7 +17,7 @@
 | キー | 中身 |
 |---|---|
 | `settings` | `width` `height` `fps` `duration` (秒) |
-| `materials[]` | `id` `name` `preset` (`gold` `silver` `copper` `chrome` `redMetal` `blueMetal` `greenMetal` `pinkGold` `whitePlastic` `blackPlastic` `crystal` `diamond`) `base_color` `metallic` `roughness` `emission`。`preset` の値から始め、書かれた値で上書き |
+| `materials[]` | `id` `name` `preset` (`gold` `silver` `copper` `chrome` `redMetal` `blueMetal` `greenMetal` `colorMetal` `pinkGold` `whitePlastic` `blackPlastic` `crystal` `diamond`) `base_color` `metallic` `roughness` `emission`。`preset` の値から始め、書かれた値で上書き |
 | `objects[]` | `id` `name` `type` (`empty` / `text`) `parent` `visible` `transform` {`position` `rotation` `scale`}。文字は `text` {`string` `font` `size` `depth` `letter_spacing` `line_spacing` `align`} `bevel` {`profile` `width` `depth` `segments` `sides` `quality` `notch` (`round` くびれを円弧 / `sharp` 角)} `borders[]` {`width` `material`} `materials` {`front` `bevel` `side` `back`} |
 | `cameras[]` / `active_camera` | `id` `name` `position` `target` `fov` (縦・度) `roll` (傾き・度。0 なら書かない) `focus` (ピントの距離。0 以下なら注視点) `aperture` (ぼけの強さ = 一番ぼけた所の半径、出力の px) `focus_range` `focus_falloff`。`active_camera` が空なら先頭 |
 | `lights[]` | `id` `name` `type` (`directional` `point` `spot`) `color` `intensity` `position` `direction` `cone` |

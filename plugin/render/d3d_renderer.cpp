@@ -95,18 +95,16 @@ struct SceneConstants {
     std::uint32_t glow_mask;
     std::uint32_t glow_mode;  // 0 指定の色 / 1 面の色
     float glow_pad[2];
-    std::uint32_t groove_count;  // 側面の溝 (core/include/text3d/side_groove.hpp)。0 ならなし
-    float groove_width;
-    float groove_depth;
-    float groove_dark;
-    std::uint32_t groove_mask;
-    float groove_pad[3];
+    // 側面の溝 (core/include/text3d/side_groove.hpp)。[縁の番号 (0 = 文字, 1〜4 = 縁取り。5 本目からは 4 と同じ)]
+    std::uint32_t groove_info[kEffectBorderLayers + 1][4];  // 本数 (0 ならなし), 当てる面のビット, 底まで切るか, 底の質感が 1 つ内側と同じか
+    float groove_shape[kEffectBorderLayers + 1][4];         // 幅, 深さ, 暗さ, -
     float groove_range[kEffectBorderLayers + 1][4];  // 縁ごとの側面の奥行きの範囲 (z0, z1, -, -)
+    GpuMaterial groove_mats[kEffectBorderLayers + 1];  // 底まで切った溝の底の質感 (1 つ内側と同じでないとき)
     // 縁取りごとのグラデーション ([i] = 縁取り i + 1)。色の並びは grad_stops と同じ
     float bgrad_stops[kEffectBorderLayers][kMaxGradientStops][4];
     float bgrad_box[kEffectBorderLayers][4];          // 範囲 = 縁取りの外接矩形 (lo.x, lo.y, hi.x, hi.y)
     float bgrad_dir[kEffectBorderLayers][4];          // 向き (x, y, -, -)
-    std::uint32_t bgrad_info[kEffectBorderLayers][4];  // 色の数 (0 ならなし), 当てる面のビット, 0 掛ける / 1 置き換える, -
+    std::uint32_t bgrad_info[kEffectBorderLayers][4];  // 色の数 (0 ならなし), 当てる面のビット, 0 掛ける / 1 置き換える, 発光の強さ (float のビット)
     // 文字ごとの質感: [(番号 - 1) * 4 + 面] の材質、文字のグラデーションも掛けるか (ビット 番号 - 1)、
     // 位置ごとの番号 (4 ビットずつ、1 つの uint に 8 文字)
     GpuMaterial letter_mats[kMaxLetterMaterials * 4];
@@ -116,7 +114,7 @@ struct SceneConstants {
 static_assert(kMeshMaterialSlots == 36, "scene.hlsl の materials[] の数と合わせる");
 static_assert(kMaxSurfacePatterns == 2, "scene.hlsl の patterns[] の数と合わせる");
 static_assert(kMaxGradientStops == 8, "scene.hlsl の grad_stops[] の数と合わせる");
-static_assert(sizeof(SceneConstants) == 176 + 48 * kMeshMaterialSlots + 48 + 32 * kMaxSurfacePatterns + 16 * kMaxGradientStops + 48 + 32 + 32 + 32 + 16 * (kEffectBorderLayers + 1) +
+static_assert(sizeof(SceneConstants) == 176 + 48 * kMeshMaterialSlots + 48 + 32 * kMaxSurfacePatterns + 16 * kMaxGradientStops + 48 + 32 + 32 + (16 * 3 + 48) * (kEffectBorderLayers + 1) +
               16 * kMaxGradientStops * kEffectBorderLayers + 48 * kEffectBorderLayers + 48 * 4 * kMaxLetterMaterials + 16 +
               4 * (kMaxLetterMaterialLetters / 8));
 static_assert(kEffectBorderLayers == 4, "scene.hlsl の bgrad_*・groove_range の数と合わせる");
@@ -1401,6 +1399,8 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
                 c.bgrad_info[l][0] = on ? static_cast<std::uint32_t>(bg.count) : 0u;
                 c.bgrad_info[l][1] = bg.slot_mask;
                 c.bgrad_info[l][2] = bg.blend == GradientBlend::Replace ? 1u : 0u;
+                const float glow = std::isfinite(params.border_glow[li]) ? std::max(params.border_glow[li], 0.0f) : 0.0f;
+                std::memcpy(&c.bgrad_info[l][3], &glow, sizeof(float));
                 for (int k = 0; k < bg.count; ++k) {
                     const GradientStop& st = bg.stops[static_cast<std::size_t>(k)];
                     c.bgrad_stops[l][k][0] = st.color.x;
@@ -1445,13 +1445,17 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
             c.glow_color[2] = gp.color.z;
             c.glow_mask = gp.slot_mask;
             c.glow_mode = gp.mode == TextGlowColor::Surface ? 1u : 0u;
-            const SideGrooveParams& sg = params.side_groove;
-            c.groove_count = static_cast<std::uint32_t>(std::clamp(sg.count, 0, kMaxSideGrooves));
-            c.groove_width = std::isfinite(sg.width) ? std::max(sg.width, 0.0f) : 0.0f;
-            c.groove_depth = std::isfinite(sg.depth) ? std::max(sg.depth, 0.0f) : 0.0f;
-            c.groove_dark = std::isfinite(sg.darkness) ? std::clamp(sg.darkness, 0.0f, 1.0f) : 0.0f;
-            c.groove_mask = sg.slot_mask;
             for (int l = 0; l <= kEffectBorderLayers; ++l) {
+                const SideGrooveParams& sg = params.side_grooves[static_cast<std::size_t>(l)];
+                const SideGrooveInlay& inlay = params.groove_inlays[static_cast<std::size_t>(l)];
+                c.groove_info[l][0] = static_cast<std::uint32_t>(std::clamp(sg.count, 0, kMaxSideGrooves));
+                c.groove_info[l][1] = sg.slot_mask;
+                c.groove_info[l][2] = sg.cut ? 1u : 0u;
+                c.groove_info[l][3] = inlay.from_inner ? 1u : 0u;
+                c.groove_shape[l][0] = std::isfinite(sg.width) ? std::max(sg.width, 0.0f) : 0.0f;
+                c.groove_shape[l][1] = std::isfinite(sg.depth) ? std::max(sg.depth, 0.0f) : 0.0f;
+                c.groove_shape[l][2] = std::isfinite(sg.darkness) ? std::clamp(sg.darkness, 0.0f, 1.0f) : 0.0f;
+                c.groove_mats[l] = to_gpu(inlay.material);
                 c.groove_range[l][0] = params.side_z[static_cast<std::size_t>(l)].x;
                 c.groove_range[l][1] = params.side_z[static_cast<std::size_t>(l)].y;
             }

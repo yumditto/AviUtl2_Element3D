@@ -16,8 +16,11 @@
 #include "text3d/bevel.hpp"
 #include "text3d/border.hpp"
 #include "text3d/environment.hpp"
+#include "text3d/gradient.hpp"
 #include "text3d/layout.hpp"
 #include "text3d/math.hpp"
+#include "text3d/side_groove.hpp"
+#include "text3d/text_glow.hpp"
 #include "text3d/pbr.hpp"
 
 namespace scene3d {
@@ -83,6 +86,8 @@ struct Border {
     float bevel = 0.0f;      // 縁のベベルの幅と深さ。0 ならなし
     text3d::BevelProfile bevel_profile = text3d::BevelProfile::Round;
     std::string material;  // 質感の id。空なら文字と同じ
+    // 側面の段 (厚みの分割を底まで切った帯を外へ出す・内へ下げる)。今はダイアログの文字だけが使う (JSON には書かない)
+    text3d::SideStepParams steps;
 };
 
 // 面ごとの質感の id。空なら front と同じ (front も空なら既定の質感)
@@ -91,6 +96,18 @@ struct FaceMaterialIds {
     std::string bevel;
     std::string side;
     std::string back;
+};
+
+// 文字の質感の効果 (text3d の部品の値をそのまま持つ)。今は本体のダイアログの文字だけが使う (シーンの JSON には書かない)。
+// 描くときは、最初に見える文字のものを画面全体の効果として使う (描画の部品が 1 組しか持てないため)
+struct TextEffects {
+    text3d::ColorGradient gradient;  // 文字のグラデーション
+    std::array<text3d::ColorGradient, text3d::kEffectBorderLayers> border_gradients{};  // 縁取り 1〜4 のグラデーション
+    std::array<float, text3d::kEffectBorderLayers> border_glow{};  // 縁取りの発光 (グラデーションの色で光らせる)
+    text3d::TextGlowParams glow;     // 文字本体の発光
+    // 側面の溝 (縁取りの厚みの分割)。[縁の番号 (0 = 文字, 1〜4 = 縁取り)]。底まで切った溝の底は inlays の質感
+    std::array<text3d::SideGrooveParams, text3d::kEffectBorderLayers + 1> grooves{};
+    std::array<text3d::SideGrooveInlay, text3d::kEffectBorderLayers + 1> inlays{};
 };
 
 struct Object {
@@ -106,6 +123,7 @@ struct Object {
     std::vector<Border> borders;  // 内側から順
     text3d::BorderJoin border_join = text3d::BorderJoin::Round;
     FaceMaterialIds materials;
+    TextEffects effects;
 };
 
 struct Camera {

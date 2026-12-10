@@ -108,6 +108,18 @@ void apply_gradients(const GradientSet& s, int slot, Vec3 rest, Vec2 text_lo, Ve
         const ColorGradient& b = s.borders[static_cast<std::size_t>(layer - 1)];
         if (gradient_active(b) && ((b.slot_mask >> slot) & 1u) != 0u) {
             apply_gradient(b, slot, rest, border_lo, border_hi, m);
+            const float glow = s.border_glow[static_cast<std::size_t>(layer - 1)];
+            if (glow > 0.0f) {
+                const Vec2 dir = gradient_direction(b.angle_deg);
+                float lo = 0.0f, hi = 0.0f;
+                gradient_extent(border_lo, border_hi, dir, lo, hi);
+                const Vec3 c = sample_gradient(b, gradient_param({rest.x, rest.y}, dir, lo, hi));
+                if (b.blend == GradientBlend::Replace) {
+                    m.emission = c * glow;
+                } else {
+                    m.emission = {m.emission.x * c.x, m.emission.y * c.y, m.emission.z * c.z};
+                }
+            }
             return;
         }
     }

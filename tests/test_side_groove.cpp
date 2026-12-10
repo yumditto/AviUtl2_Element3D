@@ -60,3 +60,30 @@ TEST_CASE("側面の溝: 法線を z に傾け、当てない面は変えない"
     CHECK(m.z == 0.0f);
     CHECK(apply_side_groove(p, 0, 8.0f, Vec2{0.0f, 20.0f}, m) == 1.0f);  // 前面には当てない
 }
+
+TEST_CASE("側面の溝: 底まで切ると底は平らで別の質感、壁だけ傾く") {
+    SideGrooveParams p;
+    p.count = 1;
+    p.width = 10.0f;  // 中心 10、幅の半分 5 → 底は |z - 10| < 3.5
+    p.depth = 10.0f;
+    p.darkness = 0.6f;
+    p.cut = true;
+    const SideGrooveShade floor = side_groove_shade(10.0f, 0.0f, 20.0f, p);
+    CHECK(floor.inlay == 1.0f);
+    CHECK(floor.tilt == 0.0f);
+    CHECK(floor.occlusion == 1.0f);
+    CHECK(side_groove_shade(12.9f, 0.0f, 20.0f, p).inlay == 1.0f);
+    const SideGrooveShade front_wall = side_groove_shade(6.0f, 0.0f, 20.0f, p);  // 手前の壁
+    CHECK(front_wall.inlay == 0.0f);
+    CHECK(front_wall.tilt > 0.0f);
+    CHECK(front_wall.occlusion < 1.0f);
+    CHECK(side_groove_shade(14.0f, 0.0f, 20.0f, p).tilt < 0.0f);  // 奥の壁
+    CHECK(side_groove_shade(16.0f, 0.0f, 20.0f, p).inlay == 0.0f);  // 溝の外
+    p.slot_mask = side_groove_slot_mask(3);
+    Vec3 n{1.0f, 0.0f, 0.0f};
+    float inlay = -1.0f;
+    apply_side_groove(p, 6, 10.0f, Vec2{0.0f, 20.0f}, n, &inlay);
+    CHECK(inlay == 1.0f);
+    apply_side_groove(p, 2, 10.0f, Vec2{0.0f, 20.0f}, n, &inlay);  // 当てない面
+    CHECK(inlay == 0.0f);
+}

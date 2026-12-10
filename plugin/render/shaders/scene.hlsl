@@ -43,15 +43,16 @@ cbuffer Scene : register(b0) {
     // 文字本体の発光 (core/include/text3d/text_glow.hpp)。glow_strength 0 ならなし。点滅は CPU で掛けてある
     float3 glow_color;    float glow_strength;
     uint glow_mask;       uint glow_mode;      float2 glow_pad;  // 0 指定の色 / 1 面の色
-    // 側面の溝 (core/include/text3d/side_groove.hpp)。groove_count 0 ならなし
-    uint groove_count;    float groove_width;  float groove_depth;  float groove_dark;
-    uint groove_mask;     float3 groove_pad;
+    // 側面の溝 (core/include/text3d/side_groove.hpp)。[縁の番号 (0 = 文字, 1〜4 = 縁取り。5 本目からは 4 と同じ)]
+    uint4 groove_info[5];    // 本数 (0 ならなし), 当てる面のビット, 底まで切るか, 底の質感が 1 つ内側と同じか
+    float4 groove_shape[5];  // 幅, 深さ, 暗さ, -
     float4 groove_range[5];  // 縁ごとの側面の奥行きの範囲 (z0, z1)。core の TextMesh::side_z
+    Material groove_mats[5]; // 底まで切った溝の底の質感 (1 つ内側と同じでないとき)
     // 縁取りごとのグラデーション ([i] = 縁取り i + 1)。縁取りの面では文字のグラデーションより優先する
     float4 bgrad_stops[32];  // [縁取り * 8 + k]。rgb = 色, a = 位置
     float4 bgrad_box[4];     // 範囲 = 縁取りの外接矩形 (lo.xy, hi.xy)
     float4 bgrad_dir[4];     // 向き (xy)
-    uint4 bgrad_info[4];     // 色の数 (0 ならなし), 当てる面のビット, 0 掛ける / 1 置き換える, -
+    uint4 bgrad_info[4];     // 色の数 (0 ならなし), 当てる面のビット, 0 掛ける / 1 置き換える, 発光の強さ (asfloat)
     // 文字ごとの質感 (core/include/text3d/letter_material.hpp)
     Material letter_mats[12];  // [(番号 - 1) * 4 + 面 (0 前面, 1 ベベル, 2 側面, 3 背面)]
     uint4 letter_flags;        // x: 文字のグラデーションも掛けるか (ビット 番号 - 1)
@@ -381,6 +382,9 @@ void apply_gradient(uint slot, float3 rest, float4 gbox, inout Material m) {
             float t = gradient_position(rest.xy, bgrad_dir[layer - 1u].xy, bgrad_box[layer - 1u]);
             float3 bc = sample_gradient(true, (layer - 1u) * 8u, info.x, t);
             m.base_color = info.z == 1u ? bc : m.base_color * bc;
+            // 発光する縁取りはグラデーションの色で光る (core の apply_gradients と同じ)
+            float glow = asfloat(info.w);
+            if (glow > 0.0) m.emission = info.z == 1u ? bc * glow : m.emission * bc;
             return;
         }
     }
@@ -437,23 +441,50 @@ void apply_text_glow(uint slot, inout Material m) {
     }
 }
 
-// 側面の溝 (core の side_groove_shade / apply_side_groove と同じ)。on (回転前の法線) を傾け、光に掛ける倍率を返す
-float apply_side_groove(uint slot, float z, inout float3 on) {
-    if (groove_count == 0u || !slot_on(groove_mask, slot)) return 1.0;
-    float2 range = groove_range[min(slot / 4u, 4u)].xy;
-    int n = (int)min(groove_count, 8u);
-    if (!(range.y > range.x) || !(groove_width > 0.0)) return 1.0;
+// 側面の溝 (core の side_groove_shade / apply_side_groove と同じ)。on (回転前の法線) を傾け、光に掛ける倍率を返す。
+// inlay = 1 なら溝の底 (底まで切ったとき。別の質感を使う)
+bool groove_on(uint slot) {
+    uint4 info = groove_info[min(slot / 4u, 4u)];
+    return info.x != 0u && slot_on(info.y, slot);
+}
+float apply_side_groove(uint slot, float z, inout float3 on, out float inlay) {
+    inlay = 0.0;
+    uint l = min(slot / 4u, 4u);
+    uint4 info = groove_info[l];
+    float4 shape = groove_shape[l];
+    if (info.x == 0u || !slot_on(info.y, slot)) return 1.0;
+    float2 range = groove_range[l].xy;
+    int n = (int)min(info.x, 8u);
+    if (!(range.y > range.x) || !(shape.x > 0.0)) return 1.0;
     float spacing = (range.y - range.x) / (float)(n + 1);
     float k = clamp(round((z - range.x) / spacing), 1.0, (float)n);
     float zc = range.x + k * spacing;
-    float hw = min(groove_width * 0.5, spacing * 0.5);
+    float hw = min(shape.x * 0.5, spacing * 0.5);
     float u = (z - zc) / hw;
     if (!(abs(u) < 1.0)) return 1.0;
-    float h = 0.5 + 0.5 * cos(PI * u);
-    float dh_du = -0.5 * PI * sin(PI * u);
-    float tilt = groove_depth * dh_du / hw;
+    float h, dh_du;
+    if (info.z != 0u) {
+        // 底まで切る: 平らな底 (別の質感) と、両端の壁 (core の kGrooveCutWall = 0.3)
+        const float wall = 0.3;
+        float a = abs(u);
+        if (a <= 1.0 - wall) { inlay = 1.0; return 1.0; }
+        float t = (a - (1.0 - wall)) / wall;
+        h = 0.5 + 0.5 * cos(PI * t);
+        dh_du = -0.5 * PI * sin(PI * t) * (u < 0.0 ? -1.0 : 1.0) / wall;
+    } else {
+        h = 0.5 + 0.5 * cos(PI * u);
+        dh_du = -0.5 * PI * sin(PI * u);
+    }
+    float tilt = shape.y * dh_du / hw;
     if (tilt != 0.0) on = normalize(float3(on.x, on.y, on.z + tilt));
-    return 1.0 - saturate(groove_dark) * h;
+    return 1.0 - saturate(shape.z) * h;
+}
+
+// 底まで切った溝の底・段の帯の質感: 1 つ内側の縁の側面か、指定の質感
+void groove_inlay(uint slot, inout Material m) {
+    uint l = min(slot / 4u, 4u);
+    if (groove_info[l].w != 0u && slot >= 4u) m = materials[slot - 4u];
+    else m = groove_mats[l];
 }
 
 // 文字ごとの質感の番号 (core の letter_material_id)。文字そのもの (layer 0) だけ、0 = 変えない
@@ -474,13 +505,18 @@ float4 psmain(VSOut i) : SV_Target {
     float3 N = normalize(i.nrm);
     // 多色グラデーション (動かす前の位置で決める)。文字ごとの質感の文字は「グラデーションも掛ける」ときだけ
     if (lid == 0u || ((letter_flags.x >> (lid - 1u)) & 1u) != 0u) apply_gradient(slot, i.rest, i.gbox, m);
-    bool grooved = view_mode == 0 && groove_count != 0u && slot_on(groove_mask, slot);
+    // 側面の部品の印 (core の kSideSegment*): 0 ふつうの側面、1 段の帯 (底の質感)、2 下げた帯の壁、3 縁取りの溝の壁
+    uint side_seg = (i.face & 0xffu) == 2u ? (i.face >> 8) & 0xffu : 0u;
+    if (side_seg == 1u) groove_inlay(slot, m);  // 段の帯は形で作ってあるので、溝の陰影なしで底の質感
+    bool grooved = view_mode == 0 && side_seg == 0u && groove_on(slot);
     float groove_occ = 1.0;
     if (view_mode == 0 && (patterns[0].type != 0 || patterns[1].type != 0 || grooved)) {
         // 傷や模様・側面の溝: 動かす前の位置で法線・色・粗さを変え、法線を world で回す
         float3 on = normalize(i.onrm);
+        float inlay = 0.0;
+        if (grooved) groove_occ = apply_side_groove(slot, i.rest.z, on, inlay);
+        if (inlay > 0.5) groove_inlay(slot, m);  // 底まで切った溝の底
         apply_patterns(slot, i.rest, on, m);
-        groove_occ = apply_side_groove(slot, i.rest.z, on);
         N = normalize(mul((float3x3)world, on));
     }
     apply_text_glow(slot, m);  // 文字本体の発光

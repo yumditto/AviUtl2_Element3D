@@ -92,3 +92,98 @@ TEST_CASE("ダイアログの文字: 粗さの倍率") {
     const Material zero = make_preset_material("y", text3d::MaterialPreset::Gold, -1.0f);
     CHECK(zero.roughness == 0.0f);
 }
+
+TEST_CASE("ダイアログの文字: 色のメタルは質感の色の金属になる (ほかのプリセットは色を掛けない)") {
+    TextLook look = sample_look();
+    look.face_material = text3d::MaterialPreset::ColorMetal;
+    look.color = {0.2f, 0.4f, 0.9f};
+    const std::vector<Material> mats = make_text_materials(look);
+    const auto find = [&](const std::string& id) {
+        return *std::find_if(mats.begin(), mats.end(), [&](const Material& m) { return m.id == id; });
+    };
+    const Material front = find("_text_front");
+    CHECK(front.base_color.x == doctest::Approx(0.2f));
+    CHECK(front.base_color.z == doctest::Approx(0.9f));
+    CHECK(front.metallic == doctest::Approx(1.0f));
+    // 側面は銀のまま (色を掛けない)
+    const Material side = find("_text_side");
+    CHECK(side.base_color.x == doctest::Approx(text3d::preset_material(text3d::MaterialPreset::Silver).base_color.x));
+}
+
+TEST_CASE("ダイアログの文字: グラデーション・縁取りのグラデーション・発光・厚みの分割") {
+    TextLook look = sample_look();
+    TextEffects none = make_text_effects(look);
+    CHECK_FALSE(none.gradient.enabled);
+    for (const auto& g : none.grooves) CHECK(g.count == 0);
+
+    // 色リスト: 位置つき、並びが前後していても位置の順に並べる
+    look.gradient.enabled = true;
+    look.gradient.count = 3;
+    look.gradient.stops[0] = {{1.0f, 0.0f, 0.0f}, 0.8f};
+    look.gradient.stops[1] = {{0.0f, 1.0f, 0.0f}, 0.1f};
+    look.gradient.stops[2] = {{0.0f, 0.0f, 1.0f}, 0.4f};
+    look.gradient.angle = 90.0f;
+    look.borders[1].gradient = true;
+    look.borders[1].gradient_color = {0.0f, 1.0f, 0.0f};
+    look.borders[0].splits = 3;
+    look.borders[0].split_width = 5.0f;
+    look.borders[0].split_depth = 40.0f;
+    look.borders[1].splits = 2;
+    look.borders[1].split_depth = 100.0f;
+    look.borders[1].split_material = static_cast<int>(text3d::MaterialPreset::Gold);
+    look.glow.strength = 1.5f;
+    const TextEffects e = make_text_effects(look);
+    CHECK(e.gradient.enabled);
+    CHECK(e.gradient.count == 3);
+    CHECK(e.gradient.stops[0].position == doctest::Approx(0.1f));
+    CHECK(e.gradient.stops[0].color.y == doctest::Approx(1.0f));
+    CHECK(e.gradient.stops[2].position == doctest::Approx(0.8f));
+    CHECK(e.gradient.stops[2].color.x == doctest::Approx(1.0f));
+    CHECK(e.gradient.angle_deg == doctest::Approx(90.0f));
+    CHECK(e.gradient.blend == text3d::GradientBlend::Replace);
+    CHECK_FALSE(e.border_gradients[0].enabled);
+    CHECK(e.border_gradients[1].enabled);
+    CHECK(e.border_gradients[1].stops[0].color.z == doctest::Approx(0.5f));  // 縁取りの色から
+    CHECK(e.border_gradients[1].stops[1].color.y == doctest::Approx(1.0f));  // グラデーションの色へ
+    CHECK(e.border_glow[1] == doctest::Approx(2.0f));
+    // 厚みの分割は縁取りごと (その縁取りの側面だけ)
+    CHECK(e.grooves[0].count == 0);
+    CHECK(e.grooves[1].count == 3);
+    CHECK(e.grooves[1].width == doctest::Approx(5.0f));
+    CHECK(e.grooves[1].depth == doctest::Approx(2.0f));  // 幅 × 40%
+    CHECK_FALSE(e.grooves[1].cut);
+    CHECK(e.grooves[1].slot_mask == text3d::side_groove_slot_mask(3));
+    CHECK(e.inlays[1].from_inner);
+    // 深さ 100% は底まで切り、底は指定の質感
+    CHECK(e.grooves[2].count == 2);
+    CHECK(e.grooves[2].cut);
+    CHECK(e.grooves[2].slot_mask == text3d::side_groove_slot_mask(4));
+    CHECK_FALSE(e.inlays[2].from_inner);
+    CHECK(e.inlays[2].material.base_color.x ==
+          doctest::Approx(text3d::preset_material(text3d::MaterialPreset::Gold).base_color.x));
+    CHECK(e.glow.strength == doctest::Approx(1.5f));
+    // オブジェクトにも入り、効果が違えば鍵も違う
+    CHECK(make_text_object(look).effects.gradient.count == 3);
+    CHECK(text_effects_key(e) != text_effects_key(none));
+    CHECK(text_effects_key(e) == text_effects_key(make_text_effects(look)));
+    TextLook other = look;
+    other.borders[1].split_material = -1;
+    CHECK(text_effects_key(make_text_effects(other)) != text_effects_key(e));
+
+    // 深さ 100% で底の高さが 0 でなければ、縁取りの形に段を作る (形が変わる)
+    CHECK_FALSE(text3d::side_steps_active(make_text_object(look).borders[1].steps));
+    other = look;
+    other.borders[1].split_height = 3.0f;
+    const Object stepped = make_text_object(other);
+    CHECK(text3d::side_steps_active(stepped.borders[1].steps));
+    CHECK(stepped.borders[1].steps.count == 2);
+    CHECK(stepped.borders[1].steps.height == doctest::Approx(3.0f));
+    CHECK_FALSE(text3d::side_steps_active(stepped.borders[0].steps));  // 深さ 40% には段を作らない
+
+    // グラデーションがオフなら色があってもなし。縁取りが無ければ分割もしない。5 本目以降はグラデーションなし
+    other.gradient.enabled = false;
+    CHECK_FALSE(make_text_effects(other).gradient.enabled);
+    look.border_count = 0;
+    CHECK(make_text_effects(look).grooves[1].count == 0);
+    CHECK_FALSE(make_text_effects(look).border_gradients[1].enabled);
+}
