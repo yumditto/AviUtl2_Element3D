@@ -30,13 +30,22 @@ struct BorderLook {
     bool gradient = false;
     Vec3 gradient_color{1.0f, 1.0f, 1.0f};  // リニア
     float gradient_angle = 0.0f;            // 0 = 上 → 下、90 = 左 → 右
+    // 厚みの分割 (縁取り 1〜4 だけ): 側面に等間隔の溝。深さ 100% は底まで切り、底に別の質感を見せる
+    int splits = 0;                 // 分割数 (0 ならなし)
+    float split_width = 4.0f;       // 溝の幅 (px)
+    float split_depth = 50.0f;      // 深さ (%)。100 で底まで切る
+    int split_material = -1;        // 底の質感 (MaterialPreset)。負 = 1 つ内側 (縁取り 1 なら文字) の側面と同じ
+    Vec3 split_color{1.0f, 1.0f, 1.0f};  // 底の質感に掛ける色 (リニア)
 };
 
-// 文字の多色グラデーション (ダイアログ)。count が 0 ならなし
+// 文字の多色グラデーション (ダイアログ)。enabled が false か count が 0 ならなし
 struct TextGradientLook {
-    int count = 0;  // 色の数 (0 = なし、2〜4)
-    std::array<Vec3, 4> colors{Vec3{1.0f, 0.85f, 0.3f}, Vec3{0.9f, 0.2f, 0.1f}, Vec3{0.3f, 0.1f, 0.8f},
-                               Vec3{0.1f, 0.6f, 0.9f}};  // リニア
+    bool enabled = false;
+    int count = 3;  // 色の数 (1〜kMaxGradientStops)
+    // 色 (リニア) と位置 (0〜1)。並びは自由 (make_text_effects で位置の順に並べる)
+    std::array<text3d::GradientStop, text3d::kMaxGradientStops> stops{
+        text3d::GradientStop{{1.0f, 0.63f, 0.05f}, 0.0f}, text3d::GradientStop{{0.87f, 0.08f, 0.01f}, 0.5f},
+        text3d::GradientStop{{0.28f, 0.03f, 0.75f}, 1.0f}};
     float angle = 0.0f;
     text3d::GradientRange range = text3d::GradientRange::Whole;
     text3d::GradientTarget target = text3d::GradientTarget::TextFrontBevel;
@@ -52,10 +61,6 @@ struct TextLook {
     Vec3 color{1.0f, 1.0f, 1.0f};  // 質感の色 (リニア)。「色のメタル」のときだけ掛ける
     TextGradientLook gradient;
     text3d::TextGlowParams glow;   // 文字本体の発光
-    // 縁取りの厚みの分割 (縁取りの側面に等間隔の溝を入れる。text3d の側面の溝)
-    int border_splits = 0;          // 0 ならなし
-    float border_split_width = 4.0f;
-    float border_split_depth = 2.0f;
     int border_count = 0;          // 使う縁取りの数 (0〜kMaxBorderLayers)
     text3d::BorderJoin border_join = text3d::BorderJoin::Round;
     std::array<BorderLook, text3d::kMaxBorderLayers> borders{};

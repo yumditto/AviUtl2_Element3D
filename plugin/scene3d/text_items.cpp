@@ -83,6 +83,22 @@ FILTER_ITEM_SELECT::ITEM material_list[] = {
     {L"ダイヤ", static_cast<int>(MaterialPreset::Diamond)},
     {nullptr, 0},
 };
+// 縁取りの厚みを分割した溝の底の質感: 先頭は「1つ内側と同じ」(縁取り 1 なら文字の側面)、残りは material_list と同じ
+FILTER_ITEM_SELECT::ITEM split_material_list[] = {
+    {L"1つ内側と同じ", -1},
+    {L"金", static_cast<int>(MaterialPreset::Gold)},
+    {L"銀", static_cast<int>(MaterialPreset::Silver)},
+    {L"銅", static_cast<int>(MaterialPreset::Copper)},
+    {L"クローム", static_cast<int>(MaterialPreset::Chrome)},
+    {L"カラーメタル", static_cast<int>(MaterialPreset::ColorMetal)},
+    {L"ピンクゴールド", static_cast<int>(MaterialPreset::PinkGold)},
+    {L"白 (非金属)", static_cast<int>(MaterialPreset::WhitePlastic)},
+    {L"黒 (非金属)", static_cast<int>(MaterialPreset::BlackPlastic)},
+    {L"クリスタル", static_cast<int>(MaterialPreset::Crystal)},
+    {L"ダイヤ", static_cast<int>(MaterialPreset::Diamond)},
+    {nullptr, 0},
+};
+static_assert(std::size(split_material_list) == std::size(material_list) + 1, "質感の一覧と合わせる");
 FILTER_ITEM_SELECT::ITEM border_count_list[] = {
     {L"なし", 0}, {L"1本", 1}, {L"2本", 2}, {L"3本", 3}, {L"4本", 4},
     {L"5本", 5},  {L"6本", 6}, {L"7本", 7}, {L"8本", 8}, {nullptr, 0},
@@ -99,10 +115,6 @@ constexpr wchar_t kItemBorderCount[] = L"縁取りの数";
 constexpr wchar_t kItemGradient[] = L"グラデーション";
 constexpr wchar_t kItemGlowMode[] = L"発光の色の決め方";
 
-// 文字のグラデーション: 値 = 色の数 (なし = 0)。色 N は「値 < N」で隠す (非表示の条件を 1 項目 1 つにするため)
-FILTER_ITEM_SELECT::ITEM gradient_list[] = {
-    {L"なし", 0}, {L"2色", 2}, {L"3色", 3}, {L"4色", 4}, {nullptr, 0},
-};
 FILTER_ITEM_SELECT::ITEM gradient_range_list[] = {
     {L"文字列全体", static_cast<int>(text3d::GradientRange::Whole)},
     {L"文字ごと", static_cast<int>(text3d::GradientRange::PerGlyph)},
@@ -157,21 +169,25 @@ auto material_color_hide = FILTER_ITEM_HIDE_RULE(L"質感の色", kItemMaterial,
                                                  static_cast<int>(MaterialPreset::ColorMetal));
 auto roughness_item = FILTER_ITEM_TRACK(L"粗さの倍率(%)", 100.0, 0.0, 400.0, 1.0);
 
-auto group_gradient = FILTER_ITEM_GROUP(L"グラデーション", false);
-auto gradient_item = FILTER_ITEM_SELECT(kItemGradient, 0, gradient_list);
-auto gradient_color1_item = FILTER_ITEM_COLOR(L"グラデの色1", 0xffd040);
-auto gradient_color2_item = FILTER_ITEM_COLOR(L"グラデの色2", 0xf05020);
-auto gradient_color3_item = FILTER_ITEM_COLOR(L"グラデの色3", 0x9030e0);
-auto gradient_color4_item = FILTER_ITEM_COLOR(L"グラデの色4", 0x30a0f0);
+// 文字のグラデーション: チェックで項目を出す。色は本体の色リスト (「＋」で 8 色まで増やせる、位置つき。text3d_b と同じ)
+auto group_gradient = FILTER_ITEM_GROUP(L"文字のグラデーション", false);
+auto gradient_item = FILTER_ITEM_CHECK(kItemGradient, false);
+FILTER_ITEM_COLOR_LIST<text3d::kMaxGradientStops> make_gradient_colors_item() {
+    FILTER_ITEM_COLOR_LIST<text3d::kMaxGradientStops> item(L"グラデの色", FILTER_ITEM_COLOR_LIST_FLAG::USE_POSITION,
+                                                           PIXEL_RGBA::FROM_CODE(0xffd040), PIXEL_RGBA::FROM_CODE(0xf05020),
+                                                           PIXEL_RGBA::FROM_CODE(0x9030e0));
+    item.value[0].position = 0;
+    item.value[1].position = 5000;
+    item.value[2].position = 10000;
+    return item;
+}
+auto gradient_colors_item = make_gradient_colors_item();
 auto gradient_angle_item = FILTER_ITEM_TRACK(L"グラデの角度", 0.0, -360.0, 360.0, 0.1);
 auto gradient_range_item = FILTER_ITEM_SELECT(L"グラデの範囲", 0, gradient_range_list);
 auto gradient_target_item = FILTER_ITEM_SELECT(L"グラデを当てる所", 0, gradient_target_list);
 auto gradient_blend_item = FILTER_ITEM_SELECT(L"グラデの合わせ方", 0, gradient_blend_list);
 auto gradient_hides = std::array{
-    FILTER_ITEM_HIDE_RULE(L"グラデの色1", kItemGradient, FILTER_ITEM_HIDE_RULE::OPERATOR::LESS, 2),
-    FILTER_ITEM_HIDE_RULE(L"グラデの色2", kItemGradient, FILTER_ITEM_HIDE_RULE::OPERATOR::LESS, 2),
-    FILTER_ITEM_HIDE_RULE(L"グラデの色3", kItemGradient, FILTER_ITEM_HIDE_RULE::OPERATOR::LESS, 3),
-    FILTER_ITEM_HIDE_RULE(L"グラデの色4", kItemGradient, FILTER_ITEM_HIDE_RULE::OPERATOR::LESS, 4),
+    FILTER_ITEM_HIDE_RULE(L"グラデの色", kItemGradient, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0),
     FILTER_ITEM_HIDE_RULE(L"グラデの角度", kItemGradient, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0),
     FILTER_ITEM_HIDE_RULE(L"グラデの範囲", kItemGradient, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0),
     FILTER_ITEM_HIDE_RULE(L"グラデを当てる所", kItemGradient, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0),
@@ -189,15 +205,12 @@ auto glow_color_hide = FILTER_ITEM_HIDE_RULE(L"発光の色", kItemGlowMode, FIL
 auto group_border = FILTER_ITEM_GROUP(L"縁取り");
 auto border_count_item = FILTER_ITEM_SELECT(kItemBorderCount, 1, border_count_list);
 auto border_join_item = FILTER_ITEM_SELECT(L"縁取りの角", static_cast<int>(BorderJoin::Round), border_join_list);
-// 縁取りの厚みの分割: 縁取りの側面を等間隔に区切る溝 (12/10 ゆむさん)
-auto border_splits_item = FILTER_ITEM_TRACK(L"厚みの分割数", 0.0, 0.0, static_cast<double>(text3d::kMaxSideGrooves), 1.0, L"なし");
-auto border_split_width_item = FILTER_ITEM_TRACK(L"分割の幅", 4.0, 0.0, 200.0, 0.1);
-auto border_split_depth_item = FILTER_ITEM_TRACK(L"分割の深さ", 2.0, 0.0, 100.0, 0.1);
 
 // 縁取り 1 本分。設定名は「縁取りN::太さ」の形 (画面には「太さ」と出る)。
 // 本体の設定項目は数を増やせないので、最大 4 本を用意して「縁取りの数」より後ろを隠す (3Dtext と同じ)
 struct BorderItems {
-    static constexpr int kItems = 11;
+    static constexpr int kItems = 16;
+    static constexpr int kBasicItems = 8;  // 1〜8 本目にある項目の数 (残りは 1〜4 本目だけ)
     std::wstring prefix;
     std::array<std::wstring, kItems> names;
     FILTER_ITEM_GROUP group;
@@ -213,19 +226,30 @@ struct BorderItems {
     FILTER_ITEM_CHECK gradient;
     FILTER_ITEM_COLOR gradient_color;
     FILTER_ITEM_TRACK gradient_angle;
+    // 厚みの分割 (縁取り 1〜4 だけ、12/10 ゆむさん): 側面に等間隔の溝。深さ 100% で底まで切り、底に別の質感を見せる
+    FILTER_ITEM_TRACK splits;
+    FILTER_ITEM_TRACK split_width;
+    FILTER_ITEM_TRACK split_depth;
+    FILTER_ITEM_SELECT split_material;
+    FILTER_ITEM_COLOR split_color;
     FILTER_ITEM_HIDE_RULE hide_group;
     // 項目も 1 つずつ隠す (グループを隠しても中の項目が残ったため。3Dtext 12/07)
     std::array<FILTER_ITEM_HIDE_RULE, kItems> hide_items;
     // グラデーションがオフなら色・角度を隠す (縁取りの数の条件と 2 つ付く。どちらかで隠れる想定)
     std::array<FILTER_ITEM_HIDE_RULE, 2> hide_gradient;
-    bool has_gradient() const { return number <= text3d::kEffectBorderLayers; }
+    // 底の色は「1つ内側と同じ」なら隠す
+    FILTER_ITEM_HIDE_RULE hide_split_color;
+    // グラデーション・厚みの分割は効果の数 (kEffectBorderLayers) まで
+    bool has_effects() const { return number <= text3d::kEffectBorderLayers; }
     int number;
 
     BorderItems(int n, double default_width, MaterialPreset default_material, int default_color)
         : prefix(L"縁取り" + std::to_wstring(n)),
           names{prefix + L"::太さ",   prefix + L"::奥ずらし", prefix + L"::厚み", prefix + L"::ベベル",
                 prefix + L"::ベベルの形", prefix + L"::質感", prefix + L"::色",   prefix + L"::発光(%)",
-                prefix + L"::グラデーション", prefix + L"::グラデの色", prefix + L"::グラデの角度"},
+                prefix + L"::グラデーション", prefix + L"::グラデの色", prefix + L"::グラデの角度",
+                prefix + L"::厚みの分割数", prefix + L"::分割の幅", prefix + L"::分割の深さ(%)",
+                prefix + L"::分割の底の質感", prefix + L"::分割の底の色"},
           group(prefix.c_str()),
           width(names[0].c_str(), default_width, 0.0, 200.0, 0.1),
           step_back(names[1].c_str(), 2.0, 0.0, 500.0, 0.1),
@@ -238,11 +262,18 @@ struct BorderItems {
           gradient(names[8].c_str(), false),
           gradient_color(names[9].c_str(), 0x4080ff),
           gradient_angle(names[10].c_str(), 0.0, -360.0, 360.0, 0.1),
+          splits(names[11].c_str(), 0.0, 0.0, static_cast<double>(text3d::kMaxSideGrooves), 1.0, L"なし"),
+          split_width(names[12].c_str(), 4.0, 0.0, 200.0, 0.1),
+          split_depth(names[13].c_str(), 50.0, 0.0, 100.0, 0.1),
+          split_material(names[14].c_str(), -1, split_material_list),
+          split_color(names[15].c_str(), 0xffffff),
           hide_group(prefix.c_str(), kItemBorderCount, FILTER_ITEM_HIDE_RULE::OPERATOR::LESS, n),
           hide_items{hide(n, 0), hide(n, 1), hide(n, 2), hide(n, 3), hide(n, 4), hide(n, 5),
-                     hide(n, 6), hide(n, 7), hide(n, 8), hide(n, 9), hide(n, 10)},
+                     hide(n, 6), hide(n, 7), hide(n, 8), hide(n, 9), hide(n, 10), hide(n, 11),
+                     hide(n, 12), hide(n, 13), hide(n, 14), hide(n, 15)},
           hide_gradient{FILTER_ITEM_HIDE_RULE(names[9].c_str(), names[8].c_str(), FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0),
                         FILTER_ITEM_HIDE_RULE(names[10].c_str(), names[8].c_str(), FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0)},
+          hide_split_color(names[15].c_str(), names[14].c_str(), FILTER_ITEM_HIDE_RULE::OPERATOR::LESS, 0),
           number(n) {}
     BorderItems(const BorderItems&) = delete;
     BorderItems& operator=(const BorderItems&) = delete;
@@ -315,23 +346,25 @@ void append_text_items(std::vector<void*>& items, std::vector<void*>& hide_rules
     hide_rules.push_back(&bevel_segments_hide);
     items.insert(items.end(), {&group_material, &material_item, &material_color_item, &roughness_item});
     hide_rules.push_back(&material_color_hide);
-    items.insert(items.end(), {&group_gradient, &gradient_item, &gradient_color1_item, &gradient_color2_item,
-                               &gradient_color3_item, &gradient_color4_item, &gradient_angle_item, &gradient_range_item,
-                               &gradient_target_item, &gradient_blend_item});
+    items.insert(items.end(), {&group_gradient, &gradient_item, &gradient_colors_item, &gradient_angle_item,
+                               &gradient_range_item, &gradient_target_item, &gradient_blend_item});
     for (FILTER_ITEM_HIDE_RULE& h : gradient_hides) hide_rules.push_back(&h);
     items.insert(items.end(), {&group_glow, &glow_item, &glow_mode_item, &glow_color_item});
     hide_rules.push_back(&glow_color_hide);
-    items.insert(items.end(), {&group_border, &border_count_item, &border_join_item, &border_splits_item,
-                               &border_split_width_item, &border_split_depth_item});
+    items.insert(items.end(), {&group_border, &border_count_item, &border_join_item});
     for (BorderItems& b : border_items) {
         items.insert(items.end(), {&b.group, &b.width, &b.step_back, &b.thickness, &b.bevel, &b.bevel_profile,
                                    &b.material, &b.color, &b.glow});
         hide_rules.push_back(&b.hide_group);
-        for (int i = 0; i < 8; ++i) hide_rules.push_back(&b.hide_items[static_cast<std::size_t>(i)]);
-        if (b.has_gradient()) {
-            items.insert(items.end(), {&b.gradient, &b.gradient_color, &b.gradient_angle});
-            for (int i = 8; i < BorderItems::kItems; ++i) hide_rules.push_back(&b.hide_items[static_cast<std::size_t>(i)]);
+        for (int i = 0; i < BorderItems::kBasicItems; ++i) hide_rules.push_back(&b.hide_items[static_cast<std::size_t>(i)]);
+        if (b.has_effects()) {
+            items.insert(items.end(), {&b.gradient, &b.gradient_color, &b.gradient_angle, &b.splits, &b.split_width,
+                                       &b.split_depth, &b.split_material, &b.split_color});
+            for (int i = BorderItems::kBasicItems; i < BorderItems::kItems; ++i) {
+                hide_rules.push_back(&b.hide_items[static_cast<std::size_t>(i)]);
+            }
             for (FILTER_ITEM_HIDE_RULE& h : b.hide_gradient) hide_rules.push_back(&h);
+            hide_rules.push_back(&b.hide_split_color);
         }
     }
     items.insert(items.end(), {&group_place, &pos_x_item, &pos_y_item, &pos_z_item, &rot_x_item, &rot_y_item,
@@ -363,10 +396,15 @@ TextLook text_look_from_items() {
     look.roughness_scale = f(roughness_item.value / 100.0);
     look.color = color_to_linear(material_color_item);
 
-    look.gradient.count = std::clamp(gradient_item.value, 0, 4);
-    if (look.gradient.count == 1) look.gradient.count = 0;
-    look.gradient.colors = {color_to_linear(gradient_color1_item), color_to_linear(gradient_color2_item),
-                            color_to_linear(gradient_color3_item), color_to_linear(gradient_color4_item)};
+    look.gradient.enabled = gradient_item.value;
+    look.gradient.count = std::clamp(gradient_colors_item.num, 0, text3d::kMaxGradientStops);
+    for (int i = 0; i < look.gradient.count; ++i) {
+        const auto& v = gradient_colors_item.value[i];
+        look.gradient.stops[static_cast<std::size_t>(i)] = {
+            text3d::srgb_to_linear(Vec3{static_cast<float>(v.color.r) / 255.0f, static_cast<float>(v.color.g) / 255.0f,
+                                        static_cast<float>(v.color.b) / 255.0f}),
+            static_cast<float>(v.position) / 10000.0f};
+    }
     look.gradient.angle = f(gradient_angle_item.value);
     look.gradient.range = enum_of(gradient_range_item.value, 2, text3d::GradientRange::Whole);
     look.gradient.target = enum_of(gradient_target_item.value, static_cast<int>(text3d::GradientTarget::Count),
@@ -376,10 +414,6 @@ TextLook text_look_from_items() {
     look.glow.strength = f(std::max(glow_item.value, 0.0) / 100.0);
     look.glow.mode = enum_of(glow_mode_item.value, 2, text3d::TextGlowColor::Surface);
     look.glow.color = color_to_linear(glow_color_item);
-
-    look.border_splits = static_cast<int>(std::lround(border_splits_item.value));
-    look.border_split_width = f(border_split_width_item.value);
-    look.border_split_depth = f(border_split_depth_item.value);
 
     look.border_count = std::clamp(border_count_item.value, 0, text3d::kMaxBorderLayers);
     look.border_join = enum_of(border_join_item.value, 3, BorderJoin::Round);
@@ -394,9 +428,17 @@ TextLook text_look_from_items() {
         out.material = enum_of(b.material.value, text3d::kMaterialPresetCount, MaterialPreset::BlackPlastic);
         out.color = color_to_linear(b.color);
         out.glow = f(std::max(b.glow.value, 0.0) / 100.0);
-        out.gradient = b.has_gradient() && b.gradient.value;
+        out.gradient = b.has_effects() && b.gradient.value;
         out.gradient_color = color_to_linear(b.gradient_color);
         out.gradient_angle = f(b.gradient_angle.value);
+        out.splits = b.has_effects() ? static_cast<int>(std::lround(b.splits.value)) : 0;
+        out.split_width = f(b.split_width.value);
+        out.split_depth = f(b.split_depth.value);
+        out.split_material = b.split_material.value < 0
+                                 ? -1
+                                 : static_cast<int>(enum_of(b.split_material.value, text3d::kMaterialPresetCount,
+                                                            MaterialPreset::Gold));
+        out.split_color = color_to_linear(b.split_color);
     }
 
     look.transform.position = {f(pos_x_item.value), f(pos_y_item.value), f(pos_z_item.value)};

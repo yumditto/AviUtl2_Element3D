@@ -177,7 +177,8 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
             p.border_gradient_hi[i] = {b.max.x, b.max.y};
         }
         p.text_glow = e.glow;
-        p.side_groove = e.groove;
+        p.side_grooves = e.grooves;
+        p.groove_inlays = e.inlays;
         p.side_z = mesh.side_z;
         break;
     }

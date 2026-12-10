@@ -103,7 +103,9 @@ struct TextEffects {
     std::array<text3d::ColorGradient, text3d::kEffectBorderLayers> border_gradients{};  // 縁取り 1〜4 のグラデーション
     std::array<float, text3d::kEffectBorderLayers> border_glow{};  // 縁取りの発光 (グラデーションの色で光らせる)
     text3d::TextGlowParams glow;     // 文字本体の発光
-    text3d::SideGrooveParams groove;  // 側面の溝 (縁取りの厚みの分割)
+    // 側面の溝 (縁取りの厚みの分割)。[縁の番号 (0 = 文字, 1〜4 = 縁取り)]。底まで切った溝の底は inlays の質感
+    std::array<text3d::SideGrooveParams, text3d::kEffectBorderLayers + 1> grooves{};
+    std::array<text3d::SideGrooveInlay, text3d::kEffectBorderLayers + 1> inlays{};
 };
 
 struct Object {

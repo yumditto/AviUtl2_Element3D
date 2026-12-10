@@ -85,16 +85,18 @@ std::vector<Material> make_text_materials(const TextLook& look) {
 
 TextEffects make_text_effects(const TextLook& look) {
     TextEffects e;
-    // 文字のグラデーション: 色を等間隔に並べる
+    // 文字のグラデーション: 色と位置 (位置の順に並べる)
     const TextGradientLook& g = look.gradient;
-    const int n = std::clamp(g.count, 0, static_cast<int>(g.colors.size()));
-    if (n >= 2) {
+    const int n = std::clamp(g.count, 0, text3d::kMaxGradientStops);
+    if (g.enabled && n >= 1) {
         e.gradient.enabled = true;
         e.gradient.count = n;
         for (int i = 0; i < n; ++i) {
-            e.gradient.stops[static_cast<std::size_t>(i)].color = g.colors[static_cast<std::size_t>(i)];
-            e.gradient.stops[static_cast<std::size_t>(i)].position = static_cast<float>(i) / static_cast<float>(n - 1);
+            text3d::GradientStop s = g.stops[static_cast<std::size_t>(i)];
+            s.position = finite_or(s.position, 0.0f);
+            e.gradient.stops[static_cast<std::size_t>(i)] = s;
         }
+        text3d::sort_gradient_stops(e.gradient);
         e.gradient.angle_deg = finite_or(g.angle, 0.0f);
         e.gradient.range = g.range;
         e.gradient.blend = g.blend;
@@ -118,12 +120,25 @@ TextEffects make_text_effects(const TextLook& look) {
     }
     e.glow = look.glow;
     e.glow.strength = std::max(finite_or(look.glow.strength, 0.0f), 0.0f);
-    // 縁取りの厚みの分割: 縁取りの側面に等間隔の溝
-    if (border_count(look) > 0 && look.border_splits > 0) {
-        e.groove.count = std::clamp(look.border_splits, 0, text3d::kMaxSideGrooves);
-        e.groove.width = std::max(finite_or(look.border_split_width, 4.0f), 0.0f);
-        e.groove.depth = std::max(finite_or(look.border_split_depth, 2.0f), 0.0f);
-        e.groove.slot_mask = text3d::side_groove_slot_mask(2);  // 縁取りの側面
+    // 縁取り 1〜4 の厚みの分割: その縁取りの側面に等間隔の溝。深さ 100% で底まで切り、底に別の質感
+    for (int i = 0; i < borders; ++i) {
+        const BorderLook& b = look.borders[static_cast<std::size_t>(i)];
+        if (b.splits <= 0) continue;
+        text3d::SideGrooveParams& gr = e.grooves[static_cast<std::size_t>(i + 1)];
+        gr.count = std::clamp(b.splits, 0, text3d::kMaxSideGrooves);
+        gr.width = std::max(finite_or(b.split_width, 4.0f), 0.0f);
+        const float pct = std::clamp(finite_or(b.split_depth, 50.0f), 0.0f, 100.0f);
+        gr.cut = pct >= 100.0f;
+        gr.depth = gr.width * pct / 100.0f;  // 壁の傾き (100% で幅と同じ深さ)
+        gr.slot_mask = text3d::side_groove_slot_mask(3 + i);
+        text3d::SideGrooveInlay& inlay = e.inlays[static_cast<std::size_t>(i + 1)];
+        inlay.from_inner = b.split_material < 0;
+        if (!inlay.from_inner) {
+            const auto p = clamp_preset(static_cast<text3d::MaterialPreset>(b.split_material));
+            inlay.material = text3d::tinted(text3d::preset_material(p), b.split_color);
+            inlay.material.roughness = std::clamp(
+                inlay.material.roughness * std::max(finite_or(look.roughness_scale, 1.0f), 0.0f), 0.0f, 1.0f);
+        }
     }
     return e;
 }
@@ -153,9 +168,16 @@ std::string text_effects_key(const TextEffects& e) {
                   static_cast<double>(e.glow.color.z), static_cast<int>(e.glow.mode), e.glow.slot_mask,
                   static_cast<double>(e.glow.pulse_speed), static_cast<double>(e.glow.pulse_depth));
     out += buf;
-    std::snprintf(buf, sizeof(buf), "s%d,%g,%g,%g,%u", e.groove.count, static_cast<double>(e.groove.width),
-                  static_cast<double>(e.groove.depth), static_cast<double>(e.groove.darkness), e.groove.slot_mask);
-    out += buf;
+    for (std::size_t l = 0; l < e.grooves.size(); ++l) {
+        const text3d::SideGrooveParams& gr = e.grooves[l];
+        const text3d::SideGrooveInlay& in = e.inlays[l];
+        std::snprintf(buf, sizeof(buf), "s%d,%g,%g,%g,%u,%d,%d,%g,%g,%g,%g,%g;", gr.count, static_cast<double>(gr.width),
+                      static_cast<double>(gr.depth), static_cast<double>(gr.darkness), gr.slot_mask, gr.cut ? 1 : 0,
+                      in.from_inner ? 1 : 0, static_cast<double>(in.material.base_color.x),
+                      static_cast<double>(in.material.base_color.y), static_cast<double>(in.material.base_color.z),
+                      static_cast<double>(in.material.metallic), static_cast<double>(in.material.roughness));
+        out += buf;
+    }
     return out;
 }
 

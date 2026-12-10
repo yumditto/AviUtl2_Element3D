@@ -34,6 +34,21 @@ SideGrooveShade side_groove_shade(float z, float z0, float z1, const SideGrooveP
     const float u = (z - zc) / hw;
     if (!(std::abs(u) < 1.0f)) return s;
     constexpr float kPi = 3.14159265358979f;
+    if (p.cut) {
+        // 底まで切る: |u| < 1 - kGrooveCutWall は平らな底 (別の質感)、その外は壁 (底の側ほど暗い)
+        const float edge = 1.0f - kGrooveCutWall;
+        const float a = std::abs(u);
+        if (a <= edge) {
+            s.inlay = 1.0f;
+            return s;
+        }
+        const float t = (a - edge) / kGrooveCutWall;                 // 0 = 底の端、1 = 縁
+        const float h = 0.5f + 0.5f * std::cos(kPi * t);
+        const float dh_du = -0.5f * kPi * std::sin(kPi * t) * (u < 0.0f ? -1.0f : 1.0f) / kGrooveCutWall;
+        s.tilt = std::max(p.depth, 0.0f) * dh_du / hw;
+        s.occlusion = 1.0f - std::clamp(p.darkness, 0.0f, 1.0f) * h;
+        return s;
+    }
     const float h = 0.5f + 0.5f * std::cos(kPi * u);              // cos²(πu/2)
     const float dh_du = -0.5f * kPi * std::sin(kPi * u);
     s.tilt = std::max(p.depth, 0.0f) * dh_du / hw;
@@ -41,10 +56,12 @@ SideGrooveShade side_groove_shade(float z, float z0, float z1, const SideGrooveP
     return s;
 }
 
-float apply_side_groove(const SideGrooveParams& p, int slot, float z, Vec2 range, Vec3& n) {
+float apply_side_groove(const SideGrooveParams& p, int slot, float z, Vec2 range, Vec3& n, float* inlay) {
+    if (inlay) *inlay = 0.0f;
     if (p.count <= 0 || slot < 0 || slot >= kMeshMaterialSlots || ((p.slot_mask >> effect_slot(slot)) & 1u) == 0u) return 1.0f;
     const SideGrooveShade s = side_groove_shade(z, range.x, range.y, p);
     if (s.tilt != 0.0f) n = normalize(Vec3{n.x, n.y, n.z + s.tilt});
+    if (inlay) *inlay = s.inlay;
     return s.occlusion;
 }
 
