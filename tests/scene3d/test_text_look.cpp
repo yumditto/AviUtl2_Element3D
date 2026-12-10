@@ -187,3 +187,49 @@ TEST_CASE("ダイアログの文字: グラデーション・縁取りのグラ�
     CHECK(make_text_effects(look).grooves[1].count == 0);
     CHECK_FALSE(make_text_effects(look).border_gradients[1].enabled);
 }
+
+TEST_CASE("ダイアログの文字: シャインと模様") {
+    TextLook look = sample_look();
+    const TextEffects none = make_text_effects(look);
+    CHECK(none.shine.strength == 0.0f);
+    CHECK(none.patterns[0].type == text3d::PatternType::None);
+
+    look.shine.strength = 1.5f;
+    look.shine.position = 0.25f;
+    look.shine.width = 80.0f;
+    look.shine.softness = 2.0f;  // 1 に丸める
+    look.shine.target = text3d::ShineTarget::Everything;
+    look.pattern_count = 2;
+    look.patterns[1].type = text3d::PatternType::Hairline;
+    look.patterns[1].target = text3d::PatternTarget::Border2;
+    look.patterns[1].strength = 0.7f;
+    look.patterns[1].scale = 0.0f;  // 0.1 に丸める
+    const TextEffects e = make_text_effects(look);
+    CHECK(e.shine.strength == doctest::Approx(1.5f));
+    CHECK(e.shine.position == doctest::Approx(0.25f));
+    CHECK(e.shine.width == doctest::Approx(80.0f));
+    CHECK(e.shine.softness == doctest::Approx(1.0f));
+    CHECK(e.shine.slot_mask == text3d::shine_slot_mask(text3d::ShineTarget::Everything));
+    CHECK(e.patterns[0].type == text3d::PatternType::None);
+    CHECK(e.patterns[1].type == text3d::PatternType::Hairline);
+    CHECK(e.patterns[1].slot_mask == text3d::pattern_slot_mask(text3d::PatternTarget::Border2));
+    CHECK(e.patterns[1].strength == doctest::Approx(0.7f));
+    CHECK(e.patterns[1].scale == doctest::Approx(0.1f));
+    CHECK(text_effects_key(e) != text_effects_key(none));
+    // 数より後ろの模様は使わない
+    TextLook fewer = look;
+    fewer.pattern_count = 1;
+    CHECK(make_text_effects(fewer).patterns[1].type == text3d::PatternType::None);
+
+    // 流れる時間があれば、位置はオブジェクトの時間で決まる (開始 1 秒、1 秒で流れる → 1.5 秒で真ん中)
+    look.shine.duration = 1.0f;
+    look.shine.delay = 1.0f;
+    resolve_shine_time(look, 1.5);
+    CHECK(look.shine.position == doctest::Approx(text3d::shine_auto_position(1.5, 1.0, 0.0, 1.0)));
+    CHECK(look.shine.position == doctest::Approx(0.5f).epsilon(0.05));
+    // 流れる時間が 0 なら位置はそのまま
+    look.shine.duration = 0.0f;
+    look.shine.position = 0.3f;
+    resolve_shine_time(look, 5.0);
+    CHECK(look.shine.position == doctest::Approx(0.3f));
+}

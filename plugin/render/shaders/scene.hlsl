@@ -31,7 +31,7 @@ cbuffer Scene : register(b0) {
     float2 shine_dir;     float shine_center;   float shine_width;
     float3 shine_color;   float shine_softness;
     float shine_strength; uint shine_mask;      float2 shine_pad;
-    Pattern patterns[2];  // core の kMaxSurfacePatterns
+    Pattern patterns[4];  // core の kMaxSurfacePatterns
     // 多色グラデーション (core/include/text3d/gradient.hpp)。grad_count 0 ならなし
     float4 grad_stops[8];   // rgb = 色 (リニア), a = 位置 (0〜1)。位置の小さい順
     float2 grad_dir;      uint grad_count;  uint grad_mask;
@@ -306,7 +306,9 @@ bool pattern_is_relief(uint type) { return type >= 1 && type <= 3; }
 // core の apply_surface_patterns と同じ。N (文字の座標の法線、単位) と材質の色・粗さを書き換える
 void apply_patterns(uint slot, float3 p, inout float3 N, inout Material m) {
     float3 n0 = N;
-    [unroll] for (uint k = 0; k < 2u; ++k) {
+    // [loop]: 展開すると pattern_value (種類の分岐ごと) が 4 つ × 5 回分コードに並び、
+    // 起動時の D3DCompile が倍以上遅くなる (置いてから出るまでの待ち)。cbuffer の配列は添字で読める
+    [loop] for (uint k = 0; k < 4u; ++k) {
         Pattern pt = patterns[k];
         bool hit = pt.type != 0 && pt.type <= 7 && pt.strength > 0.0 && slot_on(pt.mask, slot);
         if (hit) {
@@ -322,11 +324,23 @@ void apply_patterns(uint slot, float3 p, inout float3 N, inout Material m) {
             float c = cos(ang), s = sin(ang);
             float u = (pa * c + pb * s) / scale;
             float v = (-pa * s + pb * c) / scale;
-            float h = pattern_value(pt.type, u, v);
-            if (pattern_is_relief(pt.type)) {
-                float e = GRADIENT_STEP;
-                float gu = (pattern_value(pt.type, u + e, v) - pattern_value(pt.type, u - e, v)) / (2.0 * e);
-                float gv = (pattern_value(pt.type, u, v + e) - pattern_value(pt.type, u, v - e)) / (2.0 * e);
+            // 高さと、凹凸なら傾き用の前後 4 点。pattern_value を 1 か所だけで呼ぶ (コードを小さく)
+            bool relief = pattern_is_relief(pt.type);
+            float e = GRADIENT_STEP;
+            float h = 0.0, gu = 0.0, gv = 0.0;
+            [loop] for (uint q = 0; q < (relief ? 5u : 1u); ++q) {
+                float2 off = q == 0u ? float2(0, 0) : q == 1u ? float2(e, 0) : q == 2u ? float2(-e, 0)
+                           : q == 3u ? float2(0, e) : float2(0, -e);
+                float val = pattern_value(pt.type, u + off.x, v + off.y);
+                if (q == 0u) h = val;
+                else if (q == 1u) gu = val;
+                else if (q == 2u) gu -= val;
+                else if (q == 3u) gv = val;
+                else gv -= val;
+            }
+            if (relief) {
+                gu /= 2.0 * e;
+                gv /= 2.0 * e;
                 float3 du = ta * c + tb * s;
                 float3 dv = ta * -s + tb * c;
                 float3 bent = N - (du * gu + dv * gv) * (RELIEF_BUMP * strength);
@@ -510,7 +524,8 @@ float4 psmain(VSOut i) : SV_Target {
     if (side_seg == 1u) groove_inlay(slot, m);  // 段の帯は形で作ってあるので、溝の陰影なしで底の質感
     bool grooved = view_mode == 0 && side_seg == 0u && groove_on(slot);
     float groove_occ = 1.0;
-    if (view_mode == 0 && (patterns[0].type != 0 || patterns[1].type != 0 || grooved)) {
+    bool patterned = (patterns[0].type | patterns[1].type | patterns[2].type | patterns[3].type) != 0u;
+    if (view_mode == 0 && (patterned || grooved)) {
         // 傷や模様・側面の溝: 動かす前の位置で法線・色・粗さを変え、法線を world で回す
         float3 on = normalize(i.onrm);
         float inlay = 0.0;

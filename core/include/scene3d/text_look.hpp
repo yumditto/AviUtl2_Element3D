@@ -53,6 +53,30 @@ struct TextGradientLook {
     text3d::GradientBlend blend = text3d::GradientBlend::Replace;
 };
 
+// シャイン (文字の上を流れる光の帯。text3d の ShineParams)。strength 0 ならなし
+struct ShineLook {
+    float strength = 0.0f;  // 明るさ (ダイアログの % / 100)
+    float position = 0.5f;  // 位置 (0〜1 で文字の上を通る)。duration が 0 のときに使う
+    float duration = 0.0f;  // 流れる時間 (秒)。0 なら position で指定 (トラックバーで動かす)
+    float delay = 0.0f;     // 開始 (秒)
+    float interval = 0.0f;  // 間隔 (秒)。0 なら 1 回だけ
+    float angle = 30.0f;
+    float width = 60.0f;
+    float softness = 0.6f;  // ぼかし 0〜1
+    Vec3 color{1.0f, 1.0f, 1.0f};  // リニア
+    text3d::ShineTarget target = text3d::ShineTarget::TextFrontBevel;
+};
+
+// 傷や模様 (text3d の SurfacePattern)。type None ならなし
+struct PatternLook {
+    text3d::PatternType type = text3d::PatternType::None;
+    text3d::PatternTarget target = text3d::PatternTarget::TextFront;
+    float strength = 0.5f;  // 0〜1
+    float scale = 8.0f;     // 大きさ (px)
+    float angle = 0.0f;
+    Vec3 color{0.015f, 0.015f, 0.015f};  // 柄の色 (リニア)
+};
+
 // 厚みの分割の底の高さの上限 (px)
 inline constexpr float kMaxSplitHeight = 200.0f;
 
@@ -65,6 +89,9 @@ struct TextLook {
     Vec3 color{1.0f, 1.0f, 1.0f};  // 質感の色 (リニア)。「色のメタル」のときだけ掛ける
     TextGradientLook gradient;
     text3d::TextGlowParams glow;   // 文字本体の発光
+    ShineLook shine;
+    int pattern_count = 0;  // 使う模様の数 (0〜kMaxSurfacePatterns)。縁取りと同じく数で増やす
+    std::array<PatternLook, text3d::kMaxSurfacePatterns> patterns{};
     int border_count = 0;          // 使う縁取りの数 (0〜kMaxBorderLayers)
     text3d::BorderJoin border_join = text3d::BorderJoin::Round;
     std::array<BorderLook, text3d::kMaxBorderLayers> borders{};
@@ -79,6 +106,8 @@ Material make_preset_material(std::string id, text3d::MaterialPreset preset, flo
 Object make_text_object(const TextLook& look);
 // ダイアログの文字 → 質感の効果 (グラデーション・発光・縁取りの厚みの分割)
 TextEffects make_text_effects(const TextLook& look);
+// 「流れる時間」が 0 でなければ、シャインの位置をオブジェクトの時間 (秒) で決めて position に入れる
+void resolve_shine_time(TextLook& look, double object_time);
 // 質感の効果を比べるための文字列 (同じ値なら同じ文字列)
 std::string text_effects_key(const TextEffects& e);
 std::vector<Material> make_text_materials(const TextLook& look);

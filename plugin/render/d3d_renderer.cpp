@@ -112,7 +112,7 @@ struct SceneConstants {
     std::uint32_t letter_ids[kMaxLetterMaterialLetters / 8];
 };
 static_assert(kMeshMaterialSlots == 36, "scene.hlsl の materials[] の数と合わせる");
-static_assert(kMaxSurfacePatterns == 2, "scene.hlsl の patterns[] の数と合わせる");
+static_assert(kMaxSurfacePatterns == 4, "scene.hlsl の patterns[] の数と合わせる");
 static_assert(kMaxGradientStops == 8, "scene.hlsl の grad_stops[] の数と合わせる");
 static_assert(sizeof(SceneConstants) == 176 + 48 * kMeshMaterialSlots + 48 + 32 * kMaxSurfacePatterns + 16 * kMaxGradientStops + 48 + 32 + 32 + (16 * 3 + 48) * (kEffectBorderLayers + 1) +
               16 * kMaxGradientStops * kEffectBorderLayers + 48 * kEffectBorderLayers + 48 * 4 * kMaxLetterMaterials + 16 +

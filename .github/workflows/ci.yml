@@ -78,12 +78,19 @@ jobs:
             "ao"    = @(@("vsmain", "vs_5_0"), @("psao", "ps_5_0"), @("psaoblur", "ps_5_0"), @("psaoapply", "ps_5_0"))
             "dof"   = @(@("vsmain", "vs_5_0"), @("psdofcolor", "ps_5_0"), @("psdofcoc", "ps_5_0"), @("psdofdilate", "ps_5_0"), @("psdofgather", "ps_5_0"), @("psdoftent", "ps_5_0"), @("psdofapply", "ps_5_0"))
           }
+          # 1 つずつコンパイルの時間を出す (プラグインは起動時に同じものを D3DCompile する。置いてから出るまでの待ちに効く)
+          $total = 0.0
           foreach ($s in $entries.Keys) {
             foreach ($e in $entries[$s]) {
+              $sw = [System.Diagnostics.Stopwatch]::StartNew()
               & $fxc.FullName /nologo /O3 /E $e[0] /T $e[1] /Fo "$env:RUNNER_TEMP\$s.$($e[0]).cso" "plugin/render/shaders/$s.hlsl"
               if ($LASTEXITCODE -ne 0) { exit 1 }
+              $ms = $sw.Elapsed.TotalMilliseconds
+              $total += $ms
+              Write-Host ("compile {0}.{1}: {2:N0} ms" -f $s, $e[0], $ms)
             }
           }
+          Write-Host ("compile total: {0:N0} ms" -f $total)
           # AO・被写界深度は深度が MSAA のときの版も
           foreach ($e in @("psao", "psaoblur")) {
             & $fxc.FullName /nologo /O3 /D AO_MSAA=1 /E $e /T ps_5_0 /Fo "$env:RUNNER_TEMP\ao.$e.msaa.cso" "plugin/render/shaders/ao.hlsl"
