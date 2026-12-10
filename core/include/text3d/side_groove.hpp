@@ -36,6 +36,27 @@ struct SideGrooveInlay {
     PbrMaterial material;
 };
 
+// 溝 k 番目 (1〜本数) の奥行きの範囲 {手前の端, 奥の端}。側面の範囲 z0〜z1 を本数 + 1 に等分した所が中心、
+// 幅は間隔より広くならない。side_groove_shade と同じ置き方 (縁取りの段 SideStepParams もこれで帯を置く)
+Vec2 side_groove_band(int k, int count, float width, float z0, float z1);
+
+// 側面の三角形の FaceId::segment の意味 (側面では段番号を使わないので、溝・段の部品の印にする)
+inline constexpr std::uint8_t kSideSegmentPlain = 0;      // ふつうの側面 (溝の陰影を当てる)
+inline constexpr std::uint8_t kSideSegmentStepBand = 1;   // 段の帯 (外へ出した・内へ下げた面) と、出した帯の上下の面。底の質感
+inline constexpr std::uint8_t kSideSegmentStepWall = 2;   // 下げた帯の上下の壁 (縁の質感)
+inline constexpr std::uint8_t kSideSegmentInnerWall = 3;  // 縁取りの溝の壁 (内側の外形に沿って内側を向いた壁)
+// 溝の陰影を当てる側面か (ふつうの側面だけ。段の部品・溝の壁には当てない)
+inline bool side_groove_face(FaceId f) { return f.group == FaceGroup::Side && f.segment == kSideSegmentPlain; }
+
+// 縁取りの段 (3Dシーンで追加 12/10): 厚みの分割を底まで切った帯を、側面から外へ出す・内へ下げる (本物の形)。
+// 帯の置き方は溝と同じ (side_groove_band)。帯の面と上下の面は FaceId::segment で印を付ける
+struct SideStepParams {
+    int count = 0;        // 帯の数 (0 ならなし、最大 kMaxSideGrooves)
+    float width = 0.0f;   // 帯の幅 (奥行きの向き、px)
+    float height = 0.0f;  // 帯の面を側面から外へ出す量 (px)。負なら内へ下げる。0 なら作らない
+};
+bool side_steps_active(const SideStepParams& p);
+
 // 底まで切る溝の壁の割合 (幅の半分に対して)。残りが平らな底
 inline constexpr float kGrooveCutWall = 0.3f;
 

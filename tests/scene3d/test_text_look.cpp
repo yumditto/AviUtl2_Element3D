@@ -170,6 +170,16 @@ TEST_CASE("ダイアログの文字: グラデーション・縁取りのグラ�
     other.borders[1].split_material = -1;
     CHECK(text_effects_key(make_text_effects(other)) != text_effects_key(e));
 
+    // 深さ 100% で底の高さが 0 でなければ、縁取りの形に段を作る (形が変わる)
+    CHECK_FALSE(text3d::side_steps_active(make_text_object(look).borders[1].steps));
+    other = look;
+    other.borders[1].split_height = 3.0f;
+    const Object stepped = make_text_object(other);
+    CHECK(text3d::side_steps_active(stepped.borders[1].steps));
+    CHECK(stepped.borders[1].steps.count == 2);
+    CHECK(stepped.borders[1].steps.height == doctest::Approx(3.0f));
+    CHECK_FALSE(text3d::side_steps_active(stepped.borders[0].steps));  // 深さ 40% には段を作らない
+
     // グラデーションがオフなら色があってもなし。縁取りが無ければ分割もしない。5 本目以降はグラデーションなし
     other.gradient.enabled = false;
     CHECK_FALSE(make_text_effects(other).gradient.enabled);

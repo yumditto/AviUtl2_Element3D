@@ -270,3 +270,52 @@ TEST_CASE("build_borders: 縁なし・空の土台・不正な値") {
     REQUIRE(layers.size() == 1);
     CHECK(layers[0].z.front == doctest::Approx(-5.0f));
 }
+
+TEST_CASE("build_borders: 側面の段は帯を外へ出す・内へ下げた閉じた立体") {
+    BorderParams p;
+    BorderLayerParams lp;
+    lp.width = 2.0f;
+    lp.thickness = 4.0f;
+    lp.step_back = 12.0f;  // 前面 7, 背面 11 → 帯 1 本 (幅 2) は z = 8〜10
+    lp.join = BorderJoin::Miter;
+    lp.steps = {1, 2.0f, 1.0f};
+    p.layers = {lp};
+    BorderBuildCache cache;
+    const auto out = build_borders(square_base(false), p, &cache);
+    REQUIRE(out.size() == 1);
+    TriangleList t = all_triangles(out[0].mesh);
+    check_triangle_winding(t);
+    CHECK(is_closed_manifold(t));
+    // 14x14x4 に、16x16 の帯 (厚み 2) の出っ張り
+    CHECK(signed_volume(t) == doctest::Approx(-(196.0 * 4.0 + (256.0 - 196.0) * 2.0)).epsilon(0.001));
+    int band = 0, plain = 0;
+    for (const auto& v : t) {
+        if (v.face.group != FaceGroup::Side) continue;
+        if (v.face.segment == kSideSegmentStepBand) {
+            ++band;
+        } else {
+            CHECK(v.face.segment == kSideSegmentPlain);
+            CHECK((v.pos.z <= 8.0001f || v.pos.z >= 9.9999f));  // ふつうの側面は帯の外だけ
+            ++plain;
+        }
+    }
+    CHECK(band > 0);
+    CHECK(plain > 0);
+
+    // 内へ下げる: 12x12 の帯。上下の面は縁の壁の印
+    p.layers[0].steps.height = -1.0f;
+    t = all_triangles(build_borders(square_base(false), p, &cache)[0].mesh);
+    CHECK(cache.rebuilt_3d == 1);
+    check_triangle_winding(t);
+    CHECK(is_closed_manifold(t));
+    CHECK(signed_volume(t) == doctest::Approx(-(196.0 * 4.0 - (196.0 - 144.0) * 2.0)).epsilon(0.001));
+    bool wall = false;
+    for (const auto& v : t) wall |= v.face.group == FaceGroup::Side && v.face.segment == kSideSegmentStepWall;
+    CHECK(wall);
+
+    // 高さ 0 なら段なし (今までと同じ形)
+    p.layers[0].steps.height = 0.0f;
+    t = all_triangles(build_borders(square_base(false), p, &cache)[0].mesh);
+    CHECK(signed_volume(t) == doctest::Approx(-196.0 * 4.0).epsilon(0.001));
+    for (const auto& v : t) CHECK(v.face.segment == 0);
+}

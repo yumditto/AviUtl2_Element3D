@@ -36,6 +36,7 @@ struct BorderLook {
     float split_depth = 50.0f;      // 深さ (%)。100 で底まで切る
     int split_material = -1;        // 底の質感 (MaterialPreset)。負 = 1 つ内側 (縁取り 1 なら文字) の側面と同じ
     Vec3 split_color{1.0f, 1.0f, 1.0f};  // 底の質感に掛ける色 (リニア)
+    float split_height = 0.0f;      // 底まで切ったとき、底の面を側面から外へ出す量 (px)。負なら内へ下げる (本物の段差)
 };
 
 // 文字の多色グラデーション (ダイアログ)。enabled が false か count が 0 ならなし
@@ -51,6 +52,9 @@ struct TextGradientLook {
     text3d::GradientTarget target = text3d::GradientTarget::TextFrontBevel;
     text3d::GradientBlend blend = text3d::GradientBlend::Replace;
 };
+
+// 厚みの分割の底の高さの上限 (px)
+inline constexpr float kMaxSplitHeight = 200.0f;
 
 struct TextLook {
     TextShape text;

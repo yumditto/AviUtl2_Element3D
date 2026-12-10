@@ -211,7 +211,10 @@ void stamp_rest_positions(TextMesh& mesh) {
     std::array<bool, kMaxBorderLayers + 1> seen{};
     const auto side_range = [&](const TriangleList& list) {
         for (const MeshVertex& v : list) {
-            if (v.face.group != FaceGroup::Side || v.face.layer > kMaxBorderLayers) continue;
+            // ふつうの側面だけ (縁取りの溝の壁は内側の縁の高さにあるので数えない。3Dシーンで変更)
+            if (v.face.group != FaceGroup::Side || v.face.segment != kSideSegmentPlain || v.face.layer > kMaxBorderLayers) {
+                continue;
+            }
             Vec2& r = mesh.side_z[v.face.layer];
             if (!seen[v.face.layer]) {
                 r = {v.pos.z, v.pos.z};

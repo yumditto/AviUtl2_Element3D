@@ -112,10 +112,13 @@ FlatShape ring_shape(const std::vector<Contour>& face, const std::vector<Contour
 void append_groove_walls(TriangleList& out, const std::vector<Contour>& inner, float smooth_angle_deg, float zf,
                          float zb) {
     if (!(zb > zf)) return;
+    const std::size_t start = out.size();
     for (const auto& c : inner) {
         Contour reversed(c.rbegin(), c.rend());
         append_side_walls(out, reversed, smooth_angle_deg, zf, zb);
     }
+    // 溝の陰影・側面の範囲 (TextMesh::side_z) には数えない印 (3Dシーンで追加)
+    for (std::size_t i = start; i < out.size(); ++i) out[i].face.segment = kSideSegmentInnerWall;
 }
 
 void finish_glyph(ExtrudedGlyph& g, int layer) {
@@ -189,9 +192,74 @@ bool same_layer_2d(const BorderLayerParams& a, const BorderLayerParams& b) {
            a.bevel.profile == b.bevel.profile && a.bevel.width == b.bevel.width && a.bevel.segments == b.bevel.segments;
 }
 
+bool same_steps(const SideStepParams& a, const SideStepParams& b) {
+    const bool on = side_steps_active(a);
+    if (on != side_steps_active(b)) return false;
+    return !on || (a.count == b.count && a.width == b.width && a.height == b.height);
+}
+
 bool same_layer_3d(const BorderLayerParams& a, const BorderLayerParams& b) {
     return same_layer_2d(a, b) && a.thickness == b.thickness && a.step_back == b.step_back &&
-           a.bevel.depth == b.bevel.depth;
+           a.bevel.depth == b.bevel.depth && same_steps(a.steps, b.steps);
+}
+
+// 側面の段: 側面 (z0〜z1) のうち帯の所を、外形を高さだけ広げた (縮めた) 輪郭の側面に置き換え、
+// 帯の上下を外形との間の輪でふさぐ。帯の外の側面はそのまま (溝の陰影を当てる)
+void apply_side_steps(TriangleList& walls, BorderBuildCache::Layer& e, const SideStepParams& st, BorderJoin join,
+                      float z0, float z1, float smooth_angle_deg) {
+    if (!side_steps_active(st) || !(z1 > z0)) return;
+    const int n = std::min(st.count, kMaxSideGrooves);
+    std::vector<Vec2> bands;
+    for (int k = 1; k <= n; ++k) {
+        const Vec2 b = side_groove_band(k, n, st.width, z0, z1);
+        if (b.y > b.x) bands.push_back(b);
+    }
+    if (bands.empty()) return;
+    if (!e.has_step || e.step_height != st.height) {
+        e.step_contours = offset_region(e.shape.boundaries, st.height, join);
+        Outline o;
+        o.contours = st.height > 0.0f ? subtract_region(e.step_contours, e.shape.boundaries)
+                                      : subtract_region(e.shape.boundaries, e.step_contours);
+        o.fill_rule = FillRule::NonZero;
+        e.step_ring = o.contours.empty() ? FlatShape{} : tessellate(o);
+        e.step_height = st.height;
+        e.has_step = true;
+    }
+    // 押し出しで作ったふつうの側面を外し、帯の外の範囲だけ作り直す
+    TriangleList kept;
+    kept.reserve(walls.size());
+    for (std::size_t i = 0; i + 2 < walls.size(); i += 3) {
+        if (walls[i].face.group == FaceGroup::Side) continue;
+        kept.insert(kept.end(), {walls[i], walls[i + 1], walls[i + 2]});
+    }
+    walls = std::move(kept);
+    float from = z0;
+    for (const Vec2& b : bands) {
+        if (b.x > from) {
+            for (const auto& c : e.shape.boundaries) append_side_walls(walls, c, smooth_angle_deg, from, b.x);
+        }
+        from = b.y;
+    }
+    if (z1 > from) {
+        for (const auto& c : e.shape.boundaries) append_side_walls(walls, c, smooth_angle_deg, from, z1);
+    }
+    // 帯の面と上下の面。出した帯: 上下の面は帯の一部 (底の質感)。下げた帯: 上下の面は縁の壁 (縁の質感)
+    const bool out = st.height > 0.0f;
+    TriangleList parts;
+    for (const Vec2& b : bands) {
+        const std::size_t band_start = parts.size();
+        for (const auto& c : e.step_contours) append_side_walls(parts, c, smooth_angle_deg, b.x, b.y);
+        for (std::size_t i = band_start; i < parts.size(); ++i) parts[i].face.segment = kSideSegmentStepBand;
+        // 手前の面: 出した帯なら手前 (-z) を向き、下げた帯なら奥 (+z、へこみの中) を向く。奥の面はその逆
+        const std::size_t cap_start = parts.size();
+        append_cap(parts, e.step_ring, b.x, out);
+        append_cap(parts, e.step_ring, b.y, !out);
+        for (std::size_t i = cap_start; i < parts.size(); ++i) {
+            parts[i].face.group = FaceGroup::Side;
+            parts[i].face.segment = out ? kSideSegmentStepBand : kSideSegmentStepWall;
+        }
+    }
+    walls.insert(walls.end(), parts.begin(), parts.end());
 }
 
 bool same_z(const ExtrudeZ& a, const ExtrudeZ& b) {
@@ -241,6 +309,7 @@ BorderLayerMesh build_layer_3d(int layer_number, const BorderLayerParams& lp, co
     shift_z(layer.mesh.walls, dz);
     shift_z(layer.mesh.caps, dz);
     const ExtrudeZ& z = layer.z;
+    apply_side_steps(layer.mesh.walls, e, lp.steps, lp.join, z.side_front, z.side_back, smooth_angle_deg);
 
     // 前面・背面が内側の立体の中にあるなら、内側に隠れる部分を除いた輪だけにする
     const bool front_ring = z.front >= inner_z.front && z.front <= inner_z.back;

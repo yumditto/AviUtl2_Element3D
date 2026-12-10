@@ -480,6 +480,13 @@ float apply_side_groove(uint slot, float z, inout float3 on, out float inlay) {
     return 1.0 - saturate(shape.z) * h;
 }
 
+// 底まで切った溝の底・段の帯の質感: 1 つ内側の縁の側面か、指定の質感
+void groove_inlay(uint slot, inout Material m) {
+    uint l = min(slot / 4u, 4u);
+    if (groove_info[l].w != 0u && slot >= 4u) m = materials[slot - 4u];
+    else m = groove_mats[l];
+}
+
 // 文字ごとの質感の番号 (core の letter_material_id)。文字そのもの (layer 0) だけ、0 = 変えない
 uint letter_material_id(uint face, uint letter) {
     if (((face >> 16) & 0xff) != 0u || letter >= 1024u) return 0u;
@@ -498,19 +505,17 @@ float4 psmain(VSOut i) : SV_Target {
     float3 N = normalize(i.nrm);
     // 多色グラデーション (動かす前の位置で決める)。文字ごとの質感の文字は「グラデーションも掛ける」ときだけ
     if (lid == 0u || ((letter_flags.x >> (lid - 1u)) & 1u) != 0u) apply_gradient(slot, i.rest, i.gbox, m);
-    bool grooved = view_mode == 0 && groove_on(slot);
+    // 側面の部品の印 (core の kSideSegment*): 0 ふつうの側面、1 段の帯 (底の質感)、2 下げた帯の壁、3 縁取りの溝の壁
+    uint side_seg = (i.face & 0xffu) == 2u ? (i.face >> 8) & 0xffu : 0u;
+    if (side_seg == 1u) groove_inlay(slot, m);  // 段の帯は形で作ってあるので、溝の陰影なしで底の質感
+    bool grooved = view_mode == 0 && side_seg == 0u && groove_on(slot);
     float groove_occ = 1.0;
     if (view_mode == 0 && (patterns[0].type != 0 || patterns[1].type != 0 || grooved)) {
         // 傷や模様・側面の溝: 動かす前の位置で法線・色・粗さを変え、法線を world で回す
         float3 on = normalize(i.onrm);
         float inlay = 0.0;
-        groove_occ = apply_side_groove(slot, i.rest.z, on, inlay);
-        if (inlay > 0.5) {
-            // 底まで切った溝の底: 1 つ内側の縁の側面か、指定の質感
-            uint l = min(slot / 4u, 4u);
-            if (groove_info[l].w != 0u && slot >= 4u) m = materials[slot - 4u];
-            else m = groove_mats[l];
-        }
+        if (grooved) groove_occ = apply_side_groove(slot, i.rest.z, on, inlay);
+        if (inlay > 0.5) groove_inlay(slot, m);  // 底まで切った溝の底
         apply_patterns(slot, i.rest, on, m);
         N = normalize(mul((float3x3)world, on));
     }

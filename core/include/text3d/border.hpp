@@ -20,6 +20,7 @@
 #include "text3d/bevel.hpp"
 #include "text3d/extrude.hpp"
 #include "text3d/outline.hpp"
+#include "text3d/side_groove.hpp"
 
 namespace text3d {
 
@@ -39,6 +40,7 @@ struct BorderLayerParams {
     float step_back = 2.0f;  // 奥ずらし: 内側の前面からこの縁の前面までの距離 (px)。負は 0 とみなす
     BorderJoin join = BorderJoin::Round;
     BevelParams bevel;       // この縁のベベル (深さは厚みの中から取る)
+    SideStepParams steps;    // 側面の段 (帯を外へ出す・内へ下げる)。3Dシーンで追加
 };
 
 struct BorderParams {
@@ -86,6 +88,11 @@ struct BorderBuildCache {
         // 見える輪 (外形 - 内側の外形) の三角形分割 (0 = 外形、1 = ベベルの内側の面)。z によらない
         bool has_ring[2] = {false, false};
         FlatShape ring[2];
+        // 側面の段: 外形を段の高さだけ広げた (縮めた) 輪郭と、外形との間の輪の三角形分割。z によらない
+        bool has_step = false;
+        float step_height = 0.0f;
+        std::vector<Contour> step_contours;
+        FlatShape step_ring;
         bool has_3d = false;
         float base_depth = 0.0f;
         ExtrudeZ inner_z;

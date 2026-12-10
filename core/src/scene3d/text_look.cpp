@@ -59,6 +59,12 @@ Object make_text_object(const TextLook& look) {
         out.bevel = b.bevel;
         out.bevel_profile = b.bevel_profile;
         out.material = material_id(("border" + std::to_string(i + 1)).c_str());
+        // 厚みの分割を底まで切ったとき、底の高さが 0 でなければ本物の段差にする (形が変わる)
+        if (i < text3d::kEffectBorderLayers && b.splits > 0 && finite_or(b.split_depth, 0.0f) >= 100.0f) {
+            out.steps.count = std::clamp(b.splits, 0, text3d::kMaxSideGrooves);
+            out.steps.width = std::max(finite_or(b.split_width, 0.0f), 0.0f);
+            out.steps.height = std::clamp(finite_or(b.split_height, 0.0f), -kMaxSplitHeight, kMaxSplitHeight);
+        }
         o.borders.push_back(std::move(out));
     }
     return o;

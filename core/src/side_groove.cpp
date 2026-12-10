@@ -23,6 +23,18 @@ std::uint32_t side_groove_slot_mask(int target) {
     return m;
 }
 
+Vec2 side_groove_band(int k, int count, float width, float z0, float z1) {
+    const int n = std::clamp(count, 1, kMaxSideGrooves);
+    const float spacing = (z1 - z0) / static_cast<float>(n + 1);
+    const float zc = z0 + static_cast<float>(std::clamp(k, 1, n)) * spacing;
+    const float hw = std::min(std::max(width, 0.0f) * 0.5f, spacing * 0.5f);
+    return {zc - hw, zc + hw};
+}
+
+bool side_steps_active(const SideStepParams& p) {
+    return p.count > 0 && std::isfinite(p.width) && p.width > 0.0f && std::isfinite(p.height) && p.height != 0.0f;
+}
+
 SideGrooveShade side_groove_shade(float z, float z0, float z1, const SideGrooveParams& p) {
     SideGrooveShade s;
     const int n = std::min(p.count, kMaxSideGrooves);

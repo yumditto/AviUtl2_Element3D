@@ -209,7 +209,7 @@ auto border_join_item = FILTER_ITEM_SELECT(L"縁取りの角", static_cast<int>(
 // 縁取り 1 本分。設定名は「縁取りN::太さ」の形 (画面には「太さ」と出る)。
 // 本体の設定項目は数を増やせないので、最大 4 本を用意して「縁取りの数」より後ろを隠す (3Dtext と同じ)
 struct BorderItems {
-    static constexpr int kItems = 16;
+    static constexpr int kItems = 17;
     static constexpr int kBasicItems = 8;  // 1〜8 本目にある項目の数 (残りは 1〜4 本目だけ)
     std::wstring prefix;
     std::array<std::wstring, kItems> names;
@@ -232,6 +232,8 @@ struct BorderItems {
     FILTER_ITEM_TRACK split_depth;
     FILTER_ITEM_SELECT split_material;
     FILTER_ITEM_COLOR split_color;
+    // 底まで切ったとき、底の面を外へ出す (+)・内へ下げる (-) 量 (px)。0 以外は形を作り直す (12/10 ゆむさん: 段差)
+    FILTER_ITEM_TRACK split_height;
     FILTER_ITEM_HIDE_RULE hide_group;
     // 項目も 1 つずつ隠す (グループを隠しても中の項目が残ったため。3Dtext 12/07)
     std::array<FILTER_ITEM_HIDE_RULE, kItems> hide_items;
@@ -249,7 +251,7 @@ struct BorderItems {
                 prefix + L"::ベベルの形", prefix + L"::質感", prefix + L"::色",   prefix + L"::発光(%)",
                 prefix + L"::グラデーション", prefix + L"::グラデの色", prefix + L"::グラデの角度",
                 prefix + L"::厚みの分割数", prefix + L"::分割の幅", prefix + L"::分割の深さ(%)",
-                prefix + L"::分割の底の質感", prefix + L"::分割の底の色"},
+                prefix + L"::分割の底の質感", prefix + L"::分割の底の色", prefix + L"::分割の底の高さ"},
           group(prefix.c_str()),
           width(names[0].c_str(), default_width, 0.0, 200.0, 0.1),
           step_back(names[1].c_str(), 2.0, 0.0, 500.0, 0.1),
@@ -267,10 +269,11 @@ struct BorderItems {
           split_depth(names[13].c_str(), 50.0, 0.0, 100.0, 0.1),
           split_material(names[14].c_str(), -1, split_material_list),
           split_color(names[15].c_str(), 0xffffff),
+          split_height(names[16].c_str(), 0.0, -static_cast<double>(kMaxSplitHeight), static_cast<double>(kMaxSplitHeight), 0.1),
           hide_group(prefix.c_str(), kItemBorderCount, FILTER_ITEM_HIDE_RULE::OPERATOR::LESS, n),
           hide_items{hide(n, 0), hide(n, 1), hide(n, 2), hide(n, 3), hide(n, 4), hide(n, 5),
                      hide(n, 6), hide(n, 7), hide(n, 8), hide(n, 9), hide(n, 10), hide(n, 11),
-                     hide(n, 12), hide(n, 13), hide(n, 14), hide(n, 15)},
+                     hide(n, 12), hide(n, 13), hide(n, 14), hide(n, 15), hide(n, 16)},
           hide_gradient{FILTER_ITEM_HIDE_RULE(names[9].c_str(), names[8].c_str(), FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0),
                         FILTER_ITEM_HIDE_RULE(names[10].c_str(), names[8].c_str(), FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0)},
           hide_split_color(names[15].c_str(), names[14].c_str(), FILTER_ITEM_HIDE_RULE::OPERATOR::LESS, 0),
@@ -359,7 +362,7 @@ void append_text_items(std::vector<void*>& items, std::vector<void*>& hide_rules
         for (int i = 0; i < BorderItems::kBasicItems; ++i) hide_rules.push_back(&b.hide_items[static_cast<std::size_t>(i)]);
         if (b.has_effects()) {
             items.insert(items.end(), {&b.gradient, &b.gradient_color, &b.gradient_angle, &b.splits, &b.split_width,
-                                       &b.split_depth, &b.split_material, &b.split_color});
+                                       &b.split_depth, &b.split_height, &b.split_material, &b.split_color});
             for (int i = BorderItems::kBasicItems; i < BorderItems::kItems; ++i) {
                 hide_rules.push_back(&b.hide_items[static_cast<std::size_t>(i)]);
             }
@@ -439,6 +442,7 @@ TextLook text_look_from_items() {
                                  : static_cast<int>(enum_of(b.split_material.value, text3d::kMaterialPresetCount,
                                                             MaterialPreset::Gold));
         out.split_color = color_to_linear(b.split_color);
+        out.split_height = f(b.split_height.value);
     }
 
     look.transform.position = {f(pos_x_item.value), f(pos_y_item.value), f(pos_z_item.value)};

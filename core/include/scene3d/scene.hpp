@@ -86,6 +86,8 @@ struct Border {
     float bevel = 0.0f;      // 縁のベベルの幅と深さ。0 ならなし
     text3d::BevelProfile bevel_profile = text3d::BevelProfile::Round;
     std::string material;  // 質感の id。空なら文字と同じ
+    // 側面の段 (厚みの分割を底まで切った帯を外へ出す・内へ下げる)。今はダイアログの文字だけが使う (JSON には書かない)
+    text3d::SideStepParams steps;
 };
 
 // 面ごとの質感の id。空なら front と同じ (front も空なら既定の質感)

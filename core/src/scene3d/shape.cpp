@@ -131,6 +131,10 @@ TextShapeRequest make_text_shape_request(const Object& object, ShapeQuality qual
                            object.bevel.notch == text3d::BevelNotch::Sharp ? text3d::BevelNotch::Sharp
                                                                            : text3d::BevelNotch::Round};
         }
+        if (text3d::side_steps_active(border.steps)) {
+            layer.steps = border.steps;
+            layer.steps.count = std::clamp(border.steps.count, 0, text3d::kMaxSideGrooves);
+        }
         p.borders.layers.push_back(layer);
     }
 
@@ -154,6 +158,12 @@ TextShapeRequest make_text_shape_request(const Object& object, ShapeQuality qual
         append_float(k, b.step_back);
         append_int(k, static_cast<int>(b.join));
         append_bevel(k, b.bevel);
+        if (text3d::side_steps_active(b.steps)) {
+            k += "S";
+            append_int(k, b.steps.count);
+            append_float(k, b.steps.width);
+            append_float(k, b.steps.height);
+        }
     }
     append_int(k, p.borders_per_glyph ? 1 : 0);
     k += object.text.font;
