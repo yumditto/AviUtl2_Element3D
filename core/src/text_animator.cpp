@@ -4,6 +4,7 @@
 #include <cmath>
 #include <numeric>
 
+#include "text3d/parallel.hpp"
 #include "text3d/text_mesh.hpp"
 
 namespace text3d {
@@ -273,12 +274,32 @@ GlyphPose make_glyph_pose(const AnimTransform& tr, float weight, Vec3 center) {
     return pose;
 }
 
-void apply_glyph_pose(TriangleList& tris, const GlyphPose& pose) {
+namespace {
+// 頂点の範囲 [first, last) に変形をかける。毎フレーム全頂点に回るので、行列の掛け算・正規化を
+// その場で書いて (math.cpp の関数呼び出しをなくして) 速くする。計算は normalize(pose.normal * n) と同じ
+void apply_glyph_pose_range(MeshVertex* first, MeshVertex* last, const GlyphPose& pose) {
     if (pose.identity) return;
-    for (auto& v : tris) {
-        v.pos = pose.linear * (v.pos - pose.anchor) + pose.anchor + pose.offset;
-        v.normal = normalize(pose.normal * v.normal);
+    const float (&a)[3][3] = pose.linear.m;
+    const float (&b)[3][3] = pose.normal.m;
+    const Vec3 c = pose.anchor;
+    const Vec3 t = pose.anchor + pose.offset;
+    for (MeshVertex* v = first; v != last; ++v) {
+        const float px = v->pos.x - c.x, py = v->pos.y - c.y, pz = v->pos.z - c.z;
+        v->pos = {a[0][0] * px + a[0][1] * py + a[0][2] * pz + t.x, a[1][0] * px + a[1][1] * py + a[1][2] * pz + t.y,
+                  a[2][0] * px + a[2][1] * py + a[2][2] * pz + t.z};
+        const float nx = v->normal.x, ny = v->normal.y, nz = v->normal.z;
+        const float mx = b[0][0] * nx + b[0][1] * ny + b[0][2] * nz;
+        const float my = b[1][0] * nx + b[1][1] * ny + b[1][2] * nz;
+        const float mz = b[2][0] * nx + b[2][1] * ny + b[2][2] * nz;
+        const float len = std::sqrt(mx * mx + my * my + mz * mz);
+        const float inv = len > 0.0f ? 1.0f / len : 1.0f;
+        v->normal = {mx * inv, my * inv, mz * inv};
     }
+}
+}  // namespace
+
+void apply_glyph_pose(TriangleList& tris, const GlyphPose& pose) {
+    apply_glyph_pose_range(tris.data(), tris.data() + tris.size(), pose);
 }
 
 namespace {
@@ -302,11 +323,12 @@ std::vector<GlyphPose> glyph_poses(const TextMesh& mesh, std::u32string_view tex
     return poses;
 }
 
-void append_posed(TriangleList& out, TriangleList& tmp, const ExtrudedGlyph& g, const GlyphPose& pose) {
-    tmp.assign(g.walls.begin(), g.walls.end());
-    tmp.insert(tmp.end(), g.caps.begin(), g.caps.end());
-    apply_glyph_pose(tmp, pose);
-    out.insert(out.end(), tmp.begin(), tmp.end());
+// 文字 1 つ分を out の後ろに足して、足した所だけ動かす (一時的な配列を使わない)
+void append_posed(TriangleList& out, const ExtrudedGlyph& g, const GlyphPose& pose) {
+    const std::size_t first = out.size();
+    out.insert(out.end(), g.walls.begin(), g.walls.end());
+    out.insert(out.end(), g.caps.begin(), g.caps.end());
+    apply_glyph_pose_range(out.data() + first, out.data() + out.size(), pose);
 }
 
 void append_rest(TriangleList& out, const ExtrudedGlyph& g) {
@@ -334,10 +356,9 @@ TriangleList animate_text_mesh(const TextMesh& mesh, std::u32string_view text, c
     TriangleList out;
     out.reserve(total_vertices(mesh));
     if (opacities) opacities->assign(mesh.glyphs.size(), 1.0f);
-    TriangleList tmp;
     for (std::size_t i = 0; i < mesh.glyphs.size(); ++i) {
         if (opacities) (*opacities)[i] = poses[i].opacity;
-        append_posed(out, tmp, mesh.glyphs[i], poses[i]);
+        append_posed(out, mesh.glyphs[i], poses[i]);
     }
     for (const auto& g : mesh.borders) append_rest(out, g);
     return out;
@@ -348,10 +369,20 @@ AnimatedTextMesh animate_text_mesh_layered(const TextMesh& mesh, std::u32string_
     const std::vector<GlyphPose> poses = glyph_poses(mesh, text, params, progress);
     AnimatedTextMesh out;
     out.triangles.reserve(total_vertices(mesh));
-    TriangleList tmp;
+    // 先に並べて (コピー)、動かすのは文字ごとに複数のスレッドで行う (毎フレーム全頂点を回るため)
+    struct Posed {
+        std::size_t first, last, glyph;
+    };
+    std::vector<Posed> posed;
+    posed.reserve(mesh.glyphs.size());
+    const auto append = [&](std::size_t i) {
+        const std::size_t first = out.triangles.size();
+        append_rest(out.triangles, mesh.glyphs[i]);
+        if (!poses[i].identity) posed.push_back({first, out.triangles.size(), i});
+    };
     // 1. 不透明な文字と、つながった縁取り
     for (std::size_t i = 0; i < mesh.glyphs.size(); ++i) {
-        if (poses[i].opacity >= 1.0f - kOpacityEpsilon) append_posed(out.triangles, tmp, mesh.glyphs[i], poses[i]);
+        if (poses[i].opacity >= 1.0f - kOpacityEpsilon) append(i);
     }
     for (const auto& g : mesh.borders) append_rest(out.triangles, g);
     out.opaque_count = out.triangles.size();
@@ -361,13 +392,18 @@ AnimatedTextMesh animate_text_mesh_layered(const TextMesh& mesh, std::u32string_
         if (pose.opacity >= 1.0f - kOpacityEpsilon || pose.opacity <= kOpacityEpsilon) continue;
         TranslucentGlyph tg;
         tg.first = out.triangles.size();
-        append_posed(out.triangles, tmp, mesh.glyphs[i], pose);
+        append(i);
         tg.count = out.triangles.size() - tg.first;
         if (tg.count == 0) continue;
         tg.opacity = pose.opacity;
         tg.center = posed_point(pose, mesh.glyphs[i].center);
         out.translucent.push_back(tg);
     }
+    MeshVertex* data = out.triangles.data();
+    parallel_for(posed.size(), [&](std::size_t k) {
+        const Posed& p = posed[k];
+        apply_glyph_pose_range(data + p.first, data + p.last, poses[p.glyph]);
+    });
     return out;
 }
 
