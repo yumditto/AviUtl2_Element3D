@@ -1,6 +1,7 @@
 #include <doctest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <set>
 
@@ -261,4 +262,47 @@ TEST_CASE("文字アニメ: 時間の正負で登場・退場") {
     CHECK(prog == doctest::Approx(0.5f));
     REQUIRE(anim_progress_from_time(-2.0, 0.5, 1.0, 5.0, dir, prog));
     CHECK(prog == doctest::Approx(0.0f));
+}
+
+TEST_CASE("文字アニメ: 「全体」はつながった縁取りも一緒に、文字列の中心で 1 つの塊として動く") {
+    SquareGlyphs src;
+    TextMeshParams mp;
+    mp.extrude.depth = 10.0f;
+    BorderLayerParams lp;
+    lp.width = 4.0f;
+    mp.borders.layers = {lp};
+    const std::u32string text = U"AB";
+    const TextMesh mesh = build_text_mesh(text, src, mp);
+    REQUIRE(mesh.glyphs.size() == 2);
+    REQUIRE_FALSE(mesh.borders.empty());
+
+    TextAnimParams p;
+    p.unit = AnimUnit::Whole;
+    p.easing = Easing::Linear;
+    p.transform.position = {0, 0, -200};
+    p.transform.rotation_deg = {0, 0, 90};
+    const TriangleList rest = concat_triangles(mesh);
+    const TriangleList mid = animate_text_mesh(mesh, text, p, 0.5f);
+    REQUIRE(mid.size() == rest.size());
+    // 縁取りも z が -100 ずれる (以前は縁取りだけ元の位置に残っていた)
+    for (std::size_t i = 0; i < mid.size(); ++i) CHECK(mid[i].pos.z == doctest::Approx(rest[i].pos.z - 100.0f));
+    // 文字列の中心 (縁取りを除く) のまわりに 45 度: 中心は動かない、どの頂点も中心からの距離は同じ
+    const Vec3 c = (mesh.letters_bounds.min + mesh.letters_bounds.max) * 0.5f;
+    for (std::size_t i = 0; i < mid.size(); i += 37) {
+        const float d0 = std::hypot(rest[i].pos.x - c.x, rest[i].pos.y - c.y);
+        const float d1 = std::hypot(mid[i].pos.x - c.x, mid[i].pos.y - c.y);
+        CHECK(d1 == doctest::Approx(d0).epsilon(1e-3));
+    }
+
+    // 半透明なら文字と縁取りで 1 つの半透明の範囲
+    p.transform.opacity = 0.0f;
+    const AnimatedTextMesh layered = animate_text_mesh_layered(mesh, text, p, 0.5f);
+    CHECK(layered.opaque_count == 0);
+    REQUIRE(layered.translucent.size() == 1);
+    CHECK(layered.translucent[0].count == rest.size());
+    CHECK(layered.translucent[0].opacity == doctest::Approx(0.5f));
+    // 終われば元の形
+    const AnimatedTextMesh done = animate_text_mesh_layered(mesh, text, p, 1.0f);
+    CHECK(done.translucent.empty());
+    for (std::size_t i = 0; i < done.triangles.size(); ++i) CHECK(done.triangles[i].pos.z == doctest::Approx(rest[i].pos.z));
 }

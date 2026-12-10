@@ -304,6 +304,13 @@ void apply_glyph_pose(TriangleList& tris, const GlyphPose& pose) {
 
 namespace {
 
+Vec3 bounds_center(const Bounds& b) { return (b.min + b.max) * 0.5f; }
+
+// 「全体」のときは、つながった縁取りも文字と同じ変形で動かす (どの文字も同じ変形)
+bool borders_follow(const TextMesh& mesh, const TextAnimParams& params, const std::vector<GlyphPose>& poses) {
+    return params.unit == AnimUnit::Whole && !mesh.glyphs.empty() && !poses.empty() && !poses.front().identity;
+}
+
 // 文字ごとの変形 (mesh.glyphs と同じ並び)
 std::vector<GlyphPose> glyph_poses(const TextMesh& mesh, std::u32string_view text, const TextAnimParams& params,
                                    float progress) {
@@ -318,7 +325,9 @@ std::vector<GlyphPose> glyph_poses(const TextMesh& mesh, std::u32string_view tex
     for (std::size_t i = 0; i < mesh.glyphs.size(); ++i) {
         const int unit = units[i];
         const float w = unit < 0 ? 0.0f : anim_unit_weight(ranks[static_cast<std::size_t>(unit)], count, progress, params);
-        poses.push_back(make_glyph_pose(params.transform, w, mesh.glyphs[i].center));
+        // 「全体」は文字列を 1 つの塊として動かす: 回転・拡大の中心は文字列 (縁取りを除く) の中心
+        const Vec3 center = params.unit == AnimUnit::Whole ? bounds_center(mesh.letters_bounds) : mesh.glyphs[i].center;
+        poses.push_back(make_glyph_pose(params.transform, w, center));
     }
     return poses;
 }
@@ -360,7 +369,13 @@ TriangleList animate_text_mesh(const TextMesh& mesh, std::u32string_view text, c
         if (opacities) (*opacities)[i] = poses[i].opacity;
         append_posed(out, mesh.glyphs[i], poses[i]);
     }
-    for (const auto& g : mesh.borders) append_rest(out, g);
+    for (const auto& g : mesh.borders) {
+        if (borders_follow(mesh, params, poses)) {
+            append_posed(out, g, poses.front());
+        } else {
+            append_rest(out, g);
+        }
+    }
     return out;
 }
 
@@ -380,11 +395,39 @@ AnimatedTextMesh animate_text_mesh_layered(const TextMesh& mesh, std::u32string_
         append_rest(out.triangles, mesh.glyphs[i]);
         if (!poses[i].identity) posed.push_back({first, out.triangles.size(), i});
     };
+    const bool whole = borders_follow(mesh, params, poses);
+    const auto append_borders = [&] {
+        for (const auto& g : mesh.borders) {
+            const std::size_t first = out.triangles.size();
+            append_rest(out.triangles, g);
+            if (whole) posed.push_back({first, out.triangles.size(), 0});
+        }
+    };
+    if (whole && poses.front().opacity < 1.0f - kOpacityEpsilon) {
+        // 「全体」が半透明: 文字と縁取りをまとめて 1 つの半透明の範囲にする (透け方を文字列全体で 1 枚に)
+        out.opaque_count = 0;
+        if (poses.front().opacity > kOpacityEpsilon) {
+            TranslucentGlyph tg;
+            tg.first = 0;
+            for (std::size_t i = 0; i < mesh.glyphs.size(); ++i) append(i);
+            append_borders();
+            tg.count = out.triangles.size();
+            tg.opacity = poses.front().opacity;
+            tg.center = posed_point(poses.front(), bounds_center(mesh.letters_bounds));
+            if (tg.count > 0) out.translucent.push_back(tg);
+        }
+        MeshVertex* data = out.triangles.data();
+        parallel_for(posed.size(), [&](std::size_t k) {
+            const Posed& p = posed[k];
+            apply_glyph_pose_range(data + p.first, data + p.last, poses[p.glyph]);
+        });
+        return out;
+    }
     // 1. 不透明な文字と、つながった縁取り
     for (std::size_t i = 0; i < mesh.glyphs.size(); ++i) {
         if (poses[i].opacity >= 1.0f - kOpacityEpsilon) append(i);
     }
-    for (const auto& g : mesh.borders) append_rest(out.triangles, g);
+    append_borders();
     out.opaque_count = out.triangles.size();
     // 2. 半透明の文字 (文字ごとの範囲)
     for (std::size_t i = 0; i < mesh.glyphs.size(); ++i) {
