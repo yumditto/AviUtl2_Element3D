@@ -306,7 +306,9 @@ bool pattern_is_relief(uint type) { return type >= 1 && type <= 3; }
 // core の apply_surface_patterns と同じ。N (文字の座標の法線、単位) と材質の色・粗さを書き換える
 void apply_patterns(uint slot, float3 p, inout float3 N, inout Material m) {
     float3 n0 = N;
-    [unroll] for (uint k = 0; k < 4u; ++k) {
+    // [loop]: 展開すると pattern_value (種類の分岐ごと) が 4 つ × 5 回分コードに並び、
+    // 起動時の D3DCompile が倍以上遅くなる (置いてから出るまでの待ち)。cbuffer の配列は添字で読める
+    [loop] for (uint k = 0; k < 4u; ++k) {
         Pattern pt = patterns[k];
         bool hit = pt.type != 0 && pt.type <= 7 && pt.strength > 0.0 && slot_on(pt.mask, slot);
         if (hit) {
@@ -322,11 +324,23 @@ void apply_patterns(uint slot, float3 p, inout float3 N, inout Material m) {
             float c = cos(ang), s = sin(ang);
             float u = (pa * c + pb * s) / scale;
             float v = (-pa * s + pb * c) / scale;
-            float h = pattern_value(pt.type, u, v);
-            if (pattern_is_relief(pt.type)) {
-                float e = GRADIENT_STEP;
-                float gu = (pattern_value(pt.type, u + e, v) - pattern_value(pt.type, u - e, v)) / (2.0 * e);
-                float gv = (pattern_value(pt.type, u, v + e) - pattern_value(pt.type, u, v - e)) / (2.0 * e);
+            // 高さと、凹凸なら傾き用の前後 4 点。pattern_value を 1 か所だけで呼ぶ (コードを小さく)
+            bool relief = pattern_is_relief(pt.type);
+            float e = GRADIENT_STEP;
+            float h = 0.0, gu = 0.0, gv = 0.0;
+            [loop] for (uint q = 0; q < (relief ? 5u : 1u); ++q) {
+                float2 off = q == 0u ? float2(0, 0) : q == 1u ? float2(e, 0) : q == 2u ? float2(-e, 0)
+                           : q == 3u ? float2(0, e) : float2(0, -e);
+                float val = pattern_value(pt.type, u + off.x, v + off.y);
+                if (q == 0u) h = val;
+                else if (q == 1u) gu = val;
+                else if (q == 2u) gu -= val;
+                else if (q == 3u) gv = val;
+                else gv -= val;
+            }
+            if (relief) {
+                gu /= 2.0 * e;
+                gv /= 2.0 * e;
                 float3 du = ta * c + tb * s;
                 float3 dv = ta * -s + tb * c;
                 float3 bent = N - (du * gu + dv * gv) * (RELIEF_BUMP * strength);
