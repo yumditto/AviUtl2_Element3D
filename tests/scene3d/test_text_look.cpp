@@ -404,3 +404,60 @@ TEST_CASE("エディタの文字アニメ: 時間で決めて重ねてかける 
     apply_text_animators(Scene{}, 0.0, plain);
     for (const Object& o : plain.objects) CHECK(o.effects.anim.layers.empty());
 }
+
+TEST_CASE("エディタの文字アニメ: 登場・退場の動き方はキーと同じ選び方 (Elastic・Bounce・反転)") {
+    Scene s;
+    TextAnimator a = make_text_animator(TextAnimKind::Entrance, "textanim1");
+    a.curve.ease = Ease::Elastic;
+    a.curve.reverse = true;
+    a.curve.elastic.peak = 0.3f;
+    a.curve.elastic.amplitude = 0.8f;
+    s.text_animators.push_back(a);
+    Track tr{"textanim1.position", {Key{0.0, {0.0f, 0.0f, 0.0f}, Ease::Bounce}, Key{1.0, {0.0f, 10.0f, 0.0f}}}};
+    tr.keys[0].bounce.x = 0.4f;
+    s.animation.push_back(tr);
+    Scene back;
+    const LoadResult lr = parse_scene(write_scene(s), back);
+    REQUIRE(lr.ok);
+    CHECK(lr.warnings.empty());
+    REQUIRE(back.text_animators.size() == 1);
+    const EaseCurve& c = back.text_animators[0].curve;
+    CHECK(c.ease == Ease::Elastic);
+    CHECK(c.reverse);
+    CHECK(c.elastic.peak == doctest::Approx(0.3f));
+    CHECK(c.elastic.amplitude == doctest::Approx(0.8f));
+    REQUIRE(back.animation.size() == 1);
+    CHECK(back.animation[0].keys[0].ease == Ease::Bounce);
+    CHECK(back.animation[0].keys[0].bounce.x == doctest::Approx(0.4f));
+    // 前の形式 ("easing") も読める
+    Scene old;
+    const LoadResult lo = parse_scene(
+        R"({"format": 1, "text_animators": [{"id": "textanim1", "kind": "entrance", "easing": "bounceOut"}]})", old);
+    REQUIRE(lo.ok);
+    REQUIRE(old.text_animators.size() == 1);
+    CHECK(old.text_animators[0].curve.ease == Ease::Bounce);
+
+    // 動いている間は曲線を折れ線にして渡す
+    TextLook look;
+    look.text.string = "AB";
+    TextAnimator in = make_text_animator(TextAnimKind::Entrance, "textanim1");
+    in.start = 0.0f;
+    in.duration = 1.0f;
+    in.curve.ease = Ease::Bounce;
+    Scene base;
+    base.text_animators.push_back(in);
+    Scene shown = compose_text_scene(evaluate(base, 0.5), look);
+    apply_text_animators(base, 0.5, shown);
+    const Object* text = nullptr;
+    for (const Object& o : shown.objects) {
+        if (o.type == ObjectType::Text) text = &o;
+    }
+    REQUIRE(text);
+    REQUIRE(text->effects.anim.layers.size() == 1);
+    const text3d::TextAnimParams& p = text->effects.anim.layers[0].params;
+    CHECK(p.easing == text3d::Easing::Custom);
+    REQUIRE(p.custom_curve.size() > 100);
+    CHECK(p.custom_curve.front() == doctest::Approx(0.0f));
+    CHECK(p.custom_curve.back() == doctest::Approx(1.0f));
+    CHECK(p.custom_curve[128] == doctest::Approx(bounce_ease(BounceShape{}, 0.5f)));
+}

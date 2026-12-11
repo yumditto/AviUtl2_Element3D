@@ -360,13 +360,23 @@ void apply_text_animators(const Scene& base, double time, Scene& shown) {
                 p.order = order;
                 p.seed = seed;
                 p.direction = a.direction == text3d::AnimDirection::Out ? text3d::AnimDirection::Out : text3d::AnimDirection::In;
-                p.easing = static_cast<text3d::Easing>(std::clamp(static_cast<int>(a.easing), 0, 6));  // 時間制御なし
                 p.overlap = std::clamp(finite_or(a.overlap, 60.0f), 0.0f, 100.0f) / 100.0f;
                 p.transform = animator_transform(a);
                 const double start = finite_or(a.start, 0.0f);
                 const double duration = std::max(finite_or(a.duration, 0.0f), 0.0f);
                 const double u = duration > 0.0 ? (time - start) / duration : (time >= start ? 1.0 : 0.0);
                 l.progress = static_cast<float>(std::clamp(std::isfinite(u) ? u : 0.0, 0.0, 1.0));
+                // 動き方: キーと同じ曲線を折れ線にして渡す (動いている間だけ。止まっていれば形は使わない)
+                p.easing = text3d::Easing::Linear;
+                if (l.progress > 0.0f && l.progress < 1.0f && (a.curve.ease != Ease::Linear || a.curve.reverse)) {
+                    constexpr int kCurveSamples = 257;
+                    p.easing = text3d::Easing::Custom;
+                    p.custom_curve.resize(kCurveSamples);
+                    for (int i = 0; i < kCurveSamples; ++i) {
+                        p.custom_curve[static_cast<std::size_t>(i)] =
+                            apply_ease_curve(a.curve, static_cast<float>(i) / static_cast<float>(kCurveSamples - 1));
+                    }
+                }
             } else {
                 l.delay = true;
                 l.delay_params.unit = unit;

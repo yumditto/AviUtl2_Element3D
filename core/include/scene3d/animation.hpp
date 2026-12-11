@@ -58,8 +58,13 @@ float cubic_bezier(float x1, float y1, float x2, float y2, float t);
 // 中継点のあるベジェ曲線 (ends = Key::bezier、mids = Key::curve) の t (0〜1) での進み具合。
 // 区間ごとの 3 次ベジェで、ハンドルの横位置はその区間に収めて計算する (時間が戻らないように)
 float bezier_curve(const std::array<float, 4>& ends, std::span<const CurvePoint> mids, float t);
-// キーから次のキーまでの進み具合 (ease と bezier・curve から)
-float apply_key_ease(const Key& key, float t);
+// Elastic・Bounce の進み具合 (0 → 0、1 → 1)
+float elastic_ease(const ElasticShape& shape, float t);
+float bounce_ease(const BounceShape& shape, float t);
+// 動き方の進み具合 (ease と bezier・curve・elastic・bounce・reverse から)
+float apply_ease_curve(const EaseCurve& curve, float t);
+// キーから次のキーまでの進み具合
+inline float apply_key_ease(const Key& key, float t) { return apply_ease_curve(key, t); }
 
 // トラックの time での値を out に入れる (out はキーの値の次元数にそろえる)。
 // 最初のキーより前は最初の値、最後のキーより後は最後の値。キーが無ければ false

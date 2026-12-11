@@ -10,7 +10,7 @@ namespace scene3d {
 namespace {
 constexpr std::string_view kEaseNames[] = {
     "linear", "hold",  "inQuad", "outQuad", "inOutQuad", "inCubic", "outCubic", "inOutCubic",
-    "inSine", "outSine", "inOutSine", "inBack", "outBack", "inOutBack", "bezier",
+    "inSine", "outSine", "inOutSine", "inBack", "outBack", "inOutBack", "bezier", "elastic", "bounce",
 };
 static_assert(std::size(kEaseNames) == static_cast<std::size_t>(Ease::Count));
 
