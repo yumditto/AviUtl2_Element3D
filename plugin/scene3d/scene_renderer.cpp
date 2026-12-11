@@ -7,6 +7,7 @@
 
 #include "common.hpp"
 #include "env_loader.hpp"
+#include "plugin_state.hpp"
 #include "scene3d/frame.hpp"
 #include "scene3d/text_look.hpp"
 #include "text3d/supersample.hpp"
@@ -43,17 +44,23 @@ void SceneRenderer::evict(std::uint64_t keep_tick) {
     }
 }
 
-const text3d::EnvMips* SceneRenderer::environment(const Scene& scene, const std::wstring& scene_dir,
+const text3d::EnvMips* SceneRenderer::environment(const Scene& scene, const std::string& project_file,
                                                   std::wstring& error) {
     const Environment& e = scene.environment;
     if (!e.file.empty()) {
-        const std::wstring path = resolve_path(scene_dir, from_utf8(e.file));
-        const text3d::win::EnvFileResult r = text3d::win::load_environment_file(path);
-        if (r.env) {
-            env_ = r.env;
-            return env_.get();
+        // プロジェクトからの相対 → 予備の絶対パスの順に探す (見つからないものはすぐ飛ばす)
+        std::wstring why;
+        for (const std::string& candidate : asset_candidates(e.file, project_file)) {
+            const std::wstring path = from_utf8(candidate);
+            const text3d::win::EnvFileResult r = text3d::win::load_environment_file(path);
+            if (r.env) {
+                env_ = r.env;
+                return env_.get();
+            }
+            // 見つかったが読めなかった理由を優先して出す
+            if (why.empty() || r.error != L"ファイルが見つかりません") why = r.error + L": " + path;
         }
-        error = r.error + L": " + path;
+        error = why.empty() ? L"ファイルが見つかりません: " + from_utf8(e.file.path) : why;
     }
     env_.reset();
     const int preset = std::clamp(static_cast<int>(e.preset), 0, text3d::kEnvPresetCount - 1);
@@ -86,7 +93,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     p.proj_near = cam.near_z;
     p.proj_far = cam.far_z;
     p.dof_focus_z = cam.focus_distance;
-    p.environment = environment(scene, input.scene_dir, report.env_error);
+    p.environment = environment(scene, project_file(), report.env_error);
     p.env_intensity = std::max(scene.environment.intensity, 0.0f);
     p.env_rotation_deg = scene.environment.rotation;
     // キーライト: 最初の平行光源の向きと強さ (無ければ 3Dtext と同じ既定のキーライト)

@@ -38,6 +38,11 @@ struct PluginState {
 };
 PluginState& state();
 
+// 開いているプロジェクトファイルのパス (UTF-8。まだ保存していなければ空)。外部ファイルの相対パスの基準。
+// 本体がプロジェクトを読んだとき・保存するときに知らせる (register_project_load_handler / save_handler)
+void set_project_file(const std::wstring& path);
+std::string project_file();
+
 // 本体の編集情報からシーンの基準の設定を作る (新しいシーン用)
 Settings settings_from_edit_info(const EDIT_INFO& info);
 

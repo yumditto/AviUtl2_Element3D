@@ -23,7 +23,6 @@ struct SceneRenderInput {
     const Scene* scene = nullptr;  // evaluate() 済み
     // 頂点の作り置きの持ち主 (メディアオブジェクトのインスタンスなど)。別のシーンで id が重なっても混ざらない
     const void* owner = nullptr;
-    std::wstring scene_dir;        // 環境の画像の相対パスの基準
     // 書き込み先の大きさは target のまま。出力 (シーンの設定) の高さと比べて写り方を合わせる
     RenderQuality quality;
     std::function<std::shared_ptr<const BuiltShape>(const Object&)> shape_of;
@@ -57,7 +56,7 @@ private:
         std::uint64_t last_used = 0;
     };
     void evict(std::uint64_t keep_tick);
-    const text3d::EnvMips* environment(const Scene& scene, const std::wstring& scene_dir, std::wstring& error);
+    const text3d::EnvMips* environment(const Scene& scene, const std::string& project_file, std::wstring& error);
 
     // 文字アニメで動かした頂点 (持ち主とオブジェクトごとに 1 つ。値が同じフレームなら使い回す)
     struct AnimMesh {

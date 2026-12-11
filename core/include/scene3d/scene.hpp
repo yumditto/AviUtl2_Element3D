@@ -27,13 +27,20 @@
 #include "text3d/text_animator.hpp"
 #include "text3d/text_glow.hpp"
 #include "text3d/pbr.hpp"
+#include "scene3d/asset_path.hpp"
 
 namespace scene3d {
 
 using text3d::Vec3;
 
-// シーンファイルの版。古い版は読み込み時に新しい版へ直す (scene_io.cpp)
-inline constexpr int kSceneFormat = 1;
+// シーンファイルの版。古い版は読み込み時に新しい版へ直す (scene_io.cpp)。
+// 2 (S4-0): id は作り直しても使い回さない (next_id)・外部ファイルはプロジェクトからの相対 (AssetPath)・
+//           ダイアログの文字 (_text) の並び・親子をシーンデータに持つ・エディタで足した文字を残す
+inline constexpr int kSceneFormat = 2;
+
+// ダイアログの文字の id (いつも同じ)。シーンデータにはこの id の項目に並び・親子・表示だけを持ち、
+// 文字そのもの (文字列・形・質感) はダイアログから毎回作る (compose_text_scene)
+inline constexpr char kTextObjectId[] = "_text";
 
 // 基準の解像度・フレームレート・長さ (本体のシーンに合わせて初期化する)
 struct Settings {
@@ -189,10 +196,10 @@ struct Light {
     float cone = 30.0f;                     // スポットの広がり (度)
 };
 
-// 環境光 (環境マップ)。file が空でなければ画像 (シーンからの相対パス)、空なら preset
+// 環境光 (環境マップ)。file が空でなければ画像 (プロジェクトファイルからの相対パス)、空なら preset
 struct Environment {
     text3d::EnvPreset preset = text3d::EnvPreset::Studio;
-    std::string file;
+    AssetPath file;
     float intensity = 1.0f;
     float rotation = 0.0f;  // 度
 };
@@ -406,6 +413,8 @@ struct Scene {
     std::vector<Track> animation;
     std::vector<Control> controls;
     std::vector<TextAnimator> text_animators;  // 文字アニメ (最大 kMaxTextAnimators)
+    // 次に作る id の番号。id は消したあとも使い回さない (キーや親子の参照が別のものに付かないように)
+    std::uint32_t next_id = 1;
 };
 
 // 名前と enum の対応 (シーンファイルに書く名前)
@@ -429,8 +438,12 @@ Scene make_default_scene(const Settings& settings);
 // 本体から新しく作るシーンファイルはこれから始める
 Scene make_default_stage(const Settings& settings);
 
-// まだ使われていない id を作る (prefix + 番号)
-std::string make_unique_id(const Scene& scene, std::string_view prefix);
+// 新しい id を作る (prefix + 番号)。番号は scene.next_id から取り、使ったら進める (消した id は使い回さない)
+std::string make_unique_id(Scene& scene, std::string_view prefix);
+
+// オブジェクトを消す。子は親なしにし (子は消さない)、そのオブジェクトのキーとコントロールの結び付けも消す。
+// 消した id は make_unique_id で二度と使わない。見つからなければ false
+bool remove_object(Scene& scene, std::string_view id);
 
 // 中身の矛盾を調べる。問題があれば理由を返す (空なら問題なし)。
 // id の重複・空、親が無い・親子の輪、アニメやコントロールの target が無いプロパティを指す、など

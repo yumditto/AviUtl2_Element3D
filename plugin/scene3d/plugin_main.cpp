@@ -62,6 +62,13 @@ EXTERN_C __declspec(dllexport) void RegisterPlugin(HOST_APP_TABLE* host) {
         log_warn(L"[scene3d] 本体が古く、スクリプトモジュールを登録できません (本体のカメラとの連携は使えません)");
     }
     state().edit = host->create_edit_handle();
+    // 外部ファイルの相対パスの基準 (プロジェクトファイルの場所) を覚える
+    const auto remember_project = [](PROJECT_FILE* project) {
+        const wchar_t* path = project && project->get_project_file_path ? project->get_project_file_path() : nullptr;
+        set_project_file(path ? path : L"");
+    };
+    if (host->register_project_load_handler) host->register_project_load_handler(remember_project);
+    if (host->register_project_save_handler) host->register_project_save_handler(remember_project);
     editor_create(host);
     if (host->register_event_listener) {
         for (EVENT_TYPE t : {EVENT_TYPE::UPDATE_OBJECT, EVENT_TYPE::CHANGE_EDIT_FRAME, EVENT_TYPE::CHANGE_FOCUS_OBJECT,
