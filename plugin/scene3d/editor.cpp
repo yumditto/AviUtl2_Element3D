@@ -349,10 +349,26 @@ void refresh_look() {
 // 描くシーン: シーン (文字以外) + ダイアログの文字。まだ本体が描いていなければ文字なし
 bool showing_host_camera() { return g.view_host_camera && g.has_host_time && g.host_time.host_camera.valid; }
 
+// ダイアログの文字アニメ・自動のシャインを、エディタの時間に合わせ直した見た目。
+// 本体が知らせた見た目は本体のカーソルの時間で進み具合が決まっているので、エディタ内の再生では
+// エディタの時間 → オブジェクトの時間に直して決め直す (時間の指定が直接指定なら直せないのでそのまま)
+TextLook look_at_editor_time() {
+    TextLook look = g.look;
+    if (!g.has_host_time) return look;
+    const ObjectTime& h = g.host_time;
+    if (!(h.object_total > 0.0)) return look;  // 古い知らせ (長さなし)
+    const std::optional<double> ot =
+        object_time_for_scene_time(h.mode, g.time, h.offset, h.speed, g.scene.settings.duration, h.object_time);
+    if (!ot) return look;
+    resolve_text_anim(look, *ot, h.object_total);
+    resolve_shine_time(look, *ot);
+    return look;
+}
+
 void update_shown() {
     const Scene at = evaluate(g.scene, g.time, host_controls());
     if (g.has_look) {
-        g.shown = compose_text_scene(at, g.look);
+        g.shown = compose_text_scene(at, look_at_editor_time());
         apply_text_animators(g.scene, g.time, g.shown);  // エディタの文字アニメはエディタの時間で動く
     } else {
         g.shown = at;

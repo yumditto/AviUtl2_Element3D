@@ -230,10 +230,8 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         resolve_shine_time(look, video->object->time);  // 自動で流すシャインはオブジェクトの時間で位置を決める
         // 文字アニメはオブジェクトの時間・長さで進み具合を決める。時間制御ならトラックバーの移動の形を読む
         resolve_text_anim(look, video->object->time, video->object->time_total);
-        const bool anim_moving = look.anim.active && (look.anim.direction == text3d::AnimDirection::In
-                                                          ? look.anim.progress < 1.0f
-                                                          : look.anim.progress > 0.0f);
-        if (anim_moving && look.anim.easing == text3d::Easing::Custom) look.anim.custom_curve = sample_anim_curve(video);
+        // 止まっている間も読む: エディタは知らせた形を使って、自分の時間 (エディタ内の再生) で動かすため
+        if (look.anim.enabled && look.anim.easing == text3d::Easing::Custom) look.anim.custom_curve = sample_anim_curve(video);
         Scene scene = compose_text_scene(evaluate(*base, t, std::span<const float>(controls.data(), control_count)), look);
         apply_text_animators(*base, t, scene);  // エディタの文字アニメ (シーン時間で。ディレイはキーを遅れた時刻で読む)
         publish_text_look(video->object->handle, look);
@@ -245,6 +243,7 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
             ObjectTime ot;
             ot.scene_time = t;
             ot.object_time = video->object->time;
+            ot.object_total = video->object->time_total;
             ot.controls = controls;
             ot.mode = mode;
             ot.offset = offset_item.value;

@@ -468,6 +468,19 @@ AnimatedTextMesh pose_text_mesh_layered(const TextMesh& mesh, const std::vector<
         append_rest(out.triangles, mesh.glyphs[i]);
         if (!poses[i].identity) posed.push_back({first, out.triangles.size(), i});
     };
+    // 動かす範囲を一定の頂点数ごとに区切って複数のスレッドで (文字が 1〜2 個でも全部のスレッドを使うため)
+    const auto apply_posed = [&](const std::vector<Posed>& ranges) {
+        constexpr std::size_t kChunk = 16384;
+        std::vector<Posed> chunks;
+        for (const Posed& p : ranges) {
+            for (std::size_t f = p.first; f < p.last; f += kChunk) chunks.push_back({f, std::min(f + kChunk, p.last), p.glyph});
+        }
+        MeshVertex* data = out.triangles.data();
+        parallel_for(chunks.size(), [&](std::size_t k) {
+            const Posed& c = chunks[k];
+            apply_glyph_pose_range(data + c.first, data + c.last, poses[c.glyph]);
+        });
+    };
     const bool whole = whole_unit && borders_follow(mesh, poses);
     const auto append_borders = [&] {
         for (const auto& g : mesh.borders) {
@@ -489,11 +502,7 @@ AnimatedTextMesh pose_text_mesh_layered(const TextMesh& mesh, const std::vector<
             tg.center = posed_point(poses.front(), bounds_center(mesh.letters_bounds));
             if (tg.count > 0) out.translucent.push_back(tg);
         }
-        MeshVertex* data = out.triangles.data();
-        parallel_for(posed.size(), [&](std::size_t k) {
-            const Posed& p = posed[k];
-            apply_glyph_pose_range(data + p.first, data + p.last, poses[p.glyph]);
-        });
+        apply_posed(posed);
         return out;
     }
     // 1. 不透明な文字と、つながった縁取り
@@ -515,11 +524,7 @@ AnimatedTextMesh pose_text_mesh_layered(const TextMesh& mesh, const std::vector<
         tg.center = posed_point(pose, mesh.glyphs[i].center);
         out.translucent.push_back(tg);
     }
-    MeshVertex* data = out.triangles.data();
-    parallel_for(posed.size(), [&](std::size_t k) {
-        const Posed& p = posed[k];
-        apply_glyph_pose_range(data + p.first, data + p.last, poses[p.glyph]);
-    });
+    apply_posed(posed);
     return out;
 }
 
