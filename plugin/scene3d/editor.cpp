@@ -292,6 +292,15 @@ void remember_scene_fonts() {
     if (g.has_look && !g.look.text.font.empty() && !g.glyphs->knows_font(g.look.text.font)) {
         wanted.push_back(g.look.text.font);
     }
+    // 制御文字 <s…,フォント> のフォントも
+    if (g.has_look) {
+        for (const text3d::RichStyle& st : text3d::parse_control_tags(utf8_to_utf32(g.look.text.string)).styles) {
+            if (!st.font.empty() && !g.glyphs->knows_font(st.font) &&
+                std::find(wanted.begin(), wanted.end(), st.font) == wanted.end()) {
+                wanted.push_back(st.font);
+            }
+        }
+    }
     if (wanted.empty()) return;
     struct Param {
         std::vector<std::string>* names;

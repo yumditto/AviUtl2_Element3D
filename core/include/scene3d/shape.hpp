@@ -29,9 +29,13 @@ enum class ShapeQuality {
 
 // 文字オブジェクトの形を作るのに要る値。これ (key) が同じなら形も同じ
 struct TextShapeRequest {
-    std::u32string text;
+    std::u32string text;  // 制御文字を除いた文字列
     std::string font;
     float size = 0.0f;
+    // 制御文字 (<s> <p>)。styles[0] は主 (font・size)、ほかは大きさ・フォントを決めたもの
+    std::vector<text3d::RichStyle> styles;
+    std::vector<std::uint16_t> style_of;  // text の位置 → styles の番号
+    std::vector<text3d::Offset3> offsets;  // text の位置 → ずれ (<p>)。無ければ空
     float curve_tolerance = 0.1f;  // 文字の曲線を折れ線にするときの最大のずれ (px)
     text3d::TextMeshParams params;
     std::string key;  // 上の値をすべて並べた文字列 (比べる・引くのに使う)
@@ -44,12 +48,21 @@ TextShapeRequest make_text_shape_request(const Object& object, ShapeQuality qual
 
 // UTF-8 → コードポイント列 (壊れたバイトは U+FFFD)
 std::u32string utf8_to_utf32(std::string_view s);
+// 文字の文字列から制御文字 (<s> <p> など) を除いたもの (形の文字・文字アニメの単位はこれで数える)
+std::u32string display_text(std::string_view utf8);
 
 // 字形の供給元を作る (プラグイン層で DirectWrite を使って実装する)。null なら作れない (フォントが無いなど)
 class GlyphSourceFactory {
 public:
     virtual ~GlyphSourceFactory() = default;
     virtual std::unique_ptr<text3d::GlyphSource> open(std::string_view font, float size, float curve_tolerance) = 0;
+    // 太字・斜体 (制御文字 <s…,B> <s…,I>)。既定は太字・斜体なしで開く
+    virtual std::unique_ptr<text3d::GlyphSource> open_styled(std::string_view font, float size, float curve_tolerance,
+                                                             bool bold, bool italic) {
+        (void)bold;
+        (void)italic;
+        return open(font, size, curve_tolerance);
+    }
 };
 
 struct BuiltShape {

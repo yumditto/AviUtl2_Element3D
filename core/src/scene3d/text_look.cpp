@@ -354,7 +354,7 @@ void apply_text_animators(const Scene& base, double time, Scene& shown) {
         if (o.type != ObjectType::Text) continue;
         std::vector<TextAnimLayer>& layers = o.effects.anim.layers;
         layers.clear();
-        const std::size_t letters = utf8_to_utf32(o.text.string).size();
+        const std::size_t letters = display_text(o.text.string).size();
         int count = 0;
         for (const TextAnimator& a : shown.text_animators) {
             if (count++ >= kMaxTextAnimators) break;

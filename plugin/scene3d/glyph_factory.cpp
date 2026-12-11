@@ -18,6 +18,11 @@ bool DWriteGlyphFactory::knows_font(const std::string& name) {
 
 std::unique_ptr<text3d::GlyphSource> DWriteGlyphFactory::open(std::string_view font, float size,
                                                                float curve_tolerance) {
+    return open_styled(font, size, curve_tolerance, false, false);
+}
+
+std::unique_ptr<text3d::GlyphSource> DWriteGlyphFactory::open_styled(std::string_view font, float size,
+                                                                     float curve_tolerance, bool bold, bool italic) {
     if (!factory_) return nullptr;
     const std::wstring name = from_utf8(font);
     Microsoft::WRL::ComPtr<IDWriteFont> found;
@@ -29,6 +34,17 @@ std::unique_ptr<text3d::GlyphSource> DWriteGlyphFactory::open(std::string_view f
     }
     if (!found) found = text3d::win::find_system_font(factory_.Get(), name.c_str());
     if (!found) return nullptr;
+    if (bold || italic) {
+        // 同じファミリーの太字・斜体 (無ければ DirectWrite が近いもの・擬似の太字/斜体を選ぶ)
+        Microsoft::WRL::ComPtr<IDWriteFontFamily> family;
+        Microsoft::WRL::ComPtr<IDWriteFont> styled;
+        if (SUCCEEDED(found->GetFontFamily(&family)) &&
+            SUCCEEDED(family->GetFirstMatchingFont(bold ? DWRITE_FONT_WEIGHT_BOLD : found->GetWeight(), found->GetStretch(),
+                                                   italic ? DWRITE_FONT_STYLE_ITALIC : found->GetStyle(), &styled)) &&
+            styled) {
+            found = styled;
+        }
+    }
     auto source = std::make_unique<text3d::win::DWriteGlyphSource>(factory_.Get(), found.Get(), size, curve_tolerance);
     if (!source->valid()) return nullptr;
     return source;

@@ -54,4 +54,10 @@ struct TextLayout {
 TextLayout layout_text(std::u32string_view text, const FontMetrics& metrics, const LayoutParams& params,
                        const std::function<float(char32_t)>& advance);
 
+// 文字ごとに大きさ・フォントが違うとき (制御文字 <s>)。advance(i, c) は i 番目の文字の文字送り、
+// metrics_at(i) はその文字のフォントの寸法 (空なら全部 metrics)。行の高さはその行の文字の寸法の最大 (空行は metrics)
+TextLayout layout_text_styled(std::u32string_view text, const FontMetrics& metrics, const LayoutParams& params,
+                              const std::function<float(std::size_t, char32_t)>& advance,
+                              const std::function<FontMetrics(std::size_t)>& metrics_at);
+
 }  // namespace text3d

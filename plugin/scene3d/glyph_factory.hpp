@@ -29,6 +29,10 @@ public:
 
     std::unique_ptr<text3d::GlyphSource> open(std::string_view font, float size, float curve_tolerance) override;
 
+    std::unique_ptr<text3d::GlyphSource> open_styled(std::string_view font, float size, float curve_tolerance, bool bold,
+
+                                                         bool italic) override;
+
 private:
     Microsoft::WRL::ComPtr<IDWriteFactory2> factory_;
     EDIT_SECTION* edit_ = nullptr;
