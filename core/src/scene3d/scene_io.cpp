@@ -26,7 +26,7 @@ constexpr std::array<std::string_view, 3> kBevelSidesNames = {"none", "front", "
 constexpr std::array<std::string_view, 3> kBevelQualityNames = {"standard", "high", "highest"};
 constexpr std::array<std::string_view, 3> kJoinNames = {"round", "miter", "square"};
 constexpr std::array<std::string_view, 3> kLightNames = {"directional", "point", "spot"};
-constexpr std::array<std::string_view, 2> kTextAnimKindNames = {"entrance", "delay"};
+constexpr std::array<std::string_view, 3> kTextAnimKindNames = {"entrance", "delay", "arc"};
 constexpr std::array<std::string_view, 5> kAnimUnitNames = {"characters", "charactersExcludingSpaces", "words", "lines",
                                                              "whole"};
 constexpr std::array<std::string_view, 5> kAnimOrderNames = {"forward", "reverse", "random", "centerOut", "outsideIn"};
@@ -352,6 +352,10 @@ TextAnimator read_text_animator(const json::Value& v, const std::string& path, s
         case text3d::Easing::Custom: break;
     }
     r.read("delay", a.delay);
+    r.read("bend", a.bend);
+    r.read("bend_direction", a.bend_direction);
+    r.read("arc_rotate", a.arc_rotate);
+    r.read("arc_align", a.arc_align);
     r.read("position", a.position);
     r.read("rotation", a.rotation);
     r.read("scale", a.scale);
@@ -761,6 +765,11 @@ json::Value scene_to_json(const Scene& s) {
                 v.set("duration", a.duration);
                 v.set("overlap", a.overlap);
                 write_ease_curve(v, a.curve);
+            } else if (a.kind == TextAnimKind::Arc) {
+                v.set("bend", a.bend);
+                v.set("bend_direction", a.bend_direction);
+                v.set("arc_rotate", a.arc_rotate);
+                v.set("arc_align", a.arc_align);
             } else {
                 v.set("delay", a.delay);
             }

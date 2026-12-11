@@ -108,6 +108,8 @@ struct FaceMaterialIds {
 // エディタの文字アニメ 1 つ分を、その時間で決めたもの (重ね掛けの 1 段)
 struct TextAnimLayer {
     bool delay = false;  // false: 登場・退場 (params と progress)、true: ディレイ (by_rank)
+    bool arc = false;    // 弧に並べる (arc_params。delay より優先)
+    text3d::ArcParams arc_params;
     text3d::TextAnimParams params;
     float progress = 1.0f;
     text3d::DelayAnimParams delay_params;
@@ -343,6 +345,7 @@ struct Control {
 enum class TextAnimKind : std::uint8_t {
     Entrance = 0,  // 登場・退場: 始まり〜長さの間に「変形した状態 ↔ 元の位置」へ 1 単位ずつ
     Delay = 1,     // ディレイ: キーで作った変形を、1 単位ごとに delay 秒遅らせてかける
+    Arc = 2,       // 弧に並べる: 文字を 3 次元の弧 (円) に沿って並べる
 };
 inline constexpr int kMaxTextAnimators = 4;
 
@@ -369,6 +372,11 @@ struct TextAnimator {
     EaseCurve curve = default_text_anim_curve();  // 動き方 (キーのイージングと同じ選び方)
     // ディレイ
     float delay = 0.05f;  // 1 単位ごとの遅れ (秒)
+    // 弧に並べる (text3d::ArcParams)。曲げ・向き・送りはキーを打てる。中心は pivot
+    float bend = 120.0f;          // 文字列の幅で曲げる角度 (度)
+    float bend_direction = 0.0f;  // 曲げる向き (度): 0 = 奥へ、90 = 下へ (虹の形)、-90 = 上へ、180 = 手前へ
+    float arc_rotate = 0.0f;      // 弧に沿って送る角度 (度)
+    bool arc_align = true;        // 文字の向きを弧に合わせる
     // 変形 (登場・退場: 動き始め/終わりの状態、ディレイ: そのままかける値)。キーを打てる
     Vec3 position{0.0f, 0.0f, 0.0f};
     Vec3 rotation{0.0f, 0.0f, 0.0f};  // 度

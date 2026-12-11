@@ -250,6 +250,15 @@ std::string text_anim_key(const TextAnimation& a) {
     std::string out;
     if (a.enabled) append_range_key(out, a.params, a.progress, a.active);
     for (const TextAnimLayer& l : a.layers) {
+        if (l.arc) {
+            char abuf[160];
+            const text3d::ArcParams& ap = l.arc_params;
+            std::snprintf(abuf, sizeof(abuf), "A%g,%g,%g,%d,%g,%g,%g;", static_cast<double>(ap.bend_deg),
+                          static_cast<double>(ap.direction_deg), static_cast<double>(ap.rotate_deg), ap.align ? 1 : 0,
+                          static_cast<double>(ap.pivot.x), static_cast<double>(ap.pivot.y), static_cast<double>(ap.pivot.z));
+            out += abuf;
+            continue;
+        }
         if (!l.delay) {
             out += "L";
             append_range_key(out, l.params, l.progress, true);
@@ -354,7 +363,15 @@ void apply_text_animators(const Scene& base, double time, Scene& shown) {
             const auto unit = static_cast<text3d::AnimUnit>(std::clamp(static_cast<int>(a.unit), 0, 4));
             const auto order = static_cast<text3d::AnimOrder>(std::clamp(static_cast<int>(a.order), 0, 4));
             const auto seed = static_cast<std::uint32_t>(std::max(a.seed, 1));
-            if (a.kind == TextAnimKind::Entrance) {
+            if (a.kind == TextAnimKind::Arc) {
+                l.arc = true;
+                text3d::ArcParams& ap = l.arc_params;
+                ap.bend_deg = finite_or(a.bend, 0.0f);
+                ap.direction_deg = finite_or(a.bend_direction, 0.0f);
+                ap.rotate_deg = finite_or(a.arc_rotate, 0.0f);
+                ap.align = a.arc_align;
+                ap.pivot = {finite_or(a.pivot.x, 0.0f), finite_or(a.pivot.y, 0.0f), finite_or(a.pivot.z, 0.0f)};
+            } else if (a.kind == TextAnimKind::Entrance) {
                 text3d::TextAnimParams& p = l.params;
                 p.unit = unit;
                 p.order = order;
@@ -420,7 +437,9 @@ text3d::AnimatedTextMesh animate_text(const text3d::TextMesh& mesh, std::u32stri
     };
     if (anim.enabled && anim.active) add(text3d::text_glyph_poses(mesh, text, anim.params, anim.progress), anim.params.unit);
     for (const TextAnimLayer& l : anim.layers) {
-        if (l.delay) {
+        if (l.arc) {
+            if (!text3d::arc_at_rest(l.arc_params)) add(text3d::arc_glyph_poses(mesh, l.arc_params), text3d::AnimUnit::Characters);
+        } else if (l.delay) {
             const text3d::DelayAnimParams& d = l.delay_params;
             add(text3d::ranked_glyph_poses(mesh, text, d.unit, d.order, d.seed,
                                            [&](int rank) {

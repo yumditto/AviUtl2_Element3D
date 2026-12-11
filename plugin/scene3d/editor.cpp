@@ -1128,6 +1128,9 @@ void draw_text_anim_inspector() {
     ImGui::SameLine();
     if (ImGui::Button("＋ ディレイ")) add(TextAnimKind::Delay);
     ImGui::SetItemTooltip("位置・回転などにキーを打って作った動きを、1 文字ずつ遅らせて同じように動かす");
+    ImGui::SameLine();
+    if (ImGui::Button("＋ 弧に並べる")) add(TextAnimKind::Arc);
+    ImGui::SetItemTooltip("文字を 3 次元の弧 (円) に沿って並べる。曲げ・向き・送りにキーを打てる");
     ImGui::EndDisabled();
     if (full) ImGui::TextDisabled("文字アニメは %d つまでです", kMaxTextAnimators);
     if (list.empty()) {
@@ -1140,8 +1143,9 @@ void draw_text_anim_inspector() {
         TextAnimator& a = list[static_cast<std::size_t>(i)];
         ImGui::PushID(a.id.c_str());
         const bool entrance = a.kind == TextAnimKind::Entrance;
+        const bool arc = a.kind == TextAnimKind::Arc;
         char title[128];
-        std::snprintf(title, sizeof(title), "%d. %s%s###head", i + 1, entrance ? "登場・退場" : "ディレイ",
+        std::snprintf(title, sizeof(title), "%d. %s%s###head", i + 1, entrance ? "登場・退場" : (arc ? "弧に並べる" : "ディレイ"),
                       a.enabled ? "" : " (オフ)");
         const bool open = ImGui::CollapsingHeader(title, ImGuiTreeNodeFlags_DefaultOpen);
         if (open) {
@@ -1160,6 +1164,23 @@ void draw_text_anim_inspector() {
             ImGui::SameLine();
             if (ImGui::SmallButton("消す")) remove = i;
 
+            if (arc) {
+                drag_float_key("曲げ (度)", &a.bend, 0.5f, -3600.0f, 3600.0f, "%.1f", a.id + ".bend");
+                ImGui::SetItemTooltip("文字列の幅を何度の弧にするか。0 でまっすぐ、360 で 1 周 (輪)。負で逆へ曲がる");
+                drag_float_key("曲げる向き (度)", &a.bend_direction, 0.5f, -3600.0f, 3600.0f, "%.1f", a.id + ".bend_direction");
+                ImGui::SetItemTooltip("0 = 両端が奥へ (円柱の外側)、90 = 下へ (虹の形)、-90 = 上へ、180 = 手前へ");
+                drag_float_key("送り (度)", &a.arc_rotate, 0.5f, -36000.0f, 36000.0f, "%.1f", a.id + ".arc_rotate");
+                ImGui::SetItemTooltip("文字を弧に沿って送る (輪にしたときに回す)");
+                key_space();
+                bool align = a.arc_align;
+                const bool c = ImGui::Checkbox("文字の向きを弧に合わせる", &align);
+                if (c) a.arc_align = align;
+                track(c);
+                drag_vec3_key("中心", &a.pivot, 0.5f, a.id + ".pivot");
+                ImGui::SetItemTooltip("弧の曲がらない所 (文字列の中心) をずらす");
+                ImGui::PopID();
+                continue;
+            }
             key_space();
             combo_enum("単位", &a.unit, kUnits, 5);
             key_space();
@@ -1386,7 +1407,7 @@ std::string property_label(const Scene& s, const std::string& target) {
         {"text.size", "サイズ"}, {"text.depth", "奥行き"}, {"text.letter_spacing", "字間"},
         {"text.line_spacing", "行間"}, {"bevel.width", "ベベルの幅"}, {"bevel.depth", "ベベルの深さ"},
         {"opacity", "不透明度"}, {"pivot", "中心"}, {"delay", "ディレイ"}, {"start", "始まり"}, {"duration", "長さ"},
-        {"overlap", "重なり"},
+        {"overlap", "重なり"}, {"bend", "曲げ"}, {"bend_direction", "曲げる向き"}, {"arc_rotate", "送り"},
     };
     std::string what = name;
     for (const Name& n : kNames) {
@@ -1416,7 +1437,9 @@ std::string property_label(const Scene& s, const std::string& target) {
             const TextAnimator& a = s.text_animators[i];
             if (a.id != id) continue;
             who = "文字アニメ" + std::to_string(i + 1) + " (" +
-                  (a.kind == TextAnimKind::Entrance ? std::string("登場・退場") : std::string("ディレイ")) + ")";
+                  (a.kind == TextAnimKind::Entrance ? std::string("登場・退場")
+                                                     : a.kind == TextAnimKind::Arc ? std::string("弧に並べる") : std::string("ディレイ")) +
+                  ")";
         }
     }
     return who + ": " + what;

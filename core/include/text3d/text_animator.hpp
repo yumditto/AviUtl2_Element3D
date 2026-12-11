@@ -179,6 +179,19 @@ std::vector<GlyphPose> delay_glyph_poses(const TextMesh& mesh, std::u32string_vi
 std::vector<GlyphPose> ranked_glyph_poses(const TextMesh& mesh, std::u32string_view text, AnimUnit unit, AnimOrder order,
                                           std::uint32_t seed, const std::function<AnimTransform(int)>& transform_of_rank);
 
+// 文字を弧 (円) に沿って並べる。文字列の中心 (+ pivot) を通り、文字列の幅を bend_deg の角度に曲げる。
+// 文字は形を変えず、文字ごとに弧の上へ動かす (align なら弧の向きに回す)
+struct ArcParams {
+    float bend_deg = 0.0f;       // 文字列の幅で曲げる角度。0 でまっすぐ、360 で 1 周。負なら逆へ
+    float direction_deg = 0.0f;  // 曲げる向き (X 軸まわり): 0 = 両端が奥へ (円柱)、90 = 下へ (虹の形)、-90 = 上へ、180 = 手前へ
+    float rotate_deg = 0.0f;     // 弧に沿って文字を送る角度
+    bool align = true;           // 文字の向きを弧に合わせる
+    Vec3 pivot{0.0f, 0.0f, 0.0f};  // 弧の中心 (曲がらない所) を文字列の中心からずらす
+};
+// 曲げなし (bend_deg がほぼ 0) なら変形なし。曲げなしでも rotate_deg は効かない (送る角度なので)
+bool arc_at_rest(const ArcParams& params);
+std::vector<GlyphPose> arc_glyph_poses(const TextMesh& mesh, const ArcParams& params);
+
 // first をかけたあとに then をかける変形。不透明度は掛け算
 GlyphPose compose_glyph_pose(const GlyphPose& first, const GlyphPose& then);
 

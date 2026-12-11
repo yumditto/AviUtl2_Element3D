@@ -49,7 +49,9 @@ bool range_at_rest(const text3d::TextAnimParams& p, float progress) {
 bool text_anim_at_rest(const TextAnimation& a) {
     if (a.enabled && a.active && !range_at_rest(a.params, a.progress)) return false;
     for (const TextAnimLayer& l : a.layers) {
-        if (l.delay) {
+        if (l.arc) {
+            if (!text3d::arc_at_rest(l.arc_params)) return false;
+        } else if (l.delay) {
             for (const text3d::AnimTransform& t : l.by_rank) {
                 if (!transform_is_rest(t)) return false;
             }
@@ -63,7 +65,7 @@ bool text_anim_at_rest(const TextAnimation& a) {
 bool text_anim_per_glyph(const TextAnimation& a) {
     if (a.enabled && a.params.unit != text3d::AnimUnit::Whole) return true;
     for (const TextAnimLayer& l : a.layers) {
-        if ((l.delay ? l.delay_params.unit : l.params.unit) != text3d::AnimUnit::Whole) return true;
+        if (l.arc || (l.delay ? l.delay_params.unit : l.params.unit) != text3d::AnimUnit::Whole) return true;
     }
     return false;
 }
@@ -77,6 +79,8 @@ TextAnimator make_text_animator(TextAnimKind kind, std::string id) {
         a.position = {0.0f, 0.0f, -300.0f};
         a.rotation = {0.0f, 90.0f, 0.0f};
         a.scale = 0.0f;
+    } else if (kind == TextAnimKind::Arc) {
+        a.name = "弧に並べる";
     } else {
         a.name = "ディレイ";
     }
