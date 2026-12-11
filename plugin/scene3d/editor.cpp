@@ -17,6 +17,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "common.hpp"
@@ -565,6 +566,45 @@ void redo() {
 }
 
 // 選択中のオブジェクトが変わった・「エディタで開く」が押された・本体で何か変わった: そのシーンを開く
+// 置いたばかりの 3Dシーン を「カメラ制御の対象」から外す (本体のカメラは「3Dシーンのカメラ」効果で受け取るため。
+// 対象のままだと二重にかかる)。SDK に登録時の既定を決める項目が無いので、初めて選ばれたときに一度だけ
+// set_object_flag で外す。目印は内部データの flags。シーンデータが空で一度も描き直させていない (revision 0) ものだけ
+// = 古いプロジェクトの使っているオブジェクトは変えない。本体の Undo で戻されたら、このセッションではもうかけない
+void apply_new_object_defaults(OBJECT_HANDLE object, const std::string& data) {
+    static std::unordered_set<std::int64_t> applied;  // このセッションでかけたオブジェクト ID
+    EDIT_HANDLE* edit = state().edit;
+    if (!object || !data.empty() || !edit || !edit->call_read_section_param || !edit->call_edit_section_param) return;
+    struct Param {
+        OBJECT_HANDLE object;
+        std::int64_t id = 0;
+        bool fresh = false;
+        bool done = false;
+    } p{object};
+    edit->call_read_section_param(&p, [](void* param, EDIT_SECTION* es) {
+        auto& q = *static_cast<Param*>(param);
+        EFFECT_HANDLE effect = es->find_effect ? es->find_effect(q.object, kFilterName) : nullptr;
+        if (!effect || !es->get_effect_data_value) return;
+        if (es->get_object_id) q.id = es->get_object_id(q.object);
+        InternalData d;
+        if (!es->get_effect_data_value(effect, kItemInternal, &d, static_cast<int>(sizeof(d)))) d = InternalData{};
+        q.fresh = d.revision == 0 && (d.flags & kInternalFlagDefaultsApplied) == 0;
+    });
+    if (!p.fresh || p.id == 0 || applied.count(p.id)) return;
+    applied.insert(p.id);
+    edit->call_edit_section_param(&p, [](void* param, EDIT_SECTION* es) {
+        auto& q = *static_cast<Param*>(param);
+        EFFECT_HANDLE effect = es->find_effect ? es->find_effect(q.object, kFilterName) : nullptr;
+        if (!effect || !es->set_effect_data_value || !es->set_object_flag) return;
+        InternalData d;
+        if (es->get_effect_data_value) es->get_effect_data_value(effect, kItemInternal, &d, static_cast<int>(sizeof(d)));
+        d.version = 1;
+        d.flags |= kInternalFlagDefaultsApplied;
+        es->set_object_flag(q.object, OBJECT_FLAG_TYPE::ENABLE_CAMERA, false);
+        q.done = es->set_effect_data_value(effect, kItemInternal, &d, static_cast<int>(sizeof(d)));
+    });
+    if (p.done) log_info(L"[scene3d] 置いた 3Dシーン をカメラ制御の対象から外しました");
+}
+
 void follow_focus(bool forced, OBJECT_HANDLE forced_object) {
     refresh_focus();
     if (forced && forced_object && forced_object != g.focus) {
@@ -588,7 +628,10 @@ void follow_focus(bool forced, OBJECT_HANDLE forced_object) {
             g.focus_data = std::move(p.data);
         }
     }
-    if (g.focus && g.focus_is_ours) open_document(g.focus, g.focus_data);
+    if (g.focus && g.focus_is_ours) {
+        apply_new_object_defaults(g.focus, g.focus_data);
+        open_document(g.focus, g.focus_data);
+    }
     request_frame();
 }
 
