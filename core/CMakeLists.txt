@@ -20,6 +20,7 @@ add_library(text3d_core STATIC
   src/parallel.cpp
   src/pbr.cpp
   src/preset_file.cpp
+  src/rich_text.cpp
   src/shine.cpp
   src/supersample.cpp
   src/depth_of_field.cpp

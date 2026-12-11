@@ -18,7 +18,7 @@
 |---|---|
 | `settings` | `width` `height` `fps` `duration` (秒) |
 | `materials[]` | `id` `name` `preset` (`gold` `silver` `copper` `chrome` `redMetal` `blueMetal` `greenMetal` `colorMetal` `pinkGold` `whitePlastic` `blackPlastic` `crystal` `diamond`) `base_color` `metallic` `roughness` `emission`。`preset` の値から始め、書かれた値で上書き |
-| `objects[]` | `id` `name` `type` (`empty` / `text`) `parent` `visible` `transform` {`position` `rotation` `scale`}。文字は `text` {`string` `font` `size` `depth` `letter_spacing` `line_spacing` `align`} `bevel` {`profile` `width` `depth` `segments` `sides` `quality` `notch` (`round` くびれを円弧 / `sharp` 角)} `borders[]` {`width` `material`} `materials` {`front` `bevel` `side` `back`} |
+| `objects[]` | `id` `name` `type` (`empty` / `text`) `parent` `visible` `transform` {`position` `rotation` `scale`}。文字は `text` {`string`（制御文字 `<s>` `<p>` を含んでよい。docs/s5-text.md S5-5） `font` `size` `depth` `letter_spacing` `line_spacing` `align`} `bevel` {`profile` `width` `depth` `segments` `sides` `quality` `notch` (`round` くびれを円弧 / `sharp` 角)} `borders[]` {`width` `material`} `materials` {`front` `bevel` `side` `back`} |
 | `cameras[]` / `active_camera` | `id` `name` `position` `target` `fov` (縦・度) `roll` (傾き・度。0 なら書かない) `focus` (ピントの距離。0 以下なら注視点) `aperture` (ぼけの強さ = 一番ぼけた所の半径、出力の px) `focus_range` `focus_falloff`。`active_camera` が空なら先頭 |
 | `lights[]` | `id` `name` `type` (`directional` `point` `spot`) `color` `intensity` `position` `direction` `cone` |
 | `environment` | `preset` (`studio` `warm` `neon` `sky` `dark`) `file` (シーンからの相対パス) `intensity` `rotation` |
@@ -26,7 +26,7 @@
 | `render` | `preview` / `final` それぞれ {`msaa` `ssaa`} |
 | `animation[]` | `target` (`"<id>.<プロパティ>"`) `keys[]` {`t` (秒) `v` (値の配列。1 次元なら数でもよい) と動き方 (下の「イージング」)} |
 | `controls[]` | `id` `name` `default` `min` `max` `bindings[]` {`target` `index` `scale` `offset`}。本体の「コントロール1〜4」に順に対応 |
-| `text_animators[]` | 文字アニメ (エディタ、最大 4 つ、上から順に重ねる。無ければ書かない)。`id` `name` `enabled` `kind` (`entrance` 登場・退場 / `delay` ディレイ) `unit` (`characters` `charactersExcludingSpaces` `words` `lines` `whole`) `order` (`forward` `reverse` `random` `centerOut` `outsideIn`) `seed`、登場・退場は `direction` (`in` `out`) `start` `duration` (秒、シーン時間) `overlap` (%) と動き方 (キーと同じ `ease` `bezier` `curve` `reverse` `elastic` `bounce`。前の形式の `easing` も読む)、ディレイは `delay` (秒)、共通の変形 `position` `rotation` `scale` (%) `opacity` (%) `pivot` |
+| `text_animators[]` | 文字アニメ (エディタ、最大 4 つ、上から順に重ねる。無ければ書かない)。`id` `name` `enabled` `kind` (`entrance` 登場・退場 / `delay` ディレイ / `arc` 弧に並べる) `unit` (`characters` `charactersExcludingSpaces` `words` `lines` `whole`) `order` (`forward` `reverse` `random` `centerOut` `outsideIn`) `seed`、登場・退場は `direction` (`in` `out`) `start` `duration` (秒、シーン時間) `overlap` (%) と動き方 (キーと同じ `ease` `bezier` `curve` `reverse` `elastic` `bounce`。前の形式の `easing` も読む)、ディレイは `delay` (秒)、弧に並べるは `bend` (度) `bend_direction` (度) `arc_rotate` (度) `arc_align` と `pivot` (変形の値は使わない)、共通の変形 `position` `rotation` `scale` (%) `opacity` (%) `pivot` |
 
 ### アニメできるプロパティ
 - オブジェクト: `position` `rotation` `scale`、文字は `text.size` `text.depth` `text.letter_spacing` `text.line_spacing`

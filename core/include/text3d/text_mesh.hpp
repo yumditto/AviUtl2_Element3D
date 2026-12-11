@@ -12,6 +12,7 @@
 #include "text3d/extrude.hpp"
 #include "text3d/layout.hpp"
 #include "text3d/outline.hpp"
+#include "text3d/rich_text.hpp"
 
 namespace text3d {
 
@@ -79,7 +80,8 @@ struct TextMeshCache {
         BevelShape bevel;
         BorderBuildCache borders;  // 文字ごとの縁取り (borders_per_glyph のとき)
     };
-    std::unordered_map<char32_t, Glyph> glyphs;
+    // 鍵 = (スタイルの鍵 << 32) | コードポイント。スタイルなし (主のフォント) ならコードポイントそのもの
+    std::unordered_map<std::uint64_t, Glyph> glyphs;
     BorderBuildCache borders;  // 全文字でつながった縁取り
     // 直近の build_text_mesh() で作り直した文字の数 (三角形分割・ベベルの 2D。テスト・ログ用)
     int rebuilt_shapes = 0;
@@ -88,9 +90,17 @@ struct TextMeshCache {
 
 // 頂点に「動かす前の位置」(rest) と文字の外接矩形を付け、letters_bounds を求める (build_text_mesh() が最後に呼ぶ)
 void stamp_rest_positions(TextMesh& mesh);
+// 制御文字 (<s> <p>) で文字ごとに字形の元・ずれが違うとき
+struct TextMeshStyles {
+    std::vector<GlyphSource*> sources;   // スタイルの番号 → 字形の元 (nullptr なら主の source)
+    std::vector<std::uint32_t> keys;     // スタイルの番号 → 作り置きの鍵 (0 = 主。同じフォント・大きさなら同じ値)
+    std::vector<std::uint16_t> style_of;  // 文字列の位置 → スタイルの番号 (足りなければ 0)
+    std::vector<Offset3> offsets;         // 文字列の位置 → ずれ (足りなければ 0)。z があれば縁取りは文字ごとに作る
+};
+
 // cache を渡すと前回から変わっていない部分を使い回す (結果は渡さないときと同じ)
 TextMesh build_text_mesh(std::u32string_view text, GlyphSource& source, const TextMeshParams& params,
-                         TextMeshCache* cache = nullptr);
+                         TextMeshCache* cache = nullptr, const TextMeshStyles* styles = nullptr);
 
 // すべての三角形を文字順 (各文字は側面 → キャップ、最後に縁取り) に連結する (深度テストで描く場合用)
 TriangleList concat_triangles(const TextMesh& mesh);

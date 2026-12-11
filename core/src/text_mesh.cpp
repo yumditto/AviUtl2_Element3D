@@ -24,18 +24,55 @@ bool same_bevel_2d(const BevelParams& a, const BevelParams& b) {
 }  // namespace
 
 TextMesh build_text_mesh(std::u32string_view text, GlyphSource& source, const TextMeshParams& params,
-                         TextMeshCache* cache) {
+                         TextMeshCache* cache, const TextMeshStyles* styles) {
     TextMesh mesh;
     TextMeshCache local;
     TextMeshCache& tc = cache ? *cache : local;
     tc.rebuilt_shapes = 0;
     tc.rebuilt_bevels = 0;
     const FontMetrics metrics = source.metrics();
-    mesh.layout = layout_text(text, metrics, params.layout, [&](char32_t c) { return source.glyph(c).advance; });
+    // 文字ごとのスタイル (制御文字)。無ければ全部主のフォント
+    const auto style_at = [&](std::size_t i) -> std::size_t {
+        if (!styles || i >= styles->style_of.size()) return 0;
+        const std::size_t s = styles->style_of[i];
+        return s < styles->sources.size() ? s : 0;
+    };
+    const auto source_at = [&](std::size_t i) -> GlyphSource& {
+        const std::size_t s = style_at(i);
+        GlyphSource* src = styles && s < styles->sources.size() ? styles->sources[s] : nullptr;
+        return src ? *src : source;
+    };
+    const auto key_at = [&](std::size_t i, char32_t c) -> std::uint64_t {
+        const std::size_t s = style_at(i);
+        const std::uint64_t k = styles && s < styles->keys.size() ? styles->keys[s] : 0u;
+        return (k << 32) | static_cast<std::uint64_t>(c);
+    };
+    const auto offset_at = [&](std::size_t i) -> Offset3 {
+        return styles && i < styles->offsets.size() ? styles->offsets[i] : Offset3{};
+    };
+    if (styles && !styles->sources.empty()) {
+        std::vector<FontMetrics> style_metrics(styles->sources.size());
+        for (std::size_t s = 0; s < style_metrics.size(); ++s) {
+            style_metrics[s] = styles->sources[s] ? styles->sources[s]->metrics() : metrics;
+        }
+        mesh.layout = layout_text_styled(
+            text, metrics, params.layout, [&](std::size_t i, char32_t c) { return source_at(i).glyph(c).advance; },
+            [&](std::size_t i) { return style_metrics[style_at(i)]; });
+    } else {
+        mesh.layout = layout_text(text, metrics, params.layout, [&](char32_t c) { return source.glyph(c).advance; });
+    }
+    bool z_offsets = false;
+    for (auto& placed : mesh.layout.glyphs) {
+        const Offset3 o = offset_at(placed.text_index);
+        placed.origin.x += o.x;
+        placed.origin.y += o.y;
+        z_offsets = z_offsets || o.z != 0.0f;
+    }
 
     // 同じ文字の三角形分割・ベベルの輪郭づくりは1回だけ行う (作り置きがあれば前回のものを使う)
-    std::unordered_map<char32_t, TextMeshCache::Glyph> used;  // この文字列で使った文字 (最後に作り置きと入れ替える)
-    const bool per_glyph_borders = params.borders_per_glyph && !params.borders.layers.empty();
+    std::unordered_map<std::uint64_t, TextMeshCache::Glyph> used;  // この文字列で使った文字 (最後に作り置きと入れ替える)
+    // 奥行きのずれがある文字は縁取りも一緒にずらすので、縁取りは文字ごとに作る
+    const bool per_glyph_borders = (params.borders_per_glyph || z_offsets) && !params.borders.layers.empty();
     const bool text_bevel = params.extrude.bevel.sides != BevelSides::None && params.extrude.bevel.width > 0.0f;
     const ExtrudeZ text_z = extrude_z_range(params.extrude, text_bevel);
     bool has_bounds = false;
@@ -56,20 +93,21 @@ TextMesh build_text_mesh(std::u32string_view text, GlyphSource& source, const Te
     };
     // 文字の 2D (三角形分割とベベル) を用意する。前回と同じアウトライン・ベベルなら作り直さない。
     // 字形は順に読み (GlyphSource はスレッドに対応していない)、作り直しは文字ごとに独立なのでコアに分ける
-    std::vector<char32_t> unique_cps;
+    std::vector<std::uint64_t> unique_cps;
     for (const auto& placed : mesh.layout.glyphs) {
-        if (used.count(placed.code_point)) continue;
-        const GlyphData& data = source.glyph(placed.code_point);
+        const std::uint64_t key = key_at(placed.text_index, placed.code_point);
+        if (used.count(key)) continue;
+        const GlyphData& data = source_at(placed.text_index).glyph(placed.code_point);
         TextMeshCache::Glyph g;
-        const auto old = tc.glyphs.find(placed.code_point);
+        const auto old = tc.glyphs.find(key);
         if (old != tc.glyphs.end() && old->second.has_shape && same_outline(old->second.outline, data.outline)) {
             g = std::move(old->second);
             old->second.has_shape = false;  // 中身は移したので、途中で例外になっても使わない
         } else {
             g.outline = data.outline;
         }
-        used.emplace(placed.code_point, std::move(g));
-        unique_cps.push_back(placed.code_point);
+        used.emplace(key, std::move(g));
+        unique_cps.push_back(key);
     }
     std::vector<TextMeshCache::Glyph*> work(unique_cps.size());
     std::vector<char> new_shape(unique_cps.size(), 0), new_bevel(unique_cps.size(), 0);
@@ -99,7 +137,7 @@ TextMesh build_text_mesh(std::u32string_view text, GlyphSource& source, const Te
     const bool want_borders = !params.borders.layers.empty();
     BorderBase border_base;
     for (const auto& placed : mesh.layout.glyphs) {
-        TextMeshCache::Glyph& prepared = used.at(placed.code_point);
+        TextMeshCache::Glyph& prepared = used.at(key_at(placed.text_index, placed.code_point));
         if (prepared.shape.empty()) continue;
         ExtrudedGlyph g = extrude(prepared.shape, prepared.bevel, params.extrude, placed.origin);
         if (g.empty()) continue;
@@ -118,6 +156,11 @@ TextMesh build_text_mesh(std::u32string_view text, GlyphSource& source, const Te
                 g.walls.insert(g.walls.end(), walls.begin(), walls.end());
                 g.caps.insert(g.caps.end(), caps.begin(), caps.end());
             }
+        }
+        if (const float dz = offset_at(placed.text_index).z; dz != 0.0f) {
+            translate(g.walls, Vec3{0.0f, 0.0f, dz});
+            translate(g.caps, Vec3{0.0f, 0.0f, dz});
+            g.center.z += dz;
         }
         mesh.triangle_count += (g.walls.size() + g.caps.size()) / 3;
         add_bounds(g);

@@ -277,3 +277,36 @@ TEST_CASE("形: シーンから消えたオブジェクトの作り置きを捨�
     CHECK(b.last("o1", ShapeQuality::Final) == nullptr);
     CHECK(b.last("o2", ShapeQuality::Final) != nullptr);
 }
+
+TEST_CASE("形: 制御文字 <s> <p> (文字列からタグを除き、大きさ・ずれを形に)") {
+    FakeFactory f;
+    ShapeBuilder b;
+    Object o = text_object("o1", "A<s200>A<s>A");
+    const TextShapeRequest req = make_text_shape_request(o, ShapeQuality::Final);
+    CHECK(req.text == U"AAA");
+    REQUIRE(req.styles.size() == 2);
+    CHECK(req.styles[1].size == 200.0f);
+    CHECK(req.styles[1].font == "テスト");  // 空欄はオブジェクトのフォント
+    CHECK(display_text("A<s200>A<p0,0,30>A") == U"AAA");
+    auto s = b.get(o, ShapeQuality::Final, f);
+    REQUIRE(s);
+    CHECK(s->text == U"AAA");
+    CHECK(f.opened == 2);  // 主 + <s200>
+    REQUIRE(s->mesh->glyphs.size() == 3);
+    CHECK(s->mesh->layout.width == doctest::Approx(400.0f));
+
+    // タグを変えると作り直す。タグなしなら今までと同じ
+    Object plain = text_object("o2", "AAA");
+    const TextShapeRequest pr = make_text_shape_request(plain, ShapeQuality::Final);
+    CHECK(pr.styles.empty());
+    CHECK(pr.offsets.empty());
+    CHECK(pr.key != req.key);
+
+    Object moved = text_object("o3", "A<p0,0,30>A");
+    const TextShapeRequest mr = make_text_shape_request(moved, ShapeQuality::Final);
+    REQUIRE(mr.offsets.size() == 2);
+    CHECK(mr.offsets[1].z == 30.0f);
+    auto ms = b.get(moved, ShapeQuality::Final, f);
+    REQUIRE(ms->mesh->glyphs.size() == 2);
+    CHECK(ms->mesh->glyphs[1].center.z - ms->mesh->glyphs[0].center.z == doctest::Approx(30.0f));
+}

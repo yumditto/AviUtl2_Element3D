@@ -406,6 +406,64 @@ std::vector<GlyphPose> delay_glyph_poses(const TextMesh& mesh, std::u32string_vi
                               [&](int rank) { return transform_at(time - static_cast<double>(rank) * delay); });
 }
 
+bool arc_at_rest(const ArcParams& params) {
+    return !std::isfinite(params.bend_deg) || std::abs(params.bend_deg) < 1e-3f;
+}
+
+std::vector<GlyphPose> arc_glyph_poses(const TextMesh& mesh, const ArcParams& params) {
+    std::vector<GlyphPose> poses(mesh.glyphs.size());
+    for (std::size_t i = 0; i < poses.size(); ++i) poses[i].anchor = mesh.glyphs[i].center;
+    if (arc_at_rest(params) || poses.empty()) return poses;
+    const Bounds& lb = mesh.letters_bounds;
+    const Vec3 pivot{finite_or(params.pivot.x, 0.0f), finite_or(params.pivot.y, 0.0f), finite_or(params.pivot.z, 0.0f)};
+    const Vec3 c0 = bounds_center(lb) + pivot;
+    const float width = std::max(lb.max.x - lb.min.x, 1.0f);
+    const float bend = degrees_to_radians(std::clamp(params.bend_deg, -3600.0f, 3600.0f));
+    const float radius = width / bend;  // 負なら逆向き (d の反対側) に曲がる
+    const float shift = degrees_to_radians(finite_or(params.rotate_deg, 0.0f));
+    // 曲げる向き d (X に垂直) と、回す軸 n = X × d
+    const float phi = degrees_to_radians(finite_or(params.direction_deg, 0.0f));
+    const Vec3 x{1.0f, 0.0f, 0.0f};
+    const Vec3 d{0.0f, std::sin(phi), std::cos(phi)};
+    const Vec3 n{0.0f, -d.z, d.y};  // X × d
+    const Vec3 center = c0 + d * radius;  // 円の中心
+    for (std::size_t i = 0; i < poses.size(); ++i) {
+        const Vec3 c = mesh.glyphs[i].center;
+        const Vec3 v = c - c0;
+        const float s = v.x;
+        const float rd = v.y * d.y + v.z * d.z;  // d の向きのずれ (内側の行ほど半径が小さい)
+        const float rn = v.y * n.y + v.z * n.z;
+        const float theta = s / radius + shift;
+        const float st = std::sin(theta), ct = std::cos(theta);
+        const Vec3 pos = center + (x * st - d * ct) * (radius - rd) + n * rn;
+        GlyphPose& p = poses[i];
+        p.identity = false;
+        p.anchor = c;
+        p.offset = pos - c;
+        if (params.align) {
+            // n を軸に theta 回す (X が弧の向き X cosθ + d sinθ になる)
+            Mat3 r;
+            const float k = 1.0f - ct;
+            const float nn[3] = {n.x, n.y, n.z};
+            for (int a = 0; a < 3; ++a) {
+                for (int b = 0; b < 3; ++b) {
+                    r.m[a][b] = (a == b ? ct : 0.0f) + k * nn[a] * nn[b];
+                }
+            }
+            // sinθ [n]×
+            r.m[0][1] += -st * n.z;
+            r.m[0][2] += st * n.y;
+            r.m[1][0] += st * n.z;
+            r.m[1][2] += -st * n.x;
+            r.m[2][0] += -st * n.y;
+            r.m[2][1] += st * n.x;
+            p.linear = r;
+            p.normal = r;
+        }
+    }
+    return poses;
+}
+
 GlyphPose compose_glyph_pose(const GlyphPose& first, const GlyphPose& then) {
     if (then.identity) return first;
     if (first.identity) {

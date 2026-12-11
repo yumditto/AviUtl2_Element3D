@@ -43,10 +43,20 @@ std::u32string utf16_to_utf32(std::u16string_view text) {
 
 TextLayout layout_text(std::u32string_view text, const FontMetrics& metrics, const LayoutParams& params,
                        const std::function<float(char32_t)>& advance) {
+    return layout_text_styled(
+        text, metrics, params, [&](std::size_t, char32_t c) { return advance(c); }, {});
+}
+
+TextLayout layout_text_styled(std::u32string_view text, const FontMetrics& metrics, const LayoutParams& params,
+                              const std::function<float(std::size_t, char32_t)>& advance,
+                              const std::function<FontMetrics(std::size_t)>& metrics_at) {
     struct Line {
         std::size_t first = 0;  // glyphs の範囲
         std::size_t last = 0;
         float width = 0.0f;
+        // 行の縦の寸法 (行の文字のフォントの最大。文字が無ければ既定)
+        float ascent = 0.0f, descent = 0.0f, gap = 0.0f;
+        bool sized = false;
     };
     TextLayout layout;
     std::vector<Line> lines(1);
@@ -61,6 +71,22 @@ TextLayout layout_text(std::u32string_view text, const FontMetrics& metrics, con
         lines.push_back({layout.glyphs.size(), layout.glyphs.size(), 0.0f});
         pen = 0.0f;
     };
+    auto grow_line = [&](std::size_t i) {
+        if (!metrics_at) return;
+        const FontMetrics m = metrics_at(i);
+        Line& line = lines.back();
+        const float a = finite_or_zero(m.ascent), d = finite_or_zero(m.descent), g = finite_or_zero(m.line_gap);
+        if (!line.sized) {
+            line.ascent = a;
+            line.descent = d;
+            line.gap = g;
+            line.sized = true;
+        } else {
+            line.ascent = std::max(line.ascent, a);
+            line.descent = std::max(line.descent, d);
+            line.gap = std::max(line.gap, g);
+        }
+    };
 
     for (std::size_t i = 0; i < text.size(); ++i) {
         const char32_t c = text[i];
@@ -74,11 +100,12 @@ TextLayout layout_text(std::u32string_view text, const FontMetrics& metrics, con
             continue;
         }
         if (is_ignored_control(c)) continue;
+        grow_line(i);
         float adv = 0.0f;
         if (c == U'\t') {
-            adv = finite_or_zero(advance(U' ')) * static_cast<float>(kTabWidth);
+            adv = finite_or_zero(advance(i, U' ')) * static_cast<float>(kTabWidth);
         } else {
-            adv = finite_or_zero(advance(c));
+            adv = finite_or_zero(advance(i, c));
             layout.glyphs.push_back({i, c, {pen, 0.0f}});
         }
         pen += adv + spacing;
@@ -87,12 +114,28 @@ TextLayout layout_text(std::u32string_view text, const FontMetrics& metrics, con
     end_line();
     lines.pop_back();
 
-    const float ascent = finite_or_zero(metrics.ascent);
-    const float descent = finite_or_zero(metrics.descent);
-    const float line_advance = ascent + descent + finite_or_zero(metrics.line_gap) + finite_or_zero(params.line_spacing);
+    const float spacing_y = finite_or_zero(params.line_spacing);
+    for (Line& line : lines) {
+        if (line.sized) continue;
+        line.ascent = finite_or_zero(metrics.ascent);
+        line.descent = finite_or_zero(metrics.descent);
+        line.gap = finite_or_zero(metrics.line_gap);
+    }
+    // 行ごとのベースライン (1 行目の上端が 0)。次の行 = 今の行の下 + 行間 + 次の行の上
+    std::vector<float> baselines(lines.size(), 0.0f);
+    float y = 0.0f;
+    for (std::size_t li = 0; li < lines.size(); ++li) {
+        if (li == 0) {
+            y = lines[0].ascent;
+        } else {
+            const Line& prev = lines[li - 1];
+            y += prev.descent + prev.gap + spacing_y + lines[li].ascent;
+        }
+        baselines[li] = y;
+    }
     layout.line_count = static_cast<int>(lines.size());
     for (const auto& line : lines) layout.width = std::max(layout.width, line.width);
-    layout.height = line_advance * static_cast<float>(lines.size() - 1) + ascent + descent;
+    layout.height = lines.empty() ? 0.0f : baselines.back() + lines.back().descent;
 
     // 外接矩形の中心を原点に置く
     const float top = -layout.height * 0.5f;
@@ -104,7 +147,7 @@ TextLayout layout_text(std::u32string_view text, const FontMetrics& metrics, con
         } else if (params.align == Align::Right) {
             x0 = layout.width * 0.5f - line.width;
         }
-        const float baseline = top + ascent + line_advance * static_cast<float>(li);
+        const float baseline = top + baselines[li];
         for (std::size_t g = line.first; g < line.last; ++g) {
             layout.glyphs[g].origin.x += x0;
             layout.glyphs[g].origin.y = baseline;

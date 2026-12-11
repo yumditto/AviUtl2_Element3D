@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <map>
+#include <numbers>
+#include <cmath>
 
 #include "scene3d/animation.hpp"
 #include "scene3d/frame.hpp"
@@ -460,4 +462,87 @@ TEST_CASE("エディタの文字アニメ: 登場・退場の動き方はキー�
     CHECK(p.custom_curve.front() == doctest::Approx(0.0f));
     CHECK(p.custom_curve.back() == doctest::Approx(1.0f));
     CHECK(p.custom_curve[128] == doctest::Approx(bounce_ease(BounceShape{}, 0.5f)));
+}
+
+TEST_CASE("エディタの文字アニメ: 弧に並べる") {
+    SquareSource src;
+    text3d::TextMeshParams mp;
+    mp.extrude.depth = 10.0f;
+    const std::u32string u = U"ABCDE";
+    const text3d::TextMesh mesh = text3d::build_text_mesh(u, src, mp);
+    REQUIRE(mesh.glyphs.size() == 5);
+    const text3d::Bounds& lb = mesh.letters_bounds;
+    const Vec3 c0 = (lb.min + lb.max) * 0.5f;
+    const float width = lb.max.x - lb.min.x;
+
+    text3d::ArcParams p;
+    CHECK(text3d::arc_at_rest(p));  // 曲げ 0
+    p.bend_deg = 180.0f;            // 半円、両端が奥へ
+    const float radius = width / std::numbers::pi_v<float>;
+    const Vec3 center = c0 + Vec3{0.0f, 0.0f, radius};
+    const std::vector<text3d::GlyphPose> poses = text3d::arc_glyph_poses(mesh, p);
+    REQUIRE(poses.size() == 5);
+    for (std::size_t i = 0; i < poses.size(); ++i) {
+        CAPTURE(i);
+        const Vec3 c = mesh.glyphs[i].center;
+        const Vec3 moved = c + poses[i].offset;
+        const Vec3 r = moved - center;
+        // 文字の中心は半径 R の円の上 (奥行きの中心が文字列の中心と同じなので)
+        CHECK(std::sqrt(r.x * r.x + r.z * r.z) == doctest::Approx(radius).epsilon(1e-3));
+        CHECK(moved.y == doctest::Approx(c.y));
+        // 弧の長さ = 元の横の位置 (曲げても文字の間隔は変わらない)
+        CHECK(std::atan2(r.x, -r.z) * radius == doctest::Approx(c.x - c0.x).epsilon(1e-3));
+    }
+    // 真ん中の文字は動かない・回らない
+    CHECK(poses[2].offset.x == doctest::Approx(0.0f).epsilon(1e-4));
+    CHECK(poses[2].linear.m[0][0] == doctest::Approx(1.0f));
+    // 右端は奥へ回り込み、向きも弧に沿う (X 軸が奥へ傾く)
+    CHECK(poses[4].offset.z > 0.0f);
+    CHECK((poses[4].linear * Vec3{1.0f, 0.0f, 0.0f}).z > 0.0f);
+    // 向き 90 = 下へ (虹の形): 両端が下 (+Y) へ
+    p.direction_deg = 90.0f;
+    const std::vector<text3d::GlyphPose> rainbow = text3d::arc_glyph_poses(mesh, p);
+    CHECK(rainbow[0].offset.y > 0.0f);
+    CHECK(rainbow[4].offset.y > 0.0f);
+    CHECK(rainbow[4].offset.z == doctest::Approx(0.0f).epsilon(1e-3));
+
+    // シーン: 保存して読み戻せて、曲げ・向き・送りにキーを打てる
+    Scene s;
+    TextAnimator a = make_text_animator(TextAnimKind::Arc, "textanim1");
+    a.bend = 270.0f;
+    a.bend_direction = 90.0f;
+    a.arc_rotate = 15.0f;
+    a.arc_align = false;
+    s.text_animators.push_back(a);
+    Scene back;
+    const LoadResult lr = parse_scene(write_scene(s), back);
+    REQUIRE(lr.ok);
+    CHECK(lr.warnings.empty());
+    REQUIRE(back.text_animators.size() == 1);
+    CHECK(back.text_animators[0].kind == TextAnimKind::Arc);
+    CHECK(back.text_animators[0].bend == doctest::Approx(270.0f));
+    CHECK(back.text_animators[0].bend_direction == doctest::Approx(90.0f));
+    CHECK(back.text_animators[0].arc_rotate == doctest::Approx(15.0f));
+    CHECK_FALSE(back.text_animators[0].arc_align);
+    const std::vector<std::string> props = list_properties(s);
+    CHECK(std::find(props.begin(), props.end(), "textanim1.bend") != props.end());
+    CHECK(std::find(props.begin(), props.end(), "textanim1.arc_rotate") != props.end());
+    CHECK(std::find(props.begin(), props.end(), "textanim1.position") == props.end());
+
+    // 時間で決めると弧の層になり、縁取りは文字ごと
+    TextLook look;
+    look.text.string = "ABCDE";
+    Scene shown = compose_text_scene(evaluate(s, 0.0), look);
+    apply_text_animators(s, 0.0, shown);
+    const Object* text = nullptr;
+    for (const Object& o : shown.objects) {
+        if (o.type == ObjectType::Text) text = &o;
+    }
+    REQUIRE(text);
+    REQUIRE(text->effects.anim.layers.size() == 1);
+    CHECK(text->effects.anim.layers[0].arc);
+    CHECK(text_anim_per_glyph(text->effects.anim));
+    CHECK_FALSE(text_anim_at_rest(text->effects.anim));
+    const text3d::AnimatedTextMesh moved = animate_text(mesh, u, text->effects.anim);
+    CHECK(moved.triangles.size() == text3d::concat_triangles(mesh).size());
 }

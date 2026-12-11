@@ -25,8 +25,11 @@ inline constexpr wchar_t kItemInternal[] = L"内部データ";
 struct InternalData {
     std::int32_t version = 1;
     std::uint32_t revision = 0;
-    std::uint32_t reserved[6] = {};
+    std::uint32_t flags = 0;  // kInternalFlag* (前は reserved[0]。古いデータでは 0)
+    std::uint32_t reserved[5] = {};
 };
+// 置いた直後の初期値 (カメラ制御の対象から外す) を一度だけかけた
+inline constexpr std::uint32_t kInternalFlagDefaultsApplied = 1u;
 
 struct PluginState {
     EDIT_HANDLE* edit = nullptr;

@@ -106,6 +106,9 @@ PropertyRef text_animator_property(TextAnimator& a, std::string_view name) {
     if (name == "start") return scalar_ref(a.start);
     if (name == "duration") return scalar_ref(a.duration);
     if (name == "overlap") return scalar_ref(a.overlap);
+    if (name == "bend") return scalar_ref(a.bend);
+    if (name == "bend_direction") return scalar_ref(a.bend_direction);
+    if (name == "arc_rotate") return scalar_ref(a.arc_rotate);
     return {};
 }
 
@@ -163,6 +166,10 @@ std::vector<std::string> list_properties(const Scene& scene) {
     for (const Light& l : scene.lights) add(l.id, {"color", "position", "direction", "intensity", "cone"});
     for (const Material& m : scene.materials) add(m.id, {"base_color", "emission", "metallic", "roughness"});
     for (const TextAnimator& a : scene.text_animators) {
+        if (a.kind == TextAnimKind::Arc) {
+            add(a.id, {"bend", "bend_direction", "arc_rotate", "pivot"});
+            continue;
+        }
         if (a.kind == TextAnimKind::Entrance) {
             add(a.id, {"start", "duration", "overlap"});
         } else {

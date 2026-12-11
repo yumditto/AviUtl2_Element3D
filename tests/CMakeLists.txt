@@ -19,6 +19,7 @@ add_executable(text3d_core_tests
   test_mesh.cpp
   test_outline.cpp
   test_preset_file.cpp
+  test_rich_text.cpp
   test_pbr.cpp
   test_shine.cpp
   test_supersample.cpp
