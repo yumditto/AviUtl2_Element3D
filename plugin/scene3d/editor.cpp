@@ -121,6 +121,11 @@ struct Editor {
     bool curve_open = false;  // 「イージングの曲線」の窓
     int curve_drag = -1;      // 曲線の窓でドラッグ中の点 (curve_point_pos の番号)
     std::string curve_anim;   // 曲線の窓で編集している文字アニメの id (空ならタイムラインで選んだキー)
+    // 曲線の窓の表示範囲 (Ctrl+ホイールで拡大したとき。拡大していなければ曲線に合わせて自動)
+    bool curve_zoomed = false;
+    float curve_x0 = 0.0f, curve_x1 = 1.0f, curve_y0 = -0.25f, curve_y1 = 1.25f;
+    ImVec2 curve_drag_from{0.0f, 0.0f};  // ドラッグを始めたときの点の位置 (Shift で縦か横に固定するため)
+    bool curve_hovered = false;          // 曲線の窓の上 (Alt を本体のメニューに渡さないため)
 
     // ダイアログの文字 (メディアオブジェクトが最後に描いた値)
     TextLook look;
@@ -2160,6 +2165,7 @@ void curve_changed(bool commit) {
 }
 
 void draw_curve_editor() {
+    g.curve_hovered = false;
     if (!g.curve_open) return;
     EaseCurve* target = curve_target();
     if (!target || !has_curve_shape(target->ease)) {
@@ -2170,7 +2176,9 @@ void draw_curve_editor() {
     EaseCurve& k = *target;
     const float dpi = ImGui::GetStyle().FontScaleDpi;
     ImGui::SetNextWindowSize(ImVec2(360.0f * dpi, 460.0f * dpi), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("イージングの曲線", &g.curve_open, ImGuiWindowFlags_NoCollapse)) {
+    if (!ImGui::Begin("イージングの曲線", &g.curve_open,
+                      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+        g.curve_hovered = false;
         ImGui::End();
         return;
     }
@@ -2235,9 +2243,8 @@ void draw_curve_editor() {
 
     // 反転したときは点も 180 度回して描く
     const auto flip = [&](ImVec2 p) { return k.reverse ? ImVec2(1.0f - p.x, 1.0f - p.y) : p; };
-    // 縦の範囲: 曲線とつまみが入るように (ドラッグ中は動かさない)
-    static float y_min = -0.25f, y_max = 1.25f;
-    if (g.curve_drag < 0) {
+    // 表示範囲: 拡大していなければ、曲線とつまみが入るように縦を決める (ドラッグ中は動かさない)
+    if (!g.curve_zoomed && g.curve_drag < 0) {
         float lo = -0.25f, hi = 1.25f;
         for (int i = 0; i <= 200; ++i) {
             const float v = apply_ease_curve(k, static_cast<float>(i) / 200.0f);
@@ -2253,38 +2260,99 @@ void draw_curve_editor() {
             if (k.reverse) lo = std::min(lo, -k.elastic.amplitude - 0.35f);
             else hi = std::max(hi, 1.0f + k.elastic.amplitude + 0.35f);
         }
-        y_min = std::max(lo, -3.0f);
-        y_max = std::min(hi, 4.0f);
+        g.curve_x0 = 0.0f;
+        g.curve_x1 = 1.0f;
+        g.curve_y0 = std::max(lo, -3.0f);
+        g.curve_y1 = std::min(hi, 4.0f);
     }
+    if (g.curve_zoomed) {
+        ImGui::SameLine();
+        if (ImGui::SmallButton("全体を表示")) g.curve_zoomed = false;
+    }
+    ImGui::TextDisabled("Ctrl+ホイール: 拡大縮小 / 中ドラッグ: 移動 / Shift: 縦か横だけ / Alt: グリッドに合わせる");
 
-    // グラフ: 横 = 時間 (0〜1)、縦 = 進み具合
+    // グラフ: 横 = 時間、縦 = 進み具合
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const ImVec2 size(std::max(avail.x, 100.0f), std::max(avail.y, 100.0f));
     const ImVec2 o = ImGui::GetCursorScreenPos();
-    ImGui::InvisibleButton("##curve", size, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+    ImGui::InvisibleButton("##curve", size,
+                           ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
     const bool hovered = ImGui::IsItemHovered();
-    const float pad = 14.0f * dpi;
-    const float gw = size.x - pad * 2.0f, gh = size.y - pad * 2.0f;
+    g.curve_hovered = hovered || ImGui::IsItemActive();
+    const float pad_l = 34.0f * dpi, pad = 14.0f * dpi;
+    const float gw = size.x - pad_l - pad, gh = size.y - pad * 2.0f;
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    // Ctrl+ホイール: カーソルの所を中心に拡大縮小。中ドラッグ: 移動
+    {
+        const ImGuiIO& io = ImGui::GetIO();
+        const float sx = (g.curve_x1 - g.curve_x0) / gw, sy = (g.curve_y1 - g.curve_y0) / gh;
+        if (hovered && io.KeyCtrl && io.MouseWheel != 0.0f) {
+            const float mx = g.curve_x0 + (mouse.x - o.x - pad_l) * sx;
+            const float my = g.curve_y1 - (mouse.y - o.y - pad) * sy;
+            const float f = std::pow(0.8f, io.MouseWheel);
+            const float w = std::clamp((g.curve_x1 - g.curve_x0) * f, 0.002f, 4.0f);
+            const float h = std::clamp((g.curve_y1 - g.curve_y0) * f, 0.002f, 8.0f);
+            const float rx = (mx - g.curve_x0) / (g.curve_x1 - g.curve_x0), ry = (my - g.curve_y0) / (g.curve_y1 - g.curve_y0);
+            g.curve_x0 = mx - rx * w;
+            g.curve_x1 = g.curve_x0 + w;
+            g.curve_y0 = my - ry * h;
+            g.curve_y1 = g.curve_y0 + h;
+            g.curve_zoomed = true;
+        }
+        if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Middle, 0.0f)) {
+            g.curve_x0 -= io.MouseDelta.x * sx;
+            g.curve_x1 -= io.MouseDelta.x * sx;
+            g.curve_y0 += io.MouseDelta.y * sy;
+            g.curve_y1 += io.MouseDelta.y * sy;
+            g.curve_zoomed = true;
+        }
+    }
+    const float x0 = g.curve_x0, x1 = g.curve_x1, y_min = g.curve_y0, y_max = g.curve_y1;
     const auto to_screen = [&](ImVec2 p) {
-        return ImVec2(o.x + pad + p.x * gw, o.y + pad + (y_max - p.y) / (y_max - y_min) * gh);
+        return ImVec2(o.x + pad_l + (p.x - x0) / (x1 - x0) * gw, o.y + pad + (y_max - p.y) / (y_max - y_min) * gh);
     };
     const auto from_screen = [&](ImVec2 q) {
-        return ImVec2((q.x - o.x - pad) / gw, y_max - (q.y - o.y - pad) / gh * (y_max - y_min));
+        return ImVec2(x0 + (q.x - o.x - pad_l) / gw * (x1 - x0), y_max - (q.y - o.y - pad) / gh * (y_max - y_min));
     };
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(o, ImVec2(o.x + size.x, o.y + size.y), IM_COL32(30, 30, 34, 255));
-    for (int i = 0; i <= 4; ++i) {
-        const float f = static_cast<float>(i) / 4.0f;
-        const ImU32 col = (i == 0 || i == 4) ? IM_COL32(110, 110, 110, 255) : IM_COL32(60, 60, 66, 255);
-        dl->AddLine(to_screen(ImVec2(f, y_min)), to_screen(ImVec2(f, y_max)), col);
+    dl->PushClipRect(ImVec2(o.x + pad_l, o.y + pad), ImVec2(o.x + pad_l + gw, o.y + pad + gh), true);
+    // グリッド: 見えている幅に合わせて間隔を細かくする (0.25 → 0.1 → 0.05 → …)。さらに 1/5 の細い線
+    const auto grid_step = [](float range) {
+        static const float kSteps[] = {0.25f, 0.1f, 0.05f, 0.025f, 0.01f, 0.005f, 0.0025f, 0.001f, 0.0005f};
+        for (const float st : kSteps) {
+            if (range / st >= 4.0f) return st;
+        }
+        return 0.0002f;
+    };
+    const float step_x = grid_step(x1 - x0), step_y = grid_step(y_max - y_min);
+    const float fine_x = step_x / 5.0f, fine_y = step_y / 5.0f;
+    const bool show_fine_x = fine_x / (x1 - x0) * gw >= 6.0f, show_fine_y = fine_y / (y_max - y_min) * gh >= 6.0f;
+    const auto grid_lines = [&](float lo, float hi, float st, bool vertical, ImU32 col, bool labels) {
+        for (float v = std::ceil(lo / st) * st; v <= hi; v += st) {
+            const bool edge = std::abs(v) < st * 1e-3f || std::abs(v - 1.0f) < st * 1e-3f;
+            const ImU32 c = labels && edge ? IM_COL32(120, 120, 120, 255) : col;
+            if (vertical) dl->AddLine(to_screen(ImVec2(v, y_min)), to_screen(ImVec2(v, y_max)), c);
+            else dl->AddLine(to_screen(ImVec2(x0, v)), to_screen(ImVec2(x1, v)), c);
+        }
+    };
+    if (show_fine_x) grid_lines(x0, x1, fine_x, true, IM_COL32(42, 42, 47, 255), false);
+    if (show_fine_y) grid_lines(y_min, y_max, fine_y, false, IM_COL32(42, 42, 47, 255), false);
+    grid_lines(x0, x1, step_x, true, IM_COL32(62, 62, 68, 255), true);
+    grid_lines(y_min, y_max, step_y, false, IM_COL32(62, 62, 68, 255), true);
+    dl->PopClipRect();
+    // 縦の目盛りの数字
+    for (float v = std::ceil(y_min / step_y) * step_y; v <= y_max; v += step_y) {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "%g", std::abs(v) < step_y * 1e-3f ? 0.0 : static_cast<double>(v));
+        const ImVec2 q = to_screen(ImVec2(x0, v));
+        dl->AddText(ImVec2(o.x + 2.0f * dpi, q.y - ImGui::GetFontSize() * 0.5f), IM_COL32(150, 150, 150, 255), buf);
     }
-    for (float v = std::ceil(y_min * 4.0f) / 4.0f; v <= y_max; v += 0.25f) {
-        const bool edge = std::abs(v) < 1e-4f || std::abs(v - 1.0f) < 1e-4f;
-        dl->AddLine(to_screen(ImVec2(0.0f, v)), to_screen(ImVec2(1.0f, v)),
-                    edge ? IM_COL32(110, 110, 110, 255) : IM_COL32(60, 60, 66, 255));
-    }
+    // Alt で合わせるグリッド (見えている細かい方)
+    const float snap_x = show_fine_x ? fine_x : step_x, snap_y = show_fine_y ? fine_y : step_y;
+    dl->PushClipRect(ImVec2(o.x + pad_l - 6.0f * dpi, o.y), ImVec2(o.x + size.x, o.y + size.y), true);
     // 曲線 (実際の計算で描く。Elastic・Bounce は細かく折れるので点を多めに)
-    const int steps = k.ease == Ease::Bezier ? 120 : 400;
+    const int steps = k.ease == Ease::Bezier ? 240 : 800;
     ImVec2 prev = to_screen(ImVec2(0.0f, 0.0f));
     for (int i = 1; i <= steps; ++i) {
         const float u = static_cast<float>(i) / static_cast<float>(steps);
@@ -2308,7 +2376,6 @@ void draw_curve_editor() {
     }
     // 点
     const int count = curve_point_count(k);
-    const ImVec2 mouse = ImGui::GetIO().MousePos;
     int hit = -1;
     float hit_d = 9.0f * dpi;
     for (int id = 0; id < count; ++id) {
@@ -2322,7 +2389,7 @@ void draw_curve_editor() {
     if (hit < 0 && k.ease == Ease::Elastic) {
         // 山の高さの線は、端でなくても線の上ならつかめる
         const float ly = to_screen(flip(curve_point_pos(k, 1))).y;
-        if (std::abs(mouse.y - ly) < 5.0f * dpi && mouse.x >= o.x + pad && mouse.x <= o.x + pad + gw) hit = 1;
+        if (std::abs(mouse.y - ly) < 5.0f * dpi && mouse.x >= o.x + pad_l && mouse.x <= o.x + pad_l + gw) hit = 1;
     }
     for (int id = 0; id < count; ++id) {
         const ImVec2 q = to_screen(flip(curve_point_pos(k, id)));
@@ -2338,11 +2405,27 @@ void draw_curve_editor() {
     }
     dl->AddCircleFilled(to_screen(ImVec2(0.0f, 0.0f)), 3.5f * dpi, IM_COL32(200, 200, 200, 255));
     dl->AddCircleFilled(to_screen(ImVec2(1.0f, 1.0f)), 3.5f * dpi, IM_COL32(200, 200, 200, 255));
+    dl->PopClipRect();
 
     // 操作
-    if (ImGui::IsItemActivated() && ImGui::IsMouseDown(ImGuiMouseButton_Left)) g.curve_drag = hit;
+    if (ImGui::IsItemActivated() && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        g.curve_drag = hit;
+        if (hit >= 0) g.curve_drag_from = flip(curve_point_pos(k, hit));
+    }
     if (g.curve_drag >= 0 && g.curve_drag < count && ImGui::IsItemActive() && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-        const ImVec2 p = flip(from_screen(mouse));
+        // 画面 (反転した後) の位置で決める: Alt でグリッドに合わせ、Shift で縦か横だけに動かす
+        ImVec2 q = from_screen(mouse);
+        const ImGuiIO& io = ImGui::GetIO();
+        if (io.KeyAlt) {
+            q.x = std::round(q.x / snap_x) * snap_x;
+            q.y = std::round(q.y / snap_y) * snap_y;
+        }
+        if (io.KeyShift) {
+            const ImVec2 a = to_screen(g.curve_drag_from), b = to_screen(q);
+            if (std::abs(b.x - a.x) >= std::abs(b.y - a.y)) q.y = g.curve_drag_from.y;
+            else q.x = g.curve_drag_from.x;
+        }
+        const ImVec2 p = flip(q);
         set_curve_point(k, g.curve_drag, p.x, p.y);
         curve_changed(false);
     }
@@ -2586,6 +2669,10 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
             if (GetFocus() != hwnd) SetFocus(hwnd);
             request_frame();
             break;
+        case WM_SYSCOMMAND:
+            // 曲線の窓で Alt (グリッドに合わせる) を使うので、本体のメニューを開かない
+            if ((wparam & 0xFFF0) == SC_KEYMENU && g.curve_hovered) return 0;
+            break;
         case WM_MOUSEMOVE:
         case WM_MOUSEWHEEL:
         case WM_LBUTTONUP:
@@ -2595,6 +2682,9 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
         case WM_KEYUP:
         case WM_SYSKEYDOWN:
         case WM_SYSKEYUP:
+            request_frame();
+            if (wparam == VK_MENU && g.curve_hovered) return 0;  // 本体のメニューに Alt を渡さない
+            break;
         case WM_CHAR:
         case WM_IME_COMPOSITION:
         case WM_IME_ENDCOMPOSITION:
