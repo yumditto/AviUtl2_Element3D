@@ -109,6 +109,9 @@ PropertyRef text_animator_property(TextAnimator& a, std::string_view name) {
     if (name == "bend") return scalar_ref(a.bend);
     if (name == "bend_direction") return scalar_ref(a.bend_direction);
     if (name == "arc_rotate") return scalar_ref(a.arc_rotate);
+    if (name == "wiggle_speed") return scalar_ref(a.wiggle_speed);
+    if (name == "wiggle_correlation") return scalar_ref(a.wiggle_correlation);
+    if (name == "wiggle_scale") return scalar_ref(a.wiggle_scale);
     return {};
 }
 
@@ -168,6 +171,10 @@ std::vector<std::string> list_properties(const Scene& scene) {
     for (const TextAnimator& a : scene.text_animators) {
         if (a.kind == TextAnimKind::Arc) {
             add(a.id, {"bend", "bend_direction", "arc_rotate", "pivot"});
+            continue;
+        }
+        if (a.kind == TextAnimKind::Wiggle) {
+            add(a.id, {"wiggle_speed", "wiggle_correlation", "position", "rotation", "wiggle_scale", "pivot"});
             continue;
         }
         if (a.kind == TextAnimKind::Entrance) {

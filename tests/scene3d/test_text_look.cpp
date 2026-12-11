@@ -546,3 +546,91 @@ TEST_CASE("エディタの文字アニメ: 弧に並べる") {
     const text3d::AnimatedTextMesh moved = animate_text(mesh, u, text->effects.anim);
     CHECK(moved.triangles.size() == text3d::concat_triangles(mesh).size());
 }
+
+TEST_CASE("エディタの文字アニメ: ゆらぎ") {
+    // なめらかな乱数: -1〜1、同じ引数なら同じ値、整数の時刻ごとの値をなめらかにつなぐ
+    float lo = 1.0f, hi = -1.0f;
+    for (int i = 0; i <= 2000; ++i) {
+        const double t = i * 0.01;
+        const float v = text3d::wiggle_noise(1u, 3u, 0u, t);
+        lo = std::min(lo, v);
+        hi = std::max(hi, v);
+        // 隣り合う時刻で大きく飛ばない
+        CHECK(std::abs(text3d::wiggle_noise(1u, 3u, 0u, t + 0.001) - v) < 0.02f);
+    }
+    CHECK(lo >= -1.0f);
+    CHECK(hi <= 1.0f);
+    CHECK(hi - lo > 1.0f);  // ちゃんと揺れる
+    CHECK(text3d::wiggle_noise(1u, 3u, 0u, 2.5) == text3d::wiggle_noise(1u, 3u, 0u, 2.5));
+    CHECK(text3d::wiggle_noise(1u, 3u, 0u, 2.5) != text3d::wiggle_noise(1u, 4u, 0u, 2.5));
+    CHECK(text3d::wiggle_noise(1u, 3u, 0u, 2.5) != text3d::wiggle_noise(2u, 3u, 0u, 2.5));
+
+    TextAnimator a = make_text_animator(TextAnimKind::Wiggle, "textanim1");
+    a.position = {10.0f, 0.0f, 0.0f};
+    a.rotation = {0.0f, 0.0f, 0.0f};
+    a.wiggle_scale = 0.0f;
+    // 揺れ幅の中に収まり、文字ごとに違い、0 の欄は揺れない
+    std::vector<text3d::AnimTransform> t = wiggle_transforms(a, 5, 1.3);
+    REQUIRE(t.size() == 5);
+    for (const auto& tr : t) {
+        CHECK(std::abs(tr.position.x) <= 10.0f);
+        CHECK(tr.position.y == 0.0f);
+        CHECK(tr.rotation_deg.z == 0.0f);
+        CHECK(tr.scale.x == 1.0f);
+    }
+    CHECK(t[0].position.x != t[1].position.x);
+    // そろい具合 100% なら全部同じ
+    a.wiggle_correlation = 100.0f;
+    t = wiggle_transforms(a, 5, 1.3);
+    for (const auto& tr : t) CHECK(tr.position.x == doctest::Approx(t[0].position.x));
+    // 揺れ / 秒 0 なら時間で変わらない
+    a.wiggle_correlation = 0.0f;
+    a.wiggle_speed = 0.0f;
+    CHECK(wiggle_transforms(a, 1, 0.0)[0].position.x == wiggle_transforms(a, 1, 5.0)[0].position.x);
+    // 揺れ幅 0 なら動かない (元の形のまま描ける)
+    TextAnimator still = make_text_animator(TextAnimKind::Wiggle, "textanim1");
+    still.position = {};
+    still.rotation = {};
+
+    // シーン: 保存して読み戻せて、揺れ幅などにキーを打てる
+    Scene s;
+    a.wiggle_speed = 3.0f;
+    a.wiggle_correlation = 25.0f;
+    a.wiggle_scale = 12.0f;
+    s.text_animators.push_back(a);
+    Scene back;
+    const LoadResult lr = parse_scene(write_scene(s), back);
+    REQUIRE(lr.ok);
+    CHECK(lr.warnings.empty());
+    REQUIRE(back.text_animators.size() == 1);
+    CHECK(back.text_animators[0].kind == TextAnimKind::Wiggle);
+    CHECK(back.text_animators[0].wiggle_speed == doctest::Approx(3.0f));
+    CHECK(back.text_animators[0].wiggle_correlation == doctest::Approx(25.0f));
+    CHECK(back.text_animators[0].wiggle_scale == doctest::Approx(12.0f));
+    const std::vector<std::string> props = list_properties(s);
+    CHECK(std::find(props.begin(), props.end(), "textanim1.wiggle_speed") != props.end());
+    CHECK(std::find(props.begin(), props.end(), "textanim1.position") != props.end());
+    CHECK(std::find(props.begin(), props.end(), "textanim1.opacity") == props.end());
+
+    // 時間で決めると単位ごとの変形の層になり、時間で変わる
+    TextLook look;
+    look.text.string = "ABCDE";
+    const auto layer_at = [&](const Scene& sc, double time) {
+        Scene shown = compose_text_scene(evaluate(sc, time), look);
+        apply_text_animators(sc, time, shown);
+        for (const Object& o : shown.objects) {
+            if (o.type == ObjectType::Text) return o.effects.anim;
+        }
+        return TextAnimation{};
+    };
+    const TextAnimation a0 = layer_at(s, 0.4);
+    const TextAnimation a1 = layer_at(s, 0.9);
+    REQUIRE(a0.layers.size() == 1);
+    CHECK(a0.layers[0].by_rank.size() == 5);
+    CHECK_FALSE(text_anim_at_rest(a0));
+    CHECK(text_anim_per_glyph(a0));
+    CHECK(text_anim_key(a0) != text_anim_key(a1));
+    Scene s_still;
+    s_still.text_animators.push_back(still);
+    CHECK(text_anim_at_rest(layer_at(s_still, 0.4)));
+}

@@ -586,4 +586,35 @@ AnimatedTextMesh pose_text_mesh_layered(const TextMesh& mesh, const std::vector<
     return out;
 }
 
+
+namespace {
+std::uint32_t wiggle_hash(std::uint32_t seed, std::uint32_t index, std::uint32_t channel, std::int64_t cell) {
+    std::uint64_t h = 0x9E3779B97F4A7C15ull ^ (static_cast<std::uint64_t>(seed) * 0xBF58476D1CE4E5B9ull);
+    const auto mix = [&](std::uint64_t v) {
+        h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+        h ^= h >> 31;
+        h *= 0x94D049BB133111EBull;
+        h ^= h >> 29;
+    };
+    mix(index);
+    mix(channel);
+    mix(static_cast<std::uint64_t>(cell));
+    return static_cast<std::uint32_t>(h >> 32);
+}
+float wiggle_cell_value(std::uint32_t seed, std::uint32_t index, std::uint32_t channel, std::int64_t cell) {
+    return static_cast<float>(wiggle_hash(seed, index, channel, cell)) / 4294967295.0f * 2.0f - 1.0f;
+}
+}  // namespace
+
+float wiggle_noise(std::uint32_t seed, std::uint32_t index, std::uint32_t channel, double t) {
+    if (!std::isfinite(t)) t = 0.0;
+    const double fl = std::floor(t);
+    const auto cell = static_cast<std::int64_t>(fl);
+    const double f = t - fl;
+    const double u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);  // 5 次のつなぎ (端で速さも 0)
+    const float a = wiggle_cell_value(seed, index, channel, cell);
+    const float b = wiggle_cell_value(seed, index, channel, cell + 1);
+    return a + (b - a) * static_cast<float>(u);
+}
+
 }  // namespace text3d
