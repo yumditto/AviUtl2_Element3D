@@ -116,7 +116,7 @@ TEST_CASE("シーン: 文字を置かないシーン") {
 
 TEST_CASE("シーン: 設計たたき台の例を読める") {
     const char* text = R"({
-  "format": 1,
+  "format": 2,
   "settings": { "width": 1920, "height": 1080, "fps": 60, "duration": 5.0 },
   "materials": [ { "id": "m_gold", "preset": "gold", "roughness": 0.25 } ],
   "objects": [
@@ -157,7 +157,7 @@ TEST_CASE("シーン: 版の確認") {
     LoadResult r = parse_scene(R"({"objects": []})", s);
     CHECK_FALSE(r.ok);
     CHECK(r.error.find("format") != std::string::npos);
-    r = parse_scene(R"({"format": 2})", s);
+    r = parse_scene(R"({"format": 3})", s);
     CHECK_FALSE(r.ok);
     CHECK(r.error.find("新しい版") != std::string::npos);
     r = parse_scene(R"({"format": 0})", s);
@@ -175,7 +175,7 @@ TEST_CASE("シーン: 版の確認") {
 TEST_CASE("シーン: 知らない項目・型の違いは警告して読み進める") {
     Scene s;
     const LoadResult r = parse_scene(R"({
-      "format": 1, "future": 1,
+      "format": 2, "future": 1,
       "objects": [ { "id": "o1", "type": "text", "glow": 3,
                      "text": { "size": "大きい", "align": "justify" },
                      "transform": { "position": [1, 2] } },
@@ -264,16 +264,65 @@ TEST_CASE("シーン: 中身の矛盾を見つける") {
     CHECK(has_warning(r, "nobody"));
 }
 
-TEST_CASE("シーン: 使われていない id を作る") {
-    const Scene s = make_default_scene(Settings{});
+TEST_CASE("シーン: 新しい id は使い回さない (消しても次の番号)") {
+    Scene s = make_default_scene(Settings{});
     CHECK(make_unique_id(s, "o") == "o2");
-    CHECK(make_unique_id(s, "c") == "c2");
-    CHECK(make_unique_id(s, "l") == "l1");
+    CHECK(make_unique_id(s, "c") == "c3");  // 番号は種類をまたいで進む
+    const std::string l = make_unique_id(s, "l");
+    CHECK(l == "l4");
+    // 作って消しても、同じ id は出てこない
+    Light light;
+    light.id = l;
+    s.lights.push_back(light);
+    s.lights.clear();
+    CHECK(make_unique_id(s, "l") == "l5");
+    // 番号は保存して読み戻せる
+    Scene back;
+    REQUIRE(parse_scene(write_scene(s), back).ok);
+    CHECK(back.next_id == s.next_id);
+    CHECK(make_unique_id(back, "l") == "l6");
+}
+
+TEST_CASE("シーン: オブジェクトを消すと子は親なしになり、キーと結び付けも消える") {
+    Scene s = make_default_scene(Settings{});
+    Object group;
+    group.id = make_unique_id(s, "o");
+    group.type = ObjectType::Empty;
+    s.objects.push_back(group);
+    Object child;
+    child.id = make_unique_id(s, "o");
+    child.type = ObjectType::Empty;
+    child.parent = group.id;
+    s.objects.push_back(child);
+    Track t;
+    t.target = group.id + ".position";
+    s.animation.push_back(t);
+    Track other;
+    other.target = child.id + ".position";
+    s.animation.push_back(other);
+    Control c;
+    c.id = make_unique_id(s, "k");
+    c.bindings.push_back(ControlBinding{group.id + ".rotation", 1, 1.0f, 0.0f});
+    c.bindings.push_back(ControlBinding{child.id + ".rotation", 1, 1.0f, 0.0f});
+    s.controls.push_back(c);
+
+    CHECK(remove_object(s, group.id));
+    CHECK_FALSE(remove_object(s, group.id));
+    CHECK(find_object(s, group.id) == nullptr);
+    REQUIRE(find_object(s, child.id) != nullptr);
+    CHECK(find_object(s, child.id)->parent.empty());
+    REQUIRE(s.animation.size() == 1);
+    CHECK(s.animation[0].target == child.id + ".position");
+    REQUIRE(s.controls[0].bindings.size() == 1);
+    CHECK(s.controls[0].bindings[0].target == child.id + ".rotation");
+    CHECK(validate(s).empty());
+    // 消した番号は戻らない
+    CHECK(make_unique_id(s, "o") != group.id);
 }
 
 TEST_CASE("シーン: 1 行に詰めて書いても読み戻せる") {
     Scene s = make_default_stage(Settings{});
-    s.environment.file = "C:\\画像\\studio.hdr";
+    s.environment.file = make_asset_path("C:\\画像\\studio.hdr", "");
     s.effects.bloom.intensity = 0.5f;
     const std::string line = write_scene_compact(s);
     CHECK(line.find('\n') == std::string::npos);
@@ -354,4 +403,101 @@ TEST_CASE("アニメ: すき間の陰り・影・ピントの値もキーを打�
     CHECK(at.effects.shadow.opacity == doctest::Approx(0.5f));
     CHECK(at.effects.shadow.color.y == doctest::Approx(0.25f));
     CHECK(at.cameras[0].focus_range == doctest::Approx(20.0f));
+}
+
+TEST_CASE("シーン: 版 1 → 2 の読み替え") {
+    // 版 1: 既定のシーンの文字 (o1) が残っていた (描かれていなかった)。版 2 では消し、そのキーと親子も外す
+    const char* v1 = R"({
+      "format": 1,
+      "materials": [ { "id": "m1", "preset": "gold" } ],
+      "objects": [
+        { "id": "o1", "type": "text", "text": { "string": "3D" }, "materials": { "front": "m1" } },
+        { "id": "e7", "type": "empty", "parent": "o1" }
+      ],
+      "cameras": [ { "id": "c1" } ],
+      "animation": [
+        { "target": "o1.position", "keys": [ { "t": 0, "v": [0, 0, 0] } ] },
+        { "target": "c1.fov", "keys": [ { "t": 0, "v": 40 } ] }
+      ],
+      "environment": { "preset": "studio", "file": "D:\\素材\\sky.hdr" }
+    })";
+    Scene s;
+    const LoadResult r = parse_scene(v1, s);
+    REQUIRE_MESSAGE(r.ok, r.error);
+    CHECK(r.warnings.empty());
+    REQUIRE(s.objects.size() == 1);
+    CHECK(s.objects[0].id == "e7");
+    CHECK(s.objects[0].parent.empty());
+    REQUIRE(s.animation.size() == 1);
+    CHECK(s.animation[0].target == "c1.fov");
+    CHECK(s.materials.size() == 1);  // 質感は残す
+    // 環境の画像: 文字列 1 つ → 絶対パスとして持つ
+    CHECK(s.environment.file.path == "D:\\素材\\sky.hdr");
+    CHECK(s.environment.file.absolute == "D:\\素材\\sky.hdr");
+    // 次の id は今ある番号より大きい
+    CHECK(s.next_id == 8);
+    // 書くと版 2
+    const std::string out = write_scene(s);
+    CHECK(out.find("\"format\": 2") != std::string::npos);
+    Scene back;
+    REQUIRE(parse_scene(out, back).ok);
+    CHECK(write_scene(back) == out);
+}
+
+TEST_CASE("シーン: 版 2 ではエディタで足した文字とダイアログの文字の項目を残す") {
+    Scene s = make_default_stage(Settings{});
+    Object slot;
+    slot.id = kTextObjectId;
+    slot.type = ObjectType::Text;
+    slot.name = "見出し";
+    slot.text.string = "ダイアログの文字";  // 文字と位置はダイアログが持つので書かない
+    slot.transform.position = {10.0f, 0.0f, 0.0f};
+    s.objects.push_back(slot);
+    Object added;
+    added.id = make_unique_id(s, "o");
+    added.type = ObjectType::Text;
+    added.text.string = "サブ";
+    s.objects.push_back(added);
+    Scene back;
+    const LoadResult r = parse_scene(write_scene(s), back);
+    REQUIRE_MESSAGE(r.ok, r.error);
+    REQUIRE(back.objects.size() == 2);
+    CHECK(back.objects[0].id == kTextObjectId);
+    CHECK(back.objects[0].name == "見出し");
+    CHECK(back.objects[0].text.string.empty());
+    CHECK(back.objects[0].transform.position.x == 0.0f);
+    CHECK(write_scene(s).find("ダイアログの文字") == std::string::npos);
+    CHECK(back.objects[1].text.string == "サブ");
+}
+
+TEST_CASE("外部ファイルのパス: プロジェクトからの相対で持ち、絶対パスを予備にする") {
+    CHECK(is_absolute_path("C:\\a\\b.hdr"));
+    CHECK(is_absolute_path("c:/a/b.hdr"));
+    CHECK(is_absolute_path("\\\\server\\share\\x.glb"));
+    CHECK_FALSE(is_absolute_path("素材\\x.glb"));
+    CHECK(normalize_path("C:/a/./b/../c.hdr") == "C:\\a\\c.hdr");
+    CHECK(parent_directory("C:\\作品\\動画.aup2") == "C:\\作品");
+    CHECK(relative_path("C:\\作品", "C:\\作品\\素材\\空.hdr") == "素材\\空.hdr");
+    CHECK(relative_path("C:\\作品\\今回", "c:\\作品\\共通\\空.hdr") == "..\\共通\\空.hdr");  // ドライブの大小は区別しない
+    CHECK(relative_path("C:\\作品", "D:\\素材\\空.hdr").empty());  // ドライブが違えば相対にできない
+
+    const AssetPath a = make_asset_path("C:\\作品\\素材\\空.hdr", "C:\\作品\\動画.aup2");
+    CHECK(a.path == "素材\\空.hdr");
+    CHECK(a.absolute == "C:\\作品\\素材\\空.hdr");
+    // プロジェクトをフォルダごと移すと、相対の方で見つかる。元の場所は予備
+    const std::vector<std::string> moved = asset_candidates(a, "E:\\移した\\動画.aup2");
+    REQUIRE(moved.size() == 2);
+    CHECK(moved[0] == "E:\\移した\\素材\\空.hdr");
+    CHECK(moved[1] == "C:\\作品\\素材\\空.hdr");
+    // まだ保存していないプロジェクト: 絶対パスのまま
+    const AssetPath unsaved = make_asset_path("D:\\素材\\空.hdr", "");
+    CHECK(unsaved.path == "D:\\素材\\空.hdr");
+    CHECK(asset_candidates(unsaved, "").size() == 1);
+    CHECK(asset_file_name(a) == "空.hdr");
+    // シーンに書いて読み戻せる
+    Scene s = make_default_stage(Settings{});
+    s.environment.file = a;
+    Scene back;
+    REQUIRE(parse_scene(write_scene(s), back).ok);
+    CHECK(back.environment.file == a);
 }

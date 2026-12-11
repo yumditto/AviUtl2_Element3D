@@ -1,5 +1,6 @@
 #include "scene3d/scene.hpp"
 
+#include <algorithm>
 #include <set>
 #include <string>
 
@@ -141,6 +142,7 @@ Scene make_default_scene(const Settings& settings) {
     cam.name = "カメラ";
     s.cameras.push_back(cam);
     s.active_camera = cam.id;
+    s.next_id = 2;
     return s;
 }
 
@@ -152,10 +154,11 @@ Scene make_default_stage(const Settings& settings) {
     cam.name = "カメラ";
     s.cameras.push_back(cam);
     s.active_camera = cam.id;
+    s.next_id = 2;
     return s;
 }
 
-std::string make_unique_id(const Scene& scene, std::string_view prefix) {
+std::string make_unique_id(Scene& scene, std::string_view prefix) {
     std::set<std::string> used;
     for (const auto& m : scene.materials) used.insert(m.id);
     for (const auto& o : scene.objects) used.insert(o.id);
@@ -163,10 +166,28 @@ std::string make_unique_id(const Scene& scene, std::string_view prefix) {
     for (const auto& l : scene.lights) used.insert(l.id);
     for (const auto& c : scene.controls) used.insert(c.id);
     for (const auto& a : scene.text_animators) used.insert(a.id);
-    for (int n = 1;; ++n) {
+    for (std::uint32_t n = std::max<std::uint32_t>(scene.next_id, 1u);; ++n) {
         std::string id = std::string(prefix) + std::to_string(n);
-        if (!used.count(id)) return id;
+        if (!used.count(id)) {
+            scene.next_id = n + 1;
+            return id;
+        }
     }
+}
+
+bool remove_object(Scene& scene, std::string_view id) {
+    const auto it = std::find_if(scene.objects.begin(), scene.objects.end(), [&](const Object& o) { return o.id == id; });
+    if (it == scene.objects.end()) return false;
+    scene.objects.erase(it);
+    for (Object& o : scene.objects) {
+        if (o.parent == id) o.parent.clear();
+    }
+    const auto owned = [&](const std::string& target) { return std::string_view(target).substr(0, target.find('.')) == id; };
+    std::erase_if(scene.animation, [&](const Track& t) { return owned(t.target); });
+    for (Control& c : scene.controls) {
+        std::erase_if(c.bindings, [&](const ControlBinding& b) { return owned(b.target); });
+    }
+    return true;
 }
 
 std::vector<std::string> validate(const Scene& scene) {

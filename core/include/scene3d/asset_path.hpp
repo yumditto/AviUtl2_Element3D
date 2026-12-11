@@ -1,0 +1,41 @@
+#pragma once
+// シーンが使う外部ファイル (環境の画像・読み込むモデルなど) のパス。
+// プロジェクトファイルの場所からの相対で持ち、プロジェクトのフォルダごと別の PC に移しても見つかるようにする。
+// 予備に、最後に選んだときの絶対パスも持つ (相対で見つからなければこちらを探す)。
+// パスは UTF-8。区切りは \ と / のどちらも受け付け、書くときは \ にそろえる (Windows のパス)
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace scene3d {
+
+struct AssetPath {
+    std::string path;      // プロジェクトファイルのフォルダからの相対 (相対にできなければ絶対)
+    std::string absolute;  // 最後に選んだときの絶対パス (予備)
+    bool empty() const { return path.empty() && absolute.empty(); }
+    bool operator==(const AssetPath&) const = default;
+};
+
+// "C:\..." "C:/..." "\\server\..." "\..." "/..." を絶対とみなす
+bool is_absolute_path(std::string_view path);
+
+// "." と ".." をたどり、区切りを \ にそろえる (".." が頭を越える分は残す)
+std::string normalize_path(std::string_view path);
+
+// path のあるフォルダ (最後の区切りより前)。区切りが無ければ空
+std::string parent_directory(std::string_view path);
+
+// from_dir から target (どちらも絶対) への相対パス。ドライブ (やサーバー) が違うなど相対にできなければ空。
+// 大文字・小文字は ASCII だけ区別しない (Windows と同じ)
+std::string relative_path(std::string_view from_dir, std::string_view target);
+
+// 選んだファイル (絶対パス) を、プロジェクトファイル (空ならまだ保存していない) から見たパスにする
+AssetPath make_asset_path(std::string_view absolute, std::string_view project_file);
+
+// ファイルを探す順: プロジェクトからの相対 → path が絶対ならそれ → 予備の絶対パス (重なりは除く)
+std::vector<std::string> asset_candidates(const AssetPath& asset, std::string_view project_file);
+
+// 画面に出す名前 (ファイル名だけ)
+std::string asset_file_name(const AssetPath& asset);
+
+}  // namespace scene3d
