@@ -15,6 +15,7 @@
 // 時間 → progress の変換 (開始のずれ・長さ) はプラグイン側で行う。
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string_view>
 #include <vector>
 
@@ -155,5 +156,34 @@ struct AnimatedTextMesh {
 
 AnimatedTextMesh animate_text_mesh_layered(const TextMesh& mesh, std::u32string_view text, const TextAnimParams& params,
                                            float progress);
+
+//---------------------------------------------------------------------
+//	重ね掛けとディレイ (3Dシーンで追加)
+//---------------------------------------------------------------------
+// 文字ごとの変形 (mesh.glyphs と同じ並び)。単位「全体」は文字列 (縁取りを除く) の中心で回す
+std::vector<GlyphPose> text_glyph_poses(const TextMesh& mesh, std::u32string_view text, const TextAnimParams& params,
+                                        float progress);
+
+// ディレイ: キーで作った動き (transform_at) を、単位の順番 rank ごとに rank * delay 秒遅らせてかける
+struct DelayAnimParams {
+    AnimUnit unit = AnimUnit::CharactersExcludingSpaces;
+    AnimOrder order = AnimOrder::Forward;
+    std::uint32_t seed = 1;
+    float delay = 0.05f;  // 1 単位ごとの遅れ (秒)。負なら後ろの単位ほど先に動く
+};
+// transform_at(t) は時刻 t の変形 (そのままかける。拡大率・不透明度も値そのもの)
+std::vector<GlyphPose> delay_glyph_poses(const TextMesh& mesh, std::u32string_view text, const DelayAnimParams& params,
+                                         double time, const std::function<AnimTransform(double)>& transform_at);
+
+// 単位の順番 rank ごとの変形 (transform_of_rank(rank)、そのままかける) の文字ごとの変形
+std::vector<GlyphPose> ranked_glyph_poses(const TextMesh& mesh, std::u32string_view text, AnimUnit unit, AnimOrder order,
+                                          std::uint32_t seed, const std::function<AnimTransform(int)>& transform_of_rank);
+
+// first をかけたあとに then をかける変形。不透明度は掛け算
+GlyphPose compose_glyph_pose(const GlyphPose& first, const GlyphPose& then);
+
+// 変形 (mesh.glyphs と同じ並び) をかけた描く並び。whole_unit なら、つながった縁取りも poses[0] で動かす
+// (単位がすべて「全体」のとき。どの文字も同じ変形)。poses の数が文字の数と違えば元の形
+AnimatedTextMesh pose_text_mesh_layered(const TextMesh& mesh, const std::vector<GlyphPose>& poses, bool whole_unit);
 
 }  // namespace text3d

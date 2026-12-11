@@ -193,3 +193,67 @@ TEST_CASE("アニメ: 中継点のあるベジェ曲線") {
     k.ease = Ease::Linear;
     CHECK(apply_key_ease(k, 0.5f) == doctest::Approx(0.5f));
 }
+
+TEST_CASE("アニメ: Elastic は最初の山が 1 + 振れ幅で、揺れながら 1 で止まる") {
+    ElasticShape e;
+    e.peak = 0.2f;
+    e.decay = 0.3f;
+    e.amplitude = 0.6f;
+    CHECK(elastic_ease(e, 0.0f) == doctest::Approx(0.0f));
+    CHECK(elastic_ease(e, 1.0f) == doctest::Approx(1.0f));
+    CHECK(elastic_ease(e, 0.2f) == doctest::Approx(1.6f).epsilon(1e-4));
+    // 山のあとの谷 (半周期後) は 1 より下
+    CHECK(elastic_ease(e, 0.4f) < 1.0f);
+    // 途切れない (細かく見ても大きく跳ばない)
+    float prev = 0.0f, max_jump = 0.0f;
+    for (int i = 1; i <= 2000; ++i) {
+        const float v = elastic_ease(e, static_cast<float>(i) / 2000.0f);
+        max_jump = std::max(max_jump, std::abs(v - prev));
+        prev = v;
+    }
+    CHECK(max_jump < 0.02f);
+    // 減り方を強くすると、山の後の揺れが小さい
+    ElasticShape strong = e;
+    strong.decay = 1.0f;
+    CHECK(std::abs(elastic_ease(strong, 0.6f) - 1.0f) < std::abs(elastic_ease(e, 0.6f) - 1.0f));
+}
+
+TEST_CASE("アニメ: Bounce は 1 回目の谷が指定した点になり、1 を超えない") {
+    BounceShape b;
+    b.x = 0.55f;
+    b.y = 0.75f;
+    CHECK(bounce_ease(b, 0.0f) == doctest::Approx(0.0f));
+    CHECK(bounce_ease(b, 1.0f) == doctest::Approx(1.0f));
+    CHECK(bounce_ease(b, 0.55f) == doctest::Approx(0.75f).epsilon(1e-3));
+    for (int i = 0; i <= 1000; ++i) CHECK(bounce_ease(b, static_cast<float>(i) / 1000.0f) <= 1.0f + 1e-5f);
+    // 谷を左へ寄せると跳ねる回数が増える (1 に触れる回数を数える)
+    const auto touches = [](const BounceShape& s) {
+        int n = 0;
+        float a = 0.0f, c = bounce_ease(s, 0.0005f);
+        for (int i = 2; i <= 20000; ++i) {
+            const float v = bounce_ease(s, static_cast<float>(i) * 0.0005f);
+            if (c > a && c >= v && c > 0.999f) ++n;  // 1 に届いた山
+            a = c;
+            c = v;
+        }
+        return n;
+    };
+    BounceShape fast = b;
+    fast.x = 0.3f;
+    CHECK(touches(fast) > touches(b));
+}
+
+TEST_CASE("アニメ: 反転はグラフを 180 度回す") {
+    EaseCurve c;
+    c.ease = Ease::Elastic;
+    EaseCurve r = c;
+    r.reverse = true;
+    for (float t : {0.0f, 0.1f, 0.33f, 0.7f, 1.0f}) {
+        CAPTURE(t);
+        CHECK(apply_ease_curve(r, t) == doctest::Approx(1.0f - apply_ease_curve(c, 1.0f - t)));
+    }
+    // キーでも同じ (キーは EaseCurve を持つ)
+    Key k{0.0, {0.0f}, Ease::Bounce};
+    k.reverse = true;
+    CHECK(apply_key_ease(k, 0.25f) == doctest::Approx(1.0f - bounce_ease(BounceShape{}, 0.75f)));
+}

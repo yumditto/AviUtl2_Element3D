@@ -96,6 +96,19 @@ PropertyRef effects_property(Effects& fx, std::string_view name) {
     return {};
 }
 
+PropertyRef text_animator_property(TextAnimator& a, std::string_view name) {
+    if (name == "position") return vec3_ref(a.position);
+    if (name == "rotation") return vec3_ref(a.rotation);
+    if (name == "scale") return scalar_ref(a.scale);
+    if (name == "opacity") return scalar_ref(a.opacity);
+    if (name == "pivot") return vec3_ref(a.pivot);
+    if (name == "delay") return scalar_ref(a.delay);
+    if (name == "start") return scalar_ref(a.start);
+    if (name == "duration") return scalar_ref(a.duration);
+    if (name == "overlap") return scalar_ref(a.overlap);
+    return {};
+}
+
 }  // namespace
 
 PropertyRef find_property(Scene& scene, std::string_view target) {
@@ -120,6 +133,9 @@ PropertyRef find_property(Scene& scene, std::string_view target) {
     }
     for (Material& m : scene.materials) {
         if (m.id == id) return material_property(m, name);
+    }
+    for (TextAnimator& a : scene.text_animators) {
+        if (a.id == id) return text_animator_property(a, name);
     }
     return {};
 }
@@ -146,6 +162,14 @@ std::vector<std::string> list_properties(const Scene& scene) {
     for (const Camera& c : scene.cameras) add(c.id, {"position", "target", "fov", "roll", "focus", "aperture", "focus_range", "focus_falloff"});
     for (const Light& l : scene.lights) add(l.id, {"color", "position", "direction", "intensity", "cone"});
     for (const Material& m : scene.materials) add(m.id, {"base_color", "emission", "metallic", "roughness"});
+    for (const TextAnimator& a : scene.text_animators) {
+        if (a.kind == TextAnimKind::Entrance) {
+            add(a.id, {"start", "duration", "overlap"});
+        } else {
+            add(a.id, {"delay"});
+        }
+        add(a.id, {"position", "rotation", "scale", "opacity", "pivot"});
+    }
     for (const Object& o : scene.objects) {
         add(o.id, {"position", "rotation", "scale"});
         if (o.type != ObjectType::Text) continue;
@@ -219,6 +243,8 @@ float apply_ease(Ease ease, float t, const std::array<float, 4>& bezier) {
             return t < 0.5f ? (std::pow(2.0f * t, 2.0f) * ((c2 + 1.0f) * 2.0f * t - c2)) / 2.0f
                             : (std::pow(2.0f * t - 2.0f, 2.0f) * ((c2 + 1.0f) * (t * 2.0f - 2.0f) + c2) + 2.0f) / 2.0f;
         case Ease::Bezier: return cubic_bezier(bezier[0], bezier[1], bezier[2], bezier[3], t);
+        case Ease::Elastic: return elastic_ease(ElasticShape{}, t);
+        case Ease::Bounce: return bounce_ease(BounceShape{}, t);
         case Ease::Count: break;
     }
     return t;
@@ -269,9 +295,77 @@ float bezier_curve(const std::array<float, 4>& ends, std::span<const CurvePoint>
     return bezier_segment(p.x, p.y, x1, p.out_y, x2, q.in_y, q.x, q.y, t);
 }
 
-float apply_key_ease(const Key& key, float t) {
-    if (key.ease == Ease::Bezier && !key.curve.empty()) return bezier_curve(key.bezier, key.curve, t);
-    return apply_ease(key.ease, t, key.bezier);
+namespace {
+// ばねの揺れ (山から測った時間 u)。山で傾き 0 から始まり、半周期 half ごとに振れ幅が q 倍になる
+float elastic_tail(float a, float half, float k, float u) {
+    const float w = std::numbers::pi_v<float> / half;
+    return 1.0f + a * std::exp(-k * u) * (std::cos(w * u) + k / w * std::sin(w * u));
+}
+}  // namespace
+
+float elastic_ease(const ElasticShape& shape, float t) {
+    if (!std::isfinite(t) || t <= 0.0f) return 0.0f;
+    if (t >= 1.0f) return 1.0f;
+    const float peak = std::clamp(std::isfinite(shape.peak) ? shape.peak : 0.15f, kElasticPeakMin, kElasticPeakMax);
+    const float decay = std::clamp(std::isfinite(shape.decay) ? shape.decay : 0.4f, 0.0f, 1.0f);
+    const float a = std::clamp(std::isfinite(shape.amplitude) ? shape.amplitude : 0.5f, 0.0f, kElasticAmplitudeMax);
+    // 山まで: 0 から 1 + a へ (山で傾き 0)
+    if (t < peak) return (1.0f + a) * std::sin(std::numbers::pi_v<float> * 0.5f * t / peak);
+    // 山から: 揺れながら 1 へ。半周期は山までの時間と同じ。半周期ごとに 0.86 倍 (decay 0) 〜 0.12 倍 (decay 1)
+    const float half = peak;
+    const float k = (0.15f + 2.0f * decay) / half;
+    const float u = t - peak;
+    // 1 で 1 ちょうどになるよう、残りのずれを山から 1 までに少しずつ引く
+    const float rest = elastic_tail(a, half, k, 1.0f - peak) - 1.0f;
+    const float s = u / (1.0f - peak);
+    return elastic_tail(a, half, k, u) - rest * s * s;
+}
+
+float bounce_ease(const BounceShape& shape, float t) {
+    if (!std::isfinite(t) || t <= 0.0f) return 0.0f;
+    if (t >= 1.0f) return 1.0f;
+    const float vx = std::clamp(std::isfinite(shape.x) ? shape.x : 0.55f, 0.05f, 0.98f);
+    const float vy = std::clamp(std::isfinite(shape.y) ? shape.y : 0.75f, 0.02f, 0.99f);
+    // 落ちる (0 → 1) のに t1、高さ h の跳ねは上がり下がりで 2 × t1 × √h。1 回目の谷が (vx, vy) になる t1
+    const float h1 = 1.0f - vy;
+    const float s1 = std::sqrt(h1);
+    const float t1 = vx / (1.0f + s1);
+    // 跳ねるたびに高さが r 倍 (√r = e)。全部の時間 t1 × (1 + 2√h1 / (1 - e)) が 1 になる e
+    float e = 1.0f - 2.0f * s1 * t1 / std::max(1.0f - t1, 1e-4f);
+    e = std::clamp(e, 0.0f, 0.95f);
+    const float total = t1 * (1.0f + 2.0f * s1 / (1.0f - e));  // e を収めたときは 1 にならないので時間を合わせる
+    float u = t * total;
+    if (u < t1) return (u / t1) * (u / t1);
+    u -= t1;
+    float h = h1;
+    for (int n = 0; n < 64 && h > 1e-5f; ++n) {
+        const float half = t1 * std::sqrt(h);
+        if (u < 2.0f * half) {
+            const float x = (u - half) / t1;
+            return 1.0f - h + x * x;
+        }
+        u -= 2.0f * half;
+        h *= e * e;
+    }
+    return 1.0f;
+}
+
+float apply_ease_curve(const EaseCurve& c, float t) {
+    if (!std::isfinite(t)) t = 0.0f;
+    t = std::clamp(t, 0.0f, 1.0f);
+    const auto base = [&](float x) {
+        switch (c.ease) {
+            case Ease::Bezier:
+                if (!c.curve.empty()) return bezier_curve(c.bezier, c.curve, x);
+                break;
+            case Ease::Elastic: return elastic_ease(c.elastic, x);
+            case Ease::Bounce: return bounce_ease(c.bounce, x);
+            default: break;
+        }
+        return apply_ease(c.ease, x, c.bezier);
+    };
+    if (c.reverse && c.ease != Ease::Hold) return 1.0f - base(1.0f - t);
+    return base(t);
 }
 
 bool sample_track(const Track& track, double time, std::vector<float>& out) {

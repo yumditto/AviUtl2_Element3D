@@ -26,6 +26,13 @@ constexpr std::array<std::string_view, 3> kBevelSidesNames = {"none", "front", "
 constexpr std::array<std::string_view, 3> kBevelQualityNames = {"standard", "high", "highest"};
 constexpr std::array<std::string_view, 3> kJoinNames = {"round", "miter", "square"};
 constexpr std::array<std::string_view, 3> kLightNames = {"directional", "point", "spot"};
+constexpr std::array<std::string_view, 2> kTextAnimKindNames = {"entrance", "delay"};
+constexpr std::array<std::string_view, 5> kAnimUnitNames = {"characters", "charactersExcludingSpaces", "words", "lines",
+                                                             "whole"};
+constexpr std::array<std::string_view, 5> kAnimOrderNames = {"forward", "reverse", "random", "centerOut", "outsideIn"};
+constexpr std::array<std::string_view, 2> kAnimDirectionNames = {"in", "out"};
+constexpr std::array<std::string_view, 8> kAnimEasingNames = {"linear", "easeIn", "easeOut", "easeInOut",
+                                                              "backOut", "elasticOut", "bounceOut", "custom"};
 static_assert(kBevelNames.size() == static_cast<std::size_t>(text3d::kBevelProfileCount));
 static_assert(kBevelQualityNames.size() == static_cast<std::size_t>(text3d::BevelQuality::Count));
 constexpr std::array<std::string_view, 2> kBevelNotchNames = {"round", "sharp"};
@@ -266,6 +273,93 @@ Light read_light(const json::Value& v, const std::string& path, std::vector<std:
     return l;
 }
 
+// 動き方 (キーと文字アニメの登場・退場で共通)
+void read_ease_curve(Reader& r, EaseCurve& c) {
+    if (const json::Value* e = r.get("ease")) {
+        if (const std::optional<Ease> ease = ease_from_name(e->as_string())) c.ease = *ease;
+        else r.warn(r.at("ease") + " の「" + e->as_string() + "」は知らないイージングです (直線にします)");
+    }
+    if (const json::Value* b = r.get("bezier")) {
+        const json::Array& a = b->as_array();
+        if (a.size() == 4) {
+            for (std::size_t i = 0; i < 4; ++i) c.bezier[i] = static_cast<float>(a[i].as_number(c.bezier[i]));
+        } else {
+            r.warn(r.at("bezier") + " は数 4 つの配列ではありません");
+        }
+    }
+    // ベジェ曲線の中継点: [[x, y, 入るハンドルの x, y, 出るハンドルの x, y, 分離 (0/1)], ...]
+    if (const json::Value* cv = r.get("curve")) {
+        for (const json::Value& e : cv->as_array()) {
+            const json::Array& a = e.as_array();
+            if (a.size() < 6) {
+                r.warn(r.at("curve") + " の中継点は数 6〜7 個の配列です (読み飛ばします)");
+                continue;
+            }
+            CurvePoint p;
+            float* dst[6] = {&p.x, &p.y, &p.in_x, &p.in_y, &p.out_x, &p.out_y};
+            bool ok = true;
+            for (std::size_t i = 0; i < 6; ++i) {
+                const double d = a[i].as_number(std::nan(""));
+                ok = ok && std::isfinite(d);
+                *dst[i] = static_cast<float>(d);
+            }
+            if (a.size() > 6) p.split = a[6].as_number(0.0) != 0.0 || a[6].as_bool(false);
+            if (ok) c.curve.push_back(p);
+        }
+        std::stable_sort(c.curve.begin(), c.curve.end(), [](const CurvePoint& p1, const CurvePoint& p2) { return p1.x < p2.x; });
+    }
+    r.read("reverse", c.reverse);
+    if (const json::Value* e = r.get("elastic")) {
+        Reader er(*e, r.at("elastic"), r.warnings());
+        er.read("peak", c.elastic.peak);
+        er.read("decay", c.elastic.decay);
+        er.read("amplitude", c.elastic.amplitude);
+    }
+    if (const json::Value* b = r.get("bounce")) {
+        Reader br(*b, r.at("bounce"), r.warnings());
+        br.read("x", c.bounce.x);
+        br.read("y", c.bounce.y);
+    }
+}
+
+TextAnimator read_text_animator(const json::Value& v, const std::string& path, std::vector<std::string>& w) {
+    TextAnimator a;
+    Reader r(v, path, w);
+    r.read_enum("kind", kTextAnimKindNames, a.kind);
+    a = make_text_animator(a.kind, "");
+    r.read("id", a.id);
+    r.read("name", a.name);
+    r.read("enabled", a.enabled);
+    r.read_enum("unit", kAnimUnitNames, a.unit);
+    r.read_enum("order", kAnimOrderNames, a.order);
+    r.read("seed", a.seed);
+    r.read_enum("direction", kAnimDirectionNames, a.direction);
+    r.read("start", a.start);
+    r.read("duration", a.duration);
+    r.read("overlap", a.overlap);
+    read_ease_curve(r, a.curve);
+    // 前の形式 (12/10 の試作): "easing" = ダイアログの文字アニメと同じ名前
+    text3d::Easing legacy = text3d::Easing::Custom;
+    r.read_enum("easing", kAnimEasingNames, legacy);
+    switch (legacy) {
+        case text3d::Easing::Linear: a.curve.ease = Ease::Linear; break;
+        case text3d::Easing::EaseIn: a.curve.ease = Ease::InCubic; break;
+        case text3d::Easing::EaseOut: a.curve.ease = Ease::OutCubic; break;
+        case text3d::Easing::EaseInOut: a.curve.ease = Ease::InOutCubic; break;
+        case text3d::Easing::BackOut: a.curve.ease = Ease::OutBack; break;
+        case text3d::Easing::ElasticOut: a.curve.ease = Ease::Elastic; break;
+        case text3d::Easing::BounceOut: a.curve.ease = Ease::Bounce; break;
+        case text3d::Easing::Custom: break;
+    }
+    r.read("delay", a.delay);
+    r.read("position", a.position);
+    r.read("rotation", a.rotation);
+    r.read("scale", a.scale);
+    r.read("opacity", a.opacity);
+    r.read("pivot", a.pivot);
+    return a;
+}
+
 RenderQuality read_quality(const json::Value& v, const std::string& path, std::vector<std::string>& w, RenderQuality q) {
     Reader r(v, path, w);
     r.read("msaa", q.msaa);
@@ -291,39 +385,7 @@ Track read_track(const json::Value& v, const std::string& path, std::vector<std:
                 }
             }
         }
-        if (const json::Value* e = kr.get("ease")) {
-            if (const std::optional<Ease> ease = ease_from_name(e->as_string())) k.ease = *ease;
-            else kr.warn(kr.at("ease") + " の「" + e->as_string() + "」は知らないイージングです (直線にします)");
-        }
-        if (const json::Value* b = kr.get("bezier")) {
-            const json::Array& a = b->as_array();
-            if (a.size() == 4) {
-                for (std::size_t i = 0; i < 4; ++i) k.bezier[i] = static_cast<float>(a[i].as_number(k.bezier[i]));
-            } else {
-                kr.warn(kr.at("bezier") + " は数 4 つの配列ではありません");
-            }
-        }
-        // ベジェ曲線の中継点: [[x, y, 入るハンドルの x, y, 出るハンドルの x, y, 分離 (0/1)], ...]
-        if (const json::Value* c = kr.get("curve")) {
-            for (const json::Value& e : c->as_array()) {
-                const json::Array& a = e.as_array();
-                if (a.size() < 6) {
-                    kr.warn(kr.at("curve") + " の中継点は数 6〜7 個の配列です (読み飛ばします)");
-                    continue;
-                }
-                CurvePoint p;
-                float* dst[6] = {&p.x, &p.y, &p.in_x, &p.in_y, &p.out_x, &p.out_y};
-                bool ok = true;
-                for (std::size_t i = 0; i < 6; ++i) {
-                    const double d = a[i].as_number(std::nan(""));
-                    ok = ok && std::isfinite(d);
-                    *dst[i] = static_cast<float>(d);
-                }
-                if (a.size() > 6) p.split = a[6].as_number(0.0) != 0.0 || a[6].as_bool(false);
-                if (ok) k.curve.push_back(p);
-            }
-            std::stable_sort(k.curve.begin(), k.curve.end(), [](const CurvePoint& p1, const CurvePoint& p2) { return p1.x < p2.x; });
-        }
+        read_ease_curve(kr, k);
         if (!std::isfinite(k.t) || k.v.empty()) {
             kr.warn(kpath + " は時間か値が無いので読み飛ばします");
             return;
@@ -357,6 +419,35 @@ Control read_control(const json::Value& v, const std::string& path, std::vector<
 //---------------------------------------------------------------------
 //	書く
 //---------------------------------------------------------------------
+void write_ease_curve(json::Value& v, const EaseCurve& c) {
+    v.set("ease", ease_name(c.ease));
+    if (c.ease == Ease::Bezier) {
+        v.set("bezier", json::Array{json::Value(c.bezier[0]), json::Value(c.bezier[1]), json::Value(c.bezier[2]),
+                                     json::Value(c.bezier[3])});
+        if (!c.curve.empty()) {
+            json::Value& curve = v.set("curve", json::Array{});
+            for (const CurvePoint& p : c.curve) {
+                curve.push(json::Array{json::Value(p.x), json::Value(p.y), json::Value(p.in_x), json::Value(p.in_y),
+                                       json::Value(p.out_x), json::Value(p.out_y), json::Value(p.split ? 1 : 0)});
+            }
+        }
+    }
+    if (c.reverse) v.set("reverse", true);
+    if (c.ease == Ease::Elastic) {
+        json::Value e;
+        e.set("peak", c.elastic.peak);
+        e.set("decay", c.elastic.decay);
+        e.set("amplitude", c.elastic.amplitude);
+        v.set("elastic", std::move(e));
+    }
+    if (c.ease == Ease::Bounce) {
+        json::Value b;
+        b.set("x", c.bounce.x);
+        b.set("y", c.bounce.y);
+        v.set("bounce", std::move(b));
+    }
+}
+
 json::Value vec3(const Vec3& v) { return json::Array{json::Value(v.x), json::Value(v.y), json::Value(v.z)}; }
 
 json::Value transform_json(const Transform& t) {
@@ -455,6 +546,13 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
         }
         each(r, "animation", [&](const json::Value& v, const std::string& p) { s.animation.push_back(read_track(v, p, w)); });
         each(r, "controls", [&](const json::Value& v, const std::string& p) { s.controls.push_back(read_control(v, p, w)); });
+        each(r, "text_animators", [&](const json::Value& v, const std::string& p) {
+            if (static_cast<int>(s.text_animators.size()) < kMaxTextAnimators) {
+                s.text_animators.push_back(read_text_animator(v, p, w));
+            } else {
+                w.push_back(p + " は文字アニメの上限 (" + std::to_string(kMaxTextAnimators) + " つ) を超えています (読み飛ばします)");
+            }
+        });
     }
     for (std::string& problem : validate(s)) w.push_back(std::move(problem));
     out = std::move(s);
@@ -622,18 +720,7 @@ json::Value scene_to_json(const Scene& s) {
             kv.set("t", k.t);
             json::Value& val = kv.set("v", json::Array{});
             for (const float f : k.v) val.push(f);
-            kv.set("ease", ease_name(k.ease));
-            if (k.ease == Ease::Bezier) {
-                kv.set("bezier", json::Array{json::Value(k.bezier[0]), json::Value(k.bezier[1]), json::Value(k.bezier[2]),
-                                             json::Value(k.bezier[3])});
-                if (!k.curve.empty()) {
-                    json::Value& curve = kv.set("curve", json::Array{});
-                    for (const CurvePoint& p : k.curve) {
-                        curve.push(json::Array{json::Value(p.x), json::Value(p.y), json::Value(p.in_x), json::Value(p.in_y),
-                                               json::Value(p.out_x), json::Value(p.out_y), json::Value(p.split ? 1 : 0)});
-                    }
-                }
-            }
+            write_ease_curve(kv, k);
             keys.push(std::move(kv));
         }
         animation.push(std::move(v));
@@ -656,6 +743,34 @@ json::Value scene_to_json(const Scene& s) {
             bindings.push(std::move(bv));
         }
         controls.push(std::move(v));
+    }
+    if (!s.text_animators.empty()) {  // 無ければ書かない (前の版のシーンデータと同じ中身になるように)
+        json::Value& anims = root.set("text_animators", json::Array{});
+        for (const TextAnimator& a : s.text_animators) {
+            json::Value v;
+            v.set("id", a.id);
+            v.set("name", a.name);
+            v.set("enabled", a.enabled);
+            v.set("kind", name_of(kTextAnimKindNames, a.kind));
+            v.set("unit", name_of(kAnimUnitNames, a.unit));
+            v.set("order", name_of(kAnimOrderNames, a.order));
+            v.set("seed", a.seed);
+            if (a.kind == TextAnimKind::Entrance) {
+                v.set("direction", name_of(kAnimDirectionNames, a.direction));
+                v.set("start", a.start);
+                v.set("duration", a.duration);
+                v.set("overlap", a.overlap);
+                write_ease_curve(v, a.curve);
+            } else {
+                v.set("delay", a.delay);
+            }
+            v.set("position", vec3(a.position));
+            v.set("rotation", vec3(a.rotation));
+            v.set("scale", a.scale);
+            v.set("opacity", a.opacity);
+            v.set("pivot", vec3(a.pivot));
+            anims.push(std::move(v));
+        }
     }
     return root;
 }

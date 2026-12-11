@@ -8,9 +8,11 @@
 // 中身 (質感・オブジェクト・カメラ・ライト・コントロール) にはすべて変わらない id を振る。
 // アニメーションやコントロールは "<id>.<プロパティ>" で指すので、名前を変えても切れない。
 #include <array>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "text3d/bevel.hpp"
@@ -22,6 +24,7 @@
 #include "text3d/shine.hpp"
 #include "text3d/side_groove.hpp"
 #include "text3d/surface_pattern.hpp"
+#include "text3d/text_animator.hpp"
 #include "text3d/text_glow.hpp"
 #include "text3d/pbr.hpp"
 
@@ -102,6 +105,32 @@ struct FaceMaterialIds {
 
 // 文字の質感の効果 (text3d の部品の値をそのまま持つ)。今は本体のダイアログの文字だけが使う (シーンの JSON には書かない)。
 // 描くときは、最初に見える文字のものを画面全体の効果として使う (描画の部品が 1 組しか持てないため)
+// エディタの文字アニメ 1 つ分を、その時間で決めたもの (重ね掛けの 1 段)
+struct TextAnimLayer {
+    bool delay = false;  // false: 登場・退場 (params と progress)、true: ディレイ (by_rank)
+    text3d::TextAnimParams params;
+    float progress = 1.0f;
+    text3d::DelayAnimParams delay_params;
+    // ディレイ: 順番 rank の単位の変形 (その単位の時刻の値)。足りない順番は変形なし
+    std::vector<text3d::AnimTransform> by_rank;
+};
+
+// 文字アニメ (text3d の text_animator)。毎フレーム決める (シーンの JSON には書かない)
+struct TextAnimation {
+    bool enabled = false;  // ダイアログの文字アニメを使う (形: 単位が「全体」以外なら縁取りを文字ごとに作る)
+    bool active = false;   // この時間に動かす (enabled で、時間が 0 でない)
+    text3d::TextAnimParams params;
+    float progress = 1.0f;  // 全体の進み具合 0〜1 (params.direction の向き)
+    // エディタの文字アニメ (シーンの text_animators を、その時間で決めたもの)。ダイアログのものの後に上から順にかける
+    std::vector<TextAnimLayer> layers;
+};
+
+// 縁取りを文字ごとに作るか (どれかの文字アニメの単位が「全体」以外)
+bool text_anim_per_glyph(const TextAnimation& a);
+
+// 動き終わり (登場の最後・退場の前) や動かさないときは元の形のまま描ける
+bool text_anim_at_rest(const TextAnimation& a);
+
 struct TextEffects {
     text3d::ColorGradient gradient;  // 文字のグラデーション
     std::array<text3d::ColorGradient, text3d::kEffectBorderLayers> border_gradients{};  // 縁取り 1〜4 のグラデーション
@@ -112,6 +141,7 @@ struct TextEffects {
     std::array<text3d::SideGrooveInlay, text3d::kEffectBorderLayers + 1> inlays{};
     text3d::ShineParams shine;           // シャイン (strength 0 ならなし)。position はその時間の位置
     text3d::SurfacePatterns patterns{};  // 傷や模様 (type None ならなし)
+    TextAnimation anim;                  // 文字アニメ (文字ごとに動かす)
 };
 
 struct Object {
@@ -226,8 +256,28 @@ enum class Ease {
     InBack,
     OutBack,
     InOutBack,
-    Bezier,  // ベジェ曲線 (CSS の cubic-bezier と同じ。bezier = {x1, y1, x2, y2})
+    Bezier,   // ベジェ曲線 (CSS の cubic-bezier と同じ。bezier = {x1, y1, x2, y2})
+    Elastic,  // ばねのように行き過ぎて揺れながら止まる (形は EaseCurve::elastic)
+    Bounce,   // 跳ねて止まる (形は EaseCurve::bounce)
     Count,
+};
+
+// Elastic の形。進み具合のグラフ (横 = 時間 0〜1、縦 = 進み具合) で:
+//   peak = 最初の山の時刻 (小さいほど速く細かく揺れる)、decay = 揺れの減り方 (0 = ゆっくり〜1 = すぐ止まる)、
+//   amplitude = 最初の山が 1 を超える分 (山の高さは 1 + amplitude)
+struct ElasticShape {
+    float peak = 0.15f;
+    float decay = 0.4f;
+    float amplitude = 0.5f;
+};
+inline constexpr float kElasticPeakMin = 0.03f, kElasticPeakMax = 0.9f;
+inline constexpr float kElasticAmplitudeMax = 1.5f;
+
+// Bounce の形: 1 回目に跳ねたときの谷 (x = 時刻、y = 高さ)。谷を左へ寄せるほど跳ねる回数が増え、
+// 下げるほど高く跳ねる
+struct BounceShape {
+    float x = 0.55f;
+    float y = 0.75f;
 };
 
 // ベジェ曲線の中継点。進み具合のグラフ (横 = 時間 0〜1、縦 = 進み具合) の上の点と、その前後のハンドル (絶対位置)。
@@ -239,13 +289,30 @@ struct CurvePoint {
     bool split = false;
 };
 
-struct Key {
-    double t = 0.0;          // シーン時間 (秒)
-    std::vector<float> v;    // 値 (プロパティの次元数)
+// 動き方 (イージング)。キーフレーム (そのキーから次のキーまで) と文字アニメの登場・退場で共通
+struct EaseCurve {
     Ease ease = Ease::Linear;
     // ベジェ曲線: (0,0) から出るハンドル (x1, y1) と (1,1) に入るハンドル (x2, y2)。CSS の cubic-bezier と同じ
     std::array<float, 4> bezier{0.25f, 0.1f, 0.25f, 1.0f};
     std::vector<CurvePoint> curve;  // ベジェ曲線の中継点 (x の小さい順)。空なら 1 本の曲線
+    // 反転: グラフを 180 度回した形にする (進み具合 = 1 - f(1 - t))。減速の形 ⇄ 加速の形
+    bool reverse = false;
+    ElasticShape elastic;
+    BounceShape bounce;
+};
+
+struct Key : EaseCurve {
+    double t = 0.0;          // シーン時間 (秒)
+    std::vector<float> v;    // 値 (プロパティの次元数)
+
+    Key() = default;
+    Key(double time, std::vector<float> value, Ease e = Ease::Linear, std::array<float, 4> bz = {0.25f, 0.1f, 0.25f, 1.0f},
+        std::vector<CurvePoint> mids = {})
+        : t(time), v(std::move(value)) {
+        ease = e;
+        bezier = bz;
+        curve = std::move(mids);
+    }
 };
 
 // 1 つのプロパティのキーフレーム。target = "<id>.<プロパティ>" (animation.hpp の find_property)
@@ -272,6 +339,47 @@ struct Control {
     std::vector<ControlBinding> bindings;
 };
 
+// エディタの文字アニメ (シーンに置く。値に ◇ でキーを打てる)。上から順に重ねてかける
+enum class TextAnimKind : std::uint8_t {
+    Entrance = 0,  // 登場・退場: 始まり〜長さの間に「変形した状態 ↔ 元の位置」へ 1 単位ずつ
+    Delay = 1,     // ディレイ: キーで作った変形を、1 単位ごとに delay 秒遅らせてかける
+};
+inline constexpr int kMaxTextAnimators = 4;
+
+// 文字アニメ (登場・退場) の動き方の既定 (減速)
+inline EaseCurve default_text_anim_curve() {
+    EaseCurve c;
+    c.ease = Ease::OutQuad;
+    return c;
+}
+
+struct TextAnimator {
+    std::string id;    // "textanim1" など (キーの target の前半)
+    std::string name;
+    bool enabled = true;
+    TextAnimKind kind = TextAnimKind::Delay;
+    text3d::AnimUnit unit = text3d::AnimUnit::CharactersExcludingSpaces;
+    text3d::AnimOrder order = text3d::AnimOrder::Forward;
+    int seed = 1;
+    // 登場・退場
+    text3d::AnimDirection direction = text3d::AnimDirection::In;
+    float start = 0.0f;     // 動き始め (シーン時間、秒)
+    float duration = 1.0f;  // 長さ (秒)
+    float overlap = 60.0f;  // 重なり (%)
+    EaseCurve curve = default_text_anim_curve();  // 動き方 (キーのイージングと同じ選び方)
+    // ディレイ
+    float delay = 0.05f;  // 1 単位ごとの遅れ (秒)
+    // 変形 (登場・退場: 動き始め/終わりの状態、ディレイ: そのままかける値)。キーを打てる
+    Vec3 position{0.0f, 0.0f, 0.0f};
+    Vec3 rotation{0.0f, 0.0f, 0.0f};  // 度
+    float scale = 100.0f;    // %
+    float opacity = 100.0f;  // %
+    Vec3 pivot{0.0f, 0.0f, 0.0f};
+};
+
+// 種類ごとの既定値 (登場・退場はダイアログの文字アニメと同じ: 奥から Y 軸に回りながら大きくなって出る)
+TextAnimator make_text_animator(TextAnimKind kind, std::string id);
+
 struct Scene {
     Settings settings;
     std::vector<Material> materials;
@@ -284,6 +392,7 @@ struct Scene {
     RenderSettings render;
     std::vector<Track> animation;
     std::vector<Control> controls;
+    std::vector<TextAnimator> text_animators;  // 文字アニメ (最大 kMaxTextAnimators)
 };
 
 // 名前と enum の対応 (シーンファイルに書く名前)

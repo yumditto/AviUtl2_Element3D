@@ -3,6 +3,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <string_view>
+
+#include "scene3d/animation.hpp"
+#include "scene3d/shape.hpp"
 
 namespace scene3d {
 
@@ -174,7 +178,41 @@ TextEffects make_text_effects(const TextLook& look) {
         p.angle_deg = finite_or(pl.angle, 0.0f);
         p.color = pl.color;
     }
+    // 文字アニメ (時間は resolve_text_anim で決めたもの)
+    const TextAnimLook& al = look.anim;
+    if (al.enabled) {
+        TextAnimation& a = e.anim;
+        a.enabled = true;
+        text3d::TextAnimParams& ap = a.params;
+        ap.unit = static_cast<text3d::AnimUnit>(std::clamp(static_cast<int>(al.unit), 0, 4));
+        ap.order = static_cast<text3d::AnimOrder>(std::clamp(static_cast<int>(al.order), 0, 4));
+        ap.easing = static_cast<text3d::Easing>(std::clamp(static_cast<int>(al.easing), 0, 7));
+        ap.overlap = std::clamp(finite_or(al.overlap, 0.6f), 0.0f, 1.0f);
+        ap.seed = std::max<std::uint32_t>(al.seed, 1u);
+        const text3d::AnimTransform& t = al.transform;
+        const auto fin3 = [](Vec3 v, float d) { return Vec3{finite_or(v.x, d), finite_or(v.y, d), finite_or(v.z, d)}; };
+        ap.transform.position = fin3(t.position, 0.0f);
+        ap.transform.rotation_deg = fin3(t.rotation_deg, 0.0f);
+        const Vec3 sc = fin3(t.scale, 1.0f);
+        ap.transform.scale = {std::max(sc.x, 0.0f), std::max(sc.y, 0.0f), std::max(sc.z, 0.0f)};
+        ap.transform.opacity = std::clamp(finite_or(t.opacity, 1.0f), 0.0f, 1.0f);
+        ap.transform.pivot = fin3(t.pivot, 0.0f);
+        if (ap.easing == text3d::Easing::Custom) ap.custom_curve = al.custom_curve;
+        ap.direction = al.direction;
+        a.active = al.active;
+        a.progress = std::clamp(finite_or(al.progress, 1.0f), 0.0f, 1.0f);
+    }
     return e;
+}
+
+void resolve_text_anim(TextLook& look, double object_time, double total_time) {
+    TextAnimLook& a = look.anim;
+    a.active = false;
+    a.direction = text3d::AnimDirection::In;
+    a.progress = 1.0f;
+    if (!a.enabled || !std::isfinite(object_time) || !std::isfinite(total_time)) return;
+    a.active = text3d::anim_progress_from_time(finite_or(a.duration, 0.0f), finite_or(a.timing, 0.0f), object_time,
+                                               total_time, a.direction, a.progress);
 }
 
 void resolve_shine_time(TextLook& look, double object_time) {
@@ -183,9 +221,53 @@ void resolve_shine_time(TextLook& look, double object_time) {
     s.position = text3d::shine_auto_position(object_time, finite_or(s.delay, 0.0f), finite_or(s.interval, 0.0f), s.duration);
 }
 
+namespace {
+void append_transform_key(std::string& out, const text3d::AnimTransform& t) {
+    char buf[320];
+    std::snprintf(buf, sizeof(buf), "%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g;", static_cast<double>(t.position.x),
+                  static_cast<double>(t.position.y), static_cast<double>(t.position.z), static_cast<double>(t.rotation_deg.x),
+                  static_cast<double>(t.rotation_deg.y), static_cast<double>(t.rotation_deg.z), static_cast<double>(t.scale.x),
+                  static_cast<double>(t.scale.y), static_cast<double>(t.scale.z), static_cast<double>(t.opacity),
+                  static_cast<double>(t.pivot.x), static_cast<double>(t.pivot.y), static_cast<double>(t.pivot.z));
+    out += buf;
+}
+void append_range_key(std::string& out, const text3d::TextAnimParams& ap, float progress, bool active) {
+    char buf[200];
+    std::snprintf(buf, sizeof(buf), "a%d,%d,%d,%d,%d,%d,%g,%u,%g;", active ? 1 : 0, static_cast<int>(ap.unit),
+                  static_cast<int>(ap.order), static_cast<int>(ap.direction), static_cast<int>(ap.easing),
+                  static_cast<int>(ap.custom_curve.size()), static_cast<double>(ap.overlap), ap.seed,
+                  static_cast<double>(progress));
+    out += buf;
+    append_transform_key(out, ap.transform);
+    for (float c : ap.custom_curve) {
+        std::snprintf(buf, sizeof(buf), "%g,", static_cast<double>(c));
+        out += buf;
+    }
+}
+}  // namespace
+
+std::string text_anim_key(const TextAnimation& a) {
+    std::string out;
+    if (a.enabled) append_range_key(out, a.params, a.progress, a.active);
+    for (const TextAnimLayer& l : a.layers) {
+        if (!l.delay) {
+            out += "L";
+            append_range_key(out, l.params, l.progress, true);
+            continue;
+        }
+        char buf[120];
+        const text3d::DelayAnimParams& d = l.delay_params;
+        std::snprintf(buf, sizeof(buf), "D%d,%d,%u,%g,%zu;", static_cast<int>(d.unit), static_cast<int>(d.order), d.seed,
+                      static_cast<double>(d.delay), l.by_rank.size());
+        out += buf;
+        for (const text3d::AnimTransform& t : l.by_rank) append_transform_key(out, t);
+    }
+    return out;
+}
+
 std::string text_effects_key(const TextEffects& e) {
     std::string out;
-    char buf[160];
+    char buf[320];
     const auto gradient = [&](const text3d::ColorGradient& g) {
         std::snprintf(buf, sizeof(buf), "g%d,%d,%g,%d,%d,%u;", g.enabled ? 1 : 0, g.count, static_cast<double>(g.angle_deg),
                       static_cast<int>(g.blend), static_cast<int>(g.range), g.slot_mask);
@@ -230,6 +312,8 @@ std::string text_effects_key(const TextEffects& e) {
                       static_cast<double>(p.color.x), static_cast<double>(p.color.y), static_cast<double>(p.color.z));
         out += buf;
     }
+    // 文字アニメ (動かしている間は進み具合が毎フレーム変わる)
+    out += text_anim_key(e.anim);
     return out;
 }
 
@@ -240,6 +324,115 @@ Scene compose_text_scene(const Scene& stage, const TextLook& look) {
     s.objects.push_back(make_text_object(look));
     for (Material& m : make_text_materials(look)) s.materials.push_back(std::move(m));
     return s;
+}
+
+namespace {
+text3d::AnimTransform animator_transform(const TextAnimator& a) {
+    text3d::AnimTransform t;
+    t.position = a.position;
+    t.rotation_deg = a.rotation;
+    const float sc = std::max(finite_or(a.scale, 100.0f), 0.0f) / 100.0f;
+    t.scale = {sc, sc, sc};
+    t.opacity = std::clamp(finite_or(a.opacity, 100.0f), 0.0f, 100.0f) / 100.0f;
+    t.pivot = a.pivot;
+    return t;
+}
+}  // namespace
+
+void apply_text_animators(const Scene& base, double time, Scene& shown) {
+    if (shown.text_animators.empty()) return;
+    for (Object& o : shown.objects) {
+        if (o.type != ObjectType::Text) continue;
+        std::vector<TextAnimLayer>& layers = o.effects.anim.layers;
+        layers.clear();
+        const std::size_t letters = utf8_to_utf32(o.text.string).size();
+        int count = 0;
+        for (const TextAnimator& a : shown.text_animators) {
+            if (count++ >= kMaxTextAnimators) break;
+            if (!a.enabled) continue;
+            TextAnimLayer l;
+            const auto unit = static_cast<text3d::AnimUnit>(std::clamp(static_cast<int>(a.unit), 0, 4));
+            const auto order = static_cast<text3d::AnimOrder>(std::clamp(static_cast<int>(a.order), 0, 4));
+            const auto seed = static_cast<std::uint32_t>(std::max(a.seed, 1));
+            if (a.kind == TextAnimKind::Entrance) {
+                text3d::TextAnimParams& p = l.params;
+                p.unit = unit;
+                p.order = order;
+                p.seed = seed;
+                p.direction = a.direction == text3d::AnimDirection::Out ? text3d::AnimDirection::Out : text3d::AnimDirection::In;
+                p.overlap = std::clamp(finite_or(a.overlap, 60.0f), 0.0f, 100.0f) / 100.0f;
+                p.transform = animator_transform(a);
+                const double start = finite_or(a.start, 0.0f);
+                const double duration = std::max(finite_or(a.duration, 0.0f), 0.0f);
+                const double u = duration > 0.0 ? (time - start) / duration : (time >= start ? 1.0 : 0.0);
+                l.progress = static_cast<float>(std::clamp(std::isfinite(u) ? u : 0.0, 0.0, 1.0));
+                // 動き方: キーと同じ曲線を折れ線にして渡す (動いている間だけ。止まっていれば形は使わない)
+                p.easing = text3d::Easing::Linear;
+                if (l.progress > 0.0f && l.progress < 1.0f && (a.curve.ease != Ease::Linear || a.curve.reverse)) {
+                    constexpr int kCurveSamples = 257;
+                    p.easing = text3d::Easing::Custom;
+                    p.custom_curve.resize(kCurveSamples);
+                    for (int i = 0; i < kCurveSamples; ++i) {
+                        p.custom_curve[static_cast<std::size_t>(i)] =
+                            apply_ease_curve(a.curve, static_cast<float>(i) / static_cast<float>(kCurveSamples - 1));
+                    }
+                }
+            } else {
+                l.delay = true;
+                l.delay_params.unit = unit;
+                l.delay_params.order = order;
+                l.delay_params.seed = seed;
+                l.delay_params.delay = finite_or(a.delay, 0.0f);
+                // この文字アニメの変形のキー (base のトラック) を、単位ごとに遅れた時刻で読む
+                const std::string prefix = a.id + ".";
+                Scene mini;
+                for (const TextAnimator& b : base.text_animators) {
+                    if (b.id == a.id) mini.text_animators.push_back(b);
+                }
+                for (const Track& t : base.animation) {
+                    if (t.target.rfind(prefix, 0) == 0 && t.target != prefix + "delay") mini.animation.push_back(t);
+                }
+                const text3d::AnimTransform now = animator_transform(a);
+                const std::size_t n = std::max<std::size_t>(letters, 1);
+                l.by_rank.assign(n, now);
+                if (!mini.text_animators.empty() && !mini.animation.empty()) {
+                    for (std::size_t r = 0; r < n; ++r) {
+                        const double tr = time - static_cast<double>(r) * static_cast<double>(l.delay_params.delay);
+                        const Scene at = evaluate(mini, tr);
+                        l.by_rank[r] = animator_transform(at.text_animators.front());
+                    }
+                }
+            }
+            layers.push_back(std::move(l));
+        }
+    }
+}
+
+text3d::AnimatedTextMesh animate_text(const text3d::TextMesh& mesh, std::u32string_view text, const TextAnimation& anim) {
+    std::vector<text3d::GlyphPose> poses(mesh.glyphs.size());
+    bool whole = true;   // かかっている文字アニメの単位がすべて「全体」
+    bool any = false;
+    const auto add = [&](const std::vector<text3d::GlyphPose>& p, text3d::AnimUnit unit) {
+        if (p.size() != poses.size()) return;
+        for (std::size_t i = 0; i < poses.size(); ++i) poses[i] = text3d::compose_glyph_pose(poses[i], p[i]);
+        if (unit != text3d::AnimUnit::Whole) whole = false;
+        any = true;
+    };
+    if (anim.enabled && anim.active) add(text3d::text_glyph_poses(mesh, text, anim.params, anim.progress), anim.params.unit);
+    for (const TextAnimLayer& l : anim.layers) {
+        if (l.delay) {
+            const text3d::DelayAnimParams& d = l.delay_params;
+            add(text3d::ranked_glyph_poses(mesh, text, d.unit, d.order, d.seed,
+                                           [&](int rank) {
+                                               const auto r = static_cast<std::size_t>(rank);
+                                               return r < l.by_rank.size() ? l.by_rank[r] : text3d::AnimTransform{};
+                                           }),
+                d.unit);
+        } else {
+            add(text3d::text_glyph_poses(mesh, text, l.params, l.progress), l.params.unit);
+        }
+    }
+    return text3d::pose_text_mesh_layered(mesh, poses, any && whole);
 }
 
 }  // namespace scene3d

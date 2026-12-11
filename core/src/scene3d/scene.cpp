@@ -10,7 +10,7 @@ namespace scene3d {
 namespace {
 constexpr std::string_view kEaseNames[] = {
     "linear", "hold",  "inQuad", "outQuad", "inOutQuad", "inCubic", "outCubic", "inOutCubic",
-    "inSine", "outSine", "inOutSine", "inBack", "outBack", "inOutBack", "bezier",
+    "inSine", "outSine", "inOutSine", "inBack", "outBack", "inOutBack", "bezier", "elastic", "bounce",
 };
 static_assert(std::size(kEaseNames) == static_cast<std::size_t>(Ease::Count));
 
@@ -33,6 +33,54 @@ std::optional<Ease> ease_from_name(std::string_view name) {
         if (kEaseNames[i] == name) return static_cast<Ease>(i);
     }
     return std::nullopt;
+}
+
+namespace {
+bool transform_is_rest(const text3d::AnimTransform& t) {
+    return t.position.x == 0.0f && t.position.y == 0.0f && t.position.z == 0.0f && t.rotation_deg.x == 0.0f &&
+           t.rotation_deg.y == 0.0f && t.rotation_deg.z == 0.0f && t.scale.x == 1.0f && t.scale.y == 1.0f &&
+           t.scale.z == 1.0f && t.opacity >= 1.0f;
+}
+bool range_at_rest(const text3d::TextAnimParams& p, float progress) {
+    return p.direction == text3d::AnimDirection::In ? progress >= 1.0f : progress <= 0.0f;
+}
+}  // namespace
+
+bool text_anim_at_rest(const TextAnimation& a) {
+    if (a.enabled && a.active && !range_at_rest(a.params, a.progress)) return false;
+    for (const TextAnimLayer& l : a.layers) {
+        if (l.delay) {
+            for (const text3d::AnimTransform& t : l.by_rank) {
+                if (!transform_is_rest(t)) return false;
+            }
+        } else if (!range_at_rest(l.params, l.progress)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool text_anim_per_glyph(const TextAnimation& a) {
+    if (a.enabled && a.params.unit != text3d::AnimUnit::Whole) return true;
+    for (const TextAnimLayer& l : a.layers) {
+        if ((l.delay ? l.delay_params.unit : l.params.unit) != text3d::AnimUnit::Whole) return true;
+    }
+    return false;
+}
+
+TextAnimator make_text_animator(TextAnimKind kind, std::string id) {
+    TextAnimator a;
+    a.id = std::move(id);
+    a.kind = kind;
+    if (kind == TextAnimKind::Entrance) {
+        a.name = "登場・退場";
+        a.position = {0.0f, 0.0f, -300.0f};
+        a.rotation = {0.0f, 90.0f, 0.0f};
+        a.scale = 0.0f;
+    } else {
+        a.name = "ディレイ";
+    }
+    return a;
 }
 
 const Material* find_material(const Scene& scene, std::string_view id) { return find_by_id(scene.materials, id); }
@@ -105,6 +153,7 @@ std::string make_unique_id(const Scene& scene, std::string_view prefix) {
     for (const auto& c : scene.cameras) used.insert(c.id);
     for (const auto& l : scene.lights) used.insert(l.id);
     for (const auto& c : scene.controls) used.insert(c.id);
+    for (const auto& a : scene.text_animators) used.insert(a.id);
     for (int n = 1;; ++n) {
         std::string id = std::string(prefix) + std::to_string(n);
         if (!used.count(id)) return id;
@@ -128,6 +177,7 @@ std::vector<std::string> validate(const Scene& scene) {
     for (const auto& c : scene.cameras) check_id(c.id, "カメラ");
     for (const auto& l : scene.lights) check_id(l.id, "ライト");
     for (const auto& c : scene.controls) check_id(c.id, "コントロール");
+    for (const auto& a : scene.text_animators) check_id(a.id, "文字アニメ");
 
     // 親子: 親が在ること、輪になっていないこと (親を辿る回数はオブジェクトの数まで)
     for (const Object& o : scene.objects) {

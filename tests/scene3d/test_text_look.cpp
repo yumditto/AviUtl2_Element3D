@@ -1,8 +1,11 @@
 #include <doctest.h>
 
 #include <algorithm>
+#include <map>
 
+#include "scene3d/animation.hpp"
 #include "scene3d/frame.hpp"
+#include "scene3d/scene_io.hpp"
 #include "scene3d/shape.hpp"
 #include "scene3d/text_look.hpp"
 
@@ -232,4 +235,229 @@ TEST_CASE("ダイアログの文字: シャインと模様") {
     look.shine.position = 0.3f;
     resolve_shine_time(look, 5.0);
     CHECK(look.shine.position == doctest::Approx(0.3f));
+}
+
+TEST_CASE("ダイアログの文字: 文字アニメ") {
+    TextLook look;
+    look.text.string = "ABC";
+    // 使わなければ動かさない・形も同じ
+    resolve_text_anim(look, 0.2, 3.0);
+    CHECK_FALSE(look.anim.active);
+    const TextEffects off = make_text_effects(look);
+    CHECK_FALSE(off.anim.enabled);
+    CHECK(text_anim_at_rest(off.anim));
+    const Object plain = make_text_object(look);
+
+    // 登場 1 秒: 0.5 秒で途中、1 秒を過ぎたら元の形
+    look.anim.enabled = true;
+    look.anim.duration = 1.0f;
+    look.anim.overlap = 2.0f;  // 1 に丸める
+    look.anim.transform.opacity = 0.0f;
+    resolve_text_anim(look, 0.5, 3.0);
+    CHECK(look.anim.active);
+    CHECK(look.anim.direction == text3d::AnimDirection::In);
+    CHECK(look.anim.progress == doctest::Approx(0.5f));
+    const TextEffects mid = make_text_effects(look);
+    CHECK(mid.anim.enabled);
+    CHECK(mid.anim.active);
+    CHECK(mid.anim.params.overlap == doctest::Approx(1.0f));
+    CHECK(mid.anim.params.transform.opacity == doctest::Approx(0.0f));
+    CHECK(mid.anim.params.transform.position.z == doctest::Approx(-300.0f));
+    CHECK_FALSE(text_anim_at_rest(mid.anim));
+    CHECK(text_effects_key(mid) != text_effects_key(off));
+    resolve_text_anim(look, 1.5, 3.0);
+    CHECK(text_anim_at_rest(make_text_effects(look).anim));
+    CHECK(text_effects_key(make_text_effects(look)) != text_effects_key(mid));
+
+    // 退場 (時間が負): 終わり 1 秒前から動き始める
+    look.anim.duration = -1.0f;
+    resolve_text_anim(look, 1.0, 3.0);
+    CHECK(text_anim_at_rest(make_text_effects(look).anim));
+    resolve_text_anim(look, 2.5, 3.0);
+    CHECK(look.anim.direction == text3d::AnimDirection::Out);
+    CHECK(look.anim.progress == doctest::Approx(0.5f));
+    CHECK_FALSE(text_anim_at_rest(make_text_effects(look).anim));
+
+    // 時間 0 は動かさない
+    look.anim.duration = 0.0f;
+    resolve_text_anim(look, 0.5, 3.0);
+    CHECK_FALSE(look.anim.active);
+    CHECK(text_anim_at_rest(make_text_effects(look).anim));
+
+    // 単位が「全体」以外なら縁取りを文字ごとに作る (形の鍵が変わる)。「全体」なら元の形と同じ
+    const std::string plain_key = make_text_shape_request(plain, ShapeQuality::Final).key;
+    CHECK(make_text_shape_request(make_text_object(look), ShapeQuality::Final).params.borders_per_glyph);
+    CHECK(make_text_shape_request(make_text_object(look), ShapeQuality::Final).key != plain_key);
+    look.anim.unit = text3d::AnimUnit::Whole;
+    CHECK_FALSE(make_text_shape_request(make_text_object(look), ShapeQuality::Final).params.borders_per_glyph);
+    CHECK(make_text_shape_request(make_text_object(look), ShapeQuality::Final).key == plain_key);
+}
+
+namespace {
+// 文字は大きさ 100 の正方形 (空白は形なし)
+class SquareSource : public text3d::GlyphSource {
+public:
+    text3d::FontMetrics metrics() override { return {80.0f, 20.0f, 0.0f}; }
+    const text3d::GlyphData& glyph(char32_t c) override {
+        auto it = cache_.find(c);
+        if (it != cache_.end()) return it->second;
+        text3d::GlyphData d;
+        d.advance = 100.0f;
+        if (c != U' ') d.outline.contours = {{{0.0f, -70.0f}, {60.0f, -70.0f}, {60.0f, -10.0f}, {0.0f, -10.0f}}};
+        return cache_.emplace(c, d).first->second;
+    }
+
+private:
+    std::map<char32_t, text3d::GlyphData> cache_;
+};
+}  // namespace
+
+TEST_CASE("エディタの文字アニメ: シーンに書いて読み戻せて、値にキーを打てる") {
+    Scene s;
+    s.text_animators.push_back(make_text_animator(TextAnimKind::Entrance, "textanim1"));
+    TextAnimator d = make_text_animator(TextAnimKind::Delay, "textanim2");
+    d.delay = 0.1f;
+    d.order = text3d::AnimOrder::Random;
+    d.position = {0.0f, -40.0f, 0.0f};
+    s.text_animators.push_back(d);
+    Scene back;
+    const LoadResult lr = parse_scene(write_scene(s), back);
+    REQUIRE(lr.ok);
+    CHECK(lr.warnings.empty());
+    REQUIRE(back.text_animators.size() == 2);
+    CHECK(back.text_animators[0].kind == TextAnimKind::Entrance);
+    CHECK(back.text_animators[0].position.z == doctest::Approx(-300.0f));
+    CHECK(back.text_animators[0].scale == doctest::Approx(0.0f));
+    CHECK(back.text_animators[1].kind == TextAnimKind::Delay);
+    CHECK(back.text_animators[1].delay == doctest::Approx(0.1f));
+    CHECK(back.text_animators[1].order == text3d::AnimOrder::Random);
+    CHECK(back.text_animators[1].position.y == doctest::Approx(-40.0f));
+    // 文字アニメが無ければ JSON に書かない
+    CHECK(write_scene(Scene{}).find("text_animators") == std::string::npos);
+    // キーを打てる値
+    const std::vector<std::string> props = list_properties(s);
+    CHECK(std::find(props.begin(), props.end(), "textanim1.start") != props.end());
+    CHECK(std::find(props.begin(), props.end(), "textanim2.delay") != props.end());
+    CHECK(std::find(props.begin(), props.end(), "textanim2.position") != props.end());
+    CHECK(property_info(s, "textanim2.scale").dims == 1);
+    CHECK(property_info(s, "textanim2.rotation").dims == 3);
+}
+
+TEST_CASE("エディタの文字アニメ: 時間で決めて重ねてかける (登場・退場とディレイ)") {
+    TextLook look;
+    look.text.string = "AB C";
+    Scene base;
+    TextAnimator in = make_text_animator(TextAnimKind::Entrance, "textanim1");
+    in.start = 1.0f;
+    in.duration = 2.0f;
+    base.text_animators.push_back(in);
+    TextAnimator d = make_text_animator(TextAnimKind::Delay, "textanim2");
+    d.delay = 0.5f;
+    base.text_animators.push_back(d);
+    // ディレイの Y: 時刻 0 で 0、1 秒で -100 (直線)
+    base.animation.push_back(Track{"textanim2.position", {Key{0.0, {0.0f, 0.0f, 0.0f}, Ease::Linear, {}, {}},
+                                                          Key{1.0, {0.0f, -100.0f, 0.0f}, Ease::Linear, {}, {}}}});
+
+    const double t = 2.0;
+    Scene shown = compose_text_scene(evaluate(base, t), look);
+    apply_text_animators(base, t, shown);
+    const Object* text = nullptr;
+    for (const Object& o : shown.objects) {
+        if (o.type == ObjectType::Text) text = &o;
+    }
+    REQUIRE(text);
+    const TextAnimation& a = text->effects.anim;
+    REQUIRE(a.layers.size() == 2);
+    CHECK_FALSE(a.layers[0].delay);
+    CHECK(a.layers[0].progress == doctest::Approx(0.5f));  // (2 - 1) / 2
+    CHECK(a.layers[1].delay);
+    REQUIRE(a.layers[1].by_rank.size() == 4);
+    CHECK(a.layers[1].by_rank[0].position.y == doctest::Approx(-100.0f));  // t = 2 (最後のキーの後)
+    CHECK(a.layers[1].by_rank[2].position.y == doctest::Approx(-100.0f));  // t = 1
+    CHECK(a.layers[1].by_rank[3].position.y == doctest::Approx(-50.0f));   // t = 0.5
+    CHECK_FALSE(text_anim_at_rest(a));
+    CHECK(text_anim_per_glyph(a));
+    // 形の鍵: 縁取りを文字ごとに
+    CHECK(make_text_shape_request(*text, ShapeQuality::Final).params.borders_per_glyph);
+    CHECK_FALSE(text_anim_key(a).empty());
+
+    // 重ねて描く: 登場を止めて (始まりを過去に)、ディレイだけを見る
+    SquareSource src;
+    text3d::TextMeshParams mp;
+    mp.extrude.depth = 10.0f;
+    const std::u32string u = U"AB C";
+    const text3d::TextMesh mesh = text3d::build_text_mesh(u, src, mp);
+    REQUIRE(mesh.glyphs.size() == 3);
+    TextAnimation only_delay = a;
+    only_delay.layers.erase(only_delay.layers.begin());
+    const text3d::AnimatedTextMesh moved = animate_text(mesh, u, only_delay);
+    const text3d::TriangleList rest = text3d::concat_triangles(mesh);
+    REQUIRE(moved.triangles.size() == rest.size());
+    // 1 文字目 (順番 0) は -100、3 文字目 (空白の後、順番 2) も -100
+    CHECK(moved.triangles[0].pos.y == doctest::Approx(rest[0].pos.y - 100.0f));
+    // 登場 (半分) も重ねると、1 文字目はさらに動く
+    const text3d::AnimatedTextMesh both = animate_text(mesh, u, a);
+    CHECK(both.triangles.size() == rest.size());
+    CHECK(both.triangles[0].pos.z != doctest::Approx(moved.triangles[0].pos.z));
+    // 文字アニメが無ければ何もしない
+    Scene plain = compose_text_scene(Scene{}, look);
+    apply_text_animators(Scene{}, 0.0, plain);
+    for (const Object& o : plain.objects) CHECK(o.effects.anim.layers.empty());
+}
+
+TEST_CASE("エディタの文字アニメ: 登場・退場の動き方はキーと同じ選び方 (Elastic・Bounce・反転)") {
+    Scene s;
+    TextAnimator a = make_text_animator(TextAnimKind::Entrance, "textanim1");
+    a.curve.ease = Ease::Elastic;
+    a.curve.reverse = true;
+    a.curve.elastic.peak = 0.3f;
+    a.curve.elastic.amplitude = 0.8f;
+    s.text_animators.push_back(a);
+    Track tr{"textanim1.position", {Key{0.0, {0.0f, 0.0f, 0.0f}, Ease::Bounce}, Key{1.0, {0.0f, 10.0f, 0.0f}}}};
+    tr.keys[0].bounce.x = 0.4f;
+    s.animation.push_back(tr);
+    Scene back;
+    const LoadResult lr = parse_scene(write_scene(s), back);
+    REQUIRE(lr.ok);
+    CHECK(lr.warnings.empty());
+    REQUIRE(back.text_animators.size() == 1);
+    const EaseCurve& c = back.text_animators[0].curve;
+    CHECK(c.ease == Ease::Elastic);
+    CHECK(c.reverse);
+    CHECK(c.elastic.peak == doctest::Approx(0.3f));
+    CHECK(c.elastic.amplitude == doctest::Approx(0.8f));
+    REQUIRE(back.animation.size() == 1);
+    CHECK(back.animation[0].keys[0].ease == Ease::Bounce);
+    CHECK(back.animation[0].keys[0].bounce.x == doctest::Approx(0.4f));
+    // 前の形式 ("easing") も読める
+    Scene old;
+    const LoadResult lo = parse_scene(
+        R"({"format": 1, "text_animators": [{"id": "textanim1", "kind": "entrance", "easing": "bounceOut"}]})", old);
+    REQUIRE(lo.ok);
+    REQUIRE(old.text_animators.size() == 1);
+    CHECK(old.text_animators[0].curve.ease == Ease::Bounce);
+
+    // 動いている間は曲線を折れ線にして渡す
+    TextLook look;
+    look.text.string = "AB";
+    TextAnimator in = make_text_animator(TextAnimKind::Entrance, "textanim1");
+    in.start = 0.0f;
+    in.duration = 1.0f;
+    in.curve.ease = Ease::Bounce;
+    Scene base;
+    base.text_animators.push_back(in);
+    Scene shown = compose_text_scene(evaluate(base, 0.5), look);
+    apply_text_animators(base, 0.5, shown);
+    const Object* text = nullptr;
+    for (const Object& o : shown.objects) {
+        if (o.type == ObjectType::Text) text = &o;
+    }
+    REQUIRE(text);
+    REQUIRE(text->effects.anim.layers.size() == 1);
+    const text3d::TextAnimParams& p = text->effects.anim.layers[0].params;
+    CHECK(p.easing == text3d::Easing::Custom);
+    REQUIRE(p.custom_curve.size() > 100);
+    CHECK(p.custom_curve.front() == doctest::Approx(0.0f));
+    CHECK(p.custom_curve.back() == doctest::Approx(1.0f));
+    CHECK(p.custom_curve[128] == doctest::Approx(bounce_ease(BounceShape{}, 0.5f)));
 }

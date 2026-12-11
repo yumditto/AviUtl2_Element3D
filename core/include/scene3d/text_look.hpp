@@ -6,10 +6,13 @@
 // 文字以外を持ち、描くときに「シーン + ダイアログの文字」を 1 つのシーンにまとめる。
 // ここはダイアログの値 (windows.h なしの素の値) からシーンの Object と Material を作る部分。
 #include <array>
+#include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "scene3d/scene.hpp"
+#include "text3d/text_mesh.hpp"
 
 namespace scene3d {
 
@@ -77,6 +80,26 @@ struct PatternLook {
     Vec3 color{0.015f, 0.015f, 0.015f};  // 柄の色 (リニア)
 };
 
+// 文字アニメ (3Dtext の「文字アニメ」と同じ項目)。enabled でなければ動かさない
+struct TextAnimLook {
+    bool enabled = false;
+    // 時間 (秒): 正なら登場 (オブジェクトの始まり + timing から)、負なら退場 (終わり - timing で動き終わる)、0 なら動かさない
+    float duration = 1.0f;
+    float timing = 0.0f;  // タイミング (秒)
+    text3d::AnimUnit unit = text3d::AnimUnit::CharactersExcludingSpaces;
+    text3d::AnimOrder order = text3d::AnimOrder::Forward;
+    float overlap = 0.6f;  // 重なり 0〜1
+    text3d::Easing easing = text3d::Easing::EaseOut;
+    std::uint32_t seed = 1;
+    // 重み 1 (動き始め) のときの変形。既定は 3Dtext と同じ (奥から Y 軸に 90 度回りながら大きくなって出る)
+    text3d::AnimTransform transform{{0.0f, 0.0f, -300.0f}, {0.0f, 90.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, 1.0f, {0.0f, 0.0f, 0.0f}};
+    std::vector<float> custom_curve;  // easing が Custom のとき (時間制御のトラックバーの移動の形)
+    // resolve_text_anim が入れる: その時間に動かすか・向き・進み具合
+    bool active = false;
+    text3d::AnimDirection direction = text3d::AnimDirection::In;
+    float progress = 1.0f;
+};
+
 // 厚みの分割の底の高さの上限 (px)
 inline constexpr float kMaxSplitHeight = 200.0f;
 
@@ -92,6 +115,7 @@ struct TextLook {
     ShineLook shine;
     int pattern_count = 0;  // 使う模様の数 (0〜kMaxSurfacePatterns)。縁取りと同じく数で増やす
     std::array<PatternLook, text3d::kMaxSurfacePatterns> patterns{};
+    TextAnimLook anim;
     int border_count = 0;          // 使う縁取りの数 (0〜kMaxBorderLayers)
     text3d::BorderJoin border_join = text3d::BorderJoin::Round;
     std::array<BorderLook, text3d::kMaxBorderLayers> borders{};
@@ -108,9 +132,21 @@ Object make_text_object(const TextLook& look);
 TextEffects make_text_effects(const TextLook& look);
 // 「流れる時間」が 0 でなければ、シャインの位置をオブジェクトの時間 (秒) で決めて position に入れる
 void resolve_shine_time(TextLook& look, double object_time);
+// 文字アニメの時間を決める: オブジェクトの時間・長さ (秒) から、動かすか・向き・進み具合を anim に入れる
+void resolve_text_anim(TextLook& look, double object_time, double total_time);
 // 質感の効果を比べるための文字列 (同じ値なら同じ文字列)
 std::string text_effects_key(const TextEffects& e);
+// 文字アニメだけの文字列 (使わないなら空)。動かした頂点の作り置きを比べるのに使う
+std::string text_anim_key(const TextAnimation& a);
 std::vector<Material> make_text_materials(const TextLook& look);
+
+// シーンの文字アニメ (エディタで作る、text_animators) を time (シーン時間) で決め、shown の文字のオブジェクトの
+// effects.anim.layers に入れる。base はキーのあるシーン (evaluate する前)、shown は evaluate と compose_text_scene の後。
+// ディレイは base のキーを単位ごとに遅れた時刻で読む
+void apply_text_animators(const Scene& base, double time, Scene& shown);
+
+// 文字アニメ (ダイアログのもの → エディタのものを上から順に) を重ねてかけた、描く並び
+text3d::AnimatedTextMesh animate_text(const text3d::TextMesh& mesh, std::u32string_view text, const TextAnimation& anim);
 
 // シーン (文字以外) にダイアログの文字を入れたシーン。シーンの中の文字のオブジェクトは使わない
 // (空のオブジェクトは親として残す)

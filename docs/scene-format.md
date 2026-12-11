@@ -24,8 +24,9 @@
 | `environment` | `preset` (`studio` `warm` `neon` `sky` `dark`) `file` (シーンからの相対パス) `intensity` `rotation` |
 | `effects` | `exposure` `bloom` {`intensity` `threshold` `scatter`} `glint` {`intensity` `threshold` `rays` `angle` `length` `spacing`} `ao` (すき間の陰り) {`strength` 0〜1 `radius`} `shadow` (影) {`opacity` 0〜1 `color` (表示の色) `distance` `angle` `blur` (出力の px)} |
 | `render` | `preview` / `final` それぞれ {`msaa` `ssaa`} |
-| `animation[]` | `target` (`"<id>.<プロパティ>"`) `keys[]` {`t` (秒) `v` (値の配列。1 次元なら数でもよい) `ease` `bezier` [x1, y1, x2, y2]} |
+| `animation[]` | `target` (`"<id>.<プロパティ>"`) `keys[]` {`t` (秒) `v` (値の配列。1 次元なら数でもよい) と動き方 (下の「イージング」)} |
 | `controls[]` | `id` `name` `default` `min` `max` `bindings[]` {`target` `index` `scale` `offset`}。本体の「コントロール1〜4」に順に対応 |
+| `text_animators[]` | 文字アニメ (エディタ、最大 4 つ、上から順に重ねる。無ければ書かない)。`id` `name` `enabled` `kind` (`entrance` 登場・退場 / `delay` ディレイ) `unit` (`characters` `charactersExcludingSpaces` `words` `lines` `whole`) `order` (`forward` `reverse` `random` `centerOut` `outsideIn`) `seed`、登場・退場は `direction` (`in` `out`) `start` `duration` (秒、シーン時間) `overlap` (%) と動き方 (キーと同じ `ease` `bezier` `curve` `reverse` `elastic` `bounce`。前の形式の `easing` も読む)、ディレイは `delay` (秒)、共通の変形 `position` `rotation` `scale` (%) `opacity` (%) `pivot` |
 
 ### アニメできるプロパティ
 - オブジェクト: `position` `rotation` `scale`、文字は `text.size` `text.depth` `text.letter_spacing` `text.line_spacing`
@@ -34,12 +35,19 @@
 - ライト: `color` `position` `direction` `intensity` `cone`
 - 質感: `base_color` `emission` `metallic` `roughness`
 - 環境: `environment.intensity` `environment.rotation`
+- 文字アニメ: `position` `rotation` `scale` `opacity` `pivot`、登場・退場は `start` `duration` `overlap`、ディレイは `delay`
+  (ディレイは変形のキーを、単位ごとに `delay` 秒ずつ遅れた時刻で読む)
 - 効果: `effects.exposure`、`effects.bloom.intensity` `effects.bloom.threshold` `effects.bloom.scatter`、`effects.glint.intensity` `effects.glint.threshold` `effects.glint.angle` `effects.glint.length` `effects.glint.spacing`、`effects.ao.strength` `effects.ao.radius`、`effects.shadow.opacity` `effects.shadow.color` `effects.shadow.distance` `effects.shadow.angle` `effects.shadow.blur`
 
 ### イージング
 `linear` `hold` (次のキーまで変えない) `inQuad` `outQuad` `inOutQuad` `inCubic` `outCubic` `inOutCubic`
-`inSine` `outSine` `inOutSine` `inBack` `outBack` `inOutBack` `bezier` (CSS の cubic-bezier と同じ)。
-イージングはキーに付け、そのキーから次のキーまでの動き方を決める。
+`inSine` `outSine` `inOutSine` `inBack` `outBack` `inOutBack` `bezier` (CSS の cubic-bezier と同じ) `elastic` `bounce`。
+イージングはキーに付け、そのキーから次のキーまでの動き方を決める。形の値:
+
+- `bezier`: `bezier` [x1, y1, x2, y2]、`curve` (中継点 [[x, y, 入るハンドル x, y, 出るハンドル x, y, 分離 0/1], ...])
+- `elastic`: `elastic` {`peak` 最初の山の時刻 (0.03〜0.9), `decay` 揺れの減り方 (0〜1), `amplitude` 山が 1 を超える分 (0〜1.5)}
+- `bounce`: `bounce` {`x`, `y`} 1 回目に跳ねたときの谷
+- `reverse`: true でグラフを 180 度回す (進み具合 = 1 − f(1 − t))。書くのは true のときだけ
 
 ### 時間とコントロール
 - 本体の時間 → シーン時間 (`scene_time`): 経過時間 = 開始のずらし + オブジェクトの時間 × 速さ / 直接指定 / 繰り返し (長さで折り返す)。

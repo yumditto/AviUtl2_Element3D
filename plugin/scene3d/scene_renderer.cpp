@@ -8,6 +8,7 @@
 #include "common.hpp"
 #include "env_loader.hpp"
 #include "scene3d/frame.hpp"
+#include "scene3d/text_look.hpp"
 #include "text3d/supersample.hpp"
 
 namespace scene3d::plugin {
@@ -153,11 +154,40 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         item.vertices = &gm.vertices;
         item.version = shape->version;
         item.cache_key = &gm;
+        // 文字アニメ: 動いている間は文字ごとに動かした頂点 (半透明の文字は後ろに並べて奥から描く)
+        const TextAnimation& anim = fo.object->effects.anim;
+        if (fo.object->type == ObjectType::Text && !text_anim_at_rest(anim)) {
+            AnimMesh& am = anims_[{input.owner, fo.object->id}];
+            std::string key = text_anim_key(anim);
+            if (am.shape_version != shape->version || am.key != key || am.version == 0) {
+                const auto t0 = std::chrono::steady_clock::now();
+                am.vertices = text3d::win::to_gpu_vertices(animate_text(*shape->mesh, shape->text, anim), am.translucent);
+                am.shape_version = shape->version;
+                am.key = std::move(key);
+                am.version = ++anim_version_;
+                report.anim_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                ++report.anims_built;
+            }
+            am.last_used = tick;
+            item.vertices = &am.vertices;
+            item.version = am.version;
+            item.cache_key = &am;
+            item.translucent = &am.translucent;
+        }
         item.world = fo.world;
         item.materials = &fo.materials;  // objects は render が終わるまで残る
         items.push_back(item);
     }
     evict(tick);
+    // 文字アニメの頂点: しばらく (約 10 秒分のフレーム) 使っていないものを捨てる (動き終わった・消えたオブジェクト)
+    for (auto it = anims_.begin(); it != anims_.end();) {
+        if (it->second.last_used + 600 < tick) {
+            renderer_.forget(&it->second);
+            it = anims_.erase(it);
+        } else {
+            ++it;
+        }
+    }
     report.objects = static_cast<int>(items.size());
     // 文字の質感の効果: 描画の部品は 1 組しか持てないので、最初に描く文字のものを使う
     for (const FrameObject& fo : objects) {
@@ -191,6 +221,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
 void SceneRenderer::reset() {
     renderer_.reset();
     meshes_.clear();
+    anims_.clear();
     env_.reset();
 }
 

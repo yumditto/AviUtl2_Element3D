@@ -66,6 +66,7 @@ inline constexpr std::size_t kControlCount = 4;
 struct ObjectTime {
     double scene_time = 0.0;   // シーン時間 (秒)
     double object_time = 0.0;  // オブジェクトの先頭からの秒
+    double object_total = 0.0; // オブジェクトの長さ (秒)。エディタがダイアログの文字アニメ・シャインを自分の時間で動かすのに使う
     std::array<float, kControlCount> controls{};  // 本体の「コントロール1〜4」の値
     TimeMode mode = TimeMode::Elapsed;
     double offset = 0.0;         // 開始のずらし (秒)
