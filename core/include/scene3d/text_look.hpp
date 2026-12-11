@@ -145,6 +145,9 @@ std::vector<Material> make_text_materials(const TextLook& look);
 // ディレイは base のキーを単位ごとに遅れた時刻で読む
 void apply_text_animators(const Scene& base, double time, Scene& shown);
 
+// ゆらぎ: units 個の単位の、時刻 time (シーン時間、秒) での変形 (揺れ幅は a.position・a.rotation・a.wiggle_scale)
+std::vector<text3d::AnimTransform> wiggle_transforms(const TextAnimator& a, std::size_t units, double time);
+
 // 文字アニメ (ダイアログのもの → エディタのものを上から順に) を重ねてかけた、描く並び
 text3d::AnimatedTextMesh animate_text(const text3d::TextMesh& mesh, std::u32string_view text, const TextAnimation& anim);
 

@@ -26,7 +26,7 @@ constexpr std::array<std::string_view, 3> kBevelSidesNames = {"none", "front", "
 constexpr std::array<std::string_view, 3> kBevelQualityNames = {"standard", "high", "highest"};
 constexpr std::array<std::string_view, 3> kJoinNames = {"round", "miter", "square"};
 constexpr std::array<std::string_view, 3> kLightNames = {"directional", "point", "spot"};
-constexpr std::array<std::string_view, 3> kTextAnimKindNames = {"entrance", "delay", "arc"};
+constexpr std::array<std::string_view, 4> kTextAnimKindNames = {"entrance", "delay", "arc", "wiggle"};
 constexpr std::array<std::string_view, 5> kAnimUnitNames = {"characters", "charactersExcludingSpaces", "words", "lines",
                                                              "whole"};
 constexpr std::array<std::string_view, 5> kAnimOrderNames = {"forward", "reverse", "random", "centerOut", "outsideIn"};
@@ -356,6 +356,9 @@ TextAnimator read_text_animator(const json::Value& v, const std::string& path, s
     r.read("bend_direction", a.bend_direction);
     r.read("arc_rotate", a.arc_rotate);
     r.read("arc_align", a.arc_align);
+    r.read("wiggle_speed", a.wiggle_speed);
+    r.read("wiggle_correlation", a.wiggle_correlation);
+    r.read("wiggle_scale", a.wiggle_scale);
     r.read("position", a.position);
     r.read("rotation", a.rotation);
     r.read("scale", a.scale);
@@ -770,6 +773,10 @@ json::Value scene_to_json(const Scene& s) {
                 v.set("bend_direction", a.bend_direction);
                 v.set("arc_rotate", a.arc_rotate);
                 v.set("arc_align", a.arc_align);
+            } else if (a.kind == TextAnimKind::Wiggle) {
+                v.set("wiggle_speed", a.wiggle_speed);
+                v.set("wiggle_correlation", a.wiggle_correlation);
+                v.set("wiggle_scale", a.wiggle_scale);
             } else {
                 v.set("delay", a.delay);
             }

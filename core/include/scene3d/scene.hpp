@@ -346,6 +346,7 @@ enum class TextAnimKind : std::uint8_t {
     Entrance = 0,  // 登場・退場: 始まり〜長さの間に「変形した状態 ↔ 元の位置」へ 1 単位ずつ
     Delay = 1,     // ディレイ: キーで作った変形を、1 単位ごとに delay 秒遅らせてかける
     Arc = 2,       // 弧に並べる: 文字を 3 次元の弧 (円) に沿って並べる
+    Wiggle = 3,    // ゆらぎ: 文字ごとにばらばらに、なめらかに揺らす (位置・回転・拡大率の揺れ幅にキー)
 };
 inline constexpr int kMaxTextAnimators = 4;
 
@@ -377,7 +378,11 @@ struct TextAnimator {
     float bend_direction = 0.0f;  // 曲げる向き (度): 0 = 奥へ、90 = 下へ (虹の形)、-90 = 上へ、180 = 手前へ
     float arc_rotate = 0.0f;      // 弧に沿って送る角度 (度)
     bool arc_align = true;        // 文字の向きを弧に合わせる
-    // 変形 (登場・退場: 動き始め/終わりの状態、ディレイ: そのままかける値)。キーを打てる
+    // ゆらぎ。揺れ幅は position (位置)・rotation (回転) と wiggle_scale。中心は pivot
+    float wiggle_speed = 2.0f;        // 1 秒に揺れる回数
+    float wiggle_correlation = 0.0f;  // 文字どうしのそろい具合 (%): 0 = ばらばら、100 = 全部同じ揺れ
+    float wiggle_scale = 0.0f;        // 拡大率の揺れ幅 (%)
+    // 変形 (登場・退場: 動き始め/終わりの状態、ディレイ: そのままかける値、ゆらぎ: 位置・回転の揺れ幅)。キーを打てる
     Vec3 position{0.0f, 0.0f, 0.0f};
     Vec3 rotation{0.0f, 0.0f, 0.0f};  // 度
     float scale = 100.0f;    // %

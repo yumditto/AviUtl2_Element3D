@@ -192,6 +192,10 @@ struct ArcParams {
 bool arc_at_rest(const ArcParams& params);
 std::vector<GlyphPose> arc_glyph_poses(const TextMesh& mesh, const ArcParams& params);
 
+// ゆらぎ用のなめらかな乱数 (-1〜1)。t が 1 増えるごとに新しい値へなめらかに移る (値ノイズ、5 次のつなぎ)。
+// seed・index (文字の番号)・channel (x/y/z など) ごとに別の揺れ。同じ引数なら同じ値
+float wiggle_noise(std::uint32_t seed, std::uint32_t index, std::uint32_t channel, double t);
+
 // first をかけたあとに then をかける変形。不透明度は掛け算
 GlyphPose compose_glyph_pose(const GlyphPose& first, const GlyphPose& then);
 

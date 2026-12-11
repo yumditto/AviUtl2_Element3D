@@ -81,6 +81,11 @@ TextAnimator make_text_animator(TextAnimKind kind, std::string id) {
         a.scale = 0.0f;
     } else if (kind == TextAnimKind::Arc) {
         a.name = "弧に並べる";
+    } else if (kind == TextAnimKind::Wiggle) {
+        a.name = "ゆらぎ";
+        a.unit = text3d::AnimUnit::Characters;
+        a.position = {6.0f, 6.0f, 0.0f};
+        a.rotation = {0.0f, 0.0f, 8.0f};
     } else {
         a.name = "ディレイ";
     }

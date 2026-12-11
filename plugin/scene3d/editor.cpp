@@ -1157,6 +1157,16 @@ void open_curve_for_key();
 void open_curve_for_anim(const std::string& id);
 
 // 文字アニメ (エディタ): 登場・退場とディレイを上から順に重ねる。値は ◇ でキーを打てる
+const char* text_anim_kind_label(TextAnimKind kind) {
+    switch (kind) {
+        case TextAnimKind::Entrance: return "登場・退場";
+        case TextAnimKind::Arc: return "弧に並べる";
+        case TextAnimKind::Wiggle: return "ゆらぎ";
+        case TextAnimKind::Delay: break;
+    }
+    return "ディレイ";
+}
+
 void draw_text_anim_inspector() {
     static const char* const kUnits[] = {"文字", "文字 (空白を除く)", "単語", "行", "全体"};
     static const char* const kOrders[] = {"先頭から", "末尾から", "ランダム", "中央から", "外側から"};
@@ -1183,6 +1193,9 @@ void draw_text_anim_inspector() {
     ImGui::SameLine();
     if (ImGui::Button("＋ 弧に並べる")) add(TextAnimKind::Arc);
     ImGui::SetItemTooltip("文字を 3 次元の弧 (円) に沿って並べる。曲げ・向き・送りにキーを打てる");
+    ImGui::SameLine();
+    if (ImGui::Button("＋ ゆらぎ")) add(TextAnimKind::Wiggle);
+    ImGui::SetItemTooltip("文字を 1 つずつばらばらに、なめらかに揺らす。揺れ幅にキーを打って強弱を付けられる");
     ImGui::EndDisabled();
     if (full) ImGui::TextDisabled("文字アニメは %d つまでです", kMaxTextAnimators);
     if (list.empty()) {
@@ -1196,9 +1209,9 @@ void draw_text_anim_inspector() {
         ImGui::PushID(a.id.c_str());
         const bool entrance = a.kind == TextAnimKind::Entrance;
         const bool arc = a.kind == TextAnimKind::Arc;
+        const bool wiggle = a.kind == TextAnimKind::Wiggle;
         char title[128];
-        std::snprintf(title, sizeof(title), "%d. %s%s###head", i + 1, entrance ? "登場・退場" : (arc ? "弧に並べる" : "ディレイ"),
-                      a.enabled ? "" : " (オフ)");
+        std::snprintf(title, sizeof(title), "%d. %s%s###head", i + 1, text_anim_kind_label(a.kind), a.enabled ? "" : " (オフ)");
         const bool open = ImGui::CollapsingHeader(title, ImGuiTreeNodeFlags_DefaultOpen);
         if (open) {
             bool on = a.enabled;
@@ -1230,6 +1243,27 @@ void draw_text_anim_inspector() {
                 track(c);
                 drag_vec3_key("中心", &a.pivot, 0.5f, a.id + ".pivot");
                 ImGui::SetItemTooltip("弧の曲がらない所 (文字列の中心) をずらす");
+                ImGui::PopID();
+                continue;
+            }
+            if (wiggle) {
+                key_space();
+                combo_enum("単位", &a.unit, kUnits, 5);
+                key_space();
+                int seed = a.seed;
+                const bool c = ImGui::DragInt("乱数", &seed, 0.2f, 1, 100000, "%d", ImGuiSliderFlags_AlwaysClamp);
+                if (c) a.seed = seed;
+                track(c);
+                drag_float_key("揺れ / 秒", &a.wiggle_speed, 0.02f, 0.0f, 100.0f, "%.2f", a.id + ".wiggle_speed");
+                ImGui::SetItemTooltip("1 秒に何回揺れるか");
+                drag_float_key("そろい具合 (%)", &a.wiggle_correlation, 0.5f, 0.0f, 100.0f, "%.1f", a.id + ".wiggle_correlation");
+                ImGui::SetItemTooltip("0%% で文字ごとにばらばら、100%% で全部の文字が同じ揺れ");
+                ImGui::TextDisabled("下の値は揺れ幅 (0 の欄は揺れない)");
+                drag_vec3_key("位置", &a.position, 0.5f, a.id + ".position");
+                drag_vec3_key("回転 (度)", &a.rotation, 0.5f, a.id + ".rotation");
+                drag_float_key("拡大率 (%)", &a.wiggle_scale, 0.5f, 0.0f, 1000.0f, "%.1f", a.id + ".wiggle_scale");
+                drag_vec3_key("中心", &a.pivot, 0.5f, a.id + ".pivot");
+                ImGui::SetItemTooltip("回転・拡大の中心を、文字の中心からずらす");
                 ImGui::PopID();
                 continue;
             }
@@ -1460,6 +1494,7 @@ std::string property_label(const Scene& s, const std::string& target) {
         {"text.line_spacing", "行間"}, {"bevel.width", "ベベルの幅"}, {"bevel.depth", "ベベルの深さ"},
         {"opacity", "不透明度"}, {"pivot", "中心"}, {"delay", "ディレイ"}, {"start", "始まり"}, {"duration", "長さ"},
         {"overlap", "重なり"}, {"bend", "曲げ"}, {"bend_direction", "曲げる向き"}, {"arc_rotate", "送り"},
+        {"wiggle_speed", "揺れ / 秒"}, {"wiggle_correlation", "そろい具合"}, {"wiggle_scale", "拡大率の揺れ"},
     };
     std::string what = name;
     for (const Name& n : kNames) {
@@ -1488,10 +1523,7 @@ std::string property_label(const Scene& s, const std::string& target) {
         for (std::size_t i = 0; i < s.text_animators.size(); ++i) {
             const TextAnimator& a = s.text_animators[i];
             if (a.id != id) continue;
-            who = "文字アニメ" + std::to_string(i + 1) + " (" +
-                  (a.kind == TextAnimKind::Entrance ? std::string("登場・退場")
-                                                     : a.kind == TextAnimKind::Arc ? std::string("弧に並べる") : std::string("ディレイ")) +
-                  ")";
+            who = "文字アニメ" + std::to_string(i + 1) + " (" + text_anim_kind_label(a.kind) + ")";
         }
     }
     return who + ": " + what;

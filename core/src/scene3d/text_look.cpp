@@ -348,6 +348,39 @@ text3d::AnimTransform animator_transform(const TextAnimator& a) {
 }
 }  // namespace
 
+std::vector<text3d::AnimTransform> wiggle_transforms(const TextAnimator& a, std::size_t units, double time) {
+    std::vector<text3d::AnimTransform> out(units);
+    const double speed = std::max(finite_or(a.wiggle_speed, 0.0f), 0.0f);
+    const float corr = std::clamp(finite_or(a.wiggle_correlation, 0.0f), 0.0f, 100.0f) / 100.0f;
+    const auto seed = static_cast<std::uint32_t>(std::max(a.seed, 1));
+    const double t = (std::isfinite(time) ? time : 0.0) * speed;
+    const Vec3 pos{finite_or(a.position.x, 0.0f), finite_or(a.position.y, 0.0f), finite_or(a.position.z, 0.0f)};
+    const Vec3 rot{finite_or(a.rotation.x, 0.0f), finite_or(a.rotation.y, 0.0f), finite_or(a.rotation.z, 0.0f)};
+    const float sc = finite_or(a.wiggle_scale, 0.0f) / 100.0f;
+    const Vec3 pivot{finite_or(a.pivot.x, 0.0f), finite_or(a.pivot.y, 0.0f), finite_or(a.pivot.z, 0.0f)};
+    // 揺れ幅が 0 の欄は計算しない
+    const float amp[7] = {pos.x, pos.y, pos.z, rot.x, rot.y, rot.z, sc};
+    float shared[7] = {};
+    for (std::uint32_t k = 0; k < 7; ++k) {
+        if (amp[k] != 0.0f && corr > 0.0f) shared[k] = text3d::wiggle_noise(seed, 0u, k, t);
+    }
+    for (std::size_t r = 0; r < units; ++r) {
+        float v[7] = {};
+        for (std::uint32_t k = 0; k < 7; ++k) {
+            if (amp[k] == 0.0f) continue;
+            const float own = corr < 1.0f ? text3d::wiggle_noise(seed, static_cast<std::uint32_t>(r + 1), k, t) : 0.0f;
+            v[k] = amp[k] * (own + (shared[k] - own) * corr);
+        }
+        text3d::AnimTransform& tr = out[r];
+        tr.position = {v[0], v[1], v[2]};
+        tr.rotation_deg = {v[3], v[4], v[5]};
+        const float s = std::max(1.0f + v[6], 0.0f);
+        tr.scale = {s, s, s};
+        tr.pivot = pivot;
+    }
+    return out;
+}
+
 void apply_text_animators(const Scene& base, double time, Scene& shown) {
     if (shown.text_animators.empty()) return;
     for (Object& o : shown.objects) {
@@ -371,6 +404,13 @@ void apply_text_animators(const Scene& base, double time, Scene& shown) {
                 ap.rotate_deg = finite_or(a.arc_rotate, 0.0f);
                 ap.align = a.arc_align;
                 ap.pivot = {finite_or(a.pivot.x, 0.0f), finite_or(a.pivot.y, 0.0f), finite_or(a.pivot.z, 0.0f)};
+            } else if (a.kind == TextAnimKind::Wiggle) {
+                // ディレイと同じ「単位ごとの変形」の形で渡す (順番は前から = 単位の番号)
+                l.delay = true;
+                l.delay_params.unit = unit;
+                l.delay_params.order = text3d::AnimOrder::Forward;
+                l.delay_params.seed = seed;
+                l.by_rank = wiggle_transforms(a, std::max<std::size_t>(letters, 1), time);
             } else if (a.kind == TextAnimKind::Entrance) {
                 text3d::TextAnimParams& p = l.params;
                 p.unit = unit;
