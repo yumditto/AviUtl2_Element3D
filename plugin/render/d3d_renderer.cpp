@@ -133,7 +133,7 @@ constexpr int kEnvSamples = 64;
 
 struct PostConstants {
     std::uint32_t tonemap;
-    float gamma;
+    std::uint32_t encode_srgb;
     float bloom_intensity;
     float glint_intensity;
     float out_size[2];       // 内部の大きさ (出力 × ssaa)
@@ -1508,7 +1508,7 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (SUCCEEDED(ctx->Map(post_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
         const PostConstants pc{params.tonemap ? 1u : 0u,
-                               params.output_gamma,
+                               params.output_srgb ? 1u : 0u,
                                bloom_srv ? params.bloom.intensity : 0.0f,
                                glint_srv ? params.glint.intensity : 0.0f,
                                {static_cast<float>(width_), static_cast<float>(height_)},

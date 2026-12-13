@@ -1,6 +1,7 @@
 // B方式: HDR の描画結果をトーンマップして object 画像へ書き込むシェーダ (vsmain / psmain)
 // 全画面三角形 1 枚 (頂点バッファなし、Draw(3))
-// 仮定: 本体の object 画像はガンマ済み (sRGB 相当) の値を期待している。検証 #12 で画素形式を見てから見直す
+// 本体の object 画像 (内部形式 HF64 = R16G16B16A16_FLOAT) は乗算済みα・ガンマ済み (sRGB) の値 (docs/s4-color.md)。
+// SDK の input2.h / output2.h が HF64 を「乗算済みα」と書き、SDK の例は色の値 (0〜255) をそのまま書く
 Texture2D<float4> src : register(t0);
 Texture2D<float4> bloom : register(t1);  // ブルームのにじみ (1/2 の大きさ)。bloom_intensity > 0 のときだけ
 Texture2D<float4> glint : register(t2);  // グリントの筋 (1/2 の大きさ)。glint_intensity > 0 のときだけ
@@ -10,7 +11,7 @@ SamplerState border_zero : register(s1);  // 画像の外は 0 (影をずらし�
 
 cbuffer Post : register(b0) {
     uint tonemap;  // 0 = 切り捨て, 1 = ACES 近似
-    float gamma;   // 出力のガンマ (1/2.2 など。1 なら変換なし)
+    uint encode_srgb;  // 1 なら sRGB の曲線でエンコード (core の text3d::linear_to_srgb と同じ)、0 ならリニアのまま
     float bloom_intensity;
     float glint_intensity;
     float2 out_size;  // 内部の大きさ (px) = 出力 × ssaa
@@ -29,6 +30,14 @@ float4 vsmain(uint id : SV_VertexID) : SV_Position {
 // 画素ごとの揺らぎ -0.5〜0.5 (interleaved gradient noise, Jimenez 2014)
 float dither(float2 p) {
     return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715)))) - 0.5;
+}
+
+// core の text3d::linear_to_srgb と同じ (0〜1)
+float3 linear_to_srgb(float3 c) {
+    c = saturate(c);
+    float3 lo = c * 12.92;
+    float3 hi = 1.055 * pow(c, 1.0 / 2.4) - 0.055;
+    return float3(c.r <= 0.0031308 ? lo.r : hi.r, c.g <= 0.0031308 ? lo.g : hi.g, c.b <= 0.0031308 ? lo.b : hi.b);
 }
 
 float3 aces(float3 x) {
@@ -51,7 +60,7 @@ float4 shade(float2 ip, bool glow) {
     if (c.a > 0.0) {
         float3 rgb = max(c.rgb / c.a, 0.0);
         rgb = tonemap ? aces(rgb) : saturate(rgb);
-        rgb = pow(rgb, gamma);
+        if (encode_srgb != 0u) rgb = linear_to_srgb(rgb);
         o = float4(rgb * c.a, c.a);
     }
     if (shadow_opacity > 0.0) {

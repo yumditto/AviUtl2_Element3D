@@ -94,7 +94,7 @@ struct FrameParams {
     int view_mode = 0;  // 0 質感, 1 法線, 2 面の種類
     bool culling = true;
     bool tonemap = true;
-    float output_gamma = 1.0f / 2.2f;
+    bool output_srgb = true;  // 出力を sRGB の曲線でエンコードする (本体の画像はガンマ済み・乗算済みα。docs/s4-color.md)
     int msaa = 4;  // 1/2/4/8。使えない値は下げる
     BloomParams bloom;  // ブルーム (core/include/text3d/bloom.hpp)。intensity 0 ならなし
     GlintParams glint;  // グリント (core/include/text3d/bloom.hpp)。intensity 0 ならなし
