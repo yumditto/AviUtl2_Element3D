@@ -388,7 +388,8 @@ void update_shown() {
         apply_text_animators(g.scene, g.time, g.shown);  // エディタの文字アニメはエディタの時間で動く
     } else {
         g.shown = at;
-        std::erase_if(g.shown.objects, [](const Object& o) { return o.type == ObjectType::Text; });
+        // ダイアログの文字がまだ届いていない: その項目 (中身なし) だけ外す。エディタで足した文字は描く
+        std::erase_if(g.shown.objects, [](const Object& o) { return o.id == kTextObjectId; });
     }
     if (showing_host_camera()) {
         // 本体が最後に描いたときのカメラで見る (本体のカーソルの時間のカメラ)
@@ -1368,8 +1369,9 @@ void draw_effects_inspector() {
 void draw_environment_inspector() {
     Environment& e = g.eval.environment;
     combo_enum("種類", &e.preset, kEnvNames, text3d::kEnvPresetCount);
-    std::string file = e.file.empty() ? "(なし: 上の種類を使う)" : e.file;
+    std::string file = e.file.empty() ? "(なし: 上の種類を使う)" : e.file.path;
     ImGui::TextWrapped("画像: %s", file.c_str());
+    if (!e.file.empty()) ImGui::SetItemTooltip("プロジェクトファイルからの相対で持ちます (保存前に選んだものは絶対パス)");
     if (ImGui::Button("画像を選ぶ...")) {
         later([] {
             std::wstring chosen;
@@ -1379,7 +1381,7 @@ void draw_environment_inspector() {
                     chosen)) {
                 return;
             }
-            g.scene.environment.file = u8(chosen);  // シーンファイルが無いので絶対パスで持つ
+            g.scene.environment.file = make_asset_path(u8(chosen), project_file());  // プロジェクトからの相対
             g.view_dirty = true;
             g.pending_commit = true;
         });
@@ -1387,7 +1389,7 @@ void draw_environment_inspector() {
     if (!e.file.empty()) {
         ImGui::SameLine();
         if (ImGui::Button("画像をやめる")) {
-            e.file.clear();
+            e.file = AssetPath{};
             track(true);
         }
     }

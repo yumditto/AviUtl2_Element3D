@@ -58,8 +58,8 @@ TEST_CASE("ダイアログの文字: オブジェクトと質感を作る") {
     CHECK(m.borders[1].front.emission.z == doctest::Approx(1.0f));
 }
 
-TEST_CASE("ダイアログの文字: シーンの文字は使わず、空のオブジェクトは残す") {
-    Scene stage = make_default_scene(Settings{});  // 文字 o1 入り
+TEST_CASE("ダイアログの文字: 先頭に足し、エディタで足した文字・空のオブジェクトは残す") {
+    Scene stage = make_default_scene(Settings{});  // 文字 o1 入り (エディタで足した文字の扱い)
     Object empty;
     empty.id = "g1";
     empty.type = ObjectType::Empty;
@@ -67,14 +67,40 @@ TEST_CASE("ダイアログの文字: シーンの文字は使わず、空のオ�
     TextLook look = sample_look();
     look.border_count = 99;  // 上限で切る
     const Scene s = compose_text_scene(stage, look);
-    CHECK(std::count_if(s.objects.begin(), s.objects.end(), [](const Object& o) { return o.type == ObjectType::Text; }) == 1);
+    CHECK(std::count_if(s.objects.begin(), s.objects.end(), [](const Object& o) { return o.type == ObjectType::Text; }) == 2);
+    CHECK(s.objects.front().id == kTextObjectId);
     CHECK(find_object(s, "g1") != nullptr);
-    CHECK(find_object(s, "o1") == nullptr);
+    CHECK(find_object(s, "o1") != nullptr);
     CHECK(find_object(s, kTextObjectId)->borders.size() == static_cast<std::size_t>(text3d::kMaxBorderLayers));
     CHECK(validate(s).empty());
-    // 2 回まとめても質感が増えない
+    // 2 回まとめても質感・文字が増えない
     const Scene again = compose_text_scene(s, look);
     CHECK(again.materials.size() == s.materials.size());
+    CHECK(again.objects.size() == s.objects.size());
+}
+
+TEST_CASE("ダイアログの文字: シーンデータの項目 (_text) の並び・親・名前・表示を使う") {
+    Scene stage = make_default_stage(Settings{});
+    Object group;
+    group.id = "g1";
+    stage.objects.push_back(group);
+    Object slot;  // ダイアログの文字の項目: 文字そのものは持たない
+    slot.id = kTextObjectId;
+    slot.type = ObjectType::Text;
+    slot.name = "タイトル";
+    slot.parent = "g1";
+    slot.visible = false;
+    stage.objects.push_back(slot);
+    const Scene s = compose_text_scene(stage, sample_look());
+    REQUIRE(s.objects.size() == 2);
+    CHECK(s.objects[0].id == "g1");
+    const Object& t = s.objects[1];
+    CHECK(t.id == kTextObjectId);
+    CHECK(t.name == "タイトル");
+    CHECK(t.parent == "g1");
+    CHECK_FALSE(t.visible);
+    CHECK(t.text.string == sample_look().text.string);  // 文字はダイアログから
+    CHECK(validate(s).empty());
 }
 
 TEST_CASE("ダイアログの文字: 質感の値だけ変えても形の鍵は同じ") {

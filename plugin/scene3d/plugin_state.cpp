@@ -16,6 +16,21 @@ PluginState& state() {
     return s;
 }
 
+namespace {
+std::mutex g_project_mutex;
+std::string g_project_file;
+}  // namespace
+
+void set_project_file(const std::wstring& path) {
+    const std::lock_guard lock(g_project_mutex);
+    g_project_file = to_utf8(path);
+}
+
+std::string project_file() {
+    const std::lock_guard lock(g_project_mutex);
+    return g_project_file;
+}
+
 Settings settings_from_edit_info(const EDIT_INFO& info) {
     Settings s;
     if (info.width > 0) s.width = info.width;

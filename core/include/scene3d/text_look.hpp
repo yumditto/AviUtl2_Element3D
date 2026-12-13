@@ -17,7 +17,6 @@
 namespace scene3d {
 
 // ダイアログの文字の id (シーンの中で使う)。質感は kTextMaterialPrefix + "front" などになる
-inline constexpr char kTextObjectId[] = "_text";
 inline constexpr char kTextMaterialPrefix[] = "_text_";
 
 struct BorderLook {

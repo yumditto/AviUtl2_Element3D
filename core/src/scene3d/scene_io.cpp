@@ -457,6 +457,68 @@ void write_ease_curve(json::Value& v, const EaseCurve& c) {
 
 json::Value vec3(const Vec3& v) { return json::Array{json::Value(v.x), json::Value(v.y), json::Value(v.z)}; }
 
+AssetPath read_asset_path(const json::Value& v, const std::string& path, std::vector<std::string>& w) {
+    AssetPath a;
+    if (v.is_string()) {
+        // 版 1: 文字列 1 つ (絶対パスか、相対)
+        a.path = v.as_string();
+        if (is_absolute_path(a.path)) a.absolute = a.path;
+        return a;
+    }
+    Reader r(v, path, w);
+    r.read("path", a.path);
+    r.read("abs", a.absolute);
+    if (a.absolute.empty() && is_absolute_path(a.path)) a.absolute = a.path;
+    return a;
+}
+
+json::Value asset_path_json(const AssetPath& a) {
+    json::Value v;
+    v.set("path", a.path);
+    if (!a.absolute.empty() && a.absolute != a.path) v.set("abs", a.absolute);
+    return v;
+}
+
+// id の末尾の数 (無ければ 0)
+std::uint32_t id_serial(const std::string& id) {
+    std::size_t i = id.size();
+    while (i > 0 && id[i - 1] >= '0' && id[i - 1] <= '9') --i;
+    if (i == id.size() || id.size() - i > 9) return 0;
+    return static_cast<std::uint32_t>(std::stoul(id.substr(i)));
+}
+
+std::uint32_t smallest_free_serial(const Scene& s) {
+    std::uint32_t m = 0;
+    const auto see = [&](const std::string& id) { m = std::max(m, id_serial(id)); };
+    for (const auto& x : s.materials) see(x.id);
+    for (const auto& x : s.objects) see(x.id);
+    for (const auto& x : s.cameras) see(x.id);
+    for (const auto& x : s.lights) see(x.id);
+    for (const auto& x : s.controls) see(x.id);
+    for (const auto& x : s.text_animators) see(x.id);
+    return m + 1;
+}
+
+// 版 1 → 2。版 1 ではシーンデータの文字のオブジェクトは使われず (描くのはダイアログの文字だけ)、
+// 最初の既定のシーンの「3D」(o1) などが残っていることがある。版 2 ではエディタで足した文字として出てしまうので、消す
+// (その文字のキーも消す)。ダイアログの文字 (_text) の項目は版 1 には無い
+void migrate_from_v1(Scene& s) {
+    std::vector<std::string> removed;
+    std::erase_if(s.objects, [&](const Object& o) {
+        if (o.type != ObjectType::Text || o.id == kTextObjectId) return false;
+        removed.push_back(o.id);
+        return true;
+    });
+    if (removed.empty()) return;
+    for (Object& o : s.objects) {
+        if (std::find(removed.begin(), removed.end(), o.parent) != removed.end()) o.parent.clear();
+    }
+    std::erase_if(s.animation, [&](const Track& t) {
+        const std::string owner = t.target.substr(0, t.target.find('.'));
+        return std::find(removed.begin(), removed.end(), owner) != removed.end();
+    });
+}
+
 json::Value transform_json(const Transform& t) {
     json::Value v;
     v.set("position", vec3(t.position));
@@ -488,13 +550,16 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
         res.error = "format の値が正しくありません";
         return res;
     }
-    // 古い版から新しい版への変換はここに足す (今は版 1 だけ)
+    const int from_version = static_cast<int>(version);
 
     Scene s;
     std::vector<std::string>& w = res.warnings;
     {
         Reader r(root, "", w);
         r.get("format");
+        double next_id = 0.0;
+        r.read("next_id", next_id);
+        if (next_id >= 1.0 && next_id < 4294967295.0) s.next_id = static_cast<std::uint32_t>(next_id);
         if (const json::Value* st = r.get("settings")) {
             Reader sr(*st, "settings", w);
             sr.read("width", s.settings.width);
@@ -510,7 +575,7 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
         if (const json::Value* e = r.get("environment")) {
             Reader er(*e, "environment", w);
             er.read_enum("preset", kEnvNames, s.environment.preset);
-            er.read("file", s.environment.file);
+            if (const json::Value* f = er.get("file")) s.environment.file = read_asset_path(*f, er.at("file"), w);
             er.read("intensity", s.environment.intensity);
             er.read("rotation", s.environment.rotation);
         }
@@ -561,6 +626,9 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
             }
         });
     }
+    if (from_version < 2) migrate_from_v1(s);
+    // next_id は今ある id の番号より大きくする (手で書いたファイルや古い版のため)
+    s.next_id = std::max(s.next_id, smallest_free_serial(s));
     for (std::string& problem : validate(s)) w.push_back(std::move(problem));
     out = std::move(s);
     res.ok = true;
@@ -570,6 +638,7 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
 json::Value scene_to_json(const Scene& s) {
     json::Value root;
     root.set("format", kSceneFormat);
+    root.set("next_id", static_cast<double>(s.next_id));
     {
         json::Value st;
         st.set("width", s.settings.width);
@@ -598,6 +667,11 @@ json::Value scene_to_json(const Scene& s) {
         v.set("type", name_of(kObjectTypeNames, o.type));
         if (!o.parent.empty()) v.set("parent", o.parent);
         v.set("visible", o.visible);
+        if (o.id == kTextObjectId) {
+            // ダイアログの文字: 並び・名前・親・表示だけ (位置や文字はダイアログのもの)
+            objects.push(std::move(v));
+            continue;
+        }
         v.set("transform", transform_json(o.transform));
         if (o.type == ObjectType::Text) {
             json::Value t;
@@ -671,7 +745,7 @@ json::Value scene_to_json(const Scene& s) {
     {
         json::Value e;
         e.set("preset", name_of(kEnvNames, s.environment.preset));
-        e.set("file", s.environment.file);
+        if (!s.environment.file.empty()) e.set("file", asset_path_json(s.environment.file));
         e.set("intensity", s.environment.intensity);
         e.set("rotation", s.environment.rotation);
         root.set("environment", std::move(e));

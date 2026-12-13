@@ -1,0 +1,155 @@
+#include "scene3d/asset_path.hpp"
+
+#include <algorithm>
+
+namespace scene3d {
+
+namespace {
+
+bool is_sep(char c) { return c == '\\' || c == '/'; }
+
+char lower_ascii(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
+
+bool same_part(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (lower_ascii(a[i]) != lower_ascii(b[i])) return false;
+    }
+    return true;
+}
+
+// 頭 ("C:" "\\server\share" "\" または空) と、区切りで分けた残り
+struct Split {
+    std::string root;
+    std::vector<std::string> parts;
+};
+
+Split split_path(std::string_view p) {
+    Split s;
+    std::size_t i = 0;
+    if (p.size() >= 2 && p[1] == ':') {
+        s.root = std::string(p.substr(0, 2));
+        i = 2;
+        if (i < p.size() && is_sep(p[i])) {
+            s.root += '\\';
+            ++i;
+        }
+    } else if (p.size() >= 2 && is_sep(p[0]) && is_sep(p[1])) {
+        // \\server\share
+        std::size_t j = 2;
+        int seps = 0;
+        while (j < p.size()) {
+            if (is_sep(p[j]) && ++seps == 2) break;
+            ++j;
+        }
+        s.root = "\\\\";
+        for (std::size_t k = 2; k < j; ++k) s.root += is_sep(p[k]) ? '\\' : p[k];
+        s.root += '\\';
+        i = j < p.size() ? j + 1 : j;
+    } else if (!p.empty() && is_sep(p[0])) {
+        s.root = "\\";
+        i = 1;
+    }
+    std::string cur;
+    const auto flush = [&] {
+        if (cur.empty() || cur == ".") {
+        } else if (cur == ".." && !s.parts.empty() && s.parts.back() != "..") {
+            s.parts.pop_back();
+        } else if (cur == ".." && !s.root.empty()) {
+            // 頭より上へは行けない
+        } else {
+            s.parts.push_back(cur);
+        }
+        cur.clear();
+    };
+    for (; i < p.size(); ++i) {
+        if (is_sep(p[i])) {
+            flush();
+        } else {
+            cur += p[i];
+        }
+    }
+    flush();
+    return s;
+}
+
+std::string join_parts(const std::string& root, const std::vector<std::string>& parts, std::size_t from = 0) {
+    std::string out = root;
+    for (std::size_t i = from; i < parts.size(); ++i) {
+        if (!out.empty() && out.back() != '\\') out += '\\';
+        out += parts[i];
+    }
+    return out;
+}
+
+}  // namespace
+
+bool is_absolute_path(std::string_view p) {
+    if (p.size() >= 2 && p[1] == ':' && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z'))) return true;
+    return !p.empty() && is_sep(p[0]);
+}
+
+std::string normalize_path(std::string_view path) {
+    const Split s = split_path(path);
+    return join_parts(s.root, s.parts);
+}
+
+std::string parent_directory(std::string_view path) {
+    const Split s = split_path(path);
+    if (s.parts.empty()) return s.root;
+    std::vector<std::string> parts = s.parts;
+    parts.pop_back();
+    return join_parts(s.root, parts);
+}
+
+std::string relative_path(std::string_view from_dir, std::string_view target) {
+    if (!is_absolute_path(from_dir) || !is_absolute_path(target)) return {};
+    const Split a = split_path(from_dir);
+    const Split b = split_path(target);
+    if (!same_part(a.root, b.root)) return {};
+    std::size_t common = 0;
+    while (common < a.parts.size() && common < b.parts.size() && same_part(a.parts[common], b.parts[common])) ++common;
+    std::vector<std::string> out;
+    for (std::size_t i = common; i < a.parts.size(); ++i) out.emplace_back("..");
+    for (std::size_t i = common; i < b.parts.size(); ++i) out.push_back(b.parts[i]);
+    if (out.empty()) return ".";
+    return join_parts("", out);
+}
+
+AssetPath make_asset_path(std::string_view absolute, std::string_view project_file) {
+    AssetPath a;
+    if (absolute.empty()) return a;
+    a.absolute = normalize_path(absolute);
+    std::string rel;
+    if (!project_file.empty() && is_absolute_path(absolute)) rel = relative_path(parent_directory(project_file), a.absolute);
+    a.path = rel.empty() ? a.absolute : rel;
+    return a;
+}
+
+std::vector<std::string> asset_candidates(const AssetPath& asset, std::string_view project_file) {
+    std::vector<std::string> out;
+    const auto add = [&](std::string p) {
+        if (p.empty()) return;
+        for (const std::string& q : out) {
+            if (same_part(q, p)) return;
+        }
+        out.push_back(std::move(p));
+    };
+    if (!asset.path.empty()) {
+        if (is_absolute_path(asset.path)) {
+            add(normalize_path(asset.path));
+        } else if (!project_file.empty()) {
+            add(normalize_path(parent_directory(project_file) + "\\" + asset.path));
+        }
+    }
+    add(asset.absolute.empty() ? std::string() : normalize_path(asset.absolute));
+    return out;
+}
+
+std::string asset_file_name(const AssetPath& asset) {
+    const std::string& p = asset.path.empty() ? asset.absolute : asset.path;
+    const std::size_t pos = p.find_last_of("\\/");
+    return pos == std::string::npos ? p : p.substr(pos + 1);
+}
+
+}  // namespace scene3d
