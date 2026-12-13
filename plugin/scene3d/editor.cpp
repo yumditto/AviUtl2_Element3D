@@ -897,18 +897,6 @@ bool drag_float_key(const char* label, float* v, float speed, float lo, float hi
     return c;
 }
 
-// 色 (表示の色 0〜1) の選択。キーも打てる
-bool color_edit_key(const char* label, Vec3* v, const std::string& target) {
-    key_button(target);
-    ImGui::BeginDisabled(bound_control(target) > 0);
-    float rgb[3] = {v->x, v->y, v->z};
-    const bool c = ImGui::ColorEdit3(label, rgb, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_PickerHueWheel);
-    if (c) *v = {rgb[0], rgb[1], rgb[2]};
-    ImGui::EndDisabled();
-    track(c);
-    return c;
-}
-
 bool drag_vec3_key(const char* label, Vec3* v, float speed, const std::string& target) {
     key_button(target);
     ImGui::BeginDisabled(bound_control(target) > 0);
@@ -1356,14 +1344,6 @@ void draw_effects_inspector() {
     drag_percent_key("強さ##ao", &fx.ao.strength, 0.5f, 0.0f, 100.0f, "effects.ao.strength");
     drag_float_key("範囲##ao", &fx.ao.radius, 0.5f, 1.0f, 1000.0f, "%.1f", "effects.ao.radius");
     ImGui::SetItemTooltip("どこまでのすき間を調べるか (シーンの単位。文字の大きさ 200 なら 10〜50 くらい)");
-    ImGui::SeparatorText("影");
-    ImGui::TextDisabled("描いた文字の形の影を、ずらして後ろに重ねる");
-    drag_percent_key("濃さ##shadow", &fx.shadow.opacity, 0.5f, 0.0f, 100.0f, "effects.shadow.opacity");
-    color_edit_key("色##shadow", &fx.shadow.color, "effects.shadow.color");
-    drag_float_key("距離##shadow", &fx.shadow.distance, 0.2f, 0.0f, 2000.0f, "%.1f", "effects.shadow.distance");
-    drag_float_key("向き (度)##shadow", &fx.shadow.angle, 0.5f, -360.0f, 360.0f, "%.1f", "effects.shadow.angle");
-    ImGui::SetItemTooltip("0 = 右、90 = 下 (時計回り)");
-    drag_float_key("ぼかし##shadow", &fx.shadow.blur, 0.2f, 0.0f, 500.0f, "%.1f", "effects.shadow.blur");
 }
 
 void draw_environment_inspector() {
@@ -1489,9 +1469,8 @@ std::string property_label(const Scene& s, const std::string& target) {
         {"bloom.threshold", "ブルームのしきい値"}, {"bloom.scatter", "ブルームの広がり"},
         {"glint.intensity", "グリントの強さ"}, {"glint.threshold", "グリントのしきい値"},
         {"glint.angle", "グリントの角度"}, {"glint.length", "グリントの長さ"}, {"glint.spacing", "グリントの間隔"},
-        {"ao.strength", "陰りの強さ"}, {"ao.radius", "陰りの範囲"}, {"shadow.opacity", "影の濃さ"},
-        {"shadow.color", "影の色"}, {"shadow.distance", "影の距離"}, {"shadow.angle", "影の向き"},
-        {"shadow.blur", "影のぼかし"}, {"focus_range", "ピントの幅"}, {"focus_falloff", "ぼけきるまで"},
+        {"ao.strength", "陰りの強さ"}, {"ao.radius", "陰りの範囲"},
+        {"focus_range", "ピントの幅"}, {"focus_falloff", "ぼけきるまで"},
         {"text.size", "サイズ"}, {"text.depth", "奥行き"}, {"text.letter_spacing", "字間"},
         {"text.line_spacing", "行間"}, {"bevel.width", "ベベルの幅"}, {"bevel.depth", "ベベルの深さ"},
         {"opacity", "不透明度"}, {"pivot", "中心"}, {"delay", "ディレイ"}, {"start", "始まり"}, {"duration", "長さ"},

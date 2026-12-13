@@ -5,9 +5,7 @@
 Texture2D<float4> src : register(t0);
 Texture2D<float4> bloom : register(t1);  // ブルームのにじみ (1/2 の大きさ)。bloom_intensity > 0 のときだけ
 Texture2D<float4> glint : register(t2);  // グリントの筋 (1/2 の大きさ)。glint_intensity > 0 のときだけ
-Texture2D<float4> shadow_mask : register(t3);  // 影: ぼかした α (1/2 の大きさ、r)。shadow_sharp なら使わない
 SamplerState linear_clamp : register(s0);
-SamplerState border_zero : register(s1);  // 画像の外は 0 (影をずらした先)
 
 cbuffer Post : register(b0) {
     uint tonemap;  // 0 = 切り捨て, 1 = ACES 近似
@@ -17,9 +15,6 @@ cbuffer Post : register(b0) {
     float2 out_size;  // 内部の大きさ (px) = 出力 × ssaa
     uint ssaa;        // 高品質の縮小の倍率 (ssaa × ssaa 画素を 1 画素にまとめる)
     float pad2;
-    // 文字の影 (core/include/text3d/drop_shadow.hpp)。shadow_opacity 0 ならなし
-    float3 shadow_color;  float shadow_opacity;  // 表示の色 (トーンマップの後に重ねる)
-    float2 shadow_offset; uint shadow_sharp;     float shadow_pad;  // ずらす量 (px、y 下)、1 なら t0 の α を直接読む
 };
 
 float4 vsmain(uint id : SV_VertexID) : SV_Position {
@@ -63,13 +58,6 @@ float4 shade(float2 ip, bool glow) {
         if (encode_srgb != 0u) rgb = linear_to_srgb(rgb);
         o = float4(rgb * c.a, c.a);
     }
-    if (shadow_opacity > 0.0) {
-        // core の drop_shadow_alpha / drop_shadow_composite と同じ: ずらした所の α を、文字の後ろに影の色で置く
-        float2 uv = (ip - shadow_offset) / out_size;
-        float s = shadow_sharp != 0u ? src.SampleLevel(border_zero, uv, 0).a : shadow_mask.SampleLevel(border_zero, uv, 0).r;
-        float k = saturate(s) * shadow_opacity * (1.0 - o.a);
-        o = float4(o.rgb + shadow_color * k, o.a + k);
-    }
     return o;
 }
 
@@ -85,8 +73,8 @@ float4 psmain(float4 pos : SV_Position) : SV_Target {
     }
     o /= (float)(k * k);
     if (o.a <= 0.0) return float4(0, 0, 0, 0);
-    if (glow || shadow_opacity > 0.0) {
-        // にじみ・影の薄い所が 8 ビットで段 (輪) にならないよう、1/255 未満の揺らぎを足す (12/08 実機画像で輪が見えた)
+    if (glow) {
+        // にじみの薄い所が 8 ビットで段 (輪) にならないよう、1/255 未満の揺らぎを足す (12/08 実機画像で輪が見えた)
         float n = dither(pos.xy) / 255.0;
         o.a = saturate(o.a + n);
         o.rgb = min(max(o.rgb + n, 0.0), o.a);  // 乗算済みα: 色は不透明度を超えない

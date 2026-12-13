@@ -9,7 +9,6 @@ add_executable(text3d_core_tests
   test_bloom.cpp
   test_border.cpp
   test_camera.cpp
-  test_drop_shadow.cpp
   test_environment.cpp
   test_extrude.cpp
   test_gradient.cpp
