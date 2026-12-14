@@ -1,0 +1,126 @@
+#pragma once
+// 3Dシーン エディタの見た目の値 (docs/UI_GUIDE.md の「2. 見た目の値は 1 か所に集める」)
+//
+// 色・余白・角の丸み・文字の大きさ・部品の大きさは、ここの定数だけを使う。ほかのファイルに色や px の数値を
+// 直接書かない。新しい値が要るときは、ここに名前を付けて足す。
+// px の値は 100% 表示のときの大きさ。使うときは必ず px() (= 値 × scale()) を通す (高 DPI)。
+#include <cstdint>
+
+#include "imgui.h"
+
+namespace scene3d::plugin::ui {
+
+// 0xRRGGBB → ImGui の色
+constexpr ImU32 hex(std::uint32_t rgb, std::uint32_t alpha = 255) {
+    return IM_COL32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, alpha);
+}
+
+//---------------------------------------------------------------------
+//	色: 灰色の濃さの違いで区切り、色付きはアクセント 1 色だけ (と注意・エラー)
+//---------------------------------------------------------------------
+namespace color {
+// ガイドの表の色
+constexpr ImU32 bg = hex(0x1E1F22);         // 一番奥の背景
+constexpr ImU32 panel = hex(0x26282C);      // パネル・一覧
+constexpr ImU32 frame = hex(0x2F3237);      // 入力欄・スライダー
+constexpr ImU32 border = hex(0x3A3D42);     // 区切り線
+constexpr ImU32 text = hex(0xE6E6E6);       // 文字
+constexpr ImU32 text_weak = hex(0x9AA0A6);  // 説明・単位・無効
+constexpr ImU32 accent = hex(0x4C9AFF);     // 選択中・操作中・オンのスイッチ
+constexpr ImU32 warn = hex(0xE5A84B);       // 注意 (計算が古い など)
+constexpr ImU32 error = hex(0xE5534B);      // エラー (ファイルが見つからない など)
+
+// 足した色 (上の色の濃さ違い)
+constexpr ImU32 frame_hover = hex(0x383B41);   // 入力欄・ボタンにマウスが乗っている
+constexpr ImU32 frame_active = hex(0x42464C);  // 入力欄・ボタンを押している
+constexpr ImU32 accent_bg = hex(0x4C9AFF, 80);         // 選択中の行の背景 (アクセントを薄く)
+constexpr ImU32 accent_bg_hover = hex(0x4C9AFF, 110);  // 選択できる行にマウスが乗っている
+constexpr ImU32 accent_bg_active = hex(0x4C9AFF, 140);  // 選択できる行を押している
+constexpr ImU32 shade = hex(0x000000, 128);  // 窓の後ろを暗くする
+}  // namespace color
+
+//---------------------------------------------------------------------
+//	余白・角の丸み・線 (px)
+//---------------------------------------------------------------------
+namespace space {
+// 余白は 4 の倍数。部品の間は 8、まとまりの間は 16
+constexpr float xs = 4.0f;
+constexpr float s = 8.0f;  // 部品の間
+constexpr float m = 12.0f;
+constexpr float l = 16.0f;  // まとまりの間
+}  // namespace space
+
+constexpr float kRadiusFrame = 4.0f;   // 入力欄・ボタン
+constexpr float kRadiusWindow = 6.0f;  // ウィンドウ・ポップアップ
+constexpr float kLine = 1.0f;          // 枠・区切り線の太さ
+constexpr float kLineBold = 2.0f;      // 曲線・今の時間の線の太さ
+
+//---------------------------------------------------------------------
+//	文字の大きさ (px)
+//---------------------------------------------------------------------
+constexpr float kFontBody = 14.0f;     // 本文
+constexpr float kFontHeading = 15.0f;  // 見出し (太字)
+constexpr float kFontNote = 13.0f;     // 説明
+
+//---------------------------------------------------------------------
+//	画面の区画・部品の大きさ (px)
+//---------------------------------------------------------------------
+constexpr float kOutlinerWidth = 192.0f;    // 左: 一覧 (初めの幅。ドラッグで変えられる)
+constexpr float kInspectorWidth = 336.0f;   // 右: 設定
+constexpr float kTimelineHeight = 172.0f;   // 下: タイムライン
+constexpr float kLabelWidth = 112.0f;       // 右の設定の名前の列 (全画面でそろえる)
+constexpr float kKeyMarkWidth = 20.0f;      // 名前の左のキーの印 (◇◆) の列
+constexpr float kKeyMarkRadius = 5.0f;      // キーの印の大きさ
+constexpr float kTimelineKeyRadius = 6.0f;  // タイムラインのキーの大きさ
+constexpr float kTimelineKeyRing = 8.0f;    // 選んだキーの外枠の大きさ
+constexpr float kEaseComboEm = 11.0f;       // タイムラインの「動き方」の選択の幅 (文字の高さの何倍か)
+constexpr float kTooltipEm = 24.0f;         // 説明の吹き出しの折り返し幅 (文字の高さの何倍か)
+constexpr float kTimelineLabelWidth = 180.0f;  // タイムラインの左の名前の列
+constexpr float kTimelineTickGap = 60.0f;      // タイムラインの目盛りの数字の最小の間隔
+constexpr float kIconSize = 16.0f;
+constexpr float kToolIconSize = 28.0f;        // 一覧の上の追加のアイコンのボタン            // 一覧の行の小さな印 (表示・ロック) の大きさ
+constexpr float kMinArea = 48.0f;              // 窓が小さいときの、区画・グラフの最小の幅と高さ
+constexpr float kScrollbar = 12.0f;
+constexpr float kGrabMin = 12.0f;
+constexpr float kDragThreshold = 2.0f;  // キーをドラッグとみなす動き
+constexpr float kCurveWindowWidth = 360.0f;  // 「イージングの曲線」の窓の初めの大きさ
+constexpr float kCurveWindowHeight = 460.0f;
+constexpr float kCurvePadLeft = 36.0f;  // 曲線のグラフの左 (目盛りの数字の分)
+constexpr float kCurvePad = 16.0f;      // 曲線のグラフの上下右
+constexpr float kCurveAnchor = 5.0f;    // 曲線の点 (四角) の半径
+constexpr float kCurveHandle = 4.5f;    // 曲線のハンドル (丸) の半径
+constexpr float kCurveEnd = 3.5f;       // 曲線の両端 (動かせない) の半径
+constexpr float kCurveHit = 9.0f;       // 点をつかめる距離
+constexpr float kCurveLineHit = 5.0f;   // 線をつかめる距離
+constexpr float kCurveFineGrid = 6.0f;  // 細かいグリッドを出す最小の間隔
+constexpr float kCurveClipMargin = 6.0f;  // 曲線のグラフの左端から外へ描いてよい幅 (端の点が切れないように)
+
+//---------------------------------------------------------------------
+//	高 DPI
+//---------------------------------------------------------------------
+// 画面の拡大率 (100% 表示 = 1)
+inline float scale() { return ImGui::GetStyle().FontScaleDpi; }
+// 100% 表示の px → 今の画面の px
+inline float px(float v) { return v * scale(); }
+inline ImVec4 vec4(ImU32 c) { return ImGui::ColorConvertU32ToFloat4(c); }
+
+//---------------------------------------------------------------------
+//	用意
+//---------------------------------------------------------------------
+struct Fonts {
+    ImFont* body = nullptr;     // 本文 (説明も同じ書体で小さく)
+    ImFont* heading = nullptr;  // 見出し (太字。太字の書体が無ければ本文と同じ)
+};
+const Fonts& fonts();
+
+// 色・余白・角の丸みを ImGui に設定する (dpi = 画面の拡大率)
+void apply_style(float dpi);
+// 日本語の読みやすい書体を読み込む (Noto Sans JP → BIZ UDPゴシック → 游ゴシック → メイリオ → MS ゴシック)
+void load_fonts();
+
+// 見出しの書体・説明の大きさで書く間 (Push〜Pop)
+inline void push_heading_font() { ImGui::PushFont(fonts().heading, kFontHeading); }
+inline void push_note_font() { ImGui::PushFont(nullptr, kFontNote); }
+inline void pop_font() { ImGui::PopFont(); }
+
+}  // namespace scene3d::plugin::ui

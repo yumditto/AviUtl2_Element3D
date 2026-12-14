@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace scene3d {
 
@@ -124,10 +125,123 @@ text3d::MeshMaterials object_materials(const Scene& scene, const Object& object)
     return out;
 }
 
+namespace {
+
+struct ScreenVertex {
+    float x = 0.0f, y = 0.0f, w = 0.0f;
+};
+
+ScreenVertex to_screen(const text3d::Mat4& m, text3d::Vec3 p, float width, float height) {
+    const text3d::Vec4 c = m * text3d::Vec4{p.x, p.y, p.z, 1.0f};
+    ScreenVertex s;
+    s.w = c.w;
+    if (c.w <= 0.0f) return s;
+    s.x = (c.x / c.w * 0.5f + 0.5f) * width;
+    s.y = (0.5f - c.y / c.w * 0.5f) * height;
+    return s;
+}
+
+// 形の外接直方体が点を覆うか (視点の後ろにかかるときは覆うとみなす)
+bool bounds_may_hit(const text3d::Mat4& m, const text3d::Bounds& b, float width, float height, float x, float y) {
+    float lo_x = 1e30f, lo_y = 1e30f, hi_x = -1e30f, hi_y = -1e30f;
+    for (int i = 0; i < 8; ++i) {
+        const text3d::Vec3 p{(i & 1) ? b.max.x : b.min.x, (i & 2) ? b.max.y : b.min.y, (i & 4) ? b.max.z : b.min.z};
+        const ScreenVertex s = to_screen(m, p, width, height);
+        if (s.w <= 0.0f) return true;
+        lo_x = std::min(lo_x, s.x);
+        lo_y = std::min(lo_y, s.y);
+        hi_x = std::max(hi_x, s.x);
+        hi_y = std::max(hi_y, s.y);
+    }
+    return x >= lo_x && x <= hi_x && y >= lo_y && y <= hi_y;
+}
+
+// 三角形の並びで点に当たる一番手前の距離 (視点の奥行き w)。当たらなければ best のまま
+void hit_triangles(const text3d::Mat4& m, const text3d::TriangleList& tris, float width, float height, float x, float y,
+                   float& best) {
+    for (std::size_t i = 0; i + 2 < tris.size(); i += 3) {
+        const ScreenVertex a = to_screen(m, tris[i].pos, width, height);
+        const ScreenVertex b = to_screen(m, tris[i + 1].pos, width, height);
+        const ScreenVertex c = to_screen(m, tris[i + 2].pos, width, height);
+        if (a.w <= 0.0f || b.w <= 0.0f || c.w <= 0.0f) continue;  // 視点の後ろにかかる三角形は見ない
+        if (x < std::min({a.x, b.x, c.x}) || x > std::max({a.x, b.x, c.x}) || y < std::min({a.y, b.y, c.y}) ||
+            y > std::max({a.y, b.y, c.y})) {
+            continue;
+        }
+        const float d = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+        if (std::abs(d) < 1e-12f) continue;
+        const float u = ((b.x - x) * (c.y - y) - (c.x - x) * (b.y - y)) / d;
+        const float v = ((c.x - x) * (a.y - y) - (a.x - x) * (c.y - y)) / d;
+        const float t = 1.0f - u - v;
+        if (u < 0.0f || v < 0.0f || t < 0.0f) continue;
+        // 奥行きは 1/w を画面上で線形に補間する (透視で正しい補間)
+        const float inv_w = u / a.w + v / b.w + t / c.w;
+        if (inv_w <= 0.0f) continue;
+        best = std::min(best, 1.0f / inv_w);
+    }
+}
+
+}  // namespace
+
+bool has_see_through(const text3d::MeshMaterials& materials) {
+    const auto see = [](const text3d::PbrMaterial& m) {
+        return m.transmission > 0.0f && m.see_through > 0.0f && m.metallic < 1.0f;
+    };
+    const auto face = [&](const text3d::FaceMaterials& f) { return see(f.front) || see(f.bevel) || see(f.side) || see(f.back); };
+    if (face(materials.text)) return true;
+    for (const text3d::FaceMaterials& b : materials.borders) {
+        if (face(b)) return true;
+    }
+    return false;
+}
+
+std::vector<std::size_t> draw_order(const std::vector<FrameObject>& objects, const std::vector<text3d::Vec3>& centers,
+                                    const FrameCamera& camera) {
+    std::vector<std::size_t> order;
+    std::vector<std::pair<float, std::size_t>> see;
+    order.reserve(objects.size());
+    for (std::size_t i = 0; i < objects.size(); ++i) {
+        if (!has_see_through(objects[i].materials)) {
+            order.push_back(i);
+            continue;
+        }
+        const text3d::Vec3 c = i < centers.size() ? centers[i] : text3d::Vec3{};
+        const text3d::Vec4 p = camera.view_proj * (objects[i].world * text3d::Vec4{c.x, c.y, c.z, 1.0f});
+        see.emplace_back(p.w, i);
+    }
+    std::stable_sort(see.begin(), see.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    for (const auto& s : see) order.push_back(s.second);
+    return order;
+}
+
+std::string pick_object(const Scene& scene, const FrameCamera& camera, float width, float height, float x, float y,
+                        const std::function<const text3d::TextMesh*(const Object&)>& mesh_of) {
+    std::string hit;
+    float nearest = std::numeric_limits<float>::infinity();
+    for (const FrameObject& fo : frame_objects(scene)) {
+        const text3d::TextMesh* mesh = mesh_of ? mesh_of(*fo.object) : nullptr;
+        if (!mesh || mesh->empty()) continue;
+        const text3d::Mat4 m = camera.view_proj * fo.world;
+        if (!bounds_may_hit(m, mesh->bounds, width, height, x, y)) continue;
+        float best = nearest;
+        for (const auto* list : {&mesh->glyphs, &mesh->borders}) {
+            for (const text3d::ExtrudedGlyph& g : *list) {
+                hit_triangles(m, g.walls, width, height, x, y, best);
+                hit_triangles(m, g.caps, width, height, x, y, best);
+            }
+        }
+        if (best < nearest) {
+            nearest = best;
+            hit = fo.object->id;
+        }
+    }
+    return hit;
+}
+
 std::vector<FrameObject> frame_objects(const Scene& scene) {
     std::vector<FrameObject> out;
     for (const Object& o : scene.objects) {
-        if (o.type != ObjectType::Text || !is_visible(scene, o)) continue;
+        if ((o.type != ObjectType::Text && o.type != ObjectType::Shape) || !is_visible(scene, o)) continue;
         out.push_back({&o, world_matrix(scene, o), object_materials(scene, o)});
     }
     return out;

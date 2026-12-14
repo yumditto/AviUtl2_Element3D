@@ -56,7 +56,9 @@ std::map<OBJECT_HANDLE, TimeEntry> g_times;
 
 std::string look_key(const TextLook& look) {
     // 形の鍵 + 質感の値。シーンファイルに書く形で並べる (同じ値なら同じ文字列)
-    Scene s = compose_text_scene(Scene{}, look);
+    Scene s;
+    s.objects.push_back(make_text_object(look));
+    s = compose_text_scene(s, look);
     // 質感の効果 (グラデーション・発光など) はシーンの JSON に書かないので、別に足す
     return write_scene(s) + text_effects_key(make_text_effects(look));
 }

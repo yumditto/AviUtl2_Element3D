@@ -135,10 +135,22 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     // 形 → GPU の頂点 (作り置きに無い形だけ作る)
     const std::uint64_t tick = ++tick_;
     const std::vector<FrameObject> objects = frame_objects(scene);
+    std::vector<std::shared_ptr<const BuiltShape>> shapes(objects.size());
+    std::vector<text3d::Vec3> centers(objects.size());
+    for (std::size_t i = 0; i < objects.size(); ++i) {
+        shapes[i] = input.shape_of ? input.shape_of(*objects[i].object) : nullptr;
+        if (shapes[i] && shapes[i]->mesh) {
+            const text3d::Bounds& b = shapes[i]->mesh->bounds;
+            centers[i] = (b.min + b.max) * 0.5f;
+        }
+    }
+    // 不透明なものを先に、後ろが透ける質感のものを後に奥から (透けて後ろのオブジェクトが見えるように)
+    const std::vector<std::size_t> order = draw_order(objects, centers, cam);
     std::vector<DrawItem> items;
     items.reserve(objects.size());
-    for (const FrameObject& fo : objects) {
-        const auto shape = input.shape_of ? input.shape_of(*fo.object) : nullptr;
+    for (const std::size_t index : order) {
+        const FrameObject& fo = objects[index];
+        const auto& shape = shapes[index];
         if (!shape || !shape->mesh) continue;
         auto [it, inserted] = meshes_.try_emplace(shape->version);
         GpuMesh& gm = it->second;
@@ -175,6 +187,8 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         }
         item.world = fo.world;
         item.materials = &fo.materials;  // objects は render が終わるまで残る
+        item.text_effects = fo.object->type == ObjectType::Text;
+        item.blend = has_see_through(fo.materials);
         items.push_back(item);
     }
     evict(tick);

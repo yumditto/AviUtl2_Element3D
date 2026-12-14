@@ -39,10 +39,12 @@ add_test(NAME text3d_core_tests COMMAND text3d_core_tests)
 add_executable(scene3d_core_tests
   main.cpp
   scene3d/test_animation.cpp
+  scene3d/test_basic_shape.cpp
   scene3d/test_color_space.cpp
   scene3d/test_frame.cpp
   scene3d/test_history.cpp
   scene3d/test_json.cpp
+  scene3d/test_object_edit.cpp
   scene3d/test_keyframe_edit.cpp
   scene3d/test_host_camera.cpp
   scene3d/test_scene_io.cpp

@@ -328,18 +328,17 @@ std::string text_effects_key(const TextEffects& e) {
 
 Scene compose_text_scene(const Scene& stage, const TextLook& look) {
     Scene s = stage;
-    // ダイアログの文字: シーンデータに項目があればその場所に (名前・親・表示はそちらのもの)、無ければ先頭に置く
-    Object text = make_text_object(look);
-    const auto it = std::find_if(s.objects.begin(), s.objects.end(), [](const Object& o) { return o.id == kTextObjectId; });
-    if (it != s.objects.end()) {
-        if (!it->name.empty()) text.name = it->name;
-        text.parent = it->parent;
-        text.visible = it->visible;
-        *it = std::move(text);
-    } else {
-        s.objects.insert(s.objects.begin(), std::move(text));
-    }
+    // ダイアログの文字: シーンデータに項目 (_text) があればその場所に (名前・親・表示はそちらのもの)。
+    // 無ければ描かない (版 3: 一覧の「3Dテキスト」で追加したときだけ描く)
     std::erase_if(s.materials, [](const Material& m) { return m.id.rfind(kTextMaterialPrefix, 0) == 0; });
+    const auto it = std::find_if(s.objects.begin(), s.objects.end(), [](const Object& o) { return o.id == kTextObjectId; });
+    if (it == s.objects.end()) return s;
+    Object text = make_text_object(look);
+    if (!it->name.empty()) text.name = it->name;
+    text.parent = it->parent;
+    text.visible = it->visible;
+    text.locked = it->locked;
+    *it = std::move(text);
     for (Material& m : make_text_materials(look)) s.materials.push_back(std::move(m));
     return s;
 }

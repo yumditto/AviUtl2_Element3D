@@ -1,0 +1,497 @@
+#include "ui_widgets.hpp"
+
+#include <algorithm>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+
+#include "imgui_stdlib.h"
+
+namespace scene3d::plugin::ui {
+
+namespace {
+
+// 直前の部品の結果
+Edit result(bool changed) {
+    Edit e;
+    e.changed = changed;
+    // ドラッグ・入力欄は離したとき、選択・スイッチ・右クリックで戻したときはすぐ
+    e.finished = ImGui::IsItemDeactivatedAfterEdit() || (changed && !ImGui::IsItemActive());
+    return e;
+}
+
+// 直前の部品の上で右クリックされた
+bool right_clicked() {
+    return ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+           ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+}
+
+// 単位の幅 (無ければ 0)
+float unit_width(const char* unit) {
+    if (!unit || !*unit) return 0.0f;
+    return ImGui::CalcTextSize(unit).x + ImGui::GetStyle().ItemInnerSpacing.x;
+}
+
+// 値の部品の幅 (行の残りから単位の分を除く)
+void value_width(const char* unit) {
+    ImGui::SetNextItemWidth(std::max(ImGui::GetContentRegionAvail().x - unit_width(unit), px(kMinArea)));
+}
+
+// 単位を右に薄く出す (部品の結果を取った後に呼ぶ。直前の部品が変わるため)
+void draw_unit(const char* unit) {
+    if (!unit || !*unit) return;
+    ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+    ImGui::AlignTextToFramePadding();
+    ImGui::PushStyleColor(ImGuiCol_Text, color::text_weak);
+    ImGui::TextUnformatted(unit);
+    ImGui::PopStyleColor();
+}
+
+// 名前の見える部分 ("##" より前)
+const char* label_end(const char* label) {
+    const char* p = std::strstr(label, "##");
+    return p ? p : label + std::strlen(label);
+}
+
+// キーの印の説明
+const char* mark_help(KeyMark mark) {
+    switch (mark) {
+        case KeyMark::Off: return "今の時間にキーを打ってアニメさせる";
+        case KeyMark::Animated: return "今の時間にキーを打つ";
+        case KeyMark::OnKey: return "今の時間のキーを消す";
+        default: return nullptr;
+    }
+}
+
+// 名前の左のキーの印。押されたら true
+bool key_mark(KeyMark mark, int control) {
+    const float w = px(kKeyMarkWidth), h = ImGui::GetFrameHeight();
+    if (mark == KeyMark::None) {
+        ImGui::Dummy(ImVec2(w, h));
+        return false;
+    }
+    ImGui::InvisibleButton("##key", ImVec2(w, h));
+    const bool hovered = ImGui::IsItemHovered();
+    const bool clicked = mark != KeyMark::Control && ImGui::IsItemClicked(ImGuiMouseButton_Left);
+    const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+    const ImVec2 c((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (mark == KeyMark::Control) {
+        char buf[8];
+        std::snprintf(buf, sizeof(buf), "C%d", control);
+        const ImVec2 ts = ImGui::CalcTextSize(buf);
+        dl->AddText(ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), color::accent, buf);
+        ImGui::SetItemTooltip("コントロール%d で動かしています (「コントロール」で外せます)", control);
+        return false;
+    }
+    // キーがある値はアクセント色、ない値は薄い灰色 (マウスが乗ると明るく)
+    ImU32 col = mark == KeyMark::Off ? (hovered ? color::text : color::text_weak) : color::accent;
+    draw_diamond(dl, c, px(kKeyMarkRadius), col, mark == KeyMark::OnKey);
+    ImGui::SetItemTooltip("%s", mark_help(mark));
+    return clicked;
+}
+
+}  // namespace
+
+bool prop_row(const char* label, const char* help_text, KeyMark mark, int control) {
+    ImGui::PushID(label);
+    const bool clicked = key_mark(mark, control);
+    ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+    // 名前の列 (幅は全画面で同じ。はみ出す分は切り、マウスを乗せると全部出す)
+    const float w = px(kLabelWidth), h = ImGui::GetFrameHeight();
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(w, h));
+    const char* end = label_end(label);
+    const ImVec2 ts = ImGui::CalcTextSize(label, end);
+    const bool cut = ts.x > w - px(space::xs);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->PushClipRect(pos, ImVec2(pos.x + w - px(space::xs), pos.y + h), true);
+    dl->AddText(ImVec2(pos.x, pos.y + (h - ts.y) * 0.5f), ImGui::GetColorU32(ImGuiCol_Text), label, end);
+    dl->PopClipRect();
+    if (cut || help_text) {
+        if (ImGui::BeginItemTooltip()) {
+            ImGui::PushTextWrapPos(ImGui::GetFontSize() * kTooltipEm);
+            if (cut) ImGui::TextUnformatted(label, end);
+            if (help_text) ImGui::TextUnformatted(help_text);
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
+        }
+    }
+    ImGui::PopID();
+    ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+    return clicked;
+}
+
+void help(const char* text) {
+    if (!text) return;
+    if (ImGui::BeginItemTooltip()) {
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * kTooltipEm);
+        ImGui::TextUnformatted(text);
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+    }
+}
+
+Edit drag_number(const char* id, float* v, const Num& n, float reset) {
+    float shown = *v * n.ratio;
+    value_width(n.unit);
+    bool changed = ImGui::DragFloat(id, &shown, n.speed, n.lo, n.hi, n.fmt, n.lo < n.hi ? ImGuiSliderFlags_AlwaysClamp : 0);
+    if (right_clicked() && *v != reset) {
+        shown = reset * n.ratio;
+        changed = true;
+    }
+    if (changed) *v = shown / n.ratio;
+    const Edit e = result(changed);
+    draw_unit(n.unit);
+    return e;
+}
+
+Edit drag_int(const char* id, int* v, float speed, int lo, int hi, const char* unit, int reset) {
+    value_width(unit);
+    bool changed = ImGui::DragInt(id, v, speed, lo, hi, "%d", lo < hi ? ImGuiSliderFlags_AlwaysClamp : 0);
+    if (right_clicked() && *v != reset) {
+        *v = reset;
+        changed = true;
+    }
+    const Edit e = result(changed);
+    draw_unit(unit);
+    return e;
+}
+
+Edit drag_vec3(const char* id, float v[3], const Num& n, const float reset[3]) {
+    float shown[3] = {v[0] * n.ratio, v[1] * n.ratio, v[2] * n.ratio};
+    value_width(n.unit);
+    bool changed = ImGui::DragFloat3(id, shown, n.speed, n.lo, n.hi, n.fmt, n.lo < n.hi ? ImGuiSliderFlags_AlwaysClamp : 0);
+    if (right_clicked() && (v[0] != reset[0] || v[1] != reset[1] || v[2] != reset[2])) {
+        for (int i = 0; i < 3; ++i) shown[i] = reset[i] * n.ratio;
+        changed = true;
+    }
+    if (changed) {
+        for (int i = 0; i < 3; ++i) v[i] = shown[i] / n.ratio;
+    }
+    const Edit e = result(changed);
+    draw_unit(n.unit);
+    return e;
+}
+
+Edit drag_int2(const char* id, int v[2], float speed, int lo, int hi, const char* unit, const int reset[2]) {
+    value_width(unit);
+    bool changed = ImGui::DragInt2(id, v, speed, lo, hi, "%d", lo < hi ? ImGuiSliderFlags_AlwaysClamp : 0);
+    if (right_clicked() && (v[0] != reset[0] || v[1] != reset[1])) {
+        v[0] = reset[0];
+        v[1] = reset[1];
+        changed = true;
+    }
+    const Edit e = result(changed);
+    draw_unit(unit);
+    return e;
+}
+
+Edit drag_float2(const char* id, float v[2], const Num& n, const float reset[2]) {
+    float shown[2] = {v[0] * n.ratio, v[1] * n.ratio};
+    value_width(n.unit);
+    bool changed = ImGui::DragFloat2(id, shown, n.speed, n.lo, n.hi, n.fmt, n.lo < n.hi ? ImGuiSliderFlags_AlwaysClamp : 0);
+    if (right_clicked() && (v[0] != reset[0] || v[1] != reset[1])) {
+        shown[0] = reset[0] * n.ratio;
+        shown[1] = reset[1] * n.ratio;
+        changed = true;
+    }
+    if (changed) {
+        v[0] = shown[0] / n.ratio;
+        v[1] = shown[1] / n.ratio;
+    }
+    const Edit e = result(changed);
+    draw_unit(n.unit);
+    return e;
+}
+
+Edit combo(const char* id, int* cur, const char* const* names, int count) {
+    const int before = std::clamp(*cur, 0, count - 1);
+    int idx = before;
+    bool changed = false;
+    if (begin_combo(id, names[before])) {
+        for (int i = 0; i < count; ++i) {
+            if (ImGui::Selectable(names[i], i == before) && i != before) {
+                idx = i;
+                changed = true;
+            }
+        }
+        end_combo();
+    }
+    if (changed) *cur = idx;
+    Edit e;
+    e.changed = e.finished = changed;  // 選んだらすぐ確定
+    return e;
+}
+
+bool begin_combo(const char* id, const char* preview) {
+    value_width(nullptr);
+    return ImGui::BeginCombo(id, preview);
+}
+
+bool begin_combo_width(const char* id, const char* preview, float width) {
+    ImGui::SetNextItemWidth(width);
+    return ImGui::BeginCombo(id, preview);
+}
+
+void end_combo() { ImGui::EndCombo(); }
+
+bool menu_item(const char* label, const char* help_text, bool selected) {
+    const bool pressed = ImGui::Selectable(label, selected);
+    help(help_text);
+    return pressed;
+}
+
+void open_menu(const char* id) { ImGui::OpenPopup(id); }
+bool begin_menu(const char* id) { return ImGui::BeginPopup(id); }
+void end_menu() { ImGui::EndPopup(); }
+
+Edit check(const char* id, bool* v) { return result(ImGui::Checkbox(id, v)); }
+
+Edit color_edit(const char* id, float rgb[3], const float reset[3]) {
+    value_width(nullptr);
+    bool changed = ImGui::ColorEdit3(id, rgb,
+                                     ImGuiColorEditFlags_DisplayHex | ImGuiColorEditFlags_NoOptions |
+                                         ImGuiColorEditFlags_NoLabel | ImGuiColorEditFlags_NoDragDrop);
+    if (right_clicked() && (rgb[0] != reset[0] || rgb[1] != reset[1] || rgb[2] != reset[2])) {
+        for (int i = 0; i < 3; ++i) rgb[i] = reset[i];
+        changed = true;
+    }
+    return result(changed);
+}
+
+Edit text_input(const char* id, std::string* s) {
+    value_width(nullptr);
+    return result(ImGui::InputText(id, s));
+}
+
+void value_text(const char* text) {
+    ImGui::AlignTextToFramePadding();
+    ImGui::PushStyleColor(ImGuiCol_Text, color::text_weak);
+    ImGui::TextWrapped("%s", text);
+    ImGui::PopStyleColor();
+}
+
+bool check_inline(const char* label, bool* v, const char* help_text) {
+    const bool c = ImGui::Checkbox(label, v);
+    help(help_text);
+    return c;
+}
+
+bool arrow_button(const char* id, ImGuiDir dir) { return ImGui::ArrowButton(id, dir); }
+
+bool radio(const char* label, bool active) { return ImGui::RadioButton(label, active); }
+
+void note_inline(const char* fmt, ...) {
+    push_note_font();
+    ImGui::AlignTextToFramePadding();
+    ImGui::PushStyleColor(ImGuiCol_Text, color::text_weak);
+    va_list args;
+    va_start(args, fmt);
+    ImGui::TextV(fmt, args);
+    va_end(args);
+    ImGui::PopStyleColor();
+    pop_font();
+}
+
+bool list_item(const char* label, bool selected, float right_space) {
+    const float w = std::max(ImGui::GetContentRegionAvail().x - right_space, px(kMinArea));
+    return ImGui::Selectable(label, selected, ImGuiSelectableFlags_AllowOverlap, ImVec2(w, 0.0f));
+}
+
+void begin_indent() { ImGui::Indent(); }
+void end_indent() { ImGui::Unindent(); }
+
+float icon_width() { return ImGui::GetTextLineHeight(); }
+
+bool icon_toggle(const char* id, Icon icon, bool on, const char* help_text) {
+    ImGui::SameLine(0.0f, px(space::xs));
+    const float w = icon_width();
+    const bool pressed = ImGui::InvisibleButton(id, ImVec2(w, ImGui::GetTextLineHeight()));
+    help(help_text);
+    const bool hovered = ImGui::IsItemHovered();
+    const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+    const ImVec2 c((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f);
+    const float r = std::min(px(kIconSize), w) * 0.5f;
+    const float line = px(kLine) * 1.5f;
+    // 「普通の状態」(表示している・ロックしていない) は薄く、変えた状態ははっきり出す
+    const bool strong = icon == Icon::Visible ? !on : on;
+    const ImU32 col = hovered ? color::text : strong ? color::text : color::text_weak;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (icon == Icon::Visible) {
+        // 目: 上下の弧 + 瞳。隠しているときは斜めの線を足す
+        const float ex = r * 0.95f, ey = r * 0.55f;
+        dl->AddBezierQuadratic(ImVec2(c.x - ex, c.y), ImVec2(c.x, c.y - ey * 2.0f), ImVec2(c.x + ex, c.y), col, line);
+        dl->AddBezierQuadratic(ImVec2(c.x - ex, c.y), ImVec2(c.x, c.y + ey * 2.0f), ImVec2(c.x + ex, c.y), col, line);
+        dl->AddCircleFilled(c, r * 0.28f, col);
+        if (!on) dl->AddLine(ImVec2(c.x - ex, c.y + ex * 0.8f), ImVec2(c.x + ex, c.y - ex * 0.8f), col, line);
+    } else {
+        // 錠: 本体の四角 + つる (外しているときは、つるを上へずらして開ける)
+        const float bw = r * 0.75f, top = c.y - r * 0.05f, bottom = c.y + r * 0.8f;
+        dl->AddRectFilled(ImVec2(c.x - bw, top), ImVec2(c.x + bw, bottom), col, px(kLine) * 2.0f);
+        const float sr = bw * 0.62f;
+        const float lift = on ? 0.0f : r * 0.3f;
+        const float sy = top - r * 0.25f - lift;
+        constexpr float kPi = 3.14159265f;
+        dl->PathArcTo(ImVec2(c.x, sy), sr, kPi, kPi * 2.0f);
+        dl->PathStroke(col, ImDrawFlags_None, line);
+        dl->AddLine(ImVec2(c.x - sr, sy), ImVec2(c.x - sr, on ? top : sy + r * 0.2f), col, line);
+        dl->AddLine(ImVec2(c.x + sr, sy), ImVec2(c.x + sr, top), col, line);
+    }
+    return pressed;
+}
+
+int tool_icon(const char* id, ToolIcon icon, const char* help_text, bool enabled, bool same_line) {
+    if (same_line) ImGui::SameLine(0.0f, px(space::xs));
+    const float s = px(kToolIconSize);
+    ImGui::BeginDisabled(!enabled);
+    ImGui::InvisibleButton(id, ImVec2(s, s), ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+    const bool hovered = ImGui::IsItemHovered();
+    const bool held = ImGui::IsItemActive();
+    int clicked = 0;
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) clicked = 1;
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) clicked = 2;
+    ImGui::EndDisabled();
+    help(help_text);
+    const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(mn, mx, held ? color::frame_active : hovered ? color::frame_hover : color::frame, px(kRadiusFrame));
+    const ImU32 col = !enabled ? color::text_weak : hovered ? color::text : color::text_weak;
+    const float line = px(kLine) * 1.5f;
+    const ImVec2 c((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f);
+    const float r = s * 0.3f;  // 絵の半分の大きさ
+    constexpr float kPi = 3.14159265f;
+    switch (icon) {
+        case ToolIcon::Box: {
+            // 正面の四角と、右上へずらした奥の辺
+            const float d = r * 0.45f, h = r - d * 0.5f;
+            const ImVec2 a(c.x - h - d * 0.5f, c.y - h + d * 0.5f), b(c.x + h - d * 0.5f, c.y + h + d * 0.5f);
+            dl->AddRect(a, b, col, 0.0f, 0, line);
+            dl->AddLine(a, ImVec2(a.x + d, a.y - d), col, line);
+            dl->AddLine(ImVec2(b.x, a.y), ImVec2(b.x + d, a.y - d), col, line);
+            dl->AddLine(ImVec2(b.x, b.y), ImVec2(b.x + d, b.y - d), col, line);
+            dl->AddLine(ImVec2(a.x + d, a.y - d), ImVec2(b.x + d, a.y - d), col, line);
+            dl->AddLine(ImVec2(b.x + d, a.y - d), ImVec2(b.x + d, b.y - d), col, line);
+            break;
+        }
+        case ToolIcon::Sphere:
+            dl->AddCircle(c, r, col, 0, line);
+            dl->AddEllipse(c, ImVec2(r, r * 0.35f), col, 0.0f, 0, line);
+            break;
+        case ToolIcon::Cylinder: {
+            const ImVec2 e(r * 0.75f, r * 0.28f);
+            const float top = c.y - r + e.y, bottom = c.y + r - e.y;
+            dl->AddEllipse(ImVec2(c.x, top), e, col, 0.0f, 0, line);
+            dl->AddLine(ImVec2(c.x - e.x, top), ImVec2(c.x - e.x, bottom), col, line);
+            dl->AddLine(ImVec2(c.x + e.x, top), ImVec2(c.x + e.x, bottom), col, line);
+            dl->PathEllipticalArcTo(ImVec2(c.x, bottom), e, 0.0f, 0.0f, kPi);
+            dl->PathStroke(col, ImDrawFlags_None, line);
+            break;
+        }
+        case ToolIcon::Cone: {
+            const ImVec2 e(r * 0.8f, r * 0.28f);
+            const float bottom = c.y + r - e.y;
+            dl->AddLine(ImVec2(c.x, c.y - r), ImVec2(c.x - e.x, bottom), col, line);
+            dl->AddLine(ImVec2(c.x, c.y - r), ImVec2(c.x + e.x, bottom), col, line);
+            dl->AddEllipse(ImVec2(c.x, bottom), e, col, 0.0f, 0, line);
+            break;
+        }
+        case ToolIcon::Plane: {
+            const float w = r, h = r * 0.55f, k = r * 0.4f;
+            dl->AddQuad(ImVec2(c.x - w + k, c.y - h), ImVec2(c.x + w, c.y - h), ImVec2(c.x + w - k, c.y + h),
+                        ImVec2(c.x - w, c.y + h), col, line);
+            break;
+        }
+        case ToolIcon::Torus:
+            dl->AddEllipse(c, ImVec2(r, r * 0.6f), col, 0.0f, 0, line);
+            dl->AddEllipse(c, ImVec2(r * 0.4f, r * 0.2f), col, 0.0f, 0, line);
+            break;
+        case ToolIcon::Text: {
+            const char* t = "T";
+            push_heading_font();
+            const ImVec2 ts = ImGui::CalcTextSize(t);
+            dl->AddText(ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), col, t);
+            pop_font();
+            break;
+        }
+    }
+    return clicked;
+}
+
+bool begin_area_menu(const char* id) {
+    return ImGui::BeginPopupContextWindow(id, ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems);
+}
+
+bool begin_submenu(const char* label, bool enabled) { return ImGui::BeginMenu(label, enabled); }
+void end_submenu() { ImGui::EndMenu(); }
+
+bool begin_item_menu(const char* id) { return ImGui::BeginPopupContextItem(id); }
+
+bool command(const char* label, const char* shortcut, const char* help_text, bool enabled) {
+    const bool pressed = ImGui::MenuItem(label, shortcut, false, enabled);
+    help(help_text);
+    return pressed;
+}
+
+bool section(const char* title, bool default_open) {
+    // まとまりの間は 16 (部品の間の 8 + 8)
+    // (高さ 0 の空きの前後に部品の間の 8 が入る。窓の一番上では空けない)
+    if (ImGui::GetCursorPosY() > ImGui::GetStyle().WindowPadding.y + 1.0f) {
+        ImGui::Dummy(ImVec2(0.0f, std::max(px(space::l) - ImGui::GetStyle().ItemSpacing.y * 2.0f, 0.0f)));
+    }
+    // 見出しは灰色 (アクセント色は選択中だけ)
+    ImGui::PushStyleColor(ImGuiCol_Header, color::frame);
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, color::frame_hover);
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, color::frame_active);
+    push_heading_font();
+    const bool open = ImGui::CollapsingHeader(title, default_open ? ImGuiTreeNodeFlags_DefaultOpen : 0);
+    pop_font();
+    ImGui::PopStyleColor(3);
+    return open;
+}
+
+bool button(const char* label, const char* help_text) {
+    const bool pressed = ImGui::Button(label);
+    help(help_text);
+    return pressed;
+}
+
+bool small_button(const char* label, const char* help_text) {
+    const bool pressed = ImGui::SmallButton(label);
+    help(help_text);
+    return pressed;
+}
+
+void note(const char* text) {
+    push_note_font();
+    ImGui::PushStyleColor(ImGuiCol_Text, color::text_weak);
+    ImGui::TextWrapped("%s", text);
+    ImGui::PopStyleColor();
+    pop_font();
+}
+
+void warn(const char* text) {
+    ImGui::PushStyleColor(ImGuiCol_Text, color::warn);
+    ImGui::TextWrapped("%s", text);
+    ImGui::PopStyleColor();
+}
+
+void error(const char* text) {
+    ImGui::PushStyleColor(ImGuiCol_Text, color::error);
+    ImGui::TextWrapped("%s", text);
+    ImGui::PopStyleColor();
+}
+
+void begin_disabled(bool disabled) { ImGui::BeginDisabled(disabled); }
+void end_disabled() { ImGui::EndDisabled(); }
+
+void draw_diamond(ImDrawList* dl, ImVec2 c, float r, ImU32 col, bool filled) {
+    const ImVec2 p[4] = {ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y), ImVec2(c.x, c.y + r), ImVec2(c.x - r, c.y)};
+    if (filled) {
+        dl->AddQuadFilled(p[0], p[1], p[2], p[3], col);
+    } else {
+        dl->AddQuad(p[0], p[1], p[2], p[3], col, px(kLineBold));
+    }
+}
+
+}  // namespace scene3d::plugin::ui

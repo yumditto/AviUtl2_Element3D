@@ -337,7 +337,7 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         const auto t_shapes = std::chrono::steady_clock::now();
         // 先に形を揃える (描画のロックの中で形を作らないように)
         for (const Object& o : scene.objects) {
-            if (o.type == ObjectType::Text) inst->shapes.get(o, ShapeQuality::Final, inst->glyphs);
+            if (o.type == ObjectType::Text || o.type == ObjectType::Shape) inst->shapes.get(o, ShapeQuality::Final, inst->glyphs);
         }
         build_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_shapes).count();
         inst->glyphs.set_edit_section(nullptr);

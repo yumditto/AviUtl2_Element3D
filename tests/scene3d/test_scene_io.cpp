@@ -116,7 +116,7 @@ TEST_CASE("シーン: 文字を置かないシーン") {
 
 TEST_CASE("シーン: 設計たたき台の例を読める") {
     const char* text = R"({
-  "format": 2,
+  "format": 3,
   "settings": { "width": 1920, "height": 1080, "fps": 60, "duration": 5.0 },
   "materials": [ { "id": "m_gold", "preset": "gold", "roughness": 0.25 } ],
   "objects": [
@@ -157,7 +157,7 @@ TEST_CASE("シーン: 版の確認") {
     LoadResult r = parse_scene(R"({"objects": []})", s);
     CHECK_FALSE(r.ok);
     CHECK(r.error.find("format") != std::string::npos);
-    r = parse_scene(R"({"format": 3})", s);
+    r = parse_scene(R"({"format": 4})", s);
     CHECK_FALSE(r.ok);
     CHECK(r.error.find("新しい版") != std::string::npos);
     r = parse_scene(R"({"format": 0})", s);
@@ -169,13 +169,17 @@ TEST_CASE("シーン: 版の確認") {
     CHECK(r.error.find("2 行") != std::string::npos);
     r = parse_scene(R"({"format": 1})", s);
     CHECK(r.ok);
+    REQUIRE(s.objects.size() == 1);  // 版 2 以前はダイアログの文字を描いていたので、項目を足す
+    CHECK(s.objects[0].id == kTextObjectId);
+    r = parse_scene(R"({"format": 3})", s);
+    CHECK(r.ok);
     CHECK(s.objects.empty());
 }
 
 TEST_CASE("シーン: 知らない項目・型の違いは警告して読み進める") {
     Scene s;
     const LoadResult r = parse_scene(R"({
-      "format": 2, "future": 1,
+      "format": 3, "future": 1,
       "objects": [ { "id": "o1", "type": "text", "glow": 3,
                      "text": { "size": "大きい", "align": "justify" },
                      "transform": { "position": [1, 2] } },
@@ -429,9 +433,10 @@ TEST_CASE("シーン: 版 1 → 2 の読み替え") {
     const LoadResult r = parse_scene(v1, s);
     REQUIRE_MESSAGE(r.ok, r.error);
     CHECK(r.warnings.empty());
-    REQUIRE(s.objects.size() == 1);
-    CHECK(s.objects[0].id == "e7");
-    CHECK(s.objects[0].parent.empty());
+    REQUIRE(s.objects.size() == 2);
+    CHECK(s.objects[0].id == kTextObjectId);  // 版 3 へ: ダイアログの文字の項目を先頭に足す
+    CHECK(s.objects[1].id == "e7");
+    CHECK(s.objects[1].parent.empty());
     REQUIRE(s.animation.size() == 1);
     CHECK(s.animation[0].target == "c1.fov");
     CHECK(s.materials.size() == 1);  // 質感は残す
@@ -440,9 +445,9 @@ TEST_CASE("シーン: 版 1 → 2 の読み替え") {
     CHECK(s.environment.file.absolute == "D:\\素材\\sky.hdr");
     // 次の id は今ある番号より大きい
     CHECK(s.next_id == 8);
-    // 書くと版 2
+    // 書くと版 3
     const std::string out = write_scene(s);
-    CHECK(out.find("\"format\": 2") != std::string::npos);
+    CHECK(out.find("\"format\": 3") != std::string::npos);
     Scene back;
     REQUIRE(parse_scene(out, back).ok);
     CHECK(write_scene(back) == out);
@@ -504,4 +509,17 @@ TEST_CASE("外部ファイルのパス: プロジェクトからの相対で持�
     Scene back;
     REQUIRE(parse_scene(write_scene(s), back).ok);
     CHECK(back.environment.file == a);
+}
+
+TEST_CASE("シーン: 版 2 → 3 はダイアログの文字の項目を足す (版 3 は項目が無ければ文字なし)") {
+    Scene s;
+    REQUIRE(parse_scene(R"({"format": 2, "objects": [ { "id": "o1", "type": "shape" } ]})", s).ok);
+    REQUIRE(s.objects.size() == 2);
+    CHECK(s.objects[0].id == kTextObjectId);
+    // もう項目があれば足さない (場所もそのまま)
+    REQUIRE(parse_scene(R"({"format": 2, "objects": [ { "id": "o1", "type": "shape" }, { "id": "_text", "type": "text" } ]})", s).ok);
+    REQUIRE(s.objects.size() == 2);
+    CHECK(s.objects[1].id == kTextObjectId);
+    REQUIRE(parse_scene(R"({"format": 3, "objects": [ { "id": "o1", "type": "shape" } ]})", s).ok);
+    CHECK(s.objects.size() == 1);
 }

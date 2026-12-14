@@ -23,6 +23,12 @@ PropertyRef object_property(Object& o, std::string_view name) {
     if (name == "position") return vec3_ref(o.transform.position);
     if (name == "rotation") return vec3_ref(o.transform.rotation);
     if (name == "scale") return vec3_ref(o.transform.scale);
+    if (o.type == ObjectType::Shape) {
+        // 図形の大きさ・丸みは形を作り直す (図形は 1ms 未満で作れるので「重い」にはしない)
+        if (name == "shape.size") return vec3_ref(o.shape.size);
+        if (name == "shape.roundness") return scalar_ref(o.shape.roundness);
+        return {};
+    }
     if (o.type != ObjectType::Text) return {};
     if (name == "text.size") return scalar_ref(o.text.size, true);
     if (name == "text.depth") return scalar_ref(o.text.depth, true);
@@ -180,6 +186,7 @@ std::vector<std::string> list_properties(const Scene& scene) {
     }
     for (const Object& o : scene.objects) {
         add(o.id, {"position", "rotation", "scale"});
+        if (o.type == ObjectType::Shape) add(o.id, {"shape.size", "shape.roundness"});
         if (o.type != ObjectType::Text) continue;
         add(o.id, {"text.size", "text.depth", "text.letter_spacing", "text.line_spacing", "bevel.width", "bevel.depth"});
         for (std::size_t i = 0; i < o.borders.size(); ++i) {

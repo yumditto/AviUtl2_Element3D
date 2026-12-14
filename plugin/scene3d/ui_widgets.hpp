@@ -1,0 +1,150 @@
+#pragma once
+// 3Dシーン エディタの共通部品 (docs/UI_GUIDE.md の「3. 部品は共通の関数で作る」)
+//
+// 右の設定の 1 行 = prop_row (左: キーの印 + 名前、幅は全画面で同じ) + 値の部品 (数値・選択・スイッチなど)。
+//   if (ui::prop_row("画角", "大きくすると広角", mark)) { キーを打つ・消す }
+//   ui::Edit e = ui::drag_number("##画角", &fov, {0.1f, 1.0f, 170.0f, "%.1f", "°"}, 40.0f);
+// 値の部品は、値が変わったか (changed) と、変え終わったか (finished: ドラッグを離した・選んだ) を返す。
+// 色・余白・大きさは ui_theme.hpp の値だけを使う。ImGui を直接呼ばず、足りない部品はここに足す。
+#include <string>
+
+#include "imgui.h"
+#include "ui_theme.hpp"
+
+namespace scene3d::plugin::ui {
+
+// 値の部品の結果
+struct Edit {
+    bool changed = false;   // 値が変わった
+    bool finished = false;  // 変え終わった (元に戻すの履歴に積む・本体へ書き戻す時)
+    explicit operator bool() const { return changed; }
+};
+
+//---------------------------------------------------------------------
+//	1 行の項目: キーの印と名前
+//---------------------------------------------------------------------
+// 名前の左のキーの印
+enum class KeyMark {
+    None,      // キーを打てない値 (印の分だけ空ける)
+    Off,       // ◇ 灰色: アニメしていない
+    Animated,  // ◇ アクセント色: アニメしているが、今の時間にキーが無い
+    OnKey,     // ◆ アクセント色: 今の時間にキーがある
+    Control,   // C1〜C4: 本体のコントロールで動かしている (キーは打てない)
+};
+
+// 行を始める。名前にマウスを乗せると help を出す (名前が列に収まらないときは名前も)。
+// 続けて値の部品を 1 つ置く (部品は行の残りの幅を使う)。キーの印が押されたら true
+bool prop_row(const char* label, const char* help = nullptr, KeyMark mark = KeyMark::None, int control = 0);
+
+// 直前の部品にマウスを乗せたときの説明 (1〜2 文)。使えない部品にも出る
+void help(const char* text);
+
+//---------------------------------------------------------------------
+//	値の部品 (prop_row の後に置く。id は "##名前" のように見えない名前)
+//---------------------------------------------------------------------
+// 数値の見せ方。lo < hi なら範囲に収める。ratio: 見せる値 = 中の値 × ratio (割合を % で見せるとき 100)
+struct Num {
+    float speed = 1.0f;
+    float lo = 0.0f;
+    float hi = 0.0f;
+    const char* fmt = "%.1f";
+    const char* unit = nullptr;  // 右に薄く出す単位 (px・°・%・秒)
+    float ratio = 1.0f;
+};
+// ドラッグで変える・ダブルクリックで直接入力・右クリックで初めの値 (reset、中の値) に戻す
+Edit drag_number(const char* id, float* v, const Num& n, float reset);
+Edit drag_int(const char* id, int* v, float speed, int lo, int hi, const char* unit, int reset);
+// 3 つの数値 (X・Y・Z)。右クリックで 3 つとも初めの値に戻す
+Edit drag_vec3(const char* id, float v[3], const Num& n, const float reset[3]);
+// 2 つの数値 (幅・高さ、最小・最大 など)
+Edit drag_int2(const char* id, int v[2], float speed, int lo, int hi, const char* unit, const int reset[2]);
+Edit drag_float2(const char* id, float v[2], const Num& n, const float reset[2]);
+
+// 一覧から選ぶ (names の cur 番目)
+Edit combo(const char* id, int* cur, const char* const* names, int count);
+// 一覧から選ぶ (自分で項目を並べる。begin_combo が true なら中で menu_item を並べて end_combo)
+bool begin_combo(const char* id, const char* preview);
+bool begin_combo_width(const char* id, const char* preview, float width);  // 行の外 (道具の並び) で幅を決めて置く
+void end_combo();
+// 一覧・メニューの 1 項目。押されたら true
+bool menu_item(const char* label, const char* help = nullptr, bool selected = false);
+// ボタンで開くメニュー (open_menu で開き、begin_menu が true なら menu_item を並べて end_menu)
+void open_menu(const char* id);
+bool begin_menu(const char* id);
+void end_menu();
+// オン・オフ
+Edit check(const char* id, bool* v);
+// 色 (sRGB の 0〜1)。右の四角を押すと色を選ぶ窓。右クリックで初めの値に戻す
+Edit color_edit(const char* id, float rgb[3], const float reset[3]);
+// 文字の入力
+Edit text_input(const char* id, std::string* s);
+// 値の列に文字を出す (変えられない値・ファイルの名前など。折り返す)
+void value_text(const char* text);
+
+//---------------------------------------------------------------------
+//	行の外 (タイムライン・曲線の窓などの道具の並び) の部品
+//---------------------------------------------------------------------
+// 名前付きのオン・オフ (名前は右)
+bool check_inline(const char* label, bool* v, const char* help = nullptr);
+// 矢印のボタン (前へ・次へ)
+bool arrow_button(const char* id, ImGuiDir dir);
+// いくつかから 1 つを選ぶ丸
+bool radio(const char* label, bool active);
+// 説明を 1 行で (並びの途中に置ける。printf と同じ書き方)
+void note_inline(const char* fmt, ...) IM_FMTARGS(1);
+
+//---------------------------------------------------------------------
+//	一覧 (左のオブジェクト一覧)
+//---------------------------------------------------------------------
+// 一覧の 1 行。right_space: 行の右に残す幅 (後に icon_toggle を並べる分)。押されたら true
+bool list_item(const char* label, bool selected, float right_space = 0.0f);
+// 一覧の字下げ (ほかの行に属する行: 文字の下の文字アニメなど)
+void begin_indent();
+void end_indent();
+// 一覧の行の右に並べる小さな印
+enum class Icon {
+    Visible,  // 目 (表示する・隠す)
+    Lock,     // 錠 (ロックする・外す)
+};
+// 印のボタン。on: 目が開いている・錠が閉じている。押されたら true
+bool icon_toggle(const char* id, Icon icon, bool on, const char* help = nullptr);
+// 印 1 つ分の幅 (right_space を決めるため)
+float icon_width();
+// 一覧の上に並べる追加のアイコン
+enum class ToolIcon { Box, Sphere, Cylinder, Cone, Plane, Torus, Text };
+// アイコンのボタン (前のボタンと同じ行に並べるときは same_line)。押したボタン: 0 なし・1 左・2 右
+int tool_icon(const char* id, ToolIcon icon, const char* help = nullptr, bool enabled = true, bool same_line = false);
+// 窓の何も無い所の右クリックのメニュー (begin_area_menu が true なら command・begin_submenu を並べて end_menu)
+bool begin_area_menu(const char* id);
+// メニューの中の入れ子のメニュー (true なら中に command を並べて end_submenu)
+bool begin_submenu(const char* label, bool enabled = true);
+void end_submenu();
+// 直前の行の右クリックのメニュー (begin_item_menu が true なら command を並べて end_menu)
+bool begin_item_menu(const char* id);
+// メニューの操作 1 つ (右に近道のキーを薄く出す。使えなければ薄くして help に理由)。押されたら true
+bool command(const char* label, const char* shortcut = nullptr, const char* help = nullptr, bool enabled = true);
+
+//---------------------------------------------------------------------
+//	まとまり・ボタン・文
+//---------------------------------------------------------------------
+// 折りたためる見出し (太字)。よく使うものは開いて、細かい設定は「詳細」として閉じておく
+bool section(const char* title, bool default_open = true);
+// ボタン (名前は短く体言止め: 「再生」「追加」「ピントを注視点へ」)。help はマウスを乗せたときの説明
+bool button(const char* label, const char* help = nullptr);
+bool small_button(const char* label, const char* help = nullptr);
+// 説明 (薄い色・小さい文字、折り返す)
+void note(const char* text);
+// 注意・エラー (折り返す)
+void warn(const char* text);
+void error(const char* text);
+// 使えない部品の始まり・終わり (消さずに薄くする。理由は help に書く)
+void begin_disabled(bool disabled);
+void end_disabled();
+
+//---------------------------------------------------------------------
+//	描く
+//---------------------------------------------------------------------
+// ◇ (filled なら ◆)
+void draw_diamond(ImDrawList* dl, ImVec2 c, float r, ImU32 col, bool filled);
+
+}  // namespace scene3d::plugin::ui

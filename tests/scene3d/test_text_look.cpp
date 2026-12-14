@@ -9,6 +9,7 @@
 #include "scene3d/frame.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/shape.hpp"
+#include "scene3d/object_edit.hpp"
 #include "scene3d/text_look.hpp"
 
 using namespace scene3d;
@@ -34,6 +35,12 @@ TextLook sample_look() {
 }
 }  // namespace
 
+// ダイアログの文字の項目 (_text) を足したシーン (版 3: 項目が無ければダイアログの文字は描かない)
+Scene with_text(Scene s) {
+    add_dialog_text(s);
+    return s;
+}
+
 TEST_CASE("ダイアログの文字: オブジェクトと質感を作る") {
     const TextLook look = sample_look();
     const Object o = make_text_object(look);
@@ -44,6 +51,8 @@ TEST_CASE("ダイアログの文字: オブジェクトと質感を作る") {
     CHECK(o.borders[0].width == 12.0f);
 
     Scene stage = make_default_stage(Settings{});
+    CHECK(compose_text_scene(stage, look).objects.empty());  // 項目 (_text) が無ければ描かない (版 3)
+    add_dialog_text(stage);
     const Scene s = compose_text_scene(stage, look);
     CHECK(validate(s).empty());
     REQUIRE(s.objects.size() == 1);
@@ -58,8 +67,10 @@ TEST_CASE("ダイアログの文字: オブジェクトと質感を作る") {
     CHECK(m.borders[1].front.emission.z == doctest::Approx(1.0f));
 }
 
-TEST_CASE("ダイアログの文字: 先頭に足し、エディタで足した文字・空のオブジェクトは残す") {
+TEST_CASE("ダイアログの文字: 項目の場所に入れ、エディタで足した文字・空のオブジェクトは残す") {
     Scene stage = make_default_scene(Settings{});  // 文字 o1 入り (エディタで足した文字の扱い)
+    add_dialog_text(stage);
+    CHECK_FALSE(add_dialog_text(stage));  // 2 つ目は足さない
     Object empty;
     empty.id = "g1";
     empty.type = ObjectType::Empty;
@@ -387,7 +398,7 @@ TEST_CASE("エディタの文字アニメ: 時間で決めて重ねてかける 
                                                           Key{1.0, {0.0f, -100.0f, 0.0f}, Ease::Linear, {}, {}}}});
 
     const double t = 2.0;
-    Scene shown = compose_text_scene(evaluate(base, t), look);
+    Scene shown = compose_text_scene(with_text(evaluate(base, t)), look);
     apply_text_animators(base, t, shown);
     const Object* text = nullptr;
     for (const Object& o : shown.objects) {
@@ -428,7 +439,7 @@ TEST_CASE("エディタの文字アニメ: 時間で決めて重ねてかける 
     CHECK(both.triangles.size() == rest.size());
     CHECK(both.triangles[0].pos.z != doctest::Approx(moved.triangles[0].pos.z));
     // 文字アニメが無ければ何もしない
-    Scene plain = compose_text_scene(Scene{}, look);
+    Scene plain = compose_text_scene(with_text(Scene{}), look);
     apply_text_animators(Scene{}, 0.0, plain);
     for (const Object& o : plain.objects) CHECK(o.effects.anim.layers.empty());
 }
@@ -474,7 +485,7 @@ TEST_CASE("エディタの文字アニメ: 登場・退場の動き方はキー�
     in.curve.ease = Ease::Bounce;
     Scene base;
     base.text_animators.push_back(in);
-    Scene shown = compose_text_scene(evaluate(base, 0.5), look);
+    Scene shown = compose_text_scene(with_text(evaluate(base, 0.5)), look);
     apply_text_animators(base, 0.5, shown);
     const Object* text = nullptr;
     for (const Object& o : shown.objects) {
@@ -558,7 +569,7 @@ TEST_CASE("エディタの文字アニメ: 弧に並べる") {
     // 時間で決めると弧の層になり、縁取りは文字ごと
     TextLook look;
     look.text.string = "ABCDE";
-    Scene shown = compose_text_scene(evaluate(s, 0.0), look);
+    Scene shown = compose_text_scene(with_text(evaluate(s, 0.0)), look);
     apply_text_animators(s, 0.0, shown);
     const Object* text = nullptr;
     for (const Object& o : shown.objects) {
@@ -642,7 +653,7 @@ TEST_CASE("エディタの文字アニメ: ゆらぎ") {
     TextLook look;
     look.text.string = "ABCDE";
     const auto layer_at = [&](const Scene& sc, double time) {
-        Scene shown = compose_text_scene(evaluate(sc, time), look);
+        Scene shown = compose_text_scene(with_text(evaluate(sc, time)), look);
         apply_text_animators(sc, time, shown);
         for (const Object& o : shown.objects) {
             if (o.type == ObjectType::Text) return o.effects.anim;
