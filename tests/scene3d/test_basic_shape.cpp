@@ -161,7 +161,7 @@ TEST_CASE("基本図形: シーンデータに書いて読み戻せ、形の作�
     } fonts;
     ShapeBuilder builder;
     const auto first = builder.get(o, ShapeQuality::Final, fonts);
-    REQUIRE(first);
+    REQUIRE(first.get() != nullptr);  // shared_ptr のままでは MSVC で doctest が文字にできない
     CHECK(first->ok);
     CHECK(builder.get(o, ShapeQuality::Draft, fonts)->version == first->version);
     CHECK(builder.built == 1);
