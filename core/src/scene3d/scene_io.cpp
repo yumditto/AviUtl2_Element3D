@@ -7,6 +7,7 @@
 #include <optional>
 
 #include "scene3d/animation.hpp"
+#include "scene3d/hierarchy.hpp"
 
 namespace scene3d {
 
@@ -657,6 +658,8 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
     // next_id は今ある id の番号より大きくする (手で書いたファイルや古い版のため)
     s.next_id = std::max(s.next_id, smallest_free_serial(s));
     for (std::string& problem : validate(s)) w.push_back(std::move(problem));
+    // 無い親・輪になった親子は外す (警告は validate で出した。S4-4)
+    repair_parents(s);
     out = std::move(s);
     res.ok = true;
     return res;
