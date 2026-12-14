@@ -466,13 +466,13 @@ static_assert(text3d::kMaxBorderLayers == 8, "border_items と border_count_list
 
 // 配置: 3D の中での文字の位置と向き (本体の「標準描画」の X/Y/回転は描いた画像に掛かる)
 auto group_place = FILTER_ITEM_GROUP(L"文字の配置");
-auto pos_x_item = FILTER_ITEM_TRACK(L"文字のX", 0.0, -100000.0, 100000.0, 0.1);
-auto pos_y_item = FILTER_ITEM_TRACK(L"文字のY", 0.0, -100000.0, 100000.0, 0.1);
-auto pos_z_item = FILTER_ITEM_TRACK(L"文字のZ", 0.0, -100000.0, 100000.0, 0.1);
-auto rot_x_item = FILTER_ITEM_TRACK(L"X軸回転", 0.0, -3600.0, 3600.0, 0.01);
-auto rot_y_item = FILTER_ITEM_TRACK(L"Y軸回転", 0.0, -3600.0, 3600.0, 0.01);
-auto rot_z_item = FILTER_ITEM_TRACK(L"Z軸回転", 0.0, -3600.0, 3600.0, 0.01);
-auto scale_item = FILTER_ITEM_TRACK(L"文字の拡大率(%)", 100.0, 0.0, 10000.0, 0.01);
+auto pos_x_item = FILTER_ITEM_TRACK(kItemTextX, 0.0, -100000.0, 100000.0, 0.1);
+auto pos_y_item = FILTER_ITEM_TRACK(kItemTextY, 0.0, -100000.0, 100000.0, 0.1);
+auto pos_z_item = FILTER_ITEM_TRACK(kItemTextZ, 0.0, -100000.0, 100000.0, 0.1);
+auto rot_x_item = FILTER_ITEM_TRACK(kItemTextRotX, 0.0, -3600.0, 3600.0, 0.01);
+auto rot_y_item = FILTER_ITEM_TRACK(kItemTextRotY, 0.0, -3600.0, 3600.0, 0.01);
+auto rot_z_item = FILTER_ITEM_TRACK(kItemTextRotZ, 0.0, -3600.0, 3600.0, 0.01);
+auto scale_item = FILTER_ITEM_TRACK(kItemTextScale, 100.0, 0.0, 10000.0, 0.01);
 auto group_end = FILTER_ITEM_GROUP(L"");
 
 Vec3 color_to_linear(const FILTER_ITEM_COLOR& item) {

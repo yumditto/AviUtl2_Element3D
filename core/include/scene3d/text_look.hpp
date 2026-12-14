@@ -150,7 +150,8 @@ std::vector<text3d::AnimTransform> wiggle_transforms(const TextAnimator& a, std:
 // 文字アニメ (ダイアログのもの → エディタのものを上から順に) を重ねてかけた、描く並び
 text3d::AnimatedTextMesh animate_text(const text3d::TextMesh& mesh, std::u32string_view text, const TextAnimation& anim);
 
-// シーン (文字以外) にダイアログの文字を入れたシーン。シーンの中の文字のオブジェクトは使わない
+// シーン (文字以外) にダイアログの文字を入れたシーン。項目 _text の名前・親・表示・ロック・ピボットはシーンのもの。
+// シーンの中の文字のオブジェクトは使わない
 // (空のオブジェクトは親として残す)
 Scene compose_text_scene(const Scene& stage, const TextLook& look);
 

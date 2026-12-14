@@ -141,6 +141,10 @@ void error(const char* text);
 void begin_disabled(bool disabled);
 void end_disabled();
 
+// 区画の境目のつまみ (ふだんは見えない帯。マウスを乗せると線を出す)。ドラッグした量 (px) を返す。
+// vertical = 縦の境目 (左右に動かす)
+float splitter(const char* id, bool vertical, ImVec2 size);
+
 //---------------------------------------------------------------------
 //	描く
 //---------------------------------------------------------------------

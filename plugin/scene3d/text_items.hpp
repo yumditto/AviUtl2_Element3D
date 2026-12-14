@@ -15,6 +15,16 @@ namespace scene3d::plugin {
 inline constexpr wchar_t kItemMaterial[] = L"文字の質感";
 inline constexpr wchar_t kItemBevelProfile[] = L"ベベルの形";
 inline constexpr wchar_t kItemBevelNotch[] = L"ベベルのくびれ";
+// 文字の配置 (エディタのギズモ・ピボットで書き戻す)。並びは X・Y・Z・X軸回転・Y軸回転・Z軸回転・拡大率
+inline constexpr wchar_t kItemTextX[] = L"文字のX";
+inline constexpr wchar_t kItemTextY[] = L"文字のY";
+inline constexpr wchar_t kItemTextZ[] = L"文字のZ";
+inline constexpr wchar_t kItemTextRotX[] = L"X軸回転";
+inline constexpr wchar_t kItemTextRotY[] = L"Y軸回転";
+inline constexpr wchar_t kItemTextRotZ[] = L"Z軸回転";
+inline constexpr wchar_t kItemTextScale[] = L"文字の拡大率(%)";
+inline constexpr const wchar_t* kTextPlaceItems[7] = {kItemTextX,    kItemTextY,    kItemTextZ,    kItemTextRotX,
+                                                      kItemTextRotY, kItemTextRotZ, kItemTextScale};
 // 文字アニメの「時間制御」のトラックバー (移動の形をカーブにする。get_effect_track_value で読む)
 inline constexpr wchar_t kItemAnimCurve[] = L"文字アニメ::時間制御";
 

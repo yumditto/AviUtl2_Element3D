@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <iterator>
 #include <memory>
@@ -138,6 +139,12 @@ struct Editor {
     TextLook look;
     bool has_look = false;
     std::uint64_t look_version = 0;
+    // ダイアログの文字の配置 (位置・回転・拡大率) の項目で、トラックバーに移動が付いているもの
+    // (bit 0〜6 = kTextPlaceItems の並び)。付いている値はエディタから書き換えない
+    unsigned text_moving = 0;
+    // ダイアログの文字の位置が前提にしているピボット (シーンデータの _text のピボット)。
+    // シーンデータのピボットと違う間は、見た目の場所を保つよう位置をずらして描き、確定のときにダイアログの位置も書く
+    Vec3 text_pivot_host{0.0f, 0.0f, 0.0f};
     History history;
     bool request_shapes = true;  // 形を頼み直す
     bool pending_commit = false;
@@ -172,14 +179,18 @@ struct Editor {
     std::string sel_id;  // sel == Object のときのオブジェクトの id
     bool outliner_focused = false;  // 一覧にキーボードが向いている (Delete で消す)
     bool view_focused = false;      // 視点にキーボードが向いている
-    BasicShapeKind tool_shape = BasicShapeKind::Box;
+    BasicShapeKind tool_shape = BasicShapeKind::Box;  // 一覧の上の図形のアイコンで追加する図形 (右クリックで選ぶ)
     // 視点のギズモ (S4-3)
     GizmoMode gizmo_mode = GizmoMode::Move;
     GizmoHandle gizmo_hover = GizmoHandle::None;
     bool gizmo_dragging = false;
     bool gizmo_pressed = false;  // 今の左ボタンはギズモの上で押した (離したときにクリックで選ばない)
     GizmoDrag gizmo_drag;
-    std::string gizmo_id;  // 一覧の上の図形のアイコンで追加する図形 (右クリックで選ぶ)
+    std::string gizmo_id;  // 動かしているオブジェクト (ダイアログの文字なら _text)
+
+    // 右の設定の幅・下のタイムラインの高さ (px。境目のドラッグで変える。0 なら初めの値。このセッションの間だけ覚える)
+    float inspector_w = 0.0f;
+    float timeline_h = 0.0f;
 
     int extra_frames = 2;  // 入力の後に描く回数 (ImGui はホバーなどの反映に 1〜2 フレーム要る)
     bool in_frame = false;  // ImGui のフレームの途中
@@ -369,6 +380,9 @@ void select_first() {
     g.sel_id.clear();
 }
 
+void read_text_tracks();
+bool same_vec3(Vec3 a, Vec3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
+
 // ダイアログの文字を読み直す。変わっていれば描き直す
 void refresh_look() {
     TextLook look;
@@ -385,6 +399,7 @@ void refresh_look() {
     g.look = std::move(look);
     g.look_version = version;
     g.has_look = true;
+    read_text_tracks();
     remember_scene_fonts();
     g.request_shapes = true;
     g.view_dirty = true;
@@ -414,6 +429,13 @@ void update_shown() {
     if (g.has_look) {
         g.shown = compose_text_scene(at, look_at_editor_time());
         apply_text_animators(g.scene, g.time, g.shown);  // エディタの文字アニメはエディタの時間で動く
+        // ピボットを変えたがダイアログの位置はまだ前のピボットのまま: 見た目の場所を保つ位置で描く
+        for (Object& o : g.shown.objects) {
+            if (o.id != kTextObjectId || same_vec3(o.transform.pivot, g.text_pivot_host)) continue;
+            const Vec3 pivot = o.transform.pivot;
+            o.transform.pivot = g.text_pivot_host;
+            move_pivot_keep_place(o.transform, pivot);
+        }
     } else {
         g.shown = at;
         // ダイアログの文字がまだ届いていない: その項目 (中身なし) だけ外す。エディタで足した文字は描く
@@ -478,6 +500,141 @@ void write_dialog_select(const wchar_t* item, int value) {
     }
 }
 
+//---------------------------------------------------------------------
+//	ダイアログの文字の配置 (位置・回転・拡大率) をエディタから書き戻す
+//---------------------------------------------------------------------
+constexpr unsigned kPlacePosition = 0x07u, kPlaceRotation = 0x38u, kPlaceScale = 0x40u;
+constexpr double kPlaceMin[7] = {-100000.0, -100000.0, -100000.0, -3600.0, -3600.0, -3600.0, 0.0};
+constexpr double kPlaceMax[7] = {100000.0, 100000.0, 100000.0, 3600.0, 3600.0, 3600.0, 10000.0};
+
+// シーンの _text のピボット (無ければ 0)
+Vec3 text_slot_pivot(const Scene& s) {
+    const Object* o = find_object(s, kTextObjectId);
+    return o ? o->transform.pivot : Vec3{0.0f, 0.0f, 0.0f};
+}
+
+// 配置の項目 i (kTextPlaceItems の並び) に書く値
+double place_value(const Transform& t, int i) {
+    switch (i) {
+        case 0: return t.position.x;
+        case 1: return t.position.y;
+        case 2: return t.position.z;
+        case 3: return t.rotation.x;
+        case 4: return t.rotation.y;
+        case 5: return t.rotation.z;
+        default: return static_cast<double>(t.scale.x) * 100.0;
+    }
+}
+
+// 今の値 (エイリアスの書き方) と同じ小数の桁数で書く
+std::string place_text(const char* current, double v) {
+    int decimals = 2;
+    if (current) {
+        const char* dot = std::strchr(current, '.');
+        decimals = dot ? static_cast<int>(std::strlen(dot + 1)) : 0;
+    }
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.*f", std::clamp(decimals, 0, 4), v);
+    return buf;
+}
+
+struct PlaceWrite {
+    int written = 0;
+    int moving = 0;  // トラックバーに移動が付いていて書かなかった
+    int failed = 0;
+};
+// es の中で、ダイアログの文字の配置の mask の項目を書く。トラックバーに移動が付いている項目は書かない
+PlaceWrite write_place_items(EDIT_SECTION* es, EFFECT_HANDLE effect, unsigned mask, const Transform& t) {
+    PlaceWrite r;
+    if (!effect || !es->set_effect_item_value) {
+        r.failed = 1;
+        return r;
+    }
+    for (int i = 0; i < 7; ++i) {
+        if (!(mask & (1u << i))) continue;
+        const wchar_t* item = kTextPlaceItems[i];
+        TRACK_INFO info{};
+        if (es->get_effect_track_info && es->get_effect_track_info(effect, item, &info, static_cast<int>(sizeof(info))) &&
+            info.mode) {
+            ++r.moving;
+            continue;
+        }
+        const char* current = es->get_effect_item_value ? es->get_effect_item_value(effect, item) : nullptr;
+        if (current && std::strchr(current, ',')) {  // 移動ありの書き方 (念のため)
+            ++r.moving;
+            continue;
+        }
+        const std::string v = place_text(current, std::clamp(place_value(t, i), kPlaceMin[i], kPlaceMax[i]));
+        if (es->set_effect_item_value(effect, item, v.c_str())) {
+            ++r.written;
+        } else {
+            ++r.failed;
+        }
+    }
+    return r;
+}
+
+void report_place_write(const PlaceWrite& r) {
+    if (r.moving > 0) {
+        g.status = L"文字の配置のトラックバーに移動が付いている値は、ダイアログで変えてください";
+    } else if (r.failed > 0) {
+        g.status = L"本体のダイアログの文字の配置を書き換えられません (再生・出力中?)";
+    }
+}
+
+// ダイアログの文字の配置のどの項目にトラックバーの移動が付いているか読む
+void read_text_tracks() {
+    g.text_moving = 0;
+    EDIT_HANDLE* edit = state().edit;
+    if (!edit || !edit->call_read_section_param || !g.object) return;
+    struct Param {
+        OBJECT_HANDLE object;
+        unsigned moving = 0;
+    } p{g.object};
+    edit->call_read_section_param(&p, [](void* param, EDIT_SECTION* es) {
+        auto& q = *static_cast<Param*>(param);
+        EFFECT_HANDLE effect = es->find_effect ? es->find_effect(q.object, kFilterName) : nullptr;
+        if (!effect || !es->get_effect_track_info) return;
+        for (int i = 0; i < 7; ++i) {
+            TRACK_INFO info{};
+            if (es->get_effect_track_info(effect, kTextPlaceItems[i], &info, static_cast<int>(sizeof(info))) && info.mode) {
+                q.moving |= 1u << i;
+            }
+        }
+    });
+    g.text_moving = p.moving;
+}
+
+// ギズモで動かしたダイアログの文字の配置を書く (本体の Undo に 1 つ積まれ、オブジェクトが描き直される)
+void write_text_place(unsigned mask, Transform t) {
+    EDIT_HANDLE* edit = state().edit;
+    PlaceWrite r;
+    r.failed = 1;
+    if (edit && edit->call_edit_section_param && g.object) {
+        struct Param {
+            OBJECT_HANDLE object;
+            unsigned mask;
+            const Transform* t;
+            PlaceWrite r;
+        } p{g.object, mask, &t, {}};
+        p.r.failed = 1;
+        if (edit->call_edit_section_param(&p, [](void* param, EDIT_SECTION* es) {
+                auto& q = *static_cast<Param*>(param);
+                EFFECT_HANDLE effect = es->find_effect ? es->find_effect(q.object, kFilterName) : nullptr;
+                q.r = write_place_items(es, effect, q.mask, *q.t);
+            })) {
+            r = p.r;
+        }
+    }
+    if (r.moving > 0 || r.failed > 0) {
+        report_place_write(r);
+        g.look_version = 0;  // 本体が最後に描いた値へ戻す
+        refresh_look();
+    } else {
+        g.status.clear();
+    }
+}
+
 // 「シーンデータ」の中身 → 編集中のシーン
 Scene scene_of_data(const std::string& data) {
     std::string error;
@@ -498,6 +655,7 @@ void open_document(OBJECT_HANDLE object, const std::string& data) {
         g.scene = scene_of_data(data);
         g.committed = g.scene;
         g.loaded_data = data;
+        g.text_pivot_host = text_slot_pivot(g.scene);  // 本体の Undo ではダイアログの位置も一緒に戻る
         g.request_shapes = true;
         g.view_dirty = true;
         return;
@@ -509,6 +667,7 @@ void open_document(OBJECT_HANDLE object, const std::string& data) {
     g.scene = scene_of_data(data);
     g.committed = g.scene;
     g.loaded_data = data;
+    g.text_pivot_host = text_slot_pivot(g.scene);
     select_first();
     g.has_look = false;
     refresh_look();
@@ -518,20 +677,26 @@ void open_document(OBJECT_HANDLE object, const std::string& data) {
 }
 
 // 「シーンデータ」を書き換える (本体の Undo に積まれ、オブジェクトが描き直される)
-bool write_scene_data(const std::string& data) {
+// place_mask が 0 でなければ、同じ操作でダイアログの文字の配置も書く (本体の Undo 1 回で両方戻るように)
+bool write_scene_data(const std::string& data, unsigned place_mask = 0, const Transform* place = nullptr,
+                      PlaceWrite* place_result = nullptr) {
     EDIT_HANDLE* edit = state().edit;
     if (!edit || !edit->call_edit_section_param || !g.object) return false;
     struct Param {
         OBJECT_HANDLE object;
         const std::string* data;
+        unsigned place_mask;
+        const Transform* place;
+        PlaceWrite place_result;
         bool ok = false;
         bool same = true;
-    } p{g.object, &data};
+    } p{g.object, &data, place ? place_mask : 0u, place, {}};
     const bool called = edit->call_edit_section_param(&p, [](void* param, EDIT_SECTION* es) {
         auto& q = *static_cast<Param*>(param);
         EFFECT_HANDLE effect = es->find_effect ? es->find_effect(q.object, kFilterName) : nullptr;
         if (!effect || !es->set_effect_item_value) return;
         q.ok = es->set_effect_item_value(effect, kItemSceneData, q.data->c_str());
+        if (q.ok && q.place_mask != 0) q.place_result = write_place_items(es, effect, q.place_mask, *q.place);
         // 書いた値がそのまま読み戻せるか (文字列の項目の長さや文字の制限が分からないため確かめる)
         if (q.ok && es->get_effect_item_value) {
             const char* back = es->get_effect_item_value(effect, kItemSceneData);
@@ -542,6 +707,7 @@ bool write_scene_data(const std::string& data) {
         log_warn(L"[scene3d] シーンデータが書いたとおりに保存されていません (長さ " + std::to_wstring(data.size()) +
                  L" バイト)。この表示が出たら教えてください");
     }
+    if (place_result) *place_result = p.place_result;
     return called && p.ok;
 }
 
@@ -556,13 +722,31 @@ void push_to_host(bool live) {
     const std::string data = write_scene_compact(g.scene);
     const bool unchanged = data == g.loaded_data;
     const bool had_live = SceneStore::instance().get(g.object).scene != nullptr;
-    const bool written = unchanged || write_scene_data(data);
+    // ダイアログの文字のピボットが変わった: 見た目の場所を保つよう、ダイアログの位置も同じ操作で書く
+    const Vec3 pivot = text_slot_pivot(g.scene);
+    const bool pivot_moved = !unchanged && g.has_look && find_object(g.scene, kTextObjectId) &&
+                             !same_vec3(pivot, g.text_pivot_host);
+    Transform place = g.look.transform;
+    if (pivot_moved) {
+        place.pivot = g.text_pivot_host;
+        move_pivot_keep_place(place, pivot);
+    }
+    PlaceWrite place_result;
+    const bool written =
+        unchanged || write_scene_data(data, pivot_moved ? kPlacePosition : 0u, &place, &place_result);
     if (written) {
         g.loaded_data = data;
         SceneStore::instance().release(g.object);
         // 値は同じだがドラッグ中に途中のシーンを送っていた: 本体を項目の中身に戻して描き直させる
         if (unchanged && had_live) bump_host_revision();
         g.status.clear();
+        if (!unchanged) {
+            // 書けた位置は、本体が描き直すまでの間もエディタで使う (書けなければ文字の見た目が動く)
+            if (pivot_moved && place_result.written == 3) g.look.transform.position = place.position;
+            if (pivot_moved) report_place_write(place_result);
+            g.text_pivot_host = pivot;
+            g.view_dirty = true;
+        }
     } else {
         g.status = g.edit_state == EDIT_HANDLE::EDIT_STATE_EDIT
                        ? L"本体へ反映できませんでした (オブジェクトが消えた?)"
@@ -946,6 +1130,14 @@ Object* eval_object(std::string_view id) {
     return nullptr;
 }
 
+// 描くシーンのダイアログの文字 (ギズモで動かしている間、値を直接書き換える)
+Object* shown_text() {
+    for (Object& o : g.shown.objects) {
+        if (o.id == kTextObjectId) return &o;
+    }
+    return nullptr;
+}
+
 // 一覧の形が変わる操作 (足す・消す・複製・貼り付け) の後: 描き直して確定する
 void structure_changed() {
     g.request_shapes = true;
@@ -1188,12 +1380,45 @@ void dialog_combo(const char* label, const char* help, const wchar_t* item, int 
     ImGui::PopID();
 }
 
+// X・Y・Z (キーを打てない)
+bool vec3_row(const char* label, const char* help, Vec3* v, const ui::Num& n, Vec3 reset) {
+    ui::prop_row(label, help);
+    ImGui::PushID(label);
+    float a[3] = {v->x, v->y, v->z};
+    const float r[3] = {reset.x, reset.y, reset.z};
+    const ui::Edit e = ui::drag_vec3("##v", a, n, r);
+    if (e.changed) *v = {a[0], a[1], a[2]};
+    ImGui::PopID();
+    track(e);
+    return e.changed;
+}
+
+// 「ピボットを中心へ」「ピボットを底へ」(形の外接直方体から)。set に新しいピボットを渡す
+void pivot_buttons(const std::string& id, const std::function<void(Vec3)>& set) {
+    const std::shared_ptr<const BuiltShape> shape = g.worker ? g.worker->shape(id) : nullptr;
+    const bool has_bounds = shape && shape->mesh && !shape->mesh->empty();
+    ui::prop_row("##pivot_tools");
+    ui::begin_disabled(!has_bounds);
+    if (ui::small_button("ピボットを中心へ", "形の外接直方体の中心へ (見た目は動かない)") && has_bounds) {
+        const text3d::Bounds& b = shape->mesh->bounds;
+        set((b.min + b.max) * 0.5f);
+        track(true);
+    }
+    ImGui::SameLine();
+    if (ui::small_button("ピボットを底へ", "形の底 (Y の一番下) の真ん中へ (見た目は動かない)") && has_bounds) {
+        const text3d::Bounds& b = shape->mesh->bounds;
+        set({(b.min.x + b.max.x) * 0.5f, b.max.y, (b.min.z + b.max.z) * 0.5f});
+        track(true);
+    }
+    ui::end_disabled();
+}
+
 void draw_text_inspector() {
     if (!find_object(g.eval, kTextObjectId)) {
         ui::note("3Dテキストはありません (一覧の右クリック → オブジェクトを追加 → 3Dテキスト)");
         return;
     }
-    ui::note("テキスト・フォント・形・縁取り・配置は、本体のオブジェクトのダイアログで変えます。");
+    ui::note("テキスト・フォント・形・縁取りは、本体のオブジェクトのダイアログで変えます。");
     if (!g.has_look) {
         ui::note("本体のプレビューにこのオブジェクトが一度表示されると、ここに文字が出ます。");
         return;
@@ -1229,6 +1454,20 @@ void draw_text_inspector() {
                      });
         ui::note("ここで変えると本体のダイアログも変わります (本体の「元に戻す」で戻せます)");
         ui::end_disabled();
+    }
+    if (ui::section("配置")) {
+        Object* slot = eval_object(kTextObjectId);
+        ui::begin_disabled(locked || !slot);
+        if (slot) {
+            // ダイアログの位置は前のピボットのまま: 見た目の場所を保つ位置で描き、確定のときにダイアログの位置を書く
+            vec3_row("ピボット", "回転・拡大縮小の中心 (文字の座標)。変えても見た目は動きません (ダイアログの位置をずらします)",
+                     &slot->transform.pivot, {1.0f, 0.0f, 0.0f, "%.1f"}, Vec3{0.0f, 0.0f, 0.0f});
+            pivot_buttons(kTextObjectId, [slot](Vec3 p) { slot->transform.pivot = p; });
+        }
+        ui::end_disabled();
+        ui::note("位置・回転・拡大率はダイアログの「文字の配置」の値です。視点のギズモで動かすとダイアログに書きます"
+                 " (本体の「元に戻す」で戻せます)");
+        if (g.text_moving != 0) ui::note("トラックバーに移動が付いている値は、ギズモでは変えられません");
     }
 }
 
@@ -2024,22 +2263,8 @@ void draw_object_inspector() {
                      {1.0f, 0.0f, 0.0f, "%.1f"}, Vec3{0.0f, 0.0f, 0.0f}, id + ".pivot")) {
             move_pivot_keep_place(o->transform, pivot);
         }
-        const std::shared_ptr<const BuiltShape> shape = g.worker ? g.worker->shape(id) : nullptr;
-        const bool has_bounds = shape && shape->mesh && !shape->mesh->empty();
-        ui::prop_row("##pivot_tools");
-        ui::begin_disabled(!has_bounds);
-        if (ui::small_button("ピボットを中心へ", "形の外接直方体の中心へ (見た目は動かない)") && has_bounds) {
-            const text3d::Bounds& b = shape->mesh->bounds;
-            move_pivot_keep_place(o->transform, (b.min + b.max) * 0.5f);
-            track(true);
-        }
-        ImGui::SameLine();
-        if (ui::small_button("ピボットを底へ", "形の底 (Y の一番下) の真ん中へ (見た目は動かない)") && has_bounds) {
-            const text3d::Bounds& b = shape->mesh->bounds;
-            move_pivot_keep_place(o->transform, {(b.min.x + b.max.x) * 0.5f, b.max.y, (b.min.z + b.max.z) * 0.5f});
-            track(true);
-        }
-        ui::end_disabled();
+        Transform& t = o->transform;
+        pivot_buttons(id, [&t](Vec3 p) { move_pivot_keep_place(t, p); });
     }
     if (o->type == ObjectType::Shape) {
         if (ui::section("形")) draw_shape_section(*o);
@@ -2124,12 +2349,38 @@ void draw_selection_box(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
     dl->PopClipRect();
 }
 
-// ギズモで動かせるオブジェクト (選んでいる・見えている・ロックしていない。3Dテキストの位置はダイアログで決めるので除く)
-Object* gizmo_target() {
-    if (g.sel != Selection::Object) return nullptr;
-    Object* o = eval_object(g.sel_id);
-    if (!o || o->locked || !is_visible(g.eval, *o)) return nullptr;
-    return o;
+// ギズモで動かすもの (選んでいる・見えている・ロックしていない)。
+// ダイアログの文字 (text) の位置・回転・拡大率はダイアログの値なので、描くシーン (g.shown) のものを動かし、
+// 離したときにダイアログへ書く
+struct GizmoTarget {
+    const Scene* scene = nullptr;
+    const Object* object = nullptr;
+    bool text = false;
+    explicit operator bool() const { return object != nullptr; }
+};
+
+GizmoTarget gizmo_target() {
+    if (g.sel == Selection::Text) {
+        const Object* slot = find_object(g.eval, kTextObjectId);
+        if (!slot || slot->locked || !g.has_look) return {};
+        const Object* shown = find_object(g.shown, kTextObjectId);
+        if (!shown || !is_visible(g.shown, *shown)) return {};
+        return {&g.shown, shown, true};
+    }
+    if (g.sel != Selection::Object) return {};
+    const Object* o = eval_object(g.sel_id);
+    if (!o || o->locked || !is_visible(g.eval, *o)) return {};
+    return {&g.eval, o, false};
+}
+
+// ギズモの種類で書き換えるダイアログの文字の配置の項目
+unsigned place_mask_of(GizmoMode m) {
+    switch (m) {
+        case GizmoMode::Move: return kPlacePosition;
+        case GizmoMode::Rotate: return kPlaceRotation;
+        case GizmoMode::Scale: return kPlaceScale;
+    }
+    return 0;
 }
 
 const char* gizmo_mode_help(GizmoMode m) {
@@ -2142,7 +2393,7 @@ const char* gizmo_mode_help(GizmoMode m) {
 }
 
 // ギズモの操作 (視点の InvisibleButton の直後に呼ぶ)。動かした値は eval へ (フレームの終わりにシーンへ戻す)
-void handle_gizmo(ImVec2 size, const GizmoFrame& frame, Object* target) {
+void handle_gizmo(ImVec2 size, const GizmoFrame& frame, const GizmoTarget& target) {
     ImGuiIO& io = ImGui::GetIO();
     const ImVec2 mn = ImGui::GetItemRectMin();
     const text3d::Vec2 mouse{io.MousePos.x - mn.x, io.MousePos.y - mn.y};
@@ -2154,32 +2405,60 @@ void handle_gizmo(ImVec2 size, const GizmoFrame& frame, Object* target) {
     if (ImGui::IsItemActivated()) g.gizmo_pressed = false;
     if (ImGui::IsItemActivated() && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && target &&
         g.gizmo_hover != GizmoHandle::None) {
-        g.gizmo_drag = begin_gizmo_drag(g.eval, *target, g.gizmo_mode, g.gizmo_hover, frame, mouse);
-        g.gizmo_id = target->id;
-        g.gizmo_dragging = true;
         g.gizmo_pressed = true;
+        if (target.text && (g.text_moving & place_mask_of(g.gizmo_mode)) != 0) {
+            g.status = L"文字の配置のトラックバーに移動が付いている値は、ダイアログで変えてください";
+        } else if (target.text && !same_vec3(target.object->transform.pivot, g.text_pivot_host)) {
+            g.status = L"ピボットの変更を本体へ反映してから動かしてください";
+        } else {
+            g.gizmo_drag = begin_gizmo_drag(*target.scene, *target.object, g.gizmo_mode, g.gizmo_hover, frame, mouse);
+            g.gizmo_id = target.object->id;
+            g.gizmo_dragging = true;
+        }
     }
     if (!g.gizmo_dragging) return;
+    const bool text = g.gizmo_id == kTextObjectId;
     if (ImGui::IsItemActive() && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-        Object* o = eval_object(g.gizmo_id);
-        if (!o) {
+        Object* o = text ? shown_text() : eval_object(g.gizmo_id);
+        if (!o || (text && !g.has_look)) {
             g.gizmo_dragging = false;
             return;
         }
         GizmoSnap snap;
         snap.on = io.KeyCtrl;
-        const Transform t = drag_gizmo(g.gizmo_drag, view_camera(size), size.x, size.y, mouse, snap);
+        Transform t = drag_gizmo(g.gizmo_drag, view_camera(size), size.x, size.y, mouse, snap);
+        if (text) {
+            // ダイアログの文字の拡大率は 1 つ: 動かした軸の倍率を 3 つともに使う
+            const GizmoHandle h = g.gizmo_drag.handle;
+            const float sc = h == GizmoHandle::Y ? t.scale.y : h == GizmoHandle::Z ? t.scale.z : t.scale.x;
+            t.scale = {sc, sc, sc};
+        }
         const Transform& c = o->transform;
-        const auto same = [](Vec3 a, Vec3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
-        if (!same(t.position, c.position) || !same(t.rotation, c.rotation) || !same(t.scale, c.scale)) {
+        if (!same_vec3(t.position, c.position) || !same_vec3(t.rotation, c.rotation) || !same_vec3(t.scale, c.scale)) {
             o->transform = t;
-            g.edited = true;
+            if (text) {
+                // 本体が描き直すまでの間もエディタはこの値で描く (シーンデータは変えない)
+                g.look.transform.position = t.position;
+                g.look.transform.rotation = t.rotation;
+                g.look.transform.scale = t.scale;
+            } else {
+                g.edited = true;
+            }
             g.view_dirty = true;
         }
         return;
     }
     // 離した: 1 回のドラッグ = 元に戻す 1 回分
     g.gizmo_dragging = false;
+    if (text) {
+        const Transform& s0 = g.gizmo_drag.start;
+        const Transform& t = g.look.transform;
+        if (!same_vec3(t.position, s0.position) || !same_vec3(t.rotation, s0.rotation) || !same_vec3(t.scale, s0.scale)) {
+            const unsigned mask = place_mask_of(g.gizmo_drag.mode);
+            later([mask, t] { write_text_place(mask, t); });
+        }
+        return;
+    }
     g.pending_commit = true;
 }
 
@@ -2352,14 +2631,15 @@ void draw_view() {
     ImGui::InvisibleButton("view", size,
                            ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight |
                                ImGuiButtonFlags_MouseButtonMiddle);
-    Object* target = gizmo_target();
+    const float gizmo_len = ui::px(ui::kGizmoLength);
+    const GizmoTarget target = gizmo_target();
     GizmoFrame gizmo;
-    if (target) gizmo = make_gizmo(g.eval, *target, g.gizmo_mode, view_camera(size), size.x, size.y, ui::px(ui::kGizmoLength));
+    if (target) gizmo = make_gizmo(*target.scene, *target.object, g.gizmo_mode, view_camera(size), size.x, size.y, gizmo_len);
     handle_gizmo(size, gizmo, target);
     if (target && g.gizmo_dragging) {
         // 動かした値でギズモを描き直す
-        if (Object* moved = eval_object(g.gizmo_id)) {
-            gizmo = make_gizmo(g.eval, *moved, g.gizmo_mode, view_camera(size), size.x, size.y, ui::px(ui::kGizmoLength));
+        if (const GizmoTarget moved = gizmo_target()) {
+            gizmo = make_gizmo(*moved.scene, *moved.object, g.gizmo_mode, view_camera(size), size.x, size.y, gizmo_len);
         }
     }
     dl->PushClipRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), true);
@@ -3248,15 +3528,23 @@ void draw_ui() {
     }
     if (locked) ui::warn("再生・出力中は編集できません");
     ImGui::BeginDisabled(locked);
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float min_area = ui::px(ui::kMinArea);
     const float left_w = ui::px(ui::kOutlinerWidth);
-    const float right_w = ui::px(ui::kInspectorWidth);
-    const float timeline_h = ui::px(ui::kTimelineHeight);
-    const float top_h = std::max(ImGui::GetContentRegionAvail().y - timeline_h - ImGui::GetStyle().ItemSpacing.y, ui::px(ui::kMinArea));
+    // 右の設定の幅・下のタイムラインの高さ: 境目のドラッグで変えた値 (窓に収まる範囲に)
+    if (g.inspector_w <= 0.0f) g.inspector_w = ui::px(ui::kInspectorWidth);
+    if (g.timeline_h <= 0.0f) g.timeline_h = ui::px(ui::kTimelineHeight);
+    const float timeline_h = std::clamp(g.timeline_h, min_area, std::max(avail.y - min_area - style.ItemSpacing.y, min_area));
+    const float top_h = std::max(avail.y - timeline_h - style.ItemSpacing.y, min_area);
     ImGui::BeginChild("outliner", ImVec2(left_w, top_h), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX);
     draw_outliner();
     ImGui::EndChild();
     ImGui::SameLine();
-    const float mid_w = std::max(ImGui::GetContentRegionAvail().x - right_w - ImGui::GetStyle().ItemSpacing.x, ui::px(ui::kMinArea));
+    const float row_x = ImGui::GetContentRegionAvail().x;  // 一覧の右から窓の右まで
+    const float right_w =
+        std::clamp(g.inspector_w, min_area, std::max(row_x - min_area - style.ItemSpacing.x, min_area));
+    const float mid_w = std::max(row_x - right_w - style.ItemSpacing.x, min_area);
     // 視点はパネルにしない (一番奥の背景のまま)
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ui::color::bg);
     ImGui::BeginChild("view", ImVec2(mid_w, top_h), ImGuiChildFlags_None,
@@ -3267,10 +3555,21 @@ void draw_ui() {
     g.view_max = ImVec2(g.view_min.x + ImGui::GetWindowSize().x, g.view_min.y + ImGui::GetWindowSize().y);
     draw_view();
     ImGui::EndChild();
-    ImGui::SameLine();
+    // 視点と右の設定の境目 (左へドラッグで設定が広がる)
+    ImGui::SameLine(0.0f, 0.0f);
+    if (const float d = ui::splitter("##split_inspector", true, ImVec2(style.ItemSpacing.x, top_h)); d != 0.0f) {
+        g.inspector_w = std::max(right_w - d, min_area);
+    }
+    ImGui::SameLine(0.0f, 0.0f);
     ImGui::BeginChild("inspector", ImVec2(0.0f, top_h), ImGuiChildFlags_Borders);
     draw_inspector();
     ImGui::EndChild();
+    // 上の区画とタイムラインの境目 (上へドラッグでタイムラインが広がる)。行の間の余白をつまみにする
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() - style.ItemSpacing.y);
+    if (const float d = ui::splitter("##split_timeline", false, ImVec2(avail.x, style.ItemSpacing.y)); d != 0.0f) {
+        g.timeline_h = std::max(timeline_h - d, min_area);
+    }
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() - style.ItemSpacing.y);
     ImGui::BeginChild("timeline", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     draw_timeline();

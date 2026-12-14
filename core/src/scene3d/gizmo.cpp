@@ -368,9 +368,37 @@ void move_pivot_keep_place(Transform& t, Vec3 new_pivot) {
 std::array<ScreenEdge, 12> bounds_edges(const Mat4& world, const text3d::Bounds& b, const FrameCamera& camera,
                                         float width, float height) {
     std::array<Projected, 8> c;
+    std::array<Vec3, 8> wc;
     for (int k = 0; k < 8; ++k) {
         const Vec3 p{(k & 1) ? b.max.x : b.min.x, (k & 2) ? b.max.y : b.min.y, (k & 4) ? b.max.z : b.min.z};
-        c[static_cast<std::size_t>(k)] = project(camera.view_proj, point_of(world, p), width, height);
+        wc[static_cast<std::size_t>(k)] = point_of(world, p);
+        c[static_cast<std::size_t>(k)] = project(camera.view_proj, wc[static_cast<std::size_t>(k)], width, height);
+    }
+    // 6 面が視点を向いているか。面 = 軸 (0 x・1 y・2 z) と側 (0 小さい側・1 大きい側)、番号 axis * 2 + side。
+    // 外向きは行列で写した軸の向きで決める (厚みが 0 の箱でも決まる)。面積が 0 の面は隠さない側に倒す
+    const Vec3 origin_w = point_of(world, Vec3{});
+    const std::array<Vec3, 3> axis_w = {point_of(world, Vec3{1.0f, 0.0f, 0.0f}) - origin_w,
+                                        point_of(world, Vec3{0.0f, 1.0f, 0.0f}) - origin_w,
+                                        point_of(world, Vec3{0.0f, 0.0f, 1.0f}) - origin_w};
+    std::array<bool, 6> facing{};
+    for (int axis = 0; axis < 3; ++axis) {
+        const int bit = 1 << axis, u = 1 << ((axis + 1) % 3), v = 1 << ((axis + 2) % 3);
+        for (int side = 0; side < 2; ++side) {
+            const int base = side ? bit : 0;
+            const Vec3 a = wc[static_cast<std::size_t>(base)], pu = wc[static_cast<std::size_t>(base | u)],
+                       pv = wc[static_cast<std::size_t>(base | v)], puv = wc[static_cast<std::size_t>(base | u | v)];
+            const Vec3 center = (a + pu + pv + puv) * 0.25f;
+            Vec3 n = text3d::cross(pu - a, pv - a);
+            const float area = text3d::length(n);
+            const float scale = text3d::length(pu - a) + text3d::length(pv - a);
+            bool face = true;
+            if (area > 1e-6f * scale * scale) {
+                const Vec3 out_dir = side ? axis_w[static_cast<std::size_t>(axis)] : -axis_w[static_cast<std::size_t>(axis)];
+                if (text3d::dot(n, out_dir) < 0.0f) n = -n;  // 外向きに
+                face = text3d::dot(n, camera.eye - center) > 0.0f;
+            }
+            facing[static_cast<std::size_t>(axis * 2 + side)] = face;
+        }
     }
     constexpr int kEdges[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3},
                                    {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
@@ -378,7 +406,15 @@ std::array<ScreenEdge, 12> bounds_edges(const Mat4& world, const text3d::Bounds&
     for (std::size_t e = 0; e < 12; ++e) {
         const Projected& a = c[static_cast<std::size_t>(kEdges[e][0])];
         const Projected& z = c[static_cast<std::size_t>(kEdges[e][1])];
-        out[e] = {a.p, z.p, a.visible && z.visible};
+        // 辺に沿わない 2 軸の面 (どちらかが視点を向いていれば見える辺)
+        const int k0 = kEdges[e][0], along = kEdges[e][0] ^ kEdges[e][1];
+        bool seen = false;
+        for (int axis = 0; axis < 3; ++axis) {
+            if ((1 << axis) == along) continue;
+            const int side = (k0 >> axis) & 1;
+            seen = seen || facing[static_cast<std::size_t>(axis * 2 + side)];
+        }
+        out[e] = {a.p, z.p, a.visible && z.visible && seen};
     }
     return out;
 }

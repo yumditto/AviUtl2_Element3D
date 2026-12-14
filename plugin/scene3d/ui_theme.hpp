@@ -70,8 +70,8 @@ constexpr float kFontNote = 13.0f;     // 説明
 //	画面の区画・部品の大きさ (px)
 //---------------------------------------------------------------------
 constexpr float kOutlinerWidth = 192.0f;    // 左: 一覧 (初めの幅。ドラッグで変えられる)
-constexpr float kInspectorWidth = 336.0f;   // 右: 設定
-constexpr float kTimelineHeight = 172.0f;   // 下: タイムライン
+constexpr float kInspectorWidth = 336.0f;   // 右: 設定 (初めの幅。境目のドラッグで変えられる)
+constexpr float kTimelineHeight = 172.0f;   // 下: タイムライン (初めの高さ。境目のドラッグで変えられる)
 constexpr float kLabelWidth = 112.0f;       // 右の設定の名前の列 (全画面でそろえる)
 constexpr float kKeyMarkWidth = 20.0f;      // 名前の左のキーの印 (◇◆) の列
 constexpr float kKeyMarkRadius = 5.0f;      // キーの印の大きさ

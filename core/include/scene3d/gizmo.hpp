@@ -74,7 +74,8 @@ Transform drag_gizmo(GizmoDrag& drag, const FrameCamera& camera, float width, fl
 // ピボットを new_pivot (オブジェクトの座標) へ移し、見た目の場所は変えないよう position を直す
 void move_pivot_keep_place(Transform& transform, text3d::Vec3 new_pivot);
 
-// 形の外接直方体の 12 本の辺を画面に写す (視点の後ろにかかる辺は visible = false)
+// 形の外接直方体の 12 本の辺を画面に写す。視点の後ろにかかる辺と、直方体の奥にある辺 (隣の 2 面がどちらも
+// 視点に背を向けている = オブジェクトの向こう側) は visible = false
 struct ScreenEdge {
     text3d::Vec2 a{}, b{};
     bool visible = false;

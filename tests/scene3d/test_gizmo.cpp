@@ -172,14 +172,26 @@ TEST_CASE("ギズモ: 拡大縮小は軸の向きの距離の割合、真ん中�
     CHECK(u.scale.z == doctest::Approx(0.5f));
 }
 
-TEST_CASE("バウンディングボックス: 12 本の辺を画面に写す") {
+TEST_CASE("バウンディングボックス: 12 本の辺を画面に写し、奥の辺は隠す") {
     Scene s = one_box();
     const FrameCamera cam = make_frame_camera(active_camera(s), kW, kH, kH);
     const text3d::Bounds b{{-100.0f, -100.0f, -100.0f}, {100.0f, 100.0f, 100.0f}};
     const auto edges = bounds_edges(world_matrix(s, s.objects[0]), b, cam, kW, kH);
     int visible = 0;
     for (const ScreenEdge& e : edges) visible += e.visible ? 1 : 0;
-    CHECK(visible == 12);
+    CHECK(visible == 4);  // 正面から: 手前の面の 4 本だけ
+    // 斜め上から: 見える 3 面の 9 本
+    Scene d = one_box({-700.0f, -700.0f, -700.0f});
+    const FrameCamera dc = make_frame_camera(active_camera(d), kW, kH, kH);
+    const auto diag = bounds_edges(world_matrix(d, d.objects[0]), b, dc, kW, kH);
+    int seen = 0;
+    for (const ScreenEdge& e : diag) seen += e.visible ? 1 : 0;
+    CHECK(seen == 9);
+    // 厚みの無い板は輪郭の 4 本が見える
+    const text3d::Bounds flat{{-100.0f, -100.0f, 0.0f}, {100.0f, 100.0f, 0.0f}};
+    int plane = 0;
+    for (const ScreenEdge& e : bounds_edges(world_matrix(d, d.objects[0]), flat, dc, kW, kH)) plane += e.visible ? 1 : 0;
+    CHECK(plane >= 4);
     // 視点の後ろにかかる辺は出さない
     s.objects[0].transform.position = {0.0f, 0.0f, -1000.0f};
     const auto behind = bounds_edges(world_matrix(s, s.objects[0]), b, cam, kW, kH);

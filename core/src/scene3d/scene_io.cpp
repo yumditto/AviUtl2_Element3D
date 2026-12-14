@@ -696,7 +696,13 @@ json::Value scene_to_json(const Scene& s) {
         v.set("visible", o.visible);
         if (o.locked) v.set("locked", true);
         if (o.id == kTextObjectId) {
-            // ダイアログの文字: 並び・名前・親・表示だけ (位置や文字はダイアログのもの)
+            // ダイアログの文字: 並び・名前・親・表示とピボットだけ (位置や文字はダイアログのもの)
+            const Vec3& pv = o.transform.pivot;
+            if (pv.x != 0.0f || pv.y != 0.0f || pv.z != 0.0f) {
+                json::Value t;
+                t.set("pivot", vec3(pv));
+                v.set("transform", std::move(t));
+            }
             objects.push(std::move(v));
             continue;
         }

@@ -475,8 +475,26 @@ TEST_CASE("シーン: 版 2 ではエディタで足した文字とダイアロ�
     CHECK(back.objects[0].name == "見出し");
     CHECK(back.objects[0].text.string.empty());
     CHECK(back.objects[0].transform.position.x == 0.0f);
+    CHECK(back.objects[0].transform.pivot.y == 0.0f);
     CHECK(write_scene(s).find("ダイアログの文字") == std::string::npos);
     CHECK(back.objects[1].text.string == "サブ");
+}
+
+TEST_CASE("シーン: ダイアログの文字の項目はピボットだけ書く (0 なら書かない)") {
+    Scene s = make_default_stage(Settings{});
+    Object slot;
+    slot.id = kTextObjectId;
+    slot.type = ObjectType::Text;
+    slot.transform.position = {10.0f, 0.0f, 0.0f};
+    slot.transform.pivot = {0.0f, -40.0f, 0.0f};
+    s.objects.push_back(slot);
+    const std::string out = write_scene(s);
+    CHECK(out.find("\"pivot\"") != std::string::npos);
+    Scene back;
+    REQUIRE(parse_scene(out, back).ok);
+    CHECK(back.objects[0].transform.pivot.y == -40.0f);
+    CHECK(back.objects[0].transform.position.x == 0.0f);
+    CHECK(write_scene(back) == out);
 }
 
 TEST_CASE("外部ファイルのパス: プロジェクトからの相対で持ち、絶対パスを予備にする") {
