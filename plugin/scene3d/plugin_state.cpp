@@ -42,6 +42,7 @@ Settings settings_from_edit_info(const EDIT_INFO& info) {
 namespace {
 struct LookEntry {
     TextLook look;
+    TextItemValues values;
     std::string key;  // 比べるための文字列 (変わったときだけ version を増やす)
     std::uint64_t version = 0;
 };
@@ -56,22 +57,25 @@ std::map<OBJECT_HANDLE, TimeEntry> g_times;
 
 }  // namespace
 
-void publish_text_look(OBJECT_HANDLE object, const TextLook& look) {
+void publish_text_look(OBJECT_HANDLE object, const TextLook& look, const TextItemValues& values) {
     if (!object) return;
-    std::string key = text_look_key(look);
+    // 見た目に効かない値 (隠れた縁取りの幅など) を変えても、エディタの項目の表示を合わせるため値も比べる
+    std::string key = text_look_key(look) + text_item_values_key(values);
     const std::lock_guard lock(g_look_mutex);
     LookEntry& e = g_looks[object];
     if (e.version != 0 && e.key == key) return;
     e.look = look;
+    e.values = values;
     e.key = std::move(key);
     e.version = ++g_look_version;
 }
 
-bool find_text_look(OBJECT_HANDLE object, TextLook& out, std::uint64_t& version) {
+bool find_text_look(OBJECT_HANDLE object, TextLook& out, std::uint64_t& version, TextItemValues* values) {
     const std::lock_guard lock(g_look_mutex);
     const auto it = g_looks.find(object);
     if (it == g_looks.end()) return false;
     out = it->second.look;
+    if (values) *values = it->second.values;
     version = it->second.version;
     return true;
 }

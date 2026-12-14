@@ -34,8 +34,58 @@ inline constexpr wchar_t kItemAnimCurve[] = L"文字アニメ::時間制御";
 // 文字の項目を items に、非表示の条件を hide_rules に足す (非表示の条件は全項目の後ろに置くため分ける)
 void append_text_items(std::vector<void*>& items, std::vector<void*>& hide_rules);
 
+// 一覧の表示名 (UTF-8)。エディタの選択肢に使う。並びはダイアログと同じ
+struct SelectChoice {
+    std::string label;
+    int value = 0;
+};
+
 // 今の項目の値 (func_proc_video の中で呼ぶ)
 TextLook text_look_from_items();
+
+//---------------------------------------------------------------------
+//	エディタで設定する文字の項目 (文字アニメ以外。12/14 ゆむさん)
+//---------------------------------------------------------------------
+// 項目の並び・種類・範囲はダイアログの項目そのものから作る (1 か所で決める)。
+// 値は本体が描いたときに写し (snapshot_text_items) をエディタへ渡し、エディタはそれを変えて見た目を作り直し、
+// 変え終わったら set_effect_item_value でダイアログへ書く
+enum class ItemKind { Group, Track, Check, Select, Color, ColorList, Text, Font, Other };
+struct GradientStopValue {
+    int code = 0;      // 0xRRGGBB
+    int position = 0;  // 0〜10000
+};
+struct ItemValue {
+    double num = 0.0;  // トラックバー・チェック (0/1)・選択 (値)・色 (0xRRGGBB)
+    std::wstring str;  // テキスト・フォント
+    std::vector<GradientStopValue> stops;  // 色のリスト
+    bool operator==(const ItemValue&) const = default;
+};
+struct TextItemInfo {
+    const wchar_t* name = nullptr;  // ダイアログの設定名
+    ItemKind kind = ItemKind::Other;
+    std::string label;  // 見せる名前 (「縁取り1::」などの前置きと「(%)」などの単位を除く)
+    std::string unit;   // 単位 (%・px・秒・°)
+    double lo = 0.0, hi = 0.0, step = 1.0;  // トラックバー
+    std::string zero_display;               // トラックバーが 0 のときの表示 (「自動」など)
+    std::vector<SelectChoice> choices;      // 選択
+    ItemValue initial;                      // 初めの値 (右クリックで戻す)
+    bool group_open = true;                 // グループ: 初めに開いておくか
+    bool anim = false;                      // 文字アニメの項目 (エディタでは扱わない)
+};
+struct TextItemValues {
+    std::vector<ItemValue> values;  // text_item_infos() と同じ並び
+};
+const std::vector<TextItemInfo>& text_item_infos();
+// 今の項目の値の写し (func_proc_video の中で呼ぶ)
+TextItemValues snapshot_text_items();
+// 写しから見た目を作る (エディタで値を変えている間の表示)。text_look_from_items と同じ計算
+TextLook text_look_from_values(const TextItemValues& values);
+// 比べるための文字列 (同じ値なら同じ文字列)
+std::string text_item_values_key(const TextItemValues& values);
+// ダイアログの非表示の条件で隠れている項目か (index は text_item_infos の番号)
+bool text_item_hidden(std::size_t index, const TextItemValues& values);
+// index の項目に v を書くときの文字列 (current は今の値 = get_effect_item_value の結果)。書けない (書き方が分からない) なら空
+std::string text_item_value_text(std::size_t index, const ItemValue& v, const char* current);
 // 「文字アニメ::時間制御」の今の値 (トラックバーを読めたフレームの基準を確かめるのに使う)
 double anim_curve_value();
 
@@ -43,11 +93,6 @@ double anim_curve_value();
 // (エイリアスの選択項目の書き方を SDK のヘッダから確かめられないため。どちらでも合うようにする)
 std::string select_item_value(const wchar_t* item, int value, const char* current);
 
-// 一覧の表示名 (UTF-8)。エディタの選択肢に使う。並びはダイアログと同じ
-struct SelectChoice {
-    std::string label;
-    int value = 0;
-};
 std::vector<SelectChoice> material_choices();
 std::vector<SelectChoice> bevel_profile_choices();  // 値はダイアログの値 (enum の番号ではない)
 int bevel_profile_dialog_value(text3d::BevelProfile profile);

@@ -13,6 +13,7 @@
 #include "scene3d/scene.hpp"
 #include "scene3d/shape.hpp"
 #include "scene3d/text_look.hpp"
+#include "text_items.hpp"
 
 namespace scene3d::plugin {
 
@@ -52,9 +53,9 @@ void editor_open_object(OBJECT_HANDLE object);
 void editor_notify_rendered(OBJECT_HANDLE object);
 
 // メディアオブジェクトが最後に描いたダイアログの文字 (エディタが同じ文字を描くため)。
-// version は中身が変わるたびに増える
-void publish_text_look(OBJECT_HANDLE object, const TextLook& look);
-bool find_text_look(OBJECT_HANDLE object, TextLook& out, std::uint64_t& version);
+// version は中身が変わるたびに増える。values はそのときのダイアログの項目の値 (エディタで項目を見せる・変えるため)
+void publish_text_look(OBJECT_HANDLE object, const TextLook& look, const TextItemValues& values);
+bool find_text_look(OBJECT_HANDLE object, TextLook& out, std::uint64_t& version, TextItemValues* values = nullptr);
 void forget_text_look(OBJECT_HANDLE object);
 
 // 本体のカメラから作ったカメラ (エディタの「本体のカメラで見る」用。比べられるように数だけ持つ)
