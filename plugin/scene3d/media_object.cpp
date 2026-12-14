@@ -126,6 +126,18 @@ void func_destroy(int64_t, void* userdata) {
     delete inst;
 }
 
+// 本体の object 画像の形式 (検証 #12)。SDK の HF64 = R16G16B16A16_FLOAT (乗算済みα) を想定している
+std::wstring image_format_name(DXGI_FORMAT f) {
+    switch (f) {
+        case DXGI_FORMAT_R16G16B16A16_FLOAT: return L"HF64";
+        case DXGI_FORMAT_R16G16B16A16_UNORM: return L"PA64";
+        case DXGI_FORMAT_R8G8B8A8_UNORM: return L"RGBA";
+        case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: return L"RGBA_SRGB";
+        case DXGI_FORMAT_B8G8R8A8_UNORM: return L"BGRA";
+        default: return format(L"DXGI%d", static_cast<int>(f));
+    }
+}
+
 void log_once(Instance* inst, const std::wstring& line, bool warn) {
     if (line.empty() || line == inst->last_log) return;
     inst->last_log = line;
@@ -353,7 +365,8 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
             if (report.meshes_converted > 0) line += format(L" 頂点=%d (%.1fms)", report.meshes_converted, report.convert_ms);
             if (report.anims_built > 0) line += format(L" 文字アニメ=%.1fms", report.anim_ms);
             if (parse_ms >= 0.0) line += format(L" シーンデータ=%.1fms", parse_ms);
-            line += format(L" 合計=%.1fms rev=%llu", total_ms, static_cast<unsigned long long>(revision));
+            line += format(L" 合計=%.1fms rev=%llu 画像=%ls", total_ms, static_cast<unsigned long long>(revision),
+                           image_format_name(report.render.target_desc.Format).c_str());
             if (use_host_camera) {
                 // 本体のカメラの値 (上方向・傾き・d の意味を実機で確かめるため、そのまま出す)
                 line += format(L" 本体カメラ=視点(%.1f,%.1f,%.1f) 注視点(%.1f,%.1f,%.1f) 上(%.3f,%.3f,%.3f) rz=%.1f d=%.1f"

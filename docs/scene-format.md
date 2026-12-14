@@ -25,7 +25,7 @@
 | `cameras[]` / `active_camera` | `id` `name` `position` `target` `fov` (縦・度) `roll` (傾き・度。0 なら書かない) `focus` (ピントの距離。0 以下なら注視点) `aperture` (ぼけの強さ = 一番ぼけた所の半径、出力の px) `focus_range` `focus_falloff`。`active_camera` が空なら先頭 |
 | `lights[]` | `id` `name` `type` (`directional` `point` `spot`) `color` `intensity` `position` `direction` `cone` |
 | `environment` | `preset` (`studio` `warm` `neon` `sky` `dark`) `file` {`path` (プロジェクトのフォルダからの相対、できなければ絶対) `abs` (選んだときの絶対パス、`path` と同じなら書かない)}。版 1 の文字列も読む `intensity` `rotation` |
-| `effects` | `exposure` `bloom` {`intensity` `threshold` `scatter`} `glint` {`intensity` `threshold` `rays` `angle` `length` `spacing`} `ao` (すき間の陰り) {`strength` 0〜1 `radius`} `shadow` (影) {`opacity` 0〜1 `color` (表示の色) `distance` `angle` `blur` (出力の px)} |
+| `effects` | `exposure` `bloom` {`intensity` `threshold` `scatter`} `glint` {`intensity` `threshold` `rays` `angle` `length` `spacing`} `ao` (すき間の陰り) {`strength` 0〜1 `radius`}。`shadow` (効果の影) は 12/13 に削除 (古いデータにあっても黙って捨てる) |
 | `render` | `preview` / `final` それぞれ {`msaa` `ssaa`} |
 | `animation[]` | `target` (`"<id>.<プロパティ>"`) `keys[]` {`t` (秒) `v` (値の配列。1 次元なら数でもよい) と動き方 (下の「イージング」)} |
 | `controls[]` | `id` `name` `default` `min` `max` `bindings[]` {`target` `index` `scale` `offset`}。本体の「コントロール1〜4」に順に対応 |
@@ -40,7 +40,7 @@
 - 環境: `environment.intensity` `environment.rotation`
 - 文字アニメ: `position` `rotation` `scale` `opacity` `pivot`、登場・退場は `start` `duration` `overlap`、ディレイは `delay`
   (ディレイは変形のキーを、単位ごとに `delay` 秒ずつ遅れた時刻で読む)
-- 効果: `effects.exposure`、`effects.bloom.intensity` `effects.bloom.threshold` `effects.bloom.scatter`、`effects.glint.intensity` `effects.glint.threshold` `effects.glint.angle` `effects.glint.length` `effects.glint.spacing`、`effects.ao.strength` `effects.ao.radius`、`effects.shadow.opacity` `effects.shadow.color` `effects.shadow.distance` `effects.shadow.angle` `effects.shadow.blur`
+- 効果: `effects.exposure`、`effects.bloom.intensity` `effects.bloom.threshold` `effects.bloom.scatter`、`effects.glint.intensity` `effects.glint.threshold` `effects.glint.angle` `effects.glint.length` `effects.glint.spacing`、`effects.ao.strength` `effects.ao.radius`
 
 ### イージング
 `linear` `hold` (次のキーまで変えない) `inQuad` `outQuad` `inOutQuad` `inCubic` `outCubic` `inOutCubic`

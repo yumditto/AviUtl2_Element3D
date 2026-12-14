@@ -519,6 +519,13 @@ void migrate_from_v1(Scene& s) {
     });
 }
 
+// 削除したプロパティ (効果の「影」effects.shadow.*) を指すキーとコントロールの結び付けを捨てる
+void drop_removed_targets(Scene& s) {
+    const auto removed = [](const std::string& target) { return target.rfind("effects.shadow.", 0) == 0; };
+    std::erase_if(s.animation, [&](const Track& t) { return removed(t.target); });
+    for (Control& c : s.controls) std::erase_if(c.bindings, [&](const ControlBinding& b) { return removed(b.target); });
+}
+
 json::Value transform_json(const Transform& t) {
     json::Value v;
     v.set("position", vec3(t.position));
@@ -602,14 +609,7 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
                 ar.read("strength", s.effects.ao.strength);
                 ar.read("radius", s.effects.ao.radius);
             }
-            if (const json::Value* d = er.get("shadow")) {
-                Reader dr(*d, "effects.shadow", w);
-                dr.read("opacity", s.effects.shadow.opacity);
-                dr.read("color", s.effects.shadow.color);
-                dr.read("distance", s.effects.shadow.distance);
-                dr.read("angle", s.effects.shadow.angle);
-                dr.read("blur", s.effects.shadow.blur);
-            }
+            (void)er.get("shadow");  // 削除した効果の「影」。警告せずに捨てる
         }
         if (const json::Value* rv = r.get("render")) {
             Reader rr(*rv, "render", w);
@@ -627,6 +627,7 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
         });
     }
     if (from_version < 2) migrate_from_v1(s);
+    drop_removed_targets(s);
     // next_id は今ある id の番号より大きくする (手で書いたファイルや古い版のため)
     s.next_id = std::max(s.next_id, smallest_free_serial(s));
     for (std::string& problem : validate(s)) w.push_back(std::move(problem));
@@ -770,13 +771,6 @@ json::Value scene_to_json(const Scene& s) {
         a.set("strength", s.effects.ao.strength);
         a.set("radius", s.effects.ao.radius);
         e.set("ao", std::move(a));
-        json::Value d;
-        d.set("opacity", s.effects.shadow.opacity);
-        d.set("color", vec3(s.effects.shadow.color));
-        d.set("distance", s.effects.shadow.distance);
-        d.set("angle", s.effects.shadow.angle);
-        d.set("blur", s.effects.shadow.blur);
-        e.set("shadow", std::move(d));
         root.set("effects", std::move(e));
     }
     {

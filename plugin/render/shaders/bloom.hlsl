@@ -8,9 +8,6 @@
 //   psglintrowmax: 横 ±glint_radius の a の最大
 //   psglintselect: 縦 ±glint_radius の最大 (t0 = 横の最大) と比べ、一番明るい点だけ残す (t1 = 抜き出した画像)
 //   psglintstreak: 4 タップを streak_step 画素おきに、重み streak_atten^(step*i) で読む (画像の外は 0)
-//   影 (core の drop_shadow.cpp):
-//   psshadowdown: α を 1/2 に縮める (r に入れる)
-//   psshadowblur: r を streak_dir の向きに σ = streak_step のガウスでぼかす (片側 ceil(3σ) タップ、64 まで)
 // 全画面三角形 1 枚 (頂点バッファなし、Draw(3))。サンプラは LINEAR + CLAMP (core の sample_bilinear と同じ)
 Texture2D<float4> src : register(t0);   // 読む画像 (縮小: 1 段大きい画像、拡大: 1 段小さい拡大結果)
 Texture2D<float4> base : register(t1);  // 拡大のときだけ: 同じ大きさの縮小結果
@@ -131,29 +128,4 @@ float4 psglintstreak(float4 pos : SV_Position) : SV_Target {
         s += src.SampleLevel(border_zero, uv - d * i, 0) * w;
     }
     return s;
-}
-
-// ---- 影 (core の shadow_downsample / shadow_blur と同じ) ----
-
-float4 psshadowdown(float4 pos : SV_Position) : SV_Target {
-    return float4(src.SampleLevel(linear_clamp, pos.xy / dst_size, 0).a, 0.0, 0.0, 0.0);
-}
-
-float4 psshadowblur(float4 pos : SV_Position) : SV_Target {
-    float sigma = streak_step;
-    int taps = clamp((int)ceil(3.0 * sigma), 1, 64);
-    float k = -0.5 / (sigma * sigma);
-    int2 p = int2(pos.xy);
-    int2 size = int2(src_size);
-    int2 d = int2(streak_dir);
-    float total = 1.0;
-    float s = src.Load(int3(p, 0)).r;
-    [loop] for (int i = 1; i <= taps; ++i) {
-        float w = exp(k * (float)(i * i));
-        int2 a = clamp(p + d * i, int2(0, 0), size - 1);
-        int2 b = clamp(p - d * i, int2(0, 0), size - 1);
-        s += w * (src.Load(int3(a, 0)).r + src.Load(int3(b, 0)).r);
-        total += 2.0 * w;
-    }
-    return float4(s / total, 0.0, 0.0, 0.0);
 }
