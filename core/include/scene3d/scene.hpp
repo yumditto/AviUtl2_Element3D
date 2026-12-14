@@ -160,6 +160,7 @@ struct Object {
     ObjectType type = ObjectType::Empty;
     std::string parent;  // 親のオブジェクトの id。空なら親なし
     bool visible = true;
+    bool locked = false;  // エディタで変えられないようにする (一覧のロック。描き方は変わらない)
     Transform transform;
     // type == Text のときだけ使う
     TextShape text;

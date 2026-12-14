@@ -335,6 +335,7 @@ Scene compose_text_scene(const Scene& stage, const TextLook& look) {
         if (!it->name.empty()) text.name = it->name;
         text.parent = it->parent;
         text.visible = it->visible;
+        text.locked = it->locked;
         *it = std::move(text);
     } else {
         s.objects.insert(s.objects.begin(), std::move(text));
