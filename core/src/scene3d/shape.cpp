@@ -230,6 +230,23 @@ std::size_t SharedShapeCache::size() const {
 //---------------------------------------------------------------------
 std::shared_ptr<const BuiltShape> ShapeBuilder::get(const Object& object, ShapeQuality quality,
                                                     GlyphSourceFactory& factory) {
+    if (object.type == ObjectType::Shape) {
+        // 基本図形: 1ms 未満で作れるので、粗い形は作らず共有の作り置きも使わない
+        Slot& slot = entries_[object.id].slots[0];
+        std::string key = basic_shape_key(object.shape);
+        if (slot.shape && slot.key == key) return slot.shape;
+        const auto t0 = std::chrono::steady_clock::now();
+        auto shape = std::make_shared<BuiltShape>();
+        shape->key = key;
+        shape->version = next_shape_version();
+        shape->mesh = std::make_shared<text3d::TextMesh>(build_basic_shape_mesh(object.shape));
+        shape->ok = true;
+        shape->build_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        ++built;
+        slot.key = std::move(key);
+        slot.shape = std::move(shape);
+        return slot.shape;
+    }
     if (object.type != ObjectType::Text) return nullptr;
     Slot& slot = entries_[object.id].slots[quality == ShapeQuality::Draft ? 1 : 0];
     TextShapeRequest req = make_text_shape_request(object, quality);
@@ -295,13 +312,16 @@ std::shared_ptr<const BuiltShape> ShapeBuilder::get(const Object& object, ShapeQ
 std::shared_ptr<const BuiltShape> ShapeBuilder::last(const std::string& object_id, ShapeQuality quality) const {
     const auto it = entries_.find(object_id);
     if (it == entries_.end()) return nullptr;
+    if (quality == ShapeQuality::Draft && !it->second.slots[1].shape) return it->second.slots[0].shape;  // 図形は本番だけ
     return it->second.slots[quality == ShapeQuality::Draft ? 1 : 0].shape;
 }
 
 void ShapeBuilder::prune(const Scene& scene) {
     for (auto it = entries_.begin(); it != entries_.end();) {
         const bool alive = std::any_of(scene.objects.begin(), scene.objects.end(),
-                                       [&](const Object& o) { return o.id == it->first && o.type == ObjectType::Text; });
+                                       [&](const Object& o) {
+                                           return o.id == it->first && (o.type == ObjectType::Text || o.type == ObjectType::Shape);
+                                       });
         it = alive ? std::next(it) : entries_.erase(it);
     }
 }

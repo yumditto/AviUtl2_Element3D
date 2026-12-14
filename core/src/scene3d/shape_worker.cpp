@@ -22,7 +22,7 @@ void ShapeWorker::request(const Scene& scene, bool interacting) {
     Request r;
     r.interacting = interacting;
     for (const Object& o : scene.objects) {
-        if (o.type == ObjectType::Text) r.objects.push_back(o);
+        if (o.type == ObjectType::Text || o.type == ObjectType::Shape) r.objects.push_back(o);
     }
     {
         const std::lock_guard lock(mutex_);
@@ -84,7 +84,7 @@ void ShapeWorker::run() {
                 if (has_request_ || stop_) break;
             }
             ShapeQuality quality = ShapeQuality::Final;
-            if (req.interacting) {
+            if (req.interacting && o.type == ObjectType::Text) {
                 const std::string final_key = make_text_shape_request(o, ShapeQuality::Final).key;
                 const auto last_final = builder_.last(o.id, ShapeQuality::Final);
                 const bool final_ready =

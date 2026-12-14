@@ -175,6 +175,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         }
         item.world = fo.world;
         item.materials = &fo.materials;  // objects は render が終わるまで残る
+        item.text_effects = fo.object->type == ObjectType::Text;
         items.push_back(item);
     }
     evict(tick);

@@ -21,7 +21,7 @@
 | `next_id` | 次に使う id の番号 (無ければ今ある一番大きい番号 + 1) |
 | `settings` | `width` `height` `fps` `duration` (秒) |
 | `materials[]` | `id` `name` `preset` (`gold` `silver` `copper` `chrome` `redMetal` `blueMetal` `greenMetal` `colorMetal` `pinkGold` `whitePlastic` `blackPlastic` `crystal` `diamond`) `base_color` `metallic` `roughness` `emission`。`preset` の値から始め、書かれた値で上書き |
-| `objects[]` | `id` `name` `type` (`empty` / `text`) `parent` `visible` `transform` {`position` `rotation` `scale`}。文字は `text` {`string`（制御文字 `<s>` `<p>` を含んでよい。docs/s5-text.md S5-5） `font` `size` `depth` `letter_spacing` `line_spacing` `align`} `bevel` {`profile` `width` `depth` `segments` `sides` `quality` `notch` (`round` くびれを円弧 / `sharp` 角)} `borders[]` {`width` `material`} `materials` {`front` `bevel` `side` `back`} |
+| `objects[]` | `id` `name` `type` (`empty` / `text` / `shape`) `parent` `visible` `transform` {`position` `rotation` `scale`}。文字は `text` {`string`（制御文字 `<s>` `<p>` を含んでよい。docs/s5-text.md S5-5） `font` `size` `depth` `letter_spacing` `line_spacing` `align`} `bevel` {`profile` `width` `depth` `segments` `sides` `quality` `notch` (`round` くびれを円弧 / `sharp` 角)} `borders[]` {`width` `material`} `materials` {`front` `bevel` `side` `back`}。図形 (S4-2、docs/s4-shapes.md) は `shape` {`kind` (`box` `sphere` `cylinder` `cone` `plane` `torus`) `size` `segments` `rings` `roundness` `round_segments`} と `materials` {`front`} |
 | `cameras[]` / `active_camera` | `id` `name` `position` `target` `fov` (縦・度) `roll` (傾き・度。0 なら書かない) `focus` (ピントの距離。0 以下なら注視点) `aperture` (ぼけの強さ = 一番ぼけた所の半径、出力の px) `focus_range` `focus_falloff`。`active_camera` が空なら先頭 |
 | `lights[]` | `id` `name` `type` (`directional` `point` `spot`) `color` `intensity` `position` `direction` `cone` |
 | `environment` | `preset` (`studio` `warm` `neon` `sky` `dark`) `file` {`path` (プロジェクトのフォルダからの相対、できなければ絶対) `abs` (選んだときの絶対パス、`path` と同じなら書かない)}。版 1 の文字列も読む `intensity` `rotation` |
@@ -33,7 +33,7 @@
 
 ### アニメできるプロパティ
 - オブジェクト: `position` `rotation` `scale`、文字は `text.size` `text.depth` `text.letter_spacing` `text.line_spacing`
-  `bevel.width` `bevel.depth` `borders.<番号>.width` (この 7 つは形を作り直すので「重い」)
+  `bevel.width` `bevel.depth` `borders.<番号>.width` (この 7 つは形を作り直すので「重い」)、図形は `shape.size` `shape.roundness`
 - カメラ: `position` `target` `fov` `roll` `focus` `aperture` `focus_range` `focus_falloff`
 - ライト: `color` `position` `direction` `intensity` `cone`
 - 質感: `base_color` `emission` `metallic` `roughness`

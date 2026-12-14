@@ -96,7 +96,7 @@ public:
     explicit ShapeBuilder(SharedShapeCache* shared = nullptr) : shared_(shared) {}
 
     // object の形。鍵が前回と同じなら前回のもの、共有の作り置きにあればそれ、無ければ作る。
-    // 文字オブジェクトでなければ null
+    // 文字・図形のオブジェクトでなければ null
     std::shared_ptr<const BuiltShape> get(const Object& object, ShapeQuality quality, GlyphSourceFactory& factory);
     // 作らずに、今ある形だけを返す (無ければ null)。ドラッグ中に前の形を表示し続けるのに使う
     std::shared_ptr<const BuiltShape> last(const std::string& object_id, ShapeQuality quality) const;

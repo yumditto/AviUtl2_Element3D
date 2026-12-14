@@ -27,6 +27,7 @@
 #include "text3d/text_animator.hpp"
 #include "text3d/text_glow.hpp"
 #include "text3d/pbr.hpp"
+#include "scene3d/basic_shape.hpp"
 #include "scene3d/asset_path.hpp"
 
 namespace scene3d {
@@ -68,7 +69,7 @@ struct Material {
     Vec3 emission{0.0f, 0.0f, 0.0f};
 };
 
-enum class ObjectType { Empty, Text };
+enum class ObjectType { Empty, Text, Shape };  // Shape = 基本図形 (S4-2、basic_shape.hpp)
 
 struct TextShape {
     std::string string;  // UTF-8
@@ -165,8 +166,10 @@ struct Object {
     Bevel bevel;
     std::vector<Border> borders;  // 内側から順
     text3d::BorderJoin border_join = text3d::BorderJoin::Round;
-    FaceMaterialIds materials;
+    FaceMaterialIds materials;  // 図形は front だけを使う (全部の面が同じ質感)
     TextEffects effects;
+    // type == Shape のときだけ使う
+    BasicShape shape;
 };
 
 struct Camera {

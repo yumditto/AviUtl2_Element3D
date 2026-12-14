@@ -127,7 +127,7 @@ text3d::MeshMaterials object_materials(const Scene& scene, const Object& object)
 std::vector<FrameObject> frame_objects(const Scene& scene) {
     std::vector<FrameObject> out;
     for (const Object& o : scene.objects) {
-        if (o.type != ObjectType::Text || !is_visible(scene, o)) continue;
+        if ((o.type != ObjectType::Text && o.type != ObjectType::Shape) || !is_visible(scene, o)) continue;
         out.push_back({&o, world_matrix(scene, o), object_materials(scene, o)});
     }
     return out;

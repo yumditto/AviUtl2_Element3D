@@ -1412,6 +1412,17 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
                 c.groove_range[l][1] = params.side_z[static_cast<std::size_t>(l)].y;
             }
         }
+        if (!item.text_effects) {
+            // 文字ではないもの (基本図形): 文字の質感の効果 (シャイン・模様・グラデ・虹色・発光・溝・文字ごとの質感) を当てない
+            c.shine_strength = 0.0f;
+            for (GpuPattern& pt : c.patterns) pt.type = 0u;
+            c.grad_count = 0u;
+            for (auto& bi : c.bgrad_info) bi[0] = 0u;
+            for (std::uint32_t& ids : c.letter_ids) ids = 0u;
+            c.iri_strength = 0.0f;
+            c.glow_strength = 0.0f;
+            for (auto& gi : c.groove_info) gi[0] = 0u;
+        }
         std::memcpy(mapped.pData, &c, sizeof(c));
         ctx->Unmap(scene_cb_.Get(), 0);
 

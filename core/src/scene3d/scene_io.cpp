@@ -15,7 +15,8 @@ namespace {
 //---------------------------------------------------------------------
 //	enum の名前 (シーンファイルに書く名前。並びは enum と同じ)
 //---------------------------------------------------------------------
-constexpr std::array<std::string_view, 2> kObjectTypeNames = {"empty", "text"};
+constexpr std::array<std::string_view, 3> kObjectTypeNames = {"empty", "text", "shape"};
+constexpr std::array<std::string_view, kBasicShapeKindCount> kShapeKindNames = {"box", "sphere", "cylinder", "cone", "plane", "torus"};
 constexpr std::array<std::string_view, 3> kAlignNames = {"left", "center", "right"};
 constexpr std::array<std::string_view, 8> kBevelNames = {"flat", "round", "concave", "step", "double", "ogee", "groove", "bead"};
 constexpr std::array<std::string_view, 5> kEnvNames = {"studio", "warm", "neon", "sky", "dark"};
@@ -239,6 +240,15 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         mr.read("bevel", o.materials.bevel);
         mr.read("side", o.materials.side);
         mr.read("back", o.materials.back);
+    }
+    if (const json::Value* sv = r.get("shape")) {
+        Reader sr(*sv, r.at("shape"), w);
+        sr.read_enum("kind", kShapeKindNames, o.shape.kind);
+        sr.read("size", o.shape.size);
+        sr.read("segments", o.shape.segments);
+        sr.read("rings", o.shape.rings);
+        sr.read("roundness", o.shape.roundness);
+        sr.read("round_segments", o.shape.round_segments);
     }
     return o;
 }
@@ -710,6 +720,18 @@ json::Value scene_to_json(const Scene& s) {
             m.set("bevel", o.materials.bevel);
             m.set("side", o.materials.side);
             m.set("back", o.materials.back);
+            v.set("materials", std::move(m));
+        } else if (o.type == ObjectType::Shape) {
+            json::Value sv;
+            sv.set("kind", name_of(kShapeKindNames, o.shape.kind));
+            sv.set("size", vec3(o.shape.size));
+            sv.set("segments", o.shape.segments);
+            sv.set("rings", o.shape.rings);
+            sv.set("roundness", o.shape.roundness);
+            sv.set("round_segments", o.shape.round_segments);
+            v.set("shape", std::move(sv));
+            json::Value m;
+            m.set("front", o.materials.front);
             v.set("materials", std::move(m));
         }
         objects.push(std::move(v));

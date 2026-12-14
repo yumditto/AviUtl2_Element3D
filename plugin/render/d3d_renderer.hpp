@@ -75,6 +75,8 @@ struct DrawItem {
     const std::vector<TranslucentRange>* translucent = nullptr;
     // このメッシュの質感。null なら FrameParams::materials (3Dシーンで追加: オブジェクトごとに質感が違うため)
     const MeshMaterials* materials = nullptr;
+    // 文字の質感の効果 (FrameParams のシャイン・模様・グラデーションなど) を当てるか。基本図形は false (S4-2)
+    bool text_effects = true;
 };
 
 struct FrameParams {
