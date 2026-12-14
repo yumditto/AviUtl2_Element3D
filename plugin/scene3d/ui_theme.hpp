@@ -37,6 +37,10 @@ constexpr ImU32 accent_bg = hex(0x4C9AFF, 80);         // 選択中の行の背�
 constexpr ImU32 accent_bg_hover = hex(0x4C9AFF, 110);  // 選択できる行にマウスが乗っている
 constexpr ImU32 accent_bg_active = hex(0x4C9AFF, 140);  // 選択できる行を押している
 constexpr ImU32 shade = hex(0x000000, 128);  // 窓の後ろを暗くする
+// 視点のギズモの軸の色 (X・Y・Z。どの 3D ソフトでも赤・緑・青なので、アクセント 1 色の例外。少しくすませる)
+constexpr ImU32 axis_x = hex(0xD9625B);
+constexpr ImU32 axis_y = hex(0x82B85C);
+constexpr ImU32 axis_z = hex(0x5B8FD9);
 }  // namespace color
 
 //---------------------------------------------------------------------
@@ -66,8 +70,8 @@ constexpr float kFontNote = 13.0f;     // 説明
 //	画面の区画・部品の大きさ (px)
 //---------------------------------------------------------------------
 constexpr float kOutlinerWidth = 192.0f;    // 左: 一覧 (初めの幅。ドラッグで変えられる)
-constexpr float kInspectorWidth = 336.0f;   // 右: 設定
-constexpr float kTimelineHeight = 172.0f;   // 下: タイムライン
+constexpr float kInspectorWidth = 336.0f;   // 右: 設定 (初めの幅。境目のドラッグで変えられる)
+constexpr float kTimelineHeight = 172.0f;   // 下: タイムライン (初めの高さ。境目のドラッグで変えられる)
 constexpr float kLabelWidth = 112.0f;       // 右の設定の名前の列 (全画面でそろえる)
 constexpr float kKeyMarkWidth = 20.0f;      // 名前の左のキーの印 (◇◆) の列
 constexpr float kKeyMarkRadius = 5.0f;      // キーの印の大きさ
@@ -78,7 +82,12 @@ constexpr float kTooltipEm = 24.0f;         // 説明の吹き出しの折り返
 constexpr float kTimelineLabelWidth = 180.0f;  // タイムラインの左の名前の列
 constexpr float kTimelineTickGap = 60.0f;      // タイムラインの目盛りの数字の最小の間隔
 constexpr float kIconSize = 16.0f;
-constexpr float kToolIconSize = 28.0f;        // 一覧の上の追加のアイコンのボタン            // 一覧の行の小さな印 (表示・ロック) の大きさ
+constexpr float kToolIconSize = 28.0f;        // 一覧の上の追加のアイコンのボタン
+constexpr float kGizmoLength = 80.0f;         // ギズモの軸の長さ・リングの半径
+constexpr float kGizmoHit = 7.0f;             // ギズモの持ち手をつかめる距離
+constexpr float kGizmoCenter = 6.0f;          // ギズモの真ん中の四角の半分
+constexpr float kGizmoTip = 6.0f;             // 矢印・四角の先の大きさ
+constexpr float kPivotDot = 3.5f;             // ピボットの点の半径            // 一覧の行の小さな印 (表示・ロック) の大きさ
 constexpr float kMinArea = 48.0f;              // 窓が小さいときの、区画・グラフの最小の幅と高さ
 constexpr float kScrollbar = 12.0f;
 constexpr float kGrabMin = 12.0f;

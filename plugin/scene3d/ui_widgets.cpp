@@ -1,6 +1,7 @@
 #include "ui_widgets.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -492,6 +493,26 @@ void draw_diamond(ImDrawList* dl, ImVec2 c, float r, ImU32 col, bool filled) {
     } else {
         dl->AddQuad(p[0], p[1], p[2], p[3], col, px(kLineBold));
     }
+}
+
+float splitter(const char* id, bool vertical, ImVec2 size) {
+    ImGui::InvisibleButton(id, ImVec2(std::max(size.x, 1.0f), std::max(size.y, 1.0f)));
+    const bool hovered = ImGui::IsItemHovered(), active = ImGui::IsItemActive();
+    if (!hovered && !active) return 0.0f;
+    // 左の一覧の幅のつまみ (ImGui の ResizeX) と同じ見た目
+    ImGui::SetMouseCursor(vertical ? ImGuiMouseCursor_ResizeEW : ImGuiMouseCursor_ResizeNS);
+    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    const ImU32 col = ImGui::GetColorU32(active ? ImGuiCol_SeparatorActive : ImGuiCol_SeparatorHovered);
+    if (vertical) {
+        const float x = std::floor((a.x + b.x) * 0.5f);
+        ImGui::GetWindowDrawList()->AddLine(ImVec2(x, a.y), ImVec2(x, b.y), col, px(kLineBold));
+    } else {
+        const float y = std::floor((a.y + b.y) * 0.5f);
+        ImGui::GetWindowDrawList()->AddLine(ImVec2(a.x, y), ImVec2(b.x, y), col, px(kLineBold));
+    }
+    if (!active) return 0.0f;
+    const ImVec2 d = ImGui::GetIO().MouseDelta;
+    return vertical ? d.x : d.y;
 }
 
 }  // namespace scene3d::plugin::ui

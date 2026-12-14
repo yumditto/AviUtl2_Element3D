@@ -84,7 +84,10 @@ text3d::Mat4 transform_matrix(const Transform& t) {
     for (int i = 0; i < 3; ++i) {
         for (int j = 0; j < 3; ++j) rs.m[i][j] = r.m[i][j] * (std::isfinite(s[j]) ? s[j] : 1.0f);
     }
-    return text3d::make_transform(rs, t.position);
+    const text3d::Vec3 pivot = std::isfinite(t.pivot.x) && std::isfinite(t.pivot.y) && std::isfinite(t.pivot.z)
+                                   ? t.pivot
+                                   : text3d::Vec3{};
+    return text3d::make_transform(rs, t.position - rs * pivot);
 }
 
 text3d::Mat4 world_matrix(const Scene& scene, const Object& object) {
