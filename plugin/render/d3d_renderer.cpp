@@ -1431,7 +1431,9 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         const UINT count = static_cast<UINT>(item.vertices->size());
         const bool has_translucent = item.translucent && !item.translucent->empty();
         const UINT opaque = has_translucent ? std::min(count, item.translucent->front().first) : count;
+        if (item.blend) ctx->OMSetBlendState(blend_premultiplied_.Get(), nullptr, 0xffffffff);
         if (opaque > 0) ctx->Draw(opaque, 0);
+        if (item.blend) ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
         report.triangles += opaque / 3;
         if (has_translucent) report.triangles += draw_translucent(ctx, item, count, params);
     }

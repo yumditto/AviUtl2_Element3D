@@ -1,5 +1,9 @@
 #include <doctest.h>
 
+#include <map>
+#include <memory>
+
+#include "scene3d/frame.hpp"
 #include "scene3d/keyframe_edit.hpp"
 #include "scene3d/object_edit.hpp"
 #include "scene3d/scene_io.hpp"
@@ -105,4 +109,100 @@ TEST_CASE("一覧: ロックはシーンデータに書いて読み戻せる (�
     Scene back;
     REQUIRE(parse_scene(write_scene(s), back).ok);
     CHECK(back.objects[0].locked);
+}
+
+TEST_CASE("一覧: 消すと、使う物の無くなった質感とそのキーも消える (共有している質感は残す)") {
+    Scene s = make_default_stage(Settings{});
+    const std::string a = add_shape(s, BasicShapeKind::Box);
+    const std::string b = add_shape(s, BasicShapeKind::Sphere);
+    const std::string ma = s.objects[0].materials.front;
+    const std::string mb = s.objects[1].materials.front;
+    s.animation.push_back(Track{a + ".position", {Key{0.0, {0.0f, 0.0f, 0.0f}, Ease::Linear, {}, {}}}});
+    s.animation.push_back(Track{ma + ".roughness", {Key{0.0, {0.1f}, Ease::Linear, {}, {}}}});
+    s.objects[1].parent = a;
+    const std::size_t materials = s.materials.size();
+    CHECK(delete_object(s, a));
+    REQUIRE(s.objects.size() == 1);
+    CHECK(s.objects[0].parent.empty());  // 子は親なしに
+    CHECK(find_material(s, ma) == nullptr);
+    CHECK(find_material(s, mb) != nullptr);
+    CHECK(s.materials.size() == materials - 1);
+    CHECK(s.animation.empty());
+    CHECK_FALSE(delete_object(s, a));  // もう無い
+
+    // ほかの図形も使っている質感は残す
+    const std::string c = add_shape(s, BasicShapeKind::Cone);
+    Object* oc = nullptr;
+    for (Object& o : s.objects) {
+        if (o.id == c) oc = &o;
+    }
+    REQUIRE(oc);
+    oc->materials.front = mb;
+    CHECK(delete_object(s, b));
+    CHECK(find_material(s, mb) != nullptr);
+    CHECK(validate(s).empty());
+
+    // ダイアログの文字は消せない
+    Object text;
+    text.id = kTextObjectId;
+    text.type = ObjectType::Text;
+    s.objects.insert(s.objects.begin(), text);
+    CHECK_FALSE(delete_object(s, kTextObjectId));
+}
+
+TEST_CASE("一覧: 視点でクリックした所の一番手前のオブジェクトを選ぶ") {
+    Scene s = make_default_stage(Settings{});
+    const std::string far_box = add_shape(s, BasicShapeKind::Box);
+    const std::string near_box = add_shape(s, BasicShapeKind::Box);
+    const std::string side = add_shape(s, BasicShapeKind::Sphere);
+    s.objects[1].transform.position = {0.0f, 0.0f, -300.0f};
+    s.objects[2].transform.position = {600.0f, 0.0f, 0.0f};
+    std::map<std::string, std::shared_ptr<text3d::TextMesh>> meshes;
+    for (const Object& o : s.objects) meshes[o.id] = std::make_shared<text3d::TextMesh>(build_basic_shape_mesh(o.shape));
+    const auto mesh_of = [&](const Object& o) -> const text3d::TextMesh* {
+        const auto it = meshes.find(o.id);
+        return it == meshes.end() ? nullptr : it->second.get();
+    };
+    const float w = 960.0f, h = 540.0f;
+    const FrameCamera cam = make_frame_camera(active_camera(s), w, h, h);
+    CHECK(pick_object(s, cam, w, h, w * 0.5f, h * 0.5f, mesh_of) == near_box);  // 重なっていれば手前
+    const text3d::ScreenPoint sp = text3d::project_to_screen(cam.view_proj, {600.0f, 0.0f, 0.0f}, w, h);
+    REQUIRE(sp.visible);
+    CHECK(pick_object(s, cam, w, h, sp.x, sp.y, mesh_of) == side);
+    CHECK(pick_object(s, cam, w, h, 2.0f, 2.0f, mesh_of).empty());  // 何も無い所
+    // 隠したものは選ばない (奥のものが選ばれる)
+    s.objects[1].visible = false;
+    CHECK(pick_object(s, cam, w, h, w * 0.5f, h * 0.5f, mesh_of) == far_box);
+    // 形がまだ無いものは選ばない
+    meshes.erase(far_box);
+    CHECK(pick_object(s, cam, w, h, w * 0.5f, h * 0.5f, mesh_of).empty());
+}
+
+TEST_CASE("描く順: 不透明なものが先、透けるもの (クリスタル) は後に奥から") {
+    Scene s = make_default_stage(Settings{});
+    add_shape(s, BasicShapeKind::Box);     // 0: 金
+    add_shape(s, BasicShapeKind::Box);     // 1: クリスタル (手前)
+    add_shape(s, BasicShapeKind::Sphere);  // 2: クリスタル (奥)
+    add_shape(s, BasicShapeKind::Sphere);  // 3: 金
+    set_shape_material(s, s.objects[1], text3d::MaterialPreset::Crystal, {1.0f, 1.0f, 1.0f});
+    set_shape_material(s, s.objects[2], text3d::MaterialPreset::Crystal, {1.0f, 1.0f, 1.0f});
+    s.objects[1].transform.position = {0.0f, 0.0f, -200.0f};
+    s.objects[2].transform.position = {0.0f, 0.0f, 300.0f};
+    const std::vector<FrameObject> objects = frame_objects(s);
+    REQUIRE(objects.size() == 4);
+    CHECK_FALSE(has_see_through(objects[0].materials));
+    CHECK(has_see_through(objects[1].materials));
+    const FrameCamera cam = make_frame_camera(active_camera(s), 960.0f, 540.0f, 540.0f);
+    const std::vector<text3d::Vec3> centers(objects.size());
+    const std::vector<std::size_t> order = draw_order(objects, centers, cam);
+    REQUIRE(order.size() == 4);
+    CHECK(order[0] == 0);
+    CHECK(order[1] == 3);
+    CHECK(order[2] == 2);  // 奥のクリスタル
+    CHECK(order[3] == 1);  // 手前のクリスタルは最後
+    // 動かして前後が入れ替われば順も入れ替わる
+    s.objects[1].transform.position = {0.0f, 0.0f, 600.0f};
+    const std::vector<std::size_t> order2 = draw_order(frame_objects(s), centers, cam);
+    CHECK(order2[2] == 1);
+    CHECK(order2[3] == 2);
 }

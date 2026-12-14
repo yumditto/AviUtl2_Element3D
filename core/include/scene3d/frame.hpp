@@ -3,12 +3,14 @@
 //
 // カメラの行列・オブジェクトの位置 (親をたどる)・面ごとの質感。D3D11 には依存しないので、
 // メディアオブジェクトとエディタの両方がこれを使い、同じ写り方にする。
+#include <functional>
 #include <string>
 #include <vector>
 
 #include "scene3d/scene.hpp"
 #include "text3d/camera.hpp"
 #include "text3d/pbr.hpp"
+#include "text3d/text_mesh.hpp"
 
 namespace scene3d {
 
@@ -68,5 +70,21 @@ struct FrameObject {
 
 // 描く文字オブジェクト (見えるものだけ、シーンの順)
 std::vector<FrameObject> frame_objects(const Scene& scene);
+
+// 後ろが透けて見える質感 (クリスタル・ダイヤなど、出力のαが 1 未満になる面) を使っているか
+bool has_see_through(const text3d::MeshMaterials& materials);
+
+// 描く順 (objects の番号)。不透明なものを先にシーンの順で、透けるものを後に奥から (視点からの奥行き = 形の中心の w が
+// 大きい順) に並べる。透けるものは手前のものほど後に描き、後ろのものに重ねる (同じ奥行きならシーンの順)。
+// centers: 各オブジェクトの形の中心 (オブジェクトの座標。形がまだ無ければ原点)
+std::vector<std::size_t> draw_order(const std::vector<FrameObject>& objects, const std::vector<text3d::Vec3>& centers,
+                                    const FrameCamera& camera);
+
+// 視点の点 (x, y: 描く大きさ width × height の px、左上が原点) に写っている一番手前のオブジェクトの id。
+// camera は make_frame_camera を同じ width・height で作ったもの。見えるもの (frame_objects) だけを、形の三角形で調べる
+// (裏向きの面も当てる)。mesh_of: オブジェクトの形 (まだ無ければ null)。文字アニメで動かした形ではなく動かす前の形で
+// 当てる。当たらなければ空
+std::string pick_object(const Scene& scene, const FrameCamera& camera, float width, float height, float x, float y,
+                        const std::function<const text3d::TextMesh*(const Object&)>& mesh_of);
 
 }  // namespace scene3d

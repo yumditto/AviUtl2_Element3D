@@ -98,6 +98,29 @@ void set_shape_material(Scene& scene, Object& object, text3d::MaterialPreset pre
     *m = std::move(n);
 }
 
+bool delete_object(Scene& scene, std::string_view id_view) {
+    const std::string id(id_view);
+    const Object* o = find_object(scene, id);
+    if (!o || o->id == kTextObjectId) return false;
+    const std::vector<std::string> refs = material_refs(*o);
+    if (!remove_object(scene, id)) return false;
+    // ほかのオブジェクトが使っていない質感だけ消す (ダイアログの文字の質感は _text が指していなくても残す)
+    for (const std::string& mid : refs) {
+        if (mid.rfind("_", 0) == 0) continue;
+        const bool used = std::any_of(scene.objects.begin(), scene.objects.end(), [&](const Object& other) {
+            const std::vector<std::string> r = material_refs(other);
+            return std::find(r.begin(), r.end(), mid) != r.end();
+        });
+        if (used) continue;
+        std::erase_if(scene.materials, [&](const Material& m) { return m.id == mid; });
+        std::erase_if(scene.animation, [&](const Track& t) { return owner_of(t.target) == mid; });
+        for (Control& c : scene.controls) {
+            std::erase_if(c.bindings, [&](const ControlBinding& b) { return owner_of(b.target) == mid; });
+        }
+    }
+    return true;
+}
+
 std::string copy_objects(const Scene& scene, std::span<const std::string> ids) {
     Scene clip;
     clip.settings = scene.settings;

@@ -26,6 +26,10 @@ void set_shape_material(Scene& scene, Object& object, text3d::MaterialPreset pre
 // オブジェクトを複製して元のすぐ後ろに置く (質感とキーも)。ダイアログの文字 (_text) は複製できない (空を返す)
 std::string duplicate_object(Scene& scene, std::string_view id);
 
+// オブジェクトを消す (キー・コントロールの結び付けも)。使う物が無くなった質感 (とそのキー) も消す。
+// ダイアログの文字 (_text) は消せない (false)
+bool delete_object(Scene& scene, std::string_view id);
+
 // コピー: ids のオブジェクトと、その質感・キーを JSON (1 行) にする。ダイアログの文字 (_text) は入れない
 std::string copy_objects(const Scene& scene, std::span<const std::string> ids);
 // 貼り付け: copy_objects の文字列 (シーンデータでもよい) のオブジェクトを新しい id で足す。足した id (読めなければ空)

@@ -77,6 +77,8 @@ struct DrawItem {
     const MeshMaterials* materials = nullptr;
     // 文字の質感の効果 (FrameParams のシャイン・模様・グラデーションなど) を当てるか。基本図形は false (S4-2)
     bool text_effects = true;
+    // 後ろに重ねて描く (乗算済みαで混ぜる)。後ろが透けて見える質感のもの。不透明なものの後に奥から並べること (S4-2)
+    bool blend = false;
 };
 
 struct FrameParams {
