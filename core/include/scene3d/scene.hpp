@@ -55,6 +55,9 @@ struct Transform {
     Vec3 position{0.0f, 0.0f, 0.0f};
     Vec3 rotation{0.0f, 0.0f, 0.0f};  // 度。X → Y → Z の順に回す
     Vec3 scale{1.0f, 1.0f, 1.0f};
+    // ピボット (オブジェクトの座標)。回転・拡大縮小の中心で、position はピボットの置き場所 (S4-3)。
+    // 行列 = 移動(position) × 回転 × 拡大 × 移動(-pivot)
+    Vec3 pivot{0.0f, 0.0f, 0.0f};
 };
 
 // 素材としての質感。preset があればその値から始め、書かれた値で上書きする。

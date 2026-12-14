@@ -29,6 +29,7 @@
 #include "imgui_stdlib.h"
 #include "plugin_state.hpp"
 #include "scene3d/frame.hpp"
+#include "scene3d/gizmo.hpp"
 #include "scene3d/history.hpp"
 #include "scene3d/keyframe_edit.hpp"
 #include "scene3d/object_edit.hpp"
@@ -171,7 +172,14 @@ struct Editor {
     std::string sel_id;  // sel == Object のときのオブジェクトの id
     bool outliner_focused = false;  // 一覧にキーボードが向いている (Delete で消す)
     bool view_focused = false;      // 視点にキーボードが向いている
-    BasicShapeKind tool_shape = BasicShapeKind::Box;  // 一覧の上の図形のアイコンで追加する図形 (右クリックで選ぶ)
+    BasicShapeKind tool_shape = BasicShapeKind::Box;
+    // 視点のギズモ (S4-3)
+    GizmoMode gizmo_mode = GizmoMode::Move;
+    GizmoHandle gizmo_hover = GizmoHandle::None;
+    bool gizmo_dragging = false;
+    bool gizmo_pressed = false;  // 今の左ボタンはギズモの上で押した (離したときにクリックで選ばない)
+    GizmoDrag gizmo_drag;
+    std::string gizmo_id;  // 一覧の上の図形のアイコンで追加する図形 (右クリックで選ぶ)
 
     int extra_frames = 2;  // 入力の後に描く回数 (ImGui はホバーなどの反映に 1〜2 フレーム要る)
     bool in_frame = false;  // ImGui のフレームの途中
@@ -1773,7 +1781,9 @@ std::string property_label(const Scene& s, const std::string& target) {
             if (m.id == id) who = m.name.empty() ? "質感" : m.name;
         }
         for (const Object& o : s.objects) {
-            if (o.id == id) who = o.name.empty() ? "オブジェクト" : o.name;
+            if (o.id != id) continue;
+            who = o.name.empty() ? "オブジェクト" : o.name;
+            if (name == "pivot") what = "ピボット";
         }
         for (std::size_t i = 0; i < s.text_animators.size(); ++i) {
             const TextAnimator& a = s.text_animators[i];
@@ -2008,6 +2018,28 @@ void draw_object_inspector() {
                  Vec3{0.0f, 0.0f, 0.0f}, id + ".rotation");
         vec3_key("拡大率", "X・Y・Z の向きごとの大きさの倍率", &o->transform.scale, percent(0.5f, 0.0f, 100000.0f),
                  Vec3{1.0f, 1.0f, 1.0f}, id + ".scale");
+        // ピボット: 変えても見た目の場所は動かさない (位置をずらす)
+        Vec3 pivot = o->transform.pivot;
+        if (vec3_key("ピボット", "回転・拡大縮小の中心 (オブジェクトの座標)。位置はピボットの置き場所です", &pivot,
+                     {1.0f, 0.0f, 0.0f, "%.1f"}, Vec3{0.0f, 0.0f, 0.0f}, id + ".pivot")) {
+            move_pivot_keep_place(o->transform, pivot);
+        }
+        const std::shared_ptr<const BuiltShape> shape = g.worker ? g.worker->shape(id) : nullptr;
+        const bool has_bounds = shape && shape->mesh && !shape->mesh->empty();
+        ui::prop_row("##pivot_tools");
+        ui::begin_disabled(!has_bounds);
+        if (ui::small_button("ピボットを中心へ", "形の外接直方体の中心へ (見た目は動かない)") && has_bounds) {
+            const text3d::Bounds& b = shape->mesh->bounds;
+            move_pivot_keep_place(o->transform, (b.min + b.max) * 0.5f);
+            track(true);
+        }
+        ImGui::SameLine();
+        if (ui::small_button("ピボットを底へ", "形の底 (Y の一番下) の真ん中へ (見た目は動かない)") && has_bounds) {
+            const text3d::Bounds& b = shape->mesh->bounds;
+            move_pivot_keep_place(o->transform, {(b.min.x + b.max.x) * 0.5f, b.max.y, (b.min.z + b.max.z) * 0.5f});
+            track(true);
+        }
+        ui::end_disabled();
     }
     if (o->type == ObjectType::Shape) {
         if (ui::section("形")) draw_shape_section(*o);
@@ -2074,35 +2106,155 @@ void pick_in_view(float x, float y, ImVec2 size) {
     if (!id.empty()) select_object(id);
 }
 
-// 選んでいるオブジェクトを囲む枠 (形の外接直方体を視点に写した四角)
-void draw_selection_frame(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
+// 選んでいるオブジェクトを囲む立体の枠 (形の外接直方体の 12 本の辺)
+void draw_selection_box(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
     const std::string id = selected_object_id();
     if (id.empty() || !g.worker) return;
     const Object* o = find_object(g.shown, id);
     if (!o || !is_visible(g.shown, *o)) return;
     const std::shared_ptr<const BuiltShape> shape = g.worker->shape(id);
     if (!shape || !shape->mesh || shape->mesh->empty()) return;
-    const text3d::Bounds& b = shape->mesh->bounds;
-    const text3d::Mat4 m = view_camera(size).view_proj * world_matrix(g.shown, *o);
-    ImVec2 lo(1e30f, 1e30f), hi(-1e30f, -1e30f);
-    for (int i = 0; i < 8; ++i) {
-        const Vec3 p{(i & 1) ? b.max.x : b.min.x, (i & 2) ? b.max.y : b.min.y, (i & 4) ? b.max.z : b.min.z};
-        const text3d::ScreenPoint sp = text3d::project_to_screen(m, p, size.x, size.y);
-        if (!sp.visible) return;  // 視点の後ろにかかるときは出さない
-        lo = ImVec2(std::min(lo.x, sp.x), std::min(lo.y, sp.y));
-        hi = ImVec2(std::max(hi.x, sp.x), std::max(hi.y, sp.y));
-    }
+    const auto edges = bounds_edges(world_matrix(g.shown, *o), shape->mesh->bounds, view_camera(size), size.x, size.y);
     dl->PushClipRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), true);
-    dl->AddRect(ImVec2(pos.x + lo.x, pos.y + lo.y), ImVec2(pos.x + hi.x, pos.y + hi.y), ui::color::accent, 0.0f, 0,
-                ui::px(ui::kLine));
+    for (const ScreenEdge& e : edges) {
+        if (!e.visible) continue;
+        dl->AddLine(ImVec2(pos.x + e.a.x, pos.y + e.a.y), ImVec2(pos.x + e.b.x, pos.y + e.b.y), ui::color::accent,
+                    ui::px(ui::kLine));
+    }
     dl->PopClipRect();
+}
+
+// ギズモで動かせるオブジェクト (選んでいる・見えている・ロックしていない。3Dテキストの位置はダイアログで決めるので除く)
+Object* gizmo_target() {
+    if (g.sel != Selection::Object) return nullptr;
+    Object* o = eval_object(g.sel_id);
+    if (!o || o->locked || !is_visible(g.eval, *o)) return nullptr;
+    return o;
+}
+
+const char* gizmo_mode_help(GizmoMode m) {
+    switch (m) {
+        case GizmoMode::Move: return "矢印で X・Y・Z へ、真ん中の四角で画面に平行に動かす (W)";
+        case GizmoMode::Rotate: return "リングで X・Y・Z の角度を回す (E)";
+        case GizmoMode::Scale: return "四角で軸ごとに、真ん中の四角で 3 つとも拡大縮小 (R)";
+    }
+    return nullptr;
+}
+
+// ギズモの操作 (視点の InvisibleButton の直後に呼ぶ)。動かした値は eval へ (フレームの終わりにシーンへ戻す)
+void handle_gizmo(ImVec2 size, const GizmoFrame& frame, Object* target) {
+    ImGuiIO& io = ImGui::GetIO();
+    const ImVec2 mn = ImGui::GetItemRectMin();
+    const text3d::Vec2 mouse{io.MousePos.x - mn.x, io.MousePos.y - mn.y};
+    if (!g.gizmo_dragging) {
+        g.gizmo_hover = target && ImGui::IsItemHovered()
+                            ? hit_gizmo(frame, g.gizmo_mode, mouse, ui::px(ui::kGizmoHit), ui::px(ui::kGizmoCenter))
+                            : GizmoHandle::None;
+    }
+    if (ImGui::IsItemActivated()) g.gizmo_pressed = false;
+    if (ImGui::IsItemActivated() && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && target &&
+        g.gizmo_hover != GizmoHandle::None) {
+        g.gizmo_drag = begin_gizmo_drag(g.eval, *target, g.gizmo_mode, g.gizmo_hover, frame, mouse);
+        g.gizmo_id = target->id;
+        g.gizmo_dragging = true;
+        g.gizmo_pressed = true;
+    }
+    if (!g.gizmo_dragging) return;
+    if (ImGui::IsItemActive() && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        Object* o = eval_object(g.gizmo_id);
+        if (!o) {
+            g.gizmo_dragging = false;
+            return;
+        }
+        GizmoSnap snap;
+        snap.on = io.KeyCtrl;
+        const Transform t = drag_gizmo(g.gizmo_drag, view_camera(size), size.x, size.y, mouse, snap);
+        const Transform& c = o->transform;
+        const auto same = [](Vec3 a, Vec3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
+        if (!same(t.position, c.position) || !same(t.rotation, c.rotation) || !same(t.scale, c.scale)) {
+            o->transform = t;
+            g.edited = true;
+            g.view_dirty = true;
+        }
+        return;
+    }
+    // 離した: 1 回のドラッグ = 元に戻す 1 回分
+    g.gizmo_dragging = false;
+    g.pending_commit = true;
+}
+
+ImU32 axis_color(int i, bool hot) {
+    if (hot) return ui::color::text;
+    return i == 0 ? ui::color::axis_x : i == 1 ? ui::color::axis_y : ui::color::axis_z;
+}
+
+void draw_gizmo(ImDrawList* dl, ImVec2 pos, const GizmoFrame& gz) {
+    if (!gz.visible) return;
+    const GizmoHandle active = g.gizmo_dragging ? g.gizmo_drag.handle : g.gizmo_hover;
+    const auto at = [&](text3d::Vec2 p) { return ImVec2(pos.x + p.x, pos.y + p.y); };
+    const ImVec2 o = at(gz.origin);
+    const float line = ui::px(ui::kLineBold), tip = ui::px(ui::kGizmoTip);
+    constexpr GizmoHandle kAxes[3] = {GizmoHandle::X, GizmoHandle::Y, GizmoHandle::Z};
+    for (int i = 0; i < 3; ++i) {
+        const auto k = static_cast<std::size_t>(i);
+        const ImU32 col = axis_color(i, active == kAxes[i]);
+        if (g.gizmo_mode == GizmoMode::Rotate) {
+            const std::vector<text3d::Vec2>& ring = gz.rings[k];
+            for (std::size_t j = 1; j < ring.size(); ++j) {
+                if (std::isnan(ring[j - 1].x) || std::isnan(ring[j].x)) continue;
+                dl->AddLine(at(ring[j - 1]), at(ring[j]), col, line);
+            }
+            continue;
+        }
+        if (!gz.tip_visible[k]) continue;
+        const ImVec2 t = at(gz.tips[k]);
+        dl->AddLine(o, t, col, line);
+        const float dx = t.x - o.x, dy = t.y - o.y;
+        const float len = std::sqrt(dx * dx + dy * dy);
+        if (len < 1.0f) continue;
+        const ImVec2 d(dx / len, dy / len), n(-d.y, d.x);
+        if (g.gizmo_mode == GizmoMode::Move) {
+            // 矢印の先
+            dl->AddTriangleFilled(ImVec2(t.x + d.x * tip * 1.6f, t.y + d.y * tip * 1.6f),
+                                  ImVec2(t.x + n.x * tip * 0.7f, t.y + n.y * tip * 0.7f),
+                                  ImVec2(t.x - n.x * tip * 0.7f, t.y - n.y * tip * 0.7f), col);
+        } else {
+            dl->AddRectFilled(ImVec2(t.x - tip * 0.6f, t.y - tip * 0.6f), ImVec2(t.x + tip * 0.6f, t.y + tip * 0.6f), col);
+        }
+    }
+    if (g.gizmo_mode != GizmoMode::Rotate) {
+        const float c = ui::px(ui::kGizmoCenter);
+        const ImU32 col = active == GizmoHandle::All ? ui::color::accent : ui::color::text;
+        dl->AddRect(ImVec2(o.x - c, o.y - c), ImVec2(o.x + c, o.y + c), col, 0.0f, 0, ui::px(ui::kLine));
+    }
+}
+
+// ピボット (回転・拡大縮小の中心) の点
+void draw_pivot(ImDrawList* dl, ImVec2 pos, const GizmoFrame& gz) {
+    if (!gz.visible) return;
+    const ImVec2 o(pos.x + gz.origin.x, pos.y + gz.origin.y);
+    dl->AddCircleFilled(o, ui::px(ui::kPivotDot), ui::color::text);
+    dl->AddCircle(o, ui::px(ui::kPivotDot), ui::color::bg, 0, ui::px(ui::kLine));
+}
+
+// 視点の上の道具: ギズモの種類
+void draw_view_tools() {
+    constexpr GizmoMode kModes[3] = {GizmoMode::Move, GizmoMode::Rotate, GizmoMode::Scale};
+    const char* const kNames[3] = {"移動", "回転", "拡大縮小"};
+    for (int i = 0; i < 3; ++i) {
+        if (i > 0) ImGui::SameLine();
+        if (ui::radio(kNames[i], g.gizmo_mode == kModes[i])) g.gizmo_mode = kModes[i];
+        ui::help(gizmo_mode_help(kModes[i]));
+    }
+    ImGui::SameLine();
+    ui::note_inline("Ctrl: スナップ (10・15°・0.1)");
 }
 
 void handle_view_mouse(ImVec2 size) {
     ImGuiIO& io = ImGui::GetIO();
     // 左クリック (ドラッグしていない): そこに写っているオブジェクトを選ぶ
     const float drag = ui::px(ui::kDragThreshold);
-    if (ImGui::IsItemDeactivated() && ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
+    if (ImGui::IsItemDeactivated() && ImGui::IsMouseReleased(ImGuiMouseButton_Left) && !g.gizmo_pressed &&
         io.MouseDragMaxDistanceSqr[ImGuiMouseButton_Left] < drag * drag) {
         const ImVec2 mn = ImGui::GetItemRectMin();
         pick_in_view(io.MousePos.x - mn.x, io.MousePos.y - mn.y, size);
@@ -2174,6 +2326,7 @@ void handle_view_mouse(ImVec2 size) {
 }
 
 void draw_view() {
+    draw_view_tools();
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const float aspect = static_cast<float>(std::max(g.scene.settings.width, 1)) /
                          static_cast<float>(std::max(g.scene.settings.height, 1));
@@ -2194,11 +2347,27 @@ void draw_view() {
         dl->AddImage(ImTextureRef(static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(g.view_srv.Get()))), pos,
                      ImVec2(pos.x + size.x, pos.y + size.y));
     }
-    draw_selection_frame(dl, pos, size);
+    draw_selection_box(dl, pos, size);
     ImGui::SetCursorScreenPos(pos);
     ImGui::InvisibleButton("view", size,
                            ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight |
                                ImGuiButtonFlags_MouseButtonMiddle);
+    Object* target = gizmo_target();
+    GizmoFrame gizmo;
+    if (target) gizmo = make_gizmo(g.eval, *target, g.gizmo_mode, view_camera(size), size.x, size.y, ui::px(ui::kGizmoLength));
+    handle_gizmo(size, gizmo, target);
+    if (target && g.gizmo_dragging) {
+        // 動かした値でギズモを描き直す
+        if (Object* moved = eval_object(g.gizmo_id)) {
+            gizmo = make_gizmo(g.eval, *moved, g.gizmo_mode, view_camera(size), size.x, size.y, ui::px(ui::kGizmoLength));
+        }
+    }
+    dl->PushClipRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), true);
+    if (target) {
+        draw_pivot(dl, pos, gizmo);
+        draw_gizmo(dl, pos, gizmo);
+    }
+    dl->PopClipRect();
     handle_view_mouse(size);
 }
 
@@ -3125,6 +3294,11 @@ void draw_ui() {
             if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_C)) copy_object(id);
             if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_V)) paste_later();
             if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) delete_later(id);
+            if (!ImGui::GetIO().KeyCtrl) {
+                if (ImGui::IsKeyPressed(ImGuiKey_W, false)) g.gizmo_mode = GizmoMode::Move;
+                if (ImGui::IsKeyPressed(ImGuiKey_E, false)) g.gizmo_mode = GizmoMode::Rotate;
+                if (ImGui::IsKeyPressed(ImGuiKey_R, false)) g.gizmo_mode = GizmoMode::Scale;
+            }
         }
         if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Y) ||
             ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z)) {

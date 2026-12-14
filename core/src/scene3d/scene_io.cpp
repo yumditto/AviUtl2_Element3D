@@ -164,6 +164,7 @@ Transform read_transform(const json::Value& v, const std::string& path, std::vec
     r.read("position", t.position);
     r.read("rotation", t.rotation);
     r.read("scale", t.scale);
+    r.read("pivot", t.pivot);
     return t;
 }
 
@@ -554,6 +555,7 @@ json::Value transform_json(const Transform& t) {
     v.set("position", vec3(t.position));
     v.set("rotation", vec3(t.rotation));
     v.set("scale", vec3(t.scale));
+    if (t.pivot.x != 0.0f || t.pivot.y != 0.0f || t.pivot.z != 0.0f) v.set("pivot", vec3(t.pivot));  // 0 なら書かない
     return v;
 }
 
