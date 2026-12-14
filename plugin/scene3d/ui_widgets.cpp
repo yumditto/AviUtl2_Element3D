@@ -248,6 +248,18 @@ void end_menu() { ImGui::EndPopup(); }
 
 Edit check(const char* id, bool* v) { return result(ImGui::Checkbox(id, v)); }
 
+Edit color_edit(const char* id, float rgb[3], const float reset[3]) {
+    value_width(nullptr);
+    bool changed = ImGui::ColorEdit3(id, rgb,
+                                     ImGuiColorEditFlags_DisplayHex | ImGuiColorEditFlags_NoOptions |
+                                         ImGuiColorEditFlags_NoLabel | ImGuiColorEditFlags_NoDragDrop);
+    if (right_clicked() && (rgb[0] != reset[0] || rgb[1] != reset[1] || rgb[2] != reset[2])) {
+        for (int i = 0; i < 3; ++i) rgb[i] = reset[i];
+        changed = true;
+    }
+    return result(changed);
+}
+
 Edit text_input(const char* id, std::string* s) {
     value_width(nullptr);
     return result(ImGui::InputText(id, s));
@@ -280,6 +292,61 @@ void note_inline(const char* fmt, ...) {
     va_end(args);
     ImGui::PopStyleColor();
     pop_font();
+}
+
+bool list_item(const char* label, bool selected, float right_space) {
+    const float w = std::max(ImGui::GetContentRegionAvail().x - right_space, px(kMinArea));
+    return ImGui::Selectable(label, selected, ImGuiSelectableFlags_AllowOverlap, ImVec2(w, 0.0f));
+}
+
+void begin_indent() { ImGui::Indent(); }
+void end_indent() { ImGui::Unindent(); }
+
+float icon_width() { return ImGui::GetTextLineHeight(); }
+
+bool icon_toggle(const char* id, Icon icon, bool on, const char* help_text) {
+    ImGui::SameLine(0.0f, px(space::xs));
+    const float w = icon_width();
+    const bool pressed = ImGui::InvisibleButton(id, ImVec2(w, ImGui::GetTextLineHeight()));
+    help(help_text);
+    const bool hovered = ImGui::IsItemHovered();
+    const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+    const ImVec2 c((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f);
+    const float r = std::min(px(kIconSize), w) * 0.5f;
+    const float line = px(kLine) * 1.5f;
+    // 「普通の状態」(表示している・ロックしていない) は薄く、変えた状態ははっきり出す
+    const bool strong = icon == Icon::Visible ? !on : on;
+    const ImU32 col = hovered ? color::text : strong ? color::text : color::text_weak;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (icon == Icon::Visible) {
+        // 目: 上下の弧 + 瞳。隠しているときは斜めの線を足す
+        const float ex = r * 0.95f, ey = r * 0.55f;
+        dl->AddBezierQuadratic(ImVec2(c.x - ex, c.y), ImVec2(c.x, c.y - ey * 2.0f), ImVec2(c.x + ex, c.y), col, line);
+        dl->AddBezierQuadratic(ImVec2(c.x - ex, c.y), ImVec2(c.x, c.y + ey * 2.0f), ImVec2(c.x + ex, c.y), col, line);
+        dl->AddCircleFilled(c, r * 0.28f, col);
+        if (!on) dl->AddLine(ImVec2(c.x - ex, c.y + ex * 0.8f), ImVec2(c.x + ex, c.y - ex * 0.8f), col, line);
+    } else {
+        // 錠: 本体の四角 + つる (外しているときは、つるを上へずらして開ける)
+        const float bw = r * 0.75f, top = c.y - r * 0.05f, bottom = c.y + r * 0.8f;
+        dl->AddRectFilled(ImVec2(c.x - bw, top), ImVec2(c.x + bw, bottom), col, px(kLine) * 2.0f);
+        const float sr = bw * 0.62f;
+        const float lift = on ? 0.0f : r * 0.3f;
+        const float sy = top - r * 0.25f - lift;
+        constexpr float kPi = 3.14159265f;
+        dl->PathArcTo(ImVec2(c.x, sy), sr, kPi, kPi * 2.0f);
+        dl->PathStroke(col, ImDrawFlags_None, line);
+        dl->AddLine(ImVec2(c.x - sr, sy), ImVec2(c.x - sr, on ? top : sy + r * 0.2f), col, line);
+        dl->AddLine(ImVec2(c.x + sr, sy), ImVec2(c.x + sr, top), col, line);
+    }
+    return pressed;
+}
+
+bool begin_item_menu(const char* id) { return ImGui::BeginPopupContextItem(id); }
+
+bool command(const char* label, const char* shortcut, const char* help_text, bool enabled) {
+    const bool pressed = ImGui::MenuItem(label, shortcut, false, enabled);
+    help(help_text);
+    return pressed;
 }
 
 bool section(const char* title, bool default_open) {

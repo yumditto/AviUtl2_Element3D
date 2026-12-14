@@ -87,6 +87,8 @@ void apply_style(float dpi) {
     st.CellPadding = ImVec2(space::xs, space::xs);
     st.TouchExtraPadding = ImVec2(0.0f, 0.0f);
     st.IndentSpacing = space::l;
+    // 使えない (薄い) 部品にも説明を出す (使えない理由を help に書くため)
+    st.HoverFlagsForTooltipMouse |= ImGuiHoveredFlags_AllowWhenDisabled;
     st.SeparatorTextPadding = ImVec2(space::l, space::xs);
     st.SeparatorTextBorderSize = kLine;
     st.ScrollbarSize = kScrollbar;

@@ -31,6 +31,7 @@
 #include "scene3d/frame.hpp"
 #include "scene3d/history.hpp"
 #include "scene3d/keyframe_edit.hpp"
+#include "scene3d/object_edit.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/shape_worker.hpp"
 #include "scene3d/text_look.hpp"
@@ -69,7 +70,8 @@ static_assert(std::size(kEnvNames) == text3d::kEnvPresetCount, "EnvPreset と合
 
 // 文字はダイアログで編集する (エディタでは見るのと、質感・ベベルの形の切り替えだけ)。
 // エディタはシーン全体 (カメラ・ライティング・環境・効果・設定) を受け持つ
-enum class Selection { None, Text, TextAnim, Camera, Lighting, Environment, Effects, Controls, Settings };
+// Object = 一覧のオブジェクト (sel_id)。ダイアログの文字 (_text) は Text
+enum class Selection { None, Text, TextAnim, Object, Camera, Lighting, Environment, Effects, Controls, Settings };
 
 struct Editor {
     HWND hwnd = nullptr;
@@ -166,7 +168,9 @@ struct Editor {
 
     // 選択
     Selection sel = Selection::None;
-    std::string sel_id;
+    std::string sel_id;  // sel == Object のときのオブジェクトの id
+    bool outliner_focused = false;  // 一覧にキーボードが向いている (Delete で消す)
+    bool view_focused = false;      // 視点にキーボードが向いている
 
     int extra_frames = 2;  // 入力の後に描く回数 (ImGui はホバーなどの反映に 1〜2 フレーム要る)
     bool in_frame = false;  // ImGui のフレームの途中
@@ -909,17 +913,176 @@ bool text_row(const char* label, const char* help, std::string* s) {
 //---------------------------------------------------------------------
 //	画面: 左 (一覧)
 //---------------------------------------------------------------------
+void select_object(const std::string& id) {
+    if (id == kTextObjectId) {
+        g.sel = Selection::Text;
+        g.sel_id.clear();
+    } else {
+        g.sel = Selection::Object;
+        g.sel_id = id;
+    }
+}
+
+// 選んでいるオブジェクトの id (ダイアログの文字は _text。オブジェクトでなければ空)
+std::string selected_object_id() {
+    if (g.sel == Selection::Text) return kTextObjectId;
+    if (g.sel == Selection::Object) return g.sel_id;
+    return {};
+}
+
+Object* eval_object(std::string_view id) {
+    for (Object& o : g.eval.objects) {
+        if (o.id == id) return &o;
+    }
+    return nullptr;
+}
+
+// 一覧の形が変わる操作 (足す・消す・複製・貼り付け) の後: 描き直して確定する
+void structure_changed() {
+    g.request_shapes = true;
+    g.view_dirty = true;
+    g.pending_commit = true;
+}
+
+void add_shape_later(BasicShapeKind kind) {
+    later([kind] {
+        select_object(add_shape(g.scene, kind));
+        structure_changed();
+    });
+}
+
+void duplicate_later(const std::string& id) {
+    if (id.empty() || id == kTextObjectId) return;
+    later([id] {
+        const std::string added = duplicate_object(g.scene, id);
+        if (added.empty()) return;
+        select_object(added);
+        structure_changed();
+    });
+}
+
+void copy_object(const std::string& id) {
+    if (id.empty() || id == kTextObjectId) return;
+    const std::string ids[1] = {id};
+    ImGui::SetClipboardText(copy_objects(g.scene, ids).c_str());
+}
+
+void paste_later() {
+    const char* clip = ImGui::GetClipboardText();
+    std::string text = clip ? clip : "";
+    later([text = std::move(text)] {
+        const std::vector<std::string> added = paste_objects(g.scene, text);
+        if (added.empty()) {
+            g.status = L"貼り付けられるオブジェクトがありません (コピーしたのはオブジェクトではない?)";
+            return;
+        }
+        select_object(added.front());
+        structure_changed();
+    });
+}
+
+void delete_later(const std::string& id) {
+    const Object* o = find_object(g.scene, id);
+    if (!o || id == kTextObjectId) return;
+    if (o->locked) {
+        g.status = L"ロック中のオブジェクトは消せません (一覧の錠を外してください)";
+        return;
+    }
+    later([id] {
+        if (!delete_object(g.scene, id)) return;
+        if (g.sel == Selection::Object && g.sel_id == id) {
+            g.sel = Selection::None;
+            g.sel_id.clear();
+        }
+        structure_changed();
+    });
+}
+
+// 行の右クリックのメニュー (ダイアログの文字は複製・コピー・消すができない)
+void object_menu(const Object* o, const std::string& id) {
+    const bool text = id == kTextObjectId;
+    const char* text_help = "ダイアログの文字は複製・コピー・消すができません (本体のダイアログの文字です)";
+    if (ui::command("複製する", "Ctrl+D", text ? text_help : nullptr, !text)) duplicate_later(id);
+    if (ui::command("コピーする", "Ctrl+C", text ? text_help : nullptr, !text)) copy_object(id);
+    if (ui::command("貼り付ける", "Ctrl+V", "コピーしたオブジェクトを足す (別の 3Dシーンからも貼れる)")) paste_later();
+    const bool locked = o && o->locked;
+    if (ui::command("消す", "Delete", text ? text_help : locked ? "ロック中は消せません" : nullptr, !text && !locked)) {
+        delete_later(id);
+    }
+}
+
+// 一覧の 1 行: 名前・表示・ロック
+void object_row(Object& o, float right) {
+    ImGui::PushID(o.id.c_str());
+    const bool text = o.id == kTextObjectId;
+    const bool selected = text ? g.sel == Selection::Text : (g.sel == Selection::Object && g.sel_id == o.id);
+    const char* name = !o.name.empty() ? o.name.c_str() : text ? "文字" : "(名前なし)";
+    if (ui::list_item(name, selected, right)) select_object(o.id);
+    if (ui::begin_item_menu("##menu")) {
+        select_object(o.id);
+        object_menu(&o, o.id);
+        ui::end_menu();
+    }
+    if (ui::icon_toggle("##visible", ui::Icon::Visible, o.visible,
+                        o.visible ? "隠す (視点にも本体にも出さない)" : "表示する")) {
+        o.visible = !o.visible;
+        track(true);
+    }
+    if (ui::icon_toggle("##lock", ui::Icon::Lock, o.locked,
+                        o.locked ? "ロックを外す" : "ロックする (エディタで変えられないようにする。見た目は変わらない)")) {
+        o.locked = !o.locked;
+        track(true);
+    }
+    ImGui::PopID();
+}
+
+void scene_row(const char* label, Selection which) {
+    if (ui::list_item(label, g.sel == which)) {
+        g.sel = which;
+        g.sel_id.clear();
+    }
+}
+
 void draw_outliner() {
-    ImGui::SeparatorText("このオブジェクト");
-    if (ImGui::Selectable("文字", g.sel == Selection::Text)) g.sel = Selection::Text;
-    if (ImGui::Selectable("文字アニメ", g.sel == Selection::TextAnim)) g.sel = Selection::TextAnim;
-    ImGui::SeparatorText("シーン");
-    if (ImGui::Selectable("カメラ", g.sel == Selection::Camera)) g.sel = Selection::Camera;
-    if (ImGui::Selectable("ライティング", g.sel == Selection::Lighting)) g.sel = Selection::Lighting;
-    if (ImGui::Selectable("環境", g.sel == Selection::Environment)) g.sel = Selection::Environment;
-    if (ImGui::Selectable("効果", g.sel == Selection::Effects)) g.sel = Selection::Effects;
-    if (ImGui::Selectable("コントロール", g.sel == Selection::Controls)) g.sel = Selection::Controls;
-    if (ImGui::Selectable("設定", g.sel == Selection::Settings)) g.sel = Selection::Settings;
+    g.outliner_focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
+    static const char* const kShapeHelp[kBasicShapeKindCount] = {
+        "幅・高さ・奥行きのある箱", "丸い玉 (大きさを変えると楕円の玉)", "上下に立つ筒", "先が上を向いたとがった形",
+        "薄い板 (裏からも見える)", "穴のあいた輪 (ドーナツの形)"};
+    if (ui::section("オブジェクト")) {
+        if (ui::button("図形を足す", "立方体・球などの図形をシーンに足す")) ui::open_menu("##add_shape");
+        if (ui::begin_menu("##add_shape")) {
+            for (int k = 0; k < kBasicShapeKindCount; ++k) {
+                const auto kind = static_cast<BasicShapeKind>(k);
+                if (ui::menu_item(shape_kind_label(kind), kShapeHelp[k])) add_shape_later(kind);
+            }
+            ui::end_menu();
+        }
+        const float right = (ui::icon_width() + ui::px(ui::space::xs)) * 2.0f;
+        // ダイアログの文字がシーンデータに無い (古いデータ・まだ触っていない) ときも先頭に出す
+        if (!eval_object(kTextObjectId)) {
+            Object text;
+            text.id = kTextObjectId;
+            text.type = ObjectType::Text;
+            g.eval.objects.insert(g.eval.objects.begin(), std::move(text));
+            g.eval_before.objects.insert(g.eval_before.objects.begin(), g.eval.objects.front());
+        }
+        for (Object& o : g.eval.objects) {
+            object_row(o, right);
+            if (o.id == kTextObjectId) {
+                ui::begin_indent();
+                scene_row("文字アニメ", Selection::TextAnim);
+                ui::end_indent();
+            }
+        }
+    }
+    if (ui::section("シーン")) {
+        scene_row("カメラ", Selection::Camera);
+        scene_row("ライティング", Selection::Lighting);
+        scene_row("環境", Selection::Environment);
+        scene_row("効果", Selection::Effects);
+        scene_row("コントロール", Selection::Controls);
+        scene_row("設定", Selection::Settings);
+    }
 }
 
 //---------------------------------------------------------------------
@@ -972,7 +1135,11 @@ void draw_text_inspector() {
                       static_cast<double>(l.text.size), static_cast<double>(l.text.depth), l.border_count);
         ui::note(info);
     }
+    const Object* text_obj = find_object(g.eval, kTextObjectId);
+    const bool locked = text_obj && text_obj->locked;
+    if (locked) ui::note("ロック中です。変えるときは一覧の錠を外してください");
     if (ui::section("ダイアログと共通")) {
+        ui::begin_disabled(locked);
         static const std::vector<SelectChoice> materials = material_choices();
         static const std::vector<SelectChoice> profiles = bevel_profile_choices();
         static const std::vector<SelectChoice> notches = bevel_notch_choices();
@@ -990,6 +1157,7 @@ void draw_text_inspector() {
                                                                                                : text3d::BevelNotch::Round;
                      });
         ui::note("ここで変えると本体のダイアログも変わります (本体の「元に戻す」で戻せます)");
+        ui::end_disabled();
     }
 }
 
@@ -1517,6 +1685,7 @@ std::string property_label(const Scene& s, const std::string& target) {
         {"text.line_spacing", "行間"}, {"bevel.width", "ベベルの幅"}, {"bevel.depth", "ベベルの深さ"},
         {"opacity", "不透明度"}, {"pivot", "中心"}, {"delay", "ディレイ"}, {"start", "始まり"}, {"duration", "長さ"},
         {"overlap", "重なり"}, {"bend", "曲げ"}, {"bend_direction", "曲げる向き"}, {"arc_rotate", "送り"},
+        {"shape.size", "大きさ"}, {"shape.roundness", "角の丸み"},
         {"wiggle_speed", "揺れの速さ"}, {"wiggle_correlation", "そろい具合"}, {"wiggle_scale", "拡大率の揺れ"},
     };
     std::string what = name;
@@ -1655,6 +1824,135 @@ void draw_controls_inspector() {
     }
 }
 
+// 図形の大きさの初めの値 (add_shape と同じ)
+Vec3 default_shape_size(BasicShapeKind kind) {
+    switch (kind) {
+        case BasicShapeKind::Plane: return {300.0f, 300.0f, 0.0f};
+        case BasicShapeKind::Torus: return {240.0f, 240.0f, 60.0f};
+        case BasicShapeKind::Cylinder:
+        case BasicShapeKind::Cone: return {160.0f, 240.0f, 160.0f};
+        default: return {200.0f, 200.0f, 200.0f};
+    }
+}
+
+const char* shape_size_help(BasicShapeKind kind) {
+    switch (kind) {
+        case BasicShapeKind::Box: return "幅・高さ・奥行き";
+        case BasicShapeKind::Sphere: return "X・Y・Z の直径 (違うと楕円の玉)";
+        case BasicShapeKind::Cylinder: return "X・Z = 直径、Y = 高さ";
+        case BasicShapeKind::Cone: return "X・Z = 底の直径、Y = 高さ";
+        case BasicShapeKind::Plane: return "幅・高さ (Z は使いません)";
+        case BasicShapeKind::Torus: return "X・Y = 外の直径、Z = 輪の太さ";
+    }
+    return nullptr;
+}
+
+void draw_shape_section(Object& o) {
+    BasicShape& sh = o.shape;
+    static const char* kKinds[kBasicShapeKindCount];
+    if (!kKinds[0]) {
+        for (int k = 0; k < kBasicShapeKindCount; ++k) kKinds[k] = shape_kind_label(static_cast<BasicShapeKind>(k));
+    }
+    const BasicShapeKind before = sh.kind;
+    if (combo_enum("種類", "図形の種類。大きさの意味は種類で変わります", &sh.kind, kKinds, kBasicShapeKindCount) &&
+        sh.kind != before && !find_track(g.scene, o.id + ".shape.size")) {
+        sh.size = default_shape_size(sh.kind);  // 種類ごとの初めの大きさに (キーを打っていれば変えない)
+    }
+    vec3_key("大きさ", shape_size_help(sh.kind), &sh.size, {1.0f, 0.0f, 100000.0f, "%.1f"}, default_shape_size(sh.kind),
+             o.id + ".shape.size");
+    const bool seg = shape_uses_segments(sh.kind);
+    ui::begin_disabled(!seg);
+    int_num("分割", seg ? "まわりの細かさ。多いほどなめらかで、少し重くなります" : "立方体・平面では使いません",
+            &sh.segments, 0.2f, kMinShapeSegments, kMaxShapeSegments, nullptr, 48);
+    ui::end_disabled();
+    const bool rings = shape_uses_rings(sh.kind);
+    ui::begin_disabled(!rings);
+    int_num("縦の分割", rings ? "球の縦・円環の太さのまわりの細かさ" : "球・円環だけで使います", &sh.rings, 0.2f,
+            kMinShapeSegments, kMaxShapeSegments, nullptr, 24);
+    ui::end_disabled();
+    const bool round = shape_uses_roundness(sh.kind);
+    ui::begin_disabled(!round);
+    num_key("角の丸み", round ? "角を丸める半径。大きすぎると収まる大きさに縮めます" : "立方体・円柱・円錐だけで使います",
+            &sh.roundness, {0.5f, 0.0f, 100000.0f, "%.1f"}, 0.0f, o.id + ".shape.roundness");
+    ui::end_disabled();
+    ui::begin_disabled(!round || sh.roundness <= 0.0f);
+    int_num("丸みの分割", round ? "丸めた角の細かさ (角の丸みが 0 のときは使いません)" : "立方体・円柱・円錐だけで使います",
+            &sh.round_segments, 0.1f, 1, 32, nullptr, 6);
+    ui::end_disabled();
+}
+
+void draw_shape_material_section(Object& o) {
+    static const std::vector<SelectChoice> materials = material_choices();
+    const Material* m = find_material(g.eval, o.materials.front);
+    const int current = m && m->preset ? static_cast<int>(*m->preset) : -1;
+    const char* preview = "(独自)";
+    for (const SelectChoice& c : materials) {
+        if (c.value == current) preview = c.label.c_str();
+    }
+    ui::prop_row("質感", "色・つや・金属などの組み合わせ。文字の質感と同じ一覧です");
+    if (ui::begin_combo("##material", preview)) {
+        for (const SelectChoice& c : materials) {
+            if (ui::menu_item(c.label.c_str(), nullptr, c.value == current) && c.value != current) {
+                // カラーメタルにしたときは今の色を引き継ぐ (白い金属に色を掛けるので base_color = 色)
+                const Vec3 color = m ? m->base_color : Vec3{1.0f, 1.0f, 1.0f};
+                set_shape_material(g.eval, o, static_cast<text3d::MaterialPreset>(c.value), color);
+                track(true);
+            }
+        }
+        ui::end_combo();
+    }
+    m = find_material(g.eval, o.materials.front);  // set_shape_material で作り直したかもしれない
+    if (m && m->preset == text3d::MaterialPreset::ColorMetal) {
+        Material* mm = nullptr;
+        for (Material& x : g.eval.materials) {
+            if (x.id == m->id) mm = &x;
+        }
+        const std::string target = mm->id + ".base_color";
+        key_row("色", "金属の色", target);
+        ImGui::PushID("color");
+        float rgb[3] = {text3d::linear_to_srgb(mm->base_color.x), text3d::linear_to_srgb(mm->base_color.y),
+                        text3d::linear_to_srgb(mm->base_color.z)};
+        const float reset[3] = {1.0f, 1.0f, 1.0f};
+        const ui::Edit e = ui::color_edit("##v", rgb, reset);
+        if (e.changed) mm->base_color = text3d::srgb_to_linear(Vec3{rgb[0], rgb[1], rgb[2]});
+        ImGui::PopID();
+        end_key_row();
+        track(e);
+    }
+}
+
+// 一覧で選んだオブジェクト (ダイアログの文字のほか)
+void draw_object_inspector() {
+    Object* o = eval_object(g.sel_id);
+    if (!o) {
+        ui::note("選んだオブジェクトはもうありません。左の一覧から選んでください");
+        return;
+    }
+    if (ui::section("オブジェクト")) {
+        ui::begin_disabled(o->locked);
+        text_row("名前", "一覧に出る名前", &o->name);
+        ui::end_disabled();
+        check("表示", "外すと視点にも本体にも出しません", &o->visible);
+        check("ロック", "エディタで変えられないようにします (見た目は変わりません)", &o->locked);
+    }
+    if (o->locked) ui::note("ロック中です。変えるときは「ロック」を外してください");
+    ui::begin_disabled(o->locked);
+    if (ui::section("位置・回転・大きさ")) {
+        const std::string& id = o->id;
+        vec3_key("位置", "オブジェクトの中心の場所 (X 右・Y 下・Z 奥)", &o->transform.position, {1.0f, 0.0f, 0.0f, "%.1f"},
+                 Vec3{0.0f, 0.0f, 0.0f}, id + ".position");
+        vec3_key("回転", "X → Y → Z の順に回す角度", &o->transform.rotation, {0.5f, 0.0f, 0.0f, "%.1f", "°"},
+                 Vec3{0.0f, 0.0f, 0.0f}, id + ".rotation");
+        vec3_key("拡大率", "X・Y・Z の向きごとの大きさの倍率", &o->transform.scale, percent(0.5f, 0.0f, 100000.0f),
+                 Vec3{1.0f, 1.0f, 1.0f}, id + ".scale");
+    }
+    if (o->type == ObjectType::Shape) {
+        if (ui::section("形")) draw_shape_section(*o);
+        if (ui::section("質感")) draw_shape_material_section(*o);
+    }
+    ui::end_disabled();
+}
+
 void draw_inspector() {
     switch (g.sel) {
         case Selection::Text:
@@ -1662,6 +1960,9 @@ void draw_inspector() {
             return;
         case Selection::TextAnim:
             draw_text_anim_inspector();
+            return;
+        case Selection::Object:
+            draw_object_inspector();
             return;
         case Selection::Lighting:
             draw_lighting_inspector();
@@ -1690,8 +1991,59 @@ void draw_inspector() {
 //---------------------------------------------------------------------
 //	画面: 中 (視点)
 //---------------------------------------------------------------------
+// 視点のカメラ (描く大きさ size。render_view と同じ写り方)
+FrameCamera view_camera(ImVec2 size) {
+    const float scene_h = static_cast<float>(std::max(g.scene.settings.height, 1));
+    return make_frame_camera(active_camera(g.shown), size.x, size.y, scene_h, size.y / scene_h);
+}
+
+// 視点の点 (視点の左上から px) に写っているオブジェクトを選ぶ。何も無い所なら選択はそのまま
+void pick_in_view(float x, float y, ImVec2 size) {
+    if (!g.worker) return;
+    std::vector<std::shared_ptr<const BuiltShape>> keep;  // 調べ終わるまで形を持っておく
+    const std::string id =
+        pick_object(g.shown, view_camera(size), size.x, size.y, x, y, [&](const Object& o) -> const text3d::TextMesh* {
+            std::shared_ptr<const BuiltShape> shape = g.worker->shape(o.id);
+            if (!shape || !shape->mesh) return nullptr;
+            keep.push_back(shape);
+            return shape->mesh.get();
+        });
+    if (!id.empty()) select_object(id);
+}
+
+// 選んでいるオブジェクトを囲む枠 (形の外接直方体を視点に写した四角)
+void draw_selection_frame(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
+    const std::string id = selected_object_id();
+    if (id.empty() || !g.worker) return;
+    const Object* o = find_object(g.shown, id);
+    if (!o || !is_visible(g.shown, *o)) return;
+    const std::shared_ptr<const BuiltShape> shape = g.worker->shape(id);
+    if (!shape || !shape->mesh || shape->mesh->empty()) return;
+    const text3d::Bounds& b = shape->mesh->bounds;
+    const text3d::Mat4 m = view_camera(size).view_proj * world_matrix(g.shown, *o);
+    ImVec2 lo(1e30f, 1e30f), hi(-1e30f, -1e30f);
+    for (int i = 0; i < 8; ++i) {
+        const Vec3 p{(i & 1) ? b.max.x : b.min.x, (i & 2) ? b.max.y : b.min.y, (i & 4) ? b.max.z : b.min.z};
+        const text3d::ScreenPoint sp = text3d::project_to_screen(m, p, size.x, size.y);
+        if (!sp.visible) return;  // 視点の後ろにかかるときは出さない
+        lo = ImVec2(std::min(lo.x, sp.x), std::min(lo.y, sp.y));
+        hi = ImVec2(std::max(hi.x, sp.x), std::max(hi.y, sp.y));
+    }
+    dl->PushClipRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), true);
+    dl->AddRect(ImVec2(pos.x + lo.x, pos.y + lo.y), ImVec2(pos.x + hi.x, pos.y + hi.y), ui::color::accent, 0.0f, 0,
+                ui::px(ui::kLine));
+    dl->PopClipRect();
+}
+
 void handle_view_mouse(ImVec2 size) {
     ImGuiIO& io = ImGui::GetIO();
+    // 左クリック (ドラッグしていない): そこに写っているオブジェクトを選ぶ
+    const float drag = ui::px(ui::kDragThreshold);
+    if (ImGui::IsItemDeactivated() && ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
+        io.MouseDragMaxDistanceSqr[ImGuiMouseButton_Left] < drag * drag) {
+        const ImVec2 mn = ImGui::GetItemRectMin();
+        pick_in_view(io.MousePos.x - mn.x, io.MousePos.y - mn.y, size);
+    }
     Camera* cam = edit_camera();
     if (!cam) return;
     if (showing_host_camera()) {
@@ -1711,7 +2063,7 @@ void handle_view_mouse(ImVec2 size) {
         const bool pan = ImGui::IsMouseDown(ImGuiMouseButton_Middle) ||
                          (ImGui::IsMouseDown(ImGuiMouseButton_Right) && io.KeyShift);
         if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && !pan) {
-            // 左ドラッグではカメラを動かさない (後でオブジェクトの選択・移動に使う)
+            // 左ドラッグではカメラを動かさない (左クリックはオブジェクトを選ぶ。ドラッグは後で移動に使う)
         } else if (!pan) {
             // 右ドラッグ: 注視点のまわりを回る (向きは本体のカメラ制御に合わせる)
             OrbitAngles a = orbit_angles(cam->target, cam->position);
@@ -1779,6 +2131,7 @@ void draw_view() {
         dl->AddImage(ImTextureRef(static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(g.view_srv.Get()))), pos,
                      ImVec2(pos.x + size.x, pos.y + size.y));
     }
+    draw_selection_frame(dl, pos, size);
     ImGui::SetCursorScreenPos(pos);
     ImGui::InvisibleButton("view", size,
                            ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight |
@@ -2678,6 +3031,7 @@ void draw_ui() {
     ImGui::BeginChild("view", ImVec2(mid_w, top_h), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::PopStyleColor();
+    g.view_focused = ImGui::IsWindowFocused();
     g.view_min = ImGui::GetWindowPos();
     g.view_max = ImVec2(g.view_min.x + ImGui::GetWindowSize().x, g.view_min.y + ImGui::GetWindowSize().y);
     draw_view();
@@ -2702,6 +3056,14 @@ void draw_ui() {
             }
         }
         if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Z)) later(undo);
+        // 一覧の操作 (タイムラインではキーの操作なので、一覧・視点にキーボードが向いているときだけ)
+        if (g.outliner_focused || g.view_focused) {
+            const std::string id = selected_object_id();
+            if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_D)) duplicate_later(id);
+            if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_C)) copy_object(id);
+            if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_V)) paste_later();
+            if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) delete_later(id);
+        }
         if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Y) ||
             ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z)) {
             later(redo);

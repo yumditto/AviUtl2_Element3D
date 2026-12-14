@@ -74,6 +74,8 @@ bool begin_menu(const char* id);
 void end_menu();
 // オン・オフ
 Edit check(const char* id, bool* v);
+// 色 (sRGB の 0〜1)。右の四角を押すと色を選ぶ窓。右クリックで初めの値に戻す
+Edit color_edit(const char* id, float rgb[3], const float reset[3]);
 // 文字の入力
 Edit text_input(const char* id, std::string* s);
 // 値の列に文字を出す (変えられない値・ファイルの名前など。折り返す)
@@ -90,6 +92,28 @@ bool arrow_button(const char* id, ImGuiDir dir);
 bool radio(const char* label, bool active);
 // 説明を 1 行で (並びの途中に置ける。printf と同じ書き方)
 void note_inline(const char* fmt, ...) IM_FMTARGS(1);
+
+//---------------------------------------------------------------------
+//	一覧 (左のオブジェクト一覧)
+//---------------------------------------------------------------------
+// 一覧の 1 行。right_space: 行の右に残す幅 (後に icon_toggle を並べる分)。押されたら true
+bool list_item(const char* label, bool selected, float right_space = 0.0f);
+// 一覧の字下げ (ほかの行に属する行: 文字の下の文字アニメなど)
+void begin_indent();
+void end_indent();
+// 一覧の行の右に並べる小さな印
+enum class Icon {
+    Visible,  // 目 (表示する・隠す)
+    Lock,     // 錠 (ロックする・外す)
+};
+// 印のボタン。on: 目が開いている・錠が閉じている。押されたら true
+bool icon_toggle(const char* id, Icon icon, bool on, const char* help = nullptr);
+// 印 1 つ分の幅 (right_space を決めるため)
+float icon_width();
+// 直前の行の右クリックのメニュー (begin_item_menu が true なら command を並べて end_menu)
+bool begin_item_menu(const char* id);
+// メニューの操作 1 つ (右に近道のキーを薄く出す。使えなければ薄くして help に理由)。押されたら true
+bool command(const char* label, const char* shortcut = nullptr, const char* help = nullptr, bool enabled = true);
 
 //---------------------------------------------------------------------
 //	まとまり・ボタン・文
