@@ -110,6 +110,15 @@ enum class Icon {
 bool icon_toggle(const char* id, Icon icon, bool on, const char* help = nullptr);
 // 印 1 つ分の幅 (right_space を決めるため)
 float icon_width();
+// 一覧の上に並べる追加のアイコン
+enum class ToolIcon { Box, Sphere, Cylinder, Cone, Plane, Torus, Text };
+// アイコンのボタン (前のボタンと同じ行に並べるときは same_line)。押したボタン: 0 なし・1 左・2 右
+int tool_icon(const char* id, ToolIcon icon, const char* help = nullptr, bool enabled = true, bool same_line = false);
+// 窓の何も無い所の右クリックのメニュー (begin_area_menu が true なら command・begin_submenu を並べて end_menu)
+bool begin_area_menu(const char* id);
+// メニューの中の入れ子のメニュー (true なら中に command を並べて end_submenu)
+bool begin_submenu(const char* label, bool enabled = true);
+void end_submenu();
 // 直前の行の右クリックのメニュー (begin_item_menu が true なら command を並べて end_menu)
 bool begin_item_menu(const char* id);
 // メニューの操作 1 つ (右に近道のキーを薄く出す。使えなければ薄くして help に理由)。押されたら true

@@ -171,6 +171,7 @@ struct Editor {
     std::string sel_id;  // sel == Object のときのオブジェクトの id
     bool outliner_focused = false;  // 一覧にキーボードが向いている (Delete で消す)
     bool view_focused = false;      // 視点にキーボードが向いている
+    BasicShapeKind tool_shape = BasicShapeKind::Box;  // 一覧の上の図形のアイコンで追加する図形 (右クリックで選ぶ)
 
     int extra_frames = 2;  // 入力の後に描く回数 (ImGui はホバーなどの反映に 1〜2 フレーム要る)
     bool in_frame = false;  // ImGui のフレームの途中
@@ -356,7 +357,7 @@ void close_document() {
 }
 
 void select_first() {
-    g.sel = Selection::Text;
+    g.sel = find_object(g.scene, kTextObjectId) ? Selection::Text : Selection::None;
     g.sel_id.clear();
 }
 
@@ -983,14 +984,15 @@ void paste_later() {
 
 void delete_later(const std::string& id) {
     const Object* o = find_object(g.scene, id);
-    if (!o || id == kTextObjectId) return;
+    if (!o) return;
     if (o->locked) {
         g.status = L"ロック中のオブジェクトは削除できません (一覧でロック解除してください)";
         return;
     }
     later([id] {
         if (!delete_object(g.scene, id)) return;
-        if (g.sel == Selection::Object && g.sel_id == id) {
+        if ((g.sel == Selection::Object && g.sel_id == id) || (g.sel == Selection::Text && id == kTextObjectId) ||
+            (g.sel == Selection::TextAnim && id == kTextObjectId)) {
             g.sel = Selection::None;
             g.sel_id.clear();
         }
@@ -999,14 +1001,17 @@ void delete_later(const std::string& id) {
 }
 
 // 行の右クリックのメニュー (ダイアログの文字は複製・コピー・消すができない)
+void add_object_menu();
+
 void object_menu(const Object* o, const std::string& id) {
     const bool text = id == kTextObjectId;
-    const char* text_help = "ダイアログの文字は複製・コピー・削除できません";
+    const char* text_help = "3Dテキスト (ダイアログの文字) は 1 つだけなので複製・コピーできません";
+    add_object_menu();
     if (ui::command("複製", "Ctrl+D", text ? text_help : nullptr, !text)) duplicate_later(id);
     if (ui::command("コピー", "Ctrl+C", text ? text_help : nullptr, !text)) copy_object(id);
     if (ui::command("貼り付け", "Ctrl+V", "コピーしたオブジェクトを追加します (別の 3Dシーンからも貼れます)")) paste_later();
     const bool locked = o && o->locked;
-    if (ui::command("削除", "Delete", text ? text_help : locked ? "ロック中は削除できません" : nullptr, !text && !locked)) {
+    if (ui::command("削除", "Delete", locked ? "ロック中は削除できません" : nullptr, !locked)) {
         delete_later(id);
     }
 }
@@ -1016,7 +1021,7 @@ void object_row(Object& o, float right) {
     ImGui::PushID(o.id.c_str());
     const bool text = o.id == kTextObjectId;
     const bool selected = text ? g.sel == Selection::Text : (g.sel == Selection::Object && g.sel_id == o.id);
-    const char* name = !o.name.empty() ? o.name.c_str() : text ? "文字" : "(名前なし)";
+    const char* name = !o.name.empty() ? o.name.c_str() : text ? "3Dテキスト" : "(名前なし)";
     if (ui::list_item(name, selected, right)) select_object(o.id);
     if (ui::begin_item_menu("##menu")) {
         select_object(o.id);
@@ -1043,29 +1048,77 @@ void scene_row(const char* label, Selection which) {
     }
 }
 
+void add_text_later() {
+    later([] {
+        if (!add_dialog_text(g.scene)) return;
+        select_object(kTextObjectId);
+        structure_changed();
+    });
+}
+
+const char* const kShapeHelp[kBasicShapeKindCount] = {"幅・高さ・奥行きのある箱", "球 (大きさを変えると楕円体)",
+                                                       "Y 軸に立つ円柱",          "先が上 (-Y) の円錐",
+                                                       "両面の板",                "穴のあいた輪 (トーラス)"};
+const char* const kTextAddHelp = "本体のダイアログの文字を 3D で置きます (1 つだけ)";
+const char* const kTextAddedHelp = "3Dテキストはもう追加しています (ダイアログの文字は 1 つだけ)";
+
+// 「オブジェクトを追加」のメニュー (一覧の右クリック)
+void add_object_menu() {
+    if (!ui::begin_submenu("オブジェクトを追加")) return;
+    if (ui::begin_submenu("図形")) {
+        for (int k = 0; k < kBasicShapeKindCount; ++k) {
+            const auto kind = static_cast<BasicShapeKind>(k);
+            if (ui::command(shape_kind_label(kind), nullptr, kShapeHelp[k])) add_shape_later(kind);
+        }
+        ui::end_submenu();
+    }
+    const bool has_text = find_object(g.scene, kTextObjectId) != nullptr;
+    if (ui::command("3Dテキスト", nullptr, has_text ? kTextAddedHelp : kTextAddHelp, !has_text)) add_text_later();
+    ui::end_submenu();
+}
+
+ui::ToolIcon shape_icon(BasicShapeKind kind) {
+    switch (kind) {
+        case BasicShapeKind::Box: return ui::ToolIcon::Box;
+        case BasicShapeKind::Sphere: return ui::ToolIcon::Sphere;
+        case BasicShapeKind::Cylinder: return ui::ToolIcon::Cylinder;
+        case BasicShapeKind::Cone: return ui::ToolIcon::Cone;
+        case BasicShapeKind::Plane: return ui::ToolIcon::Plane;
+        case BasicShapeKind::Torus: return ui::ToolIcon::Torus;
+    }
+    return ui::ToolIcon::Box;
+}
+
+// 一覧の上の追加のアイコン: 図形 (左クリックで追加、右クリックで種類) と 3Dテキスト
+void draw_add_tools() {
+    static std::string shape_help;
+    static BasicShapeKind help_kind = BasicShapeKind::Torus;
+    if (shape_help.empty() || help_kind != g.tool_shape) {  // 説明は図形を変えたときだけ作る
+        help_kind = g.tool_shape;
+        shape_help = std::string(shape_kind_label(g.tool_shape)) + "を追加 (右クリックで図形を選ぶ)";
+    }
+    const int click = ui::tool_icon("##add_shape", shape_icon(g.tool_shape), shape_help.c_str());
+    if (click == 1) add_shape_later(g.tool_shape);
+    if (click == 2) ui::open_menu("##shape_kind");
+    if (ui::begin_menu("##shape_kind")) {
+        for (int k = 0; k < kBasicShapeKindCount; ++k) {
+            const auto kind = static_cast<BasicShapeKind>(k);
+            if (ui::menu_item(shape_kind_label(kind), kShapeHelp[k], kind == g.tool_shape)) g.tool_shape = kind;
+        }
+        ui::end_menu();
+    }
+    const bool has_text = find_object(g.scene, kTextObjectId) != nullptr;
+    if (ui::tool_icon("##add_text", ui::ToolIcon::Text, has_text ? kTextAddedHelp : "3Dテキストを追加", !has_text, true) == 1) {
+        add_text_later();
+    }
+}
+
 void draw_outliner() {
     g.outliner_focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
-    static const char* const kShapeHelp[kBasicShapeKindCount] = {
-        "幅・高さ・奥行きのある箱", "球 (大きさを変えると楕円体)", "Y 軸に立つ円柱", "先が上 (-Y) の円錐",
-        "両面の板", "穴のあいた輪 (トーラス)"};
+    draw_add_tools();
     if (ui::section("オブジェクト")) {
-        if (ui::button("図形を追加", "立方体・球などの基本図形をシーンに追加します")) ui::open_menu("##add_shape");
-        if (ui::begin_menu("##add_shape")) {
-            for (int k = 0; k < kBasicShapeKindCount; ++k) {
-                const auto kind = static_cast<BasicShapeKind>(k);
-                if (ui::menu_item(shape_kind_label(kind), kShapeHelp[k])) add_shape_later(kind);
-            }
-            ui::end_menu();
-        }
         const float right = (ui::icon_width() + ui::px(ui::space::xs)) * 2.0f;
-        // ダイアログの文字がシーンデータに無い (古いデータ・まだ触っていない) ときも先頭に出す
-        if (!eval_object(kTextObjectId)) {
-            Object text;
-            text.id = kTextObjectId;
-            text.type = ObjectType::Text;
-            g.eval.objects.insert(g.eval.objects.begin(), std::move(text));
-            g.eval_before.objects.insert(g.eval_before.objects.begin(), g.eval.objects.front());
-        }
+        if (g.eval.objects.empty()) ui::note("右クリック → オブジェクトを追加、または上のアイコンで追加");
         for (Object& o : g.eval.objects) {
             object_row(o, right);
             if (o.id == kTextObjectId) {
@@ -1082,6 +1135,12 @@ void draw_outliner() {
         scene_row("効果", Selection::Effects);
         scene_row("コントロール", Selection::Controls);
         scene_row("設定", Selection::Settings);
+    }
+    // 何も無い所の右クリック
+    if (ui::begin_area_menu("##outliner_menu")) {
+        add_object_menu();
+        if (ui::command("貼り付け", "Ctrl+V", "コピーしたオブジェクトを追加します (別の 3Dシーンからも貼れます)")) paste_later();
+        ui::end_menu();
     }
 }
 
@@ -1122,6 +1181,10 @@ void dialog_combo(const char* label, const char* help, const wchar_t* item, int 
 }
 
 void draw_text_inspector() {
+    if (!find_object(g.eval, kTextObjectId)) {
+        ui::note("3Dテキストはありません (一覧の右クリック → オブジェクトを追加 → 3Dテキスト)");
+        return;
+    }
     ui::note("テキスト・フォント・形・縁取り・配置は、本体のオブジェクトのダイアログで変えます。");
     if (!g.has_look) {
         ui::note("本体のプレビューにこのオブジェクトが一度表示されると、ここに文字が出ます。");

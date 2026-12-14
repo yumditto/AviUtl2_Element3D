@@ -341,6 +341,90 @@ bool icon_toggle(const char* id, Icon icon, bool on, const char* help_text) {
     return pressed;
 }
 
+int tool_icon(const char* id, ToolIcon icon, const char* help_text, bool enabled, bool same_line) {
+    if (same_line) ImGui::SameLine(0.0f, px(space::xs));
+    const float s = px(kToolIconSize);
+    ImGui::BeginDisabled(!enabled);
+    ImGui::InvisibleButton(id, ImVec2(s, s), ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+    const bool hovered = ImGui::IsItemHovered();
+    const bool held = ImGui::IsItemActive();
+    int clicked = 0;
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) clicked = 1;
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) clicked = 2;
+    ImGui::EndDisabled();
+    help(help_text);
+    const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(mn, mx, held ? color::frame_active : hovered ? color::frame_hover : color::frame, px(kRadiusFrame));
+    const ImU32 col = !enabled ? color::text_weak : hovered ? color::text : color::text_weak;
+    const float line = px(kLine) * 1.5f;
+    const ImVec2 c((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f);
+    const float r = s * 0.3f;  // 絵の半分の大きさ
+    constexpr float kPi = 3.14159265f;
+    switch (icon) {
+        case ToolIcon::Box: {
+            // 正面の四角と、右上へずらした奥の辺
+            const float d = r * 0.45f, h = r - d * 0.5f;
+            const ImVec2 a(c.x - h - d * 0.5f, c.y - h + d * 0.5f), b(c.x + h - d * 0.5f, c.y + h + d * 0.5f);
+            dl->AddRect(a, b, col, 0.0f, 0, line);
+            dl->AddLine(a, ImVec2(a.x + d, a.y - d), col, line);
+            dl->AddLine(ImVec2(b.x, a.y), ImVec2(b.x + d, a.y - d), col, line);
+            dl->AddLine(ImVec2(b.x, b.y), ImVec2(b.x + d, b.y - d), col, line);
+            dl->AddLine(ImVec2(a.x + d, a.y - d), ImVec2(b.x + d, a.y - d), col, line);
+            dl->AddLine(ImVec2(b.x + d, a.y - d), ImVec2(b.x + d, b.y - d), col, line);
+            break;
+        }
+        case ToolIcon::Sphere:
+            dl->AddCircle(c, r, col, 0, line);
+            dl->AddEllipse(c, ImVec2(r, r * 0.35f), col, 0.0f, 0, line);
+            break;
+        case ToolIcon::Cylinder: {
+            const ImVec2 e(r * 0.75f, r * 0.28f);
+            const float top = c.y - r + e.y, bottom = c.y + r - e.y;
+            dl->AddEllipse(ImVec2(c.x, top), e, col, 0.0f, 0, line);
+            dl->AddLine(ImVec2(c.x - e.x, top), ImVec2(c.x - e.x, bottom), col, line);
+            dl->AddLine(ImVec2(c.x + e.x, top), ImVec2(c.x + e.x, bottom), col, line);
+            dl->PathEllipticalArcTo(ImVec2(c.x, bottom), e, 0.0f, 0.0f, kPi);
+            dl->PathStroke(col, ImDrawFlags_None, line);
+            break;
+        }
+        case ToolIcon::Cone: {
+            const ImVec2 e(r * 0.8f, r * 0.28f);
+            const float bottom = c.y + r - e.y;
+            dl->AddLine(ImVec2(c.x, c.y - r), ImVec2(c.x - e.x, bottom), col, line);
+            dl->AddLine(ImVec2(c.x, c.y - r), ImVec2(c.x + e.x, bottom), col, line);
+            dl->AddEllipse(ImVec2(c.x, bottom), e, col, 0.0f, 0, line);
+            break;
+        }
+        case ToolIcon::Plane: {
+            const float w = r, h = r * 0.55f, k = r * 0.4f;
+            dl->AddQuad(ImVec2(c.x - w + k, c.y - h), ImVec2(c.x + w, c.y - h), ImVec2(c.x + w - k, c.y + h),
+                        ImVec2(c.x - w, c.y + h), col, line);
+            break;
+        }
+        case ToolIcon::Torus:
+            dl->AddEllipse(c, ImVec2(r, r * 0.6f), col, 0.0f, 0, line);
+            dl->AddEllipse(c, ImVec2(r * 0.4f, r * 0.2f), col, 0.0f, 0, line);
+            break;
+        case ToolIcon::Text: {
+            const char* t = "T";
+            push_heading_font();
+            const ImVec2 ts = ImGui::CalcTextSize(t);
+            dl->AddText(ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), col, t);
+            pop_font();
+            break;
+        }
+    }
+    return clicked;
+}
+
+bool begin_area_menu(const char* id) {
+    return ImGui::BeginPopupContextWindow(id, ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems);
+}
+
+bool begin_submenu(const char* label, bool enabled) { return ImGui::BeginMenu(label, enabled); }
+void end_submenu() { ImGui::EndMenu(); }
+
 bool begin_item_menu(const char* id) { return ImGui::BeginPopupContextItem(id); }
 
 bool command(const char* label, const char* shortcut, const char* help_text, bool enabled) {

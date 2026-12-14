@@ -79,6 +79,16 @@ std::string add_shape(Scene& scene, BasicShapeKind kind) {
     return added.id;
 }
 
+bool add_dialog_text(Scene& scene) {
+    if (find_object(scene, kTextObjectId)) return false;
+    Object text;
+    text.id = kTextObjectId;
+    text.name = "3Dテキスト";
+    text.type = ObjectType::Text;
+    scene.objects.insert(scene.objects.begin(), std::move(text));
+    return true;
+}
+
 Material* shape_material(Scene& scene, Object& object) {
     if (object.type != ObjectType::Shape) return nullptr;
     if (Material* m = find_material_mut(scene, object.materials.front)) return m;
@@ -101,7 +111,7 @@ void set_shape_material(Scene& scene, Object& object, text3d::MaterialPreset pre
 bool delete_object(Scene& scene, std::string_view id_view) {
     const std::string id(id_view);
     const Object* o = find_object(scene, id);
-    if (!o || o->id == kTextObjectId) return false;
+    if (!o) return false;
     const std::vector<std::string> refs = material_refs(*o);
     if (!remove_object(scene, id)) return false;
     // ほかのオブジェクトが使っていない質感だけ消す (ダイアログの文字の質感は _text が指していなくても残す)

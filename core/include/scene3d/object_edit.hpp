@@ -18,6 +18,9 @@ const char* shape_kind_label(BasicShapeKind kind);
 // 図形を足す (金の質感付き)。足したオブジェクトの id
 std::string add_shape(Scene& scene, BasicShapeKind kind);
 
+// ダイアログの文字 (_text) をシーンに追加する (先頭に)。もうあれば何もしない (false)
+bool add_dialog_text(Scene& scene);
+
 // 図形の質感 (その図形専用。無ければ作る)。図形でなければ null
 Material* shape_material(Scene& scene, Object& object);
 // 図形の質感の種類を変える (色はカラーメタルのときだけ使う。sRGB ではなくリニア)
@@ -27,7 +30,7 @@ void set_shape_material(Scene& scene, Object& object, text3d::MaterialPreset pre
 std::string duplicate_object(Scene& scene, std::string_view id);
 
 // オブジェクトを消す (キー・コントロールの結び付けも)。使う物が無くなった質感 (とそのキー) も消す。
-// ダイアログの文字 (_text) は消せない (false)
+// ダイアログの文字 (_text) も消せる (描かなくなる。add_dialog_text で戻せる)
 bool delete_object(Scene& scene, std::string_view id);
 
 // コピー: ids のオブジェクトと、その質感・キーを JSON (1 行) にする。ダイアログの文字 (_text) は入れない

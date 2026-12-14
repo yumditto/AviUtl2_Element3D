@@ -37,7 +37,7 @@ using text3d::Vec3;
 // シーンファイルの版。古い版は読み込み時に新しい版へ直す (scene_io.cpp)。
 // 2 (S4-0): id は作り直しても使い回さない (next_id)・外部ファイルはプロジェクトからの相対 (AssetPath)・
 //           ダイアログの文字 (_text) の並び・親子をシーンデータに持つ・エディタで足した文字を残す
-inline constexpr int kSceneFormat = 2;
+inline constexpr int kSceneFormat = 3;
 
 // ダイアログの文字の id (いつも同じ)。シーンデータにはこの id の項目に並び・親子・表示だけを持ち、
 // 文字そのもの (文字列・形・質感) はダイアログから毎回作る (compose_text_scene)

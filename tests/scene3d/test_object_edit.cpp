@@ -142,12 +142,12 @@ TEST_CASE("一覧: 消すと、使う物の無くなった質感とそのキー�
     CHECK(find_material(s, mb) != nullptr);
     CHECK(validate(s).empty());
 
-    // ダイアログの文字は消せない
-    Object text;
-    text.id = kTextObjectId;
-    text.type = ObjectType::Text;
-    s.objects.insert(s.objects.begin(), text);
-    CHECK_FALSE(delete_object(s, kTextObjectId));
+    // ダイアログの文字も消せる (3Dテキストで足し直せる)
+    REQUIRE(add_dialog_text(s));
+    CHECK(s.objects.front().id == kTextObjectId);
+    CHECK(s.objects.front().name == "3Dテキスト");
+    CHECK(delete_object(s, kTextObjectId));
+    CHECK(find_object(s, kTextObjectId) == nullptr);
 }
 
 TEST_CASE("一覧: 視点でクリックした所の一番手前のオブジェクトを選ぶ") {

@@ -530,6 +530,18 @@ void migrate_from_v1(Scene& s) {
     });
 }
 
+// 版 2 以前 → 3。版 3 からは、ダイアログの文字はシーンデータに項目 (_text) があるときだけ描く (一覧の「3Dテキスト」で
+// 追加・削除できる)。版 2 以前は項目が無くても先頭に描いていたので、項目を足して今までどおり描く
+void migrate_text_slot(Scene& s) {
+    for (const Object& o : s.objects) {
+        if (o.id == kTextObjectId) return;
+    }
+    Object text;
+    text.id = kTextObjectId;
+    text.type = ObjectType::Text;
+    s.objects.insert(s.objects.begin(), std::move(text));
+}
+
 // 削除したプロパティ (効果の「影」effects.shadow.*) を指すキーとコントロールの結び付けを捨てる
 void drop_removed_targets(Scene& s) {
     const auto removed = [](const std::string& target) { return target.rfind("effects.shadow.", 0) == 0; };
@@ -638,6 +650,7 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
         });
     }
     if (from_version < 2) migrate_from_v1(s);
+    if (from_version < 3) migrate_text_slot(s);
     drop_removed_targets(s);
     // next_id は今ある id の番号より大きくする (手で書いたファイルや古い版のため)
     s.next_id = std::max(s.next_id, smallest_free_serial(s));
