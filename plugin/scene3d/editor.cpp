@@ -36,6 +36,7 @@
 #include "scene_renderer.hpp"
 #include "scene_store.hpp"
 #include "text_items.hpp"
+#include "ui_theme.hpp"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
 
@@ -681,19 +682,6 @@ bool ensure_device() {
     return true;
 }
 
-void add_japanese_font(ImGuiIO& io) {
-    wchar_t windir[MAX_PATH] = {};
-    GetWindowsDirectoryW(windir, MAX_PATH);
-    const std::wstring fonts = std::wstring(windir) + L"\\Fonts\\";
-    for (const wchar_t* name : {L"YuGothM.ttc", L"meiryo.ttc", L"msgothic.ttc"}) {
-        const std::wstring path = fonts + name;
-        if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
-        if (io.Fonts->AddFontFromFileTTF(u8(path).c_str(), 16.0f)) return;
-    }
-    io.Fonts->AddFontDefault();
-    log_warn(L"[scene3d] 日本語のフォントが見つからないため、エディタの日本語が表示できません");
-}
-
 bool ensure_imgui() {
     if (g.imgui_ready) return true;
     if (!ensure_device()) return false;
@@ -702,12 +690,8 @@ bool ensure_imgui() {
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;  // 画面の配置は保存しない
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-    ImGui::StyleColorsDark();
-    const float dpi = ImGui_ImplWin32_GetDpiScaleForHwnd(g.hwnd);
-    ImGuiStyle& style = ImGui::GetStyle();
-    style.ScaleAllSizes(dpi);
-    style.FontScaleDpi = dpi;
-    add_japanese_font(io);
+    ui::apply_style(ImGui_ImplWin32_GetDpiScaleForHwnd(g.hwnd));  // 色・余白・角の丸み (ui_theme.hpp)
+    ui::load_fonts();
     ImGui_ImplWin32_Init(g.hwnd);
     ImGui_ImplDX11_Init(g.device.Get(), g.context.Get());
     g.imgui_ready = true;
@@ -837,12 +821,12 @@ void draw_diamond(ImDrawList* dl, ImVec2 c, float r, ImU32 col, bool filled) {
     if (filled) {
         dl->AddQuadFilled(p[0], p[1], p[2], p[3], col);
     } else {
-        dl->AddQuad(p[0], p[1], p[2], p[3], col, 1.5f);
+        dl->AddQuad(p[0], p[1], p[2], p[3], col, ui::px(ui::kLineBold));
     }
 }
 
 // 項目の左の ◇ / ◆。押すと今の時間にキーを打つ (キーがあれば消す)。
-//   灰色の ◇: アニメしていない / 黄色の ◇: アニメしているが今の時間にキーが無い / 黄色の ◆: 今の時間にキーがある
+//   灰色の ◇: アニメしていない / アクセント色の ◇: アニメしているが今の時間にキーが無い / アクセント色の ◆: 今の時間にキーがある
 void key_button(const std::string& target) {
     const float sz = ImGui::GetFrameHeight();
     ImGui::PushID(target.c_str());
@@ -859,11 +843,12 @@ void key_button(const std::string& target) {
         char buf[8];
         std::snprintf(buf, sizeof(buf), "C%d", control);
         const ImVec2 ts = ImGui::CalcTextSize(buf);
-        dl->AddText(ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), IM_COL32(120, 200, 255, 255), buf);
+        dl->AddText(ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), ui::color::accent, buf);
         ImGui::SetItemTooltip("コントロール%d で動かしています (「コントロール」で外せます)", control);
     } else {
-        ImU32 col = tr ? IM_COL32(255, 200, 60, 255) : IM_COL32(140, 140, 140, 255);
-        if (hovered) col = tr ? IM_COL32(255, 230, 140, 255) : IM_COL32(220, 220, 220, 255);
+        // キーがある値はアクセント色、ない値は薄い灰色 (マウスが乗ると明るく)
+        ImU32 col = tr ? ui::color::accent : ui::color::text_weak;
+        if (hovered && !tr) col = ui::color::text;
         draw_diamond(dl, c, sz * 0.26f, col, key >= 0);
         ImGui::SetItemTooltip(key >= 0 ? "今の時間のキーを消す" : tr ? "今の時間にキーを打つ" : "今の時間にキーを打ってアニメさせる");
         if (clicked) {
@@ -1009,7 +994,7 @@ void draw_host_camera_section() {
     ImGui::EndDisabled();
     ImGui::SetItemTooltip("本体のカーソルの時間のカメラで見ます。その間はマウスでカメラを動かせません");
     if (h.host_camera.valid && h.camera_mode == static_cast<int>(CAMERA_MODE::ON)) {
-        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "このオブジェクトがカメラ制御の対象なので、2 回写されます");
+        ImGui::TextColored(ui::vec4(ui::color::warn), "このオブジェクトがカメラ制御の対象なので、2 回写されます");
         if (ImGui::Button("カメラ制御の対象から外す")) later([] { clear_camera_target(); });
     }
 }
@@ -1729,9 +1714,9 @@ void draw_view() {
     size.y = std::max(std::floor(size.y), 1.0f);
     const ImVec2 cursor = ImGui::GetCursorScreenPos();
     const ImVec2 pos(cursor.x + std::floor((avail.x - size.x) * 0.5f), cursor.y + std::floor((avail.y - size.y) * 0.5f));
-    // 出力の透明な所が分かるよう、暗い灰色を敷く
+    // 出力の透明な所が分かるよう、周り (一番奥の背景) より少し明るい灰色を敷く
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(pos, ImVec2(pos.x + size.x, pos.y + size.y), IM_COL32(40, 40, 44, 255));
+    dl->AddRectFilled(pos, ImVec2(pos.x + size.x, pos.y + size.y), ui::color::frame);
     if (ensure_view_texture(static_cast<int>(size.x), static_cast<int>(size.y))) {
         dl->AddImage(ImTextureRef(static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(g.view_srv.Get()))), pos,
                      ImVec2(pos.x + size.x, pos.y + size.y));
@@ -1894,13 +1879,13 @@ void draw_key_panel() {
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     ImGui::Dummy(ImVec2(h * 1.6f, h));
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRect(p0, ImVec2(p0.x + h * 1.6f, p0.y + h), IM_COL32(90, 90, 90, 255));
+    dl->AddRect(p0, ImVec2(p0.x + h * 1.6f, p0.y + h), ui::color::border);
     ImVec2 prev = p0;
     for (int i = 0; i <= 24; ++i) {
         const float u = static_cast<float>(i) / 24.0f;
         const float v = last ? u : apply_key_ease(k, u);
         const ImVec2 q(p0.x + u * h * 1.6f, p0.y + h - std::clamp(v, -0.2f, 1.2f) * h * 0.8f - h * 0.1f);
-        if (i > 0) dl->AddLine(prev, q, IM_COL32(255, 200, 60, 255), 1.5f);
+        if (i > 0) dl->AddLine(prev, q, ui::color::accent, ui::px(ui::kLine));
         prev = q;
     }
     ImGui::EndDisabled();
@@ -1916,7 +1901,6 @@ void draw_key_panel() {
 
 void draw_timeline() {
     const ImGuiStyle& style = ImGui::GetStyle();
-    const float dpi = style.FontScaleDpi;
     const double fps = edit_fps();
 
     // 上の行: 再生、前・次のキー、今の時間、選んだキーの設定
@@ -1950,10 +1934,10 @@ void draw_timeline() {
     draw_key_panel();
 
     // 時間の目盛り (ドラッグで時間を動かす。本体のカーソルも動く)
-    const float label_w = 180.0f * dpi;
+    const float label_w = ui::px(ui::kTimelineLabelWidth);
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const float area_x0 = origin.x + label_w;
-    const float area_w = std::max(ImGui::GetContentRegionAvail().x - label_w - 10.0f * dpi, 50.0f);
+    const float area_w = std::max(ImGui::GetContentRegionAvail().x - label_w - ui::px(ui::space::s), ui::px(ui::kMinArea));
     const double len = timeline_length();
     const auto x_of = [&](double t) { return area_x0 + static_cast<float>(t / len) * area_w; };
     const auto t_of = [&](float x) { return std::clamp(static_cast<double>((x - area_x0) / area_w) * len, 0.0, len); };
@@ -1972,11 +1956,11 @@ void draw_timeline() {
     }
     ImGui::SetItemTooltip("ドラッグで時間を動かす (本体のカーソルも動きます)");
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(ImVec2(area_x0, origin.y), ImVec2(area_x0 + area_w, origin.y + ruler_h), IM_COL32(35, 35, 40, 255));
+    dl->AddRectFilled(ImVec2(area_x0, origin.y), ImVec2(area_x0 + area_w, origin.y + ruler_h), ui::color::bg);
     static const double kSteps[] = {0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 300.0};
     double step = kSteps[std::size(kSteps) - 1];
     for (const double s : kSteps) {
-        if (s / len * area_w >= 60.0f * dpi) {
+        if (s / len * area_w >= ui::px(ui::kTimelineTickGap)) {
             step = s;
             break;
         }
@@ -1985,15 +1969,15 @@ void draw_timeline() {
         const double t = step * i;
         if (t > len + 1e-9) break;
         const float x = x_of(t);
-        dl->AddLine(ImVec2(x, origin.y + ruler_h * 0.55f), ImVec2(x, origin.y + ruler_h), IM_COL32(120, 120, 120, 255));
+        dl->AddLine(ImVec2(x, origin.y + ruler_h * 0.55f), ImVec2(x, origin.y + ruler_h), ui::color::border, ui::px(ui::kLine));
         char buf[24];
         std::snprintf(buf, sizeof(buf), "%gs", t);
-        dl->AddText(ImVec2(x + 3.0f, origin.y), IM_COL32(170, 170, 170, 255), buf);
+        dl->AddText(ImVec2(x + ui::px(ui::space::xs), origin.y), ui::color::text_weak, buf);
     }
     // シーンの長さ (設定の「長さ」) の終わり
     if (g.scene.settings.duration > 0.0 && g.scene.settings.duration < len) {
         const float x = x_of(g.scene.settings.duration);
-        dl->AddLine(ImVec2(x, origin.y), ImVec2(x, origin.y + ruler_h), IM_COL32(90, 160, 255, 255), 1.5f);
+        dl->AddLine(ImVec2(x, origin.y), ImVec2(x, origin.y + ruler_h), ui::color::text_weak, ui::px(ui::kLineBold));
     }
 
     // トラック (1 行 = 1 つのプロパティ)
@@ -2012,18 +1996,18 @@ void draw_timeline() {
         const ImVec2 row = ImGui::GetCursorScreenPos();
         const bool selected_row = tr.target == g.key_target;
         rdl->AddRectFilled(ImVec2(area_x0, row.y), ImVec2(area_x0 + area_w, row.y + row_h),
-                           selected_row ? IM_COL32(50, 50, 58, 255) : IM_COL32(40, 40, 46, 255));
+                           selected_row ? ui::color::frame : ui::color::bg);
         const std::string label = property_label(g.scene, tr.target);
-        rdl->PushClipRect(row, ImVec2(area_x0 - 4.0f, row.y + row_h), true);
-        rdl->AddText(ImVec2(row.x + 4.0f, row.y + (row_h - ImGui::GetFontSize()) * 0.5f), IM_COL32(210, 210, 210, 255),
-                     label.c_str());
+        rdl->PushClipRect(row, ImVec2(area_x0 - ui::px(ui::space::xs), row.y + row_h), true);
+        rdl->AddText(ImVec2(row.x + ui::px(ui::space::xs), row.y + (row_h - ImGui::GetFontSize()) * 0.5f),
+                     selected_row ? ui::color::text : ui::color::text_weak, label.c_str());
         rdl->PopClipRect();
         // キーとキーの間に線 (動いている区間)
         for (std::size_t k = 1; k < tr.keys.size(); ++k) {
             const float y = row.y + row_h * 0.5f;
             const bool hold = tr.keys[k - 1].ease == Ease::Hold;
             rdl->AddLine(ImVec2(x_of(tr.keys[k - 1].t), y), ImVec2(x_of(tr.keys[k].t), y),
-                         hold ? IM_COL32(110, 110, 110, 255) : IM_COL32(150, 125, 60, 255), 1.0f);
+                         hold ? ui::color::border : ui::color::text_weak, ui::px(ui::kLine));
         }
         for (std::size_t k = 0; k < tr.keys.size(); ++k) {
             const ImVec2 c(x_of(tr.keys[k].t), row.y + row_h * 0.5f);
@@ -2037,13 +2021,14 @@ void draw_timeline() {
                 g.key_index = static_cast<int>(k);
             }
             if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) ImGui::OpenPopup("##keymenu");
-            ImU32 col = selected ? IM_COL32(255, 240, 170, 255) : IM_COL32(255, 200, 60, 255);
-            if (ImGui::IsItemHovered()) col = IM_COL32(255, 255, 220, 255);
+            // キーは文字の色、選んだキーはアクセント色 (マウスが乗ると明るく)
+            ImU32 col = selected ? ui::color::accent : ui::color::text_weak;
+            if (ImGui::IsItemHovered() && !selected) col = ui::color::text;
             draw_diamond(rdl, c, row_h * 0.3f, col, true);
-            if (selected) draw_diamond(rdl, c, row_h * 0.38f, IM_COL32(255, 255, 255, 255), false);
+            if (selected) draw_diamond(rdl, c, row_h * 0.42f, ui::color::accent, false);
             ImGui::SetItemTooltip("%.2f秒 (ドラッグで動かす・右クリックでイージング)", tr.keys[k].t);
             // ドラッグで時間を動かす (動かしている間はキーの番号が変わるので、下でまとめて扱う)
-            if (ImGui::IsItemActive() && !g.key_dragging && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2.0f)) {
+            if (ImGui::IsItemActive() && !g.key_dragging && ImGui::IsMouseDragging(ImGuiMouseButton_Left, ui::px(ui::kDragThreshold))) {
                 g.key_target = tr.target;
                 g.key_index = static_cast<int>(k);
                 g.key_dragging = true;
@@ -2073,7 +2058,7 @@ void draw_timeline() {
             ImGui::PopID();
             if (changed_keys) break;
         }
-        ImGui::SetCursorScreenPos(ImVec2(row.x, row.y + row_h + 2.0f * dpi));
+        ImGui::SetCursorScreenPos(ImVec2(row.x, row.y + row_h + ui::px(ui::space::xs)));
         ImGui::PopID();
     }
     ImGui::Dummy(ImVec2(1.0f, 1.0f));
@@ -2098,7 +2083,7 @@ void draw_timeline() {
         const float x = x_of(g.time);
         const ImVec2 wmin = ImGui::GetWindowPos();
         const ImVec2 wsize = ImGui::GetWindowSize();
-        rdl->AddLine(ImVec2(x, wmin.y), ImVec2(x, wmin.y + wsize.y), IM_COL32(255, 80, 80, 255), 1.5f);
+        rdl->AddLine(ImVec2(x, wmin.y), ImVec2(x, wmin.y + wsize.y), ui::color::accent, ui::px(ui::kLineBold));
     }
     // Delete キーで選んだキーを消す
     if (g.key_index >= 0 && ImGui::IsWindowFocused() && !ImGui::GetIO().WantTextInput &&
@@ -2111,7 +2096,7 @@ void draw_timeline() {
     }
     ImGui::EndChild();
     const float x = x_of(g.time);
-    dl->AddLine(ImVec2(x, origin.y), ImVec2(x, origin.y + ruler_h), IM_COL32(255, 80, 80, 255), 2.0f);
+    dl->AddLine(ImVec2(x, origin.y), ImVec2(x, origin.y + ruler_h), ui::color::accent, ui::px(ui::kLineBold));
 }
 
 //---------------------------------------------------------------------
@@ -2283,8 +2268,7 @@ void draw_curve_editor() {
         return;
     }
     EaseCurve& k = *target;
-    const float dpi = ImGui::GetStyle().FontScaleDpi;
-    ImGui::SetNextWindowSize(ImVec2(360.0f * dpi, 460.0f * dpi), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(ui::px(ui::kCurveWindowWidth), ui::px(ui::kCurveWindowHeight)), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("イージングの曲線", &g.curve_open,
                       ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
         g.curve_hovered = false;
@@ -2382,13 +2366,13 @@ void draw_curve_editor() {
 
     // グラフ: 横 = 時間、縦 = 進み具合
     const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const ImVec2 size(std::max(avail.x, 100.0f), std::max(avail.y, 100.0f));
+    const ImVec2 size(std::max(avail.x, ui::px(ui::kMinArea)), std::max(avail.y, ui::px(ui::kMinArea)));
     const ImVec2 o = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("##curve", size,
                            ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
     const bool hovered = ImGui::IsItemHovered();
     g.curve_hovered = hovered || ImGui::IsItemActive();
-    const float pad_l = 34.0f * dpi, pad = 14.0f * dpi;
+    const float pad_l = ui::px(ui::kCurvePadLeft), pad = ui::px(ui::kCurvePad);
     const float gw = size.x - pad_l - pad, gh = size.y - pad * 2.0f;
     const ImVec2 mouse = ImGui::GetIO().MousePos;
     // Ctrl+ホイール: カーソルの所を中心に拡大縮小。中ドラッグ: 移動
@@ -2424,7 +2408,7 @@ void draw_curve_editor() {
         return ImVec2(x0 + (q.x - o.x - pad_l) / gw * (x1 - x0), y_max - (q.y - o.y - pad) / gh * (y_max - y_min));
     };
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(o, ImVec2(o.x + size.x, o.y + size.y), IM_COL32(30, 30, 34, 255));
+    dl->AddRectFilled(o, ImVec2(o.x + size.x, o.y + size.y), ui::color::bg);
     dl->PushClipRect(ImVec2(o.x + pad_l, o.y + pad), ImVec2(o.x + pad_l + gw, o.y + pad + gh), true);
     // グリッド: 見えている幅に合わせて間隔を細かくする (0.25 → 0.1 → 0.05 → …)。さらに 1/5 の細い線
     const auto grid_step = [](float range) {
@@ -2436,41 +2420,42 @@ void draw_curve_editor() {
     };
     const float step_x = grid_step(x1 - x0), step_y = grid_step(y_max - y_min);
     const float fine_x = step_x / 5.0f, fine_y = step_y / 5.0f;
-    const bool show_fine_x = fine_x / (x1 - x0) * gw >= 6.0f, show_fine_y = fine_y / (y_max - y_min) * gh >= 6.0f;
+    const float fine_min = ui::px(ui::kCurveFineGrid);
+    const bool show_fine_x = fine_x / (x1 - x0) * gw >= fine_min, show_fine_y = fine_y / (y_max - y_min) * gh >= fine_min;
     const auto grid_lines = [&](float lo, float hi, float st, bool vertical, ImU32 col, bool labels) {
         for (float v = std::ceil(lo / st) * st; v <= hi; v += st) {
             const bool edge = std::abs(v) < st * 1e-3f || std::abs(v - 1.0f) < st * 1e-3f;
-            const ImU32 c = labels && edge ? IM_COL32(120, 120, 120, 255) : col;
+            const ImU32 c = labels && edge ? ui::color::text_weak : col;
             if (vertical) dl->AddLine(to_screen(ImVec2(v, y_min)), to_screen(ImVec2(v, y_max)), c);
             else dl->AddLine(to_screen(ImVec2(x0, v)), to_screen(ImVec2(x1, v)), c);
         }
     };
-    if (show_fine_x) grid_lines(x0, x1, fine_x, true, IM_COL32(42, 42, 47, 255), false);
-    if (show_fine_y) grid_lines(y_min, y_max, fine_y, false, IM_COL32(42, 42, 47, 255), false);
-    grid_lines(x0, x1, step_x, true, IM_COL32(62, 62, 68, 255), true);
-    grid_lines(y_min, y_max, step_y, false, IM_COL32(62, 62, 68, 255), true);
+    if (show_fine_x) grid_lines(x0, x1, fine_x, true, ui::color::panel, false);
+    if (show_fine_y) grid_lines(y_min, y_max, fine_y, false, ui::color::panel, false);
+    grid_lines(x0, x1, step_x, true, ui::color::border, true);
+    grid_lines(y_min, y_max, step_y, false, ui::color::border, true);
     dl->PopClipRect();
     // 縦の目盛りの数字
     for (float v = std::ceil(y_min / step_y) * step_y; v <= y_max; v += step_y) {
         char buf[32];
         std::snprintf(buf, sizeof(buf), "%g", std::abs(v) < step_y * 1e-3f ? 0.0 : static_cast<double>(v));
         const ImVec2 q = to_screen(ImVec2(x0, v));
-        dl->AddText(ImVec2(o.x + 2.0f * dpi, q.y - ImGui::GetFontSize() * 0.5f), IM_COL32(150, 150, 150, 255), buf);
+        dl->AddText(ImVec2(o.x + ui::px(ui::space::xs), q.y - ImGui::GetFontSize() * 0.5f), ui::color::text_weak, buf);
     }
     // Alt で合わせるグリッド (見えている細かい方)
     const float snap_x = show_fine_x ? fine_x : step_x, snap_y = show_fine_y ? fine_y : step_y;
-    dl->PushClipRect(ImVec2(o.x + pad_l - 6.0f * dpi, o.y), ImVec2(o.x + size.x, o.y + size.y), true);
+    dl->PushClipRect(ImVec2(o.x + pad_l - ui::px(ui::kCurveClipMargin), o.y), ImVec2(o.x + size.x, o.y + size.y), true);
     // 曲線 (実際の計算で描く。Elastic・Bounce は細かく折れるので点を多めに)
     const int steps = k.ease == Ease::Bezier ? 240 : 800;
     ImVec2 prev = to_screen(ImVec2(0.0f, 0.0f));
     for (int i = 1; i <= steps; ++i) {
         const float u = static_cast<float>(i) / static_cast<float>(steps);
         const ImVec2 q = to_screen(ImVec2(u, apply_ease_curve(k, u)));
-        dl->AddLine(prev, q, IM_COL32(255, 200, 60, 255), 2.0f);
+        dl->AddLine(prev, q, ui::color::accent, ui::px(ui::kLineBold));
         prev = q;
     }
     // ハンドルの線
-    const ImU32 handle_col = IM_COL32(150, 190, 255, 255);
+    const ImU32 handle_col = ui::color::text_weak;
     const auto line = [&](ImVec2 a, ImVec2 b) { dl->AddLine(to_screen(flip(a)), to_screen(flip(b)), handle_col); };
     if (k.ease == Ease::Bezier) {
         line(ImVec2(0.0f, 0.0f), curve_point_pos(k, 0));
@@ -2486,7 +2471,7 @@ void draw_curve_editor() {
     // 点
     const int count = curve_point_count(k);
     int hit = -1;
-    float hit_d = 9.0f * dpi;
+    float hit_d = ui::px(ui::kCurveHit);
     for (int id = 0; id < count; ++id) {
         const ImVec2 q = to_screen(flip(curve_point_pos(k, id)));
         const float d = std::sqrt((q.x - mouse.x) * (q.x - mouse.x) + (q.y - mouse.y) * (q.y - mouse.y));
@@ -2498,22 +2483,22 @@ void draw_curve_editor() {
     if (hit < 0 && k.ease == Ease::Elastic) {
         // 山の高さの線は、端でなくても線の上ならつかめる
         const float ly = to_screen(flip(curve_point_pos(k, 1))).y;
-        if (std::abs(mouse.y - ly) < 5.0f * dpi && mouse.x >= o.x + pad_l && mouse.x <= o.x + pad_l + gw) hit = 1;
+        if (std::abs(mouse.y - ly) < ui::px(ui::kCurveLineHit) && mouse.x >= o.x + pad_l && mouse.x <= o.x + pad_l + gw) hit = 1;
     }
     for (int id = 0; id < count; ++id) {
         const ImVec2 q = to_screen(flip(curve_point_pos(k, id)));
         const bool hot = id == hit || id == g.curve_drag || (k.ease == Ease::Elastic && id >= 1 && (hit >= 1 || g.curve_drag >= 1));
         const bool anchor = k.ease != Ease::Bezier || (id >= 2 && (id - 2) % 3 == 0);
         if (anchor) {
-            const float r = 5.0f * dpi;
+            const float r = ui::px(ui::kCurveAnchor);
             dl->AddRectFilled(ImVec2(q.x - r, q.y - r), ImVec2(q.x + r, q.y + r),
-                              hot ? IM_COL32(255, 255, 255, 255) : IM_COL32(255, 200, 60, 255));
+                              hot ? ui::color::text : ui::color::accent);
         } else {
-            dl->AddCircleFilled(q, 4.5f * dpi, hot ? IM_COL32(255, 255, 255, 255) : handle_col);
+            dl->AddCircleFilled(q, ui::px(ui::kCurveHandle), hot ? ui::color::text : handle_col);
         }
     }
-    dl->AddCircleFilled(to_screen(ImVec2(0.0f, 0.0f)), 3.5f * dpi, IM_COL32(200, 200, 200, 255));
-    dl->AddCircleFilled(to_screen(ImVec2(1.0f, 1.0f)), 3.5f * dpi, IM_COL32(200, 200, 200, 255));
+    dl->AddCircleFilled(to_screen(ImVec2(0.0f, 0.0f)), ui::px(ui::kCurveEnd), ui::color::text);
+    dl->AddCircleFilled(to_screen(ImVec2(1.0f, 1.0f)), ui::px(ui::kCurveEnd), ui::color::text);
     dl->PopClipRect();
 
     // 操作
@@ -2593,8 +2578,8 @@ void draw_toolbar() {
             ImGui::TextDisabled("| 形を作っています...");
         }
     }
-    if (!g.status.empty()) ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "%s", u8(g.status).c_str());
-    if (!g.device_error.empty()) ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s", u8(g.device_error).c_str());
+    if (!g.status.empty()) ImGui::TextColored(ui::vec4(ui::color::warn), "%s", u8(g.status).c_str());
+    if (!g.device_error.empty()) ImGui::TextColored(ui::vec4(ui::color::error), "%s", u8(g.device_error).c_str());
 }
 
 void draw_no_document() {
@@ -2618,26 +2603,29 @@ void draw_ui() {
         ImGui::End();
         return;
     }
-    if (locked) ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "再生・出力中は編集できません");
+    if (locked) ImGui::TextColored(ui::vec4(ui::color::warn), "再生・出力中は編集できません");
     ImGui::BeginDisabled(locked);
-    const float left_w = 190.0f * ImGui::GetStyle().FontScaleDpi;
-    const float right_w = 330.0f * ImGui::GetStyle().FontScaleDpi;
-    const float timeline_h = 170.0f * ImGui::GetStyle().FontScaleDpi;
-    const float top_h = std::max(ImGui::GetContentRegionAvail().y - timeline_h - ImGui::GetStyle().ItemSpacing.y, 100.0f);
+    const float left_w = ui::px(ui::kOutlinerWidth);
+    const float right_w = ui::px(ui::kInspectorWidth);
+    const float timeline_h = ui::px(ui::kTimelineHeight);
+    const float top_h = std::max(ImGui::GetContentRegionAvail().y - timeline_h - ImGui::GetStyle().ItemSpacing.y, ui::px(ui::kMinArea));
     ImGui::BeginChild("outliner", ImVec2(left_w, top_h), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX);
     draw_outliner();
     ImGui::EndChild();
     ImGui::SameLine();
-    const float mid_w = std::max(ImGui::GetContentRegionAvail().x - right_w - ImGui::GetStyle().ItemSpacing.x, 50.0f);
+    const float mid_w = std::max(ImGui::GetContentRegionAvail().x - right_w - ImGui::GetStyle().ItemSpacing.x, ui::px(ui::kMinArea));
+    // 視点はパネルにしない (一番奥の背景のまま)
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ui::color::bg);
     ImGui::BeginChild("view", ImVec2(mid_w, top_h), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleColor();
     g.view_min = ImGui::GetWindowPos();
     g.view_max = ImVec2(g.view_min.x + ImGui::GetWindowSize().x, g.view_min.y + ImGui::GetWindowSize().y);
     draw_view();
     ImGui::EndChild();
     ImGui::SameLine();
     ImGui::BeginChild("inspector", ImVec2(0.0f, top_h), ImGuiChildFlags_Borders);
-    ImGui::PushItemWidth(-ImGui::GetFontSize() * 7.0f);
+    ImGui::PushItemWidth(-ImGui::GetFontSize() * ui::kInspectorLabelEm);
     draw_inspector();
     ImGui::PopItemWidth();
     ImGui::EndChild();

@@ -10,6 +10,7 @@ scene3d_add_aux2(scene3d
   scene_renderer.cpp
   scene_store.cpp
   text_items.cpp
+  ui_theme.cpp
 )
 # comdlg32: シーン・環境の画像のファイル選択
 target_link_libraries(scene3d PRIVATE scene3d::core scene3d_render scene3d_imgui comdlg32)
