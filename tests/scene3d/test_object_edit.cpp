@@ -1,0 +1,108 @@
+#include <doctest.h>
+
+#include "scene3d/keyframe_edit.hpp"
+#include "scene3d/object_edit.hpp"
+#include "scene3d/scene_io.hpp"
+
+using namespace scene3d;
+
+TEST_CASE("一覧: 図形を足すと専用の質感が付き、質感を変えてもほかの図形は変わらない") {
+    Scene s = make_default_stage(Settings{});
+    const std::string a = add_shape(s, BasicShapeKind::Sphere);
+    const std::string b = add_shape(s, BasicShapeKind::Box);
+    REQUIRE(s.objects.size() == 2);
+    Object& oa = s.objects[0];
+    Object& ob = s.objects[1];
+    CHECK(oa.id == a);
+    CHECK(oa.name == "球");
+    CHECK(oa.type == ObjectType::Shape);
+    CHECK(oa.shape.kind == BasicShapeKind::Sphere);
+    REQUIRE_FALSE(oa.materials.front.empty());
+    CHECK(oa.materials.front != ob.materials.front);
+    set_shape_material(s, oa, text3d::MaterialPreset::ColorMetal, {1.0f, 0.0f, 0.0f});
+    const Material* ma = find_material(s, oa.materials.front);
+    const Material* mb = find_material(s, ob.materials.front);
+    REQUIRE(ma);
+    REQUIRE(mb);
+    CHECK(ma->preset == text3d::MaterialPreset::ColorMetal);
+    CHECK(ma->base_color.y == doctest::Approx(0.0f));
+    CHECK(mb->preset == text3d::MaterialPreset::Gold);
+    CHECK(validate(s).empty());
+}
+
+TEST_CASE("一覧: 複製は元のすぐ後ろに、質感とキーも別に作る") {
+    Scene s = make_default_stage(Settings{});
+    const std::string a = add_shape(s, BasicShapeKind::Box);
+    const std::string b = add_shape(s, BasicShapeKind::Cone);
+    Object& oa = s.objects[0];
+    oa.transform.position = {10.0f, 20.0f, 30.0f};
+    oa.locked = true;
+    const std::string ma = oa.materials.front;
+    s.animation.push_back(Track{a + ".position", {Key{0.0, {0.0f, 0.0f, 0.0f}, Ease::Linear, {}, {}},
+                                                  Key{1.0, {100.0f, 0.0f, 0.0f}, Ease::Linear, {}, {}}}});
+    s.animation.push_back(Track{ma + ".roughness", {Key{0.0, {0.1f}, Ease::Linear, {}, {}}, Key{1.0, {0.9f}, Ease::Linear, {}, {}}}});
+    const std::string c = duplicate_object(s, a);
+    REQUIRE_FALSE(c.empty());
+    REQUIRE(s.objects.size() == 3);
+    CHECK(s.objects[1].id == c);  // 元のすぐ後ろ
+    CHECK(s.objects[2].id == b);
+    const Object& oc = s.objects[1];
+    CHECK(oc.name == "立方体 のコピー");
+    CHECK(oc.locked);
+    CHECK(oc.transform.position.y == doctest::Approx(20.0f));
+    CHECK(oc.materials.front != ma);
+    REQUIRE(find_material(s, oc.materials.front));
+    CHECK(find_track(s, c + ".position") != nullptr);
+    CHECK(find_track(s, oc.materials.front + ".roughness") != nullptr);
+    CHECK(validate(s).empty());
+    // ダイアログの文字は複製できない
+    Object text;
+    text.id = kTextObjectId;
+    text.type = ObjectType::Text;
+    s.objects.insert(s.objects.begin(), text);
+    CHECK(duplicate_object(s, kTextObjectId).empty());
+}
+
+TEST_CASE("一覧: コピーして別のシーンに貼り付けられる (親子・質感・キーを付け替える)") {
+    Scene src = make_default_stage(Settings{});
+    const std::string parent = add_shape(src, BasicShapeKind::Box);
+    const std::string child = add_shape(src, BasicShapeKind::Sphere);
+    src.objects[1].parent = parent;
+    src.animation.push_back(Track{child + ".scale", {Key{0.0, {1.0f, 1.0f, 1.0f}, Ease::Linear, {}, {}},
+                                                     Key{1.0, {2.0f, 2.0f, 2.0f}, Ease::Linear, {}, {}}}});
+    const std::string both[2] = {parent, child};
+    const std::string clip = copy_objects(src, both);
+
+    Scene dst = make_default_stage(Settings{});
+    add_shape(dst, BasicShapeKind::Torus);  // o2 / m3 を先に使っておく
+    const std::vector<std::string> added = paste_objects(dst, clip);
+    REQUIRE(added.size() == 2);
+    REQUIRE(dst.objects.size() == 3);
+    const Object& p = dst.objects[1];
+    const Object& c = dst.objects[2];
+    CHECK(p.id == added[0]);
+    CHECK(c.parent == p.id);  // 親子は付け替える
+    CHECK(c.materials.front != p.materials.front);
+    CHECK(find_track(dst, c.id + ".scale") != nullptr);
+    CHECK(validate(dst).empty());
+
+    // 子だけをコピーすると、親は外れる
+    const std::string only[1] = {child};
+    Scene dst2 = make_default_stage(Settings{});
+    const std::vector<std::string> one = paste_objects(dst2, copy_objects(src, only));
+    REQUIRE(one.size() == 1);
+    CHECK(dst2.objects[0].parent.empty());
+    // 読めない文字列は何もしない
+    CHECK(paste_objects(dst2, "ただの文字").empty());
+    CHECK(dst2.objects.size() == 1);
+}
+
+TEST_CASE("一覧: ロックはシーンデータに書いて読み戻せる (ロックしていなければ書かない)") {
+    Scene s = make_default_stage(Settings{});
+    add_shape(s, BasicShapeKind::Plane);
+    CHECK(write_scene(s).find("locked") == std::string::npos);
+    s.objects[0].locked = true;
+    Scene back;
+    REQUIRE(parse_scene(write_scene(s), back).ok);
+    CHECK(back.objects[0].locked);
+}

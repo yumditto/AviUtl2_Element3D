@@ -201,6 +201,7 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
     r.read_enum("type", kObjectTypeNames, o.type);
     r.read("parent", o.parent);
     r.read("visible", o.visible);
+    r.read("locked", o.locked);
     if (const json::Value* t = r.get("transform")) o.transform = read_transform(*t, r.at("transform"), w);
     if (const json::Value* t = r.get("text")) {
         Reader tr(*t, r.at("text"), w);
@@ -678,6 +679,7 @@ json::Value scene_to_json(const Scene& s) {
         v.set("type", name_of(kObjectTypeNames, o.type));
         if (!o.parent.empty()) v.set("parent", o.parent);
         v.set("visible", o.visible);
+        if (o.locked) v.set("locked", true);
         if (o.id == kTextObjectId) {
             // ダイアログの文字: 並び・名前・親・表示だけ (位置や文字はダイアログのもの)
             objects.push(std::move(v));
