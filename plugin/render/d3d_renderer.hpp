@@ -30,7 +30,6 @@
 #include "text3d/text_glow.hpp"
 #include "text3d/ambient_occlusion.hpp"
 #include "text3d/depth_of_field.hpp"
-#include "text3d/drop_shadow.hpp"
 #include "text3d/text_animator.hpp"
 
 namespace text3d::win {
@@ -94,7 +93,7 @@ struct FrameParams {
     int view_mode = 0;  // 0 質感, 1 法線, 2 面の種類
     bool culling = true;
     bool tonemap = true;
-    float output_gamma = 1.0f / 2.2f;
+    bool output_srgb = true;  // 出力を sRGB の曲線でエンコードする (本体の画像はガンマ済み・乗算済みα。docs/s4-color.md)
     int msaa = 4;  // 1/2/4/8。使えない値は下げる
     BloomParams bloom;  // ブルーム (core/include/text3d/bloom.hpp)。intensity 0 ならなし
     GlintParams glint;  // グリント (core/include/text3d/bloom.hpp)。intensity 0 ならなし
@@ -126,7 +125,6 @@ struct FrameParams {
     // dof_focus_z は視点からピントまでの距離 (注視点までの距離 + focus_offset)。深度から戻すのに proj_near/far を使う
     DofParams dof;
     float dof_focus_z = 1024.0f;
-    DropShadowParams shadow;        // 文字の影 (core/include/text3d/drop_shadow.hpp)。opacity 0 ならなし
     // 側面の溝 (core/include/text3d/side_groove.hpp)。[縁の番号 (0 = 文字, 1〜4 = 縁取り。5 本目からは 4 と同じ)]。
     // count 0 ならなし。底まで切った溝 (cut) の底は groove_inlays の質感。side_z は TextMesh::side_z (縁ごとの側面の奥行きの範囲)
     std::array<SideGrooveParams, kEffectBorderLayers + 1> side_grooves{};
@@ -249,12 +247,10 @@ private:
     void end_glow_passes(ID3D11DeviceContext* ctx);
     ID3D11ShaderResourceView* run_bloom(ID3D11DeviceContext* ctx, const FrameParams& params, RenderReport& report);
     ID3D11ShaderResourceView* run_glint(ID3D11DeviceContext* ctx, const FrameParams& params, RenderReport& report);
-    bool ensure_shadow(RenderReport& report);
     bool ensure_ao(RenderReport& report);
     void run_ao(ID3D11DeviceContext* ctx, const FrameParams& params, RenderReport& report);
     bool ensure_dof(UINT small_w, UINT small_h, RenderReport& report);
     void run_dof(ID3D11DeviceContext* ctx, const FrameParams& params, RenderReport& report);
-    ID3D11ShaderResourceView* run_shadow(ID3D11DeviceContext* ctx, const DropShadowParams& shadow, RenderReport& report);
     std::size_t draw_translucent(ID3D11DeviceContext* ctx, const DrawItem& item, UINT vertex_count,
                                  const FrameParams& params);
     bool draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, const std::vector<DrawItem>& items,
@@ -291,8 +287,6 @@ private:
     Microsoft::WRL::ComPtr<ID3D11PixelShader> glint_rowmax_ps_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> glint_select_ps_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> glint_streak_ps_;
-    Microsoft::WRL::ComPtr<ID3D11PixelShader> shadow_down_ps_;
-    Microsoft::WRL::ComPtr<ID3D11PixelShader> shadow_blur_ps_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> ao_ps_[2];       // [0] 深度が MSAA でない / [1] MSAA
     Microsoft::WRL::ComPtr<ID3D11PixelShader> ao_blur_ps_[2];
     Microsoft::WRL::ComPtr<ID3D11PixelShader> ao_apply_ps_;
@@ -330,7 +324,6 @@ private:
     std::vector<BloomLevel> bloom_down_;  // 縮小 (1/2, 1/4, …)
     int ssaa_ = 1;                       // 今のフレームの高品質の縮小の倍率
     std::vector<BloomLevel> ao_;         // AO: 生と ぼかした後 (元の大きさ、2 枚)
-    std::vector<BloomLevel> shadow_;     // 影: 縮小した α と作業用 (1/2 の大きさ、2 枚)
     std::vector<BloomLevel> bloom_up_;    // 拡大して重ねた結果 (段の数 - 1)
     std::vector<BloomLevel> glint_;       // グリント (1/2 の大きさ、kGlintTextures 枚)
     // 被写界深度: 縮小した色・ぼけの半径と奥行き・広げ (横)・広げ (縦)・集めた色・テント (縮小の大きさ) と、元の画像のコピー

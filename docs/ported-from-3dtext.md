@@ -15,7 +15,7 @@
 | 文字の形 | outline, layout, tessellate, extrude, bevel, border, side_groove, text_mesh, mesh, parallel |
 | 文字ごとの質感・文字アニメ | letter_material, text_animator |
 | 質感の計算 | pbr, material, lighting, gradient, surface_pattern, iridescence, text_glow, shine, environment, half |
-| 後処理 | bloom, ambient_occlusion, depth_of_field, drop_shadow, supersample |
+| 後処理 | bloom, ambient_occlusion, depth_of_field, supersample (drop_shadow は移したが 12/13 に削除: 効果の「影」を使わないため) |
 | カメラと行列 | camera, math |
 | プリセットの読み書き | preset_file |
 
