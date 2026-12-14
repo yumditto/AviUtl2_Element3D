@@ -96,7 +96,7 @@ void note_inline(const char* fmt, ...) IM_FMTARGS(1);
 //---------------------------------------------------------------------
 // 折りたためる見出し (太字)。よく使うものは開いて、細かい設定は「詳細」として閉じておく
 bool section(const char* title, bool default_open = true);
-// ボタン (名前は動詞で終える)。help はマウスを乗せたときの説明
+// ボタン (名前は短く体言止め: 「再生」「追加」「ピントを注視点へ」)。help はマウスを乗せたときの説明
 bool button(const char* label, const char* help = nullptr);
 bool small_button(const char* label, const char* help = nullptr);
 // 説明 (薄い色・小さい文字、折り返す)

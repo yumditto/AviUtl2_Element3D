@@ -981,7 +981,7 @@ void draw_text_inspector() {
                          g.look.face_material = static_cast<text3d::MaterialPreset>(v);
                          g.look.side_material = g.look.face_material;
                      });
-        dialog_combo("ベベルの形", "文字の角の削り方 (ベベル)", kItemBevelProfile,
+        dialog_combo("ベベルの形", "文字の角の削り方", kItemBevelProfile,
                      bevel_profile_dialog_value(l.bevel.profile), profiles,
                      [](int v) { g.look.bevel.profile = bevel_profile_from_dialog(v); });
         dialog_combo("ベベルのくびれ", "ベベルが内側へ曲がる角の形", kItemBevelNotch, static_cast<int>(l.bevel.notch),
@@ -1020,7 +1020,7 @@ void draw_host_camera_section() {
     ui::end_disabled();
     if (h.host_camera.valid && h.camera_mode == static_cast<int>(CAMERA_MODE::ON)) {
         ui::warn("このオブジェクトがカメラ制御の対象なので、2 回写されます");
-        if (ui::button("カメラ制御の対象から外す")) later([] { clear_camera_target(); });
+        if (ui::button("カメラ制御から除外")) later([] { clear_camera_target(); });
     }
 }
 
@@ -1028,7 +1028,7 @@ void draw_camera_inspector() {
     Camera* c = edit_camera();
     if (!c) {
         ui::note("シーンにカメラがありません");
-        if (ui::button("カメラを作る")) {
+        if (ui::button("カメラを追加")) {
             Camera cam;
             cam.id = make_unique_id(g.eval, "c");
             cam.name = "カメラ";
@@ -1056,7 +1056,7 @@ void draw_camera_inspector() {
         }
         num_key("傾き", "視線のまわりに回します。正で絵が時計回りに回ります", &c->roll, {0.1f, -180.0f, 180.0f, "%.1f", "°"},
                 kDef.roll, id + ".roll");
-        if (ui::button("正面に戻す", "位置・注視点・画角・傾きを初めの値に戻します")) {
+        if (ui::button("正面へ", "位置・注視点・画角・傾きを初めの値に戻します")) {
             c->target = kDef.target;
             c->position = kDef.position;
             c->fov = kDef.fov;
@@ -1064,7 +1064,7 @@ void draw_camera_inspector() {
             track(true);
         }
     }
-    if (ui::section("被写界深度 (ピントの合う範囲)")) {
+    if (ui::section("被写界深度")) {
         num_key("ぼけの強さ", "一番ぼけた所のぼけの半径 (出力の px)。0 ならぼかしません", &c->aperture,
                 {0.1f, 0.0f, text3d::kDofMaxBlur, "%.1f", "px"}, kDef.aperture, id + ".aperture");
         const bool off = c->aperture <= 0.0f;
@@ -1076,14 +1076,14 @@ void draw_camera_inspector() {
                 {0.5f, 0.0f, 100000.0f, "%.0f"}, kDef.focus_range, id + ".focus_range");
         num_key("ぼけきるまで", "ピントの幅の端から、一番ぼけるまでの奥行き。0 なら幅の外はすぐぼけます", &c->focus_falloff,
                 {1.0f, 0.0f, 100000.0f, "%.0f"}, kDef.focus_falloff, id + ".focus_falloff");
-        if (ui::button("ピントを注視点に合わせる")) {
+        if (ui::button("ピントを注視点へ")) {
             c->focus = 0.0f;
             track(true);
         }
         ui::end_disabled();
     }
     if (ui::section("本体のカメラ制御", false)) draw_host_camera_section();
-    if (ui::section("詳細 (視点のマウス操作)", false)) {
+    if (ui::section("詳細", false)) {
         option("大きさを保つ", "画角を変えても、注視点の大きさを保ちます (カメラ位置が前後に動きます。レンズのような動き)",
                &g.lens_keep_size);
         static const char* const kWheelNames[] = {"カメラ位置", "レンズ (画角)"};
@@ -1120,7 +1120,7 @@ void light_angles(Vec3 direction, float& azimuth, float& elevation) {
 void draw_lighting_inspector() {
     static const Effects kFx;
     if (ui::section("明るさ")) {
-        num_key("露出", "全体の明るさ (露出)。1 でそのまま", &g.eval.effects.exposure, {0.01f, 0.0f, 8.0f, "%.2f"},
+        num_key("露出", "全体の明るさ。1 でそのまま", &g.eval.effects.exposure, {0.01f, 0.0f, 8.0f, "%.2f"},
                 kFx.exposure, "effects.exposure");
     }
     if (!ui::section("キーライト")) return;
@@ -1215,7 +1215,7 @@ void draw_text_anim_inspector() {
         track(true);
     };
     ui::begin_disabled(full);
-    if (ui::button("文字アニメを足す", full ? "文字アニメはこれ以上足せません" : "種類を選んで足します")) ui::open_menu("##add");
+    if (ui::button("文字アニメを追加", full ? "文字アニメはこれ以上追加できません" : "種類を選んで追加します")) ui::open_menu("##add");
     ui::end_disabled();
     if (full) {
         char buf[64];
@@ -1229,7 +1229,7 @@ void draw_text_anim_inspector() {
         ui::end_menu();
     }
     if (list.empty()) {
-        ui::note("まだありません。上のボタンで足します。");
+        ui::note("まだありません。「文字アニメを追加」で追加します。");
         return;
     }
     int remove = -1, move_up = -1;
@@ -1248,14 +1248,14 @@ void draw_text_anim_inspector() {
         }
         check("使う", "オフにすると、この文字アニメをかけません", &a.enabled);
         ui::begin_disabled(i == 0);
-        if (ui::small_button("上へ動かす")) move_up = i;
+        if (ui::small_button("上へ")) move_up = i;
         ui::end_disabled();
         ImGui::SameLine();
         ui::begin_disabled(i + 1 >= static_cast<int>(list.size()));
-        if (ui::small_button("下へ動かす")) move_up = i + 1;
+        if (ui::small_button("下へ")) move_up = i + 1;
         ui::end_disabled();
         ImGui::SameLine();
-        if (ui::small_button("消す")) remove = i;
+        if (ui::small_button("削除")) remove = i;
 
         const ui::Num move_num{0.5f, 0.0f, 0.0f, "%.1f"};
         const ui::Num angle_num{0.5f, 0.0f, 0.0f, "%.1f", "°"};
@@ -1273,8 +1273,8 @@ void draw_text_anim_inspector() {
         }
         if (wiggle) {
             combo_enum("単位", "1 つとして動かすまとまり", &a.unit, kUnits, 5);
-            int_num("乱数の種", "揺れ方を変える番号", &a.seed, 0.2f, 1, 100000, nullptr, def.seed);
-            num_key("揺れの速さ", "1 秒に何回揺れるか", &a.wiggle_speed, {0.02f, 0.0f, 100.0f, "%.2f", "回/秒"}, def.wiggle_speed,
+            int_num("乱数", "揺れ方を変える番号", &a.seed, 0.2f, 1, 100000, nullptr, def.seed);
+            num_key("揺れ / 秒", "1 秒に何回揺れるか", &a.wiggle_speed, {0.02f, 0.0f, 100.0f, "%.2f"}, def.wiggle_speed,
                     a.id + ".wiggle_speed");
             num_key("そろい具合", "0% で文字ごとにばらばら、100% で全部の文字が同じ揺れ", &a.wiggle_correlation,
                     {0.5f, 0.0f, 100.0f, "%.1f", "%"}, def.wiggle_correlation, a.id + ".wiggle_correlation");
@@ -1290,7 +1290,7 @@ void draw_text_anim_inspector() {
         combo_enum("単位", "1 つとして動かすまとまり", &a.unit, kUnits, 5);
         combo_enum("順番", "どこから動き始めるか", &a.order, kOrders, 5);
         if (a.order == text3d::AnimOrder::Random) {
-            int_num("乱数の種", "ランダムの順番を変える番号", &a.seed, 0.2f, 1, 100000, nullptr, def.seed);
+            int_num("乱数", "ランダムの順番を変える番号", &a.seed, 0.2f, 1, 100000, nullptr, def.seed);
         }
         if (entrance) {
             combo_enum("向き", "登場: 変形した状態から元の位置へ。退場: 元の位置から変形した状態へ", &a.direction, kDirections, 2);
@@ -1299,7 +1299,7 @@ void draw_text_anim_inspector() {
                     a.id + ".duration");
             num_key("重なり", "100% で全部同時、0% で前の文字が終わってから次", &a.overlap, {0.5f, 0.0f, 100.0f, "%.1f", "%"},
                     def.overlap, a.id + ".overlap");
-            ui::prop_row("カーブ", "1 文字ずつの動きの速さの変わり方 (イージング)。ダイアログの文字アニメの「カーブ」と同じもの");
+            ui::prop_row("カーブ", "1 文字ずつのイージング。ダイアログの文字アニメの「カーブ」と同じもの");
             if (ui::begin_combo("##ease", ease_label(a.curve.ease))) {
                 const bool c = ease_menu_items(a.curve.ease);
                 if (c && has_curve_shape(a.curve.ease)) open_curve_for_anim(a.id);
@@ -1307,8 +1307,8 @@ void draw_text_anim_inspector() {
                 ui::end_combo();
             }
             if (has_curve_shape(a.curve.ease)) {
-                check("反転", "動き方を前後に裏返す", &a.curve.reverse);
-                if (ui::small_button("曲線を編集する")) open_curve_for_anim(a.id);
+                check("反転", "イージングを前後に裏返す", &a.curve.reverse);
+                if (ui::small_button("曲線を編集")) open_curve_for_anim(a.id);
             }
             ui::note(a.direction == text3d::AnimDirection::In ? "下の値は動き始めの状態です (そこから元の位置へ)"
                                                               : "下の値は動き終わりの状態です (元の位置から)");
@@ -1336,20 +1336,20 @@ void draw_text_anim_inspector() {
 void draw_effects_inspector() {
     static const Effects kDef;
     Effects& fx = g.eval.effects;
-    if (ui::section("ブルーム (光のにじみ)")) {
+    if (ui::section("ブルーム")) {
         ui::note("明るい所 (発光する縁・強いハイライト) が周りににじみます");
         num_key("強さ##bloom", "0% ならにじみません", &fx.bloom.intensity, percent(0.5f, 0.0f, 1000.0f), kDef.bloom.intensity,
                 "effects.bloom.intensity");
-        num_key("光る明るさ##bloom", "これより明るい所だけがにじみます (しきい値)。1 = 白", &fx.bloom.threshold,
+        num_key("しきい値##bloom", "これより明るい所だけがにじみます。1 = 白", &fx.bloom.threshold,
                 {0.01f, 0.0f, 10.0f, "%.2f"}, kDef.bloom.threshold, "effects.bloom.threshold");
         num_key("広がり##bloom", "にじみが広がる大きさ", &fx.bloom.scatter, percent(0.2f, 0.0f, 100.0f), kDef.bloom.scatter,
                 "effects.bloom.scatter");
     }
-    if (ui::section("グリント (光の筋)")) {
+    if (ui::section("グリント")) {
         ui::note("強いハイライトから星形に伸びる光の筋です");
         num_key("強さ##glint", "0% なら筋は出ません", &fx.glint.intensity, percent(1.0f, 0.0f, 5000.0f), kDef.glint.intensity,
                 "effects.glint.intensity");
-        num_key("光る明るさ##glint", "これより明るい所から筋が出ます (しきい値)。1 = 白", &fx.glint.threshold,
+        num_key("しきい値##glint", "これより明るい所から筋が出ます。1 = 白", &fx.glint.threshold,
                 {0.01f, 0.0f, 20.0f, "%.2f"}, kDef.glint.threshold, "effects.glint.threshold");
         int_num("本数", "1 つの光から出る筋の数", &fx.glint.rays, 0.05f, 2, text3d::kMaxGlintRays, "本", kDef.glint.rays);
         num_key("角度", "筋の向き", &fx.glint.angle, {0.5f, -360.0f, 360.0f, "%.1f", "°"}, kDef.glint.angle,
@@ -1377,7 +1377,7 @@ void draw_environment_inspector() {
     ui::prop_row("画像", e.file.empty() ? "周りの景色の画像 (HDR など)。選ぶと種類の代わりに使います"
                                         : "プロジェクトファイルからの相対で持ちます (保存前に選んだものは絶対パス)");
     ui::value_text(e.file.empty() ? "(なし: 上の種類を使う)" : e.file.path.c_str());
-    if (ui::button("画像を選ぶ...")) {
+    if (ui::button("画像を選択...")) {
         later([] {
             std::wstring chosen;
             if (!choose_open_path(
@@ -1393,7 +1393,7 @@ void draw_environment_inspector() {
     }
     if (!e.file.empty()) {
         ImGui::SameLine();
-        if (ui::button("画像を外す", "画像をやめて、上の種類を使います")) {
+        if (ui::button("画像を解除", "画像をやめて、上の種類を使います")) {
             e.file = AssetPath{};
             track(true);
         }
@@ -1426,7 +1426,7 @@ void draw_settings_inspector() {
                 static_cast<float>(kDef.duration))) {
             s.duration = dur;
         }
-        if (ui::button("本体のシーンに合わせる", "大きさとフレームレートを本体のシーンと同じにします")) {
+        if (ui::button("本体のシーンに同期", "大きさとフレームレートを本体のシーンと同じにします")) {
             const Settings h = host_settings();
             s.width = h.width;
             s.height = h.height;
@@ -1442,7 +1442,7 @@ void draw_settings_inspector() {
         for (int i = 0; i < 4; ++i) {
             if (kMsaaValues[i] == q.msaa) idx = i;
         }
-        ui::prop_row("縁のなめらかさ", "縁のギザギザを減らします (アンチエイリアス)。倍率を上げると重くなります");
+        ui::prop_row("アンチエイリアス", "縁のギザギザを減らします。倍率を上げると重くなります");
         const ui::Edit a = ui::combo("##msaa", &idx, kMsaaNames, 4);
         if (a.changed) q.msaa = kMsaaValues[idx];
         track(a);
@@ -1508,8 +1508,8 @@ std::string property_label(const Scene& s, const std::string& target) {
         {"color", "色"}, {"direction", "向き"}, {"intensity", "強さ"}, {"cone", "広がり"}, {"rotation", "回転"},
         {"scale", "拡大率"}, {"base_color", "色"}, {"emission", "発光"}, {"metallic", "金属感"},
         {"roughness", "粗さ"}, {"exposure", "露出"}, {"bloom.intensity", "ブルームの強さ"},
-        {"bloom.threshold", "ブルームの光る明るさ"}, {"bloom.scatter", "ブルームの広がり"},
-        {"glint.intensity", "グリントの強さ"}, {"glint.threshold", "グリントの光る明るさ"},
+        {"bloom.threshold", "ブルームのしきい値"}, {"bloom.scatter", "ブルームの広がり"},
+        {"glint.intensity", "グリントの強さ"}, {"glint.threshold", "グリントのしきい値"},
         {"glint.angle", "グリントの角度"}, {"glint.length", "グリントの長さ"}, {"glint.spacing", "グリントの間隔"},
         {"ao.strength", "陰りの強さ"}, {"ao.radius", "陰りの範囲"},
         {"focus_range", "ピントの幅"}, {"focus_falloff", "ぼけきるまで"},
@@ -1517,7 +1517,7 @@ std::string property_label(const Scene& s, const std::string& target) {
         {"text.line_spacing", "行間"}, {"bevel.width", "ベベルの幅"}, {"bevel.depth", "ベベルの深さ"},
         {"opacity", "不透明度"}, {"pivot", "中心"}, {"delay", "ディレイ"}, {"start", "始まり"}, {"duration", "長さ"},
         {"overlap", "重なり"}, {"bend", "曲げ"}, {"bend_direction", "曲げる向き"}, {"arc_rotate", "送り"},
-        {"wiggle_speed", "揺れの速さ"}, {"wiggle_correlation", "そろい具合"}, {"wiggle_scale", "拡大率の揺れ"},
+        {"wiggle_speed", "揺れ / 秒"}, {"wiggle_correlation", "そろい具合"}, {"wiggle_scale", "拡大率の揺れ"},
     };
     std::string what = name;
     for (const Name& n : kNames) {
@@ -1624,7 +1624,7 @@ void draw_controls_inspector() {
             }
             num("倍率", "コントロールの値に掛ける数", &bd.scale, {0.01f, 0.0f, 0.0f, "%.3f"}, kBind.scale);
             num("ずらし", "掛けた後に足す数", &bd.offset, {0.1f, 0.0f, 0.0f, "%.2f"}, kBind.offset);
-            const bool drop = ui::small_button("この値を外す");
+            const bool drop = ui::small_button("割り当てを解除");
             ImGui::PopID();
             if (drop) {
                 c.bindings.erase(c.bindings.begin() + static_cast<std::ptrdiff_t>(b));
@@ -1632,21 +1632,21 @@ void draw_controls_inspector() {
                 break;
             }
         }
-        if (ui::button("値を結び付ける") && !targets.empty()) {
+        if (ui::button("値を割り当て") && !targets.empty()) {
             ControlBinding bd;
             bd.target = targets.front();
             c.bindings.push_back(bd);
             track(true);
         }
         ImGui::SameLine();
-        if (ui::button("このコントロールを消す", "後ろのコントロールは番号が 1 つずつ前に詰まります")) remove = static_cast<int>(i);
+        if (ui::button("コントロールを削除", "後ろのコントロールは番号が 1 つずつ前に詰まります")) remove = static_cast<int>(i);
         ImGui::PopID();
     }
     if (remove >= 0) {
         cs.erase(cs.begin() + remove);
         track(true);
     }
-    if (cs.size() < kControlCount && ui::button("コントロールを足す")) {
+    if (cs.size() < kControlCount && ui::button("コントロールを追加")) {
         Control c;
         c.id = make_unique_id(g.eval, "k");
         c.name = "コントロール" + std::to_string(cs.size() + 1);
@@ -1920,13 +1920,12 @@ void draw_key_panel() {
         }
         ui::end_combo();
     }
-    ui::help(last ? "最後のキーです (動き方 = イージングは、次のキーまでの速さの変わり方)"
-                  : "このキーから次のキーまでの動き方 (イージング)");
+    ui::help(last ? "最後のキーです (イージングは次のキーまでの値の変わり方)" : "このキーから次のキーまでのイージング");
     if (has_curve_shape(k.ease)) {
         ImGui::SameLine();
-        if (ui::small_button("曲線を編集する")) open_curve_for_key();
+        if (ui::small_button("曲線を編集")) open_curve_for_key();
         ImGui::SameLine();
-        if (ui::check_inline("反転", &k.reverse, "動き方を前後に裏返す")) {
+        if (ui::check_inline("反転", &k.reverse, "イージングを前後に裏返す")) {
             g.view_dirty = true;
             g.pending_commit = true;
         }
@@ -1948,7 +1947,7 @@ void draw_key_panel() {
     }
     ui::end_disabled();
     ImGui::SameLine();
-    if (ui::small_button("キーを消す", "選んだキーを消します (Delete キー)")) {
+    if (ui::small_button("キーを削除", "選んだキーを削除します (Delete キー)")) {
         remove_key(g.scene, g.key_target, g.key_index);
         g.key_index = -1;
         g.view_dirty = true;
@@ -1962,7 +1961,7 @@ void draw_timeline() {
     const double fps = edit_fps();
 
     // 上の行: 再生、前・次のキー、今の時間、選んだキーの設定
-    if (ui::button(g.playing ? "止める###play" : "再生する###play",
+    if (ui::button(g.playing ? "停止###play" : "再生###play",
                    "エディタの中だけで再生します (スペースキー)。止めた所へ本体のカーソルを合わせます")) {
         if (g.playing) {
             stop_playback();
@@ -2084,7 +2083,7 @@ void draw_timeline() {
             if (ImGui::IsItemHovered() && !selected) col = ui::color::text;
             ui::draw_diamond(rdl, c, ui::px(ui::kTimelineKeyRadius), col, true);
             if (selected) ui::draw_diamond(rdl, c, ui::px(ui::kTimelineKeyRing), ui::color::accent, false);
-            ImGui::SetItemTooltip("%.2f 秒 (ドラッグで動かす・右クリックで動き方を選ぶ)", tr.keys[k].t);
+            ImGui::SetItemTooltip("%.2f 秒 (ドラッグで移動・右クリックでイージング)", tr.keys[k].t);
             // ドラッグで時間を動かす (動かしている間はキーの番号が変わるので、下でまとめて扱う)
             if (ImGui::IsItemActive() && !g.key_dragging && ImGui::IsMouseDragging(ImGuiMouseButton_Left, ui::px(ui::kDragThreshold))) {
                 g.key_target = tr.target;
@@ -2092,7 +2091,7 @@ void draw_timeline() {
                 g.key_dragging = true;
             }
             if (ui::begin_menu("##keymenu")) {
-                ui::note_inline("このキーから次のキーまでの動き方");
+                ui::note_inline("このキーから次のキーまでのイージング");
                 if (!changed_keys && ease_menu_items(tr.keys[k].ease)) {
                     if (has_curve_shape(tr.keys[k].ease)) {
                         g.key_target = tr.target;
@@ -2103,7 +2102,7 @@ void draw_timeline() {
                     g.pending_commit = true;
                 }
                 ImGui::Separator();
-                if (ui::menu_item("キーを消す")) {
+                if (ui::menu_item("キーを削除")) {
                     remove_key(g.scene, tr.target, static_cast<int>(k));
                     g.key_index = -1;
                     g.view_dirty = true;
@@ -2335,7 +2334,7 @@ void draw_curve_editor() {
     }
     bool changed = false;
     if (!g.curve_anim.empty()) {
-        ui::note_inline("文字アニメ (登場・退場) の動き方");
+        ui::note_inline("文字アニメ (登場・退場) のイージング");
     } else {
         ui::note_inline("%s のキー", cached_label(g.key_target).c_str());
     }
@@ -2353,7 +2352,7 @@ void draw_curve_editor() {
         changed = true;
     }
     if (k.ease == Ease::Bezier) {
-        if (ui::button("中継点を足す", "いちばん広い区間の真ん中に点を足します")) {
+        if (ui::button("中継点を追加", "いちばん広い区間の真ん中に点を追加します")) {
             // いちばん広い区間の真ん中に
             float best_lo = 0.0f, best_w = -1.0f, prev = 0.0f;
             for (std::size_t i = 0; i <= k.curve.size(); ++i) {
@@ -2368,26 +2367,26 @@ void draw_curve_editor() {
             changed = true;
         }
         ImGui::SameLine();
-        if (ui::button("直線に戻す")) {
+        if (ui::button("直線")) {
             k.curve.clear();
             k.bezier = {1.0f / 3.0f, 1.0f / 3.0f, 2.0f / 3.0f, 2.0f / 3.0f};
             changed = true;
         }
         ImGui::SameLine();
-        if (ui::button("なめらかにする", "ゆっくり始まり、ゆっくり止まる形にします")) {
+        if (ui::button("なめらか", "ゆっくり始まり、ゆっくり止まる形にします")) {
             k.curve.clear();
             k.bezier = {0.25f, 0.1f, 0.25f, 1.0f};
             changed = true;
         }
         ui::note("点をドラッグ / ダブルクリックで中継点を足す / 中継点を右クリックでハンドル分離・削除");
     } else if (k.ease == Ease::Elastic) {
-        if (ui::button("初めの形に戻す")) {
+        if (ui::button("リセット")) {
             k.elastic = ElasticShape{};
             changed = true;
         }
         ui::note("つまみ: 左右 = 揺れの速さ、上下 = 揺れの減り方 (下ほど長く揺れる)。横線: 最初の山の高さ");
     } else {
-        if (ui::button("初めの形に戻す")) {
+        if (ui::button("リセット")) {
             k.bounce = BounceShape{};
             changed = true;
         }
@@ -2420,7 +2419,7 @@ void draw_curve_editor() {
     }
     if (g.curve_zoomed) {
         ImGui::SameLine();
-        if (ui::small_button("全体を表示する")) g.curve_zoomed = false;
+        if (ui::small_button("全体を表示")) g.curve_zoomed = false;
     }
     ui::note("Ctrl + ホイール: 拡大縮小 / 中ドラッグ: 移動 / Shift: 縦か横だけ / Alt: グリッドに合わせる");
 
@@ -2600,12 +2599,12 @@ void draw_curve_editor() {
     if (ui::begin_menu("##curvemenu")) {
         if (k.ease == Ease::Bezier && menu_point >= 0 && menu_point < static_cast<int>(k.curve.size())) {
             CurvePoint& p = k.curve[static_cast<std::size_t>(menu_point)];
-            if (ui::menu_item(p.split ? "ハンドルを連動させる" : "ハンドルを分離する")) {
+            if (ui::menu_item(p.split ? "ハンドルを連動" : "ハンドルを分離")) {
                 p.split = !p.split;
                 if (!p.split) mirror_handle(p, true);
                 changed = true;
             }
-            if (ui::menu_item("中継点を消す")) {
+            if (ui::menu_item("中継点を削除")) {
                 k.curve.erase(k.curve.begin() + menu_point);
                 changed = true;
             }
