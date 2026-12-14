@@ -32,6 +32,7 @@
 #include "scene3d/arrange.hpp"
 #include "scene3d/frame.hpp"
 #include "scene3d/gizmo.hpp"
+#include "scene3d/hierarchy.hpp"
 #include "scene3d/history.hpp"
 #include "scene3d/keyframe_edit.hpp"
 #include "scene3d/number_input.hpp"
@@ -183,6 +184,7 @@ struct Editor {
     std::string sel_id;  // sel == Object のときのオブジェクトの id
     // 選んでいるオブジェクト (Ctrl / Shift + クリックで複数。ダイアログの文字は _text)。最後に選んだもの = sel
     std::vector<std::string> picked;
+    std::unordered_set<std::string> collapsed;  // 一覧で閉じている親 (このセッションの間だけ覚える)
     bool outliner_focused = false;  // 一覧にキーボードが向いている (Delete で消す)
     bool view_focused = false;      // 視点にキーボードが向いている
     BasicShapeKind tool_shape = BasicShapeKind::Box;  // 一覧の上の図形のアイコンで追加する図形 (右クリックで選ぶ)
@@ -200,6 +202,8 @@ struct Editor {
         text3d::Mat3 parent;
     };
     std::vector<GizmoMember> gizmo_group;
+    // ギズモの持ち主を直接動かす。一緒に選んだ親の子なら false (親と一緒に動くので、直接動かすと 2 回動く)
+    bool gizmo_lead_moves = true;
     std::string gizmo_typed;     // ドラッグ中に打った数値
     SnapResult gizmo_hit;        // 吸い付いた所 (視点に印を出す)
     // スナップ・吸着 (エディタだけの設定。このセッションの間だけ覚える)
@@ -1267,28 +1271,34 @@ void toggle_pick(const std::string& id) {
     make_active(ids.back());
 }
 
-// Shift + クリック (一覧): 最後に選んだものから id までの行をまとめて選ぶ
+// 一覧の行 (親の下に子。閉じた親の子は出さない)
+std::vector<TreeRow> outliner_rows() {
+    return tree_rows(g.eval, [](const std::string& id) { return g.collapsed.count(id) > 0; });
+}
+
+// Shift + クリック (一覧): 最後に選んだものから id までの行 (一覧に見えている並び) をまとめて選ぶ
 void range_pick(const std::string& id) {
     const std::vector<std::string> ids = picked_ids();
     if (ids.empty()) {
         select_object(id);
         return;
     }
-    const std::vector<Object>& objs = g.eval.objects;
+    const std::vector<TreeRow> rows = outliner_rows();
     const auto index = [&](const std::string& x) {
-        for (std::size_t i = 0; i < objs.size(); ++i) {
-            if (objs[i].id == x) return i;
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            if (g.eval.objects[rows[i].index].id == x) return i;
         }
-        return objs.size();
+        return rows.size();
     };
     const std::size_t a = index(ids.back()), b = index(id);
-    if (a >= objs.size() || b >= objs.size()) {
+    if (a >= rows.size() || b >= rows.size()) {
         select_object(id);
         return;
     }
     g.picked.clear();
     for (std::size_t i = std::min(a, b); i <= std::max(a, b); ++i) {
-        if (objs[i].id != id) g.picked.push_back(objs[i].id);
+        const std::string& x = g.eval.objects[rows[i].index].id;
+        if (x != id) g.picked.push_back(x);
     }
     g.picked.push_back(id);
     make_active(id);
@@ -1362,7 +1372,8 @@ void select_added(const std::vector<std::string>& added) {
 }
 
 void duplicate_later() {
-    const std::vector<std::string> ids = picked_shapes();
+    // 親と子を一緒に選んでいたら親だけ (子は親と一緒に複製される)
+    const std::vector<std::string> ids = topmost(g.scene, picked_shapes());
     if (ids.empty()) return;
     later([ids] {
         std::vector<std::string> added;
@@ -1377,8 +1388,10 @@ void duplicate_later() {
 }
 
 void copy_selection() {
-    const std::vector<std::string> ids = picked_shapes();
-    if (ids.empty()) return;
+    // グループ・親は中身 (子孫) も一緒に。ダイアログの文字はコピーに入らない
+    const std::vector<std::string> top = topmost(g.scene, picked_shapes());
+    if (top.empty()) return;
+    const std::vector<std::string> ids = with_descendants(g.scene, top);
     ImGui::SetClipboardText(copy_objects(g.scene, ids).c_str());
 }
 
@@ -1396,24 +1409,186 @@ void paste_later() {
     });
 }
 
-void delete_later() {
+//---------------------------------------------------------------------
+//	親子・グループ (S4-4)
+//---------------------------------------------------------------------
+// 親子を変える操作 (op が変えたら true)。見た目の場所を保つよう位置・回転・拡大率を直す (core hierarchy)。
+// ダイアログの文字の位置・回転・拡大率はダイアログの値なので、操作の前にシーンへ入れておき、変わった分を
+// シーンデータと同じ操作でダイアログの「文字の配置」へ書く (本体の Undo 1 回で両方戻る)
+bool hierarchy_op(const std::function<bool(Scene&)>& op) {
+    Scene s = g.scene;
+    const auto text_of = [](Scene& sc) -> Object* {
+        for (Object& o : sc.objects) {
+            if (o.id == kTextObjectId) return &o;
+        }
+        return nullptr;
+    };
+    Object* text = text_of(s);
+    // ダイアログの位置が今のピボットのものなら (ピボットを変えて確定前でなければ)、ダイアログの値で直せる
+    const bool text_live = text && g.has_look && same_vec3(text->transform.pivot, g.text_pivot_host);
+    if (text_live) {
+        text->transform.position = g.look.transform.position;
+        text->transform.rotation = g.look.transform.rotation;
+        text->transform.scale = g.look.transform.scale;
+    }
+    if (!op(s)) return false;
+    if (text_live) {
+        if (Object* t = text_of(s)) {
+            Transform& look = g.look.transform;
+            const Vec3 sv = t->transform.scale;
+            const float sc = (sv.x + sv.y + sv.z) / 3.0f;  // ダイアログの拡大率は 1 つ (親の拡大率が軸ごとに違えば平均)
+            unsigned mask = 0;
+            if (!same_vec3(t->transform.position, look.position)) mask |= kPlacePosition;
+            if (!same_vec3(t->transform.rotation, look.rotation)) mask |= kPlaceRotation;
+            if (sc != look.scale.x || sv.x != sv.y || sv.y != sv.z) mask |= kPlaceScale;
+            look.position = t->transform.position;
+            look.rotation = t->transform.rotation;
+            look.scale = {sc, sc, sc};
+            g.pending_place |= mask;
+            // シーンデータのダイアログの文字には位置・回転・拡大率を持たない (ピボットだけ)
+            t->transform.position = {0.0f, 0.0f, 0.0f};
+            t->transform.rotation = {0.0f, 0.0f, 0.0f};
+            t->transform.scale = {1.0f, 1.0f, 1.0f};
+        }
+    }
+    g.scene = std::move(s);
+    structure_changed();
+    return true;
+}
+
+// 選んでいるもののうちロックしていないもの (親のロックも見る)。ロック中のものがあれば locked = true
+std::vector<std::string> picked_unlocked(bool* locked = nullptr) {
     std::vector<std::string> ids;
-    bool locked = false;
     for (const std::string& id : picked_ids()) {
-        const Object* o = find_object(g.scene, id);
+        const Object* o = find_object(g.eval, id);
         if (!o) continue;
-        if (o->locked) {
-            locked = true;
+        if (is_locked(g.eval, *o)) {
+            if (locked) *locked = true;
         } else {
             ids.push_back(id);
         }
     }
+    return ids;
+}
+
+// ids (ドラッグで運んだもの・選んでいるもの) の親を parent にする。見た目の場所は変えない
+void set_parent_later(std::vector<std::string> ids, std::string parent) {
+    later([ids = std::move(ids), parent = std::move(parent)] {
+        bool refused = false;
+        const bool changed = hierarchy_op([&](Scene& s) {
+            bool any = false;
+            for (const std::string& id : topmost(s, ids)) {
+                const Object* o = find_object(s, id);
+                if (!o || o->parent == parent) continue;
+                if (is_locked(s, *o) || !can_set_parent(s, id, parent)) {
+                    refused = true;
+                    continue;
+                }
+                any |= set_parent_keep_world(s, id, parent, g.time, host_controls());
+            }
+            return any;
+        });
+        if (refused) {
+            g.status = L"ロック中のもの・自分の中 (子や孫) には移せません";
+        } else if (changed) {
+            g.status.clear();
+        }
+        if (changed && !parent.empty()) g.collapsed.erase(parent);  // 入れた先を開いて見せる
+    });
+}
+
+// 吸着・整列で使う形の外接直方体とワールド行列 (グループは中身全体。形の無いものはピボットの点)
+Body body_of(const Scene& scene, const Object& o);
+
+// Ctrl+G: 選んでいるものを新しいグループにまとめる。原点は中身の外接直方体の中心
+void group_later() {
+    bool locked = false;
+    const std::vector<std::string> ids = picked_unlocked(&locked);
+    if (locked) g.status = L"ロック中のものはグループにまとめられません";
+    if (ids.empty()) return;
+    later([ids] {
+        hierarchy_op([&](Scene& s) {
+            const std::vector<std::string> top = topmost(s, ids);
+            if (top.empty()) return false;
+            // 中身の外接直方体 (ワールド) の中心。ダイアログの文字は描くシーン (g.shown) の値で
+            std::optional<text3d::Bounds> box;
+            for (const std::string& id : top) {
+                const Object* o = find_object(g.shown, id);
+                if (!o) continue;
+                const text3d::Bounds b = world_bounds(body_of(g.shown, *o));
+                if (!box) {
+                    box = b;
+                } else {
+                    box->min = {std::min(box->min.x, b.min.x), std::min(box->min.y, b.min.y), std::min(box->min.z, b.min.z)};
+                    box->max = {std::max(box->max.x, b.max.x), std::max(box->max.y, b.max.y), std::max(box->max.z, b.max.z)};
+                }
+            }
+            const Vec3 center = box ? (box->min + box->max) * 0.5f : Vec3{0.0f, 0.0f, 0.0f};
+            const std::string gid = group_objects(s, top, center, g.time, host_controls());
+            if (gid.empty()) return false;
+            select_object(gid);
+            return true;
+        });
+    });
+}
+
+// Ctrl+Shift+G: 選んでいるグループを解除する (中身はグループの親へ。見た目は変わらない)。中身を選ぶ
+void ungroup_later() {
+    std::vector<std::string> groups;
+    for (const std::string& id : picked_unlocked()) {
+        const Object* o = find_object(g.eval, id);
+        if (o && is_group(*o)) groups.push_back(id);
+    }
+    if (groups.empty()) return;
+    later([groups] {
+        std::vector<std::string> contents;
+        hierarchy_op([&](Scene& s) {
+            for (const std::string& id : groups) {
+                for (std::string& c : ungroup(s, id, g.time, host_controls())) contents.push_back(std::move(c));
+            }
+            return true;
+        });
+        if (!contents.empty()) {
+            select_added(contents);
+        } else {
+            g.sel = Selection::None;
+            g.sel_id.clear();
+            g.picked.clear();
+        }
+    });
+}
+
+// 空のグループを足す (選んでいるものがあれば、その中身にはせず一番上に)
+void add_group_later() {
+    later([] {
+        select_object(add_group(g.scene));
+        structure_changed();
+    });
+}
+
+void delete_later() {
+    bool locked = false;
+    const std::vector<std::string> ids = picked_unlocked(&locked);
     if (locked) g.status = L"ロック中のオブジェクトは削除できません (一覧でロック解除してください)";
     if (ids.empty()) return;
     later([ids] {
-        bool any = false;
-        for (const std::string& id : ids) any |= delete_object(g.scene, id);
-        if (!any) return;
+        const bool changed = hierarchy_op([&](Scene& s) {
+            // グループは中身も消す (ロック中の中身は残す)。ほかの親を消したときの子は残し、上の親へ移す
+            std::vector<std::string> doomed;
+            for (const std::string& id : ids) {
+                const Object* o = find_object(s, id);
+                if (!o) continue;
+                const std::string one[1] = {id};
+                for (const std::string& d : is_group(*o) ? with_descendants(s, one) : std::vector<std::string>{id}) {
+                    const Object* x = find_object(s, d);
+                    if (x && (d == id || !x->locked) && std::find(doomed.begin(), doomed.end(), d) == doomed.end()) {
+                        doomed.push_back(d);
+                    }
+                }
+            }
+            return delete_keep_children(s, doomed, g.time, host_controls()) > 0;
+        });
+        if (!changed) return;
         std::erase_if(g.picked, [&](const std::string& id) { return !find_object(g.scene, id); });
         const bool active_gone = (g.sel == Selection::Object && !find_object(g.scene, g.sel_id)) ||
                                  ((g.sel == Selection::Text || g.sel == Selection::TextAnim) &&
@@ -1427,7 +1602,6 @@ void delete_later() {
                 g.picked.clear();
             }
         }
-        structure_changed();
     });
 }
 
@@ -1435,28 +1609,86 @@ void delete_later() {
 void add_object_menu();
 
 void object_menu() {
-    const std::vector<std::string> ids = picked_ids();
     const bool shapes = !picked_shapes().empty();
     const char* text_help = "3Dテキスト (ダイアログの文字) は 1 つだけなので複製・コピーできません";
     add_object_menu();
     if (ui::command("複製", "Ctrl+D", shapes ? nullptr : text_help, shapes)) duplicate_later();
     if (ui::command("コピー", "Ctrl+C", shapes ? nullptr : text_help, shapes)) copy_selection();
     if (ui::command("貼り付け", "Ctrl+V", "コピーしたオブジェクトを追加します (別の 3Dシーンからも貼れます)")) paste_later();
-    bool deletable = false;
-    for (const std::string& id : ids) {
-        const Object* o = find_object(g.scene, id);
-        deletable |= o && !o->locked;
+    const std::vector<std::string> free = picked_unlocked();
+    bool has_group = false, has_parent = false;
+    for (const std::string& id : free) {
+        const Object* o = find_object(g.eval, id);
+        has_group |= o && is_group(*o);
+        has_parent |= o && !o->parent.empty();
     }
-    if (ui::command("削除", "Delete", deletable ? nullptr : "ロック中は削除できません", deletable)) delete_later();
+    const char* locked_help = "ロック中は変更できません";
+    if (ui::command("グループ化", "Ctrl+G", free.empty() ? locked_help : "選んだものを 1 つのグループにまとめます (見た目は変わりません)",
+                    !free.empty())) {
+        group_later();
+    }
+    if (ui::command("グループ解除", "Ctrl+Shift+G",
+                    has_group ? "中身をグループの外へ出し、グループを消します (見た目は変わりません)" : "グループを選んでいません",
+                    has_group)) {
+        ungroup_later();
+    }
+    if (ui::command("親子を解除", nullptr, has_parent ? "親から外して一番上へ (見た目は変わりません)" : "親のあるものを選んでいません",
+                    has_parent)) {
+        set_parent_later(free, "");
+    }
+    if (ui::command("削除", "Delete", free.empty() ? "ロック中は削除できません" : "グループは中身も削除します", !free.empty())) {
+        delete_later();
+    }
 }
 
-// 一覧の 1 行: 名前・表示・ロック
-void object_row(Object& o, float right) {
+// 一覧に出す名前
+const char* object_label(const Object& o) {
+    if (!o.name.empty()) return o.name.c_str();
+    if (o.id == kTextObjectId) return "3Dテキスト";
+    return is_group(o) ? "グループ" : "(名前なし)";
+}
+
+// 一覧のドラッグで運ぶもの (id を改行でつなぐ)
+constexpr char kDragObjects[] = "scene3d_objects";
+
+std::vector<std::string> split_ids(const std::string& s) {
+    std::vector<std::string> out;
+    std::size_t from = 0;
+    while (from <= s.size()) {
+        const std::size_t to = s.find('\n', from);
+        std::string id = s.substr(from, to == std::string::npos ? std::string::npos : to - from);
+        if (!id.empty()) out.push_back(std::move(id));
+        if (to == std::string::npos) break;
+        from = to + 1;
+    }
+    return out;
+}
+
+// 一覧の 1 行: 開く・閉じる・名前・表示・ロック。行をドラッグして別の行に落とすと、その子にする
+void object_row(Object& o, float right, const TreeRow& row) {
     ImGui::PushID(o.id.c_str());
-    const bool text = o.id == kTextObjectId;
     const bool selected = is_picked(o.id);
-    const char* name = !o.name.empty() ? o.name.c_str() : text ? "3Dテキスト" : "(名前なし)";
+    const char* name = object_label(o);
+    const bool open = g.collapsed.count(o.id) == 0;
+    if (ui::tree_toggle("##open", open, row.has_children)) {
+        if (open) {
+            g.collapsed.insert(o.id);
+        } else {
+            g.collapsed.erase(o.id);
+        }
+    }
     if (ui::list_item(name, selected, right)) click_select(o.id, true);
+    {
+        // 選んでいる行なら選んでいるもの全部を運ぶ
+        const std::vector<std::string> ids = selected ? picked_ids() : std::vector<std::string>{o.id};
+        std::string payload;
+        for (const std::string& id : ids) payload += (payload.empty() ? "" : "\n") + id;
+        char label[64];
+        if (ids.size() > 1) std::snprintf(label, sizeof(label), "%zu 個", ids.size());
+        ui::drag_source(kDragObjects, payload, ids.size() > 1 ? label : name);
+        std::string dropped;
+        if (ui::drop_target(kDragObjects, &dropped)) set_parent_later(split_ids(dropped), o.id);
+    }
     if (ui::begin_item_menu("##menu")) {
         if (!selected) select_object(o.id);  // 選んでいない行なら、その行だけを選ぶ
         object_menu();
@@ -1509,6 +1741,7 @@ void add_object_menu() {
     }
     const bool has_text = find_object(g.scene, kTextObjectId) != nullptr;
     if (ui::command("3Dテキスト", nullptr, has_text ? kTextAddedHelp : kTextAddHelp, !has_text)) add_text_later();
+    if (ui::command("グループ", nullptr, "空のグループ (形の無い親)。一覧で中へドラッグしたものが一緒に動きます")) add_group_later();
     ui::end_submenu();
 }
 
@@ -1554,14 +1787,19 @@ void draw_outliner() {
     if (ui::section("オブジェクト")) {
         const float right = (ui::icon_width() + ui::px(ui::space::xs)) * 2.0f;
         if (g.eval.objects.empty()) ui::note("右クリック → オブジェクトを追加、または上のアイコンで追加");
-        for (Object& o : g.eval.objects) {
-            object_row(o, right);
+        for (const TreeRow& row : outliner_rows()) {
+            Object& o = g.eval.objects[row.index];
+            for (int i = 0; i < row.depth; ++i) ui::begin_indent();
+            object_row(o, right, row);
             if (o.id == kTextObjectId) {
                 ui::begin_indent();
                 scene_row("文字アニメ", Selection::TextAnim);
                 ui::end_indent();
             }
+            for (int i = 0; i < row.depth; ++i) ui::end_indent();
         }
+        std::string dropped;
+        if (ui::drop_space("##drop_top", kDragObjects, "ここに置くと一番上へ", &dropped)) set_parent_later(split_ids(dropped), "");
     }
     if (ui::section("シーン")) {
         scene_row("カメラ", Selection::Camera);
@@ -1853,24 +2091,54 @@ bool vec3_row(const char* label, const char* help, Vec3* v, const ui::Num& n, Ve
     return e.changed;
 }
 
-// 「ピボットを中心へ」「ピボットを底へ」(形の外接直方体から)。set に新しいピボットを渡す
+Body body_of(const Scene& scene, const Object& o);
+
+// 形 (グループは中身全体) の外接直方体 (オブジェクトの座標)。まだ無ければ nullopt
+std::optional<text3d::Bounds> local_bounds(const std::string& id) {
+    const Object* o = find_object(g.shown, id);
+    if (!o) return std::nullopt;
+    const text3d::Bounds b = body_of(g.shown, *o).bounds;
+    if (same_vec3(b.min, b.max)) return std::nullopt;
+    return b;
+}
+
+// 「ピボットを中心へ」「ピボットを底へ」(形の外接直方体から。グループは中身全体)。set に新しいピボットを渡す
 void pivot_buttons(const std::string& id, const std::function<void(Vec3)>& set) {
-    const std::shared_ptr<const BuiltShape> shape = g.worker ? g.worker->shape(id) : nullptr;
-    const bool has_bounds = shape && shape->mesh && !shape->mesh->empty();
+    const std::optional<text3d::Bounds> bounds = local_bounds(id);
     ui::prop_row("##pivot_tools");
-    ui::begin_disabled(!has_bounds);
-    if (ui::small_button("ピボットを中心へ", "形の外接直方体の中心へ (見た目は動かない)") && has_bounds) {
-        const text3d::Bounds& b = shape->mesh->bounds;
-        set((b.min + b.max) * 0.5f);
+    ui::begin_disabled(!bounds);
+    if (ui::small_button("ピボットを中心へ", "形 (グループは中身全体) の外接直方体の中心へ (見た目は動かない)") && bounds) {
+        set((bounds->min + bounds->max) * 0.5f);
         track(true);
     }
     ImGui::SameLine();
-    if (ui::small_button("ピボットを底へ", "形の底 (Y の一番下) の真ん中へ (見た目は動かない)") && has_bounds) {
-        const text3d::Bounds& b = shape->mesh->bounds;
+    if (ui::small_button("ピボットを底へ", "形 (グループは中身全体) の底 (Y の一番下) の真ん中へ (見た目は動かない)") && bounds) {
+        const text3d::Bounds& b = *bounds;
         set({(b.min.x + b.max.x) * 0.5f, b.max.y, (b.min.z + b.max.z) * 0.5f});
         track(true);
     }
     ui::end_disabled();
+}
+
+// 「親」: 選ぶと親と一緒に動く (見た目の場所は変えない。位置・回転・拡大率を親の座標に直す)
+void parent_row(const std::string& id) {
+    const Object* o = find_object(g.eval, id);
+    if (!o) return;
+    const Object* p = o->parent.empty() ? nullptr : find_object(g.eval, o->parent);
+    ui::prop_row("親", "親と一緒に動きます。位置・回転・拡大率は親の座標になります (変えても見た目の場所は動きません)");
+    if (!ui::begin_combo("##parent", p ? object_label(*p) : "なし")) return;
+    if (ui::menu_item("なし", "一番上へ", !p) && p) set_parent_later({id}, "");
+    for (const TreeRow& row : tree_rows(g.eval)) {  // 開いたときだけ作る
+        const Object& c = g.eval.objects[row.index];
+        if (!can_set_parent(g.eval, id, c.id)) continue;  // 自分と自分の中 (子・孫) は選べない
+        std::string label;
+        for (int i = 0; i < row.depth; ++i) label += "　";  // 一覧と同じ字下げ
+        label += object_label(c);
+        ImGui::PushID(c.id.c_str());
+        if (ui::menu_item(label.c_str(), nullptr, p == &c) && p != &c) set_parent_later({id}, c.id);
+        ImGui::PopID();
+    }
+    ui::end_combo();
 }
 
 void draw_text_inspector() {
@@ -1884,10 +2152,12 @@ void draw_text_inspector() {
         return;
     }
     const Object* text_obj = find_object(g.eval, kTextObjectId);
-    const bool locked = text_obj && text_obj->locked;
+    const bool locked = text_obj && is_locked(g.eval, *text_obj);
     if (locked) ui::note("ロック中 (一覧でロック解除すると変更できます)");
     if (ui::section("配置")) {
         ui::begin_disabled(locked);
+        // ダイアログの「文字の配置」は親の座標 (親を変えると、見た目の場所を保つようダイアログの値も書き換える)
+        parent_row(kTextObjectId);
         draw_dialog_items(true);
         ui::end_disabled();
         Object* slot = eval_object(kTextObjectId);
@@ -2675,19 +2945,29 @@ void draw_object_inspector() {
         ui::note("選択中のオブジェクトはありません");
         return;
     }
+    const bool locked = is_locked(g.eval, *o);
     if (ui::section("オブジェクト")) {
-        ui::begin_disabled(o->locked);
+        ui::begin_disabled(locked);
         text_row("名前", "一覧に出る名前", &o->name);
+        parent_row(o->id);
         ui::end_disabled();
-        check("表示", "オフにすると視点にも本体にも出しません", &o->visible);
-        check("ロック", "エディタで変更できなくします (見た目は変わりません)", &o->locked);
+        check("表示", is_group(*o) ? "オフにすると中身も視点・本体に出しません" : "オフにすると視点にも本体にも出しません",
+              &o->visible);
+        check("ロック", is_group(*o) ? "中身ごとエディタで変更できなくします (見た目は変わりません)"
+                                     : "エディタで変更できなくします (見た目は変わりません)",
+              &o->locked);
     }
-    if (o->locked) ui::note("ロック中 (「ロック」を外すと変更できます)");
-    ui::begin_disabled(o->locked);
+    if (o->locked) {
+        ui::note("ロック中 (「ロック」を外すと変更できます)");
+    } else if (locked) {
+        ui::note("親がロック中 (親のロックを外すと変更できます)");
+    }
+    if (is_group(*o)) ui::note("グループ: 動かすと中身が一緒に動きます。一覧で行をこの行へドラッグすると中に入ります。");
+    ui::begin_disabled(locked);
     if (ui::section("位置・回転・大きさ")) {
         const std::string& id = o->id;
-        vec3_key("位置", "オブジェクトの中心の場所 (X 右・Y 下・Z 奥)", &o->transform.position, {1.0f, 0.0f, 0.0f, "%.1f"},
-                 Vec3{0.0f, 0.0f, 0.0f}, id + ".position");
+        vec3_key("位置", "ピボットの置き場所 (親の座標。親が無ければ X 右・Y 下・Z 奥)", &o->transform.position,
+                 {1.0f, 0.0f, 0.0f, "%.1f"}, Vec3{0.0f, 0.0f, 0.0f}, id + ".position");
         vec3_key("回転", "X → Y → Z の順に回す角度", &o->transform.rotation, {0.5f, 0.0f, 0.0f, "%.1f", "°"},
                  Vec3{0.0f, 0.0f, 0.0f}, id + ".rotation");
         vec3_key("拡大率", "X・Y・Z の向きごとの大きさの倍率", &o->transform.scale, percent(0.5f, 0.0f, 100000.0f),
@@ -2723,14 +3003,15 @@ struct AlignItem {
 
 std::vector<AlignItem> align_items() {
     std::vector<AlignItem> items;
-    for (const std::string& id : picked_ids()) {
+    // 親と子を一緒に選んでいたら親だけ (子は親と一緒に動く)
+    for (const std::string& id : topmost(g.eval, picked_ids())) {
         const bool text = id == kTextObjectId;
         if (text && !g.has_look) continue;
         const Scene& sc = text ? g.shown : g.eval;
         const Object* o = find_object(sc, id);
         const Object* slot = find_object(g.eval, id);
         if (!o || !slot) continue;
-        bool movable = !slot->locked;
+        bool movable = !is_locked(g.eval, *slot);
         if (text) movable = movable && (g.text_moving & kPlacePosition) == 0 && same_vec3(o->transform.pivot, g.text_pivot_host);
         items.push_back({id, text, body_of(sc, *o), parent_linear(sc, *o), movable});
     }
@@ -2892,7 +3173,11 @@ void pick_in_view(float x, float y, ImVec2 size) {
             keep.push_back(shape);
             return shape->mesh.get();
         });
-    if (!id.empty()) click_select(id, false);
+    if (id.empty()) return;
+    // グループの中身は一番外のグループを選ぶ (ダブルクリックで 1 つ中へ)
+    const bool deeper = ImGui::GetIO().MouseClickedLastCount[ImGuiMouseButton_Left] >= 2;
+    const std::string active = g.sel == Selection::Text ? std::string(kTextObjectId) : g.sel == Selection::Object ? g.sel_id : std::string();
+    click_select(click_target(g.shown, id, active, deeper), false);
 }
 
 // 選んでいるオブジェクトを囲む立体の枠 (形の外接直方体の 12 本の辺)。最後に選んだものは太く
@@ -2905,9 +3190,9 @@ void draw_selection_box(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
     for (const std::string& id : ids) {
         const Object* o = find_object(g.shown, id);
         if (!o || !is_visible(g.shown, *o)) continue;
-        const std::shared_ptr<const BuiltShape> shape = g.worker->shape(id);
-        if (!shape || !shape->mesh || shape->mesh->empty()) continue;
-        const auto edges = bounds_edges(world_matrix(g.shown, *o), shape->mesh->bounds, cam, size.x, size.y);
+        const Body body = body_of(g.shown, *o);  // グループは中身全体を囲む
+        if (same_vec3(body.bounds.min, body.bounds.max)) continue;
+        const auto edges = bounds_edges(body.world, body.bounds, cam, size.x, size.y);
         const float w = ui::px(id == ids.back() && ids.size() > 1 ? ui::kLineBold : ui::kLine);
         for (const ScreenEdge& e : edges) {
             if (!e.visible) continue;
@@ -2917,10 +3202,22 @@ void draw_selection_box(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
     dl->PopClipRect();
 }
 
-// 吸着・整列で使う形の外接直方体とワールド行列 (形がまだ無いものはピボットの点)
+// 吸着・整列・選んだものの枠で使う形の外接直方体とワールド行列。グループは中身全体 (見えるもの)、
+// 形がまだ無いものはピボットの点
 Body body_of(const Scene& scene, const Object& o) {
     Body b;
     b.world = world_matrix(scene, o);
+    if (is_group(o)) {
+        std::vector<std::shared_ptr<const BuiltShape>> keep;  // 調べ終わるまで形を持っておく
+        const std::optional<text3d::Bounds> box = subtree_bounds(scene, o, [&](const Object& x) -> const text3d::Bounds* {
+            std::shared_ptr<const BuiltShape> sh = g.worker ? g.worker->shape(x.id) : nullptr;
+            if (!sh || !sh->mesh || sh->mesh->empty()) return nullptr;
+            keep.push_back(sh);
+            return &sh->mesh->bounds;
+        });
+        b.bounds = box ? *box : text3d::Bounds{o.transform.pivot, o.transform.pivot};
+        return b;
+    }
     const std::shared_ptr<const BuiltShape> shape = g.worker ? g.worker->shape(o.id) : nullptr;
     if (shape && shape->mesh && !shape->mesh->empty()) {
         b.bounds = shape->mesh->bounds;
@@ -2944,13 +3241,13 @@ struct GizmoTarget {
 GizmoTarget gizmo_target_of(const std::string& id) {
     if (id == kTextObjectId) {
         const Object* slot = find_object(g.eval, kTextObjectId);
-        if (!slot || slot->locked || !g.has_look) return {};
+        if (!slot || is_locked(g.eval, *slot) || !g.has_look) return {};
         const Object* shown = find_object(g.shown, kTextObjectId);
         if (!shown || !is_visible(g.shown, *shown)) return {};
         return {&g.shown, shown, true};
     }
     const Object* o = eval_object(id);
-    if (!o || o->locked || !is_visible(g.eval, *o)) return {};
+    if (!o || is_locked(g.eval, *o) || !is_visible(g.eval, *o)) return {};
     return {&g.eval, o, false};
 }
 
@@ -3016,7 +3313,12 @@ Object* gizmo_object(const std::string& id) { return id == kTextObjectId ? shown
 // 複数選んでいるとき、一緒に動かすほかのオブジェクトを覚える (ロック中・非表示・動かせない文字は動かさない)
 void begin_gizmo_group() {
     g.gizmo_group.clear();
-    for (const std::string& id : picked_ids()) {
+    // 親と子を一緒に選んでいたら親だけを動かす (子は親と一緒に動く)。ギズモの持ち主が選んだ親の子なら、
+    // 持ち主は直接動かさない (持ち主の動きの量で親を動かす)
+    const std::vector<std::string> top = topmost(g.eval, picked_ids());
+    g.gizmo_lead_moves = std::find(top.begin(), top.end(), g.gizmo_id) != top.end() ||
+                         !find_object(g.eval, g.gizmo_id);
+    for (const std::string& id : top) {
         if (id == g.gizmo_id) continue;
         const GizmoTarget t = gizmo_target_of(id);
         if (!t) continue;
@@ -3055,8 +3357,13 @@ Transform snap_move(const Scene& scene, const Object& o, Transform t, ImVec2 siz
     moved.transform = t;
     const Body mb = body_of(scene, moved);
     std::vector<Body> others;
+    // 動いているもの (選んでいるもの・その中身) とグループ (中身の枠と重なる) には吸い付かない
+    const auto moving = [&](const Object& x) {
+        if (x.id == o.id || is_picked(x.id) || is_ancestor(g.shown, o.id, x.id)) return true;
+        return std::any_of(g.picked.begin(), g.picked.end(), [&](const std::string& p) { return is_ancestor(g.shown, p, x.id); });
+    };
     for (const Object& x : g.shown.objects) {
-        if (x.id == o.id || is_picked(x.id) || !is_visible(g.shown, x)) continue;
+        if (is_group(x) || moving(x) || !is_visible(g.shown, x)) continue;
         others.push_back(body_of(g.shown, x));
     }
     const GizmoFrame& f = g.gizmo_drag.frame;
@@ -3175,7 +3482,7 @@ void handle_gizmo(ImVec2 size, const GizmoFrame& frame, const GizmoTarget& targe
                 t = snap_move(text ? g.shown : g.eval, *o, t, size, mouse);
             }
         }
-        set_gizmo_transform(*o, t, text);
+        if (g.gizmo_lead_moves) set_gizmo_transform(*o, t, text);
         for (const Editor::GizmoMember& m : g.gizmo_group) {
             if (Object* mo = gizmo_object(m.id)) {
                 set_gizmo_transform(*mo, follow_gizmo(g.gizmo_drag, t, m.start, m.parent), m.id == kTextObjectId);
@@ -4390,6 +4697,8 @@ void draw_ui() {
             if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_C)) copy_selection();
             if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_V)) paste_later();
             if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_A)) select_all();
+            if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_G)) group_later();
+            if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_G)) ungroup_later();
             if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) delete_later();
             if (!ImGui::GetIO().KeyCtrl) {
                 if (ImGui::IsKeyPressed(ImGuiKey_W, false)) g.gizmo_mode = GizmoMode::Move;

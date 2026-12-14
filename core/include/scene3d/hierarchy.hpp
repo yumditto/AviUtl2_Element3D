@@ -69,7 +69,7 @@ bool set_parent_keep_world(Scene& scene, std::string_view id, std::string_view p
 std::string add_group(Scene& scene);
 
 // ids (topmost にしたもの) を新しいグループにまとめる。グループは中身の共通の親の下 (親が違えば一番上) に置き、
-// 原点 (位置・ピボットの置き場所) は center (グループの親の座標)。中身の見た目の場所は変えない。
+// 原点 (位置・ピボットの置き場所) はワールドの center (time の時点。グループの親の座標に直して持つ)。中身の見た目の場所は変えない。
 // グループの id (まとめられなければ空)
 std::string group_objects(Scene& scene, std::span<const std::string> ids, text3d::Vec3 center, double time,
                           std::span<const float> controls = {});

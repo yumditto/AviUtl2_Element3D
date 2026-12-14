@@ -447,6 +447,67 @@ bool list_item(const char* label, bool selected, float right_space) {
 void begin_indent() { ImGui::Indent(); }
 void end_indent() { ImGui::Unindent(); }
 
+bool tree_toggle(const char* id, bool open, bool has_children) {
+    const float w = icon_width();
+    bool pressed = false;
+    if (has_children) {
+        pressed = ImGui::InvisibleButton(id, ImVec2(w, ImGui::GetTextLineHeight()));
+        help(open ? "閉じる" : "開く");
+        const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+        const ImVec2 c((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f);
+        const float r = std::min(px(kIconSize), w) * 0.25f;
+        const ImU32 col = ImGui::IsItemHovered() ? color::text : color::text_weak;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        if (open) {
+            dl->AddTriangleFilled(ImVec2(c.x - r, c.y - r * 0.5f), ImVec2(c.x + r, c.y - r * 0.5f), ImVec2(c.x, c.y + r * 0.7f), col);
+        } else {
+            dl->AddTriangleFilled(ImVec2(c.x - r * 0.5f, c.y - r), ImVec2(c.x - r * 0.5f, c.y + r), ImVec2(c.x + r * 0.7f, c.y), col);
+        }
+    } else {
+        ImGui::Dummy(ImVec2(w, ImGui::GetTextLineHeight()));
+    }
+    ImGui::SameLine(0.0f, px(space::xs));
+    return pressed;
+}
+
+void drag_source(const char* type, const std::string& payload, const char* label) {
+    if (!ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceNoPreviewTooltip)) return;
+    ImGui::SetDragDropPayload(type, payload.data(), payload.size());
+    // マウスの横に運んでいる物の名前
+    ImGui::SetTooltip("%s", label);
+    ImGui::EndDragDropSource();
+}
+
+namespace {
+bool accept(const char* type, std::string* payload) {
+    const ImGuiPayload* p = ImGui::AcceptDragDropPayload(type);
+    if (!p) return false;
+    if (payload) payload->assign(static_cast<const char*>(p->Data), static_cast<std::size_t>(p->DataSize));
+    return true;
+}
+}  // namespace
+
+bool drop_target(const char* type, std::string* payload) {
+    if (!ImGui::BeginDragDropTarget()) return false;
+    const bool dropped = accept(type, payload);
+    ImGui::EndDragDropTarget();
+    return dropped;
+}
+
+bool drop_space(const char* id, const char* type, const char* hint, std::string* payload) {
+    const ImGuiPayload* active = ImGui::GetDragDropPayload();
+    if (!active || !active->IsDataType(type)) return false;
+    const float w = std::max(ImGui::GetContentRegionAvail().x, px(kMinArea));
+    const float h = ImGui::GetTextLineHeight() + ImGui::GetStyle().FramePadding.y * 2.0f;
+    ImGui::InvisibleButton(id, ImVec2(w, h));
+    const ImVec2 mn = ImGui::GetItemRectMin();
+    push_note_font();
+    ImGui::GetWindowDrawList()->AddText(ImVec2(mn.x + px(space::s), mn.y + ImGui::GetStyle().FramePadding.y),
+                                        color::text_weak, hint);
+    pop_font();
+    return drop_target(type, payload);
+}
+
 float icon_width() { return ImGui::GetTextLineHeight(); }
 
 bool icon_toggle(const char* id, Icon icon, bool on, const char* help_text) {

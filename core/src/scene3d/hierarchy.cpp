@@ -451,7 +451,13 @@ std::string group_objects(Scene& scene, std::span<const std::string> ids, text3d
     g.type = ObjectType::Empty;
     g.name = "グループ";
     g.parent = parent;
-    g.transform.position = center;
+    // 原点はワールドの center (グループの親の座標に直す)
+    const D4 inv = inverse_affine(parent_world_d(evaluate(scene, time, controls), parent));
+    const double c[3] = {center.x, center.y, center.z};
+    float* pos[3] = {&g.transform.position.x, &g.transform.position.y, &g.transform.position.z};
+    for (int i = 0; i < 3; ++i) {
+        *pos[i] = tidy(static_cast<float>(inv.m[i][0] * c[0] + inv.m[i][1] * c[1] + inv.m[i][2] * c[2] + inv.m[i][3]));
+    }
     const std::string gid = g.id;
     scene.objects.insert(scene.objects.begin() + static_cast<std::ptrdiff_t>(at), std::move(g));
     for (const std::string& m : members) set_parent_keep_world(scene, m, gid, time, controls);

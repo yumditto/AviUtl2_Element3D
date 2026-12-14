@@ -198,7 +198,11 @@ TEST_CASE("グループ: まとめても解除しても見た目は変わらな�
     CHECK(is_group(go));
     CHECK(go.name == "グループ");
     CHECK(go.parent == a);  // 中身の共通の親
-    CHECK(go.transform.position.x == 10.0f);
+    // 原点はワールドの center (親 a の座標に直して持つ)
+    const text3d::Vec4 origin = world_matrix(s, go) * text3d::Vec4{0.0f, 0.0f, 0.0f, 1.0f};
+    CHECK(origin.x == doctest::Approx(10.0f).epsilon(1e-4));
+    CHECK(origin.y == doctest::Approx(20.0f).epsilon(1e-4));
+    CHECK(origin.z == doctest::Approx(30.0f).epsilon(1e-4));
     CHECK(obj(s, b).parent == g);
     CHECK(obj(s, c).parent == g);
     check_same_matrix(world_of(s, b), wb);

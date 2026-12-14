@@ -103,9 +103,18 @@ void note_inline(const char* fmt, ...) IM_FMTARGS(1);
 //---------------------------------------------------------------------
 // 一覧の 1 行。right_space: 行の右に残す幅 (後に icon_toggle を並べる分)。押されたら true
 bool list_item(const char* label, bool selected, float right_space = 0.0f);
-// 一覧の字下げ (ほかの行に属する行: 文字の下の文字アニメなど)
+// 一覧の字下げ (ほかの行に属する行: 文字の下の文字アニメ・親の下の子など)
 void begin_indent();
 void end_indent();
+// 行の左の開く・閉じる三角 (子のある行だけ描く。子の無い行も同じ幅を空けて名前の位置をそろえる)。
+// 続けて list_item を同じ行に置く。押されたら true
+bool tree_toggle(const char* id, bool open, bool has_children);
+// 直前の行をドラッグで運べるようにする。type: 運ぶ物の種類、payload: 中身 (id など)、label: ドラッグ中に出す名前
+void drag_source(const char* type, const std::string& payload, const char* label);
+// 直前の行に type の物が落とされたら true (payload に中身)。落とせる行はアクセント色の枠で示す
+bool drop_target(const char* type, std::string* payload);
+// type の物をドラッグしている間だけ出る、何も無い所へ落とすための行 (hint を薄く出す)。落とされたら true
+bool drop_space(const char* id, const char* type, const char* hint, std::string* payload);
 // 一覧の行の右に並べる小さな印
 enum class Icon {
     Visible,  // 目 (表示する・隠す)
