@@ -199,3 +199,71 @@ TEST_CASE("バウンディングボックス: 12 本の辺を画面に写し、�
     for (const ScreenEdge& e : behind) shown += e.visible ? 1 : 0;
     CHECK(shown < 12);
 }
+
+TEST_CASE("ギズモ: スナップはワールドのグリッド (始めの位置が刻みに無くても刻みに止まる)") {
+    Scene s = one_box();
+    const FrameCamera cam = make_frame_camera(active_camera(s), kW, kH, kH);
+    Object& o = s.objects[0];
+    o.transform.position = {3.0f, 7.0f, 0.0f};
+    const GizmoFrame g = make_gizmo(s, o, GizmoMode::Move, cam, kW, kH, 80.0f);
+    GizmoSnap snap;
+    snap.on = true;
+    GizmoDrag d = begin_gizmo_drag(s, o, GizmoMode::Move, GizmoHandle::X, g, g.origin);
+    const Transform t = drag_gizmo(d, cam, kW, kH, {g.origin.x + 57.0f, g.origin.y}, snap);
+    CHECK(std::fmod(std::abs(t.position.x), 10.0f) == doctest::Approx(0.0f));
+    CHECK(t.position.y == doctest::Approx(7.0f));  // ほかの軸はそのまま
+    GizmoDrag all = begin_gizmo_drag(s, o, GizmoMode::Move, GizmoHandle::All, g, g.origin);
+    const Transform t2 = drag_gizmo(all, cam, kW, kH, {g.origin.x + 33.0f, g.origin.y + 21.0f}, snap);
+    CHECK(std::fmod(std::abs(t2.position.x), 10.0f) == doctest::Approx(0.0f));
+    CHECK(std::fmod(std::abs(t2.position.y), 10.0f) == doctest::Approx(0.0f));
+}
+
+TEST_CASE("ギズモ: ドラッグ中に打った数値") {
+    Scene s = one_box();
+    const FrameCamera cam = make_frame_camera(active_camera(s), kW, kH, kH);
+    Object& o = s.objects[0];
+    o.transform.position = {10.0f, 0.0f, 0.0f};
+    o.transform.scale = {2.0f, 1.0f, 1.0f};
+    GizmoFrame g = make_gizmo(s, o, GizmoMode::Move, cam, kW, kH, 80.0f);
+    GizmoDrag d = begin_gizmo_drag(s, o, GizmoMode::Move, GizmoHandle::Z, g, g.origin);
+    CHECK(typed_gizmo(d, 100.0f).position.z == doctest::Approx(100.0f));
+    CHECK(typed_gizmo(d, 100.0f).position.x == doctest::Approx(10.0f));
+    g = make_gizmo(s, o, GizmoMode::Rotate, cam, kW, kH, 80.0f);
+    d = begin_gizmo_drag(s, o, GizmoMode::Rotate, GizmoHandle::Y, g, g.tips[1]);
+    CHECK(typed_gizmo(d, 45.0f).rotation.y == doctest::Approx(45.0f));
+    g = make_gizmo(s, o, GizmoMode::Scale, cam, kW, kH, 80.0f);
+    d = begin_gizmo_drag(s, o, GizmoMode::Scale, GizmoHandle::X, g, g.tips[0]);
+    CHECK(typed_gizmo(d, 1.5f).scale.x == doctest::Approx(3.0f));
+    CHECK(typed_gizmo(d, 1.5f).scale.y == doctest::Approx(1.0f));
+    d = begin_gizmo_drag(s, o, GizmoMode::Scale, GizmoHandle::All, g, g.origin);
+    CHECK(typed_gizmo(d, 0.5f).scale.y == doctest::Approx(0.5f));
+}
+
+TEST_CASE("ギズモ: 複数選んでいるときは、ほかのオブジェクトも同じだけ動かす") {
+    Scene s = one_box();
+    add_shape(s, BasicShapeKind::Sphere);
+    add_shape(s, BasicShapeKind::Cone);
+    Object& lead = s.objects[0];
+    Object& other = s.objects[1];
+    other.transform.position = {300.0f, 0.0f, 0.0f};
+    other.transform.scale = {2.0f, 2.0f, 2.0f};
+    Object& child = s.objects[2];
+    child.parent = other.id;  // 親は 2 倍: 親の座標では半分動かす
+    const FrameCamera cam = make_frame_camera(active_camera(s), kW, kH, kH);
+    const GizmoFrame g = make_gizmo(s, lead, GizmoMode::Move, cam, kW, kH, 80.0f);
+    GizmoDrag d = begin_gizmo_drag(s, lead, GizmoMode::Move, GizmoHandle::X, g, g.origin);
+    const Transform now = typed_gizmo(d, 100.0f);
+    const Transform o2 = follow_gizmo(d, now, other.transform, parent_linear(s, other));
+    CHECK(o2.position.x == doctest::Approx(400.0f));
+    const Transform c2 = follow_gizmo(d, now, child.transform, parent_linear(s, child));
+    CHECK(c2.position.x == doctest::Approx(50.0f));
+
+    const GizmoFrame gr = make_gizmo(s, lead, GizmoMode::Rotate, cam, kW, kH, 80.0f);
+    GizmoDrag r = begin_gizmo_drag(s, lead, GizmoMode::Rotate, GizmoHandle::Z, gr, gr.tips[2]);
+    CHECK(follow_gizmo(r, typed_gizmo(r, 30.0f), other.transform, parent_linear(s, other)).rotation.z == doctest::Approx(30.0f));
+    const GizmoFrame gs = make_gizmo(s, lead, GizmoMode::Scale, cam, kW, kH, 80.0f);
+    GizmoDrag sc = begin_gizmo_drag(s, lead, GizmoMode::Scale, GizmoHandle::All, gs, gs.origin);
+    const Transform o3 = follow_gizmo(sc, typed_gizmo(sc, 1.5f), other.transform, parent_linear(s, other));
+    CHECK(o3.scale.x == doctest::Approx(3.0f));
+    CHECK(o3.position.x == doctest::Approx(300.0f));
+}
