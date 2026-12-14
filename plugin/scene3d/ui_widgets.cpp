@@ -6,7 +6,9 @@
 #include <cstdio>
 #include <cstring>
 
+#include "imgui_internal.h"
 #include "imgui_stdlib.h"
+#include "scene3d/number_input.hpp"
 
 namespace scene3d::plugin::ui {
 
@@ -92,6 +94,91 @@ bool key_mark(KeyMark mark, int control) {
     return clicked;
 }
 
+
+//---------------------------------------------------------------------
+//	数値: ドラッグ・ダブルクリック (か Ctrl+クリック) で式を打つ
+//---------------------------------------------------------------------
+// 打っている欄 (1 つだけ)。ImGui の数値の直接入力は数しか読まないので、入力欄は自分で出して (DragFloat と同じ
+// TempInputText)、離したときに式を読む
+struct Typing {
+    ImGuiID id = 0;
+    char buf[128] = {};
+    std::string original;  // 打ち始めの文字 (Esc で戻ったら値を変えない)
+    bool started = false;  // 入力欄を出した
+    int frame = 0;         // 最後に入力欄を出したフレーム
+};
+Typing g_typing;
+
+// 見せる値の 1 つの欄。shown を変えたら true (ドラッグ中は毎回、打ったときは確定したときだけ)
+bool number_field(const char* label, float* shown, const Num& n) {
+    ImGuiContext& gc = *ImGui::GetCurrentContext();
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    const ImGuiID id = window->GetID(label);
+    const bool clamp = n.lo < n.hi;
+    // 打ち始めたのに入力欄を出さなかった (区画を閉じた など): やめる
+    if (g_typing.id == id && g_typing.started && ImGui::GetFrameCount() - g_typing.frame > 2) g_typing = Typing{};
+    if (g_typing.id == id && (!g_typing.started || ImGui::TempInputIsActive(id))) {
+        const ImVec2 pos = window->DC.CursorPos;
+        const ImRect bb(pos, ImVec2(pos.x + ImGui::CalcItemWidth(), pos.y + ImGui::GetFrameHeight()));
+        ImGui::ItemSize(bb, gc.Style.FramePadding.y);
+        if (!ImGui::ItemAdd(bb, id, &bb, ImGuiItemFlags_Inputable)) {
+            g_typing = Typing{};
+            return false;
+        }
+        const bool first = !g_typing.started;
+        ImGui::TempInputText(bb, id, label, g_typing.buf, sizeof(g_typing.buf), ImGuiInputTextFlags_None);
+        g_typing.started = true;
+        g_typing.frame = ImGui::GetFrameCount();
+        if (first || ImGui::TempInputIsActive(id)) return false;
+        // 入力欄から出た (Enter・Tab・ほかをクリック)。Esc なら打ち始めの文字に戻っている
+        const std::string text = g_typing.buf;
+        const bool same = text == g_typing.original;
+        g_typing = Typing{};
+        if (same) return false;
+        const std::optional<double> v = eval_number(text, static_cast<double>(*shown));
+        if (!v) return false;
+        float x = static_cast<float>(*v);
+        if (clamp) x = std::clamp(x, n.lo, n.hi);
+        if (x == *shown) return false;
+        *shown = x;
+        return true;
+    }
+    if (g_typing.id == id) g_typing = Typing{};
+    const bool changed = ImGui::DragFloat(label, shown, n.speed, n.lo, n.hi, n.fmt,
+                                          ImGuiSliderFlags_NoInput | (clamp ? ImGuiSliderFlags_AlwaysClamp : 0));
+    if (ImGui::IsItemHovered() &&
+        (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) || (ImGui::IsItemActivated() && ImGui::GetIO().KeyCtrl))) {
+        g_typing = Typing{};
+        g_typing.id = id;
+        char tmp[64];
+        std::snprintf(tmp, sizeof(tmp), n.fmt, static_cast<double>(*shown));
+        const char* b = tmp;
+        while (*b == ' ') ++b;  // 先頭の空白を除く
+        g_typing.original = b;
+        std::snprintf(g_typing.buf, sizeof(g_typing.buf), "%s", b);
+    }
+    return changed;
+}
+
+// 数値の欄を count 個並べる (DragFloat2・3 と同じ並び)
+bool number_fields(const char* label, float* shown, int count, const Num& n) {
+    ImGuiContext& gc = *ImGui::GetCurrentContext();
+    bool changed = false;
+    ImGui::BeginGroup();
+    ImGui::PushID(label);
+    ImGui::PushMultiItemsWidths(count, ImGui::CalcItemWidth());
+    for (int i = 0; i < count; ++i) {
+        ImGui::PushID(i);
+        if (i > 0) ImGui::SameLine(0.0f, gc.Style.ItemInnerSpacing.x);
+        changed |= number_field("", &shown[i], n);
+        ImGui::PopID();
+        ImGui::PopItemWidth();
+    }
+    ImGui::PopID();
+    ImGui::EndGroup();
+    return changed;
+}
+
 }  // namespace
 
 bool prop_row(const char* label, const char* help_text, KeyMark mark, int control) {
@@ -136,7 +223,7 @@ void help(const char* text) {
 Edit drag_number(const char* id, float* v, const Num& n, float reset) {
     float shown = *v * n.ratio;
     value_width(n.unit);
-    bool changed = ImGui::DragFloat(id, &shown, n.speed, n.lo, n.hi, n.fmt, n.lo < n.hi ? ImGuiSliderFlags_AlwaysClamp : 0);
+    bool changed = number_field(id, &shown, n);
     if (right_clicked() && *v != reset) {
         shown = reset * n.ratio;
         changed = true;
@@ -162,7 +249,7 @@ Edit drag_int(const char* id, int* v, float speed, int lo, int hi, const char* u
 Edit drag_vec3(const char* id, float v[3], const Num& n, const float reset[3]) {
     float shown[3] = {v[0] * n.ratio, v[1] * n.ratio, v[2] * n.ratio};
     value_width(n.unit);
-    bool changed = ImGui::DragFloat3(id, shown, n.speed, n.lo, n.hi, n.fmt, n.lo < n.hi ? ImGuiSliderFlags_AlwaysClamp : 0);
+    bool changed = number_fields(id, shown, 3, n);
     if (right_clicked() && (v[0] != reset[0] || v[1] != reset[1] || v[2] != reset[2])) {
         for (int i = 0; i < 3; ++i) shown[i] = reset[i] * n.ratio;
         changed = true;
@@ -191,7 +278,7 @@ Edit drag_int2(const char* id, int v[2], float speed, int lo, int hi, const char
 Edit drag_float2(const char* id, float v[2], const Num& n, const float reset[2]) {
     float shown[2] = {v[0] * n.ratio, v[1] * n.ratio};
     value_width(n.unit);
-    bool changed = ImGui::DragFloat2(id, shown, n.speed, n.lo, n.hi, n.fmt, n.lo < n.hi ? ImGuiSliderFlags_AlwaysClamp : 0);
+    bool changed = number_fields(id, shown, 2, n);
     if (right_clicked() && (v[0] != reset[0] || v[1] != reset[1])) {
         shown[0] = reset[0] * n.ratio;
         shown[1] = reset[1] * n.ratio;
@@ -298,6 +385,10 @@ bool menu_item(const char* label, const char* help_text, bool selected) {
 
 void open_menu(const char* id) { ImGui::OpenPopup(id); }
 bool begin_menu(const char* id) { return ImGui::BeginPopup(id); }
+bool begin_panel_menu(const char* id) {
+    ImGui::SetNextWindowSize(ImVec2(px(kPopupWidth), 0.0f));
+    return ImGui::BeginPopup(id);
+}
 void end_menu() { ImGui::EndPopup(); }
 
 Edit check(const char* id, bool* v) { return result(ImGui::Checkbox(id, v)); }

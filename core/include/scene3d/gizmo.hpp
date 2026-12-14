@@ -34,6 +34,14 @@ struct GizmoFrame {
     std::array<std::vector<text3d::Vec2>, 3> rings;
 };
 
+// 画面の点 (視点の px) を通る視線 (ワールド)。ok == false なら求められない
+struct ViewRay {
+    text3d::Vec3 origin{};
+    text3d::Vec3 dir{0.0f, 0.0f, 1.0f};
+    bool ok = false;
+};
+ViewRay view_ray(const FrameCamera& camera, float width, float height, text3d::Vec2 p);
+
 // 親の座標 → ワールドの向きの行列 (親が無ければ単位行列)
 text3d::Mat3 parent_linear(const Scene& scene, const Object& object);
 
@@ -44,10 +52,11 @@ GizmoFrame make_gizmo(const Scene& scene, const Object& object, GizmoMode mode, 
 // マウスの下の持ち手。tolerance_px: 線からの距離、center_px: 真ん中の四角の半分の大きさ
 GizmoHandle hit_gizmo(const GizmoFrame& gizmo, GizmoMode mode, text3d::Vec2 mouse, float tolerance_px, float center_px);
 
-// スナップ (Ctrl を押しながら)
+// スナップ (視点の上の「スナップ」か、Ctrl を押しながら)。
+// 移動はワールドのグリッド (ピボットの置き場所のワールドの座標を刻みに合わせる)、回転は回した角度、拡大縮小は倍率を刻みに合わせる
 struct GizmoSnap {
     bool on = false;
-    float move = 10.0f;   // 位置の刻み (単位)
+    float move = 10.0f;   // 位置の刻み (単位 = px)
     float angle = 15.0f;  // 角度の刻み (度)
     float scale = 0.1f;   // 拡大率の刻み
 };
@@ -70,6 +79,19 @@ GizmoDrag begin_gizmo_drag(const Scene& scene, const Object& object, GizmoMode m
 // 今のマウスの位置での値 (drag の回転の角度を進める)
 Transform drag_gizmo(GizmoDrag& drag, const FrameCamera& camera, float width, float height, text3d::Vec2 mouse,
                      const GizmoSnap& snap);
+
+// ドラッグ中に数値を打ったときの値 (初めの値から)。移動: 軸の向き (ワールド) へ amount、回転: amount 度、
+// 拡大縮小: 初めの倍率の amount 倍 (真ん中の四角は 3 つとも)。真ん中の四角の移動は向きが無いので初めの値のまま
+Transform typed_gizmo(const GizmoDrag& drag, float amount);
+
+// 複数選んでいるとき、ギズモで動かしているオブジェクト (lead) に合わせてほかのオブジェクトも動かす。
+// lead_now: lead の今の値。start・parent: ほかのオブジェクトの初めの値と parent_linear
+// 移動 = ワールドで同じ量、回転 = 同じ角度を足す (それぞれのピボットで)、拡大縮小 = 同じ倍率を掛ける
+Transform follow_gizmo(const GizmoDrag& lead, const Transform& lead_now, const Transform& start,
+                       const text3d::Mat3& parent);
+
+// ワールドで動かす量 → 親の座標で動かす量 (parent: parent_linear)
+text3d::Vec3 world_to_parent(const text3d::Mat3& parent, text3d::Vec3 world_delta);
 
 // ピボットを new_pivot (オブジェクトの座標) へ移し、見た目の場所は変えないよう position を直す
 void move_pivot_keep_place(Transform& transform, text3d::Vec3 new_pivot);

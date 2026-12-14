@@ -105,12 +105,7 @@ Mat3 invert3(const Mat3& m) {
     return r;
 }
 
-// 画面の点を通る視線 (ワールド)
-struct Ray {
-    Vec3 origin{};
-    Vec3 dir{0.0f, 0.0f, 1.0f};
-    bool ok = false;
-};
+using Ray = ViewRay;
 
 Ray screen_ray(const FrameCamera& camera, float width, float height, Vec2 p) {
     Ray ray;
@@ -182,6 +177,8 @@ std::array<Vec3, 3> handle_axes(const Object& o, GizmoMode mode, const Mat3& par
     return {unit(a[0], ex), unit(a[1], ey), unit(a[2], ez)};
 }
 
+float component(Vec3 v, int k) { return k == 0 ? v.x : k == 1 ? v.y : v.z; }
+
 int axis_index(GizmoHandle h) {
     switch (h) {
         case GizmoHandle::X: return 0;
@@ -192,6 +189,8 @@ int axis_index(GizmoHandle h) {
 }
 
 }  // namespace
+
+ViewRay view_ray(const FrameCamera& camera, float width, float height, Vec2 p) { return screen_ray(camera, width, height, p); }
 
 Mat3 parent_linear(const Scene& scene, const Object& object) {
     if (object.parent.empty()) return Mat3{};
@@ -296,7 +295,11 @@ Transform drag_gizmo(GizmoDrag& d, const FrameCamera& camera, float width, float
                 float t0 = 0.0f, t1 = 0.0f;
                 if (!closest_on_axis(g.origin_world, axis, r0, t0) || !closest_on_axis(g.origin_world, axis, r1, t1)) return t;
                 float amount = t1 - t0;
-                if (snap.on) amount = snap_to(amount, snap.move);
+                if (snap.on) {
+                    // ワールドのグリッド: ピボットの置き場所のその軸の値を刻みに合わせる (移動の軸はワールドの軸)
+                    const float from = component(g.origin_world, i);
+                    amount = snap_to(from + amount, snap.move) - from;
+                }
                 delta = axis * amount;
             } else {
                 // 画面に平行な面で動かす
@@ -304,13 +307,13 @@ Transform drag_gizmo(GizmoDrag& d, const FrameCamera& camera, float width, float
                 Vec3 p0, p1;
                 if (!hit_plane(g.origin_world, n, r0, p0) || !hit_plane(g.origin_world, n, r1, p1)) return t;
                 delta = p1 - p0;
+                if (snap.on) {
+                    const Vec3 o = g.origin_world + delta;
+                    delta = Vec3{snap_to(o.x, snap.move), snap_to(o.y, snap.move), snap_to(o.z, snap.move)} - g.origin_world;
+                }
             }
             // ワールドで動かした量 → 親の座標
             t.position = t.position + invert3(d.parent) * delta;
-            if (snap.on && i < 0) {
-                t.position = {snap_to(t.position.x, snap.move), snap_to(t.position.y, snap.move),
-                              snap_to(t.position.z, snap.move)};
-            }
             return t;
         }
         case GizmoMode::Rotate: {
@@ -417,6 +420,50 @@ std::array<ScreenEdge, 12> bounds_edges(const Mat4& world, const text3d::Bounds&
         out[e] = {a.p, z.p, a.visible && z.visible && seen};
     }
     return out;
+}
+
+Transform typed_gizmo(const GizmoDrag& d, float amount) {
+    Transform t = d.start;
+    const int i = axis_index(d.handle);
+    const auto comp = [](Vec3& v, int k) -> float& { return k == 0 ? v.x : k == 1 ? v.y : v.z; };
+    if (!std::isfinite(amount)) return t;
+    switch (d.mode) {
+        case GizmoMode::Move:
+            if (i >= 0) t.position = t.position + invert3(d.parent) * (d.frame.axes[static_cast<std::size_t>(i)] * amount);
+            break;
+        case GizmoMode::Rotate:
+            if (i >= 0) comp(t.rotation, i) += amount;
+            break;
+        case GizmoMode::Scale:
+            for (int k = 0; k < 3; ++k) {
+                if (i >= 0 && k != i) continue;
+                comp(t.scale, k) = std::max(comp(t.scale, k) * amount, 0.001f);
+            }
+            break;
+    }
+    return t;
+}
+
+Vec3 world_to_parent(const Mat3& parent, Vec3 world_delta) { return invert3(parent) * world_delta; }
+
+Transform follow_gizmo(const GizmoDrag& lead, const Transform& lead_now, const Transform& start, const Mat3& parent) {
+    Transform t = start;
+    switch (lead.mode) {
+        case GizmoMode::Move:
+            t.position = t.position + world_to_parent(parent, lead.parent * (lead_now.position - lead.start.position));
+            break;
+        case GizmoMode::Rotate:
+            t.rotation = t.rotation + (lead_now.rotation - lead.start.rotation);
+            break;
+        case GizmoMode::Scale: {
+            const auto ratio = [](float now, float from) { return std::abs(from) > 1e-6f ? now / from : 1.0f; };
+            t.scale = {std::max(t.scale.x * ratio(lead_now.scale.x, lead.start.scale.x), 0.001f),
+                       std::max(t.scale.y * ratio(lead_now.scale.y, lead.start.scale.y), 0.001f),
+                       std::max(t.scale.z * ratio(lead_now.scale.z, lead.start.scale.z), 0.001f)};
+            break;
+        }
+    }
+    return t;
 }
 
 }  // namespace scene3d

@@ -54,6 +54,8 @@ add_library(scene3d_core STATIC
   src/scene3d/json.cpp
   src/scene3d/object_edit.cpp
   src/scene3d/gizmo.cpp
+  src/scene3d/arrange.cpp
+  src/scene3d/number_input.cpp
   src/scene3d/asset_path.cpp
   src/scene3d/basic_shape.cpp
   src/scene3d/scene.cpp

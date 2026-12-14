@@ -74,6 +74,8 @@ bool menu_item(const char* label, const char* help = nullptr, bool selected = fa
 // ボタンで開くメニュー (open_menu で開き、begin_menu が true なら menu_item を並べて end_menu)
 void open_menu(const char* id);
 bool begin_menu(const char* id);
+// 設定の行 (prop_row) を並べるメニュー (幅は kPopupWidth)
+bool begin_panel_menu(const char* id);
 void end_menu();
 // オン・オフ
 Edit check(const char* id, bool* v);

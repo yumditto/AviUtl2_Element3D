@@ -29,10 +29,12 @@
 #include "imgui_impl_win32.h"
 #include "imgui_stdlib.h"
 #include "plugin_state.hpp"
+#include "scene3d/arrange.hpp"
 #include "scene3d/frame.hpp"
 #include "scene3d/gizmo.hpp"
 #include "scene3d/history.hpp"
 #include "scene3d/keyframe_edit.hpp"
+#include "scene3d/number_input.hpp"
 #include "scene3d/object_edit.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/shape_worker.hpp"
@@ -179,6 +181,8 @@ struct Editor {
     // 選択
     Selection sel = Selection::None;
     std::string sel_id;  // sel == Object のときのオブジェクトの id
+    // 選んでいるオブジェクト (Ctrl / Shift + クリックで複数。ダイアログの文字は _text)。最後に選んだもの = sel
+    std::vector<std::string> picked;
     bool outliner_focused = false;  // 一覧にキーボードが向いている (Delete で消す)
     bool view_focused = false;      // 視点にキーボードが向いている
     BasicShapeKind tool_shape = BasicShapeKind::Box;  // 一覧の上の図形のアイコンで追加する図形 (右クリックで選ぶ)
@@ -189,6 +193,24 @@ struct Editor {
     bool gizmo_pressed = false;  // 今の左ボタンはギズモの上で押した (離したときにクリックで選ばない)
     GizmoDrag gizmo_drag;
     std::string gizmo_id;  // 動かしているオブジェクト (ダイアログの文字なら _text)
+    // 複数選んでいるとき、一緒に動かすほかのオブジェクト (初めの値)
+    struct GizmoMember {
+        std::string id;
+        Transform start;
+        text3d::Mat3 parent;
+    };
+    std::vector<GizmoMember> gizmo_group;
+    std::string gizmo_typed;     // ドラッグ中に打った数値
+    SnapResult gizmo_hit;        // 吸い付いた所 (視点に印を出す)
+    // スナップ・吸着 (エディタだけの設定。このセッションの間だけ覚える)
+    bool snap_grid = false;     // スナップ (Ctrl で一時的に逆)
+    bool snap_objects = false;  // 吸着
+    GizmoSnap snap_steps;       // 刻み
+    // 整列
+    bool align_to_active = false;  // 基準: 最後に選んだもの (false: 選んだもの全体)
+    Spacing spacing = Spacing::Centers;
+    // 次の確定で、シーンデータと同じ操作で書くダイアログの文字の配置 (kPlace* の mask)
+    unsigned pending_place = 0;
 
     // 右の設定の幅・下のタイムラインの高さ (px。境目のドラッグで変える。0 なら初めの値。このセッションの間だけ覚える)
     float inspector_w = 0.0f;
@@ -381,8 +403,11 @@ void close_document() {
 }
 
 void select_first() {
-    g.sel = find_object(g.scene, kTextObjectId) ? Selection::Text : Selection::None;
+    const bool text = find_object(g.scene, kTextObjectId) != nullptr;
+    g.sel = text ? Selection::Text : Selection::None;
     g.sel_id.clear();
+    g.picked.clear();
+    if (text) g.picked.push_back(kTextObjectId);
 }
 
 void read_text_tracks();
@@ -797,6 +822,9 @@ void push_to_host(bool live) {
     }
     const std::string data = write_scene_compact(g.scene);
     const bool unchanged = data == g.loaded_data;
+    // ギズモ・整列でダイアログの文字も動かした: 同じ操作でダイアログの文字の配置も書く (本体の Undo 1 回で戻るように)
+    const unsigned extra = g.has_look ? g.pending_place : 0u;
+    g.pending_place = 0;
     const bool had_live = SceneStore::instance().get(g.object).scene != nullptr;
     // ダイアログの文字のピボットが変わった: 見た目の場所を保つよう、ダイアログの位置も同じ操作で書く
     const Vec3 pivot = text_slot_pivot(g.scene);
@@ -808,23 +836,33 @@ void push_to_host(bool live) {
         move_pivot_keep_place(place, pivot);
     }
     PlaceWrite place_result;
+    const unsigned place_mask = (pivot_moved ? kPlacePosition : 0u) | extra;
     const bool written =
-        unchanged || write_scene_data(data, find_object(g.scene, kTextObjectId) != nullptr,
-                                      pivot_moved ? kPlacePosition : 0u, &place, &place_result);
+        unchanged || write_scene_data(data, find_object(g.scene, kTextObjectId) != nullptr, place_mask, &place,
+                                      &place_result);
     if (written) {
         g.loaded_data = data;
         SceneStore::instance().release(g.object);
         // 値は同じだがドラッグ中に途中のシーンを送っていた: 本体を項目の中身に戻して描き直させる
         if (unchanged && had_live) bump_host_revision();
         g.status.clear();
+        if (unchanged && extra != 0) write_text_place(extra, place);  // シーンデータは同じ: 文字の配置だけ書く
         if (!unchanged) {
             // 書けた位置は、本体が描き直すまでの間もエディタで使う (書けなければ文字の見た目が動く)
             if (pivot_moved && place_result.written == 3) g.look.transform.position = place.position;
-            if (pivot_moved) report_place_write(place_result);
+            if (place_mask != 0) report_place_write(place_result);
+            if (extra != 0 && (place_result.moving > 0 || place_result.failed > 0)) {
+                g.look_version = 0;  // 書けなかった文字の配置は、本体が最後に描いた値へ戻す
+                refresh_look();
+            }
             g.text_pivot_host = pivot;
             g.view_dirty = true;
         }
     } else {
+        if (extra != 0) {
+            g.look_version = 0;
+            refresh_look();
+        }
         g.status = g.edit_state == EDIT_HANDLE::EDIT_STATE_EDIT
                        ? L"本体へ反映できませんでした (オブジェクトが消えた?)"
                        : L"再生・出力中は本体へ反映できません (止めると反映します)";
@@ -1183,7 +1221,8 @@ bool text_row(const char* label, const char* help, std::string* s) {
 //---------------------------------------------------------------------
 //	画面: 左 (一覧)
 //---------------------------------------------------------------------
-void select_object(const std::string& id) {
+// id を最後に選んだもの (設定に出すもの) にする。選んでいるものの並びは変えない
+void make_active(const std::string& id) {
     if (id == kTextObjectId) {
         g.sel = Selection::Text;
         g.sel_id.clear();
@@ -1193,11 +1232,90 @@ void select_object(const std::string& id) {
     }
 }
 
-// 選んでいるオブジェクトの id (ダイアログの文字は _text。オブジェクトでなければ空)
-std::string selected_object_id() {
-    if (g.sel == Selection::Text) return kTextObjectId;
-    if (g.sel == Selection::Object) return g.sel_id;
-    return {};
+void select_object(const std::string& id) {
+    make_active(id);
+    g.picked.assign(1, id);
+}
+
+// 選んでいるオブジェクト (シーンにあるものだけ。最後 = 設定に出すもの)
+std::vector<std::string> picked_ids() {
+    std::vector<std::string> out;
+    if (g.sel != Selection::Object && g.sel != Selection::Text) return out;
+    const std::string active = g.sel == Selection::Text ? std::string(kTextObjectId) : g.sel_id;
+    for (const std::string& id : g.picked) {
+        if (id != active && find_object(g.eval, id)) out.push_back(id);
+    }
+    if (find_object(g.eval, active)) out.push_back(active);
+    return out;
+}
+
+bool is_picked(const std::string& id) {
+    if (g.sel != Selection::Object && g.sel != Selection::Text) return false;
+    return std::find(g.picked.begin(), g.picked.end(), id) != g.picked.end();
+}
+
+// Ctrl + クリック: 選ぶ・外す
+void toggle_pick(const std::string& id) {
+    std::vector<std::string> ids = picked_ids();
+    const auto it = std::find(ids.begin(), ids.end(), id);
+    if (it == ids.end()) {
+        ids.push_back(id);
+    } else if (ids.size() > 1) {
+        ids.erase(it);
+    }
+    g.picked = ids;
+    make_active(ids.back());
+}
+
+// Shift + クリック (一覧): 最後に選んだものから id までの行をまとめて選ぶ
+void range_pick(const std::string& id) {
+    const std::vector<std::string> ids = picked_ids();
+    if (ids.empty()) {
+        select_object(id);
+        return;
+    }
+    const std::vector<Object>& objs = g.eval.objects;
+    const auto index = [&](const std::string& x) {
+        for (std::size_t i = 0; i < objs.size(); ++i) {
+            if (objs[i].id == x) return i;
+        }
+        return objs.size();
+    };
+    const std::size_t a = index(ids.back()), b = index(id);
+    if (a >= objs.size() || b >= objs.size()) {
+        select_object(id);
+        return;
+    }
+    g.picked.clear();
+    for (std::size_t i = std::min(a, b); i <= std::max(a, b); ++i) {
+        if (objs[i].id != id) g.picked.push_back(objs[i].id);
+    }
+    g.picked.push_back(id);
+    make_active(id);
+}
+
+// Ctrl+A: オブジェクトを全部選ぶ (最後に選んでいたものはそのまま)
+void select_all() {
+    if (g.eval.objects.empty()) return;
+    const std::vector<std::string> before = picked_ids();
+    g.picked.clear();
+    for (const Object& o : g.eval.objects) {
+        if (before.empty() || o.id != before.back()) g.picked.push_back(o.id);
+    }
+    if (!before.empty()) g.picked.push_back(before.back());
+    make_active(g.picked.back());
+}
+
+// クリックで選ぶ (Ctrl: 足す・外す、Shift: 一覧では範囲・視点では足す・外す)
+void click_select(const std::string& id, bool in_list) {
+    const ImGuiIO& io = ImGui::GetIO();
+    if (io.KeyCtrl || (io.KeyShift && !in_list)) {
+        toggle_pick(id);
+    } else if (io.KeyShift) {
+        range_pick(id);
+    } else {
+        select_object(id);
+    }
 }
 
 Object* eval_object(std::string_view id) {
@@ -1229,19 +1347,38 @@ void add_shape_later(BasicShapeKind kind) {
     });
 }
 
-void duplicate_later(const std::string& id) {
-    if (id.empty() || id == kTextObjectId) return;
-    later([id] {
-        const std::string added = duplicate_object(g.scene, id);
+// 選んでいるもののうち、ダイアログの文字以外 (複製・コピーできるもの)
+std::vector<std::string> picked_shapes() {
+    std::vector<std::string> ids = picked_ids();
+    std::erase(ids, std::string(kTextObjectId));
+    return ids;
+}
+
+// 足した・貼ったものを選ぶ
+void select_added(const std::vector<std::string>& added) {
+    if (added.empty()) return;
+    g.picked = added;
+    make_active(added.back());
+}
+
+void duplicate_later() {
+    const std::vector<std::string> ids = picked_shapes();
+    if (ids.empty()) return;
+    later([ids] {
+        std::vector<std::string> added;
+        for (const std::string& id : ids) {
+            std::string a = duplicate_object(g.scene, id);
+            if (!a.empty()) added.push_back(std::move(a));
+        }
         if (added.empty()) return;
-        select_object(added);
+        select_added(added);
         structure_changed();
     });
 }
 
-void copy_object(const std::string& id) {
-    if (id.empty() || id == kTextObjectId) return;
-    const std::string ids[1] = {id};
+void copy_selection() {
+    const std::vector<std::string> ids = picked_shapes();
+    if (ids.empty()) return;
     ImGui::SetClipboardText(copy_objects(g.scene, ids).c_str());
 }
 
@@ -1254,55 +1391,75 @@ void paste_later() {
             g.status = L"貼り付けられるオブジェクトがありません";
             return;
         }
-        select_object(added.front());
+        select_added(added);
         structure_changed();
     });
 }
 
-void delete_later(const std::string& id) {
-    const Object* o = find_object(g.scene, id);
-    if (!o) return;
-    if (o->locked) {
-        g.status = L"ロック中のオブジェクトは削除できません (一覧でロック解除してください)";
-        return;
+void delete_later() {
+    std::vector<std::string> ids;
+    bool locked = false;
+    for (const std::string& id : picked_ids()) {
+        const Object* o = find_object(g.scene, id);
+        if (!o) continue;
+        if (o->locked) {
+            locked = true;
+        } else {
+            ids.push_back(id);
+        }
     }
-    later([id] {
-        if (!delete_object(g.scene, id)) return;
-        if ((g.sel == Selection::Object && g.sel_id == id) || (g.sel == Selection::Text && id == kTextObjectId) ||
-            (g.sel == Selection::TextAnim && id == kTextObjectId)) {
-            g.sel = Selection::None;
-            g.sel_id.clear();
+    if (locked) g.status = L"ロック中のオブジェクトは削除できません (一覧でロック解除してください)";
+    if (ids.empty()) return;
+    later([ids] {
+        bool any = false;
+        for (const std::string& id : ids) any |= delete_object(g.scene, id);
+        if (!any) return;
+        std::erase_if(g.picked, [&](const std::string& id) { return !find_object(g.scene, id); });
+        const bool active_gone = (g.sel == Selection::Object && !find_object(g.scene, g.sel_id)) ||
+                                 ((g.sel == Selection::Text || g.sel == Selection::TextAnim) &&
+                                  !find_object(g.scene, kTextObjectId));
+        if (active_gone) {
+            if (!g.picked.empty() && g.sel != Selection::TextAnim) {
+                make_active(g.picked.back());
+            } else {
+                g.sel = Selection::None;
+                g.sel_id.clear();
+                g.picked.clear();
+            }
         }
         structure_changed();
     });
 }
 
-// 行の右クリックのメニュー (ダイアログの文字は複製・コピー・消すができない)
+// 行の右クリックのメニュー (選んでいるものに対して。ダイアログの文字は複製・コピーできない)
 void add_object_menu();
 
-void object_menu(const Object* o, const std::string& id) {
-    const bool text = id == kTextObjectId;
+void object_menu() {
+    const std::vector<std::string> ids = picked_ids();
+    const bool shapes = !picked_shapes().empty();
     const char* text_help = "3Dテキスト (ダイアログの文字) は 1 つだけなので複製・コピーできません";
     add_object_menu();
-    if (ui::command("複製", "Ctrl+D", text ? text_help : nullptr, !text)) duplicate_later(id);
-    if (ui::command("コピー", "Ctrl+C", text ? text_help : nullptr, !text)) copy_object(id);
+    if (ui::command("複製", "Ctrl+D", shapes ? nullptr : text_help, shapes)) duplicate_later();
+    if (ui::command("コピー", "Ctrl+C", shapes ? nullptr : text_help, shapes)) copy_selection();
     if (ui::command("貼り付け", "Ctrl+V", "コピーしたオブジェクトを追加します (別の 3Dシーンからも貼れます)")) paste_later();
-    const bool locked = o && o->locked;
-    if (ui::command("削除", "Delete", locked ? "ロック中は削除できません" : nullptr, !locked)) {
-        delete_later(id);
+    bool deletable = false;
+    for (const std::string& id : ids) {
+        const Object* o = find_object(g.scene, id);
+        deletable |= o && !o->locked;
     }
+    if (ui::command("削除", "Delete", deletable ? nullptr : "ロック中は削除できません", deletable)) delete_later();
 }
 
 // 一覧の 1 行: 名前・表示・ロック
 void object_row(Object& o, float right) {
     ImGui::PushID(o.id.c_str());
     const bool text = o.id == kTextObjectId;
-    const bool selected = text ? g.sel == Selection::Text : (g.sel == Selection::Object && g.sel_id == o.id);
+    const bool selected = is_picked(o.id);
     const char* name = !o.name.empty() ? o.name.c_str() : text ? "3Dテキスト" : "(名前なし)";
-    if (ui::list_item(name, selected, right)) select_object(o.id);
+    if (ui::list_item(name, selected, right)) click_select(o.id, true);
     if (ui::begin_item_menu("##menu")) {
-        select_object(o.id);
-        object_menu(&o, o.id);
+        if (!selected) select_object(o.id);  // 選んでいない行なら、その行だけを選ぶ
+        object_menu();
         ui::end_menu();
     }
     if (ui::icon_toggle("##visible", ui::Icon::Visible, o.visible,
@@ -1322,6 +1479,7 @@ void scene_row(const char* label, Selection which) {
     if (ui::list_item(label, g.sel == which)) {
         g.sel = which;
         g.sel_id.clear();
+        g.picked.clear();
     }
 }
 
@@ -2550,7 +2708,136 @@ void draw_object_inspector() {
     ui::end_disabled();
 }
 
+//---------------------------------------------------------------------
+//	整列 (2 つ以上選んでいるとき)
+//---------------------------------------------------------------------
+Body body_of(const Scene& scene, const Object& o);
+
+struct AlignItem {
+    std::string id;
+    bool text = false;
+    Body body;
+    text3d::Mat3 parent;
+    bool movable = false;  // ロック中・ダイアログで動かす値 (トラックバーに移動) なら動かさない (基準にはなる)
+};
+
+std::vector<AlignItem> align_items() {
+    std::vector<AlignItem> items;
+    for (const std::string& id : picked_ids()) {
+        const bool text = id == kTextObjectId;
+        if (text && !g.has_look) continue;
+        const Scene& sc = text ? g.shown : g.eval;
+        const Object* o = find_object(sc, id);
+        const Object* slot = find_object(g.eval, id);
+        if (!o || !slot) continue;
+        bool movable = !slot->locked;
+        if (text) movable = movable && (g.text_moving & kPlacePosition) == 0 && same_vec3(o->transform.pivot, g.text_pivot_host);
+        items.push_back({id, text, body_of(sc, *o), parent_linear(sc, *o), movable});
+    }
+    return items;
+}
+
+// 物ごとに axis の向きへ (ワールドで) 動かす
+void move_items(const std::vector<AlignItem>& items, int axis, const std::vector<float>& offsets) {
+    bool scene_moved = false, text_moved = false, blocked = false;
+    for (std::size_t i = 0; i < items.size() && i < offsets.size(); ++i) {
+        if (std::abs(offsets[i]) < 1e-4f) continue;
+        const AlignItem& it = items[i];
+        if (!it.movable) {
+            blocked = true;
+            continue;
+        }
+        Object* o = it.text ? shown_text() : eval_object(it.id);
+        if (!o) continue;
+        Vec3 w{0.0f, 0.0f, 0.0f};
+        (axis == 0 ? w.x : axis == 1 ? w.y : w.z) = offsets[i];
+        o->transform.position = o->transform.position + world_to_parent(it.parent, w);
+        if (it.text) {
+            g.look.transform.position = o->transform.position;
+            text_moved = true;
+        } else {
+            g.edited = true;
+            scene_moved = true;
+        }
+        g.view_dirty = true;
+    }
+    if (scene_moved) {
+        if (text_moved) g.pending_place |= kPlacePosition;
+        g.pending_commit = true;
+    } else if (text_moved) {
+        const Transform t = g.look.transform;
+        later([t] { write_text_place(kPlacePosition, t); });
+    }
+    if (blocked) g.status = L"ロック中のオブジェクトと、ダイアログで動かす値の 3Dテキストは動かしていません";
+}
+
+void align_axis(int axis, AlignEdge edge) {
+    const std::vector<AlignItem> items = align_items();
+    if (items.size() < 2) return;
+    std::vector<text3d::Bounds> boxes;
+    for (const AlignItem& it : items) boxes.push_back(world_bounds(it.body));
+    const std::optional<std::size_t> anchor = g.align_to_active ? std::optional<std::size_t>(items.size() - 1) : std::nullopt;
+    move_items(items, axis, align_offsets(boxes, axis, edge, anchor));
+}
+
+void distribute_axis(int axis) {
+    const std::vector<AlignItem> items = align_items();
+    if (items.size() < 3) return;
+    std::vector<text3d::Bounds> boxes;
+    for (const AlignItem& it : items) boxes.push_back(world_bounds(it.body));
+    move_items(items, axis, distribute_offsets(boxes, axis, g.spacing));
+}
+
+void draw_align_section(std::size_t count) {
+    char buf[96];
+    std::snprintf(buf, sizeof(buf), "%zu 個を選択中 (下の設定は最後に選んだもの)", count);
+    ui::note(buf);
+    if (!ui::section("整列")) return;
+    static const char* const kBase[] = {"選択範囲", "最後に選んだもの"};
+    int base = g.align_to_active ? 1 : 0;
+    ui::prop_row("基準", "揃える位置を、選んだもの全体の範囲で決めるか、最後に選んだものに合わせるか");
+    if (ui::combo("##align_base", &base, kBase, 2).changed) g.align_to_active = base == 1;
+    static const char* const kRows[3] = {"X 揃え", "Y 揃え", "Z 揃え"};
+    static const char* const kRowHelp[3] = {"左右の位置を揃えます (形の外接直方体の端・中心)",
+                                            "上下の位置を揃えます (形の外接直方体の端・中心)",
+                                            "奥行きの位置を揃えます (形の外接直方体の端・中心)"};
+    static const char* const kEdges[3][3] = {{"左", "中央", "右"}, {"上", "中央", "下"}, {"手前", "中央", "奥"}};
+    static const char* const kEdgeHelp[3][3] = {{"左端を揃えます", "中心を揃えます", "右端を揃えます"},
+                                                {"上端を揃えます", "中心を揃えます", "下端を揃えます"},
+                                                {"手前の端を揃えます", "中心を揃えます", "奥の端を揃えます"}};
+    constexpr AlignEdge kEdgeOf[3] = {AlignEdge::Min, AlignEdge::Center, AlignEdge::Max};
+    for (int axis = 0; axis < 3; ++axis) {
+        ImGui::PushID(axis);
+        ui::prop_row(kRows[axis], kRowHelp[axis]);
+        for (int e = 0; e < 3; ++e) {
+            if (e > 0) ImGui::SameLine();
+            if (ui::small_button(kEdges[axis][e], kEdgeHelp[axis][e])) align_axis(axis, kEdgeOf[e]);
+        }
+        ImGui::PopID();
+    }
+    static const char* const kSpacing[] = {"中心", "隙間"};
+    int sp = g.spacing == Spacing::Gaps ? 1 : 0;
+    ui::prop_row("間隔", "等間隔にするとき、中心の間を同じにするか、隣どうしの隙間 (形の外接直方体の間) を同じにするか");
+    if (ui::combo("##spacing", &sp, kSpacing, 2).changed) g.spacing = sp == 1 ? Spacing::Gaps : Spacing::Centers;
+    const bool enough = count >= 3;
+    ui::prop_row("等間隔", "並んだ順に、両端のオブジェクトの間へ等間隔に並べます (両端は動かしません)");
+    ui::begin_disabled(!enough);
+    static const char* const kAxis[3] = {"X", "Y", "Z"};
+    static const char* const kAxisHelp[3] = {"左右に等間隔", "上下に等間隔", "奥行きに等間隔"};
+    for (int axis = 0; axis < 3; ++axis) {
+        if (axis > 0) ImGui::SameLine();
+        ImGui::PushID(axis);
+        if (ui::small_button(kAxis[axis], enough ? kAxisHelp[axis] : "3 つ以上選ぶと使えます")) distribute_axis(axis);
+        ImGui::PopID();
+    }
+    ui::end_disabled();
+}
+
 void draw_inspector() {
+    if (g.sel == Selection::Object || g.sel == Selection::Text) {
+        const std::size_t n = picked_ids().size();
+        if (n >= 2) draw_align_section(n);
+    }
     switch (g.sel) {
         case Selection::Text:
             draw_text_inspector();
@@ -2605,25 +2892,42 @@ void pick_in_view(float x, float y, ImVec2 size) {
             keep.push_back(shape);
             return shape->mesh.get();
         });
-    if (!id.empty()) select_object(id);
+    if (!id.empty()) click_select(id, false);
 }
 
-// 選んでいるオブジェクトを囲む立体の枠 (形の外接直方体の 12 本の辺)
+// 選んでいるオブジェクトを囲む立体の枠 (形の外接直方体の 12 本の辺)。最後に選んだものは太く
 void draw_selection_box(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
-    const std::string id = selected_object_id();
-    if (id.empty() || !g.worker) return;
-    const Object* o = find_object(g.shown, id);
-    if (!o || !is_visible(g.shown, *o)) return;
-    const std::shared_ptr<const BuiltShape> shape = g.worker->shape(id);
-    if (!shape || !shape->mesh || shape->mesh->empty()) return;
-    const auto edges = bounds_edges(world_matrix(g.shown, *o), shape->mesh->bounds, view_camera(size), size.x, size.y);
+    if (!g.worker) return;
+    const std::vector<std::string> ids = picked_ids();
+    if (ids.empty()) return;
+    const FrameCamera cam = view_camera(size);
     dl->PushClipRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), true);
-    for (const ScreenEdge& e : edges) {
-        if (!e.visible) continue;
-        dl->AddLine(ImVec2(pos.x + e.a.x, pos.y + e.a.y), ImVec2(pos.x + e.b.x, pos.y + e.b.y), ui::color::accent,
-                    ui::px(ui::kLine));
+    for (const std::string& id : ids) {
+        const Object* o = find_object(g.shown, id);
+        if (!o || !is_visible(g.shown, *o)) continue;
+        const std::shared_ptr<const BuiltShape> shape = g.worker->shape(id);
+        if (!shape || !shape->mesh || shape->mesh->empty()) continue;
+        const auto edges = bounds_edges(world_matrix(g.shown, *o), shape->mesh->bounds, cam, size.x, size.y);
+        const float w = ui::px(id == ids.back() && ids.size() > 1 ? ui::kLineBold : ui::kLine);
+        for (const ScreenEdge& e : edges) {
+            if (!e.visible) continue;
+            dl->AddLine(ImVec2(pos.x + e.a.x, pos.y + e.a.y), ImVec2(pos.x + e.b.x, pos.y + e.b.y), ui::color::accent, w);
+        }
     }
     dl->PopClipRect();
+}
+
+// 吸着・整列で使う形の外接直方体とワールド行列 (形がまだ無いものはピボットの点)
+Body body_of(const Scene& scene, const Object& o) {
+    Body b;
+    b.world = world_matrix(scene, o);
+    const std::shared_ptr<const BuiltShape> shape = g.worker ? g.worker->shape(o.id) : nullptr;
+    if (shape && shape->mesh && !shape->mesh->empty()) {
+        b.bounds = shape->mesh->bounds;
+    } else {
+        b.bounds = {o.transform.pivot, o.transform.pivot};
+    }
+    return b;
 }
 
 // ギズモで動かすもの (選んでいる・見えている・ロックしていない)。
@@ -2636,18 +2940,24 @@ struct GizmoTarget {
     explicit operator bool() const { return object != nullptr; }
 };
 
-GizmoTarget gizmo_target() {
-    if (g.sel == Selection::Text) {
+// id のオブジェクトをギズモで動かせるなら、その場所
+GizmoTarget gizmo_target_of(const std::string& id) {
+    if (id == kTextObjectId) {
         const Object* slot = find_object(g.eval, kTextObjectId);
         if (!slot || slot->locked || !g.has_look) return {};
         const Object* shown = find_object(g.shown, kTextObjectId);
         if (!shown || !is_visible(g.shown, *shown)) return {};
         return {&g.shown, shown, true};
     }
-    if (g.sel != Selection::Object) return {};
-    const Object* o = eval_object(g.sel_id);
+    const Object* o = eval_object(id);
     if (!o || o->locked || !is_visible(g.eval, *o)) return {};
     return {&g.eval, o, false};
+}
+
+GizmoTarget gizmo_target() {
+    if (g.sel == Selection::Text) return gizmo_target_of(kTextObjectId);
+    if (g.sel != Selection::Object) return {};
+    return gizmo_target_of(g.sel_id);
 }
 
 // ギズモの種類で書き換えるダイアログの文字の配置の項目
@@ -2669,6 +2979,151 @@ const char* gizmo_mode_help(GizmoMode m) {
     return nullptr;
 }
 
+// ダイアログの文字をギズモで動かせない理由 (動かせるなら null)
+const wchar_t* text_gizmo_blocked(const Object& shown_text_obj, GizmoMode mode) {
+    if ((g.text_moving & place_mask_of(mode)) != 0) {
+        return L"文字の配置のトラックバーに移動が付いている値は、ダイアログで変えてください";
+    }
+    if (!same_vec3(shown_text_obj.transform.pivot, g.text_pivot_host)) {
+        return L"ピボットの変更を本体へ反映してから動かしてください";
+    }
+    return nullptr;
+}
+
+// 動かしているオブジェクトに値を入れる (ダイアログの文字は、本体が描き直すまでの間もエディタはこの値で描く)
+void set_gizmo_transform(Object& o, Transform t, bool text) {
+    if (text) {
+        // ダイアログの文字の拡大率は 1 つ: 動かした軸の倍率を 3 つともに使う
+        const GizmoHandle h = g.gizmo_drag.handle;
+        const float sc = h == GizmoHandle::Y ? t.scale.y : h == GizmoHandle::Z ? t.scale.z : t.scale.x;
+        t.scale = {sc, sc, sc};
+    }
+    const Transform& c = o.transform;
+    if (same_vec3(t.position, c.position) && same_vec3(t.rotation, c.rotation) && same_vec3(t.scale, c.scale)) return;
+    o.transform = t;
+    if (text) {
+        g.look.transform.position = t.position;
+        g.look.transform.rotation = t.rotation;
+        g.look.transform.scale = t.scale;
+    } else {
+        g.edited = true;
+    }
+    g.view_dirty = true;
+}
+
+Object* gizmo_object(const std::string& id) { return id == kTextObjectId ? shown_text() : eval_object(id); }
+
+// 複数選んでいるとき、一緒に動かすほかのオブジェクトを覚える (ロック中・非表示・動かせない文字は動かさない)
+void begin_gizmo_group() {
+    g.gizmo_group.clear();
+    for (const std::string& id : picked_ids()) {
+        if (id == g.gizmo_id) continue;
+        const GizmoTarget t = gizmo_target_of(id);
+        if (!t) continue;
+        if (t.text && text_gizmo_blocked(*t.object, g.gizmo_mode)) continue;
+        g.gizmo_group.push_back({id, t.object->transform, parent_linear(*t.scene, *t.object)});
+    }
+}
+
+// ドラッグ中に打った数値 (数字・小数点・符号・四則演算。Backspace で 1 文字消す)
+void read_typed_number() {
+    if (g.gizmo_drag.mode == GizmoMode::Move && g.gizmo_drag.handle == GizmoHandle::All) return;  // 向きが無い
+    ImGuiIO& io = ImGui::GetIO();
+    for (ImWchar c : io.InputQueueCharacters) {
+        if (c >= 0xFF10 && c <= 0xFF19) c = static_cast<ImWchar>('0' + (c - 0xFF10));  // 全角の数字
+        if (c == 0xFF0E) c = '.';
+        if (c == 0xFF0D || c == 0x2212) c = '-';
+        if ((c >= '0' && c <= '9') || c == '.' || c == '-' || c == '+' || c == '*' || c == '/') {
+            g.gizmo_typed += static_cast<char>(c);
+        }
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_Backspace) && !g.gizmo_typed.empty()) g.gizmo_typed.pop_back();
+}
+
+// 打った数値 (移動: 単位、回転: 度、拡大縮小: % → 倍率)。読めなければ無し (マウスで動かす)
+std::optional<float> typed_amount() {
+    if (g.gizmo_typed.empty()) return std::nullopt;
+    const bool scale = g.gizmo_drag.mode == GizmoMode::Scale;
+    const std::optional<double> v = eval_number(g.gizmo_typed, scale ? 100.0 : 0.0);
+    if (!v) return std::nullopt;
+    return static_cast<float>(scale ? *v / 100.0 : *v);
+}
+
+// 吸着: 動かしているオブジェクト (今の値 t) をほかのオブジェクトの角・面に付ける
+Transform snap_move(const Scene& scene, const Object& o, Transform t, ImVec2 size, text3d::Vec2 mouse) {
+    Object moved = o;
+    moved.transform = t;
+    const Body mb = body_of(scene, moved);
+    std::vector<Body> others;
+    for (const Object& x : g.shown.objects) {
+        if (x.id == o.id || is_picked(x.id) || !is_visible(g.shown, x)) continue;
+        others.push_back(body_of(g.shown, x));
+    }
+    const GizmoFrame& f = g.gizmo_drag.frame;
+    const GizmoHandle h = g.gizmo_drag.handle;
+    const int i = h == GizmoHandle::X ? 0 : h == GizmoHandle::Y ? 1 : h == GizmoHandle::Z ? 2 : -1;
+    const text3d::Vec4 gp = mb.world * text3d::Vec4{t.pivot.x, t.pivot.y, t.pivot.z, 1.0f};
+    const SnapResult r = snap_to_bodies(mb, others, view_camera(size), size.x, size.y, mouse, ui::px(ui::kSnapRadius),
+                                        {gp.x, gp.y, gp.z}, i >= 0 ? &f.axes[static_cast<std::size_t>(i)] : nullptr);
+    if (r.kind == SnapKind::None) return t;
+    g.gizmo_hit = r;
+    t.position = t.position + world_to_parent(g.gizmo_drag.parent, r.offset);
+    return t;
+}
+
+// Esc: ドラッグをやめて動かす前に戻す (元に戻すの履歴にも本体にも残さない)
+void cancel_gizmo() {
+    g.gizmo_dragging = false;
+    g.gizmo_hit = {};
+    g.gizmo_typed.clear();
+    const bool had_text = g.gizmo_id == kTextObjectId ||
+                          std::any_of(g.gizmo_group.begin(), g.gizmo_group.end(),
+                                      [](const Editor::GizmoMember& m) { return m.id == kTextObjectId; });
+    g.gizmo_group.clear();
+    g.scene = g.committed;
+    refresh_eval();
+    g.eval_before = g.eval;
+    g.edited = false;
+    if (had_text) {
+        g.look_version = 0;  // 本体が最後に描いた値へ戻す
+        refresh_look();
+    }
+    g.view_dirty = true;
+    later([] { push_to_host(false); });  // ドラッグ中に本体へ途中のシーンを送っていたら戻す
+}
+
+// 離した: 1 回のドラッグ = 元に戻す 1 回分。ダイアログの文字も動かしたなら、シーンデータと同じ操作で書く
+void finish_gizmo() {
+    g.gizmo_dragging = false;
+    g.gizmo_hit = {};
+    g.gizmo_typed.clear();
+    const unsigned mask = place_mask_of(g.gizmo_drag.mode);
+    const auto moved = [](const Transform& a, const Transform& b) {
+        return !same_vec3(a.position, b.position) || !same_vec3(a.rotation, b.rotation) || !same_vec3(a.scale, b.scale);
+    };
+    bool text_moved = false, scene_moved = false;
+    if (g.gizmo_id == kTextObjectId) {
+        text_moved = moved(g.look.transform, g.gizmo_drag.start);
+    } else {
+        scene_moved = true;
+    }
+    for (const Editor::GizmoMember& m : g.gizmo_group) {
+        if (m.id == kTextObjectId) {
+            text_moved |= moved(g.look.transform, m.start);
+        } else {
+            scene_moved = true;
+        }
+    }
+    g.gizmo_group.clear();
+    if (scene_moved) {
+        if (text_moved) g.pending_place |= mask;
+        g.pending_commit = true;
+    } else if (text_moved) {
+        const Transform t = g.look.transform;
+        later([mask, t] { write_text_place(mask, t); });
+    }
+}
+
 // ギズモの操作 (視点の InvisibleButton の直後に呼ぶ)。動かした値は eval へ (フレームの終わりにシーンへ戻す)
 void handle_gizmo(ImVec2 size, const GizmoFrame& frame, const GizmoTarget& target) {
     ImGuiIO& io = ImGui::GetIO();
@@ -2683,60 +3138,52 @@ void handle_gizmo(ImVec2 size, const GizmoFrame& frame, const GizmoTarget& targe
     if (ImGui::IsItemActivated() && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && target &&
         g.gizmo_hover != GizmoHandle::None) {
         g.gizmo_pressed = true;
-        if (target.text && (g.text_moving & place_mask_of(g.gizmo_mode)) != 0) {
-            g.status = L"文字の配置のトラックバーに移動が付いている値は、ダイアログで変えてください";
-        } else if (target.text && !same_vec3(target.object->transform.pivot, g.text_pivot_host)) {
-            g.status = L"ピボットの変更を本体へ反映してから動かしてください";
+        if (const wchar_t* why = target.text ? text_gizmo_blocked(*target.object, g.gizmo_mode) : nullptr) {
+            g.status = why;
         } else {
             g.gizmo_drag = begin_gizmo_drag(*target.scene, *target.object, g.gizmo_mode, g.gizmo_hover, frame, mouse);
             g.gizmo_id = target.object->id;
             g.gizmo_dragging = true;
+            g.gizmo_typed.clear();
+            g.gizmo_hit = {};
+            begin_gizmo_group();
         }
     }
     if (!g.gizmo_dragging) return;
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        cancel_gizmo();
+        return;
+    }
     const bool text = g.gizmo_id == kTextObjectId;
     if (ImGui::IsItemActive() && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-        Object* o = text ? shown_text() : eval_object(g.gizmo_id);
+        Object* o = gizmo_object(g.gizmo_id);
         if (!o || (text && !g.has_look)) {
             g.gizmo_dragging = false;
+            g.gizmo_group.clear();
             return;
         }
-        GizmoSnap snap;
-        snap.on = io.KeyCtrl;
-        Transform t = drag_gizmo(g.gizmo_drag, view_camera(size), size.x, size.y, mouse, snap);
-        if (text) {
-            // ダイアログの文字の拡大率は 1 つ: 動かした軸の倍率を 3 つともに使う
-            const GizmoHandle h = g.gizmo_drag.handle;
-            const float sc = h == GizmoHandle::Y ? t.scale.y : h == GizmoHandle::Z ? t.scale.z : t.scale.x;
-            t.scale = {sc, sc, sc};
-        }
-        const Transform& c = o->transform;
-        if (!same_vec3(t.position, c.position) || !same_vec3(t.rotation, c.rotation) || !same_vec3(t.scale, c.scale)) {
-            o->transform = t;
-            if (text) {
-                // 本体が描き直すまでの間もエディタはこの値で描く (シーンデータは変えない)
-                g.look.transform.position = t.position;
-                g.look.transform.rotation = t.rotation;
-                g.look.transform.scale = t.scale;
-            } else {
-                g.edited = true;
+        read_typed_number();
+        g.gizmo_hit = {};
+        Transform t;
+        if (const std::optional<float> typed = typed_amount()) {
+            t = typed_gizmo(g.gizmo_drag, *typed);
+        } else {
+            GizmoSnap snap = g.snap_steps;
+            snap.on = g.snap_grid != io.KeyCtrl;
+            t = drag_gizmo(g.gizmo_drag, view_camera(size), size.x, size.y, mouse, snap);
+            if (g.snap_objects && g.gizmo_drag.mode == GizmoMode::Move) {
+                t = snap_move(text ? g.shown : g.eval, *o, t, size, mouse);
             }
-            g.view_dirty = true;
+        }
+        set_gizmo_transform(*o, t, text);
+        for (const Editor::GizmoMember& m : g.gizmo_group) {
+            if (Object* mo = gizmo_object(m.id)) {
+                set_gizmo_transform(*mo, follow_gizmo(g.gizmo_drag, t, m.start, m.parent), m.id == kTextObjectId);
+            }
         }
         return;
     }
-    // 離した: 1 回のドラッグ = 元に戻す 1 回分
-    g.gizmo_dragging = false;
-    if (text) {
-        const Transform& s0 = g.gizmo_drag.start;
-        const Transform& t = g.look.transform;
-        if (!same_vec3(t.position, s0.position) || !same_vec3(t.rotation, s0.rotation) || !same_vec3(t.scale, s0.scale)) {
-            const unsigned mask = place_mask_of(g.gizmo_drag.mode);
-            later([mask, t] { write_text_place(mask, t); });
-        }
-        return;
-    }
-    g.pending_commit = true;
+    finish_gizmo();
 }
 
 ImU32 axis_color(int i, bool hot) {
@@ -2793,7 +3240,65 @@ void draw_pivot(ImDrawList* dl, ImVec2 pos, const GizmoFrame& gz) {
     dl->AddCircle(o, ui::px(ui::kPivotDot), ui::color::bg, 0, ui::px(ui::kLine));
 }
 
-// 視点の上の道具: ギズモの種類
+// ドラッグ中に動かした量 (打っているときは打った数値) をマウスの横に出す
+void draw_gizmo_amount(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
+    if (!g.gizmo_dragging) return;
+    const Object* o = g.gizmo_id == kTextObjectId ? find_object(g.shown, kTextObjectId) : eval_object(g.gizmo_id);
+    if (!o) return;
+    const Transform& s0 = g.gizmo_drag.start;
+    const Transform& now = o->transform;
+    const GizmoHandle h = g.gizmo_drag.handle;
+    const int i = h == GizmoHandle::X ? 0 : h == GizmoHandle::Y ? 1 : h == GizmoHandle::Z ? 2 : -1;
+    const char* const kAxis[3] = {"X", "Y", "Z"};
+    const auto comp = [](Vec3 v, int k) { return k == 0 ? v.x : k == 1 ? v.y : v.z; };
+    char buf[128];
+    const bool typing = !g.gizmo_typed.empty();
+    const char* unit = g.gizmo_drag.mode == GizmoMode::Rotate ? "°" : g.gizmo_drag.mode == GizmoMode::Scale ? "%" : "";
+    const char* name = i >= 0 ? kAxis[i] : "XYZ";
+    if (typing) {
+        std::snprintf(buf, sizeof(buf), "%s  %s%s", name, g.gizmo_typed.c_str(), unit);
+    } else if (g.gizmo_drag.mode == GizmoMode::Move) {
+        const Vec3 d = g.gizmo_drag.parent * (now.position - s0.position);  // ワールドで動かした量
+        if (i >= 0) {
+            std::snprintf(buf, sizeof(buf), "%s  %+.1f", name, static_cast<double>(comp(d, i)));
+        } else {
+            std::snprintf(buf, sizeof(buf), "X %+.1f  Y %+.1f  Z %+.1f", static_cast<double>(d.x),
+                          static_cast<double>(d.y), static_cast<double>(d.z));
+        }
+    } else if (g.gizmo_drag.mode == GizmoMode::Rotate) {
+        std::snprintf(buf, sizeof(buf), "%s  %+.1f°", name, static_cast<double>(comp(now.rotation - s0.rotation, std::max(i, 0))));
+    } else {
+        const int k = std::max(i, 0);
+        const float from = comp(s0.scale, k);
+        const float ratio = std::abs(from) > 1e-6f ? comp(now.scale, k) / from : 1.0f;
+        std::snprintf(buf, sizeof(buf), "%s  %.1f%%", name, static_cast<double>(ratio * 100.0f));
+    }
+    const ImGuiIO& io = ImGui::GetIO();
+    const ImVec2 ts = ImGui::CalcTextSize(buf);
+    const float pad = ui::px(ui::space::xs), off = ui::px(ui::kDragLabelOffset);
+    ImVec2 at(io.MousePos.x + off, io.MousePos.y + off);
+    at.x = std::min(at.x, pos.x + size.x - ts.x - pad * 2.0f);
+    at.y = std::min(at.y, pos.y + size.y - ts.y - pad * 2.0f);
+    dl->AddRectFilled(at, ImVec2(at.x + ts.x + pad * 2.0f, at.y + ts.y + pad * 2.0f), ui::color::panel,
+                      ui::px(ui::kRadiusFrame));
+    dl->AddText(ImVec2(at.x + pad, at.y + pad), typing ? ui::color::accent : ui::color::text, buf);
+}
+
+// 吸い付いた所の印 (点: ◇、面: 四角)
+void draw_snap_mark(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
+    if (!g.gizmo_dragging || g.gizmo_hit.kind == SnapKind::None) return;
+    const text3d::ScreenPoint p = text3d::project_to_screen(view_camera(size).view_proj, g.gizmo_hit.at, size.x, size.y);
+    if (!p.visible) return;
+    const ImVec2 c(pos.x + p.x, pos.y + p.y);
+    const float r = ui::px(ui::kSnapMark);
+    if (g.gizmo_hit.kind == SnapKind::Point) {
+        ui::draw_diamond(dl, c, r, ui::color::accent, true);
+    } else {
+        dl->AddRect(ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r), ui::color::accent, 0.0f, 0, ui::px(ui::kLineBold));
+    }
+}
+
+// 視点の上の道具: ギズモの種類・スナップ・吸着
 void draw_view_tools() {
     constexpr GizmoMode kModes[3] = {GizmoMode::Move, GizmoMode::Rotate, GizmoMode::Scale};
     const char* const kNames[3] = {"移動", "回転", "拡大縮小"};
@@ -2802,8 +3307,24 @@ void draw_view_tools() {
         if (ui::radio(kNames[i], g.gizmo_mode == kModes[i])) g.gizmo_mode = kModes[i];
         ui::help(gizmo_mode_help(kModes[i]));
     }
+    ImGui::SameLine(0.0f, ui::px(ui::space::l));
+    ui::check_inline("スナップ", &g.snap_grid,
+                     "移動はワールドのグリッド、回転・拡大縮小は刻みで止めます。Ctrl を押している間は逆になります");
     ImGui::SameLine();
-    ui::note_inline("Ctrl: スナップ (10・15°・0.1)");
+    ui::check_inline("吸着", &g.snap_objects,
+                     "移動のとき、ほかのオブジェクトの角・面の中心に吸い付き、面の上では面に接するように置きます");
+    ImGui::SameLine();
+    if (ui::small_button("刻み", "スナップの刻み")) ui::open_menu("##snap_steps");
+    if (ui::begin_panel_menu("##snap_steps")) {
+        static const GizmoSnap kDef;
+        ui::prop_row("位置", "移動のグリッドの間隔");
+        ui::drag_number("##move", &g.snap_steps.move, {0.5f, 0.1f, 10000.0f, "%.1f", "px"}, kDef.move);
+        ui::prop_row("角度", "回転の刻み");
+        ui::drag_number("##angle", &g.snap_steps.angle, {0.5f, 0.1f, 360.0f, "%.1f", "°"}, kDef.angle);
+        ui::prop_row("拡大率", "拡大縮小の刻み");
+        ui::drag_number("##scale", &g.snap_steps.scale, {0.5f, 0.1f, 10000.0f, "%.1f", "%", 100.0f}, kDef.scale);
+        ui::end_menu();
+    }
 }
 
 void handle_view_mouse(ImVec2 size) {
@@ -2924,6 +3445,8 @@ void draw_view() {
         draw_pivot(dl, pos, gizmo);
         draw_gizmo(dl, pos, gizmo);
     }
+    draw_snap_mark(dl, pos, size);
+    draw_gizmo_amount(dl, pos, size);
     dl->PopClipRect();
     handle_view_mouse(size);
 }
@@ -3863,11 +4386,11 @@ void draw_ui() {
         if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Z)) later(undo);
         // 一覧の操作 (タイムラインではキーの操作なので、一覧・視点にキーボードが向いているときだけ)
         if (g.outliner_focused || g.view_focused) {
-            const std::string id = selected_object_id();
-            if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_D)) duplicate_later(id);
-            if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_C)) copy_object(id);
+            if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_D)) duplicate_later();
+            if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_C)) copy_selection();
             if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_V)) paste_later();
-            if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) delete_later(id);
+            if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_A)) select_all();
+            if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) delete_later();
             if (!ImGui::GetIO().KeyCtrl) {
                 if (ImGui::IsKeyPressed(ImGuiKey_W, false)) g.gizmo_mode = GizmoMode::Move;
                 if (ImGui::IsKeyPressed(ImGuiKey_E, false)) g.gizmo_mode = GizmoMode::Rotate;
