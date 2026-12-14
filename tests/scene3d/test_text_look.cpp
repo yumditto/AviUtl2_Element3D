@@ -675,3 +675,24 @@ TEST_CASE("エディタの文字アニメ: ゆらぎ") {
     s_still.text_animators.push_back(still);
     CHECK(text_anim_at_rest(layer_at(s_still, 0.4)));
 }
+
+TEST_CASE("ダイアログの文字: 見た目の鍵は形・質感・配置・効果の違いで変わる") {
+    // 本体が描いたときにエディタへ知らせるかを決める鍵。ダイアログで変えた値はどれでも鍵が変わること
+    const TextLook look = sample_look();
+    const std::string base = text_look_key(look);
+    CHECK(base == text_look_key(sample_look()));
+    const auto differs = [&](auto change) {
+        TextLook other = look;
+        change(other);
+        return text_look_key(other) != base;
+    };
+    CHECK(differs([](TextLook& l) { l.face_material = text3d::MaterialPreset::Chrome; }));
+    CHECK(differs([](TextLook& l) { l.bevel.profile = text3d::BevelProfile::Step; }));
+    CHECK(differs([](TextLook& l) { l.bevel.notch = text3d::BevelNotch::Sharp; }));
+    CHECK(differs([](TextLook& l) { l.text.string = "確変"; }));
+    CHECK(differs([](TextLook& l) { l.transform.position.x = 10.0f; }));
+    CHECK(differs([](TextLook& l) { l.transform.rotation.y = 30.0f; }));
+    CHECK(differs([](TextLook& l) { l.roughness_scale = 2.0f; }));
+    CHECK(differs([](TextLook& l) { l.borders[0].material = text3d::MaterialPreset::Gold; }));
+    CHECK(differs([](TextLook& l) { l.glow.strength = 1.5f; }));
+}

@@ -89,7 +89,11 @@ std::vector<void*> build_items() {
     items.push_back(nullptr);
     return items;
 }
-std::vector<void*> items = build_items();
+// 項目の名前などを読んで表を作るので、ほかのファイルの項目が出来てから (登録のとき) 作る
+std::vector<void*>& items() {
+    static std::vector<void*> v = build_items();
+    return v;
+}
 
 struct Instance {
     std::mutex mutex;
@@ -246,7 +250,7 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         if (look.anim.enabled && look.anim.easing == text3d::Easing::Custom) look.anim.custom_curve = sample_anim_curve(video);
         Scene scene = compose_text_scene(evaluate(*base, t, std::span<const float>(controls.data(), control_count)), look);
         apply_text_animators(*base, t, scene);  // エディタの文字アニメ (シーン時間で。ディレイはキーを遅れた時刻で読む)
-        publish_text_look(video->object->handle, look);
+        publish_text_look(video->object->handle, look, snapshot_text_items());
         // エディタが本体のカーソルの時間を出せるように (前後のフレームを参照する描画・出力中は知らせない)
         ObjectTime pending_ot;
         bool publish_ot = false;
@@ -407,7 +411,7 @@ FILTER_PLUGIN_TABLE filter_plugin_table = {
     kFilterName,
     L"3Dシーン",
     kVersionText,
-    items.data(),
+    nullptr,  // 項目 (media_object_table で入れる)
     func_proc_video,
     nullptr,
     func_create,
@@ -416,7 +420,10 @@ FILTER_PLUGIN_TABLE filter_plugin_table = {
 
 }  // namespace
 
-FILTER_PLUGIN_TABLE* media_object_table() { return &filter_plugin_table; }
+FILTER_PLUGIN_TABLE* media_object_table() {
+    filter_plugin_table.items = items().data();
+    return &filter_plugin_table;
+}
 
 void media_object_shutdown() {
     const std::lock_guard lock(g_render_mutex);

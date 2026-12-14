@@ -7,6 +7,7 @@
 // 値の部品は、値が変わったか (changed) と、変え終わったか (finished: ドラッグを離した・選んだ) を返す。
 // 色・余白・大きさは ui_theme.hpp の値だけを使う。ImGui を直接呼ばず、足りない部品はここに足す。
 #include <string>
+#include <vector>
 
 #include "imgui.h"
 #include "ui_theme.hpp"
@@ -62,6 +63,8 @@ Edit drag_float2(const char* id, float v[2], const Num& n, const float reset[2])
 
 // 一覧から選ぶ (names の cur 番目)
 Edit combo(const char* id, int* cur, const char* const* names, int count);
+// 長い一覧から選ぶ (上の欄で絞り込む。フォントなど)。選んだら value を変えて changed・finished
+Edit search_combo(const char* id, std::string* value, const std::vector<std::string>& list);
 // 一覧から選ぶ (自分で項目を並べる。begin_combo が true なら中で menu_item を並べて end_combo)
 bool begin_combo(const char* id, const char* preview);
 bool begin_combo_width(const char* id, const char* preview, float width);  // 行の外 (道具の並び) で幅を決めて置く

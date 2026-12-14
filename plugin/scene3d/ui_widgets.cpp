@@ -237,6 +237,59 @@ bool begin_combo_width(const char* id, const char* preview, float width) {
 
 void end_combo() { ImGui::EndCombo(); }
 
+namespace {
+// 英字は大文字・小文字を区別せずに含むか
+bool contains_text(const std::string& text, const std::string& part) {
+    const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; };
+    return std::search(text.begin(), text.end(), part.begin(), part.end(),
+                       [&](char a, char b) { return lower(a) == lower(b); }) != text.end();
+}
+}  // namespace
+
+Edit search_combo(const char* id, std::string* value, const std::vector<std::string>& list) {
+    Edit e;
+    value_width(nullptr);
+    if (!ImGui::BeginCombo(id, value->c_str(), ImGuiComboFlags_HeightLarge)) return e;
+    static std::string filter;  // 開いている一覧は 1 つだけなので共有する
+    const bool appearing = ImGui::IsWindowAppearing();
+    if (appearing) {
+        filter.clear();
+        ImGui::SetKeyboardFocusHere();
+    }
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::InputTextWithHint("##filter", "検索", &filter);
+    std::vector<int> shown;
+    shown.reserve(list.size());
+    int selected_row = -1;
+    for (std::size_t i = 0; i < list.size(); ++i) {
+        if (!filter.empty() && !contains_text(list[i], filter)) continue;
+        if (list[i] == *value) selected_row = static_cast<int>(shown.size());
+        shown.push_back(static_cast<int>(i));
+    }
+    ImGui::BeginChild("##list", ImVec2(0.0f, ImGui::GetTextLineHeightWithSpacing() * 14.0f));
+    ImGuiListClipper clipper;
+    clipper.Begin(static_cast<int>(shown.size()));
+    if (appearing && selected_row >= 0) clipper.IncludeItemByIndex(selected_row);
+    while (clipper.Step()) {
+        for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+            const std::string& name = list[static_cast<std::size_t>(shown[static_cast<std::size_t>(row)])];
+            const bool selected = row == selected_row;
+            if (ImGui::Selectable(name.c_str(), selected)) {
+                if (name != *value) {
+                    *value = name;
+                    e.changed = e.finished = true;
+                }
+                ImGui::CloseCurrentPopup();
+            }
+            if (selected && appearing) ImGui::SetScrollHereY();
+        }
+    }
+    if (shown.empty()) note_inline("見つかりません");
+    ImGui::EndChild();
+    ImGui::EndCombo();
+    return e;
+}
+
 bool menu_item(const char* label, const char* help_text, bool selected) {
     const bool pressed = ImGui::Selectable(label, selected);
     help(help_text);

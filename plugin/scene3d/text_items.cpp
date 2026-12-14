@@ -4,7 +4,12 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <cctype>
+#include <cstdio>
+#include <cstring>
 #include <cwchar>
+#include <unordered_map>
+#include <deque>
 
 #include "common.hpp"
 
@@ -137,6 +142,13 @@ FILTER_ITEM_SELECT::ITEM glow_mode_list[] = {
     {L"面の色", static_cast<int>(text3d::TextGlowColor::Surface)},
     {nullptr, 0},
 };
+
+// 文字の項目を出すか (いつも隠す。値はエディタが書く)。既定はオフ = 新しいオブジェクトは 3Dテキストなし (版 3 と同じ)。
+// 古いプロジェクトはこの項目が無いので、エディタで一度開くまで文字の項目が隠れる
+auto text_enabled_item = FILTER_ITEM_CHECK(kItemTextEnabled, false);
+auto text_enabled_hide = FILTER_ITEM_HIDE_RULE(kItemTextEnabled, nullptr);  // 条件なし = いつも隠す
+// 文字の項目ごとの「3Dテキストがオフなら隠す」(append_text_items で作る。アドレスを変えないよう deque)
+std::deque<FILTER_ITEM_HIDE_RULE> text_off_hides;
 
 auto text_item = FILTER_ITEM_TEXT(L"テキスト", L"3D");
 auto font_item = FILTER_ITEM_FONT(L"フォント", L"MS UI Gothic");
@@ -475,10 +487,11 @@ auto rot_z_item = FILTER_ITEM_TRACK(kItemTextRotZ, 0.0, -3600.0, 3600.0, 0.01);
 auto scale_item = FILTER_ITEM_TRACK(kItemTextScale, 100.0, 0.0, 10000.0, 0.01);
 auto group_end = FILTER_ITEM_GROUP(L"");
 
-Vec3 color_to_linear(const FILTER_ITEM_COLOR& item) {
-    const auto& v = item.value;
-    return text3d::srgb_to_linear(
-        Vec3{static_cast<float>(v.r) / 255.0f, static_cast<float>(v.g) / 255.0f, static_cast<float>(v.b) / 255.0f});
+// 0xRRGGBB → リニア
+Vec3 color_to_linear(int code) {
+    return text3d::srgb_to_linear(Vec3{static_cast<float>((code >> 16) & 0xff) / 255.0f,
+                                       static_cast<float>((code >> 8) & 0xff) / 255.0f,
+                                       static_cast<float>(code & 0xff) / 255.0f});
 }
 
 BevelProfile profile_of(int value) {
@@ -510,7 +523,180 @@ const FILTER_ITEM_SELECT::ITEM* list_of(const wchar_t* item) {
 
 }  // namespace
 
+namespace {
+//---------------------------------------------------------------------
+//	項目の表 (エディタで設定する項目)。append_text_items で一度だけ作る
+//---------------------------------------------------------------------
+using GradientColorsItem = FILTER_ITEM_COLOR_LIST<text3d::kMaxGradientStops>;
+// どの項目の構造体も先頭が type・name の並び (filter2.h)
+struct ItemHead {
+    LPCWSTR type;
+    LPCWSTR name;
+};
+struct HideRule {
+    std::size_t target = 0;
+    int condition = -1;  // 条件の項目の番号。-1 = いつも隠す
+    FILTER_ITEM_HIDE_RULE::OPERATOR op = FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL;
+    int value = 0;
+};
+std::vector<TextItemInfo> g_infos;
+std::vector<void*> g_item_ptrs;  // g_infos と同じ並び
+std::unordered_map<const void*, std::size_t> g_item_index;
+std::vector<HideRule> g_hide_rules;
+
+ItemKind kind_of(const wchar_t* type) {
+    if (!type) return ItemKind::Other;
+    if (std::wcscmp(type, L"track2") == 0 || std::wcscmp(type, L"track") == 0) return ItemKind::Track;
+    if (std::wcscmp(type, L"check") == 0) return ItemKind::Check;
+    if (std::wcscmp(type, L"select") == 0) return ItemKind::Select;
+    if (std::wcscmp(type, L"color") == 0) return ItemKind::Color;
+    if (std::wcscmp(type, L"colorlist") == 0) return ItemKind::ColorList;
+    if (std::wcscmp(type, L"text") == 0) return ItemKind::Text;
+    if (std::wcscmp(type, L"font") == 0) return ItemKind::Font;
+    if (std::wcscmp(type, L"group") == 0) return ItemKind::Group;
+    return ItemKind::Other;
+}
+
+// 項目の今の値 (フィルタの呼び出しの中で読む)
+ItemValue live_value(ItemKind kind, const void* p) {
+    ItemValue v;
+    switch (kind) {
+        case ItemKind::Track: v.num = static_cast<const FILTER_ITEM_TRACK*>(p)->value; break;
+        case ItemKind::Check: v.num = static_cast<const FILTER_ITEM_CHECK*>(p)->value ? 1.0 : 0.0; break;
+        case ItemKind::Select: v.num = static_cast<const FILTER_ITEM_SELECT*>(p)->value; break;
+        case ItemKind::Color: v.num = static_cast<const FILTER_ITEM_COLOR*>(p)->value.code & 0xffffff; break;
+        case ItemKind::Text: {
+            const LPCWSTR t = static_cast<const FILTER_ITEM_TEXT*>(p)->value;
+            v.str = t ? t : L"";
+            break;
+        }
+        case ItemKind::Font: {
+            const LPCWSTR t = static_cast<const FILTER_ITEM_FONT*>(p)->value;
+            v.str = t ? t : L"";
+            break;
+        }
+        case ItemKind::ColorList: {
+            const auto* list = static_cast<const GradientColorsItem*>(p);
+            for (int i = 0; i < std::clamp(list->num, 0, text3d::kMaxGradientStops); ++i) {
+                const PIXEL_RGBA& c = list->value[i].color;
+                v.stops.push_back({(c.r << 16) | (c.g << 8) | c.b, static_cast<int>(list->value[i].position)});
+            }
+            break;
+        }
+        default: break;
+    }
+    return v;
+}
+
+// 「縁取り1::幅(px)」→ 名前「幅」・単位「px」
+void split_label(const std::wstring& name, std::string& label, std::string& unit) {
+    std::wstring l = name;
+    if (const std::size_t sep = l.rfind(L"::"); sep != std::wstring::npos) l = l.substr(sep + 2);
+    if (!l.empty() && l.back() == L')') {
+        if (const std::size_t open = l.rfind(L'('); open != std::wstring::npos) {
+            const std::wstring u = l.substr(open + 1, l.size() - open - 2);
+            if (u == L"%" || u == L"px" || u == L"秒") {
+                unit = to_utf8(u);
+                l = l.substr(0, open);
+            }
+        }
+    }
+    label = to_utf8(l);
+    if (unit.empty() && (l.find(L"回転") != std::wstring::npos || l.find(L"角度") != std::wstring::npos)) unit = "°";
+}
+
+void build_item_table(const std::vector<void*>& items, std::size_t first, const std::vector<void*>& rules,
+                      std::size_t first_rule) {
+    g_infos.clear();
+    g_item_ptrs.clear();
+    g_item_index.clear();
+    g_hide_rules.clear();
+    bool in_anim = false;
+    for (std::size_t i = first; i < items.size(); ++i) {
+        const auto* head = static_cast<const ItemHead*>(items[i]);
+        TextItemInfo info;
+        info.name = head->name;
+        info.kind = kind_of(head->type);
+        if (info.kind == ItemKind::Group) {
+            in_anim = info.name && std::wcscmp(info.name, L"文字アニメ") == 0;
+            info.group_open = static_cast<const FILTER_ITEM_GROUP*>(items[i])->default_visible;
+            info.label = to_utf8(info.name ? info.name : L"");
+        } else if (info.name) {
+            split_label(info.name, info.label, info.unit);
+        }
+        info.anim = in_anim;
+        if (info.kind == ItemKind::Track) {
+            const auto* t = static_cast<const FILTER_ITEM_TRACK*>(items[i]);
+            info.lo = t->s;
+            info.hi = t->e;
+            info.step = t->step;
+            if (t->zero_display) info.zero_display = to_utf8(t->zero_display);
+        } else if (info.kind == ItemKind::Select) {
+            info.choices = choices(static_cast<const FILTER_ITEM_SELECT*>(items[i])->list);
+        }
+        info.initial = live_value(info.kind, items[i]);  // 呼ばれるのは本体が値を入れる前 = 初めの値
+        g_item_index[items[i]] = g_infos.size();
+        g_item_ptrs.push_back(items[i]);
+        g_infos.push_back(std::move(info));
+    }
+    const auto index_of = [](const wchar_t* name) -> int {
+        if (!name) return -1;
+        for (std::size_t i = 0; i < g_infos.size(); ++i) {
+            if (g_infos[i].name && std::wcscmp(g_infos[i].name, name) == 0) return static_cast<int>(i);
+        }
+        return -2;  // 見つからない (文字の項目以外を条件にしている)
+    };
+    for (std::size_t i = first_rule; i < rules.size(); ++i) {
+        const auto* r = static_cast<const FILTER_ITEM_HIDE_RULE*>(rules[i]);
+        const int target = index_of(r->name);
+        const int cond = index_of(r->condition_name);
+        if (target < 0 || cond == -2) continue;
+        g_hide_rules.push_back({static_cast<std::size_t>(target), cond, r->condition_operator, r->condition_value});
+    }
+}
+
+// 項目の値の読み方 (build_look に渡す)。LiveValues = 今の項目、SnapshotValues = 写し
+struct LiveValues {
+    double val(const FILTER_ITEM_TRACK& i) const { return i.value; }
+    bool val(const FILTER_ITEM_CHECK& i) const { return i.value; }
+    int val(const FILTER_ITEM_SELECT& i) const { return i.value; }
+    int color(const FILTER_ITEM_COLOR& i) const { return i.value.code & 0xffffff; }
+    const wchar_t* str(const FILTER_ITEM_TEXT& i) const { return i.value ? i.value : L""; }
+    const wchar_t* str(const FILTER_ITEM_FONT& i) const { return i.value ? i.value : L""; }
+    std::vector<GradientStopValue> stops(const GradientColorsItem& i) const {
+        return live_value(ItemKind::ColorList, &i).stops;
+    }
+};
+struct SnapshotValues {
+    const TextItemValues& values;
+    const ItemValue* find(const void* item) const {
+        const auto it = g_item_index.find(item);
+        if (it == g_item_index.end() || it->second >= values.values.size()) return nullptr;
+        return &values.values[it->second];
+    }
+    // 写しに無ければ初めの値 (表は append_text_items で作ってあるので、ふつうは無いことはない)
+    const ItemValue& get(const void* item) const {
+        if (const ItemValue* v = find(item)) return *v;
+        static const ItemValue none;
+        const auto it = g_item_index.find(item);
+        return it != g_item_index.end() ? g_infos[it->second].initial : none;
+    }
+    double val(const FILTER_ITEM_TRACK& i) const { return get(&i).num; }
+    bool val(const FILTER_ITEM_CHECK& i) const { return get(&i).num != 0.0; }
+    int val(const FILTER_ITEM_SELECT& i) const { return static_cast<int>(std::lround(get(&i).num)); }
+    int color(const FILTER_ITEM_COLOR& i) const { return static_cast<int>(std::lround(get(&i).num)); }
+    const wchar_t* str(const FILTER_ITEM_TEXT& i) const { return get(&i).str.c_str(); }
+    const wchar_t* str(const FILTER_ITEM_FONT& i) const { return get(&i).str.c_str(); }
+    std::vector<GradientStopValue> stops(const GradientColorsItem& i) const { return get(&i).stops; }
+};
+}  // namespace
+
 void append_text_items(std::vector<void*>& items, std::vector<void*>& hide_rules) {
+    const std::size_t first_item = items.size();
+    const std::size_t first_rule = hide_rules.size();
+    items.push_back(&text_enabled_item);
+    hide_rules.push_back(&text_enabled_hide);
+    const std::size_t first = items.size();
     items.insert(items.end(), {&text_item, &font_item, &size_item, &letter_spacing_item, &line_spacing_item, &align_item});
     items.insert(items.end(), {&group_shape, &depth_item, &bevel_profile_item, &bevel_sides_item, &bevel_width_item,
                                &bevel_depth_item, &bevel_segments_item, &bevel_notch_item, &bevel_quality_item});
@@ -557,125 +743,244 @@ void append_text_items(std::vector<void*>& items, std::vector<void*>& hide_rules
     hide_rules.push_back(&anim_curve_hide);
     items.insert(items.end(), {&group_place, &pos_x_item, &pos_y_item, &pos_z_item, &rot_x_item, &rot_y_item,
                                &rot_z_item, &scale_item, &group_end});
+    // 3Dテキストがオフなら、文字の項目とグループをすべて隠す。どの項目の構造体も先頭が type・name の並び (filter2.h)。
+    // 同じ項目に別の条件 (縁取りの数など) もあるときは、どれか 1 つに当てはまれば隠れる想定 (仮定)
+    struct ItemHead {
+        LPCWSTR type;
+        LPCWSTR name;
+    };
+    text_off_hides.clear();
+    for (std::size_t i = first; i < items.size(); ++i) {
+        const LPCWSTR name = static_cast<const ItemHead*>(items[i])->name;
+        if (!name || !*name) continue;  // グループの終わり (名前なし)
+        text_off_hides.emplace_back(name, kItemTextEnabled, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0);
+    }
+    for (FILTER_ITEM_HIDE_RULE& h : text_off_hides) hide_rules.push_back(&h);
+    build_item_table(items, first_item, hide_rules, first_rule);
 }
 
 double anim_curve_value() { return anim_curve_item.value; }
 
-TextLook text_look_from_items() {
+template <class V>
+TextLook build_look(const V& v) {
     TextLook look;
-    look.text.string = to_utf8(text_item.value ? text_item.value : L"");
-    look.text.font = to_utf8(font_item.value ? font_item.value : L"");
-    look.text.size = f(size_item.value);
-    look.text.letter_spacing = f(letter_spacing_item.value);
-    look.text.line_spacing = f(line_spacing_item.value);
-    look.text.align = enum_of(align_item.value, 3, Align::Center);
-    look.text.depth = f(depth_item.value);
+    look.text.string = to_utf8(v.str(text_item));
+    look.text.font = to_utf8(v.str(font_item));
+    look.text.size = f(v.val(size_item));
+    look.text.letter_spacing = f(v.val(letter_spacing_item));
+    look.text.line_spacing = f(v.val(line_spacing_item));
+    look.text.align = enum_of(v.val(align_item), 3, Align::Center);
+    look.text.depth = f(v.val(depth_item));
 
-    look.bevel.profile = profile_of(bevel_profile_item.value);
-    look.bevel.sides = bevel_sides_item.value == static_cast<int>(BevelSides::Both) ? BevelSides::Both : BevelSides::Front;
-    look.bevel.width = f(bevel_width_item.value);
-    look.bevel.depth = f(bevel_depth_item.value);
-    look.bevel.segments = static_cast<int>(std::lround(bevel_segments_item.value));
+    look.bevel.profile = profile_of(v.val(bevel_profile_item));
+    look.bevel.sides = v.val(bevel_sides_item) == static_cast<int>(BevelSides::Both) ? BevelSides::Both : BevelSides::Front;
+    look.bevel.width = f(v.val(bevel_width_item));
+    look.bevel.depth = f(v.val(bevel_depth_item));
+    look.bevel.segments = static_cast<int>(std::lround(v.val(bevel_segments_item)));
     look.bevel.quality =
-        enum_of(bevel_quality_item.value, static_cast<int>(BevelQuality::Count), BevelQuality::Highest);
+        enum_of(v.val(bevel_quality_item), static_cast<int>(BevelQuality::Count), BevelQuality::Highest);
     look.bevel.notch =
-        enum_of(bevel_notch_item.value, static_cast<int>(text3d::BevelNotch::Count), text3d::BevelNotch::Round);
+        enum_of(v.val(bevel_notch_item), static_cast<int>(text3d::BevelNotch::Count), text3d::BevelNotch::Round);
 
-    look.face_material = enum_of(material_item.value, text3d::kMaterialPresetCount, MaterialPreset::Gold);
+    look.face_material = enum_of(v.val(material_item), text3d::kMaterialPresetCount, MaterialPreset::Gold);
     look.side_material = look.face_material;
-    look.roughness_scale = f(roughness_item.value / 100.0);
-    look.color = color_to_linear(material_color_item);
+    look.roughness_scale = f(v.val(roughness_item) / 100.0);
+    look.color = color_to_linear(v.color(material_color_item));
 
-    look.gradient.enabled = gradient_item.value;
-    look.gradient.count = std::clamp(gradient_colors_item.num, 0, text3d::kMaxGradientStops);
+    look.gradient.enabled = v.val(gradient_item);
+    const std::vector<GradientStopValue> stops = v.stops(gradient_colors_item);
+    look.gradient.count = std::clamp(static_cast<int>(stops.size()), 0, text3d::kMaxGradientStops);
     for (int i = 0; i < look.gradient.count; ++i) {
-        const auto& v = gradient_colors_item.value[i];
-        look.gradient.stops[static_cast<std::size_t>(i)] = {
-            text3d::srgb_to_linear(Vec3{static_cast<float>(v.color.r) / 255.0f, static_cast<float>(v.color.g) / 255.0f,
-                                        static_cast<float>(v.color.b) / 255.0f}),
-            static_cast<float>(v.position) / 10000.0f};
+        const GradientStopValue& st = stops[static_cast<std::size_t>(i)];
+        look.gradient.stops[static_cast<std::size_t>(i)] = {color_to_linear(st.code),
+                                                            static_cast<float>(st.position) / 10000.0f};
     }
-    look.gradient.angle = f(gradient_angle_item.value);
-    look.gradient.range = enum_of(gradient_range_item.value, 2, text3d::GradientRange::Whole);
-    look.gradient.target = enum_of(gradient_target_item.value, static_cast<int>(text3d::GradientTarget::Count),
+    look.gradient.angle = f(v.val(gradient_angle_item));
+    look.gradient.range = enum_of(v.val(gradient_range_item), 2, text3d::GradientRange::Whole);
+    look.gradient.target = enum_of(v.val(gradient_target_item), static_cast<int>(text3d::GradientTarget::Count),
                                    text3d::GradientTarget::TextFrontBevel);
-    look.gradient.blend = enum_of(gradient_blend_item.value, 2, text3d::GradientBlend::Replace);
+    look.gradient.blend = enum_of(v.val(gradient_blend_item), 2, text3d::GradientBlend::Replace);
 
-    look.glow.strength = f(std::max(glow_item.value, 0.0) / 100.0);
-    look.glow.mode = enum_of(glow_mode_item.value, 2, text3d::TextGlowColor::Surface);
-    look.glow.color = color_to_linear(glow_color_item);
+    look.glow.strength = f(std::max(v.val(glow_item), 0.0) / 100.0);
+    look.glow.mode = enum_of(v.val(glow_mode_item), 2, text3d::TextGlowColor::Surface);
+    look.glow.color = color_to_linear(v.color(glow_color_item));
 
-    look.shine.strength = f(std::max(shine_strength_item.value, 0.0) / 100.0);
-    look.shine.position = f(shine_position_item.value / 100.0);
-    look.shine.duration = f(shine_duration_item.value);
-    look.shine.delay = f(shine_delay_item.value);
-    look.shine.interval = f(shine_interval_item.value);
-    look.shine.angle = f(shine_angle_item.value);
-    look.shine.width = f(shine_width_item.value);
-    look.shine.softness = f(shine_softness_item.value / 100.0);
-    look.shine.color = color_to_linear(shine_color_item);
-    look.shine.target = enum_of(shine_target_item.value, 3, text3d::ShineTarget::TextFrontBevel);
-    look.pattern_count = std::clamp(pattern_count_item.value, 0, text3d::kMaxSurfacePatterns);
+    look.shine.strength = f(std::max(v.val(shine_strength_item), 0.0) / 100.0);
+    look.shine.position = f(v.val(shine_position_item) / 100.0);
+    look.shine.duration = f(v.val(shine_duration_item));
+    look.shine.delay = f(v.val(shine_delay_item));
+    look.shine.interval = f(v.val(shine_interval_item));
+    look.shine.angle = f(v.val(shine_angle_item));
+    look.shine.width = f(v.val(shine_width_item));
+    look.shine.softness = f(v.val(shine_softness_item) / 100.0);
+    look.shine.color = color_to_linear(v.color(shine_color_item));
+    look.shine.target = enum_of(v.val(shine_target_item), 3, text3d::ShineTarget::TextFrontBevel);
+    look.pattern_count = std::clamp(v.val(pattern_count_item), 0, text3d::kMaxSurfacePatterns);
     for (std::size_t k = 0; k < look.patterns.size(); ++k) {
         const PatternItems& it = pattern_items[k];
         PatternLook& pl = look.patterns[k];
-        pl.type = enum_of(it.type.value, text3d::kPatternTypeCount, text3d::PatternType::Hairline);
-        pl.target = enum_of(it.target.value, static_cast<int>(text3d::PatternTarget::Count),
+        pl.type = enum_of(v.val(it.type), text3d::kPatternTypeCount, text3d::PatternType::Hairline);
+        pl.target = enum_of(v.val(it.target), static_cast<int>(text3d::PatternTarget::Count),
                             text3d::PatternTarget::TextFront);
-        pl.strength = f(it.strength.value / 100.0);
-        pl.scale = f(it.scale.value);
-        pl.angle = f(it.angle.value);
-        pl.color = color_to_linear(it.color);
+        pl.strength = f(v.val(it.strength) / 100.0);
+        pl.scale = f(v.val(it.scale));
+        pl.angle = f(v.val(it.angle));
+        pl.color = color_to_linear(v.color(it.color));
     }
 
     TextAnimLook& an = look.anim;
-    an.enabled = anim_enable_item.value;
-    an.duration = f(anim_duration_item.value);
-    an.timing = f(anim_timing_item.value);
-    an.unit = enum_of(anim_unit_item.value, 5, text3d::AnimUnit::CharactersExcludingSpaces);
-    an.order = enum_of(anim_order_item.value, 5, text3d::AnimOrder::Forward);
-    an.overlap = f(anim_overlap_item.value / 100.0);
-    an.easing = enum_of(anim_easing_item.value, 8, text3d::Easing::Custom);
-    an.seed = static_cast<std::uint32_t>(std::clamp(std::lround(anim_seed_item.value), 1L, 1000000L));
-    an.transform.position = {f(anim_x_item.value), f(anim_y_item.value), f(anim_z_item.value)};
-    an.transform.rotation_deg = {f(anim_rx_item.value), f(anim_ry_item.value), f(anim_rz_item.value)};
-    const float anim_scale = f(anim_scale_item.value / 100.0);
+    an.enabled = v.val(anim_enable_item);
+    an.duration = f(v.val(anim_duration_item));
+    an.timing = f(v.val(anim_timing_item));
+    an.unit = enum_of(v.val(anim_unit_item), 5, text3d::AnimUnit::CharactersExcludingSpaces);
+    an.order = enum_of(v.val(anim_order_item), 5, text3d::AnimOrder::Forward);
+    an.overlap = f(v.val(anim_overlap_item) / 100.0);
+    an.easing = enum_of(v.val(anim_easing_item), 8, text3d::Easing::Custom);
+    an.seed = static_cast<std::uint32_t>(std::clamp(std::lround(v.val(anim_seed_item)), 1L, 1000000L));
+    an.transform.position = {f(v.val(anim_x_item)), f(v.val(anim_y_item)), f(v.val(anim_z_item))};
+    an.transform.rotation_deg = {f(v.val(anim_rx_item)), f(v.val(anim_ry_item)), f(v.val(anim_rz_item))};
+    const float anim_scale = f(v.val(anim_scale_item) / 100.0);
     an.transform.scale = {anim_scale, anim_scale, anim_scale};
-    an.transform.opacity = f(anim_opacity_item.value / 100.0);
-    an.transform.pivot = {f(anim_pivot_x_item.value), f(anim_pivot_y_item.value), f(anim_pivot_z_item.value)};
+    an.transform.opacity = f(v.val(anim_opacity_item) / 100.0);
+    an.transform.pivot = {f(v.val(anim_pivot_x_item)), f(v.val(anim_pivot_y_item)), f(v.val(anim_pivot_z_item))};
 
-    look.border_count = std::clamp(border_count_item.value, 0, text3d::kMaxBorderLayers);
-    look.border_join = enum_of(border_join_item.value, 3, BorderJoin::Round);
+    look.border_count = std::clamp(v.val(border_count_item), 0, text3d::kMaxBorderLayers);
+    look.border_join = enum_of(v.val(border_join_item), 3, BorderJoin::Round);
     for (int i = 0; i < text3d::kMaxBorderLayers; ++i) {
         const BorderItems& b = border_items[i];
         BorderLook& out = look.borders[static_cast<std::size_t>(i)];
-        out.width = f(b.width.value);
-        out.step_back = f(b.step_back.value);
-        out.thickness = f(b.thickness.value);
-        out.bevel = f(b.bevel.value);
-        out.bevel_profile = profile_of(b.bevel_profile.value);
-        out.material = enum_of(b.material.value, text3d::kMaterialPresetCount, MaterialPreset::BlackPlastic);
-        out.color = color_to_linear(b.color);
-        out.glow = f(std::max(b.glow.value, 0.0) / 100.0);
-        out.gradient = b.has_effects() && b.gradient.value;
-        out.gradient_color = color_to_linear(b.gradient_color);
-        out.gradient_angle = f(b.gradient_angle.value);
-        out.splits = b.has_effects() ? static_cast<int>(std::lround(b.splits.value)) : 0;
-        out.split_width = f(b.split_width.value);
-        out.split_depth = f(b.split_depth.value);
-        out.split_material = b.split_material.value < 0
+        out.width = f(v.val(b.width));
+        out.step_back = f(v.val(b.step_back));
+        out.thickness = f(v.val(b.thickness));
+        out.bevel = f(v.val(b.bevel));
+        out.bevel_profile = profile_of(v.val(b.bevel_profile));
+        out.material = enum_of(v.val(b.material), text3d::kMaterialPresetCount, MaterialPreset::BlackPlastic);
+        out.color = color_to_linear(v.color(b.color));
+        out.glow = f(std::max(v.val(b.glow), 0.0) / 100.0);
+        out.gradient = b.has_effects() && v.val(b.gradient);
+        out.gradient_color = color_to_linear(v.color(b.gradient_color));
+        out.gradient_angle = f(v.val(b.gradient_angle));
+        out.splits = b.has_effects() ? static_cast<int>(std::lround(v.val(b.splits))) : 0;
+        out.split_width = f(v.val(b.split_width));
+        out.split_depth = f(v.val(b.split_depth));
+        out.split_material = v.val(b.split_material) < 0
                                  ? -1
-                                 : static_cast<int>(enum_of(b.split_material.value, text3d::kMaterialPresetCount,
+                                 : static_cast<int>(enum_of(v.val(b.split_material), text3d::kMaterialPresetCount,
                                                             MaterialPreset::Gold));
-        out.split_color = color_to_linear(b.split_color);
-        out.split_height = f(b.split_height.value);
+        out.split_color = color_to_linear(v.color(b.split_color));
+        out.split_height = f(v.val(b.split_height));
     }
 
-    look.transform.position = {f(pos_x_item.value), f(pos_y_item.value), f(pos_z_item.value)};
-    look.transform.rotation = {f(rot_x_item.value), f(rot_y_item.value), f(rot_z_item.value)};
-    const float s = f(scale_item.value / 100.0);
+    look.transform.position = {f(v.val(pos_x_item)), f(v.val(pos_y_item)), f(v.val(pos_z_item))};
+    look.transform.rotation = {f(v.val(rot_x_item)), f(v.val(rot_y_item)), f(v.val(rot_z_item))};
+    const float s = f(v.val(scale_item) / 100.0);
     look.transform.scale = {s, s, s};
     return look;
+}
+
+TextLook text_look_from_items() { return build_look(LiveValues{}); }
+
+TextLook text_look_from_values(const TextItemValues& values) { return build_look(SnapshotValues{values}); }
+
+const std::vector<TextItemInfo>& text_item_infos() { return g_infos; }
+
+TextItemValues snapshot_text_items() {
+    TextItemValues out;
+    out.values.reserve(g_infos.size());
+    for (std::size_t i = 0; i < g_infos.size(); ++i) out.values.push_back(live_value(g_infos[i].kind, g_item_ptrs[i]));
+    return out;
+}
+
+std::string text_item_values_key(const TextItemValues& values) {
+    std::string out;
+    char buf[64];
+    for (const ItemValue& v : values.values) {
+        std::snprintf(buf, sizeof(buf), "%.9g;", v.num);
+        out += buf;
+        if (!v.str.empty()) out += to_utf8(v.str) + '\x1f';
+        for (const GradientStopValue& st : v.stops) {
+            std::snprintf(buf, sizeof(buf), "%x@%d,", st.code, st.position);
+            out += buf;
+        }
+    }
+    return out;
+}
+
+bool text_item_hidden(std::size_t index, const TextItemValues& values) {
+    using Op = FILTER_ITEM_HIDE_RULE::OPERATOR;
+    for (const HideRule& r : g_hide_rules) {
+        if (r.target != index) continue;
+        if (r.condition < 0) return true;
+        const auto c = static_cast<std::size_t>(r.condition);
+        const ItemValue& cv = c < values.values.size() ? values.values[c] : g_infos[c].initial;
+        const int v = g_infos[c].kind == ItemKind::Check ? (cv.num != 0.0 ? 1 : 0) : static_cast<int>(std::lround(cv.num));
+        const bool hit = (r.op == Op::EQUAL && v == r.value) || (r.op == Op::NOT_EQUAL && v != r.value) ||
+                         (r.op == Op::GREATER && v > r.value) || (r.op == Op::LESS && v < r.value);
+        if (hit) return true;
+    }
+    return false;
+}
+
+namespace {
+int decimals_of(double step) {
+    int d = 0;
+    while (d < 4 && std::abs(step * std::pow(10.0, d) - std::round(step * std::pow(10.0, d))) > 1e-9) ++d;
+    return d;
+}
+bool is_hex6(const char* s) {
+    if (!s || std::strlen(s) != 6) return false;
+    for (const char* p = s; *p; ++p) {
+        if (!std::isxdigit(static_cast<unsigned char>(*p))) return false;
+    }
+    return true;
+}
+}  // namespace
+
+std::string text_item_value_text(std::size_t index, const ItemValue& v, const char* current) {
+    if (index >= g_infos.size()) return {};
+    const TextItemInfo& info = g_infos[index];
+    char buf[64];
+    switch (info.kind) {
+        case ItemKind::Track: {
+            if (current && std::strchr(current, ',')) return {};  // トラックバーに移動が付いている
+            int d = decimals_of(info.step);
+            if (current) {
+                const char* dot = std::strchr(current, '.');
+                d = std::max(d, dot ? static_cast<int>(std::strlen(dot + 1)) : 0);
+            }
+            std::snprintf(buf, sizeof(buf), "%.*f", std::clamp(d, 0, 4), std::clamp(v.num, info.lo, info.hi));
+            return buf;
+        }
+        case ItemKind::Check: return v.num != 0.0 ? "1" : "0";
+        case ItemKind::Select: {
+            const int value = static_cast<int>(std::lround(v.num));
+            bool numeric = false;
+            if (current && *current) {
+                char* end = nullptr;
+                std::strtol(current, &end, 10);
+                numeric = end && *end == '\0';
+            }
+            if (!numeric) {
+                for (const SelectChoice& c : info.choices) {
+                    if (c.value == value) return c.label;
+                }
+            }
+            return std::to_string(value);
+        }
+        case ItemKind::Color: {
+            // 書き方は今の値に合わせる (16 進 6 桁だけ。ほかの書き方なら書かない)
+            if (!is_hex6(current)) return {};
+            bool upper = false;
+            for (const char* p = current; *p; ++p) upper = upper || std::isupper(static_cast<unsigned char>(*p));
+            std::snprintf(buf, sizeof(buf), upper ? "%06X" : "%06x", static_cast<int>(std::lround(v.num)) & 0xffffff);
+            return buf;
+        }
+        case ItemKind::Text:
+        case ItemKind::Font:
+            if (v.str.find(L'\n') != std::wstring::npos) return {};  // 複数行の書き方が分からない
+            return to_utf8(v.str);
+        default: return {};
+    }
 }
 
 std::string select_item_value(const wchar_t* item, int value, const char* current) {

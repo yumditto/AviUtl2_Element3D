@@ -145,6 +145,11 @@ struct Editor {
     // ダイアログの文字の位置が前提にしているピボット (シーンデータの _text のピボット)。
     // シーンデータのピボットと違う間は、見た目の場所を保つよう位置をずらして描き、確定のときにダイアログの位置も書く
     Vec3 text_pivot_host{0.0f, 0.0f, 0.0f};
+    // ダイアログの文字の項目の値 (本体が最後に描いたときの写し。エディタで変えている間はその値)。text_item_infos の並び
+    TextItemValues items;
+    std::vector<char> item_moving;  // トラックバーに移動が付いている項目 (エディタでは見るだけ)
+    int item_editing = -1;          // エディタで変えている項目 (変え終わって書くまで本体からの値で上書きしない)
+    int item_pending = -1;          // 変え終わった項目 (選ぶ窓が閉じたらダイアログへ書く)
     History history;
     bool request_shapes = true;  // 形を頼み直す
     bool pending_commit = false;
@@ -155,9 +160,6 @@ struct Editor {
     bool wheel_lens = false;   // ホイール: false = カメラ位置 (近づく・離れる) / true = レンズ (画角)。Ctrl で逆
     bool lens_keep_size = true;  // 画角を変えても注視点の面の大きさを保つ (レンズ。視点を前後に動かす)
     bool view_host_camera = false;  // 視点を本体のカメラにする (本体のカメラ制御と連携しているとき)
-    bool block_context_menu = false;  // 右クリックで本体の窓のメニューを出さない (項目・視点・曲線の上)
-    ImVec2 view_min{}, view_max{};    // 視点の区画 (窓の中の座標)。ここでの右クリックは本体のメニューに渡さない
-    bool right_down_in_view = false;  // 右ボタンを視点の中で押した (外で離しても本体のメニューに渡さない)
     std::chrono::steady_clock::time_point last_live{};
     bool interacting = false;
 
@@ -372,6 +374,9 @@ void close_document() {
     g.playing = false;
     g.key_target.clear();
     g.key_index = -1;
+    g.item_editing = -1;
+    g.item_pending = -1;
+    g.items = TextItemValues{};
     g.view_dirty = true;
 }
 
@@ -385,9 +390,11 @@ bool same_vec3(Vec3 a, Vec3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; 
 
 // ダイアログの文字を読み直す。変わっていれば描き直す
 void refresh_look() {
+    if (g.item_editing >= 0) return;  // エディタで項目を変えている間は、変えた値の見た目のまま
     TextLook look;
+    TextItemValues items;
     std::uint64_t version = 0;
-    if (!g.object || !find_text_look(g.object, look, version)) {
+    if (!g.object || !find_text_look(g.object, look, version, &items)) {
         if (g.has_look) {
             g.has_look = false;
             g.request_shapes = true;
@@ -397,6 +404,7 @@ void refresh_look() {
     }
     if (g.has_look && version == g.look_version) return;
     g.look = std::move(look);
+    g.items = std::move(items);
     g.look_version = version;
     g.has_look = true;
     read_text_tracks();
@@ -475,29 +483,44 @@ void clear_camera_target() {
     if (!called || !p.ok) g.status = L"カメラ制御の対象を外せません (再生・出力中?)";
 }
 
-// ダイアログの選択項目を書き換える (本体の Undo に積まれ、オブジェクトが描き直される)
-void write_dialog_select(const wchar_t* item, int value) {
+// ダイアログの文字の項目 index (text_item_infos の番号) に、エディタで変えた値を書く
+// (本体の Undo に 1 つ積まれ、オブジェクトが描き直される)。書けなければ本体の値へ戻す
+void write_dialog_item(std::size_t index) {
+    const std::vector<TextItemInfo>& infos = text_item_infos();
     EDIT_HANDLE* edit = state().edit;
-    if (!edit || !edit->call_edit_section_param || !g.object) return;
+    if (index >= infos.size() || index >= g.items.values.size()) return;
     struct Param {
         OBJECT_HANDLE object;
-        const wchar_t* item;
-        int value;
+        std::size_t index;
+        const ItemValue* value;
         bool ok = false;
-    } p{g.object, item, value};
-    const bool called = edit->call_edit_section_param(&p, [](void* param, EDIT_SECTION* es) {
-        auto& q = *static_cast<Param*>(param);
-        EFFECT_HANDLE effect = es->find_effect ? es->find_effect(q.object, kFilterName) : nullptr;
-        if (!effect || !es->set_effect_item_value) return;
-        const char* current = es->get_effect_item_value ? es->get_effect_item_value(effect, q.item) : nullptr;
-        const std::string v = select_item_value(q.item, q.value, current);
-        q.ok = es->set_effect_item_value(effect, q.item, v.c_str());
-    });
-    if (!called || !p.ok) {
-        g.status = std::wstring(L"本体のダイアログを書き換えられません (再生・出力中?): ") + item;
-    } else {
+        bool unsupported = false;
+    } p{g.object, index, &g.items.values[index]};
+    const bool called = edit && edit->call_edit_section_param && g.object &&
+                        edit->call_edit_section_param(&p, [](void* param, EDIT_SECTION* es) {
+                            auto& q = *static_cast<Param*>(param);
+                            EFFECT_HANDLE effect = es->find_effect ? es->find_effect(q.object, kFilterName) : nullptr;
+                            if (!effect || !es->set_effect_item_value) return;
+                            const LPCWSTR name = text_item_infos()[q.index].name;
+                            const char* current = es->get_effect_item_value ? es->get_effect_item_value(effect, name) : nullptr;
+                            const std::string v = text_item_value_text(q.index, *q.value, current);
+                            if (v.empty()) {
+                                q.unsupported = true;
+                                return;
+                            }
+                            q.ok = es->set_effect_item_value(effect, name, v.c_str());
+                        });
+    if (called && p.ok) {
         g.status.clear();
+        return;
     }
+    if (p.unsupported) {
+        g.status = std::wstring(L"この値はダイアログで変えてください: ") + infos[index].name;
+    } else {
+        g.status = std::wstring(L"本体のダイアログを書き換えられません (再生・出力中?): ") + infos[index].name;
+    }
+    g.look_version = 0;  // 本体が最後に描いた値へ戻す
+    refresh_look();
 }
 
 //---------------------------------------------------------------------
@@ -585,12 +608,14 @@ void report_place_write(const PlaceWrite& r) {
 // ダイアログの文字の配置のどの項目にトラックバーの移動が付いているか読む
 void read_text_tracks() {
     g.text_moving = 0;
+    g.item_moving.assign(text_item_infos().size(), 0);
     EDIT_HANDLE* edit = state().edit;
     if (!edit || !edit->call_read_section_param || !g.object) return;
     struct Param {
         OBJECT_HANDLE object;
         unsigned moving = 0;
-    } p{g.object};
+        std::vector<char> items;
+    } p{g.object, 0u, std::vector<char>(text_item_infos().size(), 0)};
     edit->call_read_section_param(&p, [](void* param, EDIT_SECTION* es) {
         auto& q = *static_cast<Param*>(param);
         EFFECT_HANDLE effect = es->find_effect ? es->find_effect(q.object, kFilterName) : nullptr;
@@ -601,8 +626,18 @@ void read_text_tracks() {
                 q.moving |= 1u << i;
             }
         }
+        // エディタで見せる項目 (文字アニメ以外のトラックバー)
+        const std::vector<TextItemInfo>& infos = text_item_infos();
+        for (std::size_t i = 0; i < infos.size(); ++i) {
+            if (infos[i].kind != ItemKind::Track || infos[i].anim) continue;
+            TRACK_INFO info{};
+            if (es->get_effect_track_info(effect, infos[i].name, &info, static_cast<int>(sizeof(info))) && info.mode) {
+                q.items[i] = 1;
+            }
+        }
     });
     g.text_moving = p.moving;
+    g.item_moving = std::move(p.items);
 }
 
 // ギズモで動かしたダイアログの文字の配置を書く (本体の Undo に 1 つ積まれ、オブジェクトが描き直される)
@@ -633,6 +668,43 @@ void write_text_place(unsigned mask, Transform t) {
     } else {
         g.status.clear();
     }
+}
+
+//---------------------------------------------------------------------
+//	ダイアログの文字の項目を出す・隠す (見えないチェック「3Dテキスト」)
+//---------------------------------------------------------------------
+bool item_is_on(const char* v) { return v && std::atoi(v) != 0; }
+
+// es の中で、チェックが違っていれば書く
+void write_text_enabled(EDIT_SECTION* es, EFFECT_HANDLE effect, bool on) {
+    if (!effect || !es->set_effect_item_value) return;
+    const char* current = es->get_effect_item_value ? es->get_effect_item_value(effect, kItemTextEnabled) : nullptr;
+    if (current && item_is_on(current) == on) return;
+    if (!es->set_effect_item_value(effect, kItemTextEnabled, on ? "1" : "0")) {
+        log_warn(L"[scene3d] ダイアログの「3Dテキスト」を書き換えられません");
+    }
+}
+
+// 開いたシーンに合わせる (古いプロジェクトはチェックが無くオフなので、開いたときに 1 回だけ書く。本体の Undo に積まれる)
+void sync_text_enabled() {
+    EDIT_HANDLE* edit = state().edit;
+    if (!edit || !edit->call_read_section_param || !edit->call_edit_section_param || !g.object) return;
+    struct Param {
+        OBJECT_HANDLE object;
+        bool on;
+        bool differs = false;
+    } p{g.object, find_object(g.scene, kTextObjectId) != nullptr};
+    edit->call_read_section_param(&p, [](void* param, EDIT_SECTION* es) {
+        auto& q = *static_cast<Param*>(param);
+        EFFECT_HANDLE effect = es->find_effect ? es->find_effect(q.object, kFilterName) : nullptr;
+        if (!effect || !es->get_effect_item_value) return;
+        q.differs = item_is_on(es->get_effect_item_value(effect, kItemTextEnabled)) != q.on;
+    });
+    if (!p.differs) return;
+    edit->call_edit_section_param(&p, [](void* param, EDIT_SECTION* es) {
+        auto& q = *static_cast<Param*>(param);
+        write_text_enabled(es, es->find_effect ? es->find_effect(q.object, kFilterName) : nullptr, q.on);
+    });
 }
 
 // 「シーンデータ」の中身 → 編集中のシーン
@@ -668,6 +740,7 @@ void open_document(OBJECT_HANDLE object, const std::string& data) {
     g.committed = g.scene;
     g.loaded_data = data;
     g.text_pivot_host = text_slot_pivot(g.scene);
+    sync_text_enabled();
     select_first();
     g.has_look = false;
     refresh_look();
@@ -678,8 +751,8 @@ void open_document(OBJECT_HANDLE object, const std::string& data) {
 
 // 「シーンデータ」を書き換える (本体の Undo に積まれ、オブジェクトが描き直される)
 // place_mask が 0 でなければ、同じ操作でダイアログの文字の配置も書く (本体の Undo 1 回で両方戻るように)
-bool write_scene_data(const std::string& data, unsigned place_mask = 0, const Transform* place = nullptr,
-                      PlaceWrite* place_result = nullptr) {
+bool write_scene_data(const std::string& data, bool text_enabled, unsigned place_mask = 0,
+                      const Transform* place = nullptr, PlaceWrite* place_result = nullptr) {
     EDIT_HANDLE* edit = state().edit;
     if (!edit || !edit->call_edit_section_param || !g.object) return false;
     struct Param {
@@ -688,15 +761,18 @@ bool write_scene_data(const std::string& data, unsigned place_mask = 0, const Tr
         unsigned place_mask;
         const Transform* place;
         PlaceWrite place_result;
+        bool text_enabled;
         bool ok = false;
         bool same = true;
-    } p{g.object, &data, place ? place_mask : 0u, place, {}};
+    } p{g.object, &data, place ? place_mask : 0u, place, {}, text_enabled};
     const bool called = edit->call_edit_section_param(&p, [](void* param, EDIT_SECTION* es) {
         auto& q = *static_cast<Param*>(param);
         EFFECT_HANDLE effect = es->find_effect ? es->find_effect(q.object, kFilterName) : nullptr;
         if (!effect || !es->set_effect_item_value) return;
         q.ok = es->set_effect_item_value(effect, kItemSceneData, q.data->c_str());
         if (q.ok && q.place_mask != 0) q.place_result = write_place_items(es, effect, q.place_mask, *q.place);
+        // 3Dテキストを追加・削除した: ダイアログの文字の項目を出す・隠す (同じ操作で。本体の Undo 1 回で両方戻る)
+        if (q.ok) write_text_enabled(es, effect, q.text_enabled);
         // 書いた値がそのまま読み戻せるか (文字列の項目の長さや文字の制限が分からないため確かめる)
         if (q.ok && es->get_effect_item_value) {
             const char* back = es->get_effect_item_value(effect, kItemSceneData);
@@ -733,7 +809,8 @@ void push_to_host(bool live) {
     }
     PlaceWrite place_result;
     const bool written =
-        unchanged || write_scene_data(data, pivot_moved ? kPlacePosition : 0u, &place, &place_result);
+        unchanged || write_scene_data(data, find_object(g.scene, kTextObjectId) != nullptr,
+                                      pivot_moved ? kPlacePosition : 0u, &place, &place_result);
     if (written) {
         g.loaded_data = data;
         SceneStore::instance().release(g.object);
@@ -1356,28 +1433,253 @@ bool option(const char* label, const char* help, bool* v) {
     return c;
 }
 
-// ダイアログの選択項目と同じ一覧から選び、選んだらダイアログへ書き戻す
-void dialog_combo(const char* label, const char* help, const wchar_t* item, int current,
-                  const std::vector<SelectChoice>& list, const std::function<void(int)>& apply_local) {
-    const char* preview = "?";
-    for (const SelectChoice& c : list) {
-        if (c.value == current) preview = c.label.c_str();
+//---------------------------------------------------------------------
+//	ダイアログの文字の項目 (文字アニメ以外。値はダイアログのもの)
+//---------------------------------------------------------------------
+// 項目の説明 (名前ごと。前置き「縁取り1::」などを除いた名前)
+const char* item_help(const std::string& label) {
+    static const std::unordered_map<std::string, const char*> helps = {
+        {"テキスト", "表示する文字。<s> などの制御文字も使えます"},
+        {"フォント", "文字の書体。一覧の上の欄で絞り込めます"},
+        {"サイズ", "文字の大きさ"},
+        {"字間", "文字と文字の間を広げる・詰める量"},
+        {"行間", "行と行の間を広げる・詰める量"},
+        {"揃え", "複数行のときの行の揃え方"},
+        {"奥行き", "文字の厚み"},
+        {"ベベルの形", "文字の角の削り方"},
+        {"ベベルの向き", "ベベルを前面だけに付けるか、前後に付けるか"},
+        {"ベベルの幅", "角を削る幅 (文字の内側への量)"},
+        {"ベベルの深さ", "角を削る深さ (奥行きの方向の量)"},
+        {"ベベルの段数", "ベベルの曲面の細かさ。0 で形と大きさから自動で決めます"},
+        {"ベベルのくびれ", "ベベルが内側へ曲がる角 (「3」「8」の真ん中など) の形"},
+        {"ベベルの精度", "ベベルの形を作る細かさ。高いほどきれいで重くなります"},
+        {"文字の質感", "文字の面と側面の質感"},
+        {"質感の色", "カラーメタルの色"},
+        {"粗さの倍率", "質感の粗さに掛ける倍率。大きいほど映り込みがぼやけます"},
+        {"グラデーション", "文字に色のグラデーションを付けます"},
+        {"グラデの色", "グラデーションの色と位置"},
+        {"グラデの角度", "グラデーションの向き。0 で上から下"},
+        {"グラデの範囲", "文字列全体に 1 つか、文字ごとに付けるか"},
+        {"グラデを当てる所", "グラデーションを付ける面"},
+        {"グラデの合わせ方", "質感の色を置き換えるか、掛けるか"},
+        {"文字の発光", "文字が光る強さ。100% を超えるとブルームでにじみます"},
+        {"発光の色の決め方", "決めた色で光るか、面の色で光るか"},
+        {"発光の色", "光る色"},
+        {"強さ", "効果の強さ"},
+        {"位置", "光の帯の位置。0〜100% で文字の上を通ります"},
+        {"流れる時間", "光の帯が通り過ぎる時間。0 なら位置で決めます"},
+        {"開始", "光の帯が流れ始める時間"},
+        {"間隔", "次に流れるまでの時間。0 なら 1 回だけ"},
+        {"角度", "向きの角度"},
+        {"幅", "光の帯の幅"},
+        {"ぼかし", "光の帯の縁のぼかし"},
+        {"色", "色 (カラーメタル・柄のときに使います)"},
+        {"当てる所", "効果を付ける面"},
+        {"模様の数", "使う模様の数"},
+        {"種類", "模様の種類"},
+        {"大きさ", "模様の大きさ"},
+        {"縁取りの数", "文字の外側に重ねる縁取りの本数"},
+        {"縁取りの角", "縁取りの角の形"},
+        {"太さ", "縁取りの太さ"},
+        {"奥ずらし", "縁取りを内側のものより奥へずらす量"},
+        {"厚み", "縁取りの厚み。0 で文字と同じ"},
+        {"ベベル", "縁取りの角を削る量。0 でなし"},
+        {"質感", "縁取りの質感"},
+        {"発光", "縁取りが光る強さ。100% を超えるとブルームでにじみます"},
+        {"厚みの分割数", "縁取りの側面を等間隔の溝で分ける数"},
+        {"分割の幅", "分割の溝の幅"},
+        {"分割の深さ", "分割の溝の深さ。100% で底まで切ります"},
+        {"分割の底の質感", "底まで切った溝の底に見える質感"},
+        {"分割の底の色", "底の質感に掛ける色"},
+        {"分割の底の高さ", "底まで切ったときの底の面の出っ張り。負なら下げます"},
+        {"文字のX", "文字の位置 (横)"},
+        {"文字のY", "文字の位置 (縦)"},
+        {"文字のZ", "文字の位置 (奥行き)"},
+        {"X軸回転", "文字の X 軸の回転"},
+        {"Y軸回転", "文字の Y 軸の回転"},
+        {"Z軸回転", "文字の Z 軸の回転"},
+        {"文字の拡大率", "文字の拡大率"},
+    };
+    const auto it = helps.find(label);
+    return it != helps.end() ? it->second : "ダイアログの同じ名前の項目と同じ値です";
+}
+
+// 本体のフォントの一覧 (本体のフォントフォルダの分も含む。ダイアログのフォントの一覧と同じ)。初めて使うときに読む
+const std::vector<std::string>& host_font_names() {
+    static std::vector<std::string> names;
+    static bool loaded = false;
+    if (loaded) return names;
+    loaded = true;
+    EDIT_HANDLE* edit = state().edit;
+    if (edit && edit->enum_font_name) {
+        edit->enum_font_name(&names, [](void* param, LPCWSTR name) {
+            if (name && *name) static_cast<std::vector<std::string>*>(param)->push_back(to_utf8(name));
+        });
     }
-    ui::prop_row(label, help);
-    ImGui::PushID(label);
-    if (ui::begin_combo("##v", preview)) {
-        for (const SelectChoice& c : list) {
-            if (ui::menu_item(c.label.c_str(), nullptr, c.value == current) && c.value != current) {
-                apply_local(c.value);  // 本体が描き直すまでの間もエディタはすぐ変える
-                g.request_shapes = true;
-                g.view_dirty = true;
-                const int v = c.value;
-                later([item, v] { write_dialog_select(item, v); });
-            }
+    return names;
+}
+
+const char* item_format(double step) {
+    if (step >= 1.0) return "%.0f";
+    if (step >= 0.1) return "%.1f";
+    if (step >= 0.01) return "%.2f";
+    return "%.3f";
+}
+
+Vec3 code_to_rgb(int code) {
+    return {static_cast<float>((code >> 16) & 0xff) / 255.0f, static_cast<float>((code >> 8) & 0xff) / 255.0f,
+            static_cast<float>(code & 0xff) / 255.0f};
+}
+int rgb_to_code(const float rgb[3]) {
+    const auto c = [](float v) { return static_cast<int>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)); };
+    return (c(rgb[0]) << 16) | (c(rgb[1]) << 8) | c(rgb[2]);
+}
+
+// エディタで変えた項目の値で、文字の見た目を作り直す (文字アニメ・時間制御のカーブは本体が知らせたまま)
+void apply_items_local() {
+    TextLook look = text_look_from_values(g.items);
+    look.anim = g.look.anim;
+    g.look = std::move(look);
+    g.request_shapes = true;
+    g.view_dirty = true;
+}
+
+// ダイアログの文字の項目 1 つ。値を変えている間はエディタの中だけで見た目を変え、変え終わったらダイアログへ書く
+void item_row(std::size_t i) {
+    const TextItemInfo& in = text_item_infos()[i];
+    ItemValue& v = g.items.values[i];
+    const bool moving = i < g.item_moving.size() && g.item_moving[i];
+    std::string help = item_help(in.label);
+    if (in.kind == ItemKind::Track && !in.zero_display.empty()) help += "。0 は「" + in.zero_display + "」";
+    if (moving) help += "。トラックバーに移動が付いているので、ダイアログで変えます";
+    ui::prop_row(in.label.c_str(), help.c_str());
+    ImGui::PushID(static_cast<int>(i));
+    ui::begin_disabled(moving);
+    ui::Edit e;
+    switch (in.kind) {
+        case ItemKind::Track: {
+            float x = static_cast<float>(v.num);
+            const float speed = std::clamp(static_cast<float>((in.hi - in.lo) / 2000.0), static_cast<float>(in.step), 1.0f);
+            const ui::Num n{speed, static_cast<float>(in.lo), static_cast<float>(in.hi), item_format(in.step),
+                            in.unit.empty() ? nullptr : in.unit.c_str()};
+            e = ui::drag_number("##v", &x, n, static_cast<float>(in.initial.num));
+            if (e.changed) v.num = x;
+            break;
         }
-        ui::end_combo();
+        case ItemKind::Check: {
+            bool b = v.num != 0.0;
+            e = ui::check("##v", &b);
+            if (e.changed) v.num = b ? 1.0 : 0.0;
+            break;
+        }
+        case ItemKind::Select: {
+            const int cur = static_cast<int>(std::lround(v.num));
+            const char* preview = "?";
+            for (const SelectChoice& c : in.choices) {
+                if (c.value == cur) preview = c.label.c_str();
+            }
+            if (ui::begin_combo("##v", preview)) {
+                for (const SelectChoice& c : in.choices) {
+                    if (ui::menu_item(c.label.c_str(), nullptr, c.value == cur) && c.value != cur) {
+                        v.num = c.value;
+                        e.changed = e.finished = true;
+                    }
+                }
+                ui::end_combo();
+            }
+            break;
+        }
+        case ItemKind::Color: {
+            const Vec3 c = code_to_rgb(static_cast<int>(std::lround(v.num)));
+            const Vec3 r = code_to_rgb(static_cast<int>(std::lround(in.initial.num)));
+            float rgb[3] = {c.x, c.y, c.z};
+            const float reset[3] = {r.x, r.y, r.z};
+            e = ui::color_edit("##v", rgb, reset);
+            if (e.changed) v.num = rgb_to_code(rgb);
+            break;
+        }
+        case ItemKind::Font: {
+            std::string name = u8(v.str);
+            e = ui::search_combo("##v", &name, host_font_names());
+            if (e.changed) v.str = from_utf8(name);
+            break;
+        }
+        case ItemKind::Text: {
+            std::string text = u8(v.str);
+            if (v.str.find(L'\n') != std::wstring::npos) {
+                ui::value_text(text.c_str());
+                ui::help("複数行の文字はダイアログで変えます");
+                break;
+            }
+            e = ui::text_input("##v", &text);
+            if (e.changed) v.str = from_utf8(text);
+            break;
+        }
+        case ItemKind::ColorList: {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "%zu 色", v.stops.size());
+            ui::value_text(buf);
+            ui::help("色と位置はダイアログで変えます");
+            break;
+        }
+        default: break;
     }
+    ui::end_disabled();
     ImGui::PopID();
+    if (e.changed) {
+        g.item_editing = static_cast<int>(i);
+        if (in.kind == ItemKind::Font) {
+            // 新しいフォントを、形を作る裏のスレッドで使えるように覚えてから形を頼む
+            // (本体のフォントフォルダの分もあるので本体から読む。本体を呼ぶのでフレームの外で)
+            later([] {
+                apply_items_local();
+                remember_scene_fonts();
+            });
+        } else {
+            apply_items_local();
+        }
+    }
+    if (e.finished) g.item_pending = static_cast<int>(i);
+}
+
+// 変え終わった項目をダイアログへ書く (色を選ぶ窓・一覧が閉じてから。1 回の変更 = 本体の Undo 1 回)
+void flush_item_pending() {
+    if (g.item_pending < 0 || ImGui::IsAnyItemActive() || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) return;
+    const auto i = static_cast<std::size_t>(g.item_pending);
+    g.item_pending = -1;
+    later([i] {
+        g.item_editing = -1;
+        write_dialog_item(i);
+    });
+}
+
+// ダイアログのグループごとに項目を並べる。place = true なら「文字の配置」だけ、false ならそれ以外
+// (並びは UI_GUIDE の 位置・回転・大きさ → 形 → 質感 → 効果 にするため、配置だけ先に出す)
+void draw_dialog_items(bool place) {
+    const std::vector<TextItemInfo>& infos = text_item_infos();
+    if (g.items.values.size() != infos.size()) return;
+    bool in_place = false;
+    bool open = !place;  // グループの前の項目 (テキスト〜揃え) は「文字」にまとめる
+    bool first = true;
+    for (std::size_t i = 0; i < infos.size(); ++i) {
+        const TextItemInfo& in = infos[i];
+        if (in.kind == ItemKind::Group) {
+            in_place = in.name && std::wcscmp(in.name, L"文字の配置") == 0;
+            open = false;
+            if (in.anim || in.label.empty() || in_place != place || text_item_hidden(i, g.items)) continue;
+            if (!place) open = ui::section(in.label.c_str(), in.group_open);
+            else open = true;
+            continue;
+        }
+        if (in.anim || in.name == nullptr || std::wcscmp(in.name, kItemTextEnabled) == 0) continue;
+        if (in_place != place) continue;
+        if (first) {
+            first = false;
+            if (!place && open) open = ui::section("文字");
+        }
+        if (!open || text_item_hidden(i, g.items)) continue;
+        item_row(i);
+    }
 }
 
 // X・Y・Z (キーを打てない)
@@ -1418,44 +1720,18 @@ void draw_text_inspector() {
         ui::note("3Dテキストはありません (一覧の右クリック → オブジェクトを追加 → 3Dテキスト)");
         return;
     }
-    ui::note("テキスト・フォント・形・縁取りは、本体のオブジェクトのダイアログで変えます。");
+    ui::note("ここで変えた値はダイアログにも書きます (本体の「元に戻す」で戻せます)。文字アニメはダイアログで変えます。");
     if (!g.has_look) {
         ui::note("本体のプレビューにこのオブジェクトが一度表示されると、ここに文字が出ます。");
         return;
     }
-    TextLook& l = g.look;
-    if (ui::section("文字")) {
-        ui::value_text(l.text.string.empty() ? "(空)" : l.text.string.c_str());
-        char info[256];
-        std::snprintf(info, sizeof(info), "%s / サイズ %.1f / 奥行き %.1f / 縁取り %d 本", l.text.font.c_str(),
-                      static_cast<double>(l.text.size), static_cast<double>(l.text.depth), l.border_count);
-        ui::note(info);
-    }
     const Object* text_obj = find_object(g.eval, kTextObjectId);
     const bool locked = text_obj && text_obj->locked;
     if (locked) ui::note("ロック中 (一覧でロック解除すると変更できます)");
-    if (ui::section("ダイアログと共通")) {
-        ui::begin_disabled(locked);
-        static const std::vector<SelectChoice> materials = material_choices();
-        static const std::vector<SelectChoice> profiles = bevel_profile_choices();
-        static const std::vector<SelectChoice> notches = bevel_notch_choices();
-        dialog_combo("文字の質感", "文字の面と側面の質感 (色・つや・金属などの組み合わせ)", kItemMaterial,
-                     static_cast<int>(l.face_material), materials, [](int v) {
-                         g.look.face_material = static_cast<text3d::MaterialPreset>(v);
-                         g.look.side_material = g.look.face_material;
-                     });
-        dialog_combo("ベベルの形", "文字の角の削り方", kItemBevelProfile,
-                     bevel_profile_dialog_value(l.bevel.profile), profiles,
-                     [](int v) { g.look.bevel.profile = bevel_profile_from_dialog(v); });
-        dialog_combo("ベベルのくびれ", "ベベルが内側へ曲がる角の形", kItemBevelNotch, static_cast<int>(l.bevel.notch),
-                     notches, [](int v) {
-                         g.look.bevel.notch = v == static_cast<int>(text3d::BevelNotch::Sharp) ? text3d::BevelNotch::Sharp
-                                                                                               : text3d::BevelNotch::Round;
-                     });
-        ui::note("ここで変えると本体のダイアログも変わります (本体の「元に戻す」で戻せます)");
-        ui::end_disabled();
-    }
     if (ui::section("配置")) {
+        ui::begin_disabled(locked);
+        draw_dialog_items(true);
+        ui::end_disabled();
         Object* slot = eval_object(kTextObjectId);
         ui::begin_disabled(locked || !slot);
         if (slot) {
@@ -1465,10 +1741,11 @@ void draw_text_inspector() {
             pivot_buttons(kTextObjectId, [slot](Vec3 p) { slot->transform.pivot = p; });
         }
         ui::end_disabled();
-        ui::note("位置・回転・拡大率はダイアログの「文字の配置」の値です。視点のギズモで動かすとダイアログに書きます"
-                 " (本体の「元に戻す」で戻せます)");
-        if (g.text_moving != 0) ui::note("トラックバーに移動が付いている値は、ギズモでは変えられません");
     }
+    ui::begin_disabled(locked);
+    draw_dialog_items(false);
+    ui::end_disabled();
+    flush_item_pending();
 }
 
 // 本体のカメラ制御との連携の状態
@@ -3551,8 +3828,6 @@ void draw_ui() {
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::PopStyleColor();
     g.view_focused = ImGui::IsWindowFocused();
-    g.view_min = ImGui::GetWindowPos();
-    g.view_max = ImVec2(g.view_min.x + ImGui::GetWindowSize().x, g.view_min.y + ImGui::GetWindowSize().y);
     draw_view();
     ImGui::EndChild();
     // 視点と右の設定の境目 (左へドラッグで設定が広がる)
@@ -3626,9 +3901,6 @@ void frame() {
         g.edited = false;
     }
     draw_ui();
-    // 項目・視点・曲線の上、メニューを出しているときは、右クリックで本体の窓のメニューを出さない
-    g.block_context_menu = ImGui::IsAnyItemHovered() || ImGui::IsAnyItemActive() ||
-                           ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
     ImGui::Render();
     g.in_frame = false;
     // 画面で変えた値をシーンへ戻す (アニメしている値は今の時間のキーへ)
@@ -3709,11 +3981,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
         case WM_TIMER:
             if (wparam == kFrameTimer) InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
-        case WM_RBUTTONDOWN: {
-            const auto x = static_cast<float>(GET_X_LPARAM(lparam)), y = static_cast<float>(GET_Y_LPARAM(lparam));
-            g.right_down_in_view = x >= g.view_min.x && x < g.view_max.x && y >= g.view_min.y && y < g.view_max.y;
-            [[fallthrough]];
-        }
+        case WM_RBUTTONDOWN:
         case WM_LBUTTONDOWN:
         case WM_MBUTTONDOWN:
             // 本体の中にはめ込まれた窓でもキーボード (日本語入力を含む) を受け取れるように
@@ -3744,21 +4012,13 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
         case WM_MOUSELEAVE:
             request_frame();
             break;
-        case WM_CONTEXTMENU:
-            // 右クリック・右ドラッグはエディタで使うので、本体の窓のメニューに渡さない (何もない所では渡す)
-            if (g.block_context_menu || g.right_down_in_view) {
-                g.right_down_in_view = false;
-                return 0;
-            }
-            {
-                // 視点 (絵のまわりの暗い所も含む) は右ドラッグで使うので、項目の状態によらず止める
-                POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-                if (pt.x == -1 && pt.y == -1) break;  // キーボードから (Shift+F10 など)
-                ScreenToClient(hwnd, &pt);
-                const auto x = static_cast<float>(pt.x), y = static_cast<float>(pt.y);
-                if (x >= g.view_min.x && x < g.view_max.x && y >= g.view_min.y && y < g.view_max.y) return 0;
-            }
-            break;
+        case WM_CONTEXTMENU: {
+            // エディタの中の右クリックでは、どこでも本体の窓のメニューを出さない (12/14 ゆむさん)。
+            // キーボードから (Shift+F10 など) は本体に渡す
+            const POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+            if (pt.x == -1 && pt.y == -1) break;
+            return 0;
+        }
         case WM_GETDLGCODE:
             // 矢印キー・Tab・Enter も自分で受け取る (本体のダイアログ処理に取られないように)
             return DLGC_WANTALLKEYS | DLGC_WANTCHARS | DLGC_WANTARROWS | DLGC_WANTTAB;
