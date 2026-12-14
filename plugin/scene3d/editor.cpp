@@ -160,9 +160,6 @@ struct Editor {
     bool wheel_lens = false;   // ホイール: false = カメラ位置 (近づく・離れる) / true = レンズ (画角)。Ctrl で逆
     bool lens_keep_size = true;  // 画角を変えても注視点の面の大きさを保つ (レンズ。視点を前後に動かす)
     bool view_host_camera = false;  // 視点を本体のカメラにする (本体のカメラ制御と連携しているとき)
-    bool block_context_menu = false;  // 右クリックで本体の窓のメニューを出さない (項目・視点・曲線の上)
-    ImVec2 view_min{}, view_max{};    // 視点の区画 (窓の中の座標)。ここでの右クリックは本体のメニューに渡さない
-    bool right_down_in_view = false;  // 右ボタンを視点の中で押した (外で離しても本体のメニューに渡さない)
     std::chrono::steady_clock::time_point last_live{};
     bool interacting = false;
 
@@ -1443,7 +1440,7 @@ bool option(const char* label, const char* help, bool* v) {
 const char* item_help(const std::string& label) {
     static const std::unordered_map<std::string, const char*> helps = {
         {"テキスト", "表示する文字。<s> などの制御文字も使えます"},
-        {"フォント", "文字の書体"},
+        {"フォント", "文字の書体。一覧の上の欄で絞り込めます"},
         {"サイズ", "文字の大きさ"},
         {"字間", "文字と文字の間を広げる・詰める量"},
         {"行間", "行と行の間を広げる・詰める量"},
@@ -1505,6 +1502,21 @@ const char* item_help(const std::string& label) {
     };
     const auto it = helps.find(label);
     return it != helps.end() ? it->second : "ダイアログの同じ名前の項目と同じ値です";
+}
+
+// 本体のフォントの一覧 (本体のフォントフォルダの分も含む。ダイアログのフォントの一覧と同じ)。初めて使うときに読む
+const std::vector<std::string>& host_font_names() {
+    static std::vector<std::string> names;
+    static bool loaded = false;
+    if (loaded) return names;
+    loaded = true;
+    EDIT_HANDLE* edit = state().edit;
+    if (edit && edit->enum_font_name) {
+        edit->enum_font_name(&names, [](void* param, LPCWSTR name) {
+            if (name && *name) static_cast<std::vector<std::string>*>(param)->push_back(to_utf8(name));
+        });
+    }
+    return names;
 }
 
 const char* item_format(double step) {
@@ -1586,8 +1598,13 @@ void item_row(std::size_t i) {
             if (e.changed) v.num = rgb_to_code(rgb);
             break;
         }
-        case ItemKind::Text:
         case ItemKind::Font: {
+            std::string name = u8(v.str);
+            e = ui::search_combo("##v", &name, host_font_names());
+            if (e.changed) v.str = from_utf8(name);
+            break;
+        }
+        case ItemKind::Text: {
             std::string text = u8(v.str);
             if (v.str.find(L'\n') != std::wstring::npos) {
                 ui::value_text(text.c_str());
@@ -1611,7 +1628,16 @@ void item_row(std::size_t i) {
     ImGui::PopID();
     if (e.changed) {
         g.item_editing = static_cast<int>(i);
-        apply_items_local();
+        if (in.kind == ItemKind::Font) {
+            // 新しいフォントを、形を作る裏のスレッドで使えるように覚えてから形を頼む
+            // (本体のフォントフォルダの分もあるので本体から読む。本体を呼ぶのでフレームの外で)
+            later([] {
+                apply_items_local();
+                remember_scene_fonts();
+            });
+        } else {
+            apply_items_local();
+        }
     }
     if (e.finished) g.item_pending = static_cast<int>(i);
 }
@@ -3802,8 +3828,6 @@ void draw_ui() {
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::PopStyleColor();
     g.view_focused = ImGui::IsWindowFocused();
-    g.view_min = ImGui::GetWindowPos();
-    g.view_max = ImVec2(g.view_min.x + ImGui::GetWindowSize().x, g.view_min.y + ImGui::GetWindowSize().y);
     draw_view();
     ImGui::EndChild();
     // 視点と右の設定の境目 (左へドラッグで設定が広がる)
@@ -3877,9 +3901,6 @@ void frame() {
         g.edited = false;
     }
     draw_ui();
-    // 項目・視点・曲線の上、メニューを出しているときは、右クリックで本体の窓のメニューを出さない
-    g.block_context_menu = ImGui::IsAnyItemHovered() || ImGui::IsAnyItemActive() ||
-                           ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
     ImGui::Render();
     g.in_frame = false;
     // 画面で変えた値をシーンへ戻す (アニメしている値は今の時間のキーへ)
@@ -3960,11 +3981,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
         case WM_TIMER:
             if (wparam == kFrameTimer) InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
-        case WM_RBUTTONDOWN: {
-            const auto x = static_cast<float>(GET_X_LPARAM(lparam)), y = static_cast<float>(GET_Y_LPARAM(lparam));
-            g.right_down_in_view = x >= g.view_min.x && x < g.view_max.x && y >= g.view_min.y && y < g.view_max.y;
-            [[fallthrough]];
-        }
+        case WM_RBUTTONDOWN:
         case WM_LBUTTONDOWN:
         case WM_MBUTTONDOWN:
             // 本体の中にはめ込まれた窓でもキーボード (日本語入力を含む) を受け取れるように
@@ -3995,21 +4012,13 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
         case WM_MOUSELEAVE:
             request_frame();
             break;
-        case WM_CONTEXTMENU:
-            // 右クリック・右ドラッグはエディタで使うので、本体の窓のメニューに渡さない (何もない所では渡す)
-            if (g.block_context_menu || g.right_down_in_view) {
-                g.right_down_in_view = false;
-                return 0;
-            }
-            {
-                // 視点 (絵のまわりの暗い所も含む) は右ドラッグで使うので、項目の状態によらず止める
-                POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-                if (pt.x == -1 && pt.y == -1) break;  // キーボードから (Shift+F10 など)
-                ScreenToClient(hwnd, &pt);
-                const auto x = static_cast<float>(pt.x), y = static_cast<float>(pt.y);
-                if (x >= g.view_min.x && x < g.view_max.x && y >= g.view_min.y && y < g.view_max.y) return 0;
-            }
-            break;
+        case WM_CONTEXTMENU: {
+            // エディタの中の右クリックでは、どこでも本体の窓のメニューを出さない (12/14 ゆむさん)。
+            // キーボードから (Shift+F10 など) は本体に渡す
+            const POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+            if (pt.x == -1 && pt.y == -1) break;
+            return 0;
+        }
         case WM_GETDLGCODE:
             // 矢印キー・Tab・Enter も自分で受け取る (本体のダイアログ処理に取られないように)
             return DLGC_WANTALLKEYS | DLGC_WANTCHARS | DLGC_WANTARROWS | DLGC_WANTTAB;
