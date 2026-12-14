@@ -163,9 +163,9 @@ TEST_CASE("基本図形: シーンデータに書いて読み戻せ、形の作�
     const auto first = builder.get(o, ShapeQuality::Final, fonts);
     REQUIRE(first);
     CHECK(first->ok);
-    CHECK(builder.get(o, ShapeQuality::Draft, fonts) == first);
+    CHECK(builder.get(o, ShapeQuality::Draft, fonts)->version == first->version);
     CHECK(builder.built == 1);
     o.shape.size.x = 400.0f;
-    CHECK(builder.get(o, ShapeQuality::Final, fonts) != first);
+    CHECK(builder.get(o, ShapeQuality::Final, fonts)->version != first->version);
     CHECK(builder.built == 2);
 }
