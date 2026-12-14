@@ -138,6 +138,9 @@ std::string text_effects_key(const TextEffects& e);
 // 文字アニメだけの文字列 (使わないなら空)。動かした頂点の作り置きを比べるのに使う
 std::string text_anim_key(const TextAnimation& a);
 std::vector<Material> make_text_materials(const TextLook& look);
+// ダイアログの文字の見た目を比べるための文字列 (形・配置・質感・効果。同じ値なら同じ文字列)。
+// 本体が描いたときに「エディタへ知らせる見た目が変わったか」を決めるのに使う
+std::string text_look_key(const TextLook& look);
 
 // シーンの文字アニメ (エディタで作る、text_animators) を time (シーン時間) で決め、shown の文字のオブジェクトの
 // effects.anim.layers に入れる。base はキーのあるシーン (evaluate する前)、shown は evaluate と compose_text_scene の後。

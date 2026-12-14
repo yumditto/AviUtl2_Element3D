@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include "scene3d/animation.hpp"
+#include "scene3d/scene_io.hpp"
 #include "scene3d/shape.hpp"
 
 namespace scene3d {
@@ -342,6 +343,17 @@ Scene compose_text_scene(const Scene& stage, const TextLook& look) {
     *it = std::move(text);
     for (Material& m : make_text_materials(look)) s.materials.push_back(std::move(m));
     return s;
+}
+
+std::string text_look_key(const TextLook& look) {
+    // シーンの JSON の書き方で並べる。id が _text だと形・配置・質感を書かない (項目の場所だけ) ので、別の id で書く
+    Scene s;
+    Object o = make_text_object(look);
+    o.id = "text_look_key";
+    s.objects.push_back(std::move(o));
+    s.materials = make_text_materials(look);
+    // 質感の効果 (グラデーション・発光・文字アニメなど) はシーンの JSON に書かないので、別に足す
+    return write_scene_compact(s) + text_effects_key(make_text_effects(look));
 }
 
 namespace {
