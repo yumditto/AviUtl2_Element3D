@@ -635,6 +635,43 @@ void write_text_place(unsigned mask, Transform t) {
     }
 }
 
+//---------------------------------------------------------------------
+//	ダイアログの文字の項目を出す・隠す (見えないチェック「3Dテキスト」)
+//---------------------------------------------------------------------
+bool item_is_on(const char* v) { return v && std::atoi(v) != 0; }
+
+// es の中で、チェックが違っていれば書く
+void write_text_enabled(EDIT_SECTION* es, EFFECT_HANDLE effect, bool on) {
+    if (!effect || !es->set_effect_item_value) return;
+    const char* current = es->get_effect_item_value ? es->get_effect_item_value(effect, kItemTextEnabled) : nullptr;
+    if (current && item_is_on(current) == on) return;
+    if (!es->set_effect_item_value(effect, kItemTextEnabled, on ? "1" : "0")) {
+        log_warn(L"[scene3d] ダイアログの「3Dテキスト」を書き換えられません");
+    }
+}
+
+// 開いたシーンに合わせる (古いプロジェクトはチェックが無くオフなので、開いたときに 1 回だけ書く。本体の Undo に積まれる)
+void sync_text_enabled() {
+    EDIT_HANDLE* edit = state().edit;
+    if (!edit || !edit->call_read_section_param || !edit->call_edit_section_param || !g.object) return;
+    struct Param {
+        OBJECT_HANDLE object;
+        bool on;
+        bool differs = false;
+    } p{g.object, find_object(g.scene, kTextObjectId) != nullptr};
+    edit->call_read_section_param(&p, [](void* param, EDIT_SECTION* es) {
+        auto& q = *static_cast<Param*>(param);
+        EFFECT_HANDLE effect = es->find_effect ? es->find_effect(q.object, kFilterName) : nullptr;
+        if (!effect || !es->get_effect_item_value) return;
+        q.differs = item_is_on(es->get_effect_item_value(effect, kItemTextEnabled)) != q.on;
+    });
+    if (!p.differs) return;
+    edit->call_edit_section_param(&p, [](void* param, EDIT_SECTION* es) {
+        auto& q = *static_cast<Param*>(param);
+        write_text_enabled(es, es->find_effect ? es->find_effect(q.object, kFilterName) : nullptr, q.on);
+    });
+}
+
 // 「シーンデータ」の中身 → 編集中のシーン
 Scene scene_of_data(const std::string& data) {
     std::string error;
@@ -668,6 +705,7 @@ void open_document(OBJECT_HANDLE object, const std::string& data) {
     g.committed = g.scene;
     g.loaded_data = data;
     g.text_pivot_host = text_slot_pivot(g.scene);
+    sync_text_enabled();
     select_first();
     g.has_look = false;
     refresh_look();
@@ -678,8 +716,8 @@ void open_document(OBJECT_HANDLE object, const std::string& data) {
 
 // 「シーンデータ」を書き換える (本体の Undo に積まれ、オブジェクトが描き直される)
 // place_mask が 0 でなければ、同じ操作でダイアログの文字の配置も書く (本体の Undo 1 回で両方戻るように)
-bool write_scene_data(const std::string& data, unsigned place_mask = 0, const Transform* place = nullptr,
-                      PlaceWrite* place_result = nullptr) {
+bool write_scene_data(const std::string& data, bool text_enabled, unsigned place_mask = 0,
+                      const Transform* place = nullptr, PlaceWrite* place_result = nullptr) {
     EDIT_HANDLE* edit = state().edit;
     if (!edit || !edit->call_edit_section_param || !g.object) return false;
     struct Param {
@@ -688,15 +726,18 @@ bool write_scene_data(const std::string& data, unsigned place_mask = 0, const Tr
         unsigned place_mask;
         const Transform* place;
         PlaceWrite place_result;
+        bool text_enabled;
         bool ok = false;
         bool same = true;
-    } p{g.object, &data, place ? place_mask : 0u, place, {}};
+    } p{g.object, &data, place ? place_mask : 0u, place, {}, text_enabled};
     const bool called = edit->call_edit_section_param(&p, [](void* param, EDIT_SECTION* es) {
         auto& q = *static_cast<Param*>(param);
         EFFECT_HANDLE effect = es->find_effect ? es->find_effect(q.object, kFilterName) : nullptr;
         if (!effect || !es->set_effect_item_value) return;
         q.ok = es->set_effect_item_value(effect, kItemSceneData, q.data->c_str());
         if (q.ok && q.place_mask != 0) q.place_result = write_place_items(es, effect, q.place_mask, *q.place);
+        // 3Dテキストを追加・削除した: ダイアログの文字の項目を出す・隠す (同じ操作で。本体の Undo 1 回で両方戻る)
+        if (q.ok) write_text_enabled(es, effect, q.text_enabled);
         // 書いた値がそのまま読み戻せるか (文字列の項目の長さや文字の制限が分からないため確かめる)
         if (q.ok && es->get_effect_item_value) {
             const char* back = es->get_effect_item_value(effect, kItemSceneData);
@@ -733,7 +774,8 @@ void push_to_host(bool live) {
     }
     PlaceWrite place_result;
     const bool written =
-        unchanged || write_scene_data(data, pivot_moved ? kPlacePosition : 0u, &place, &place_result);
+        unchanged || write_scene_data(data, find_object(g.scene, kTextObjectId) != nullptr,
+                                      pivot_moved ? kPlacePosition : 0u, &place, &place_result);
     if (written) {
         g.loaded_data = data;
         SceneStore::instance().release(g.object);

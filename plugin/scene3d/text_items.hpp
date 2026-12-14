@@ -11,6 +11,9 @@
 
 namespace scene3d::plugin {
 
+// 文字の項目を出すか (見えないチェック)。エディタで 3Dテキストを追加・削除したときに書き換える。
+// オフのときは文字の項目をすべて隠す (12/14 ゆむさん)
+inline constexpr wchar_t kItemTextEnabled[] = L"3Dテキスト";
 // エディタから書き戻す項目の名前
 inline constexpr wchar_t kItemMaterial[] = L"文字の質感";
 inline constexpr wchar_t kItemBevelProfile[] = L"ベベルの形";

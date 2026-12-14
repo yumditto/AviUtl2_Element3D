@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cwchar>
+#include <deque>
 
 #include "common.hpp"
 
@@ -137,6 +138,13 @@ FILTER_ITEM_SELECT::ITEM glow_mode_list[] = {
     {L"面の色", static_cast<int>(text3d::TextGlowColor::Surface)},
     {nullptr, 0},
 };
+
+// 文字の項目を出すか (いつも隠す。値はエディタが書く)。既定はオフ = 新しいオブジェクトは 3Dテキストなし (版 3 と同じ)。
+// 古いプロジェクトはこの項目が無いので、エディタで一度開くまで文字の項目が隠れる
+auto text_enabled_item = FILTER_ITEM_CHECK(kItemTextEnabled, false);
+auto text_enabled_hide = FILTER_ITEM_HIDE_RULE(kItemTextEnabled, nullptr);  // 条件なし = いつも隠す
+// 文字の項目ごとの「3Dテキストがオフなら隠す」(append_text_items で作る。アドレスを変えないよう deque)
+std::deque<FILTER_ITEM_HIDE_RULE> text_off_hides;
 
 auto text_item = FILTER_ITEM_TEXT(L"テキスト", L"3D");
 auto font_item = FILTER_ITEM_FONT(L"フォント", L"MS UI Gothic");
@@ -511,6 +519,9 @@ const FILTER_ITEM_SELECT::ITEM* list_of(const wchar_t* item) {
 }  // namespace
 
 void append_text_items(std::vector<void*>& items, std::vector<void*>& hide_rules) {
+    items.push_back(&text_enabled_item);
+    hide_rules.push_back(&text_enabled_hide);
+    const std::size_t first = items.size();
     items.insert(items.end(), {&text_item, &font_item, &size_item, &letter_spacing_item, &line_spacing_item, &align_item});
     items.insert(items.end(), {&group_shape, &depth_item, &bevel_profile_item, &bevel_sides_item, &bevel_width_item,
                                &bevel_depth_item, &bevel_segments_item, &bevel_notch_item, &bevel_quality_item});
@@ -557,6 +568,19 @@ void append_text_items(std::vector<void*>& items, std::vector<void*>& hide_rules
     hide_rules.push_back(&anim_curve_hide);
     items.insert(items.end(), {&group_place, &pos_x_item, &pos_y_item, &pos_z_item, &rot_x_item, &rot_y_item,
                                &rot_z_item, &scale_item, &group_end});
+    // 3Dテキストがオフなら、文字の項目とグループをすべて隠す。どの項目の構造体も先頭が type・name の並び (filter2.h)。
+    // 同じ項目に別の条件 (縁取りの数など) もあるときは、どれか 1 つに当てはまれば隠れる想定 (仮定)
+    struct ItemHead {
+        LPCWSTR type;
+        LPCWSTR name;
+    };
+    text_off_hides.clear();
+    for (std::size_t i = first; i < items.size(); ++i) {
+        const LPCWSTR name = static_cast<const ItemHead*>(items[i])->name;
+        if (!name || !*name) continue;  // グループの終わり (名前なし)
+        text_off_hides.emplace_back(name, kItemTextEnabled, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0);
+    }
+    for (FILTER_ITEM_HIDE_RULE& h : text_off_hides) hide_rules.push_back(&h);
 }
 
 double anim_curve_value() { return anim_curve_item.value; }
