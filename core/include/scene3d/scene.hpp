@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -472,6 +473,10 @@ struct Scene {
     std::uint32_t next_id = 1;
 };
 
+// animation (キー) だけを写さない写し (S4-8)。描くためのその瞬間のシーンはキーを使わないので、写す手間を省く。
+// Scene に項目を足したら、ここ (scene.cpp) にも足すこと (test_scene の「キーを除いた写し」で確かめる)
+Scene copy_without_animation(const Scene& scene);
+
 // 名前と enum の対応 (シーンファイルに書く名前)
 std::string_view ease_name(Ease e);
 std::optional<Ease> ease_from_name(std::string_view name);
@@ -480,6 +485,30 @@ std::optional<Ease> ease_from_name(std::string_view name);
 const Material* find_material(const Scene& scene, std::string_view id);
 const Object* find_object(const Scene& scene, std::string_view id);
 const Camera* find_camera(const Scene& scene, std::string_view id);
+
+// id → 並びの番号の表 (S4-8)。1 フレームの処理で何度も id から探すとき、毎回全部を調べる (オブジェクトの数の 2 乗) のを避ける。
+// 作った scene の id を指すので、scene の要素を足す・消す・id を変えたら作り直すこと。
+// 写した scene (evaluate の写しなど) も並びが同じなら番号はそのまま使える。同じ id が複数あれば先のもの (find_* と同じ)
+class SceneIds {
+public:
+    explicit SceneIds(const Scene& scene);
+    static constexpr std::size_t npos = static_cast<std::size_t>(-1);
+    std::size_t object(std::string_view id) const { return at(objects_, id); }
+    std::size_t material(std::string_view id) const { return at(materials_, id); }
+    std::size_t camera(std::string_view id) const { return at(cameras_, id); }
+    std::size_t text_animator(std::string_view id) const { return at(animators_, id); }
+
+private:
+    using Map = std::unordered_map<std::string_view, std::size_t>;
+    static std::size_t at(const Map& m, std::string_view id) {
+        const auto it = m.find(id);
+        return it == m.end() ? npos : it->second;
+    }
+    Map objects_, materials_, cameras_, animators_;
+};
+// 表で探す (ids が null なら find_* と同じく順に調べる)
+const Object* find_object(const Scene& scene, std::string_view id, const SceneIds* ids);
+const Material* find_material(const Scene& scene, std::string_view id, const SceneIds* ids);
 // 使うカメラ (active_camera、無ければ先頭)。カメラが 1 台も無ければ null
 const Camera* active_camera(const Scene& scene);
 

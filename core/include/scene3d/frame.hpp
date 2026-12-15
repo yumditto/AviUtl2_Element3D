@@ -54,13 +54,14 @@ text3d::Vec3 dolly_zoom_eye(text3d::Vec3 eye, text3d::Vec3 target, float fov_fro
 // 位置・回転 (X → Y → Z)・拡大の行列 (v' = T * R * S * v)
 text3d::Mat4 transform_matrix(const Transform& t);
 // 親をたどったワールド行列 (親子の輪は validate で弾く前提だが、念のため 64 段で止める)
-text3d::Mat4 world_matrix(const Scene& scene, const Object& object);
+// ids は scene の id の表 (S4-8。null なら順に調べる。何度も呼ぶときに渡す)
+text3d::Mat4 world_matrix(const Scene& scene, const Object& object, const SceneIds* ids = nullptr);
 // 親をたどって見えるか (自分か親のどれかが visible == false なら見えない)
-bool is_visible(const Scene& scene, const Object& object);
+bool is_visible(const Scene& scene, const Object& object, const SceneIds* ids = nullptr);
 
 // オブジェクトの面ごと・縁ごとの質感 (FaceMaterialIds と Border::material から)。
 // 空の id は「前面と同じ」、前面も空 / 見つからなければ既定の質感 (金)
-text3d::MeshMaterials object_materials(const Scene& scene, const Object& object);
+text3d::MeshMaterials object_materials(const Scene& scene, const Object& object, const SceneIds* ids = nullptr);
 
 struct FrameObject {
     const Object* object = nullptr;  // scene の中を指す

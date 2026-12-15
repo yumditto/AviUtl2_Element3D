@@ -131,7 +131,9 @@ PropertyRef text_animator_property(TextAnimator& a, std::string_view name) {
 
 }  // namespace
 
-PropertyRef find_property(Scene& scene, std::string_view target) {
+PropertyRef find_property(Scene& scene, std::string_view target) { return find_property(scene, target, nullptr); }
+
+PropertyRef find_property(Scene& scene, std::string_view target, const SceneIds* ids) {
     const std::size_t dot = target.find('.');
     if (dot == std::string_view::npos || dot == 0) return {};
     const std::string_view id = target.substr(0, dot);
@@ -142,6 +144,18 @@ PropertyRef find_property(Scene& scene, std::string_view target) {
         return {};
     }
     if (id == "effects") return effects_property(scene.effects, name);
+    if (ids) {
+        // 表で探す (順に調べるときと同じく オブジェクト → カメラ → 質感 → 文字アニメ の順)
+        if (const std::size_t i = ids->object(id); i < scene.objects.size()) return object_property(scene.objects[i], name);
+        if (const std::size_t i = ids->camera(id); i < scene.cameras.size()) return camera_property(scene.cameras[i], name);
+        if (const std::size_t i = ids->material(id); i < scene.materials.size()) {
+            return material_property(scene.materials[i], name);
+        }
+        if (const std::size_t i = ids->text_animator(id); i < scene.text_animators.size()) {
+            return text_animator_property(scene.text_animators[i], name);
+        }
+        return {};
+    }
     for (Object& o : scene.objects) {
         if (o.id == id) return object_property(o, name);
     }
@@ -438,12 +452,17 @@ void write_component(PropertyRef& ref, int index, float value, EvaluateReport& r
 
 }  // namespace
 
-Scene evaluate(const Scene& base, double time, std::span<const float> controls, EvaluateReport* report_out) {
-    Scene scene = base;
+namespace {
+Scene evaluate_into(Scene scene, const Scene& base, double time, std::span<const float> controls,
+                    EvaluateReport* report_out) {
     EvaluateReport report;
     std::vector<float> value;
+    // id の表は base から 1 回だけ作る (写しの scene も並びは同じ)。トラックごとに全部を調べると数の 2 乗になる
+    const bool many = base.animation.size() + base.controls.size() > 4;
+    const std::optional<SceneIds> ids = many ? std::optional<SceneIds>(std::in_place, base) : std::nullopt;
+    const SceneIds* idp = ids ? &*ids : nullptr;
     for (const Track& track : base.animation) {
-        PropertyRef ref = find_property(scene, track.target);
+        PropertyRef ref = find_property(scene, track.target, idp);
         if (!ref) {
             ++report.unknown_targets;
             continue;
@@ -459,7 +478,7 @@ Scene evaluate(const Scene& base, double time, std::span<const float> controls, 
         const float hi = std::max(control.min, control.max);
         v = std::clamp(v, lo, hi);
         for (const ControlBinding& bind : control.bindings) {
-            PropertyRef ref = find_property(scene, bind.target);
+            PropertyRef ref = find_property(scene, bind.target, idp);
             if (!ref) {
                 ++report.unknown_targets;
                 continue;
@@ -469,6 +488,15 @@ Scene evaluate(const Scene& base, double time, std::span<const float> controls, 
     }
     if (report_out) *report_out = report;
     return scene;
+}
+}  // namespace
+
+Scene evaluate(const Scene& base, double time, std::span<const float> controls, EvaluateReport* report_out) {
+    return evaluate_into(base, base, time, controls, report_out);
+}
+
+Scene evaluate_frame(const Scene& base, double time, std::span<const float> controls, EvaluateReport* report_out) {
+    return evaluate_into(copy_without_animation(base), base, time, controls, report_out);
 }
 
 double scene_time(TimeMode mode, double object_time, double offset, double speed_percent, double direct_time,

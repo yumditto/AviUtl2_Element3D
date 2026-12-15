@@ -15,6 +15,7 @@
 #include <memory>
 #include <string>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -76,6 +77,9 @@ GpuVertices to_gpu_vertices(const TriangleList& tris);
 // 形全体 (文字 → 縁取り、それぞれ側面 → 面の順。concat_triangles と同じ並び) を、つなげた写しを作らずに直す。
 // 大きな形 (モデル) は CPU のコアに分けて直す
 GpuVertices to_gpu_vertices(const TextMesh& mesh);
+// 頂点を共有する形 (読み込んだモデル、ExtrudedGlyph::indices) があれば、頂点は共有したまま直し、indices に三角形の番号
+// (3 つずつ) を入れる (S4-8。大きなモデルで頂点のメモリが約 1/3)。無ければ indices は空で、上と同じ 3 頂点ずつの並び
+GpuVertices to_gpu_vertices(const TextMesh& mesh, std::vector<std::uint32_t>& indices);
 
 // シェーダのコンパイルを裏のスレッドで始める (プロセスで 1 回。起動時に呼ぶと最初の描画で待たない)
 void warm_up_shaders();
@@ -96,6 +100,9 @@ enum class StateGuard : int { Swap = 0, Manual = 1 };
 
 struct DrawItem {
     const GpuVertices* vertices = nullptr;  // 内容が変わったら version を変える
+    // 三角形の番号 (3 つずつ。vertices と同じ version)。null か空なら vertices を 3 頂点ずつ描く。
+    // 番号で描くもの (読み込んだモデル) は半透明の範囲 (translucent) を持たないこと
+    const std::vector<std::uint32_t>* indices = nullptr;
     std::uint64_t version = 0;                         // 頂点バッファを作り直すかどうかの判断に使う
     const void* cache_key = nullptr;                   // 頂点バッファのキャッシュの持ち主 (インスタンスなど)
     Mat4 world;
@@ -218,6 +225,9 @@ struct RenderReport {
     bool state_unchanged = true;
     std::wstring state_diff;  // 変わっていた状態の名前 (空なら変化なし)
     double gpu_ms = -1.0;     // measure_gpu のときだけ。測れなければ -1
+    // CPU で描く命令を出し終えるまで (render() の始めから、GPU を待つ前まで)。重さの内訳 (S4-8)
+    double submit_ms = 0.0;
+    double wait_ms = 0.0;     // measure_gpu のとき、GPU の完了を待った時間
     std::size_t triangles = 0;
     // 初回・変化時のログ用
     D3D11_TEXTURE2D_DESC target_desc{};
@@ -251,15 +261,19 @@ public:
 
 private:
     struct MeshBuffer {
-        const void* key = nullptr;
         std::uint64_t version = 0;
         Microsoft::WRL::ComPtr<ID3D11Buffer> vb;
         UINT count = 0;
+        Microsoft::WRL::ComPtr<ID3D11Buffer> ib;  // 三角形の番号 (DrawItem::indices があるときだけ)
+        UINT index_count = 0;
     };
 
     bool ensure_device(ID3D11Device* device, RenderReport& report);
     bool ensure_targets(UINT width, UINT height, int msaa, RenderReport& report);
-    ID3D11Buffer* vertex_buffer(const DrawItem& item, RenderReport& report);
+    // 頂点バッファ (と番号のバッファ) を用意する。作れなければ null
+    const MeshBuffer* vertex_buffer(const DrawItem& item, RenderReport& report);
+    // 用意したバッファを入力に置いて描く (番号があれば DrawIndexed)。描いた頂点 (番号) の数
+    UINT draw_mesh(ID3D11DeviceContext* ctx, const MeshBuffer& mb, UINT count_limit);
     bool ensure_environment(const EnvMips& env, RenderReport& report);
     struct BloomLevel {
         Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;
@@ -421,7 +435,8 @@ private:
     // 被写界深度: 縮小した色・ぼけの半径と奥行き・広げ (横)・広げ (縦)・集めた色・テント (縮小の大きさ) と、元の画像のコピー
     std::vector<BloomLevel> dof_;
     BloomLevel dof_sharp_;
-    std::vector<MeshBuffer> meshes_;
+    // 持ち主 (DrawItem::cache_key) → バッファ。物ごとに探すので表にする (並びを順に探すと物の数の 2 乗。S4-8)
+    std::unordered_map<const void*, MeshBuffer> meshes_;
     std::wstring device_summary_;
 };
 

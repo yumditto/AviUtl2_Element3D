@@ -248,8 +248,12 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         resolve_text_anim(look, video->object->time, video->object->time_total);
         // 止まっている間も読む: エディタは知らせた形を使って、自分の時間 (エディタ内の再生) で動かすため
         if (look.anim.enabled && look.anim.easing == text3d::Easing::Custom) look.anim.custom_curve = sample_anim_curve(video);
-        Scene scene = compose_text_scene(evaluate(*base, t, std::span<const float>(controls.data(), control_count)), look);
+        // 描くだけなのでキー (animation) は写さない (evaluate_frame。キーの多いシーンで軽い。S4-8)
+        const auto t_eval = std::chrono::steady_clock::now();
+        Scene scene =
+            compose_text_scene(evaluate_frame(*base, t, std::span<const float>(controls.data(), control_count)), look);
         apply_text_animators(*base, t, scene);  // エディタの文字アニメ (シーン時間で。ディレイはキーを遅れた時刻で読む)
+        const double eval_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_eval).count();
         publish_text_look(video->object->handle, look, snapshot_text_items());
         // エディタが本体のカーソルの時間を出せるように (前後のフレームを参照する描画・出力中は知らせない)
         ObjectTime pending_ot;
@@ -382,6 +386,9 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
                 line += format(L" 影=ライト%d (%d枚 %zu三角形)", report.shadow_lights, report.render.shadow_slices,
                                report.render.shadow_triangles);
             }
+            // CPU の内訳 (S4-8): シーンの値・形を揃える・描く前の準備・描く命令を出す・GPU を待つ
+            line += format(L" 内訳=値%.2f 形%.2f 準備%.2f 命令%.2f 待ち%.2fms", eval_ms, build_ms, report.prepare_ms,
+                           report.render.submit_ms, report.render.wait_ms);
             line += format(L" 合計=%.1fms rev=%llu 画像=%ls", total_ms, static_cast<unsigned long long>(revision),
                            image_format_name(report.render.target_desc.Format).c_str());
             if (use_host_camera) {

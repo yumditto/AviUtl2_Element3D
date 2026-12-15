@@ -124,6 +124,8 @@ private:
         std::string key;
         std::shared_ptr<const BuiltShape> shape;
         text3d::TextMeshCache cache;  // 文字ごとの三角形分割・ベベル・縁取りの使い回し
+        // 基本図形: 前回の値 (同じなら鍵の文字列を作らずに前回の形を返す。毎フレーム全部の図形で鍵を作らない)
+        BasicShape basic;
     };
     struct Entry {
         Slot slots[2];  // [0] Final, [1] Draft (粗い形と本番の形で作り置きを分ける: 交互に作っても無駄にならない)

@@ -39,6 +39,7 @@ struct SceneRenderReport {
     int anims_built = 0;        // 文字アニメで動かした頂点を作った数 (作り置きに無かった)
     double anim_ms = 0.0;       // その時間
     int shadow_lights = 0;      // 影を落としたライトの数 (S4-6)
+    double prepare_ms = 0.0;    // 描く前の CPU の準備 (物の並び・行列・影の範囲。頂点を作った時間を含む。S4-8)
 };
 
 class SceneRenderer {
@@ -54,6 +55,7 @@ private:
     // 形 (BuiltShape::version) ごとの GPU の頂点。同じ形なら、どのインスタンス・オブジェクトからでも使い回す
     struct GpuMesh {
         text3d::win::GpuVertices vertices;
+        std::vector<std::uint32_t> indices;  // 頂点を共有する形 (読み込んだモデル) の三角形の番号。空なら 3 頂点ずつ
         std::uint64_t last_used = 0;
     };
     void evict(std::uint64_t keep_tick);

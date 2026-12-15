@@ -327,8 +327,8 @@ std::string text_effects_key(const TextEffects& e) {
     return out;
 }
 
-Scene compose_text_scene(const Scene& stage, const TextLook& look) {
-    Scene s = stage;
+Scene compose_text_scene(Scene stage, const TextLook& look) {
+    Scene s = std::move(stage);
     // ダイアログの文字: シーンデータに項目 (_text) があればその場所に (名前・親・表示はそちらのもの)。
     // 無ければ描かない (版 3: 一覧の「3Dテキスト」で追加したときだけ描く)
     std::erase_if(s.materials, [](const Material& m) { return m.id.rfind(kTextMaterialPrefix, 0) == 0; });

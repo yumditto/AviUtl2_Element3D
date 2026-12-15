@@ -42,7 +42,9 @@ void SceneRenderer::forget(const void*) {}
 // 今回 (keep_tick) 使っていないものを、古い順に上限まで捨てる
 void SceneRenderer::evict(std::uint64_t keep_tick) {
     std::size_t total = 0;
-    for (const auto& [v, m] : meshes_) total += m.vertices.size();
+    // 番号 (4 バイト) も頂点 (68 バイト) に直して数える
+    const auto size_of = [](const GpuMesh& m) { return m.vertices.size() + m.indices.size() / 17; };
+    for (const auto& [v, m] : meshes_) total += size_of(m);
     while (total > kMaxCachedVertices) {
         auto oldest = meshes_.end();
         for (auto it = meshes_.begin(); it != meshes_.end(); ++it) {
@@ -50,7 +52,7 @@ void SceneRenderer::evict(std::uint64_t keep_tick) {
             if (oldest == meshes_.end() || it->second.last_used < oldest->second.last_used) oldest = it;
         }
         if (oldest == meshes_.end()) break;
-        total -= oldest->second.vertices.size();
+        total -= size_of(oldest->second);
         renderer_.forget(&oldest->second);
         meshes_.erase(oldest);
     }
@@ -85,6 +87,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         return false;
     }
     const Scene& scene = *input.scene;
+    const auto t_prepare = std::chrono::steady_clock::now();
     D3D11_TEXTURE2D_DESC desc{};
     target->GetDesc(&desc);
     const int out_w = static_cast<int>(desc.Width);
@@ -183,13 +186,15 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         GpuMesh& gm = it->second;
         if (inserted) {
             const auto t0 = std::chrono::steady_clock::now();
-            gm.vertices = text3d::win::to_gpu_vertices(*shape->mesh);  // つなげた写しを作らずに (大きなモデルで速い)
+            // つなげた写しを作らずに (大きなモデルで速い)。読み込んだモデルは頂点を共有したまま (番号で描く。S4-8)
+            gm.vertices = text3d::win::to_gpu_vertices(*shape->mesh, gm.indices);
             report.convert_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             ++report.meshes_converted;
         }
         gm.last_used = tick;
         DrawItem item;
         item.vertices = &gm.vertices;
+        item.indices = &gm.indices;
         item.version = shape->version;
         item.cache_key = &gm;
         text3d::Bounds local = shape->mesh->bounds;  // 影の範囲を決める外接直方体 (形の座標。fo.world で変える)
@@ -210,6 +215,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
             }
             am.last_used = tick;
             item.vertices = &am.vertices;
+            item.indices = nullptr;  // 文字アニメの頂点は 3 頂点ずつ
             item.version = am.version;
             item.cache_key = &am;
             item.translucent = &am.translucent;
@@ -308,6 +314,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         p.patterns = e.patterns;
         break;
     }
+    report.prepare_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_prepare).count();
     return renderer_.render(target, items, p, report.render);
 }
 

@@ -13,9 +13,10 @@ namespace {
 
 constexpr int kMaxParentDepth = 64;
 
-text3d::PbrMaterial material_or(const Scene& scene, const std::string& id, const text3d::PbrMaterial& fallback) {
+text3d::PbrMaterial material_or(const Scene& scene, const std::string& id, const text3d::PbrMaterial& fallback,
+                                const SceneIds* ids) {
     if (id.empty()) return fallback;
-    const Material* m = find_material(scene, id);
+    const Material* m = find_material(scene, id, ids);
     return m ? resolve_material(*m) : fallback;
 }
 
@@ -93,11 +94,11 @@ text3d::Mat4 transform_matrix(const Transform& t) {
     return text3d::make_transform(rs, t.position - rs * pivot);
 }
 
-text3d::Mat4 world_matrix(const Scene& scene, const Object& object) {
+text3d::Mat4 world_matrix(const Scene& scene, const Object& object, const SceneIds* ids) {
     text3d::Mat4 m = transform_matrix(object.transform);
     const Object* cur = &object;
     for (int depth = 0; depth < kMaxParentDepth && !cur->parent.empty(); ++depth) {
-        const Object* parent = find_object(scene, cur->parent);
+        const Object* parent = find_object(scene, cur->parent, ids);
         if (!parent || parent == &object) break;
         m = transform_matrix(parent->transform) * m;
         cur = parent;
@@ -105,27 +106,27 @@ text3d::Mat4 world_matrix(const Scene& scene, const Object& object) {
     return m;
 }
 
-bool is_visible(const Scene& scene, const Object& object) {
+bool is_visible(const Scene& scene, const Object& object, const SceneIds* ids) {
     const Object* cur = &object;
     for (int depth = 0; depth < kMaxParentDepth && cur; ++depth) {
         if (!cur->visible) return false;
         if (cur->parent.empty()) return true;
-        cur = find_object(scene, cur->parent);
+        cur = find_object(scene, cur->parent, ids);
     }
     return true;
 }
 
-text3d::MeshMaterials object_materials(const Scene& scene, const Object& object) {
+text3d::MeshMaterials object_materials(const Scene& scene, const Object& object, const SceneIds* table) {
     const text3d::PbrMaterial fallback = text3d::preset_material(text3d::MaterialPreset::Gold);
-    const FaceMaterialIds& ids = object.materials;
+    const FaceMaterialIds& mat = object.materials;
     text3d::MeshMaterials out;
     if (object.type == ObjectType::Model) {
         // モデル: 質感の番号ごとに枠を 1 つ使う (model_material_face)。無い番号は 1 つ目、それも無ければ既定の質感
         const std::vector<std::string>& mids = object.model.materials;
-        const text3d::PbrMaterial first = material_or(scene, mids.empty() ? std::string() : mids.front(), fallback);
+        const text3d::PbrMaterial first = material_or(scene, mids.empty() ? std::string() : mids.front(), fallback, table);
         for (int i = 0; i < kMaxModelMaterials; ++i) {
             const std::size_t at = static_cast<std::size_t>(i);
-            const text3d::PbrMaterial m = at < mids.size() ? material_or(scene, mids[at], first) : first;
+            const text3d::PbrMaterial m = at < mids.size() ? material_or(scene, mids[at], first, table) : first;
             const text3d::FaceId f = model_material_face(i);
             text3d::FaceMaterials& fm = f.layer == 0 ? out.text : out.borders[f.layer - 1u];
             switch (i % 4) {
@@ -137,14 +138,14 @@ text3d::MeshMaterials object_materials(const Scene& scene, const Object& object)
         }
         return out;
     }
-    const text3d::PbrMaterial front = material_or(scene, ids.front, fallback);
+    const text3d::PbrMaterial front = material_or(scene, mat.front, fallback, table);
     out.text.front = front;
-    out.text.bevel = material_or(scene, ids.bevel, front);
-    out.text.side = material_or(scene, ids.side, front);
-    out.text.back = material_or(scene, ids.back, out.text.side);
+    out.text.bevel = material_or(scene, mat.bevel, front, table);
+    out.text.side = material_or(scene, mat.side, front, table);
+    out.text.back = material_or(scene, mat.back, out.text.side, table);
     for (std::size_t i = 0; i < out.borders.size(); ++i) {
         const std::string& id = i < object.borders.size() ? object.borders[i].material : std::string();
-        out.borders[i] = text3d::uniform_face_materials(material_or(scene, id, front));
+        out.borders[i] = text3d::uniform_face_materials(material_or(scene, id, front, table));
     }
     return out;
 }
@@ -181,12 +182,22 @@ bool bounds_may_hit(const text3d::Mat4& m, const text3d::Bounds& b, float width,
 }
 
 // 三角形の並びで点に当たる一番手前の距離 (視点の奥行き w)。当たらなければ best のまま
-void hit_triangles(const text3d::Mat4& m, const text3d::TriangleList& tris, float width, float height, float x, float y,
-                   float& best) {
-    for (std::size_t i = 0; i + 2 < tris.size(); i += 3) {
-        const ScreenVertex a = to_screen(m, tris[i].pos, width, height);
-        const ScreenVertex b = to_screen(m, tris[i + 1].pos, width, height);
-        const ScreenVertex c = to_screen(m, tris[i + 2].pos, width, height);
+// indices が空でなければ、tris は共有する頂点の並びで三角形は indices の 3 つずつ (読み込んだモデル)
+void hit_triangles(const text3d::Mat4& m, const text3d::TriangleList& tris, const std::vector<std::uint32_t>& indices,
+                   float width, float height, float x, float y, float& best) {
+    const bool indexed = !indices.empty();
+    const std::size_t count = indexed ? indices.size() : tris.size();
+    for (std::size_t i = 0; i + 2 < count; i += 3) {
+        std::size_t k[3] = {i, i + 1, i + 2};
+        if (indexed) {
+            k[0] = indices[i];
+            k[1] = indices[i + 1];
+            k[2] = indices[i + 2];
+            if (k[0] >= tris.size() || k[1] >= tris.size() || k[2] >= tris.size()) continue;
+        }
+        const ScreenVertex a = to_screen(m, tris[k[0]].pos, width, height);
+        const ScreenVertex b = to_screen(m, tris[k[1]].pos, width, height);
+        const ScreenVertex c = to_screen(m, tris[k[2]].pos, width, height);
         if (a.w <= 0.0f || b.w <= 0.0f || c.w <= 0.0f) continue;  // 視点の後ろにかかる三角形は見ない
         if (x < std::min({a.x, b.x, c.x}) || x > std::max({a.x, b.x, c.x}) || y < std::min({a.y, b.y, c.y}) ||
             y > std::max({a.y, b.y, c.y})) {
@@ -250,8 +261,8 @@ std::string pick_object(const Scene& scene, const FrameCamera& camera, float wid
         float best = nearest;
         for (const auto* list : {&mesh->glyphs, &mesh->borders}) {
             for (const text3d::ExtrudedGlyph& g : *list) {
-                hit_triangles(m, g.walls, width, height, x, y, best);
-                hit_triangles(m, g.caps, width, height, x, y, best);
+                hit_triangles(m, g.walls, g.indices, width, height, x, y, best);
+                hit_triangles(m, g.caps, {}, width, height, x, y, best);
             }
         }
         if (best < nearest) {
@@ -264,16 +275,18 @@ std::string pick_object(const Scene& scene, const FrameCamera& camera, float wid
 
 std::vector<FrameObject> frame_objects(const Scene& scene) {
     std::vector<FrameObject> out;
+    out.reserve(scene.objects.size());
+    const SceneIds ids(scene);  // 親・質感を id の表で探す (オブジェクトごとに全部を調べない。S4-8)
     for (const Object& o : scene.objects) {
-        if (!has_shape(o) || !is_visible(scene, o)) continue;
-        text3d::Mat4 world = world_matrix(scene, o);
+        if (!has_shape(o) || !is_visible(scene, o, &ids)) continue;
+        text3d::Mat4 world = world_matrix(scene, o, &ids);
         // glTF・OBJ の形は基準の大きさで作ってあるので、見た目の大きさを掛ける (形の座標 → オブジェクトの座標)
         if (const float s = model_draw_scale(o); s != 1.0f) {
             for (int r = 0; r < 4; ++r) {
                 for (int c = 0; c < 3; ++c) world.m[r][c] *= s;
             }
         }
-        out.push_back({&o, world, object_materials(scene, o)});
+        out.push_back({&o, world, object_materials(scene, o, &ids)});
     }
     return out;
 }

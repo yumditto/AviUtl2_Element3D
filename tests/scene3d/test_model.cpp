@@ -70,10 +70,7 @@ constexpr char kCubeMtl[] =
 
 TriangleList all_triangles(const text3d::TextMesh& m) {
     TriangleList t;
-    for (const auto& g : m.glyphs) {
-        t.insert(t.end(), g.walls.begin(), g.walls.end());
-        t.insert(t.end(), g.caps.begin(), g.caps.end());
-    }
+    for (const auto& g : m.glyphs) text3d::append_triangles(g, t);  // 頂点を共有する形も広げる (S4-8)
     return t;
 }
 
@@ -656,4 +653,87 @@ TEST_CASE("モデル: 裏のスレッドでも作る (プロジェクトから�
     REQUIRE(s);
     CHECK(s->ok);
     CHECK(ready.load() >= 1);
+}
+
+TEST_CASE("モデル: 法線のある頂点は共有して番号で描く (S4-8。頂点の数が約 1/3)") {
+    // 球の格子 (v + vn、隣の三角形と頂点を共有する)
+    constexpr int kN = 12;
+    std::string obj;
+    for (int i = 0; i <= kN; ++i) {
+        for (int j = 0; j <= kN; ++j) {
+            const double th = 3.14159265358979 * i / kN, ph = 2 * 3.14159265358979 * j / kN;
+            const double x = std::sin(th) * std::cos(ph), y = std::cos(th), z = std::sin(th) * std::sin(ph);
+            obj += "v " + std::to_string(x) + " " + std::to_string(y) + " " + std::to_string(z) + "\n";
+            obj += "vn " + std::to_string(x) + " " + std::to_string(y) + " " + std::to_string(z) + "\n";
+        }
+    }
+    for (int i = 0; i < kN; ++i) {
+        for (int j = 0; j < kN; ++j) {
+            const int a = i * (kN + 1) + j + 1, b = a + 1, c = a + kN + 1, d = c + 1;
+            // 外から見て反時計回り (OBJ の決まり)
+            obj += "f " + std::to_string(a) + "//" + std::to_string(a) + " " + std::to_string(b) + "//" + std::to_string(b) +
+                   " " + std::to_string(c) + "//" + std::to_string(c) + "\n";
+            obj += "f " + std::to_string(b) + "//" + std::to_string(b) + " " + std::to_string(d) + "//" + std::to_string(d) +
+                   " " + std::to_string(c) + "//" + std::to_string(c) + "\n";
+        }
+    }
+    TempDir tmp;
+    const ModelFile f = parse_obj(obj, (tmp.dir / "ball.obj").string());
+    REQUIRE(f.ok());
+    Object o;
+    o.type = ObjectType::Model;
+    const text3d::TextMesh m = build_model_mesh(f, o);
+    std::size_t verts = 0, idx = 0;
+    for (const auto& g : m.glyphs) {
+        CHECK(g.caps.empty());
+        verts += g.walls.size();
+        idx += g.indices.size();
+        for (const std::uint32_t k : g.indices) CHECK(k < g.walls.size());
+    }
+    REQUIRE(idx > 0);
+    CHECK(idx == m.triangle_count * 3);
+    CHECK(verts <= static_cast<std::size_t>((kN + 1) * (kN + 1)));  // 使う頂点だけ
+    CHECK(verts * 2 < idx);
+    // 広げた三角形は、ファイルの三角形を同じ順で (面積の無い極の三角形は飛ばす)
+    const TriangleList t = all_triangles(m);
+    REQUIRE(t.size() == idx);
+    text3d::test::check_triangle_winding(t);
+    for (const auto& v : t) {
+        CHECK(text3d::length(v.normal) == doctest::Approx(1.0f).epsilon(1e-3));
+        CHECK(text3d::dot(v.normal, v.pos) > 0.0f);  // 外向き (球の中心は原点)
+        CHECK(v.rest.x == v.pos.x);
+        CHECK(v.letter == text3d::kNoLetter);
+    }
+    // 両面: 裏の頂点 (法線が逆) を足し、三角形は 2 倍
+    o.model.double_sided = true;
+    const text3d::TextMesh two = build_model_mesh(f, o);
+    CHECK(two.triangle_count == m.triangle_count * 2);
+    const TriangleList t2 = all_triangles(two);
+    text3d::test::check_triangle_winding(t2);
+    std::size_t inward = 0;
+    for (const auto& v : t2) inward += text3d::dot(v.normal, v.pos) < 0.0f ? 1 : 0;
+    CHECK(inward == t.size());
+    // 視点でクリックすると当たる (番号で描く形も三角形として見る)
+    Scene s = make_default_stage(Settings{});
+    Object& placed = s.objects.emplace_back(o);
+    placed.id = "ball";
+    const auto mesh = std::make_shared<text3d::TextMesh>(m);
+    const auto mesh_of = [&](const Object& x) -> const text3d::TextMesh* { return x.id == "ball" ? mesh.get() : nullptr; };
+    const float w = 960.0f, h = 540.0f;
+    const FrameCamera cam = make_frame_camera(active_camera(s), w, h, h);
+    CHECK(pick_object(s, cam, w, h, w * 0.5f, h * 0.5f, mesh_of) == "ball");
+    CHECK(pick_object(s, cam, w, h, 2.0f, 2.0f, mesh_of).empty());
+}
+
+TEST_CASE("モデル: 法線の壊れた頂点がある塊は、三角形ごとの形のまま (面の向きを法線にする)") {
+    TempDir tmp;
+    const ModelFile f = parse_obj("v 0 0 0\nv 1 0 0\nv 0 1 0\nvn 0 0 0\nf 1//1 2//1 3//1\n", (tmp.dir / "t.obj").string());
+    REQUIRE(f.ok());
+    Object o;
+    o.type = ObjectType::Model;
+    const text3d::TextMesh m = build_model_mesh(f, o);
+    REQUIRE(m.glyphs.size() == 1);
+    CHECK(m.glyphs[0].indices.empty());
+    CHECK(m.glyphs[0].walls.size() == 3);
+    for (const auto& v : m.glyphs[0].walls) CHECK(std::abs(v.normal.z) == doctest::Approx(1.0f));
 }
