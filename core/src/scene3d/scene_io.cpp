@@ -9,6 +9,7 @@
 #include "scene3d/animation.hpp"
 #include "scene3d/hierarchy.hpp"
 #include "scene3d/light.hpp"
+#include "scene3d/model.hpp"
 
 namespace scene3d {
 
@@ -17,7 +18,7 @@ namespace {
 //---------------------------------------------------------------------
 //	enum の名前 (シーンファイルに書く名前。並びは enum と同じ)
 //---------------------------------------------------------------------
-constexpr std::array<std::string_view, 4> kObjectTypeNames = {"empty", "text", "shape", "light"};
+constexpr std::array<std::string_view, 5> kObjectTypeNames = {"empty", "text", "shape", "light", "model"};
 constexpr std::array<std::string_view, kBasicShapeKindCount> kShapeKindNames = {"box", "sphere", "cylinder", "cone", "plane", "torus"};
 constexpr std::array<std::string_view, 3> kAlignNames = {"left", "center", "right"};
 constexpr std::array<std::string_view, 8> kBevelNames = {"flat", "round", "concave", "step", "double", "ogee", "groove", "bead"};
@@ -198,6 +199,9 @@ Material read_material(const json::Value& v, const std::string& path, std::vecto
     return m;
 }
 
+AssetPath read_asset_path(const json::Value& v, const std::string& path, std::vector<std::string>& w);
+json::Value asset_path_json(const AssetPath& a);
+
 Object read_object(const json::Value& v, const std::string& path, std::vector<std::string>& w) {
     Object o;
     Reader r(v, path, w);
@@ -255,6 +259,22 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         sr.read("rings", o.shape.rings);
         sr.read("roundness", o.shape.roundness);
         sr.read("round_segments", o.shape.round_segments);
+    }
+    if (const json::Value* mv = r.get("model")) {
+        Reader mr(*mv, r.at("model"), w);
+        ModelProps& m = o.model;
+        if (const json::Value* f = mr.get("file")) m.file = read_asset_path(*f, mr.at("file"), w);
+        mr.read("fit", m.fit);
+        mr.read("size", m.size);
+        mr.read("units", m.units);
+        mr.read("double_sided", m.double_sided);
+        mr.read("depth", m.depth);
+        if (const json::Value* ms = mr.get("materials")) {
+            for (const json::Value& id : ms->as_array()) {
+                if (static_cast<int>(m.materials.size()) >= kMaxModelMaterials) break;
+                m.materials.push_back(id.is_string() ? id.as_string() : std::string());
+            }
+        }
     }
     if (const json::Value* lv = r.get("light")) {
         Reader lr(*lv, r.at("light"), w);
@@ -871,6 +891,27 @@ json::Value scene_to_json(const Scene& s) {
             json::Value m;
             m.set("front", o.materials.front);
             v.set("materials", std::move(m));
+        } else if (o.type == ObjectType::Model) {
+            const ModelProps& m = o.model;
+            json::Value mv;
+            mv.set("file", asset_path_json(m.file));
+            mv.set("fit", m.fit);
+            mv.set("size", m.size);
+            mv.set("units", m.units);
+            if (m.double_sided) mv.set("double_sided", true);
+            mv.set("depth", m.depth);
+            json::Value& ids = mv.set("materials", json::Array{});
+            for (const std::string& id : m.materials) ids.push(id);
+            v.set("model", std::move(mv));
+            json::Value b;  // SVG のベベル (文字と同じ書き方)
+            b.set("profile", name_of(kBevelNames, o.bevel.profile));
+            b.set("width", o.bevel.width);
+            b.set("depth", o.bevel.depth);
+            b.set("segments", o.bevel.segments);
+            b.set("sides", name_of(kBevelSidesNames, o.bevel.sides));
+            b.set("quality", name_of(kBevelQualityNames, o.bevel.quality));
+            b.set("notch", name_of(kBevelNotchNames, o.bevel.notch));
+            v.set("bevel", std::move(b));
         } else if (o.type == ObjectType::Light) {
             const LightProps& l = o.light;
             json::Value lv;

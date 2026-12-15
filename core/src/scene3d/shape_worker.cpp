@@ -18,11 +18,12 @@ ShapeWorker::~ShapeWorker() {
     if (thread_.joinable()) thread_.join();
 }
 
-void ShapeWorker::request(const Scene& scene, bool interacting) {
+void ShapeWorker::request(const Scene& scene, bool interacting, const std::string& project_file) {
     Request r;
     r.interacting = interacting;
+    r.project_file = project_file;
     for (const Object& o : scene.objects) {
-        if (o.type == ObjectType::Text || o.type == ObjectType::Shape) r.objects.push_back(o);
+        if (has_shape(o)) r.objects.push_back(o);
     }
     {
         const std::lock_guard lock(mutex_);
@@ -77,6 +78,7 @@ void ShapeWorker::run() {
             working_ = true;
         }
         Scene alive;  // prune 用 (id と種類だけ見る)
+        builder_.project_file = req.project_file;
         for (const Object& o : req.objects) {
             // 新しい頼みが来ていたら、そちらへ移る
             {
@@ -84,8 +86,10 @@ void ShapeWorker::run() {
                 if (has_request_ || stop_) break;
             }
             ShapeQuality quality = ShapeQuality::Final;
-            if (req.interacting && o.type == ObjectType::Text) {
-                const std::string final_key = make_text_shape_request(o, ShapeQuality::Final).key;
+            if (req.interacting && has_draft_shape(o)) {
+                const std::string final_key = o.type == ObjectType::Text
+                                                  ? make_text_shape_request(o, ShapeQuality::Final).key
+                                                  : builder_.model_key(o, ShapeQuality::Final);
                 const auto last_final = builder_.last(o.id, ShapeQuality::Final);
                 const bool final_ready =
                     (last_final && last_final->key == final_key) || (shared_ && shared_->find(final_key));

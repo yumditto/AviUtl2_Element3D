@@ -17,6 +17,7 @@
 #include <string_view>
 #include <unordered_map>
 
+#include "scene3d/model.hpp"
 #include "scene3d/scene.hpp"
 #include "text3d/text_mesh.hpp"
 
@@ -73,6 +74,10 @@ struct BuiltShape {
     std::uint64_t version = 0;  // 形ごとに一意 (GPU の頂点バッファを作り直すかの判断に使う)
     double build_ms = 0.0;
     bool ok = false;  // フォントが見つからない場合など false
+    // 読み込んだモデル (S4-7): 読んだファイル (三角形の数・読まなかったものをエディタに出す)。
+    // ファイルが無い・読めないときは model が空か error 付きで、形は代わりの箱
+    std::shared_ptr<const ModelFile> model;
+    std::string error;  // 形を作れなかった理由 (モデルのファイルが無いなど)。空なら無し
 };
 
 // 作った本番の形を、エディタとメディアオブジェクトで共有する (スレッド安全)。最近使った capacity 個まで持つ
@@ -82,6 +87,8 @@ public:
     std::shared_ptr<const BuiltShape> find(const std::string& key);
     void put(std::shared_ptr<const BuiltShape> shape);
     std::size_t size() const;
+    // 読んだモデルのファイル (エディタとメディアオブジェクトで 1 回だけ読む。S4-7)
+    ModelFileCache models;
 
 private:
     std::size_t capacity_;
@@ -96,12 +103,17 @@ public:
     explicit ShapeBuilder(SharedShapeCache* shared = nullptr) : shared_(shared) {}
 
     // object の形。鍵が前回と同じなら前回のもの、共有の作り置きにあればそれ、無ければ作る。
-    // 文字・図形のオブジェクトでなければ null
+    // 文字・図形・モデルのオブジェクトでなければ null
     std::shared_ptr<const BuiltShape> get(const Object& object, ShapeQuality quality, GlyphSourceFactory& factory);
     // 作らずに、今ある形だけを返す (無ければ null)。ドラッグ中に前の形を表示し続けるのに使う
     std::shared_ptr<const BuiltShape> last(const std::string& object_id, ShapeQuality quality) const;
     // シーンに無くなったオブジェクトの作り置きを捨てる
     void prune(const Scene& scene);
+    // モデルの形の鍵 (ファイルを探して更新時刻・大きさを見る)。粗い形を作るか決めるのに使う
+    std::string model_key(const Object& object, ShapeQuality quality) const;
+
+    // モデルのファイルを探す基準のプロジェクトファイル (UTF-8。空なら絶対パスだけ)
+    std::string project_file;
 
     // これまでに作った回数と、共有の作り置きを使えた回数。テスト・ログ用
     int built = 0;
@@ -116,9 +128,20 @@ private:
     struct Entry {
         Slot slots[2];  // [0] Final, [1] Draft (粗い形と本番の形で作り置きを分ける: 交互に作っても無駄にならない)
     };
+    std::shared_ptr<const BuiltShape> get_model(const Object& object, ShapeQuality quality);
+    ModelFileCache& models() { return shared_ ? shared_->models : local_models_; }
+
     SharedShapeCache* shared_ = nullptr;
     std::unordered_map<std::string, Entry> entries_;
+    ModelFileCache local_models_{2};
 };
+
+// 形を持つオブジェクトか (文字・図形・モデル)
+inline bool has_shape(const Object& o) {
+    return o.type == ObjectType::Text || o.type == ObjectType::Shape || o.type == ObjectType::Model;
+}
+// 粗い形 (ドラッグ中) を作る種類か (文字と SVG のモデル)
+bool has_draft_shape(const Object& o);
 
 // 新しい形の版 (全体で一意)
 std::uint64_t next_shape_version();

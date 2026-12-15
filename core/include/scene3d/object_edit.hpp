@@ -12,6 +12,9 @@
 
 namespace scene3d {
 
+// オブジェクトが指す質感の id (面・縁取り・モデルの質感。空と重なりは除く)
+std::vector<std::string> object_material_refs(const Object& o);
+
 // 図形の種類の名前 (一覧・既定の名前)
 const char* shape_kind_label(BasicShapeKind kind);
 

@@ -21,19 +21,7 @@ Material* find_material_mut(Scene& scene, std::string_view id) {
     return nullptr;
 }
 
-// オブジェクトが指す質感の id (空は除く)
-std::vector<std::string> material_refs(const Object& o) {
-    std::vector<std::string> out;
-    const auto add = [&](const std::string& id) {
-        if (!id.empty() && std::find(out.begin(), out.end(), id) == out.end()) out.push_back(id);
-    };
-    add(o.materials.front);
-    add(o.materials.bevel);
-    add(o.materials.side);
-    add(o.materials.back);
-    for (const Border& b : o.borders) add(b.material);
-    return out;
-}
+std::vector<std::string> material_refs(const Object& o) { return object_material_refs(o); }
 
 void remap_materials(Object& o, const std::map<std::string, std::string>& map, const Scene& scene) {
     const auto fix = [&](std::string& id) {
@@ -49,9 +37,24 @@ void remap_materials(Object& o, const std::map<std::string, std::string>& map, c
     fix(o.materials.side);
     fix(o.materials.back);
     for (Border& b : o.borders) fix(b.material);
+    for (std::string& id : o.model.materials) fix(id);
 }
 
 }  // namespace
+
+std::vector<std::string> object_material_refs(const Object& o) {
+    std::vector<std::string> out;
+    const auto add = [&](const std::string& id) {
+        if (!id.empty() && std::find(out.begin(), out.end(), id) == out.end()) out.push_back(id);
+    };
+    add(o.materials.front);
+    add(o.materials.bevel);
+    add(o.materials.side);
+    add(o.materials.back);
+    for (const Border& b : o.borders) add(b.material);
+    for (const std::string& id : o.model.materials) add(id);
+    return out;
+}
 
 const char* shape_kind_label(BasicShapeKind kind) {
     switch (kind) {

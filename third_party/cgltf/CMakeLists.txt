@@ -1,0 +1,10 @@
+# cgltf 1.15 (MIT)。glTF 2.0 (.gltf / .glb) を読む。サードパーティなので警告設定は付けない
+add_library(scene3d_cgltf STATIC cgltf.c)
+target_include_directories(scene3d_cgltf SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+set_target_properties(scene3d_cgltf PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+  target_compile_options(scene3d_cgltf PRIVATE /w)
+  target_compile_definitions(scene3d_cgltf PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+  target_compile_options(scene3d_cgltf PRIVATE -w)
+endif()

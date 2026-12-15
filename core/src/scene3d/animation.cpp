@@ -30,6 +30,13 @@ PropertyRef object_property(Object& o, std::string_view name) {
         if (name == "shape.roundness") return scalar_ref(o.shape.roundness);
         return {};
     }
+    if (o.type == ObjectType::Model) {
+        // SVG の奥行き・ベベルは形を作り直す (文字と同じく重い)
+        if (name == "model.depth") return scalar_ref(o.model.depth, true);
+        if (name == "bevel.width") return scalar_ref(o.bevel.width, true);
+        if (name == "bevel.depth") return scalar_ref(o.bevel.depth, true);
+        return {};
+    }
     if (o.type == ObjectType::Light) {
         LightProps& l = o.light;
         if (name == "light.color") return vec3_ref(l.color);
@@ -189,6 +196,7 @@ std::vector<std::string> list_properties(const Scene& scene) {
     for (const Object& o : scene.objects) {
         add(o.id, {"position", "rotation", "scale", "pivot"});
         if (o.type == ObjectType::Shape) add(o.id, {"shape.size", "shape.roundness"});
+        if (o.type == ObjectType::Model) add(o.id, {"model.depth", "bevel.width", "bevel.depth"});
         if (o.type == ObjectType::Light) {
             add(o.id, {"light.color", "light.intensity", "light.cone", "light.feather", "light.width", "light.height",
                        "light.radius", "light.falloff_distance", "light.shadow_darkness", "light.shadow_diffusion"});

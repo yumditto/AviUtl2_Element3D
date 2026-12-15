@@ -247,6 +247,7 @@ std::shared_ptr<const BuiltShape> ShapeBuilder::get(const Object& object, ShapeQ
         slot.shape = std::move(shape);
         return slot.shape;
     }
+    if (object.type == ObjectType::Model) return get_model(object, quality);
     if (object.type != ObjectType::Text) return nullptr;
     Slot& slot = entries_[object.id].slots[quality == ShapeQuality::Draft ? 1 : 0];
     TextShapeRequest req = make_text_shape_request(object, quality);
@@ -309,6 +310,53 @@ std::shared_ptr<const BuiltShape> ShapeBuilder::get(const Object& object, ShapeQ
     return slot.shape;
 }
 
+bool has_draft_shape(const Object& o) {
+    return o.type == ObjectType::Text ||
+           (o.type == ObjectType::Model && model_format_of(o.model.file.path) == ModelFormat::Svg);
+}
+
+std::string ShapeBuilder::model_key(const Object& object, ShapeQuality quality) const {
+    const bool draft = quality == ShapeQuality::Draft && has_draft_shape(object);
+    return model_shape_key(object, find_asset(object.model.file, project_file), draft);
+}
+
+std::shared_ptr<const BuiltShape> ShapeBuilder::get_model(const Object& object, ShapeQuality quality) {
+    // glTF・OBJ は粗い形を作らない (読んだ三角形をそのまま使うので、大きさを変えても重くない)
+    const bool draft = quality == ShapeQuality::Draft && has_draft_shape(object);
+    Slot& slot = entries_[object.id].slots[draft ? 1 : 0];
+    const std::optional<FileStamp> stamp = find_asset(object.model.file, project_file);
+    std::string key = model_shape_key(object, stamp, draft);
+    if (slot.shape && slot.key == key) return slot.shape;
+    if (shared_ && !draft) {
+        if (auto hit = shared_->find(key)) {
+            ++shared_hits;
+            slot.key = std::move(key);
+            slot.shape = hit;
+            return slot.shape;
+        }
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    auto shape = std::make_shared<BuiltShape>();
+    shape->key = key;
+    shape->quality = draft ? ShapeQuality::Draft : ShapeQuality::Final;
+    shape->version = next_shape_version();
+    if (stamp) shape->model = models().get(*stamp);
+    if (shape->model && shape->model->ok()) {
+        shape->mesh = std::make_shared<text3d::TextMesh>(build_model_mesh(*shape->model, object, draft));
+        shape->ok = !shape->mesh->empty();
+        if (!shape->ok) shape->error = "描ける面がありません";
+    } else {
+        shape->error = !stamp ? std::string("ファイルが見つかりません") : shape->model->error;
+    }
+    if (!shape->ok) shape->mesh = std::make_shared<text3d::TextMesh>(build_missing_model_mesh(object));  // 代わりの箱
+    shape->build_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    ++built;
+    slot.key = std::move(key);
+    slot.shape = std::move(shape);
+    if (shared_ && !draft && slot.shape->ok) shared_->put(slot.shape);
+    return slot.shape;
+}
+
 std::shared_ptr<const BuiltShape> ShapeBuilder::last(const std::string& object_id, ShapeQuality quality) const {
     const auto it = entries_.find(object_id);
     if (it == entries_.end()) return nullptr;
@@ -320,7 +368,7 @@ void ShapeBuilder::prune(const Scene& scene) {
     for (auto it = entries_.begin(); it != entries_.end();) {
         const bool alive = std::any_of(scene.objects.begin(), scene.objects.end(),
                                        [&](const Object& o) {
-                                           return o.id == it->first && (o.type == ObjectType::Text || o.type == ObjectType::Shape);
+                                           return o.id == it->first && has_shape(o);
                                        });
         it = alive ? std::next(it) : entries_.erase(it);
     }

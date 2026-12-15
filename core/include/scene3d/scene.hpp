@@ -74,8 +74,8 @@ struct Material {
     Vec3 emission{0.0f, 0.0f, 0.0f};
 };
 
-// Shape = 基本図形 (S4-2、basic_shape.hpp)、Light = ライト (S4-5、light.hpp)
-enum class ObjectType { Empty, Text, Shape, Light };
+// Shape = 基本図形 (S4-2、basic_shape.hpp)、Light = ライト (S4-5、light.hpp)、Model = 読み込んだモデル (S4-7、model.hpp)
+enum class ObjectType { Empty, Text, Shape, Light, Model };
 
 // ライトの種類 (S4-5)。ポイント = 1 点から全方向、ディレクショナル = 平行な光 (向きだけ)、スポット = 円錐、
 // エリア = 面 (長方形・円) から前へ、環境光 = どこにも同じだけ当たる光 (影の部分の底上げ)
@@ -118,6 +118,20 @@ struct ShadowFlags {
     bool cast = true;      // ライトの影を落とす
     bool receive = true;   // ほかのオブジェクトの影を受ける
     bool only = false;     // 影だけ: 自分は見えず、受けた影だけを出す (影だけの床。背景に影を落とす)
+};
+
+// 読み込んだモデルの値 (type == Model。S4-7)。形はファイル (glTF / OBJ / SVG) から作る
+struct ModelProps {
+    AssetPath file;  // プロジェクトファイルからの相対 (S4-0 の外部パス)
+    // 大きさを合わせる: 一番長い辺を size にし、形の中心を原点に置く (ファイルの単位に関係なく同じ大きさで出る)。
+    // 合わせないときは、ファイルの 1 単位 = units (シーンの単位) で、ファイルの原点をそのまま使う (別々に書き出した部品の位置関係を保つ)
+    bool fit = true;
+    float size = 400.0f;
+    float units = 100.0f;
+    bool double_sided = false;  // 全部の面を裏からも見えるようにする (glTF の doubleSided の質感は、これに関係なく両面)
+    float depth = 40.0f;        // SVG の奥行き (ベベルは Object::bevel)
+    // 質感: ファイルの質感の順 (SVG は色の順) → シーンの質感の id。空・無い id は既定の質感
+    std::vector<std::string> materials;
 };
 
 struct TextShape {
@@ -222,6 +236,8 @@ struct Object {
     BasicShape shape;
     // type == Light のときだけ使う
     LightProps light;
+    // type == Model のときだけ使う (SVG のベベルは上の bevel)
+    ModelProps model;
     // ライトの影 (ライトでないもの。S4-6)
     ShadowFlags shadow;
 };
