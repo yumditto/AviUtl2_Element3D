@@ -615,6 +615,17 @@ int tool_icon(const char* id, ToolIcon icon, const char* help_text, bool enabled
         case ToolIcon::Light:
             light_glyph(dl, c, r, col, line, false);
             break;
+        case ToolIcon::Model: {
+            // 斜めから見た立方体 (六角形と、中心から 3 本の辺)。読み込んだモデル
+            ImVec2 p[6];
+            for (int i = 0; i < 6; ++i) {
+                const float a = (static_cast<float>(i) * 60.0f - 90.0f) * kPi / 180.0f;
+                p[i] = ImVec2(c.x + std::cos(a) * r, c.y + std::sin(a) * r);
+            }
+            dl->AddPolyline(p, 6, col, ImDrawFlags_Closed, line);
+            for (const int i : {1, 3, 5}) dl->AddLine(c, p[i], col, line);
+            break;
+        }
         case ToolIcon::Text: {
             const char* t = "T";
             push_heading_font();

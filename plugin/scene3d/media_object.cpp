@@ -341,8 +341,14 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         in.measure_gpu = log_item.value;  // ログ出力のときだけ GPU の完了を待って時間を測る (重さの比較用)
         const auto t_shapes = std::chrono::steady_clock::now();
         // 先に形を揃える (描画のロックの中で形を作らないように)
+        inst->shapes.project_file = project_file();  // モデルのファイルはプロジェクトからの相対で探す (S4-7)
+        std::wstring model_error;
         for (const Object& o : scene.objects) {
-            if (o.type == ObjectType::Text || o.type == ObjectType::Shape) inst->shapes.get(o, ShapeQuality::Final, inst->glyphs);
+            if (!has_shape(o)) continue;
+            const auto shape = inst->shapes.get(o, ShapeQuality::Final, inst->glyphs);
+            if (o.type == ObjectType::Model && shape && !shape->error.empty() && model_error.empty()) {
+                model_error = from_utf8(o.name + ": " + shape->error + " (" + o.model.file.path + ")");
+            }
         }
         build_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_shapes).count();
         inst->glyphs.set_edit_section(nullptr);
@@ -357,6 +363,7 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         }
         editor_notify_rendered(video->object->handle);
 
+        if (!model_error.empty()) log_once(inst, L"[scene3d] モデルを読めません (代わりの箱で描きます): " + model_error, true);
         if (!report.env_error.empty()) log_once(inst, L"[scene3d] 環境の画像を読めません (スタジオで描きます): " + report.env_error, true);
         if (!ok) {
             log_once(inst, L"[scene3d] 描画に失敗: " + report.render.error, true);

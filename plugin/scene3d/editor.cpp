@@ -37,6 +37,7 @@
 #include "scene3d/history.hpp"
 #include "scene3d/keyframe_edit.hpp"
 #include "scene3d/light.hpp"
+#include "scene3d/model.hpp"
 #include "scene3d/number_input.hpp"
 #include "scene3d/object_edit.hpp"
 #include "scene3d/scene_io.hpp"
@@ -1541,6 +1542,42 @@ void add_light_later(LightType type) {
     });
 }
 
+// モデルのファイルを選ぶ (glTF・OBJ・SVG)。選ばなければ空
+std::wstring choose_model_file() {
+    std::wstring chosen;
+    if (!choose_open_path(g.hwnd, L"モデル",
+                          L"モデル (*.gltf;*.glb;*.obj;*.svg)\0*.gltf;*.glb;*.obj;*.svg\0glTF (*.gltf;*.glb)\0*.gltf;*.glb\0"
+                          L"OBJ (*.obj)\0*.obj\0SVG (*.svg)\0*.svg\0すべてのファイル (*.*)\0*.*\0",
+                          chosen)) {
+        return {};
+    }
+    return chosen;
+}
+
+// 選んだファイルを読む (エディタとメディアオブジェクトの共有の作り置きに入る。裏のスレッドは同じものを使う)
+std::shared_ptr<const ModelFile> load_model(const std::string& path) {
+    const std::optional<FileStamp> stamp = stat_file(path);
+    if (!stamp) {
+        auto f = std::make_shared<ModelFile>();
+        f->format = model_format_of(path);
+        f->error = "ファイルが見つかりません";
+        return f;
+    }
+    return state().shapes.models.get(*stamp);
+}
+
+void add_model_later() {
+    later([] {
+        const std::wstring chosen = choose_model_file();
+        if (chosen.empty()) return;
+        const std::string path = u8(chosen);
+        const std::shared_ptr<const ModelFile> file = load_model(path);
+        // 読めなくても足す (代わりの箱と理由を出す。ファイルを選び直せる)
+        select_object(add_model(g.scene, make_asset_path(path, project_file()), *file));
+        structure_changed();
+    });
+}
+
 // 選んでいるもののうち、ダイアログの文字以外 (複製・コピーできるもの)
 std::vector<std::string> picked_shapes() {
     std::vector<std::string> ids = picked_ids();
@@ -1916,6 +1953,7 @@ const char* const kLightHelp[kLightTypeCount] = {
     "懐中電灯や舞台照明のように、円錐の形に照らします",
     "窓やソフトボックスのように、長方形か円の面から前へ柔らかく照らします",
     "場所・向きに関係なく、影の部分も同じだけ明るくします (周りの景色の映り込みは「環境」)"};
+const char* const kModelAddHelp = "glTF (.gltf / .glb)・OBJ・SVG を読み込みます。SVG は押し出して立体にします";
 const char* const kTextAddHelp = "本体のダイアログの文字を 3D で置きます (1 つだけ)";
 const char* const kTextAddedHelp = "3Dテキストはもう追加しています (ダイアログの文字は 1 つだけ)";
 
@@ -1938,6 +1976,7 @@ void add_object_menu() {
     }
     const bool has_text = find_object(g.scene, kTextObjectId) != nullptr;
     if (ui::command("3Dテキスト", nullptr, has_text ? kTextAddedHelp : kTextAddHelp, !has_text)) add_text_later();
+    if (ui::command("モデル...", nullptr, kModelAddHelp)) add_model_later();
     if (ui::command("グループ", nullptr, "空のグループ (形の無い親)。一覧で中へドラッグしたものが一緒に動きます")) add_group_later();
     ui::end_submenu();
 }
@@ -1992,6 +2031,7 @@ void draw_add_tools() {
     if (ui::tool_icon("##add_text", ui::ToolIcon::Text, has_text ? kTextAddedHelp : "3Dテキストを追加", !has_text, true) == 1) {
         add_text_later();
     }
+    if (ui::tool_icon("##add_model", ui::ToolIcon::Model, "モデルを追加 (glTF・OBJ・SVG)", true, true) == 1) add_model_later();
 }
 
 void draw_outliner() {
@@ -2908,7 +2948,7 @@ std::string property_label(const Scene& s, const std::string& target) {
         {"text.line_spacing", "行間"}, {"bevel.width", "ベベルの幅"}, {"bevel.depth", "ベベルの深さ"},
         {"opacity", "不透明度"}, {"pivot", "中心"}, {"delay", "ディレイ"}, {"start", "始まり"}, {"duration", "長さ"},
         {"overlap", "重なり"}, {"bend", "曲げ"}, {"bend_direction", "曲げる向き"}, {"arc_rotate", "送り"},
-        {"shape.size", "大きさ"}, {"shape.roundness", "角の丸み"},
+        {"shape.size", "大きさ"}, {"shape.roundness", "角の丸み"}, {"model.depth", "奥行き"},
         {"wiggle_speed", "揺れ / 秒"}, {"wiggle_correlation", "そろい具合"}, {"wiggle_scale", "拡大率の揺れ"},
     };
     std::string what = name;
@@ -3280,6 +3320,210 @@ void draw_object_shadow_section(ShadowFlags& f) {
     check("影だけ", "自分は見えず、受けた影だけを出します。床にすると背景に影を落とせます", &f.only);
 }
 
+//---------------------------------------------------------------------
+//	読み込んだモデル (S4-7)
+//---------------------------------------------------------------------
+// 一覧から選ぶ (SelectChoice の値。名前と値が enum の並びと違う一覧)
+bool select_row(const char* label, const char* help, int* value, const std::vector<SelectChoice>& choices) {
+    const char* preview = "";
+    for (const SelectChoice& c : choices) {
+        if (c.value == *value) preview = c.label.c_str();
+    }
+    ui::prop_row(label, help);
+    ImGui::PushID(label);
+    bool changed = false;
+    if (ui::begin_combo("##v", preview)) {
+        for (const SelectChoice& c : choices) {
+            if (ui::menu_item(c.label.c_str(), nullptr, c.value == *value) && c.value != *value) {
+                *value = c.value;
+                changed = true;
+            }
+        }
+        ui::end_combo();
+    }
+    ImGui::PopID();
+    track(changed);
+    return changed;
+}
+
+// 3 桁ごとに , を入れる
+std::string with_commas(std::size_t n) {
+    std::string d = std::to_string(n);
+    for (int i = static_cast<int>(d.size()) - 3; i > 0; i -= 3) d.insert(static_cast<std::size_t>(i), ",");
+    return d;
+}
+
+// 質感の色 (sRGB で見せる。キーを打てる)
+void material_color_row(Material& m, const char* label, const char* help) {
+    key_row(label, help, m.id + ".base_color");
+    ImGui::PushID(label);
+    float rgb[3] = {text3d::linear_to_srgb(m.base_color.x), text3d::linear_to_srgb(m.base_color.y),
+                    text3d::linear_to_srgb(m.base_color.z)};
+    const float reset[3] = {1.0f, 1.0f, 1.0f};
+    const ui::Edit e = ui::color_edit("##v", rgb, reset);
+    if (e.changed) m.base_color = text3d::srgb_to_linear(Vec3{rgb[0], rgb[1], rgb[2]});
+    ImGui::PopID();
+    end_key_row();
+    track(e);
+}
+
+// モデルのファイルを探して読む (見つからなければ null)
+std::shared_ptr<const ModelFile> find_model_file(const Object& o) {
+    const std::optional<FileStamp> stamp = find_asset(o.model.file, project_file());
+    return stamp ? state().shapes.models.get(*stamp) : nullptr;
+}
+
+void draw_model_file_section(Object& o, const BuiltShape* shape) {
+    ModelProps& m = o.model;
+    const ModelFormat format = model_format_of(m.file.path);
+    ui::prop_row("ファイル", "プロジェクトファイルからの相対で持ちます (保存前に選んだものは絶対パス)");
+    ui::value_text(m.file.empty() ? "(なし)" : m.file.path.c_str());
+    if (ui::button("ファイルを選択...", "別のファイルに替えます。質感はファイルのものに読み直します")) {
+        later([id = o.id] {
+            const std::wstring chosen = choose_model_file();
+            if (chosen.empty()) return;
+            const std::string path = u8(chosen);
+            const std::shared_ptr<const ModelFile> file = load_model(path);
+            for (Object& x : g.scene.objects) {
+                if (x.id != id) continue;
+                x.model.file = make_asset_path(path, project_file());
+                reload_model_materials(g.scene, x, *file);
+            }
+            structure_changed();
+        });
+    }
+    ImGui::SameLine();
+    if (ui::button("再読み込み", "ファイルを書き換えた・見つからなかったファイルを置いたときに読み直します")) {
+        g.request_shapes = true;
+        g.view_dirty = true;
+    }
+    if (!shape) {
+        ui::note("読み込み中...");
+    } else if (!shape->error.empty()) {
+        ui::error((shape->error + " (代わりの箱を出しています)").c_str());
+    } else if (shape->model) {
+        const ModelFile& f = *shape->model;
+        std::string info = model_format_label(f.format);
+        if (f.format == ModelFormat::Svg) {
+            info += "・図形 " + with_commas(f.svg.size());
+        } else {
+            info += "・" + with_commas(f.triangle_count) + " 三角形";
+        }
+        info += "・質感 " + std::to_string(f.materials.size());
+        ui::note(info.c_str());
+        for (const std::string& n : f.notes) ui::warn(n.c_str());
+    }
+    check("大きさを合わせる",
+          "一番長い辺を「大きさ」にし、形の中心を原点に置きます。オフにするとファイルの単位と原点のまま"
+          " (別々に書き出した部品の位置関係が合います)",
+          &m.fit);
+    ui::begin_disabled(!m.fit);
+    num("大きさ", m.fit ? "一番長い辺の長さ" : "「大きさを合わせる」がオフのときは使いません", &m.size,
+        {1.0f, 0.0f, 100000.0f, "%.1f"}, 400.0f);
+    ui::end_disabled();
+    ui::begin_disabled(m.fit);
+    const bool svg = format == ModelFormat::Svg;
+    num("1 単位",
+        m.fit ? "「大きさを合わせる」がオンのときは使いません"
+        : svg ? "SVG の 1px をシーンのこの長さにします"
+              : "ファイルの 1 単位 (glTF は 1m) をシーンのこの長さにします",
+        &m.units, {0.1f, 0.001f, 100000.0f, "%.3f"}, svg ? 1.0f : 100.0f);
+    ui::end_disabled();
+    check("両面", "裏からも見えるようにします (面の向きがそろっていないモデル・薄い板)。三角形が倍になります",
+          &m.double_sided);
+}
+
+void draw_model_extrude_section(Object& o) {
+    static const char* const kSides[] = {"なし", "前面のみ", "前後"};
+    static const char* const kQuality[] = {"標準", "高", "最高"};
+    static const std::vector<SelectChoice> profiles = bevel_profile_choices();
+    const std::string& id = o.id;
+    num_key("奥行き", "押し出す厚み", &o.model.depth, {0.5f, 0.0f, 100000.0f, "%.1f"}, 40.0f, id + ".model.depth");
+    combo_enum("ベベルの向き", "角を削る面。前後なら奥の面の角も削ります", &o.bevel.sides, kSides, 3);
+    const bool on = o.bevel.sides != text3d::BevelSides::None;
+    ui::begin_disabled(!on);
+    int profile = bevel_profile_dialog_value(o.bevel.profile);
+    if (select_row("ベベルの形", "角の削り方 (文字と同じ形)", &profile, profiles)) {
+        o.bevel.profile = bevel_profile_from_dialog(profile);
+    }
+    num_key("ベベルの幅", "角を削る幅 (形の内側への量)", &o.bevel.width, {0.1f, 0.0f, 1000.0f, "%.1f"}, 0.0f,
+            id + ".bevel.width");
+    num_key("ベベルの深さ", "角を削る深さ (奥行きの方向の量)", &o.bevel.depth, {0.1f, 0.0f, 1000.0f, "%.1f"}, 0.0f,
+            id + ".bevel.depth");
+    combo_enum("ベベルの精度", "曲線とベベルの細かさ。高いほどきれいで重くなります", &o.bevel.quality, kQuality, 3);
+    ui::end_disabled();
+}
+
+void draw_model_material_sections(Object& o, const BuiltShape* shape) {
+    static const std::vector<SelectChoice> presets = [] {
+        std::vector<SelectChoice> c{{"ファイルの値", -1}};
+        const std::vector<SelectChoice> rest = material_choices();
+        c.insert(c.end(), rest.begin(), rest.end());
+        return c;
+    }();
+    const ModelFile* file = shape && shape->model && shape->model->ok() ? shape->model.get() : nullptr;
+    for (std::size_t i = 0; i < o.model.materials.size(); ++i) {
+        Material* mat = nullptr;
+        for (Material& x : g.eval.materials) {
+            if (x.id == o.model.materials[i]) mat = &x;
+        }
+        char title[256];
+        std::snprintf(title, sizeof(title), "質感 %zu: %s###model_material%zu", i + 1, mat ? mat->name.c_str() : "(なし)", i);
+        if (!ui::section(title, i < 3)) continue;
+        if (!mat) {
+            ui::note("質感がありません (既定の質感で描きます)。「質感を読み直し」で作り直せます");
+            continue;
+        }
+        ImGui::PushID(static_cast<int>(i));
+        text_row("名前", "質感の名前 (ファイルの質感の名前・SVG は色)", &mat->name);
+        int current = mat->preset ? static_cast<int>(*mat->preset) : -1;
+        if (select_row("種類", "ファイルの値のままか、文字と同じ一覧の質感に替えます", &current, presets)) {
+            Material n;
+            if (current < 0) {
+                n = file && i < file->materials.size() ? material_from_model(file->materials[i]) : material_from_model({});
+            } else {
+                const auto preset = static_cast<text3d::MaterialPreset>(current);
+                // カラーメタルは今の色を引き継ぐ (白い金属に色を掛ける)
+                n = make_preset_material(mat->id, preset, 1.0f,
+                                         preset == text3d::MaterialPreset::ColorMetal ? mat->base_color : Vec3{1.0f, 1.0f, 1.0f});
+            }
+            n.id = mat->id;
+            n.name = mat->name;
+            *mat = std::move(n);
+        }
+        const bool custom = !mat->preset;
+        if (custom || *mat->preset == text3d::MaterialPreset::ColorMetal) {
+            material_color_row(*mat, "色", custom ? "下地の色 (金属なら映り込みの色)" : "金属の色");
+        }
+        if (custom) {
+            num_key("金属感", "0% = プラスチックなど、100% = 金属", &mat->metallic, percent(0.5f, 0.0f, 100.0f), 0.0f,
+                    mat->id + ".metallic");
+            num_key("粗さ", "0% = 鏡のようにくっきり映る、100% = つや消し", &mat->roughness, percent(0.5f, 0.0f, 100.0f),
+                    0.5f, mat->id + ".roughness");
+        }
+        ImGui::PopID();
+    }
+    if (o.model.materials.size() > 1 || file) {
+        if (ui::button("質感を読み直し", "質感をすべてファイルの値に戻します (名前・色・つや)。ファイルの質感の数が変わったときも合わせます")) {
+            later([id = o.id] {
+                for (Object& x : g.scene.objects) {
+                    if (x.id != id) continue;
+                    const std::shared_ptr<const ModelFile> f = find_model_file(x);
+                    if (f && f->ok()) reload_model_materials(g.scene, x, *f);
+                }
+                structure_changed();
+            });
+        }
+    }
+}
+
+void draw_model_sections(Object& o) {
+    const std::shared_ptr<const BuiltShape> shape = g.worker ? g.worker->shape(o.id) : nullptr;
+    if (ui::section("モデル")) draw_model_file_section(o, shape.get());
+    if (model_format_of(o.model.file.path) == ModelFormat::Svg && ui::section("押し出し")) draw_model_extrude_section(o);
+    draw_model_material_sections(o, shape.get());
+}
+
 // 一覧で選んだオブジェクト (ダイアログの文字のほか)
 void draw_object_inspector() {
     Object* o = eval_object(g.sel_id);
@@ -3334,7 +3578,8 @@ void draw_object_inspector() {
         if (ui::section("形")) draw_shape_section(*o);
         if (ui::section("質感")) draw_shape_material_section(*o);
     }
-    if (o->type == ObjectType::Shape || o->type == ObjectType::Text) {
+    if (o->type == ObjectType::Model) draw_model_sections(*o);
+    if (o->type == ObjectType::Shape || o->type == ObjectType::Text || o->type == ObjectType::Model) {
         if (ui::section("影")) draw_object_shadow_section(o->shadow);
     }
     ui::end_disabled();
@@ -5219,7 +5464,7 @@ void frame() {
             later(seek_host);
         }
         if (g.worker && (g.request_shapes || interacting != g.interacting)) {
-            g.worker->request(g.shown, interacting);
+            g.worker->request(g.shown, interacting, project_file());
             g.request_shapes = false;
         }
     }

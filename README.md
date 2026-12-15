@@ -14,7 +14,7 @@ AviUtl2 で、3Dテキストを本体のダイアログで作り、カメラ・�
 | `plugin/scene3d/` | `scene3d.aux2`: メディアオブジェクト「3Dシーン」とウィンドウ「3Dシーン エディタ」([使い方と確認手順](docs/s1-editor.md)) |
 | `plugin/render/` | 描画の共通部品 (自前の D3D11・シェーダ・環境マップ・DirectWrite の字形)。3Dtext から移した |
 | `third_party/aviutl2_sdk_mirror` | AviUtl2 SDK (サブモジュール、版を固定) |
-| `third_party/` その他 | libtess2, Clipper2, doctest, Dear ImGui 1.93.1 (同梱、改変なし) |
+| `third_party/` その他 | libtess2, Clipper2, doctest, Dear ImGui 1.93.1, cgltf 1.15, NanoSVG (同梱、改変なし) |
 
 ## ビルド
 
