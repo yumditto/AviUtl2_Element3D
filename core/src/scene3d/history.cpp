@@ -4,28 +4,28 @@
 
 namespace scene3d {
 
-void History::commit(const Scene& before) {
+void History::commit(const Scene& before, const TextPlace& before_place) {
     if (limit_ == 0) return;
-    past_.push_back(before);
+    past_.push_back({before, before_place});
     while (past_.size() > limit_) past_.pop_front();
     future_.clear();
 }
 
-bool History::undo(Scene& current) {
-    if (past_.empty()) return false;
-    future_.push_back(std::move(current));
-    current = std::move(past_.back());
-    past_.pop_back();
+namespace {
+template <class Stack>
+bool step(Stack& from, Stack& to, Scene& current, TextPlace* place) {
+    if (from.empty()) return false;
+    to.push_back({std::move(current), place ? *place : std::nullopt});
+    current = std::move(from.back().scene);
+    if (place) *place = from.back().place;
+    from.pop_back();
     return true;
 }
+}  // namespace
 
-bool History::redo(Scene& current) {
-    if (future_.empty()) return false;
-    past_.push_back(std::move(current));
-    current = std::move(future_.back());
-    future_.pop_back();
-    return true;
-}
+bool History::undo(Scene& current, TextPlace* place) { return step(past_, future_, current, place); }
+
+bool History::redo(Scene& current, TextPlace* place) { return step(future_, past_, current, place); }
 
 void History::clear() {
     past_.clear();

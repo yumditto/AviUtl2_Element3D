@@ -105,6 +105,7 @@ struct Editor {
     std::string loaded_data;  // 最後に読んだ・書いた「シーンデータ」(本体の Undo などで外から変わったら読み直す)
     Scene scene;      // 編集中 (ドラッグ中の値も入る)
     Scene committed;  // 最後に確定した値 (元に戻すの履歴に積む「操作の前」)
+    TextPlace committed_place;  // その時のダイアログの文字の配置 (シーンの外の値。一緒に元に戻す)
     Scene shown;      // 描くシーン = その瞬間のシーン + ダイアログの文字
     // 画面の右 (設定) と視点の操作は「その瞬間のシーン」(eval) を書き換え、フレームの終わりに apply_edit で
     // scene へ戻す (アニメしている値はその時間のキーへ、していない値は元の値へ)
@@ -393,6 +394,7 @@ void close_document() {
     g.loaded_data.clear();
     g.scene = Scene{};
     g.committed = Scene{};
+    g.committed_place.reset();
     g.history.clear();
     g.has_host_time = false;
     g.host_time_version = 0;
@@ -417,6 +419,12 @@ void select_first() {
 void read_text_tracks();
 bool same_vec3(Vec3 a, Vec3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
 
+// 今のダイアログの文字の配置 (元に戻すの履歴に一緒に覚える)。本体がまだ描いていなければ分からない
+TextPlace place_now() {
+    if (!g.has_look) return std::nullopt;
+    return g.look.transform;
+}
+
 // ダイアログの文字を読み直す。変わっていれば描き直す
 void refresh_look() {
     if (g.item_editing >= 0) return;  // エディタで項目を変えている間は、変えた値の見た目のまま
@@ -436,6 +444,8 @@ void refresh_look() {
     g.items = std::move(items);
     g.look_version = version;
     g.has_look = true;
+    // 本体が描き直した値 (エディタで書いた値か、ダイアログで変えた値) を次の操作の「前」にする
+    if (!g.gizmo_dragging) g.committed_place = place_now();
     read_text_tracks();
     remember_scene_fonts();
     g.request_shapes = true;
@@ -755,6 +765,7 @@ void open_document(OBJECT_HANDLE object, const std::string& data) {
         // 本体の Undo などで外から変わった: 読み直す (エディタの履歴は残す)
         g.scene = scene_of_data(data);
         g.committed = g.scene;
+        g.committed_place = place_now();
         g.loaded_data = data;
         g.text_pivot_host = text_slot_pivot(g.scene);  // 本体の Undo ではダイアログの位置も一緒に戻る
         g.request_shapes = true;
@@ -873,16 +884,6 @@ void push_to_host(bool live) {
     }
 }
 
-// 1 つの操作を確定する: 元に戻すの履歴に積み、保存し、本体に描き直させる
-void commit() {
-    if (!g.has_doc) return;
-    invalidate_labels();
-    g.history.commit(g.committed);
-    g.committed = g.scene;
-    remember_scene_fonts();
-    push_to_host(false);
-}
-
 // 元に戻す・やり直すでダイアログの文字の親が変わった (グループ化・解除・親を変えたのを戻した): ダイアログの
 // 「文字の配置」はエディタの履歴に入っていないので、見た目の場所を保つ値 (= 操作の前の値) を同じ操作で書く
 void keep_text_place(const Scene& before) {
@@ -914,29 +915,51 @@ void keep_text_place(const Scene& before) {
     g.pending_place |= mask;
 }
 
-void undo() {
+// 1 つの操作を確定する: 元に戻すの履歴に積み、保存し、本体に描き直させる。
+// ダイアログの文字の配置 (ギズモ・整列・親子で動かした値) も一緒に覚える (エディタの元に戻すで戻るように)
+void commit() {
+    if (!g.has_doc) return;
+    invalidate_labels();
+    g.history.commit(g.committed, g.committed_place);
+    g.committed = g.scene;
+    g.committed_place = place_now();
+    remember_scene_fonts();
+    push_to_host(false);
+}
+
+// 元に戻す・やり直すで戻したダイアログの文字の配置を、シーンデータと同じ操作で書く (変わった項目だけ)
+bool restore_text_place(const TextPlace& place) {
+    if (!place || !g.has_look || !find_object(g.scene, kTextObjectId)) return false;
+    Transform& look = g.look.transform;
+    unsigned mask = 0;
+    if (!same_vec3(place->position, look.position)) mask |= kPlacePosition;
+    if (!same_vec3(place->rotation, look.rotation)) mask |= kPlaceRotation;
+    if (!same_vec3(place->scale, look.scale)) mask |= kPlaceScale;
+    look.position = place->position;
+    look.rotation = place->rotation;
+    look.scale = place->scale;
+    g.pending_place |= mask;
+    return true;
+}
+
+// 元に戻す・やり直す (dir: true = 元に戻す)
+void step_history(bool undo_step) {
     if (!g.has_doc) return;
     const Scene before = g.scene;
-    if (!g.history.undo(g.scene)) return;
-    keep_text_place(before);
+    TextPlace place = place_now();
+    if (!(undo_step ? g.history.undo(g.scene, &place) : g.history.redo(g.scene, &place))) return;
+    // 覚えていた配置へ戻す。覚えていない (本体がまだ描いていなかった) 操作で親が変わったなら、見た目の場所を保つ値に
+    if (!restore_text_place(place)) keep_text_place(before);
     invalidate_labels();
     g.committed = g.scene;
+    g.committed_place = place_now();
     g.request_shapes = true;
     g.view_dirty = true;
     push_to_host(false);
 }
 
-void redo() {
-    if (!g.has_doc) return;
-    const Scene before = g.scene;
-    if (!g.history.redo(g.scene)) return;
-    keep_text_place(before);
-    invalidate_labels();
-    g.committed = g.scene;
-    g.request_shapes = true;
-    g.view_dirty = true;
-    push_to_host(false);
-}
+void undo() { step_history(true); }
+void redo() { step_history(false); }
 
 // 選択中のオブジェクトが変わった・「エディタで開く」が押された・本体で何か変わった: そのシーンを開く
 // 置いたばかりの 3Dシーン を「カメラ制御の対象」から外す (本体のカメラは「3Dシーンのカメラ」効果で受け取るため。
@@ -3083,8 +3106,9 @@ void move_items(const std::vector<AlignItem>& items, int axis, const std::vector
         if (text_moved) g.pending_place |= kPlacePosition;
         g.pending_commit = true;
     } else if (text_moved) {
-        const Transform t = g.look.transform;
-        later([t] { write_text_place(kPlacePosition, t); });
+        // 文字の配置だけ: 確定でダイアログへ書く (エディタの元に戻すの履歴にも積む)
+        g.pending_place |= kPlacePosition;
+        g.pending_commit = true;
     }
     if (blocked) g.status = L"ロック中のオブジェクトと、ダイアログで動かす値の 3Dテキストは動かしていません";
 }
@@ -3463,8 +3487,9 @@ void finish_gizmo() {
         if (text_moved) g.pending_place |= mask;
         g.pending_commit = true;
     } else if (text_moved) {
-        const Transform t = g.look.transform;
-        later([mask, t] { write_text_place(mask, t); });
+        // 文字の配置だけ: 確定でダイアログへ書く (エディタの元に戻すの履歴にも積む)
+        g.pending_place |= mask;
+        g.pending_commit = true;
     }
 }
 
