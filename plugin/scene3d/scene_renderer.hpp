@@ -38,6 +38,7 @@ struct SceneRenderReport {
     double convert_ms = 0.0;    // その時間 (頂点バッファの作成は render.* に含まれる)
     int anims_built = 0;        // 文字アニメで動かした頂点を作った数 (作り置きに無かった)
     double anim_ms = 0.0;       // その時間
+    int shadow_lights = 0;      // 影を落としたライトの数 (S4-6)
 };
 
 class SceneRenderer {
@@ -64,6 +65,7 @@ private:
         std::string key;  // text_anim_key
         std::vector<text3d::win::GpuVertex> vertices;
         std::vector<text3d::win::TranslucentRange> translucent;
+        text3d::Bounds bounds;  // 動かした頂点の外接直方体 (影の範囲を決める)
         std::uint64_t version = 0;
         std::uint64_t last_used = 0;
     };

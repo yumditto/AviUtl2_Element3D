@@ -340,6 +340,7 @@ Scene compose_text_scene(const Scene& stage, const TextLook& look) {
     text.visible = it->visible;
     text.locked = it->locked;
     text.transform.pivot = it->transform.pivot;  // ピボットはシーンデータのもの (ダイアログに項目が無い)
+    text.shadow = it->shadow;                    // ライトの影もシーンデータのもの (エディタで設定する)
     *it = std::move(text);
     for (Material& m : make_text_materials(look)) s.materials.push_back(std::move(m));
     return s;

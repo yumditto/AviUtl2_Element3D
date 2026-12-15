@@ -338,6 +338,7 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         in.owner = inst;
         in.quality = use_final_quality() ? scene.render.final : scene.render.preview;
         in.shape_of = [&](const Object& o) { return inst->shapes.get(o, ShapeQuality::Final, inst->glyphs); };
+        in.measure_gpu = log_item.value;  // ログ出力のときだけ GPU の完了を待って時間を測る (重さの比較用)
         const auto t_shapes = std::chrono::steady_clock::now();
         // 先に形を揃える (描画のロックの中で形を作らないように)
         for (const Object& o : scene.objects) {
@@ -369,6 +370,11 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
             if (report.meshes_converted > 0) line += format(L" 頂点=%d (%.1fms)", report.meshes_converted, report.convert_ms);
             if (report.anims_built > 0) line += format(L" 文字アニメ=%.1fms", report.anim_ms);
             if (parse_ms >= 0.0) line += format(L" シーンデータ=%.1fms", parse_ms);
+            if (report.render.gpu_ms >= 0.0) line += format(L" GPU=%.2fms", report.render.gpu_ms);
+            if (report.shadow_lights > 0) {
+                line += format(L" 影=ライト%d (%d枚 %zu三角形)", report.shadow_lights, report.render.shadow_slices,
+                               report.render.shadow_triangles);
+            }
             line += format(L" 合計=%.1fms rev=%llu 画像=%ls", total_ms, static_cast<unsigned long long>(revision),
                            image_format_name(report.render.target_desc.Format).c_str());
             if (use_host_camera) {

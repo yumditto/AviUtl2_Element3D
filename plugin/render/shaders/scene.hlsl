@@ -5,6 +5,7 @@
 //
 // 明るさの式は core の shade_surface() (core/src/lighting.cpp) を写したもの。式を変えるときは両方をそろえる。
 // ライト 1 つの届く光 (sample_light) は core の scene3d::sample_light (core/src/scene3d/light.cpp) を写したもの。
+// ライトの影 (shadow_visibility) は core の scene3d::shadow_visibility (core/src/scene3d/shadow.cpp) を写したもの。
 // 環境マップは core の prefilter_environment() で作った正距円筒図法の HDR 画像で、
 // ミップレベル i が粗さ i / env_max_level に対応する (core/include/text3d/environment.hpp)。
 struct Material {
@@ -22,13 +23,14 @@ struct Pattern {
 
 // ライト (core の scene3d::ShadeLight)。type: 0 ディレクショナル, 1 ポイント, 2 スポット, 3 エリア。
 // flags: bit 0 = エリアが円、bit 8〜 = 減衰 (0 なし, 1 なめらか, 2 逆 2 乗)
+// 影: shadow_first = 最初のスライス (-1 なら影なし。ポイントは続く 6 枚)、暗さ (0〜1)、光る所の半径 (ディレクショナルは tan)
 struct Light {
     float3 radiance;   uint type;
     float3 position;   uint flags;
     float3 forward;    float radius;
     float3 half_right; float falloff_distance;
     float3 half_up;    float cos_outer;
-    float cos_inner;   float3 light_pad;
+    float cos_inner;   int shadow_first;  float shadow_darkness; float source_radius;
 };
 
 cbuffer Scene : register(b0) {
@@ -37,13 +39,13 @@ cbuffer Scene : register(b0) {
     float3 eye_pos;      float exposure;
     float env_rotation;  float env_intensity; uint view_mode; uint light_count;
     float env_max_level; float3 ambient;  // 環境光の合計 (拡散に足す)
-    Light lights[8];  // core の scene3d::kMaxLights
+    Light lights[32];  // core の scene3d::kMaxLights
     // 縁の番号 (0 = 文字, 1〜8 = 縁取り) * 4 + 面 (0 前面, 1 ベベル, 2 側面, 3 背面)。core の mesh_material_slot
     Material materials[36];
     // シャイン (core/include/text3d/shine.hpp)。shine_strength 0 ならなし
     float2 shine_dir;     float shine_center;   float shine_width;
     float3 shine_color;   float shine_softness;
-    float shine_strength; uint shine_mask;      float2 shine_pad;
+    float shine_strength; uint shine_mask;      uint item_flags;  float shine_pad;  // item_flags: bit 0 影を受ける、bit 1 影だけ
     Pattern patterns[4];  // core の kMaxSurfacePatterns
     // 多色グラデーション (core/include/text3d/gradient.hpp)。grad_count 0 ならなし
     float4 grad_stops[8];   // rgb = 色 (リニア), a = 位置 (0〜1)。位置の小さい順
@@ -72,8 +74,21 @@ cbuffer Scene : register(b0) {
     uint4 letter_ids[32];      // 文字列での位置ごとの番号 (0 = 変えない)。4 ビットずつ、1 つの uint に 8 文字
 };
 
+// ライトの影のスライス (core の scene3d::ShadowSlice)。flags: bit 0 正射影、bit 1 何も写らない (影なし)
+struct ShadowSlice {
+    row_major float4x4 mat;  // ワールド → スライスのクリップ
+    float near_z; float far_z; float scale; uint flags;  // scale: 正射影は幅、透視は 2 × tan(画角の半分)
+};
+cbuffer Shadows : register(b1) {
+    ShadowSlice shadow_slices[48];  // core の 影を落とすライト 8 個 × 6 面
+    float4 shadow_info;             // x: 縦横 (px)、y: 1 / 縦横
+};
+
 Texture2D<float4> env_map : register(t0);
 SamplerState env_sampler : register(s0);  // 線形補間、U は折り返し、V は端で止める
+Texture2DArray<float> shadow_map : register(t1);
+SamplerComparisonState shadow_cmp : register(s1);  // 比べて 2×2 を線形補間 (LESS_EQUAL、端で止める)
+SamplerState shadow_point : register(s2);          // 遮る物を探す (Gather、端で止める)
 
 struct VSIn {
     float3 pos  : POSITION;
@@ -596,6 +611,106 @@ float3 sample_light(Light l, float3 P, float3 N, float3 V, float rough, out floa
     return l.radiance * (light_falloff(l, dist) * facing);
 }
 
+// ---- ライトの影 (core の scene3d::shadow_visibility と同じ) ----
+static const int SHADOW_HARD_TAPS = 16;    // core の kShadowHardTaps
+static const int SHADOW_SEARCH_TAPS = 12;  // core の kShadowSearchTaps
+static const int SHADOW_SOFT_TAPS = 32;    // core の kShadowSoftTaps
+static const float SHADOW_MIN_RADIUS_TEXELS = 1.5;
+static const float SHADOW_MAX_RADIUS = 0.25;
+
+uint point_face(float3 d) {
+    float3 a = abs(d);
+    if (a.x >= a.y && a.x >= a.z) return d.x >= 0.0 ? 0u : 1u;
+    if (a.y >= a.z) return d.y >= 0.0 ? 2u : 3u;
+    return d.z >= 0.0 ? 4u : 5u;
+}
+
+// Vogel の円盤 (黄金角で並べた点)
+float2 vogel(int i, int n, float rotation) {
+    float r = sqrt((float(i) + 0.5) / float(n));
+    float a = float(i) * 2.39996323 + rotation * 2.0 * PI;
+    float s, c;
+    sincos(a, s, c);
+    return float2(c, s) * r;
+}
+
+// 画素ごとに変える回転 (interleaved gradient noise。core の shadow_noise)
+float shadow_noise(float2 px) { return frac(52.9829189 * frac(dot(px, float2(0.06711056, 0.00583715)))); }
+
+float shadow_linear_depth(ShadowSlice s, bool ortho, float stored) {
+    if (ortho) return s.near_z + stored * (s.far_z - s.near_z);
+    return s.far_z * s.near_z / max(s.far_z - stored * (s.far_z - s.near_z), 1e-6);
+}
+
+// 点 P・法線 N (長さ 1) でライトの光が届く割合 (0 = 影、1 = 届く)。暗さはまだ掛けていない
+float shadow_visibility(Light l, float3 P, float3 N, float noise) {
+    if (l.shadow_first < 0) return 1.0;
+    uint si = uint(l.shadow_first);
+    float3 L = l.type == 0u ? -l.forward : normalize(l.position - P);
+    if (l.type == 1u) si += point_face(P - l.position);
+    ShadowSlice s = shadow_slices[si];
+    if ((s.flags & 2u) != 0u) return 1.0;
+    float cos_t = dot(N, L);
+    if (cos_t <= 0.0) return 1.0;  // 光の方を向いていない
+    float tan_t = min(sqrt(max(1.0 - cos_t * cos_t, 0.0)) / max(cos_t, 1e-3), 10.0);
+    bool ortho = (s.flags & 1u) != 0u;
+    float4 ch = mul(s.mat, float4(P, 1.0));
+    float z_here = ortho ? s.near_z + ch.z * (s.far_z - s.near_z) : ch.w;
+    if (!ortho && z_here <= 1e-4) return 1.0;
+    float res = shadow_info.x;
+    float px_world = (ortho ? s.scale : z_here * s.scale) / res;
+    // 自分の影を避ける: 法線の向きと光の向きへ少しずらして調べる
+    float3 base = P + N * px_world + L * (px_world * (1.0 + tan_t));
+    float4 c = mul(s.mat, float4(base, 1.0));
+    float w = ortho ? 1.0 : c.w;
+    if (w <= 1e-6) return 1.0;
+    float2 uv = float2(0.5 + 0.5 * c.x / w, 0.5 - 0.5 * c.y / w);
+    float depth = c.z / w;
+    if (depth > 1.0 || depth < 0.0 || any(uv < 0.0) || any(uv > 1.0)) return 1.0;
+    float zr = ortho ? s.near_z + depth * (s.far_z - s.near_z) : w;
+    float min_r = SHADOW_MIN_RADIUS_TEXELS * shadow_info.y;
+    float radius = min_r;
+    int taps = SHADOW_HARD_TAPS;
+    if (l.source_radius > 0.0) {
+        // 1. 遮る物を探す
+        float search = ortho ? l.source_radius * (zr - s.near_z) / s.scale
+                             : l.source_radius * (zr - s.near_z) / (zr * s.near_z * s.scale);
+        search = clamp(search, min_r, SHADOW_MAX_RADIUS);
+        float sum = 0.0;
+        float count = 0.0;
+        [loop] for (int k = 0; k < SHADOW_SEARCH_TAPS; ++k) {
+            float4 d = shadow_map.GatherRed(shadow_point, float3(uv + vogel(k, SHADOW_SEARCH_TAPS, noise) * search, float(si)));
+            [unroll] for (int j = 0; j < 4; ++j) {
+                if (d[j] < depth) {
+                    sum += shadow_linear_depth(s, ortho, d[j]);
+                    count += 1.0;
+                }
+            }
+        }
+        if (count == 0.0) return 1.0;
+        float zb = sum / count;
+        // 2. ぼけの幅 = 光る所の大きさ × (受ける所 − 遮る物) ÷ 遮る物
+        float pen = ortho ? (zr - zb) * l.source_radius / s.scale : l.source_radius * (zr - zb) / (max(zb, 1e-3) * zr * s.scale);
+        radius = clamp(pen, min_r, SHADOW_MAX_RADIUS);
+        taps = SHADOW_SOFT_TAPS;
+    }
+    // ぼかしが広いほど、傾いた面で自分の影にならないよう光の方へずらす
+    float radius_world = radius * (ortho ? s.scale : zr * s.scale);
+    float4 cr = mul(s.mat, float4(base + L * (radius_world * tan_t * 0.5), 1.0));
+    float ref = cr.z / (ortho ? 1.0 : cr.w);
+    float lit = 0.0;
+    [loop] for (int t = 0; t < taps; ++t) {
+        lit += shadow_map.SampleCmpLevelZero(shadow_cmp, float3(uv + vogel(t, taps, noise) * radius, float(si)), ref);
+    }
+    return lit / float(taps);
+}
+
+// 影の暗さを掛けた、光が届く割合 (影を受けないものは 1)
+float light_shadow(Light l, float3 P, float3 N, float noise) {
+    if ((item_flags & 1u) == 0u || l.shadow_first < 0) return 1.0;
+    return lerp(1.0, shadow_visibility(l, P, N, noise), saturate(l.shadow_darkness));
+}
+
 // GGX ハイライト (遮蔽項は 1/4 で近似)。L: 表面から光へ (長さ 1)
 float3 ggx_highlight(float3 N, float3 V, float3 L, float3 f0, float rough) {
     float n_dot_l = saturate(dot(N, L));
@@ -645,6 +760,24 @@ float4 psmain(VSOut i) : SV_Target {
 
     if (view_mode == 1) return float4(N * 0.5 + 0.5, 1.0) * alpha;          // 法線 (検証用)
     if (view_mode == 2) return float4(face_debug_color(i.face), 1.0) * alpha;  // 面の種類 (検証用)
+    float noise = shadow_noise(i.pos.xy);
+
+    // 影だけ (影だけの床。Element 3D の Matte Shadow): 自分は見えず、ライトの光が影で減った割合をαで出す (色は黒)。
+    // 割合はライトごとの届く光 (明るさ × 面への当たり方) で重み付けする
+    if ((item_flags & 2u) != 0u) {
+        float lost = 0.0, total = 0.0;
+        [loop] for (uint si = 0; si < light_count; ++si) {
+            float3 Ld0, Ls0;
+            float sc0;
+            float3 rad0 = sample_light(lights[si], i.wpos, N, V, 1.0, Ld0, Ls0, sc0);
+            float wgt = dot(rad0, float3(0.2126, 0.7152, 0.0722)) * saturate(dot(N, Ld0));
+            if (wgt <= 0.0) continue;
+            total += wgt;
+            if (lights[si].shadow_first >= 0)
+                lost += wgt * (1.0 - shadow_visibility(lights[si], i.wpos, N, noise)) * saturate(lights[si].shadow_darkness);
+        }
+        return float4(0.0, 0.0, 0.0, total > 0.0 ? saturate(lost / total) : 0.0) * alpha;
+    }
 
     float rough = saturate(m.roughness);
     float metal = saturate(m.metallic);
@@ -666,6 +799,8 @@ float4 psmain(VSOut i) : SV_Target {
         float3 Ld, Ls;
         float spec_scale;
         float3 rad = sample_light(lights[li], i.wpos, N, V, rough, Ld, Ls, spec_scale);
+        if (max(rad.r, max(rad.g, rad.b)) <= 0.0) continue;
+        rad *= light_shadow(lights[li], i.wpos, N, noise);  // ライトの影 (S4-6)
         if (max(rad.r, max(rad.g, rad.b)) <= 0.0) continue;
         color += ggx_highlight(N, V, Ls, f0, rough) * rad * spec_scale;
         direct += rad * saturate(dot(N, Ld));
