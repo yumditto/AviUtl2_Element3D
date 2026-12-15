@@ -4,6 +4,7 @@
 // 色の計算はリニアで行い、最後の変換パス (post.hlsl) でトーンマップとガンマをかける。
 //
 // 明るさの式は core の shade_surface() (core/src/lighting.cpp) を写したもの。式を変えるときは両方をそろえる。
+// ライト 1 つの届く光 (sample_light) は core の scene3d::sample_light (core/src/scene3d/light.cpp) を写したもの。
 // 環境マップは core の prefilter_environment() で作った正距円筒図法の HDR 画像で、
 // ミップレベル i が粗さ i / env_max_level に対応する (core/include/text3d/environment.hpp)。
 struct Material {
@@ -19,12 +20,24 @@ struct Pattern {
     float3 color; float angle;
 };
 
+// ライト (core の scene3d::ShadeLight)。type: 0 ディレクショナル, 1 ポイント, 2 スポット, 3 エリア。
+// flags: bit 0 = エリアが円、bit 8〜 = 減衰 (0 なし, 1 なめらか, 2 逆 2 乗)
+struct Light {
+    float3 radiance;   uint type;
+    float3 position;   uint flags;
+    float3 forward;    float radius;
+    float3 half_right; float falloff_distance;
+    float3 half_up;    float cos_outer;
+    float cos_inner;   float3 light_pad;
+};
+
 cbuffer Scene : register(b0) {
     row_major float4x4 world_view_proj;
     row_major float4x4 world;
     float3 eye_pos;      float exposure;
-    float env_rotation;  float env_intensity; uint view_mode; float key_light;
-    float env_max_level; float3 key_dir;
+    float env_rotation;  float env_intensity; uint view_mode; uint light_count;
+    float env_max_level; float3 ambient;  // 環境光の合計 (拡散に足す)
+    Light lights[8];  // core の scene3d::kMaxLights
     // 縁の番号 (0 = 文字, 1〜8 = 縁取り) * 4 + 面 (0 前面, 1 ベベル, 2 側面, 3 背面)。core の mesh_material_slot
     Material materials[36];
     // シャイン (core/include/text3d/shine.hpp)。shine_strength 0 ならなし
@@ -510,6 +523,91 @@ uint letter_material_id(uint face, uint letter) {
     return min((word >> ((letter & 7u) * 4u)) & 0xfu, 3u);
 }
 
+// ---- ライト (core の scene3d::light_falloff / sample_light と同じ) ----
+float light_falloff(Light l, float d) {
+    uint mode = l.flags >> 8;
+    if (l.type == 0u || mode == 0u || d <= l.radius) return 1.0;
+    if (mode == 1u) {
+        if (l.falloff_distance <= 0.0) return 0.0;
+        return 1.0 - smoothstep(0.0, 1.0, (d - l.radius) / l.falloff_distance);
+    }
+    float r = max(l.radius, 1.0);
+    return (r * r) / max(d * d, r * r);
+}
+
+// 面 (エリア) の上で、平面上の点 q に一番近い点
+float3 clamp_to_area(Light l, float3 q) {
+    float3 d = q - l.position;
+    float x = dot(d, l.half_right) / max(dot(l.half_right, l.half_right), 1e-6);
+    float y = dot(d, l.half_up) / max(dot(l.half_up, l.half_up), 1e-6);
+    if ((l.flags & 1u) != 0u) {
+        float len = sqrt(x * x + y * y);
+        if (len > 1.0) { x /= len; y /= len; }
+    } else {
+        x = clamp(x, -1.0, 1.0);
+        y = clamp(y, -1.0, 1.0);
+    }
+    return l.position + l.half_right * x + l.half_up * y;
+}
+
+// ライトがその点に届ける光。Ld: 拡散の向き、Ls: ハイライトの向き (表面から光へ)、spec_scale: ハイライトの補正
+float3 sample_light(Light l, float3 P, float3 N, float3 V, float rough, out float3 Ld, out float3 Ls, out float spec_scale) {
+    Ld = -l.forward;
+    Ls = Ld;
+    spec_scale = 1.0;
+    if (l.type == 0u) return l.radiance;  // ディレクショナル
+    if (l.type <= 2u) {                   // ポイント・スポット
+        float3 to = l.position - P;
+        float dist = length(to);
+        if (dist <= 1e-4) return float3(0, 0, 0);
+        float3 dir = to / dist;
+        float k = light_falloff(l, dist);
+        if (l.type == 2u) {
+            float c = dot(l.forward, -dir);
+            k *= l.cos_inner > l.cos_outer ? smoothstep(l.cos_outer, l.cos_inner, c) : (c >= l.cos_outer ? 1.0 : 0.0);
+        }
+        Ld = dir;
+        Ls = dir;
+        return l.radiance * k;
+    }
+    // エリア: 前だけを照らす。ハイライトは映り込みの向きに一番近い面の点 (representative point)
+    float front = dot(P - l.position, l.forward);
+    if (front <= 0.0) return float3(0, 0, 0);
+    float3 near_pt = clamp_to_area(l, P - l.forward * front);
+    float3 to_near = near_pt - P;
+    float dist = max(length(to_near), 1e-4);
+    float3 dir_near = to_near / dist;
+    Ld = normalize(dir_near + normalize(l.position - P));
+    float facing = max(dot(l.forward, -dir_near), 0.0);
+    float3 R = 2.0 * dot(N, V) * N - V;
+    float denom = dot(R, l.forward);
+    float3 spec_pt = near_pt;
+    if (denom < -1e-4) {
+        float t = dot(l.position - P, l.forward) / denom;
+        if (t > 0.0) spec_pt = clamp_to_area(l, P + R * t);
+    }
+    float3 to_spec = spec_pt - P;
+    float spec_dist = max(length(to_spec), 1e-4);
+    Ls = to_spec / spec_dist;
+    float area_radius = sqrt(length(l.half_right) * length(l.half_up) * ((l.flags & 1u) != 0u ? 1.0 : 4.0 / PI));
+    float a = max(rough * rough, 0.002);
+    float a2 = min(a + area_radius / (2.0 * spec_dist), 1.0);
+    spec_scale = (a / a2) * (a / a2);
+    return l.radiance * (light_falloff(l, dist) * facing);
+}
+
+// GGX ハイライト (遮蔽項は 1/4 で近似)。L: 表面から光へ (長さ 1)
+float3 ggx_highlight(float3 N, float3 V, float3 L, float3 f0, float rough) {
+    float n_dot_l = saturate(dot(N, L));
+    if (n_dot_l <= 0.0) return float3(0, 0, 0);
+    float3 H = normalize(L + V);
+    float n_dot_h = saturate(dot(N, H));
+    float v_dot_h = saturate(dot(V, H));
+    float3 F = f0 + (1.0 - f0) * pow(1.0 - v_dot_h, 5.0);
+    float D = min(ggx_distribution(n_dot_h, rough), 1000.0);
+    return F * (D * 0.25 * n_dot_l);
+}
+
 // 乗算済みαで出す (半透明の文字は ONE, INV_SRC_ALPHA で重ねる。post.hlsl で割り戻す)
 float4 psmain(VSOut i) : SV_Target {
     uint slot = mesh_material_slot(i.face);
@@ -562,21 +660,20 @@ float4 psmain(VSOut i) : SV_Target {
     float3 comp = 1.0 + f0 * (1.0 / e - 1.0);
     float3 color = sample_env(R, rough) * brdf * comp;
 
-    // キーライトの GGX ハイライト (遮蔽項は 1/4 で近似)
-    float3 L = normalize(key_dir);
-    float n_dot_l = saturate(dot(N, L));
-    if (key_light > 0.0 && n_dot_l > 0.0) {
-        float3 H = normalize(L + V);
-        float n_dot_h = saturate(dot(N, H));
-        float v_dot_h = saturate(dot(V, H));
-        float3 F = f0 + (1.0 - f0) * pow(1.0 - v_dot_h, 5.0);
-        float D = min(ggx_distribution(n_dot_h, rough), 1000.0);
-        color += F * (D * 0.25 * n_dot_l * key_light);
+    // ライト: GGX ハイライト + 拡散 (core の shade_surface と同じ)
+    float3 direct = float3(0, 0, 0);
+    [loop] for (uint li = 0; li < light_count; ++li) {
+        float3 Ld, Ls;
+        float spec_scale;
+        float3 rad = sample_light(lights[li], i.wpos, N, V, rough, Ld, Ls, spec_scale);
+        if (max(rad.r, max(rad.g, rad.b)) <= 0.0) continue;
+        color += ggx_highlight(N, V, Ls, f0, rough) * rad * spec_scale;
+        direct += rad * saturate(dot(N, Ld));
     }
 
     // 拡散 (非金属のみ)。周囲の光は一番ぼかしたレベルで近似する
     float3 diff = m.base_color * ((1.0 - metal) * (1.0 - saturate(m.transmission)));
-    color += diff * (sample_env(N, 1.0) + n_dot_l * key_light);
+    color += diff * (sample_env(N, 1.0) + ambient + direct);
     // クリスタル: 屈折した向きの環境 (赤・緑・青で屈折率をずらす)。透けて見える分はαを下げる
     float2 tt = transmission_terms(m, N, V);
     if (tt.x > 0.0) {

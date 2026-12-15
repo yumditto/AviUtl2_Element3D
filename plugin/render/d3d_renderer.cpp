@@ -54,6 +54,23 @@ struct GpuPattern {
 };
 static_assert(sizeof(GpuPattern) == 32);
 
+// HLSL の struct Light と同じ並び (core の scene3d::ShadeLight)
+struct GpuLight {
+    float radiance[3];
+    std::uint32_t type;
+    float position[3];
+    std::uint32_t flags;  // bit 0 = 円、bit 8〜 = 減衰
+    float forward[3];
+    float radius;
+    float half_right[3];
+    float falloff_distance;
+    float half_up[3];
+    float cos_outer;
+    float cos_inner;
+    float pad[3];
+};
+static_assert(sizeof(GpuLight) == 96);
+
 struct SceneConstants {
     float world_view_proj[16];
     float world[16];
@@ -62,9 +79,10 @@ struct SceneConstants {
     float env_rotation;
     float env_intensity;
     std::uint32_t view_mode;
-    float key_light;
+    std::uint32_t light_count;
     float env_max_level;
-    float key_dir[3];
+    float ambient[3];
+    GpuLight lights[kMaxSceneLights];
     GpuMaterial materials[kMeshMaterialSlots];  // core の mesh_material_slot の順
     float shine_dir[2];
     float shine_center;
@@ -113,12 +131,34 @@ struct SceneConstants {
 static_assert(kMeshMaterialSlots == 36, "scene.hlsl の materials[] の数と合わせる");
 static_assert(kMaxSurfacePatterns == 4, "scene.hlsl の patterns[] の数と合わせる");
 static_assert(kMaxGradientStops == 8, "scene.hlsl の grad_stops[] の数と合わせる");
-static_assert(sizeof(SceneConstants) == 176 + 48 * kMeshMaterialSlots + 48 + 32 * kMaxSurfacePatterns + 16 * kMaxGradientStops + 48 + 32 + 32 + (16 * 3 + 48) * (kEffectBorderLayers + 1) +
+static_assert(kMaxSceneLights == 8, "scene.hlsl の lights[] の数と合わせる");
+static_assert(sizeof(SceneConstants) == 176 + 96 * kMaxSceneLights + 48 * kMeshMaterialSlots + 48 + 32 * kMaxSurfacePatterns + 16 * kMaxGradientStops + 48 + 32 + 32 + (16 * 3 + 48) * (kEffectBorderLayers + 1) +
               16 * kMaxGradientStops * kEffectBorderLayers + 48 * kEffectBorderLayers + 48 * 4 * kMaxLetterMaterials + 16 +
               4 * (kMaxLetterMaterialLetters / 8));
 static_assert(kEffectBorderLayers == 4, "scene.hlsl の bgrad_*・groove_range の数と合わせる");
 static_assert(kMaxLetterMaterials == 3 && kMaxLetterMaterialLetters == 1024, "scene.hlsl の letter_* の数と合わせる");
 static_assert(offsetof(SceneConstants, letter_ids) % 16 == 0);
+
+GpuLight to_gpu(const SceneLight& l) {
+    GpuLight g{};
+    const auto put = [](float* dst, Vec3 v) {
+        dst[0] = v.x;
+        dst[1] = v.y;
+        dst[2] = v.z;
+    };
+    put(g.radiance, l.radiance);
+    g.type = static_cast<std::uint32_t>(l.type);
+    put(g.position, l.position);
+    g.flags = (l.disc ? 1u : 0u) | (static_cast<std::uint32_t>(l.falloff) << 8);
+    put(g.forward, l.forward);
+    g.radius = l.radius;
+    put(g.half_right, l.half_right);
+    g.falloff_distance = l.falloff_distance;
+    put(g.half_up, l.half_up);
+    g.cos_outer = l.cos_outer;
+    g.cos_inner = l.cos_inner;
+    return g;
+}
 
 GpuMaterial to_gpu(const PbrMaterial& m) {
     return {{m.base_color.x, m.base_color.y, m.base_color.z}, m.metallic, m.roughness,
@@ -1282,11 +1322,12 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         c.env_rotation = degrees_to_radians(params.env_rotation_deg);
         c.env_intensity = params.env_intensity;
         c.view_mode = static_cast<std::uint32_t>(params.view_mode);
-        c.key_light = params.key_light;
         c.env_max_level = env_max_level_;
-        c.key_dir[0] = params.key_dir.x;
-        c.key_dir[1] = params.key_dir.y;
-        c.key_dir[2] = params.key_dir.z;
+        c.ambient[0] = params.ambient.x;
+        c.ambient[1] = params.ambient.y;
+        c.ambient[2] = params.ambient.z;
+        c.light_count = static_cast<std::uint32_t>(std::min<std::size_t>(params.lights.size(), kMaxSceneLights));
+        for (std::uint32_t li = 0; li < c.light_count; ++li) c.lights[li] = to_gpu(params.lights[li]);
         const MeshMaterials& item_materials = item.materials ? *item.materials : params.materials;
         for (int layer = 0; layer <= kMaxBorderLayers; ++layer) {
             const FaceMaterials& fm =

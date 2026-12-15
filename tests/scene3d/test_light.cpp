@@ -6,6 +6,7 @@
 
 #include "scene3d/animation.hpp"
 #include "scene3d/light.hpp"
+#include "scene3d/object_edit.hpp"
 #include "text3d/environment.hpp"
 #include "text3d/lighting.hpp"
 
@@ -205,4 +206,26 @@ TEST_CASE("ライト: 追加すると種類ごとの既定の場所・向き、�
     CHECK(property_info(s, "l1.light.color").dims == 3);
     CHECK(property_info(s, "l1.light.falloff_distance").dims == 1);
     CHECK(property_info(s, "l1.shape.size").dims == 0);
+}
+
+TEST_CASE("ライト: 複製すると値もそのまま (id は l の通し番号)") {
+    Scene s;
+    const std::string id = add_light(s, LightType::Spot);
+    Object* o = nullptr;
+    for (Object& x : s.objects) {
+        if (x.id == id) o = &x;
+    }
+    REQUIRE(o);
+    o->light.cone = 33.0f;
+    o->light.color = {0.2f, 0.4f, 0.6f};
+    const std::string copy = duplicate_object(s, id);
+    REQUIRE_FALSE(copy.empty());
+    CHECK(copy[0] == 'l');
+    const Object* c = find_object(s, copy);
+    REQUIRE(c);
+    CHECK(c->type == ObjectType::Light);
+    CHECK(c->light.type == LightType::Spot);
+    CHECK(c->light.cone == 33.0f);
+    CHECK(c->light.color.y == doctest::Approx(0.4f));
+    CHECK(resolve_lights(s).lights.size() == 2);
 }

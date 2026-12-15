@@ -67,3 +67,4 @@
 | text_animator.cpp | 文字を動かす計算を速くした (行列の掛け算をその場で書く・文字ごとに複数のスレッド。結果は同じ)。単位「全体」はつながった縁取りも一緒に、文字列の中心で動かす (3Dtext は縁取りが残り、文字ごとの中心で回っていた。S5-1) |
 | surface_pattern.hpp・scene.hlsl・d3d_renderer | 重ねられる模様の数 kMaxSurfacePatterns を 2 → 4 (S3-3)。scene.hlsl の模様のループは展開しない [loop] にした (展開すると起動時のコンパイルが 1 秒 → 20 秒) |
 | layout.hpp・layout.cpp・text_mesh.hpp・text_mesh.cpp・rich_text (新規) | 制御文字 `<s>` `<p>` (layout_text_styled・TextMeshStyles。作り置きの鍵を (スタイル, 文字) の 64 bit に。S5-5)。text_animator に弧 (ArcParams・arc_glyph_poses。S5-4) |
+| lighting.hpp・lighting.cpp・scene.hlsl・d3d_renderer | 複数ライト (S4-5)。`LightingParams::lights` (DirectLight: 拡散・ハイライトの向き・光・ハイライトの補正) と `ambient` を足した。GPU はキーライトの代わりにライトの配列 (`FrameParams::lights`、最大 8) と環境光。ライト 1 つの計算は core `scene3d::sample_light` を scene.hlsl に写したもの |

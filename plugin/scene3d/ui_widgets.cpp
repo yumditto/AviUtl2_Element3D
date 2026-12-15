@@ -612,6 +612,9 @@ int tool_icon(const char* id, ToolIcon icon, const char* help_text, bool enabled
             dl->AddEllipse(c, ImVec2(r, r * 0.6f), col, 0.0f, 0, line);
             dl->AddEllipse(c, ImVec2(r * 0.4f, r * 0.2f), col, 0.0f, 0, line);
             break;
+        case ToolIcon::Light:
+            light_glyph(dl, c, r, col, line, false);
+            break;
         case ToolIcon::Text: {
             const char* t = "T";
             push_heading_font();
@@ -622,6 +625,20 @@ int tool_icon(const char* id, ToolIcon icon, const char* help_text, bool enabled
         }
     }
     return clicked;
+}
+
+void light_glyph(ImDrawList* dl, ImVec2 c, float r, ImU32 col, float line, bool filled) {
+    const float core = r * 0.45f;
+    if (filled) {
+        dl->AddCircleFilled(c, core, col);
+    } else {
+        dl->AddCircle(c, core, col, 0, line);
+    }
+    for (int i = 0; i < 8; ++i) {
+        const float a = static_cast<float>(i) * 0.7853982f;
+        const float x = std::cos(a), y = std::sin(a);
+        dl->AddLine(ImVec2(c.x + x * r * 0.65f, c.y + y * r * 0.65f), ImVec2(c.x + x * r, c.y + y * r), col, line);
+    }
 }
 
 bool begin_area_menu(const char* id) {

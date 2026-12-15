@@ -36,6 +36,7 @@
 #include "scene3d/hierarchy.hpp"
 #include "scene3d/history.hpp"
 #include "scene3d/keyframe_edit.hpp"
+#include "scene3d/light.hpp"
 #include "scene3d/number_input.hpp"
 #include "scene3d/object_edit.hpp"
 #include "scene3d/scene_io.hpp"
@@ -193,6 +194,7 @@ struct Editor {
     bool outliner_focused = false;  // 一覧にキーボードが向いている (Delete で消す)
     bool view_focused = false;      // 視点にキーボードが向いている
     BasicShapeKind tool_shape = BasicShapeKind::Box;  // 一覧の上の図形のアイコンで追加する図形 (右クリックで選ぶ)
+    LightType tool_light = LightType::Point;          // 一覧の上のライトのアイコンで追加するライト (右クリックで選ぶ)
     // 視点のギズモ (S4-3)
     GizmoMode gizmo_mode = GizmoMode::Move;
     GizmoHandle gizmo_hover = GizmoHandle::None;
@@ -1532,6 +1534,13 @@ void add_shape_later(BasicShapeKind kind) {
     });
 }
 
+void add_light_later(LightType type) {
+    later([type] {
+        select_object(add_light(g.scene, type));
+        structure_changed();
+    });
+}
+
 // 選んでいるもののうち、ダイアログの文字以外 (複製・コピーできるもの)
 std::vector<std::string> picked_shapes() {
     std::vector<std::string> ids = picked_ids();
@@ -1901,6 +1910,12 @@ void add_text_later() {
 const char* const kShapeHelp[kBasicShapeKindCount] = {"幅・高さ・奥行きのある箱", "球 (大きさを変えると楕円体)",
                                                        "Y 軸に立つ円柱",          "先が上 (-Y) の円錐",
                                                        "両面の板",                "穴のあいた輪 (トーラス)"};
+const char* const kLightHelp[kLightTypeCount] = {
+    "太陽のように、シーン全体を同じ向きの平行な光で照らします (位置は関係なく、向きだけ)",
+    "電球のように、1 点から全方向へ照らします。離れるほど暗くなります",
+    "懐中電灯や舞台照明のように、円錐の形に照らします",
+    "窓やソフトボックスのように、長方形か円の面から前へ柔らかく照らします",
+    "場所・向きに関係なく、影の部分も同じだけ明るくします (周りの景色の映り込みは「環境」)"};
 const char* const kTextAddHelp = "本体のダイアログの文字を 3D で置きます (1 つだけ)";
 const char* const kTextAddedHelp = "3Dテキストはもう追加しています (ダイアログの文字は 1 つだけ)";
 
@@ -1911,6 +1926,13 @@ void add_object_menu() {
         for (int k = 0; k < kBasicShapeKindCount; ++k) {
             const auto kind = static_cast<BasicShapeKind>(k);
             if (ui::command(shape_kind_label(kind), nullptr, kShapeHelp[k])) add_shape_later(kind);
+        }
+        ui::end_submenu();
+    }
+    if (ui::begin_submenu("ライト")) {
+        for (int t = 0; t < kLightTypeCount; ++t) {
+            const auto type = static_cast<LightType>(t);
+            if (ui::command(light_type_label(type), nullptr, kLightHelp[t])) add_light_later(type);
         }
         ui::end_submenu();
     }
@@ -1947,6 +1969,22 @@ void draw_add_tools() {
         for (int k = 0; k < kBasicShapeKindCount; ++k) {
             const auto kind = static_cast<BasicShapeKind>(k);
             if (ui::menu_item(shape_kind_label(kind), kShapeHelp[k], kind == g.tool_shape)) g.tool_shape = kind;
+        }
+        ui::end_menu();
+    }
+    static std::string light_help;
+    static LightType help_light = LightType::Ambient;
+    if (light_help.empty() || help_light != g.tool_light) {
+        help_light = g.tool_light;
+        light_help = std::string(light_type_label(g.tool_light)) + "を追加 (右クリックでライトを選ぶ)";
+    }
+    const int light_click = ui::tool_icon("##add_light", ui::ToolIcon::Light, light_help.c_str(), true, true);
+    if (light_click == 1) add_light_later(g.tool_light);
+    if (light_click == 2) ui::open_menu("##light_kind");
+    if (ui::begin_menu("##light_kind")) {
+        for (int t = 0; t < kLightTypeCount; ++t) {
+            const auto type = static_cast<LightType>(t);
+            if (ui::menu_item(light_type_label(type), kLightHelp[t], type == g.tool_light)) g.tool_light = type;
         }
         ui::end_menu();
     }
@@ -2454,73 +2492,38 @@ void draw_camera_inspector() {
     }
 }
 
-// キーライト = 最初の平行光源 (描画もこれだけ使う)。create なら無いとき作る
-constexpr Vec3 kKeyLightDirection{0.45f, 0.8f, 0.55f};  // 3Dtext の既定のキーライトと同じ向き
-Light* key_light(bool create) {
-    for (Light& l : g.eval.lights) {
-        if (l.type == LightType::Directional) return &l;
-    }
-    if (!create) return nullptr;
-    Light l;
-    l.id = make_unique_id(g.eval, "l");
-    l.name = "キーライト";
-    l.type = LightType::Directional;
-    l.direction = kKeyLightDirection;
-    g.eval.lights.push_back(l);
-    return &g.eval.lights.back();
-}
-
-// 光の向き → 光が来る方向の 左右 (0 = 正面、+ = 右から) と 高さ (+ = 上から) (度)
-void light_angles(Vec3 direction, float& azimuth, float& elevation) {
-    const Vec3 from = text3d::normalize(-direction);
-    elevation = std::asin(std::clamp(-from.y, -1.0f, 1.0f)) * 180.0f / 3.14159265f;
-    azimuth = std::atan2(from.x, -from.z) * 180.0f / 3.14159265f;
-}
-
+// ライティング: 露出と、シーンのライトのまとめ (ライトそのものは一覧のオブジェクトで設定する。S4-5)
 void draw_lighting_inspector() {
     static const Effects kFx;
     if (ui::section("明るさ")) {
         num_key("露出", "全体の明るさ。1 でそのまま", &g.eval.effects.exposure, {0.01f, 0.0f, 8.0f, "%.2f"},
                 kFx.exposure, "effects.exposure");
     }
-    if (!ui::section("キーライト")) return;
-    ui::note("シーンを照らす主な光です。周りからの光は「環境」で変えます");
-    static const Light kDef;
-    float def_azimuth = 0.0f, def_elevation = 0.0f;
-    light_angles(kKeyLightDirection, def_azimuth, def_elevation);
-    Light* existing = key_light(false);
-    // まだ無ければ既定の値を見せ、触ったときに作る
-    Light preview;
-    preview.direction = kKeyLightDirection;
-    Light& l = existing ? *existing : preview;
-    float intensity = l.intensity;
-    float azimuth = 0.0f, elevation = 0.0f;
-    light_angles(l.direction, azimuth, elevation);
-    const char* const kPowerHelp = "光の強さ。1 でふつう";
-    const char* const kAzimuthHelp = "光が来る左右の向き。0 = 正面から、+ = 右から";
-    const char* const kElevationHelp = "光が来る高さ。+ = 上から、- = 下から";
-    const ui::Num power_num{0.01f, 0.0f, 8.0f, "%.2f"};
-    const ui::Num azimuth_num{0.5f, -180.0f, 180.0f, "%.1f", "°"};
-    const ui::Num elevation_num{0.5f, -89.0f, 89.0f, "%.1f", "°"};
-    bool power = false, aim = false;
-    if (existing) {
-        power = num_key("強さ", kPowerHelp, &intensity, power_num, kDef.intensity, existing->id + ".intensity");
-        aim |= num_key("左右", kAzimuthHelp, &azimuth, azimuth_num, def_azimuth, existing->id + ".direction");
-        aim |= num_key("高さ", kElevationHelp, &elevation, elevation_num, def_elevation, existing->id + ".direction");
+    if (!ui::section("ライト")) return;
+    const LightRig rig = resolve_lights(g.eval);
+    if (rig.fallback) {
+        ui::note("ライトが無いので、既定のキーライト (左上手前からのディレクショナル) で照らしています。"
+                 "ライトを追加すると既定のキーライトは消えます");
     } else {
-        power = num("強さ", kPowerHelp, &intensity, power_num, kDef.intensity);
-        aim |= num("左右", kAzimuthHelp, &azimuth, azimuth_num, def_azimuth);
-        aim |= num("高さ", kElevationHelp, &elevation, elevation_num, def_elevation);
+        char text[96];
+        std::snprintf(text, sizeof(text), "照らしているライト: %zu 個%s", rig.lights.size(),
+                      rig.ambient.x + rig.ambient.y + rig.ambient.z > 0.0f ? " + 環境光" : "");
+        ui::note(text);
     }
-    if (power || aim) {
-        Light& target = existing ? *existing : *key_light(true);
-        // 変えた方だけ書く (アニメしている向きに、強さを変えただけでキーが増えないように)
-        if (aim) {
-            const float a = azimuth * 3.14159265f / 180.0f, e = elevation * 3.14159265f / 180.0f;
-            const Vec3 f{std::cos(e) * std::sin(a), -std::sin(e), -std::cos(e) * std::cos(a)};
-            target.direction = -f;
+    if (rig.dropped > 0) {
+        char text[128];
+        std::snprintf(text, sizeof(text), "ライトは %d 個までです (環境光は数えません)。一覧の下の %d 個は照らしません",
+                      kMaxLights, rig.dropped);
+        ui::warn(text);
+    }
+    ui::note("周りの景色の映り込み (HDRI) は「環境」で変えます");
+    if (ui::button("ライトを追加")) ui::open_menu("##add_light_menu");
+    if (ui::begin_menu("##add_light_menu")) {
+        for (int t = 0; t < kLightTypeCount; ++t) {
+            const auto type = static_cast<LightType>(t);
+            if (ui::menu_item(light_type_label(type), kLightHelp[t], false)) add_light_later(type);
         }
-        if (power) target.intensity = intensity;
+        ui::end_menu();
     }
 }
 
@@ -2866,6 +2869,8 @@ std::string property_label(const Scene& s, const std::string& target) {
     static const Name kNames[] = {
         {"position", "位置"}, {"target", "注視点"}, {"fov", "画角"}, {"roll", "傾き"}, {"focus", "ピントの距離"}, {"aperture", "ぼけの強さ"},
         {"color", "色"}, {"direction", "向き"}, {"intensity", "強さ"}, {"cone", "広がり"}, {"rotation", "回転"},
+        {"light.color", "色"}, {"light.intensity", "強さ"}, {"light.cone", "コーン角"}, {"light.feather", "フェザー"},
+        {"light.width", "幅"}, {"light.height", "高さ"}, {"light.radius", "半径"}, {"light.falloff_distance", "減衰の距離"},
         {"scale", "拡大率"}, {"base_color", "色"}, {"emission", "発光"}, {"metallic", "金属感"},
         {"roughness", "粗さ"}, {"exposure", "露出"}, {"bloom.intensity", "ブルームの強さ"},
         {"bloom.threshold", "ブルームのしきい値"}, {"bloom.scatter", "ブルームの広がり"},
@@ -2894,9 +2899,6 @@ std::string property_label(const Scene& s, const std::string& target) {
     } else {
         for (const Camera& c : s.cameras) {
             if (c.id == id) who = c.name.empty() ? "カメラ" : c.name;
-        }
-        for (const Light& l : s.lights) {
-            if (l.id == id) who = l.name.empty() ? "ライト" : l.name;
         }
         for (const Material& m : s.materials) {
             if (m.id == id) who = m.name.empty() ? "質感" : m.name;
@@ -3115,6 +3117,107 @@ void draw_shape_material_section(Object& o) {
     }
 }
 
+// ライトを、ワールドの点 target へ向ける (親があれば親の座標の回転にする)
+void aim_light_at(Object& o, Vec3 target) {
+    const text3d::Mat4 w = world_matrix(g.eval, o);
+    const Vec3 dir = target - Vec3{w.m[0][3], w.m[1][3], w.m[2][3]};
+    if (text3d::length(dir) <= 1e-3f) return;
+    Vec3 local = dir;
+    if (const Object* parent = o.parent.empty() ? nullptr : find_object(g.eval, o.parent)) {
+        const text3d::Mat4 pw = world_matrix(g.eval, *parent);
+        text3d::Mat3 r;
+        for (int c = 0; c < 3; ++c) {
+            const Vec3 axis = text3d::normalize(Vec3{pw.m[0][c], pw.m[1][c], pw.m[2][c]});
+            r.m[0][c] = axis.x;
+            r.m[1][c] = axis.y;
+            r.m[2][c] = axis.z;
+        }
+        local = text3d::transpose(r) * dir;
+    }
+    o.transform.rotation = rotation_toward(local);
+    track(true);
+}
+
+bool light_has_direction(LightType t) { return t == LightType::Directional || t == LightType::Spot || t == LightType::Area; }
+
+// ライトの位置・向き (拡大率・ピボットは使わない)
+void draw_light_place_section(Object& o) {
+    const std::string& id = o.id;
+    const LightType t = o.light.type;
+    const bool place_matters = t == LightType::Point || t == LightType::Spot || t == LightType::Area;
+    vec3_key("位置",
+             place_matters ? "ライトの場所 (親の座標。親が無ければ X 右・Y 下・Z 奥)"
+                           : "視点に出る印の場所です (照らし方には関係しません)",
+             &o.transform.position, {1.0f, 0.0f, 0.0f, "%.1f"}, Vec3{0.0f, 0.0f, 0.0f}, id + ".position");
+    const bool aims = light_has_direction(t);
+    ui::begin_disabled(!aims);
+    vec3_key("回転", aims ? "照らす向き。回転 0 で奥 (+Z) へ照らします (X → Y → Z の順に回す角度)"
+                          : "ポイントライト・環境光は向きが関係しません",
+             &o.transform.rotation, {0.5f, 0.0f, 0.0f, "%.1f", "°"}, Vec3{0.0f, 0.0f, 0.0f}, id + ".rotation");
+    if (ui::button("注視点へ向ける", aims ? "カメラの注視点を照らす向きにします" : "ポイントライト・環境光は向きが関係しません")) {
+        if (const Camera* cam = active_camera(g.eval)) aim_light_at(o, cam->target);
+    }
+    ui::end_disabled();
+}
+
+// ライトの値 (種類ごとに使う項目だけ)
+void draw_light_section(Object& o) {
+    static const LightProps kDef;
+    LightProps& l = o.light;
+    const std::string& id = o.id;
+    static const char* kTypes[kLightTypeCount];
+    if (!kTypes[0]) {
+        for (int t = 0; t < kLightTypeCount; ++t) kTypes[t] = light_type_label(static_cast<LightType>(t));
+    }
+    combo_enum("種類", "照らし方の種類", &l.type, kTypes, kLightTypeCount);
+    key_row("色", "光の色", id + ".light.color");
+    ImGui::PushID("light_color");
+    float rgb[3] = {l.color.x, l.color.y, l.color.z};
+    const float white[3] = {1.0f, 1.0f, 1.0f};
+    const ui::Edit e = ui::color_edit("##v", rgb, white);
+    if (e.changed) l.color = {rgb[0], rgb[1], rgb[2]};
+    ImGui::PopID();
+    end_key_row();
+    track(e);
+    num_key("強さ",
+            l.type == LightType::Ambient ? "影の部分も含めて、全体を底上げする明るさ" : "光の強さ。1 で既定のキーライトと同じ明るさ",
+            &l.intensity, {0.01f, 0.0f, 100.0f, "%.2f"}, l.type == LightType::Ambient ? 0.3f : kDef.intensity,
+            id + ".light.intensity");
+    if (l.type == LightType::Spot) {
+        num_key("コーン角", "円錐の開きの角度", &l.cone, {0.5f, 1.0f, 179.0f, "%.1f", "°"}, kDef.cone, id + ".light.cone");
+        num_key("フェザー", "縁をぼかす幅 (コーン角に対する割合)。0 でくっきり", &l.feather, {0.5f, 0.0f, 100.0f, "%.1f", "%"},
+                kDef.feather, id + ".light.feather");
+    }
+    if (l.type == LightType::Area) {
+        static const char* const kShapes[] = {"長方形", "円"};
+        combo_enum("形", "光る面の形", &l.area_shape, kShapes, 2);
+        const bool disc = l.area_shape == AreaShape::Disc;
+        num_key(disc ? "直径" : "幅", disc ? "光る円の直径" : "光る面の幅", &l.width, {1.0f, 0.0f, 100000.0f, "%.1f"}, kDef.width,
+                id + ".light.width");
+        ui::begin_disabled(disc);
+        num_key("高さ", disc ? "円では使いません" : "光る面の高さ", &l.height, {1.0f, 0.0f, 100000.0f, "%.1f"}, kDef.height,
+                id + ".light.height");
+        ui::end_disabled();
+        ui::note("面が大きいほど、映り込みのハイライトが広く柔らかくなります。柔らかい影は影の段で足します");
+    }
+    if (l.type == LightType::Point || l.type == LightType::Spot || l.type == LightType::Area) {
+        static const char* const kFalloffs[] = {"なし", "なめらか", "逆 2 乗"};
+        combo_enum("減衰", "離れるほど暗くする方法。逆 2 乗は実際の光と同じ減り方です", &l.falloff, kFalloffs, kLightFalloffCount);
+        const bool off = l.falloff == LightFalloff::None;
+        ui::begin_disabled(off);
+        num_key("半径", off ? "減衰が「なし」のときは使いません" : "この距離までは暗くなりません", &l.radius,
+                {1.0f, 0.0f, 100000.0f, "%.0f"}, kDef.radius, id + ".light.radius");
+        ui::end_disabled();
+        const bool smooth = l.falloff == LightFalloff::Smooth;
+        ui::begin_disabled(!smooth);
+        num_key("減衰の距離", smooth ? "半径の外で、光が 0 になるまでの距離" : "減衰が「なめらか」のときだけ使います",
+                &l.falloff_distance, {1.0f, 0.0f, 100000.0f, "%.0f"}, kDef.falloff_distance, id + ".light.falloff_distance");
+        ui::end_disabled();
+    }
+    if (l.type == LightType::Directional) ui::note("太陽のように、どこにも同じ向き・同じ強さで当たります");
+    if (l.type == LightType::Ambient) ui::note("周りの景色の映り込み (HDRI) は「環境」で変えます");
+}
+
 // 一覧で選んだオブジェクト (ダイアログの文字のほか)
 void draw_object_inspector() {
     Object* o = eval_object(g.sel_id);
@@ -3141,6 +3244,12 @@ void draw_object_inspector() {
     }
     if (is_group(*o)) ui::note("グループ: 動かすと中身が一緒に動きます。一覧で行をこの行へドラッグすると中に入ります。");
     ui::begin_disabled(locked);
+    if (o->type == ObjectType::Light) {
+        if (ui::section("位置・向き")) draw_light_place_section(*o);
+        if (ui::section("ライト")) draw_light_section(*o);
+        ui::end_disabled();
+        return;
+    }
     if (ui::section("位置・回転・大きさ")) {
         const std::string& id = o->id;
         vec3_key("位置", "ピボットの置き場所 (親の座標。親が無ければ X 右・Y 下・Z 奥)", &o->transform.position,
@@ -3340,8 +3449,106 @@ FrameCamera view_camera(ImVec2 size) {
     return make_frame_camera(active_camera(g.shown), size.x, size.y, scene_h, size.y / scene_h);
 }
 
+// 視点のライトの印 (形の無いライトを視点で見て選ぶため。S4-5)
+struct LightMark {
+    std::string id;
+    LightType type = LightType::Point;
+    ImVec2 at;                  // 印の場所 (視点の左上から px)
+    bool aim = false;           // 照らす向きの線を出す
+    ImVec2 aim_to;              // 向きの線の先
+    std::vector<ImVec2> outline;  // エリアの面の縁 (閉じた線)
+};
+
+// 見えるライトの印 (視点の後ろのものは出さない)
+std::vector<LightMark> light_marks(ImVec2 size) {
+    std::vector<LightMark> out;
+    const FrameCamera cam = view_camera(size);
+    const auto project = [&](Vec3 p, ImVec2& at) {
+        const text3d::ScreenPoint sp = text3d::project_to_screen(cam.view_proj, p, size.x, size.y);
+        at = ImVec2(sp.x, sp.y);
+        return sp.visible;
+    };
+    for (const Object& o : g.shown.objects) {
+        if (o.type != ObjectType::Light || !is_visible(g.shown, o)) continue;
+        const text3d::Mat4 w = world_matrix(g.shown, o);
+        const Vec3 pos{w.m[0][3], w.m[1][3], w.m[2][3]};
+        LightMark m;
+        m.id = o.id;
+        m.type = o.light.type;
+        if (!project(pos, m.at)) continue;
+        const auto axis = [&](int c) { return text3d::normalize(Vec3{w.m[0][c], w.m[1][c], w.m[2][c]}); };
+        if (light_has_direction(m.type)) {
+            // 画面でいつも同じくらいの長さに見えるよう、視点からの距離に合わせる
+            const float k = text3d::length(pos - cam.eye) * ui::px(ui::kLightAim) / std::max(cam.focal_px, 1.0f);
+            m.aim = project(pos + axis(2) * k, m.aim_to);
+        }
+        if (m.type == LightType::Area) {
+            const Vec3 r = axis(0) * (o.light.width * 0.5f);
+            const bool disc = o.light.area_shape == AreaShape::Disc;
+            const Vec3 u = axis(1) * ((disc ? o.light.width : o.light.height) * 0.5f);
+            const int n = disc ? 32 : 4;
+            for (int i = 0; i < n; ++i) {
+                Vec3 p;
+                if (disc) {
+                    const float a = static_cast<float>(i) * 6.2831853f / static_cast<float>(n);
+                    p = pos + r * std::cos(a) + u * std::sin(a);
+                } else {
+                    const float sx = (i == 0 || i == 3) ? -1.0f : 1.0f, sy = i < 2 ? -1.0f : 1.0f;
+                    p = pos + r * sx + u * sy;
+                }
+                ImVec2 at;
+                if (!project(p, at)) {
+                    m.outline.clear();
+                    break;
+                }
+                m.outline.push_back(at);
+            }
+        }
+        out.push_back(std::move(m));
+    }
+    return out;
+}
+
+// 点 (x, y) の近くのライトの印 (一番近いもの)。無ければ空
+std::string pick_light_mark(float x, float y, ImVec2 size) {
+    const float reach = ui::px(ui::kLightMark) * 1.5f;
+    std::string best;
+    float best_d = reach * reach;
+    for (const LightMark& m : light_marks(size)) {
+        const float dx = m.at.x - x, dy = m.at.y - y;
+        const float d = dx * dx + dy * dy;
+        if (d <= best_d) {
+            best_d = d;
+            best = m.id;
+        }
+    }
+    return best;
+}
+
+void draw_light_marks(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
+    const float r = ui::px(ui::kLightMark), line = ui::px(ui::kLine);
+    const auto at = [&](ImVec2 p) { return ImVec2(pos.x + p.x, pos.y + p.y); };
+    for (const LightMark& m : light_marks(size)) {
+        const ImU32 col = is_picked(m.id) ? ui::color::accent : ui::color::text;
+        if (m.outline.size() >= 2) {
+            for (std::size_t i = 0; i < m.outline.size(); ++i) {
+                dl->AddLine(at(m.outline[i]), at(m.outline[(i + 1) % m.outline.size()]), col, line);
+            }
+        }
+        if (m.aim) dl->AddLine(at(m.at), at(m.aim_to), col, line);
+        // 輪郭を背景の色で縁取って、明るい所でも見えるように
+        ui::light_glyph(dl, at(m.at), r + line, ui::color::bg, line * 3.0f, m.type == LightType::Directional);
+        ui::light_glyph(dl, at(m.at), r, col, line, m.type == LightType::Directional);
+    }
+}
+
 // 視点の点 (視点の左上から px) に写っているオブジェクトを選ぶ。何も無い所なら選択はそのまま
 void pick_in_view(float x, float y, ImVec2 size) {
+    // ライトの印を先に (形が無いので、印の近くをクリックして選ぶ)
+    if (const std::string light = pick_light_mark(x, y, size); !light.empty()) {
+        click_select(light, false);
+        return;
+    }
     if (!g.worker) return;
     std::vector<std::shared_ptr<const BuiltShape>> keep;  // 調べ終わるまで形を持っておく
     const std::string id =
@@ -3541,7 +3748,7 @@ Transform snap_move(const Scene& scene, const Object& o, Transform t, ImVec2 siz
         return std::any_of(g.picked.begin(), g.picked.end(), [&](const std::string& p) { return is_ancestor(g.shown, p, x.id); });
     };
     for (const Object& x : g.shown.objects) {
-        if (is_group(x) || moving(x) || !is_visible(g.shown, x)) continue;
+        if (is_group(x) || x.type == ObjectType::Light || moving(x) || !is_visible(g.shown, x)) continue;
         others.push_back(body_of(g.shown, x));
     }
     const GizmoFrame& f = g.gizmo_drag.frame;
@@ -3624,7 +3831,10 @@ void handle_gizmo(ImVec2 size, const GizmoFrame& frame, const GizmoTarget& targe
     if (ImGui::IsItemActivated() && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && target &&
         g.gizmo_hover != GizmoHandle::None) {
         g.gizmo_pressed = true;
-        if (const wchar_t* why = target.text ? text_gizmo_blocked(*target.object, g.gizmo_mode) : nullptr) {
+        const bool light = target.object->type == ObjectType::Light;
+        const wchar_t* why = target.text ? text_gizmo_blocked(*target.object, g.gizmo_mode) : nullptr;
+        if (light && g.gizmo_mode == GizmoMode::Scale) why = L"ライトは拡大縮小しません (エリアライトの大きさは右の設定の幅・高さで変えます)";
+        if (why) {
             g.status = why;
         } else {
             g.gizmo_drag = begin_gizmo_drag(*target.scene, *target.object, g.gizmo_mode, g.gizmo_hover, frame, mouse);
@@ -3911,6 +4121,9 @@ void draw_view() {
                      ImVec2(pos.x + size.x, pos.y + size.y));
     }
     draw_selection_box(dl, pos, size);
+    dl->PushClipRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), true);
+    draw_light_marks(dl, pos, size);
+    dl->PopClipRect();
     ImGui::SetCursorScreenPos(pos);
     ImGui::InvisibleButton("view", size,
                            ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight |

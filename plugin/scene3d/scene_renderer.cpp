@@ -9,6 +9,7 @@
 #include "env_loader.hpp"
 #include "plugin_state.hpp"
 #include "scene3d/frame.hpp"
+#include "scene3d/light.hpp"
 #include "scene3d/text_look.hpp"
 #include "text3d/supersample.hpp"
 
@@ -96,14 +97,25 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     p.environment = environment(scene, project_file(), report.env_error);
     p.env_intensity = std::max(scene.environment.intensity, 0.0f);
     p.env_rotation_deg = scene.environment.rotation;
-    // キーライト: 最初の平行光源の向きと強さ (無ければ 3Dtext と同じ既定のキーライト)
-    for (const Light& l : scene.lights) {
-        if (l.type != LightType::Directional) continue;
-        const text3d::Vec3 d = text3d::normalize(l.direction);
-        if (text3d::length(d) > 0.0f) p.key_dir = -d;  // 表面から光へ向かう向き
-        p.key_light = std::max(l.intensity, 0.0f);
-        break;
+    // ライト (S4-5): 見えるライト (最大 8)。ライトが無ければ既定のキーライト
+    const LightRig rig = resolve_lights(scene);
+    for (const ShadeLight& l : rig.lights) {
+        text3d::win::SceneLight g;
+        g.type = static_cast<int>(l.type);
+        g.radiance = l.radiance;
+        g.position = l.position;
+        g.forward = l.forward;
+        g.half_right = l.half_right;
+        g.half_up = l.half_up;
+        g.disc = l.disc;
+        g.falloff = static_cast<int>(l.falloff);
+        g.radius = l.radius;
+        g.falloff_distance = l.falloff_distance;
+        g.cos_outer = l.cos_outer;
+        g.cos_inner = l.cos_inner;
+        p.lights.push_back(g);
     }
+    p.ambient = rig.ambient;
     // 効果: 露出・ブルーム・グリント (値の意味は 3Dtext のダイアログと同じ。グリントの長さ・間隔は画像の高さに対する割合)
     const Effects& fx = scene.effects;
     p.exposure = std::isfinite(fx.exposure) ? std::max(fx.exposure, 0.0f) : 1.0f;
