@@ -637,11 +637,6 @@ float2 vogel(int i, int n, float rotation) {
 // 画素ごとに変える回転 (interleaved gradient noise。core の shadow_noise)
 float shadow_noise(float2 px) { return frac(52.9829189 * frac(dot(px, float2(0.06711056, 0.00583715)))); }
 
-float shadow_linear_depth(ShadowSlice s, bool ortho, float stored) {
-    if (ortho) return s.near_z + stored * (s.far_z - s.near_z);
-    return s.far_z * s.near_z / max(s.far_z - stored * (s.far_z - s.near_z), 1e-6);
-}
-
 // 点 P・法線 N (長さ 1) でライトの光が届く割合 (0 = 影、1 = 届く)。暗さはまだ掛けていない
 float shadow_visibility(Light l, float3 P, float3 N, float noise) {
     if (l.shadow_first < 0) return 1.0;
@@ -680,12 +675,11 @@ float shadow_visibility(Light l, float3 P, float3 N, float noise) {
         float count = 0.0;
         [loop] for (int k = 0; k < SHADOW_SEARCH_TAPS; ++k) {
             float4 d = shadow_map.GatherRed(shadow_point, float3(uv + vogel(k, SHADOW_SEARCH_TAPS, noise) * search, float(si)));
-            [unroll] for (int j = 0; j < 4; ++j) {
-                if (d[j] < depth) {
-                    sum += shadow_linear_depth(s, ortho, d[j]);
-                    count += 1.0;
-                }
-            }
+            float4 hit = (float4)(d < depth);
+            float4 lin = ortho ? s.near_z + d * (s.far_z - s.near_z)
+                               : s.far_z * s.near_z / max(s.far_z - d * (s.far_z - s.near_z), 1e-6);
+            sum += dot(hit, lin);
+            count += dot(hit, 1.0);
         }
         if (count == 0.0) return 1.0;
         float zb = sum / count;
@@ -762,23 +756,6 @@ float4 psmain(VSOut i) : SV_Target {
     if (view_mode == 2) return float4(face_debug_color(i.face), 1.0) * alpha;  // 面の種類 (検証用)
     float noise = shadow_noise(i.pos.xy);
 
-    // 影だけ (影だけの床。Element 3D の Matte Shadow): 自分は見えず、ライトの光が影で減った割合をαで出す (色は黒)。
-    // 割合はライトごとの届く光 (明るさ × 面への当たり方) で重み付けする
-    if ((item_flags & 2u) != 0u) {
-        float lost = 0.0, total = 0.0;
-        [loop] for (uint si = 0; si < light_count; ++si) {
-            float3 Ld0, Ls0;
-            float sc0;
-            float3 rad0 = sample_light(lights[si], i.wpos, N, V, 1.0, Ld0, Ls0, sc0);
-            float wgt = dot(rad0, float3(0.2126, 0.7152, 0.0722)) * saturate(dot(N, Ld0));
-            if (wgt <= 0.0) continue;
-            total += wgt;
-            if (lights[si].shadow_first >= 0)
-                lost += wgt * (1.0 - shadow_visibility(lights[si], i.wpos, N, noise)) * saturate(lights[si].shadow_darkness);
-        }
-        return float4(0.0, 0.0, 0.0, total > 0.0 ? saturate(lost / total) : 0.0) * alpha;
-    }
-
     float rough = saturate(m.roughness);
     float metal = saturate(m.metallic);
     float n_dot_v = max(dot(N, V), 1e-4);
@@ -795,16 +772,29 @@ float4 psmain(VSOut i) : SV_Target {
 
     // ライト: GGX ハイライト + 拡散 (core の shade_surface と同じ)
     float3 direct = float3(0, 0, 0);
+    // 影だけ (影だけの床。Element 3D の Matte Shadow): 自分は見えず、ライトの光が影で減った割合をαで出す (色は黒)。
+    // 割合はライトごとの届く光 (明るさ × 面への当たり方) で重み付けする。影を調べる所を 1 か所にする
+    // (シェーダのコンパイルの時間を延ばさないため)
+    bool matte = (item_flags & 2u) != 0u;
+    float lost = 0.0, total = 0.0;
     [loop] for (uint li = 0; li < light_count; ++li) {
         float3 Ld, Ls;
         float spec_scale;
         float3 rad = sample_light(lights[li], i.wpos, N, V, rough, Ld, Ls, spec_scale);
         if (max(rad.r, max(rad.g, rad.b)) <= 0.0) continue;
-        rad *= light_shadow(lights[li], i.wpos, N, noise);  // ライトの影 (S4-6)
+        float k = light_shadow(lights[li], i.wpos, N, noise);  // ライトの影 (S4-6)。暗さを掛けた届く割合
+        if (matte) {
+            float wgt = dot(rad, float3(0.2126, 0.7152, 0.0722)) * saturate(dot(N, Ld));
+            total += wgt;
+            lost += wgt * (1.0 - k);
+            continue;
+        }
+        rad *= k;
         if (max(rad.r, max(rad.g, rad.b)) <= 0.0) continue;
         color += ggx_highlight(N, V, Ls, f0, rough) * rad * spec_scale;
         direct += rad * saturate(dot(N, Ld));
     }
+    if (matte) return float4(0.0, 0.0, 0.0, total > 0.0 ? saturate(lost / total) : 0.0) * alpha;
 
     // 拡散 (非金属のみ)。周囲の光は一番ぼかしたレベルで近似する
     float3 diff = m.base_color * ((1.0 - metal) * (1.0 - saturate(m.transmission)));

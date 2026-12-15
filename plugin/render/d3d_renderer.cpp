@@ -1499,7 +1499,8 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
             c.lights[li] = to_gpu(params.lights[li]);
             if (!shadows || c.lights[li].shadow_first >= slice_count) c.lights[li].shadow_first = -1;
         }
-        c.item_flags = (item.receive_shadows ? 1u : 0u) | (item.shadow_only ? 2u : 0u);
+        // 影だけのものはいつも影を受ける
+        c.item_flags = (item.receive_shadows || item.shadow_only ? 1u : 0u) | (item.shadow_only ? 2u : 0u);
         const MeshMaterials& item_materials = item.materials ? *item.materials : params.materials;
         for (int layer = 0; layer <= kMaxBorderLayers; ++layer) {
             const FaceMaterials& fm =
