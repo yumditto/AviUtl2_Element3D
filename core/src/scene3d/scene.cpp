@@ -163,7 +163,6 @@ std::string make_unique_id(Scene& scene, std::string_view prefix) {
     for (const auto& m : scene.materials) used.insert(m.id);
     for (const auto& o : scene.objects) used.insert(o.id);
     for (const auto& c : scene.cameras) used.insert(c.id);
-    for (const auto& l : scene.lights) used.insert(l.id);
     for (const auto& c : scene.controls) used.insert(c.id);
     for (const auto& a : scene.text_animators) used.insert(a.id);
     for (std::uint32_t n = std::max<std::uint32_t>(scene.next_id, 1u);; ++n) {
@@ -205,7 +204,6 @@ std::vector<std::string> validate(const Scene& scene) {
     for (const auto& m : scene.materials) check_id(m.id, "質感");
     for (const auto& o : scene.objects) check_id(o.id, "オブジェクト");
     for (const auto& c : scene.cameras) check_id(c.id, "カメラ");
-    for (const auto& l : scene.lights) check_id(l.id, "ライト");
     for (const auto& c : scene.controls) check_id(c.id, "コントロール");
     for (const auto& a : scene.text_animators) check_id(a.id, "文字アニメ");
 

@@ -4,6 +4,7 @@
 #include <string>
 
 #include "scene3d/animation.hpp"
+#include "scene3d/keyframe_edit.hpp"
 #include "scene3d/scene_io.hpp"
 
 using namespace scene3d;
@@ -59,11 +60,23 @@ TEST_CASE("シーン: 書いて読み戻すと同じ") {
     group.name = "グループ";
     s.objects.push_back(group);
     s.objects[0].parent = "g1";
-    Light light;
+    Object light;
     light.id = "l1";
-    light.type = LightType::Spot;
-    light.intensity = 0.7f;
-    s.lights.push_back(light);
+    light.type = ObjectType::Light;
+    light.light.type = LightType::Spot;
+    light.light.intensity = 0.7f;
+    light.light.feather = 12.5f;
+    light.parent = "g1";
+    s.objects.push_back(light);
+    Object area;
+    area.id = "l2";
+    area.type = ObjectType::Light;
+    area.light.type = LightType::Area;
+    area.light.area_shape = AreaShape::Disc;
+    area.light.falloff = LightFalloff::Smooth;
+    area.light.width = 123.0f;
+    s.objects.push_back(area);
+    s.next_id = 3;
     s.environment.preset = text3d::EnvPreset::Neon;
     s.environment.rotation = 33.3f;
     Track track;
@@ -87,7 +100,19 @@ TEST_CASE("シーン: 書いて読み戻すと同じ") {
     CHECK(write_scene(back) == text);
     CHECK(back.objects[0].bevel.profile == text3d::BevelProfile::Ogee);
     CHECK(back.objects[0].parent == "g1");
-    CHECK(back.lights[0].type == LightType::Spot);
+    const Object* bl = find_object(back, "l1");
+    REQUIRE(bl);
+    CHECK(bl->type == ObjectType::Light);
+    CHECK(bl->light.type == LightType::Spot);
+    CHECK(bl->light.intensity == 0.7f);
+    CHECK(bl->light.feather == 12.5f);
+    CHECK(bl->parent == "g1");
+    const Object* ba = find_object(back, "l2");
+    REQUIRE(ba);
+    CHECK(ba->light.type == LightType::Area);
+    CHECK(ba->light.area_shape == AreaShape::Disc);
+    CHECK(ba->light.falloff == LightFalloff::Smooth);
+    CHECK(ba->light.width == 123.0f);
     CHECK(back.environment.rotation == 33.3f);
     CHECK(back.animation[0].keys[1].ease == Ease::Bezier);
     CHECK(back.animation[0].keys[1].bezier[3] == 0.9f);
@@ -157,7 +182,7 @@ TEST_CASE("シーン: 版の確認") {
     LoadResult r = parse_scene(R"({"objects": []})", s);
     CHECK_FALSE(r.ok);
     CHECK(r.error.find("format") != std::string::npos);
-    r = parse_scene(R"({"format": 4})", s);
+    r = parse_scene(R"({"format": 5})", s);
     CHECK_FALSE(r.ok);
     CHECK(r.error.find("新しい版") != std::string::npos);
     r = parse_scene(R"({"format": 0})", s);
@@ -275,10 +300,11 @@ TEST_CASE("シーン: 新しい id は使い回さない (消しても次の番�
     const std::string l = make_unique_id(s, "l");
     CHECK(l == "l4");
     // 作って消しても、同じ id は出てこない
-    Light light;
+    Object light;
     light.id = l;
-    s.lights.push_back(light);
-    s.lights.clear();
+    light.type = ObjectType::Light;
+    s.objects.push_back(light);
+    CHECK(remove_object(s, l));
     CHECK(make_unique_id(s, "l") == "l5");
     // 番号は保存して読み戻せる
     Scene back;
@@ -445,9 +471,9 @@ TEST_CASE("シーン: 版 1 → 2 の読み替え") {
     CHECK(s.environment.file.absolute == "D:\\素材\\sky.hdr");
     // 次の id は今ある番号より大きい
     CHECK(s.next_id == 8);
-    // 書くと版 3
+    // 書くと今の版
     const std::string out = write_scene(s);
-    CHECK(out.find("\"format\": 3") != std::string::npos);
+    CHECK(out.find("\"format\": " + std::to_string(kSceneFormat)) != std::string::npos);
     Scene back;
     REQUIRE(parse_scene(out, back).ok);
     CHECK(write_scene(back) == out);
@@ -540,4 +566,44 @@ TEST_CASE("シーン: 版 2 → 3 はダイアログの文字の項目を足す 
     CHECK(s.objects[1].id == kTextObjectId);
     REQUIRE(parse_scene(R"({"format": 3, "objects": [ { "id": "o1", "type": "shape" } ]})", s).ok);
     CHECK(s.objects.size() == 1);
+}
+
+TEST_CASE("シーン: 版 3 以前のライト (lights[]) はオブジェクトにし、キーの名前と向きを直す") {
+    Scene s;
+    const LoadResult r = parse_scene(R"({
+      "format": 3, "next_id": 3,
+      "objects": [ { "id": "o1", "type": "shape" } ],
+      "lights": [ { "id": "l2", "name": "キーライト", "type": "directional", "color": [1, 0.5, 0.25], "intensity": 1.5,
+                    "position": [0, -500, -500], "direction": [0, 0, 1], "cone": 30 } ],
+      "animation": [ { "target": "l2.intensity", "keys": [ { "t": 0, "v": [1] }, { "t": 1, "v": [2] } ] },
+                     { "target": "l2.direction", "keys": [ { "t": 0, "v": [1, 0, 0] } ] } ],
+      "controls": [ { "id": "k1", "name": "明るさ", "bindings": [ { "target": "l2.intensity" }, { "target": "l2.direction", "index": 1 } ] } ]
+    })", s);
+    REQUIRE_MESSAGE(r.ok, r.error);
+    const Object* l = find_object(s, "l2");
+    REQUIRE(l);
+    CHECK(l->type == ObjectType::Light);
+    CHECK(l->name == "キーライト");
+    CHECK(l->light.type == LightType::Directional);
+    CHECK(l->light.intensity == 1.5f);
+    CHECK(l->light.color.y == 0.5f);
+    CHECK(l->light.falloff == LightFalloff::None);
+    CHECK(l->transform.position.z == -500.0f);
+    CHECK(l->transform.rotation.x == doctest::Approx(0.0f));
+    CHECK(l->transform.rotation.y == doctest::Approx(0.0f));
+    REQUIRE(find_track(s, "l2.light.intensity"));
+    const Track* rot = find_track(s, "l2.rotation");
+    REQUIRE(rot);
+    CHECK(rot->keys[0].v[1] == doctest::Approx(90.0f));  // +X へ進む光 = Y に 90 度
+    REQUIRE(s.controls[0].bindings.size() == 1);  // 向きの結び付けは外す
+    CHECK(s.controls[0].bindings[0].target == "l2.light.intensity");
+    CHECK(has_warning(r, "結び付け"));
+    CHECK(validate(s).empty());
+    CHECK(s.next_id >= 3);
+    // 書いて読み戻すと同じ
+    const std::string out = write_scene(s);
+    CHECK(out.find("\"lights\"") == std::string::npos);
+    Scene back;
+    REQUIRE(parse_scene(out, back).ok);
+    CHECK(write_scene(back) == out);
 }

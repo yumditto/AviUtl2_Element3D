@@ -3,10 +3,21 @@
 //
 // GPU のシェーダ (plugin/bcommon/shaders/scene.hlsl の psmain) はこの関数を HLSL に写したもの。
 // CPU の試し描きと単体テストの基準になる。
+#include <vector>
+
 #include "text3d/environment.hpp"
 #include "text3d/pbr.hpp"
 
 namespace text3d {
+
+// 1 つのライトがその点へ届ける光 (3Dシーンの複数ライト。scene3d::sample_light で求める)。
+// GPU のシェーダ (scene.hlsl の light_terms) と同じ計算
+struct DirectLight {
+    Vec3 diffuse_dir;   // 表面から光へ向かう向き (拡散)
+    Vec3 specular_dir;  // 表面から光へ向かう向き (ハイライト。面の光では映り込みの向きに一番近い点)
+    Vec3 radiance;      // 色 (リニア) × 強さ × 減衰
+    float specular_scale = 1.0f;  // ハイライトの強さの補正 (面の光でハイライトが広がる分を割る)
+};
 
 struct LightingParams {
     float env_rotation_deg = 0.0f;  // 環境を縦軸まわりに回す角度
@@ -14,6 +25,9 @@ struct LightingParams {
     float key_light = 1.0f;         // キーライト (左上手前の点光源) の強さ。0 で消す
     Vec3 key_dir{-0.45f, -0.8f, -0.55f};  // 表面からキーライトへ向かう向き (正規化しなくてよい)
     float exposure = 1.0f;          // 最後に掛ける露出
+    // 3Dシーンで追加 (S4-5): キーライトのほかのライト (GGX ハイライト + 拡散) と、拡散に足す環境光 (リニア)
+    std::vector<DirectLight> lights;
+    Vec3 ambient{0.0f, 0.0f, 0.0f};
 };
 
 // n: 法線 (外向き)、v: 表面から視点へ向かう向き。どちらも正規化しなくてよい。

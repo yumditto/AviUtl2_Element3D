@@ -81,6 +81,24 @@ struct DrawItem {
     bool blend = false;
 };
 
+// ライト 1 つ (core の scene3d::ShadeLight と同じ値。plugin/render は scene3d に依存しないので写す)。
+// type: 0 ディレクショナル, 1 ポイント, 2 スポット, 3 エリア。falloff: 0 なし, 1 なめらか, 2 逆 2 乗
+inline constexpr int kMaxSceneLights = 8;
+struct SceneLight {
+    int type = 0;
+    Vec3 radiance{1.0f, 1.0f, 1.0f};
+    Vec3 position;
+    Vec3 forward{0.0f, 0.0f, 1.0f};
+    Vec3 half_right;
+    Vec3 half_up;
+    bool disc = false;
+    int falloff = 0;
+    float radius = 0.0f;
+    float falloff_distance = 0.0f;
+    float cos_outer = 0.0f;
+    float cos_inner = 1.0f;
+};
+
 struct FrameParams {
     Mat4 view_proj;
     Vec3 eye;
@@ -92,8 +110,10 @@ struct FrameParams {
     float exposure = 1.0f;
     float env_rotation_deg = 0.0f;
     float env_intensity = 1.0f;
-    float key_light = 1.0f;
-    Vec3 key_dir{-0.45f, -0.8f, -0.55f};  // 表面からキーライトへ向かう向き (core の LightingParams と同じ既定)
+    // ライト (最大 kMaxSceneLights。3Dシーンで変更: 3Dtext のキーライト 1 つの代わり) と環境光 (リニア、拡散に足す)。
+    // 空なら直接の光なし (環境だけ)。既定のキーライトは呼ぶ側 (scene3d::resolve_lights) で入れる
+    std::vector<SceneLight> lights;
+    Vec3 ambient{0.0f, 0.0f, 0.0f};
     int view_mode = 0;  // 0 質感, 1 法線, 2 面の種類
     bool culling = true;
     bool tonemap = true;

@@ -28,24 +28,34 @@ Vec3 shade_surface(const PbrMaterial& m, Vec3 n_in, Vec3 v_in, const EnvMips& en
     const Vec3 comp = Vec3{1, 1, 1} + f0 * (1.0f / e - 1.0f);
     Vec3 color{env_spec.x * brdf.x * comp.x, env_spec.y * brdf.y * comp.y, env_spec.z * brdf.z * comp.z};
 
-    // キーライトの GGX ハイライト (遮蔽項は 1/4 で近似)
-    const Vec3 l = normalize(p.key_dir);
-    const float n_dot_l = std::max(dot(n, l), 0.0f);
-    if (p.key_light > 0.0f && n_dot_l > 0.0f) {
+    // GGX ハイライト (遮蔽項は 1/4 で近似)。l: 表面から光へ向かう向き (長さ 1)
+    const auto highlight = [&](Vec3 l, Vec3 radiance) {
+        const float n_dot_l = std::max(dot(n, l), 0.0f);
+        if (n_dot_l <= 0.0f) return;
         const Vec3 h = normalize(l + v);
         const float n_dot_h = std::max(dot(n, h), 0.0f);
         const float v_dot_h = std::max(dot(v, h), 0.0f);
         const float fw = std::pow(1.0f - v_dot_h, 5.0f);
         const Vec3 f = f0 + (Vec3{1, 1, 1} - f0) * fw;
-        const float d = std::min(ggx_distribution(n_dot_h, rough), 1000.0f);
-        color = color + f * (d * 0.25f * n_dot_l * p.key_light);
+        const float d = std::min(ggx_distribution(n_dot_h, rough), 1000.0f) * 0.25f * n_dot_l;
+        color = color + Vec3{f.x * radiance.x, f.y * radiance.y, f.z * radiance.z} * d;
+    };
+    // キーライト
+    const Vec3 l = normalize(p.key_dir);
+    const float n_dot_l = std::max(dot(n, l), 0.0f);
+    if (p.key_light > 0.0f) highlight(l, Vec3{1, 1, 1} * p.key_light);
+    // ほかのライト (3Dシーン)
+    Vec3 direct = Vec3{1, 1, 1} * (n_dot_l * p.key_light);
+    for (const DirectLight& dl : p.lights) {
+        highlight(normalize(dl.specular_dir), dl.radiance * dl.specular_scale);
+        direct = direct + dl.radiance * std::max(dot(n, normalize(dl.diffuse_dir)), 0.0f);
     }
 
     // 拡散 (非金属のみ)。周囲の光は一番ぼかしたレベルで近似する
     const Vec3 diff = diffuse_color(m);
     if (diff.x > 0.0f || diff.y > 0.0f || diff.z > 0.0f) {
         const Vec3 ambient = env.sample(rotate_environment_direction(n, p.env_rotation_deg), 1.0f) * p.env_intensity;
-        const Vec3 light = ambient + Vec3{1, 1, 1} * (n_dot_l * p.key_light);
+        const Vec3 light = ambient + p.ambient + direct;
         color = color + Vec3{diff.x * light.x, diff.y * light.y, diff.z * light.z};
     }
     // クリスタル: 中へ屈折した向きの環境 (奥に見える景色) を、反射しなかった分だけ通す。
