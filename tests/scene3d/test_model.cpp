@@ -268,6 +268,79 @@ TEST_CASE("OBJ: 多角形・負の添字・法線・UV、質感のファイル�
     text3d::test::check_triangle_winding(t);
 }
 
+TEST_CASE("OBJ: 大きなファイルは塊に分けて読む (負の添字・質感の切り替えが塊をまたいでも同じ結果)") {
+    // 4MB を超える格子 (塊が複数になる)。同じ形を「正の添字」と「負の添字」で書き、同じ結果になることを確かめる
+    constexpr int kN = 400;  // (kN+1)^2 頂点・kN^2 四角形 (約 13MB = 塊 3 つ)
+    const auto make = [&](bool relative) {
+        std::string s;
+        s.reserve(16u << 20);
+        s += "# grid\n";
+        long written = 0;
+        for (int j = 0; j <= kN; ++j) {
+            for (int i = 0; i <= kN; ++i) {
+                s += "v " + std::to_string(i) + ".125 " + std::to_string(j) + ".5 " + std::to_string((i * 7 + j * 3) % 11) + "\n";
+                s += "vn 0 0 1\n";
+                ++written;
+                // 1 行ごとに四角形を書く (負の添字は、直前に書いた頂点からの距離)
+                if (i > 0 && j > 0) {
+                    if (i == 1) s += (j % 2) ? "usemtl A\n" : "usemtl B\n";
+                    const long a = (j - 1) * (kN + 1) + (i - 1) + 1, b = a + 1, c = a + kN + 1, d = c + 1;
+                    const auto ref = [&](long k) { return relative ? std::to_string(k - written - 1) : std::to_string(k); };
+                    s += "f " + ref(a) + "//" + ref(a) + " " + ref(b) + "//" + ref(b) + " " + ref(d) + "//" + ref(d) + " " +
+                         ref(c) + "//" + ref(c) + "\n";
+                }
+            }
+        }
+        return s;
+    };
+    const std::string abs_text = make(false);
+    const std::string rel_text = make(true);
+    REQUIRE(abs_text.size() > (8u << 20));
+    const ModelFile a = parse_obj(abs_text, "grid.obj");
+    const ModelFile r = parse_obj(rel_text, "grid.obj");
+    REQUIRE(a.ok());
+    REQUIRE(r.ok());
+    CHECK(a.notes.empty());
+    CHECK(a.triangle_count == static_cast<std::size_t>(kN * kN * 2));
+    REQUIRE(a.materials.size() == 2);
+    CHECK(a.materials[0].name == "A");
+    CHECK(a.materials[1].name == "B");
+    REQUIRE(a.parts.size() == 2);
+    REQUIRE(r.parts.size() == 2);
+    for (std::size_t p = 0; p < 2; ++p) {
+        CHECK(a.parts[p].material == r.parts[p].material);
+        CHECK(a.parts[p].indices == r.parts[p].indices);
+        REQUIRE(a.parts[p].positions.size() == r.parts[p].positions.size());
+        bool same = true;
+        for (std::size_t i = 0; i < a.parts[p].positions.size(); ++i) {
+            same = same && a.parts[p].positions[i].x == r.parts[p].positions[i].x &&
+                   a.parts[p].positions[i].y == r.parts[p].positions[i].y && a.parts[p].positions[i].z == r.parts[p].positions[i].z;
+        }
+        CHECK(same);
+    }
+    // 頂点は質感ごとに 1 回だけ (行の境目の頂点は A と B の両方にある)
+    CHECK(a.parts[0].positions.size() + a.parts[1].positions.size() == static_cast<std::size_t>((kN + 1) * (kN + 1) + (kN - 1) * (kN + 1)));
+    CHECK(a.bounds.max.x == doctest::Approx(kN + 0.125f));
+    CHECK(a.bounds.min.y == doctest::Approx(-(kN + 0.5f)));
+}
+
+TEST_CASE("OBJ: 同じ頂点を違う法線で使う・\\r だけの改行") {
+    // 立方体の角のように、同じ v を面ごとに違う vn で使う → 別の頂点にする
+    const std::string text =
+        "v 0 0 0\rv 1 0 0\rv 0 1 0\rv 0 0 1\r"
+        "vn 0 0 -1\rvn 0 -1 0\r"
+        "f 1//1 2//1 3//1\r"
+        "f 1//2 2//2 4//2\r"
+        "f 1//1 3//1 2//1\r";
+    const ModelFile f = parse_obj(text, "corner.obj");
+    REQUIRE(f.ok());
+    REQUIRE(f.parts.size() == 1);
+    CHECK(f.triangle_count == 3);
+    // 1//1・2//1・3//1・1//2・2//2・4//2 の 6 個 (3 枚目は 1 枚目と同じ角)
+    CHECK(f.parts[0].positions.size() == 6);
+    CHECK(f.parts[0].indices[6] == f.parts[0].indices[0]);
+}
+
 TEST_CASE("glTF: .gltf + .bin とデータ URI と GLB の 3 通りで同じ形・質感を読む") {
     TempDir tmp;
     const std::string bin = cube_bin();
@@ -427,11 +500,32 @@ TEST_CASE("モデル: 形の作り置き (相対パスで探す・無ければ�
     CHECK(other.get(o, ShapeQuality::Final, glyphs) == s);  // 共有の作り置き
     CHECK(other.shared_hits == 1);
     CHECK(shared.models.loads() == 1);
-    // 大きさを変えると作り直す (ファイルは読み直さない)
+    // glTF・OBJ は大きさを変えても作り直さない (描くときに model_draw_scale を掛ける)
+    CHECK(s->mesh->bounds.max.x == doctest::Approx(200.0f));  // 基準の大きさ 400
     o.model.size = 100.0f;
     const auto small = b.get(o, ShapeQuality::Final, glyphs);
-    CHECK(small != s);
-    CHECK(small->mesh->bounds.max.x == doctest::Approx(50.0f));
+    CHECK(small == s);
+    CHECK(model_draw_scale(o) == doctest::Approx(0.25f));
+    CHECK(model_draw_bounds(o, small->mesh->bounds).max.x == doctest::Approx(50.0f));
+    {
+        Scene one;
+        one.objects.push_back(o);
+        const std::vector<FrameObject> fos = frame_objects(one);
+        REQUIRE(fos.size() == 1);
+        CHECK(fos[0].world.m[0][0] == doctest::Approx(0.25f));  // 見た目の大きさは描く行列に入る
+    }
+    // 合わせないとき: 基準は 1 単位 = 100 px、「1 単位」は描くときに掛ける
+    o.model.fit = false;
+    o.model.units = 10.0f;
+    const auto raw = b.get(o, ShapeQuality::Final, glyphs);
+    CHECK(raw != s);
+    CHECK(raw->mesh->bounds.max.x - raw->mesh->bounds.min.x == doctest::Approx(200.0f));  // 2 単位の立方体
+    CHECK(model_draw_bounds(o, raw->mesh->bounds).max.x - model_draw_bounds(o, raw->mesh->bounds).min.x ==
+          doctest::Approx(20.0f));
+    o.model.units = 50.0f;
+    CHECK(b.get(o, ShapeQuality::Final, glyphs) == raw);
+    o.model.fit = true;
+    o.model.size = 100.0f;
     CHECK(shared.models.loads() == 1);
     // glTF・OBJ は粗い形を作らない
     CHECK_FALSE(has_draft_shape(o));
@@ -442,7 +536,7 @@ TEST_CASE("モデル: 形の作り置き (相対パスで探す・無ければ�
     CHECK_FALSE(missing->ok);
     CHECK(missing->error == "ファイルが見つかりません");
     CHECK(missing->mesh->triangle_count == 12);
-    CHECK(missing->mesh->bounds.max.x == doctest::Approx(50.0f));
+    CHECK(model_draw_bounds(o, missing->mesh->bounds).max.x == doctest::Approx(50.0f));  // 見た目は「大きさ」
 }
 
 TEST_CASE("モデル: 裏も見える面は裏向きの三角形を足す") {

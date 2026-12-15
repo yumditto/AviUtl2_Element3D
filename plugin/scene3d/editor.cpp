@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <deque>
 #include <functional>
 #include <iterator>
 #include <memory>
@@ -3904,19 +3905,18 @@ Body body_of(const Scene& scene, const Object& o) {
     Body b;
     b.world = world_matrix(scene, o);
     if (is_group(o)) {
-        std::vector<std::shared_ptr<const BuiltShape>> keep;  // 調べ終わるまで形を持っておく
+        std::deque<text3d::Bounds> keep;  // 調べ終わるまで外接直方体を持っておく
         const std::optional<text3d::Bounds> box = subtree_bounds(scene, o, [&](const Object& x) -> const text3d::Bounds* {
             std::shared_ptr<const BuiltShape> sh = g.worker ? g.worker->shape(x.id) : nullptr;
             if (!sh || !sh->mesh || sh->mesh->empty()) return nullptr;
-            keep.push_back(sh);
-            return &sh->mesh->bounds;
+            return &keep.emplace_back(model_draw_bounds(x, sh->mesh->bounds));  // モデルは見た目の大きさにする
         });
         b.bounds = box ? *box : text3d::Bounds{o.transform.pivot, o.transform.pivot};
         return b;
     }
     const std::shared_ptr<const BuiltShape> shape = g.worker ? g.worker->shape(o.id) : nullptr;
     if (shape && shape->mesh && !shape->mesh->empty()) {
-        b.bounds = shape->mesh->bounds;
+        b.bounds = model_draw_bounds(o, shape->mesh->bounds);  // モデルは見た目の大きさにする (形は基準の大きさ)
     } else {
         b.bounds = {o.transform.pivot, o.transform.pivot};
     }

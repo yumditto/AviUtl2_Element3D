@@ -9,6 +9,7 @@
 #include <unordered_map>
 
 #include "model_internal.hpp"
+#include "text3d/parallel.hpp"
 #include "scene3d/basic_shape.hpp"
 #include "scene3d/object_edit.hpp"
 
@@ -30,8 +31,13 @@ std::filesystem::path fs_path(std::string_view utf8) {
 std::optional<std::string> read_file(const std::string& utf8_path) {
     std::ifstream in(fs_path(utf8_path), std::ios::binary);
     if (!in) return std::nullopt;
-    std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    if (in.bad()) return std::nullopt;
+    // 大きさを先に調べて一度に読む (1 文字ずつ足すより速い。大きなモデルで数百 ms 違う)
+    in.seekg(0, std::ios::end);
+    const std::streamoff size = in.tellg();
+    if (size < 0) return std::nullopt;
+    in.seekg(0, std::ios::beg);
+    std::string data(static_cast<std::size_t>(size), '\0');
+    if (size > 0 && !in.read(data.data(), static_cast<std::streamsize>(size))) return std::nullopt;
     return data;
 }
 
@@ -314,33 +320,61 @@ void finish_mesh(text3d::TextMesh& mesh) {
     }
 }
 
+// glTF・OBJ: 基準の大きさ (kModelBaseSize・kModelBaseUnits) で作る。見た目の大きさは model_draw_scale。
+// 大きなモデルのため、三角形を塊 (kTrisPerBlock 枚) に分けて CPU のコアで並べて作り、塊ごとに 1 つの ExtrudedGlyph にする
+// (つなげ直す写しを作らない)。頂点の rest・文字の外接矩形・letter もここで付ける (finish_mesh は通さない)
 void build_parts(const ModelFile& file, const Object& object, text3d::TextMesh& mesh) {
     const ModelProps& mp = object.model;
     const text3d::Bounds& b = file.bounds;
-    float scale = std::max(finite_or(mp.units, 1.0f), 1e-6f);
+    float scale = kModelBaseUnits;
     Vec3 offset{};
     if (mp.fit) {
         const Vec3 ext = b.max - b.min;
         const float longest = std::max({ext.x, ext.y, ext.z});
-        const float size = std::max(finite_or(mp.size, 400.0f), 0.0f);
-        scale = longest > 0.0f ? size / longest : 1.0f;
+        scale = longest > 0.0f ? kModelBaseSize / longest : 1.0f;
         offset = (b.min + b.max) * (-0.5f * scale);
     }
-    text3d::ExtrudedGlyph g;
-    std::size_t reserve = 0;
-    for (const ModelPart& p : file.parts) reserve += p.indices.size();
-    g.walls.reserve(reserve);
+    // 文字の外接矩形の代わり (グラデーションの「文字ごと」用): ファイル全体の外接直方体
+    const Vec3 box_lo = b.min * scale + offset;
+    const Vec3 box_hi = b.max * scale + offset;
+
+    constexpr std::size_t kTrisPerBlock = std::size_t{1} << 16;
+    struct Block {
+        const ModelPart* part;
+        std::size_t first, last;  // 三角形の番号
+    };
+    std::vector<Block> blocks;
     for (const ModelPart& p : file.parts) {
+        const std::size_t tris = p.indices.size() / 3;
+        for (std::size_t t = 0; t < tris; t += kTrisPerBlock) blocks.push_back({&p, t, std::min(tris, t + kTrisPerBlock)});
+    }
+    std::vector<text3d::ExtrudedGlyph> out(blocks.size());
+    std::vector<text3d::Bounds> out_bounds(blocks.size());
+    std::vector<char> out_any(blocks.size(), 0);
+    const auto build = [&](std::size_t bi) {
+        const Block& blk = blocks[bi];
+        const ModelPart& p = *blk.part;
         const int slot = static_cast<int>(std::min<std::uint32_t>(p.material, kMaxModelMaterials - 1));
         const text3d::FaceId face = model_material_face(slot);
         const bool two_sided =
             mp.double_sided || (p.material < file.materials.size() && file.materials[p.material].double_sided);
         const std::size_t n = p.positions.size();
         const bool has_normals = p.normals.size() == n;
-        for (std::size_t t = 0; t + 2 < p.indices.size(); t += 3) {
-            const std::uint32_t idx[3] = {p.indices[t], p.indices[t + 1], p.indices[t + 2]};
+        text3d::TriangleList& walls = out[bi].walls;
+        walls.reserve((blk.last - blk.first) * (two_sided ? 6 : 3));
+        Vec3 lo{}, hi{};
+        bool any = false;
+        text3d::MeshVertex base;
+        base.face = face;
+        base.glyph_lo_x = box_lo.x;
+        base.glyph_lo_y = box_lo.y;
+        base.glyph_hi_x = box_hi.x;
+        base.glyph_hi_y = box_hi.y;
+        base.letter = text3d::kNoLetter;  // 文字ではない (文字ごとの質感を当てない)
+        for (std::size_t tri = blk.first; tri < blk.last; ++tri) {
+            const std::uint32_t idx[3] = {p.indices[tri * 3], p.indices[tri * 3 + 1], p.indices[tri * 3 + 2]};
             if (idx[0] >= n || idx[1] >= n || idx[2] >= n) continue;
-            text3d::MeshVertex v[3];
+            text3d::MeshVertex v[3] = {base, base, base};
             bool ok = true;
             for (int k = 0; k < 3; ++k) {
                 v[k].pos = p.positions[idx[k]] * scale + offset;
@@ -355,22 +389,53 @@ void build_parts(const ModelFile& file, const Object& object, text3d::TextMesh& 
                 const float l = text3d::length(nrm);
                 nrm = (l > 0.0f && std::isfinite(l)) ? nrm * (1.0f / l) : w * (1.0f / wl);
                 v[k].normal = nrm;
-                v[k].face = face;
+                v[k].rest = v[k].pos;
+                if (!any) {
+                    lo = hi = v[k].pos;
+                    any = true;
+                }
+                lo = {std::min(lo.x, v[k].pos.x), std::min(lo.y, v[k].pos.y), std::min(lo.z, v[k].pos.z)};
+                hi = {std::max(hi.x, v[k].pos.x), std::max(hi.y, v[k].pos.y), std::max(hi.z, v[k].pos.z)};
             }
-            g.walls.push_back(v[0]);
-            g.walls.push_back(v[1]);
-            g.walls.push_back(v[2]);
+            walls.push_back(v[0]);
+            walls.push_back(v[1]);
+            walls.push_back(v[2]);
             if (two_sided) {
                 // 裏の面: 頂点の順を逆にし、法線を反対へ
                 for (const int k : {0, 2, 1}) {
                     text3d::MeshVertex r = v[k];
                     r.normal = -r.normal;
-                    g.walls.push_back(r);
+                    walls.push_back(r);
                 }
             }
         }
+        out[bi].center = (lo + hi) * 0.5f;
+        out_bounds[bi] = {lo, hi};
+        out_any[bi] = any ? 1 : 0;
+    };
+    if (blocks.size() > 1) {
+        text3d::parallel_for(blocks.size(), build);
+    } else if (!blocks.empty()) {
+        build(0);
     }
-    if (!g.walls.empty()) mesh.glyphs.push_back(std::move(g));
+    bool any = false;
+    text3d::Bounds all{};
+    std::size_t tris = 0;
+    for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
+        if (!out_any[bi]) continue;
+        const text3d::Bounds& bb = out_bounds[bi];
+        if (!any) {
+            all = bb;
+            any = true;
+        }
+        all.min = {std::min(all.min.x, bb.min.x), std::min(all.min.y, bb.min.y), std::min(all.min.z, bb.min.z)};
+        all.max = {std::max(all.max.x, bb.max.x), std::max(all.max.y, bb.max.y), std::max(all.max.z, bb.max.z)};
+        tris += out[bi].walls.size() / 3;
+        mesh.glyphs.push_back(std::move(out[bi]));
+    }
+    mesh.bounds = all;
+    mesh.letters_bounds = all;
+    mesh.triangle_count = tris;
 }
 
 void append_float(std::string& k, float v) {
@@ -380,6 +445,18 @@ void append_float(std::string& k, float v) {
 }
 
 }  // namespace
+
+float model_draw_scale(const Object& object) {
+    if (object.type != ObjectType::Model || model_format_of(object.model.file.path) == ModelFormat::Svg) return 1.0f;
+    const ModelProps& mp = object.model;
+    const float s = mp.fit ? finite_or(mp.size, kModelBaseSize) / kModelBaseSize : finite_or(mp.units, kModelBaseUnits) / kModelBaseUnits;
+    return std::max(s, 1e-6f);  // 0 にすると行列が戻せなくなるので、ごく小さくする
+}
+
+text3d::Bounds model_draw_bounds(const Object& object, const text3d::Bounds& mesh_bounds) {
+    const float s = model_draw_scale(object);
+    return {mesh_bounds.min * s, mesh_bounds.max * s};
+}
 
 text3d::TextMesh build_model_mesh(const ModelFile& file, const Object& object, bool draft) {
     text3d::TextMesh mesh;
@@ -396,16 +473,24 @@ text3d::TextMesh build_model_mesh(const ModelFile& file, const Object& object, b
             offset = {-(b.min.x + b.max.x) * 0.5f * scale, -(b.min.y + b.max.y) * 0.5f * scale};
         }
         detail::build_svg_mesh(file, object, draft, scale, offset, mesh);
+        finish_mesh(mesh);
     } else {
-        build_parts(file, object, mesh);
+        build_parts(file, object, mesh);  // 外接直方体なども付ける
     }
-    finish_mesh(mesh);
     return mesh;
 }
 
+namespace {
+// 代わりの箱の形の大きさ (model_draw_scale を掛けると、合わせるなら「大きさ」、合わせないなら 200)
+float missing_box_size(const Object& object) {
+    const float shown = object.model.fit ? std::max(finite_or(object.model.size, 200.0f), 1.0f) : 200.0f;
+    return shown / model_draw_scale(object);
+}
+}  // namespace
+
 text3d::TextMesh build_missing_model_mesh(const Object& object) {
     BasicShape box;
-    const float s = object.model.fit ? std::max(finite_or(object.model.size, 200.0f), 1.0f) : 200.0f;
+    const float s = missing_box_size(object);
     box.size = {s, s, s};
     return build_basic_shape_mesh(box);
 }
@@ -415,16 +500,17 @@ std::string model_shape_key(const Object& object, const std::optional<FileStamp>
     std::string k = "model|";
     if (!stamp) {
         k += "missing|";
-        append_float(k, mp.fit ? mp.size : 200.0f);
+        append_float(k, missing_box_size(object));
         return k;
     }
     k += draft ? "D|" : "F|";
     k += stamp->path;
     k += '|' + std::to_string(stamp->time) + '|' + std::to_string(stamp->size) + '|';
     k += mp.fit ? "fit|" : "raw|";
-    append_float(k, mp.fit ? mp.size : mp.units);
+    const bool svg = model_format_of(stamp->path) == ModelFormat::Svg;
+    if (svg) append_float(k, mp.fit ? mp.size : mp.units);  // glTF・OBJ の大きさは描くときに掛ける (model_draw_scale)
     k += mp.double_sided ? "2|" : "1|";
-    if (model_format_of(stamp->path) == ModelFormat::Svg) {
+    if (svg) {
         append_float(k, mp.depth);
         const Bevel& b = object.bevel;
         k += std::to_string(static_cast<int>(b.profile)) + '|' + std::to_string(static_cast<int>(b.sides)) + '|';

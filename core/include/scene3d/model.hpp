@@ -122,10 +122,21 @@ private:
     int loads_ = 0;
 };
 
-// モデルの形を作る (オブジェクトの model の値で大きさ・両面・SVG の奥行きとベベルを決める)。
+// glTF・OBJ の形は「大きさ」「1 単位」を焼き込まない基準の大きさで作り、描くときに model_draw_scale を掛ける
+// (大きな形でも、大きさを変えたときに作り直さない)。基準 = 大きさを合わせるなら一番長い辺が kModelBaseSize、
+// 合わせないならファイルの 1 単位が kModelBaseUnits px。SVG は奥行き・ベベルが px なので、今まで通り形に焼き込む (1 倍)
+inline constexpr float kModelBaseSize = 400.0f;
+inline constexpr float kModelBaseUnits = 100.0f;
+// 形に掛ける倍率 (モデル以外・SVG は 1)。形の頂点・外接直方体はこれを掛けたものが見た目の大きさ
+float model_draw_scale(const Object& object);
+// 形の外接直方体 (形の座標) → オブジェクトの座標 (model_draw_scale を掛ける)
+text3d::Bounds model_draw_bounds(const Object& object, const text3d::Bounds& mesh_bounds);
+
+// モデルの形を作る (オブジェクトの model の値で両面・SVG の大きさ・奥行き・ベベルを決める)。
 // 質感の番号は頂点の面 (model_material_face) に入れる。draft: SVG を粗い形で作る (ドラッグ中)
 text3d::TextMesh build_model_mesh(const ModelFile& file, const Object& object, bool draft = false);
-// ファイルが無い・読めないときの代わりの箱 (大きさを合わせるなら「大きさ」、でなければ 200 の立方体)
+// ファイルが無い・読めないときの代わりの箱 (大きさを合わせるなら「大きさ」、でなければ 200 の立方体。
+// model_draw_scale を掛けたときにこの大きさになる)
 text3d::TextMesh build_missing_model_mesh(const Object& object);
 // 形の鍵 (ファイルの値と、形に効くオブジェクトの値)。stamp が空なら「無い」ときの鍵
 std::string model_shape_key(const Object& object, const std::optional<FileStamp>& stamp, bool draft = false);

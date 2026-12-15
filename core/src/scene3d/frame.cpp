@@ -266,7 +266,14 @@ std::vector<FrameObject> frame_objects(const Scene& scene) {
     std::vector<FrameObject> out;
     for (const Object& o : scene.objects) {
         if (!has_shape(o) || !is_visible(scene, o)) continue;
-        out.push_back({&o, world_matrix(scene, o), object_materials(scene, o)});
+        text3d::Mat4 world = world_matrix(scene, o);
+        // glTF・OBJ の形は基準の大きさで作ってあるので、見た目の大きさを掛ける (形の座標 → オブジェクトの座標)
+        if (const float s = model_draw_scale(o); s != 1.0f) {
+            for (int r = 0; r < 4; ++r) {
+                for (int c = 0; c < 3; ++c) world.m[r][c] *= s;
+            }
+        }
+        out.push_back({&o, world, object_materials(scene, o)});
     }
     return out;
 }

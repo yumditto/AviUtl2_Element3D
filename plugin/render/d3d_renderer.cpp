@@ -19,6 +19,8 @@
 #include "text3d/bloom.hpp"
 #include "text3d/supersample.hpp"
 #include "text3d/half.hpp"
+#include "text3d/parallel.hpp"
+#include "text3d/text_mesh.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -466,15 +468,53 @@ GpuVertex to_gpu(const MeshVertex& v) {
 
 }  // namespace
 
-std::vector<GpuVertex> to_gpu_vertices(const TriangleList& tris) {
-    std::vector<GpuVertex> out;
+GpuVertices to_gpu_vertices(const TriangleList& tris) {
+    GpuVertices out;
     out.reserve(tris.size());
     for (const MeshVertex& v : tris) out.push_back(to_gpu(v));
     return out;
 }
 
-std::vector<GpuVertex> to_gpu_vertices(const AnimatedTextMesh& mesh, std::vector<TranslucentRange>& ranges) {
-    std::vector<GpuVertex> out = to_gpu_vertices(mesh.triangles);
+GpuVertices to_gpu_vertices(const TextMesh& mesh) {
+    // 仕事 = 三角形の並びの一部 (src から count 個を out[dst] へ)。並びは concat_triangles と同じ
+    struct Piece {
+        const MeshVertex* src;
+        std::size_t count;
+        std::size_t dst;
+    };
+    constexpr std::size_t kPiece = std::size_t{1} << 16;
+    std::vector<Piece> pieces;
+    std::size_t total = 0;
+    const auto add = [&](const TriangleList& list) {
+        for (std::size_t i = 0; i < list.size(); i += kPiece) {
+            const std::size_t n = std::min(kPiece, list.size() - i);
+            pieces.push_back({list.data() + i, n, total});
+            total += n;
+        }
+    };
+    for (const auto& g : mesh.glyphs) {
+        add(g.walls);
+        add(g.caps);
+    }
+    for (const auto& g : mesh.borders) {
+        add(g.walls);
+        add(g.caps);
+    }
+    GpuVertices out(total);
+    const auto fill = [&](std::size_t i) {
+        const Piece& p = pieces[i];
+        for (std::size_t k = 0; k < p.count; ++k) out[p.dst + k] = to_gpu(p.src[k]);
+    };
+    if (pieces.size() > 1) {
+        text3d::parallel_for(pieces.size(), fill);
+    } else if (!pieces.empty()) {
+        fill(0);
+    }
+    return out;
+}
+
+GpuVertices to_gpu_vertices(const AnimatedTextMesh& mesh, std::vector<TranslucentRange>& ranges) {
+    GpuVertices out = to_gpu_vertices(mesh.triangles);
     ranges.clear();
     ranges.reserve(mesh.translucent.size());
     for (const TranslucentGlyph& g : mesh.translucent) {
@@ -488,8 +528,8 @@ std::vector<GpuVertex> to_gpu_vertices(const AnimatedTextMesh& mesh, std::vector
     return out;
 }
 
-std::vector<GpuVertex> quads_to_gpu_vertices(const QuadList& quads) {
-    std::vector<GpuVertex> out;
+GpuVertices quads_to_gpu_vertices(const QuadList& quads) {
+    GpuVertices out;
     out.reserve(quads.size() / 4 * 6);
     for (size_t i = 0; i + 3 < quads.size(); i += 4) {
         for (size_t k : {0u, 1u, 2u, 0u, 2u, 3u}) out.push_back(to_gpu(quads[i + k]));

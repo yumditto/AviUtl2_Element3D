@@ -64,7 +64,7 @@ text3d::MeshMaterials object_materials(const Scene& scene, const Object& object)
 
 struct FrameObject {
     const Object* object = nullptr;  // scene の中を指す
-    text3d::Mat4 world;
+    text3d::Mat4 world;  // 形の座標 → ワールド (world_matrix に、モデルの見た目の大きさ model_draw_scale を掛けたもの)
     text3d::MeshMaterials materials;
 };
 
