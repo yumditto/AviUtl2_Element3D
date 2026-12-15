@@ -4,28 +4,29 @@
 
 namespace scene3d {
 
-void History::commit(const Scene& before) {
+void History::commit(const Scene& before, HostState host) {
     if (limit_ == 0) return;
-    past_.push_back(before);
+    past_.push_back({before, std::move(host)});
     while (past_.size() > limit_) past_.pop_front();
     future_.clear();
 }
 
-bool History::undo(Scene& current) {
-    if (past_.empty()) return false;
-    future_.push_back(std::move(current));
-    current = std::move(past_.back());
-    past_.pop_back();
+namespace {
+template <class Stack>
+bool step(Stack& from, Stack& to, Scene& current, HostState* host) {
+    if (from.empty()) return false;
+    // 操作のシーンの外の値は、戻す・やり直すの両方で使うので一緒に移す
+    if (host) *host = from.back().host;
+    to.push_back({std::move(current), std::move(from.back().host)});
+    current = std::move(from.back().scene);
+    from.pop_back();
     return true;
 }
+}  // namespace
 
-bool History::redo(Scene& current) {
-    if (future_.empty()) return false;
-    past_.push_back(std::move(current));
-    current = std::move(future_.back());
-    future_.pop_back();
-    return true;
-}
+bool History::undo(Scene& current, HostState* host) { return step(past_, future_, current, host); }
+
+bool History::redo(Scene& current, HostState* host) { return step(future_, past_, current, host); }
 
 void History::clear() {
     past_.clear();

@@ -4,6 +4,7 @@
 #include <map>
 #include <set>
 
+#include "scene3d/hierarchy.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/text_look.hpp"
 
@@ -212,18 +213,23 @@ std::string duplicate_object(Scene& scene, std::string_view id_view) {
     if (!src || src->id == kTextObjectId) return {};
     const std::string parent = src->parent;
     const std::string name = src->name;
-    const std::string ids[1] = {src->id};
+    // 子孫も一緒に (グループの中身)。コピーの並びはシーンの順なので、元が何番目かを覚えておく
+    const std::string root[1] = {src->id};
+    std::vector<std::string> ids = with_descendants(scene, root);
+    std::erase(ids, std::string(kTextObjectId));  // ダイアログの文字は 1 つだけ (コピーに入らない)
+    const std::size_t root_at = static_cast<std::size_t>(std::find(ids.begin(), ids.end(), id) - ids.begin());
     const std::vector<std::string> added = paste_objects(scene, copy_objects(scene, ids));
-    if (added.empty()) return {};
+    if (root_at >= added.size()) return {};
+    const std::string copy_id = added[root_at];
     // 元のすぐ後ろへ。親は元と同じ
-    auto it = std::find_if(scene.objects.begin(), scene.objects.end(), [&](const Object& o) { return o.id == added[0]; });
+    auto it = std::find_if(scene.objects.begin(), scene.objects.end(), [&](const Object& o) { return o.id == copy_id; });
     Object moved = std::move(*it);
     scene.objects.erase(it);
     moved.parent = parent;
     moved.name = name + " のコピー";
     const auto at = std::find_if(scene.objects.begin(), scene.objects.end(), [&](const Object& o) { return o.id == id; });
     scene.objects.insert(at == scene.objects.end() ? at : std::next(at), std::move(moved));
-    return added[0];
+    return copy_id;
 }
 
 }  // namespace scene3d

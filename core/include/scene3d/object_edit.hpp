@@ -26,7 +26,7 @@ Material* shape_material(Scene& scene, Object& object);
 // 図形の質感の種類を変える (色はカラーメタルのときだけ使う。sRGB ではなくリニア)
 void set_shape_material(Scene& scene, Object& object, text3d::MaterialPreset preset, Vec3 color);
 
-// オブジェクトを複製して元のすぐ後ろに置く (質感とキーも)。ダイアログの文字 (_text) は複製できない (空を返す)
+// オブジェクトを複製して元のすぐ後ろに置く (質感とキーも。子孫 (グループの中身) も一緒に)。ダイアログの文字 (_text) は複製できない (空を返す)
 std::string duplicate_object(Scene& scene, std::string_view id);
 
 // オブジェクトを消す (キー・コントロールの結び付けも)。使う物が無くなった質感 (とそのキー) も消す。
