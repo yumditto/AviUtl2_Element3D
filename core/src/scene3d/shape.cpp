@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <unordered_set>
 
 #include "text3d/bevel.hpp"
 
@@ -233,7 +234,14 @@ std::shared_ptr<const BuiltShape> ShapeBuilder::get(const Object& object, ShapeQ
     if (object.type == ObjectType::Shape) {
         // 基本図形: 1ms 未満で作れるので、粗い形は作らず共有の作り置きも使わない
         Slot& slot = entries_[object.id].slots[0];
+        const BasicShape& b = object.shape;
+        if (slot.shape && slot.basic.kind == b.kind && slot.basic.size.x == b.size.x && slot.basic.size.y == b.size.y &&
+            slot.basic.size.z == b.size.z && slot.basic.segments == b.segments && slot.basic.rings == b.rings &&
+            slot.basic.roundness == b.roundness && slot.basic.round_segments == b.round_segments) {
+            return slot.shape;
+        }
         std::string key = basic_shape_key(object.shape);
+        slot.basic = object.shape;
         if (slot.shape && slot.key == key) return slot.shape;
         const auto t0 = std::chrono::steady_clock::now();
         auto shape = std::make_shared<BuiltShape>();
@@ -365,12 +373,14 @@ std::shared_ptr<const BuiltShape> ShapeBuilder::last(const std::string& object_i
 }
 
 void ShapeBuilder::prune(const Scene& scene) {
+    // 形のあるオブジェクトの id の表で調べる (作り置きごとに全部を調べると数の 2 乗。S4-8)
+    std::unordered_set<std::string_view> alive;
+    alive.reserve(scene.objects.size());
+    for (const Object& o : scene.objects) {
+        if (has_shape(o)) alive.insert(o.id);
+    }
     for (auto it = entries_.begin(); it != entries_.end();) {
-        const bool alive = std::any_of(scene.objects.begin(), scene.objects.end(),
-                                       [&](const Object& o) {
-                                           return o.id == it->first && has_shape(o);
-                                       });
-        it = alive ? std::next(it) : entries_.erase(it);
+        it = alive.count(it->first) ? std::next(it) : entries_.erase(it);
     }
 }
 

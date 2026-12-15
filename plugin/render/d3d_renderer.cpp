@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <cstdio>
 #include <cstring>
 #include <iterator>
@@ -476,6 +477,12 @@ GpuVertices to_gpu_vertices(const TriangleList& tris) {
 }
 
 GpuVertices to_gpu_vertices(const TextMesh& mesh) {
+    // 頂点を共有する形 (読み込んだモデル) は、3 頂点ずつに広げてから直す (番号で描かないとき用)
+    const auto indexed = [](const ExtrudedGlyph& g) { return !g.indices.empty(); };
+    if (std::any_of(mesh.glyphs.begin(), mesh.glyphs.end(), indexed) ||
+        std::any_of(mesh.borders.begin(), mesh.borders.end(), indexed)) {
+        return to_gpu_vertices(concat_triangles(mesh));
+    }
     // 仕事 = 三角形の並びの一部 (src から count 個を out[dst] へ)。並びは concat_triangles と同じ
     struct Piece {
         const MeshVertex* src;
@@ -508,6 +515,59 @@ GpuVertices to_gpu_vertices(const TextMesh& mesh) {
     if (pieces.size() > 1) {
         text3d::parallel_for(pieces.size(), fill);
     } else if (!pieces.empty()) {
+        fill(0);
+    }
+    return out;
+}
+
+GpuVertices to_gpu_vertices(const TextMesh& mesh, std::vector<std::uint32_t>& indices) {
+    indices.clear();
+    const auto indexed = [](const ExtrudedGlyph& g) { return !g.indices.empty(); };
+    if (std::none_of(mesh.glyphs.begin(), mesh.glyphs.end(), indexed) &&
+        std::none_of(mesh.borders.begin(), mesh.borders.end(), indexed)) {
+        return to_gpu_vertices(mesh);  // 頂点を共有する形が無い: 今まで通り 3 頂点ずつ
+    }
+    // 形ごと (文字 → 縁取り) に、頂点 (walls → caps) の置き場所と番号の置き場所を決める
+    struct Part {
+        const ExtrudedGlyph* g;
+        std::size_t vertex_at;  // walls の先頭の頂点の番号 (caps はその後ろ)
+        std::size_t index_at;
+    };
+    std::vector<Part> parts;
+    std::size_t vertices = 0, index_total = 0;
+    const auto add = [&](const ExtrudedGlyph& g) {
+        parts.push_back({&g, vertices, index_total});
+        vertices += g.walls.size() + g.caps.size();
+        index_total += (g.indices.empty() ? g.walls.size() : g.indices.size() / 3 * 3) + g.caps.size();
+    };
+    for (const auto& g : mesh.glyphs) add(g);
+    for (const auto& g : mesh.borders) add(g);
+    if (vertices > std::numeric_limits<std::uint32_t>::max()) {
+        return to_gpu_vertices(mesh);  // 32 ビットの番号に収まらない (実際には無い)
+    }
+    GpuVertices out(vertices);
+    indices.resize(index_total);
+    const auto fill = [&](std::size_t i) {
+        const Part& p = parts[i];
+        const ExtrudedGlyph& g = *p.g;
+        GpuVertex* dst = out.data() + p.vertex_at;
+        for (const MeshVertex& v : g.walls) *dst++ = to_gpu(v);
+        for (const MeshVertex& v : g.caps) *dst++ = to_gpu(v);
+        std::uint32_t* ind = indices.data() + p.index_at;
+        const auto base = static_cast<std::uint32_t>(p.vertex_at);
+        if (g.indices.empty()) {
+            for (std::size_t k = 0; k < g.walls.size(); ++k) *ind++ = base + static_cast<std::uint32_t>(k);
+        } else {
+            const std::size_t n = g.indices.size() / 3 * 3;
+            const auto walls = static_cast<std::uint32_t>(g.walls.size());
+            for (std::size_t k = 0; k < n; ++k) *ind++ = base + std::min(g.indices[k], walls == 0 ? 0u : walls - 1u);
+        }
+        const auto caps_base = base + static_cast<std::uint32_t>(g.walls.size());
+        for (std::size_t k = 0; k < g.caps.size(); ++k) *ind++ = caps_base + static_cast<std::uint32_t>(k);
+    };
+    if (parts.size() > 1) {
+        text3d::parallel_for(parts.size(), fill);
+    } else if (!parts.empty()) {
         fill(0);
     }
     return out;
@@ -560,9 +620,7 @@ std::shared_ptr<const EnvMips> environment_from_image(const EnvImage& image) {
 
 void Renderer::reset() { *this = Renderer{}; }
 
-void Renderer::forget(const void* cache_key) {
-    std::erase_if(meshes_, [cache_key](const MeshBuffer& m) { return m.key == cache_key; });
-}
+void Renderer::forget(const void* cache_key) { meshes_.erase(cache_key); }
 
 void warm_up_shaders() { shader_blobs_future(); }
 
@@ -860,17 +918,14 @@ bool Renderer::ensure_targets(UINT width, UINT height, int msaa, RenderReport& r
     return true;
 }
 
-ID3D11Buffer* Renderer::vertex_buffer(const DrawItem& item, RenderReport& report) {
-    auto it = std::find_if(meshes_.begin(), meshes_.end(), [&](const MeshBuffer& m) { return m.key == item.cache_key; });
-    if (it == meshes_.end()) {
-        meshes_.push_back({item.cache_key, 0, nullptr, 0});
-        it = std::prev(meshes_.end());
-    } else if (it->vb && it->version == item.version) {
-        return it->vb.Get();
-    }
-    it->vb.Reset();
-    it->count = 0;
-    it->version = item.version;
+const Renderer::MeshBuffer* Renderer::vertex_buffer(const DrawItem& item, RenderReport& report) {
+    MeshBuffer& mb = meshes_[item.cache_key];
+    if (mb.vb && mb.version == item.version) return &mb;
+    mb.vb.Reset();
+    mb.ib.Reset();
+    mb.count = 0;
+    mb.index_count = 0;
+    mb.version = item.version;
     if (item.vertices->empty()) return nullptr;
 
     D3D11_BUFFER_DESC bd{};
@@ -879,13 +934,45 @@ ID3D11Buffer* Renderer::vertex_buffer(const DrawItem& item, RenderReport& report
     bd.ByteWidth = static_cast<UINT>(item.vertices->size() * sizeof(GpuVertex));
     D3D11_SUBRESOURCE_DATA init{};
     init.pSysMem = item.vertices->data();
-    const HRESULT hr = device_->CreateBuffer(&bd, &init, &it->vb);
+    HRESULT hr = device_->CreateBuffer(&bd, &init, &mb.vb);
     if (FAILED(hr)) {
         report.error = hr_text(L"頂点バッファの作成に失敗", hr);
+        mb.vb.Reset();
         return nullptr;
     }
-    it->count = static_cast<UINT>(item.vertices->size());
-    return it->vb.Get();
+    if (item.indices && !item.indices->empty()) {
+        D3D11_BUFFER_DESC ibd{};
+        ibd.Usage = D3D11_USAGE_IMMUTABLE;
+        ibd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+        ibd.ByteWidth = static_cast<UINT>(item.indices->size() * sizeof(std::uint32_t));
+        D3D11_SUBRESOURCE_DATA iinit{};
+        iinit.pSysMem = item.indices->data();
+        hr = device_->CreateBuffer(&ibd, &iinit, &mb.ib);
+        if (FAILED(hr)) {
+            report.error = hr_text(L"番号のバッファの作成に失敗", hr);
+            mb.vb.Reset();
+            mb.ib.Reset();
+            return nullptr;
+        }
+        mb.index_count = static_cast<UINT>(item.indices->size());
+    }
+    mb.count = static_cast<UINT>(item.vertices->size());
+    return &mb;
+}
+
+UINT Renderer::draw_mesh(ID3D11DeviceContext* ctx, const MeshBuffer& mb, UINT count_limit) {
+    ID3D11Buffer* vb = mb.vb.Get();
+    const UINT stride = sizeof(GpuVertex), offset = 0;
+    ctx->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
+    if (mb.ib) {
+        ctx->IASetIndexBuffer(mb.ib.Get(), DXGI_FORMAT_R32_UINT, 0);
+        const UINT n = std::min(count_limit, mb.index_count);
+        if (n > 0) ctx->DrawIndexed(n, 0, 0);
+        return n;
+    }
+    const UINT n = std::min(count_limit, mb.count);
+    if (n > 0) ctx->Draw(n, 0);
+    return n;
 }
 
 bool Renderer::ensure_environment(const EnvMips& env, RenderReport& report) {
@@ -1418,18 +1505,15 @@ void Renderer::draw_shadow_maps(ID3D11DeviceContext* ctx, const std::vector<Draw
         ++report.shadow_slices;
         for (const DrawItem& item : items) {
             if (!item.vertices || ((item.shadow_slices >> si) & 1u) == 0) continue;
-            ID3D11Buffer* vb = vertex_buffer(item, report);
-            if (!vb) continue;
+            const MeshBuffer* mb = vertex_buffer(item, report);
+            if (!mb) continue;
             D3D11_MAPPED_SUBRESOURCE mapped{};
             if (FAILED(ctx->Map(shadow_pass_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) continue;
             float m[16];
             copy_matrix(m, slice.view_proj * item.world);
             std::memcpy(mapped.pData, m, sizeof(m));
             ctx->Unmap(shadow_pass_cb_.Get(), 0);
-            const UINT stride = sizeof(GpuVertex), offset = 0;
-            ctx->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
-            const UINT n = static_cast<UINT>(item.vertices->size());
-            ctx->Draw(n, 0);  // 半透明の文字も影を落とす (薄くはしない)
+            const UINT n = draw_mesh(ctx, *mb, std::numeric_limits<UINT>::max());  // 半透明の文字も影を落とす (薄くはしない)
             report.shadow_triangles += n / 3;
         }
     }
@@ -1514,15 +1598,12 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
     ID3D11SamplerState* scene_smp[3] = {env_sampler_.Get(), shadow_cmp_.Get(), point_clamp_.Get()};
     ctx->PSSetSamplers(0, 3, scene_smp);
 
-    for (const DrawItem& item : items) {
-        if (!item.vertices) continue;
-        ID3D11Buffer* vb = vertex_buffer(item, report);
-        if (!vb) continue;
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        if (FAILED(ctx->Map(scene_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) continue;
-        SceneConstants c{};
-        copy_matrix(c.world_view_proj, params.view_proj * item.world);
-        copy_matrix(c.world, item.world);
+    // 1 フレームで同じ値 (カメラ・ライト・効果・文字の質感の効果) は先に 1 回だけ詰める (S4-8)。
+    // 以前は物ごとに全部を詰め直していたので、物が多いと CPU の時間が物の数 × 約 7.6KB 分かかっていた。
+    // text_base = 文字用、plain_base = 文字でないもの (基本図形・モデル) 用 (文字の質感の効果を当てない)
+    auto text_base = std::make_unique<SceneConstants>();
+    {
+        SceneConstants& c = *text_base;
         c.eye[0] = params.eye.x;
         c.eye[1] = params.eye.y;
         c.eye[2] = params.eye.z;
@@ -1538,17 +1619,6 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         for (std::uint32_t li = 0; li < c.light_count; ++li) {
             c.lights[li] = to_gpu(params.lights[li]);
             if (!shadows || c.lights[li].shadow_first >= slice_count) c.lights[li].shadow_first = -1;
-        }
-        // 影だけのものはいつも影を受ける
-        c.item_flags = (item.receive_shadows || item.shadow_only ? 1u : 0u) | (item.shadow_only ? 2u : 0u);
-        const MeshMaterials& item_materials = item.materials ? *item.materials : params.materials;
-        for (int layer = 0; layer <= kMaxBorderLayers; ++layer) {
-            const FaceMaterials& fm =
-                layer == 0 ? item_materials.text : item_materials.borders[static_cast<size_t>(layer - 1)];
-            c.materials[layer * 4 + 0] = to_gpu(fm.front);
-            c.materials[layer * 4 + 1] = to_gpu(fm.bevel);
-            c.materials[layer * 4 + 2] = to_gpu(fm.side);
-            c.materials[layer * 4 + 3] = to_gpu(fm.back);
         }
         const Vec2 sd = shine_direction(params.shine.angle_deg);
         c.shine_dir[0] = sd.x;
@@ -1666,27 +1736,53 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
                 c.groove_range[l][1] = params.side_z[static_cast<std::size_t>(l)].y;
             }
         }
-        if (!item.text_effects) {
-            // 文字ではないもの (基本図形): 文字の質感の効果 (シャイン・模様・グラデ・虹色・発光・溝・文字ごとの質感) を当てない
-            c.shine_strength = 0.0f;
-            for (GpuPattern& pt : c.patterns) pt.type = 0u;
-            c.grad_count = 0u;
-            for (auto& bi : c.bgrad_info) bi[0] = 0u;
-            for (std::uint32_t& ids : c.letter_ids) ids = 0u;
-            c.iri_strength = 0.0f;
-            c.glow_strength = 0.0f;
-            for (auto& gi : c.groove_info) gi[0] = 0u;
+    }
+    auto plain_base = std::make_unique<SceneConstants>(*text_base);
+    {
+        SceneConstants& c = *plain_base;
+        // 文字ではないもの (基本図形): 文字の質感の効果 (シャイン・模様・グラデ・虹色・発光・溝・文字ごとの質感) を当てない
+        c.shine_strength = 0.0f;
+        for (GpuPattern& pt : c.patterns) pt.type = 0u;
+        c.grad_count = 0u;
+        for (auto& bi : c.bgrad_info) bi[0] = 0u;
+        for (std::uint32_t& ids : c.letter_ids) ids = 0u;
+        c.iri_strength = 0.0f;
+        c.glow_strength = 0.0f;
+        for (auto& gi : c.groove_info) gi[0] = 0u;
+    }
+    auto item_c = std::make_unique<SceneConstants>();
+
+    for (const DrawItem& item : items) {
+        if (!item.vertices) continue;
+        const MeshBuffer* mb = vertex_buffer(item, report);
+        if (!mb) continue;
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(ctx->Map(scene_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) continue;
+        SceneConstants& c = *item_c;
+        c = item.text_effects ? *text_base : *plain_base;
+        copy_matrix(c.world_view_proj, params.view_proj * item.world);
+        copy_matrix(c.world, item.world);
+        // 影だけのものはいつも影を受ける
+        c.item_flags = (item.receive_shadows || item.shadow_only ? 1u : 0u) | (item.shadow_only ? 2u : 0u);
+        const MeshMaterials& item_materials = item.materials ? *item.materials : params.materials;
+        for (int layer = 0; layer <= kMaxBorderLayers; ++layer) {
+            const FaceMaterials& fm =
+                layer == 0 ? item_materials.text : item_materials.borders[static_cast<size_t>(layer - 1)];
+            c.materials[layer * 4 + 0] = to_gpu(fm.front);
+            c.materials[layer * 4 + 1] = to_gpu(fm.bevel);
+            c.materials[layer * 4 + 2] = to_gpu(fm.side);
+            c.materials[layer * 4 + 3] = to_gpu(fm.back);
         }
         std::memcpy(mapped.pData, &c, sizeof(c));
         ctx->Unmap(scene_cb_.Get(), 0);
 
-        const UINT stride = sizeof(GpuVertex), offset = 0;
-        ctx->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
         const UINT count = static_cast<UINT>(item.vertices->size());
-        const bool has_translucent = item.translucent && !item.translucent->empty();
-        const UINT opaque = has_translucent ? std::min(count, item.translucent->front().first) : count;
+        // 半透明の範囲は 3 頂点ずつの並びのときだけ (番号で描く形は持たない)
+        const bool has_translucent = !mb->ib && item.translucent && !item.translucent->empty();
+        const UINT opaque_limit = has_translucent ? std::min(count, item.translucent->front().first)
+                                                  : std::numeric_limits<UINT>::max();
         if (item.blend) ctx->OMSetBlendState(blend_premultiplied_.Get(), nullptr, 0xffffffff);
-        if (opaque > 0) ctx->Draw(opaque, 0);
+        const UINT opaque = draw_mesh(ctx, *mb, opaque_limit);
         if (item.blend) ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
         report.triangles += opaque / 3;
         if (has_translucent) report.triangles += draw_translucent(ctx, item, count, params);
@@ -1759,6 +1855,7 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
 bool Renderer::render(ID3D11Texture2D* target, const std::vector<DrawItem>& items, const FrameParams& params,
                       RenderReport& report) {
     report = RenderReport{};
+    const auto t_start = std::chrono::steady_clock::now();
     if (!target) {
         report.error = L"get_image_texture2d() が null";
         return false;
@@ -1818,6 +1915,8 @@ bool Renderer::render(ID3D11Texture2D* target, const std::vector<DrawItem>& item
     report.state_diff = before.diff(after);
     report.state_unchanged = report.state_diff.empty();
 
+    const auto t_submitted = std::chrono::steady_clock::now();
+    report.submit_ms = std::chrono::duration<double, std::milli>(t_submitted - t_start).count();
     if (ok && params.measure_gpu) {
         // GPU の完了を待つ (最大 500ms)。検証用なので待つ。本番では次のフレームで読むなど待たない形にする
         D3D11_QUERY_DATA_TIMESTAMP_DISJOINT disjoint{};
@@ -1833,6 +1932,7 @@ bool Renderer::render(ID3D11Texture2D* target, const std::vector<DrawItem>& item
             ctx->GetData(q_end_.Get(), &t1, sizeof(t1), 0) == S_OK && t1 >= t0) {
             report.gpu_ms = static_cast<double>(t1 - t0) * 1000.0 / static_cast<double>(disjoint.Frequency);
         }
+        report.wait_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_submitted).count();
     }
     report.ok = ok;
     return ok;

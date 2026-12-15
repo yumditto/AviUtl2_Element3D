@@ -294,20 +294,33 @@ void stamp_rest_positions(TextMesh& mesh) {
     }
 }
 
+std::size_t triangle_count(const ExtrudedGlyph& g) {
+    if (!g.indices.empty()) return g.indices.size() / 3 + g.caps.size() / 3;
+    return (g.walls.size() + g.caps.size()) / 3;
+}
+
+void append_triangles(const ExtrudedGlyph& g, TriangleList& out) {
+    if (g.indices.empty()) {
+        out.insert(out.end(), g.walls.begin(), g.walls.end());
+    } else {
+        const std::size_t n = g.indices.size() / 3 * 3;
+        out.reserve(out.size() + n + g.caps.size());
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::uint32_t k = g.indices[i];
+            out.push_back(k < g.walls.size() ? g.walls[k] : MeshVertex{});
+        }
+    }
+    out.insert(out.end(), g.caps.begin(), g.caps.end());
+}
+
 TriangleList concat_triangles(const TextMesh& mesh) {
     std::size_t n = 0;
-    for (const auto& g : mesh.glyphs) n += g.walls.size() + g.caps.size();
-    for (const auto& g : mesh.borders) n += g.walls.size() + g.caps.size();
+    for (const auto& g : mesh.glyphs) n += triangle_count(g) * 3;
+    for (const auto& g : mesh.borders) n += triangle_count(g) * 3;
     TriangleList out;
     out.reserve(n);
-    for (const auto& g : mesh.glyphs) {
-        out.insert(out.end(), g.walls.begin(), g.walls.end());
-        out.insert(out.end(), g.caps.begin(), g.caps.end());
-    }
-    for (const auto& g : mesh.borders) {
-        out.insert(out.end(), g.walls.begin(), g.walls.end());
-        out.insert(out.end(), g.caps.begin(), g.caps.end());
-    }
+    for (const auto& g : mesh.glyphs) append_triangles(g, out);
+    for (const auto& g : mesh.borders) append_triangles(g, out);
     return out;
 }
 

@@ -155,7 +155,7 @@ text3d::AnimatedTextMesh animate_text(const text3d::TextMesh& mesh, std::u32stri
 
 // シーン (文字以外) にダイアログの文字を入れたシーン。項目 _text の名前・親・表示・ロック・ピボットはシーンのもの。
 // シーンの中の文字のオブジェクトは使わない
-// (空のオブジェクトは親として残す)
-Scene compose_text_scene(const Scene& stage, const TextLook& look);
+// (空のオブジェクトは親として残す)。stage は値で受け取る (evaluate の結果などをそのまま渡せば写さない。S4-8)
+Scene compose_text_scene(Scene stage, const TextLook& look);
 
 }  // namespace scene3d

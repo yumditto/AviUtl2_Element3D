@@ -97,6 +97,46 @@ const Material* find_material(const Scene& scene, std::string_view id) { return 
 const Object* find_object(const Scene& scene, std::string_view id) { return find_by_id(scene.objects, id); }
 const Camera* find_camera(const Scene& scene, std::string_view id) { return find_by_id(scene.cameras, id); }
 
+Scene copy_without_animation(const Scene& scene) {
+    Scene out;
+    out.settings = scene.settings;
+    out.materials = scene.materials;
+    out.objects = scene.objects;
+    out.cameras = scene.cameras;
+    out.active_camera = scene.active_camera;
+    out.environment = scene.environment;
+    out.effects = scene.effects;
+    out.render = scene.render;
+    // animation は写さない
+    out.controls = scene.controls;
+    out.text_animators = scene.text_animators;
+    out.next_id = scene.next_id;
+    return out;
+}
+
+SceneIds::SceneIds(const Scene& scene) {
+    const auto fill = [](Map& m, const auto& list) {
+        m.reserve(list.size());
+        for (std::size_t i = 0; i < list.size(); ++i) m.emplace(std::string_view(list[i].id), i);  // 先のものを残す
+    };
+    fill(objects_, scene.objects);
+    fill(materials_, scene.materials);
+    fill(cameras_, scene.cameras);
+    fill(animators_, scene.text_animators);
+}
+
+const Object* find_object(const Scene& scene, std::string_view id, const SceneIds* ids) {
+    if (!ids) return find_object(scene, id);
+    const std::size_t i = ids->object(id);
+    return i < scene.objects.size() ? &scene.objects[i] : nullptr;
+}
+
+const Material* find_material(const Scene& scene, std::string_view id, const SceneIds* ids) {
+    if (!ids) return find_material(scene, id);
+    const std::size_t i = ids->material(id);
+    return i < scene.materials.size() ? &scene.materials[i] : nullptr;
+}
+
 const Camera* active_camera(const Scene& scene) {
     if (const Camera* c = find_camera(scene, scene.active_camera)) return c;
     return scene.cameras.empty() ? nullptr : &scene.cameras.front();

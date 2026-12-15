@@ -1,6 +1,8 @@
 #pragma once
 // 3Dテキスト コア: 平面形状の押し出し (前面・背面のキャップ + 側面 + ベベル)
 #include <cstddef>
+#include <cstdint>
+#include <vector>
 
 #include "text3d/bevel.hpp"
 #include "text3d/mesh.hpp"
@@ -28,9 +30,17 @@ struct ExtrudedGlyph {
     Vec3 center;         // 頂点の外接直方体の中心 (並べ替え用)
     // build_text_mesh() が付ける: 入力の文字列での位置 (文字アニメの単位を決めるため)
     std::size_t text_index = 0;
+    // 頂点を共有する形 (S4-8。読み込んだモデルだけ): 空でなければ walls は共有する頂点の並びで、三角形はこの番号 3 つずつ
+    // (caps は空)。大きなモデルで頂点の数とメモリを約 1/3 にする。三角形を順に見るときは triangle_count・append_triangles で
+    std::vector<std::uint32_t> indices;
 
     bool empty() const { return walls.empty() && caps.empty(); }
 };
+
+// 三角形の数 (頂点を共有する形も)
+std::size_t triangle_count(const ExtrudedGlyph& g);
+// 三角形を 3 頂点ずつの並びで out の後ろに足す (walls → caps の順。頂点を共有する形は番号の順に広げる)
+void append_triangles(const ExtrudedGlyph& g, TriangleList& out);
 
 // params.bevel の 2D 部分 (段ごとの輪郭と帯) を作る。文字ごとにキャッシュして extrude() に渡す。
 // ベベルなし・幅 0 のときは空を返す

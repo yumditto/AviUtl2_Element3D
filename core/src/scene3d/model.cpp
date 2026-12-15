@@ -6,6 +6,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <unordered_map>
 
 #include "model_internal.hpp"
@@ -320,6 +321,113 @@ void finish_mesh(text3d::TextMesh& mesh) {
     }
 }
 
+// 三角形 first〜last (番号) を、頂点を共有する形 (ExtrudedGlyph::indices) で作る (S4-8)。
+// ファイルの頂点の番号を塊の中の番号に直し、使う頂点だけを持つ。面積の無い・座標の壊れた三角形は飛ばす (今まで通り)。
+// 法線の壊れた頂点があれば false (呼ぶ側が三角形ごとの形で作る: 面の向きを法線の代わりにするため)
+bool build_indexed(const ModelPart& p, std::size_t first, std::size_t last, float scale, Vec3 offset, bool two_sided,
+                   text3d::FaceId face, Vec3 box_lo, Vec3 box_hi, text3d::ExtrudedGlyph& out, text3d::Bounds& bounds) {
+    const std::size_t n = p.positions.size();
+    // 使う三角形のファイルの頂点の番号 (3 つずつ)
+    std::vector<std::uint32_t> refs;
+    refs.reserve((last - first) * 3);
+    std::uint32_t lo_ref = std::numeric_limits<std::uint32_t>::max(), hi_ref = 0;
+    for (std::size_t tri = first; tri < last; ++tri) {
+        const std::uint32_t idx[3] = {p.indices[tri * 3], p.indices[tri * 3 + 1], p.indices[tri * 3 + 2]};
+        if (idx[0] >= n || idx[1] >= n || idx[2] >= n) continue;
+        Vec3 v[3];
+        bool ok = true;
+        for (int k = 0; k < 3; ++k) {
+            v[k] = p.positions[idx[k]] * scale + offset;
+            ok = ok && finite3(v[k]);
+        }
+        if (!ok) continue;
+        const float wl = text3d::length(text3d::cross(v[2] - v[0], v[1] - v[0]));
+        if (!(wl > 0.0f)) continue;  // 面積の無い三角形
+        for (const std::uint32_t i : idx) {
+            refs.push_back(i);
+            lo_ref = std::min(lo_ref, i);
+            hi_ref = std::max(hi_ref, i);
+        }
+    }
+    if (refs.empty()) return true;  // 描く三角形が無い (indices も空のまま)
+    // ファイルの番号 → 塊の番号。番号の幅が狭ければ表 (速い)、広ければ並べて二分探索
+    constexpr std::uint32_t kNone = std::numeric_limits<std::uint32_t>::max();
+    const std::size_t span = static_cast<std::size_t>(hi_ref - lo_ref) + 1;
+    std::vector<std::uint32_t> local_of;  // 表 (span 個)
+    std::vector<std::uint32_t> sorted;    // 二分探索用 (使う頂点のファイルの番号、小さい順)
+    std::vector<std::uint32_t> order;     // 塊の番号 → ファイルの番号
+    if (span <= refs.size() * 4) {
+        local_of.assign(span, kNone);
+        for (const std::uint32_t r : refs) {
+            std::uint32_t& l = local_of[r - lo_ref];
+            if (l == kNone) {
+                l = static_cast<std::uint32_t>(order.size());
+                order.push_back(r);
+            }
+        }
+    } else {
+        sorted = refs;
+        std::sort(sorted.begin(), sorted.end());
+        sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
+        order = sorted;
+    }
+    const auto local = [&](std::uint32_t r) -> std::uint32_t {
+        if (!local_of.empty()) return local_of[r - lo_ref];
+        return static_cast<std::uint32_t>(std::lower_bound(sorted.begin(), sorted.end(), r) - sorted.begin());
+    };
+    // 頂点 (法線が壊れていたら三角形ごとの形にまかせる)
+    const std::size_t count = order.size();
+    text3d::TriangleList& verts = out.walls;
+    verts.clear();
+    verts.reserve(two_sided ? count * 2 : count);
+    text3d::MeshVertex base;
+    base.face = face;
+    base.glyph_lo_x = box_lo.x;
+    base.glyph_lo_y = box_lo.y;
+    base.glyph_hi_x = box_hi.x;
+    base.glyph_hi_y = box_hi.y;
+    base.letter = text3d::kNoLetter;  // 文字ではない (文字ごとの質感を当てない)
+    Vec3 lo{}, hi{};
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::uint32_t r = order[i];
+        const Vec3 nrm = p.normals[r];
+        const float l = text3d::length(nrm);
+        if (!(l > 0.0f) || !std::isfinite(l)) {
+            verts.clear();
+            return false;
+        }
+        text3d::MeshVertex v = base;
+        v.pos = p.positions[r] * scale + offset;
+        v.normal = nrm * (1.0f / l);
+        v.rest = v.pos;
+        if (i == 0) lo = hi = v.pos;
+        lo = {std::min(lo.x, v.pos.x), std::min(lo.y, v.pos.y), std::min(lo.z, v.pos.z)};
+        hi = {std::max(hi.x, v.pos.x), std::max(hi.y, v.pos.y), std::max(hi.z, v.pos.z)};
+        verts.push_back(v);
+    }
+    std::vector<std::uint32_t>& indices = out.indices;
+    indices.reserve(two_sided ? refs.size() * 2 : refs.size());
+    for (const std::uint32_t r : refs) indices.push_back(local(r));
+    if (two_sided) {
+        // 裏の面: 法線を反対にした頂点を後ろに足し、頂点の順を逆にする
+        for (std::size_t i = 0; i < count; ++i) {
+            text3d::MeshVertex v = verts[i];
+            v.normal = -v.normal;
+            verts.push_back(v);
+        }
+        const auto c = static_cast<std::uint32_t>(count);
+        const std::size_t front = indices.size();
+        for (std::size_t t = 0; t + 2 < front; t += 3) {
+            indices.push_back(indices[t] + c);
+            indices.push_back(indices[t + 2] + c);
+            indices.push_back(indices[t + 1] + c);
+        }
+    }
+    out.center = (lo + hi) * 0.5f;
+    bounds = {lo, hi};
+    return true;
+}
+
 // glTF・OBJ: 基準の大きさ (kModelBaseSize・kModelBaseUnits) で作る。見た目の大きさは model_draw_scale。
 // 大きなモデルのため、三角形を塊 (kTrisPerBlock 枚) に分けて CPU のコアで並べて作り、塊ごとに 1 つの ExtrudedGlyph にする
 // (つなげ直す写しを作らない)。頂点の rest・文字の外接矩形・letter もここで付ける (finish_mesh は通さない)
@@ -360,6 +468,12 @@ void build_parts(const ModelFile& file, const Object& object, text3d::TextMesh& 
             mp.double_sided || (p.material < file.materials.size() && file.materials[p.material].double_sided);
         const std::size_t n = p.positions.size();
         const bool has_normals = p.normals.size() == n;
+        // 頂点を共有する形で作れればそれ (S4-8。頂点の数とメモリが約 1/3)。法線の無い・壊れた頂点がある塊は今まで通り
+        if (has_normals && build_indexed(p, blk.first, blk.last, scale, offset, two_sided, face, box_lo, box_hi, out[bi],
+                                         out_bounds[bi])) {
+            out_any[bi] = out[bi].indices.empty() ? 0 : 1;
+            return;
+        }
         text3d::TriangleList& walls = out[bi].walls;
         walls.reserve((blk.last - blk.first) * (two_sided ? 6 : 3));
         Vec3 lo{}, hi{};
@@ -430,7 +544,7 @@ void build_parts(const ModelFile& file, const Object& object, text3d::TextMesh& 
         }
         all.min = {std::min(all.min.x, bb.min.x), std::min(all.min.y, bb.min.y), std::min(all.min.z, bb.min.z)};
         all.max = {std::max(all.max.x, bb.max.x), std::max(all.max.y, bb.max.y), std::max(all.max.z, bb.max.z)};
-        tris += out[bi].walls.size() / 3;
+        tris += text3d::triangle_count(out[bi]);
         mesh.glyphs.push_back(std::move(out[bi]));
     }
     mesh.bounds = all;

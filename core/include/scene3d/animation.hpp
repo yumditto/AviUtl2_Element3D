@@ -42,6 +42,8 @@ struct PropertyRef {
 
 // 無いプロパティなら dims == 0
 PropertyRef find_property(Scene& scene, std::string_view target);
+// ids (scene と同じ並びの表) で探す版。null なら上と同じ
+PropertyRef find_property(Scene& scene, std::string_view target, const SceneIds* ids);
 PropertyInfo property_info(const Scene& scene, std::string_view target);
 // シーンにある動かせるプロパティの target をすべて (環境・効果・カメラ・ライト・質感・オブジェクトの順)
 std::vector<std::string> list_properties(const Scene& scene);
@@ -82,6 +84,9 @@ struct EvaluateReport {
 // controls[i] は base.controls[i] の値 (足りなければ既定値)。値は min〜max に収める。
 // コントロールはキーフレームの後に当てはめる (同じプロパティならコントロールが勝つ)
 Scene evaluate(const Scene& base, double time, std::span<const float> controls = {}, EvaluateReport* report = nullptr);
+// 描くための evaluate (S4-8): 値は evaluate と同じだが、結果に animation (キー) を写さない (copy_without_animation)。
+// 本体の 1 フレームの描画で使う。キーの多いシーンで、毎フレーム全部のキーを写すのを避ける
+Scene evaluate_frame(const Scene& base, double time, std::span<const float> controls = {}, EvaluateReport* report = nullptr);
 
 //---------------------------------------------------------------------
 //	本体の時間 → シーン時間
