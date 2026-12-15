@@ -8,6 +8,7 @@
 
 #include "scene3d/animation.hpp"
 #include "scene3d/hierarchy.hpp"
+#include "scene3d/light.hpp"
 
 namespace scene3d {
 
@@ -16,7 +17,7 @@ namespace {
 //---------------------------------------------------------------------
 //	enum の名前 (シーンファイルに書く名前。並びは enum と同じ)
 //---------------------------------------------------------------------
-constexpr std::array<std::string_view, 3> kObjectTypeNames = {"empty", "text", "shape"};
+constexpr std::array<std::string_view, 4> kObjectTypeNames = {"empty", "text", "shape", "light"};
 constexpr std::array<std::string_view, kBasicShapeKindCount> kShapeKindNames = {"box", "sphere", "cylinder", "cone", "plane", "torus"};
 constexpr std::array<std::string_view, 3> kAlignNames = {"left", "center", "right"};
 constexpr std::array<std::string_view, 8> kBevelNames = {"flat", "round", "concave", "step", "double", "ogee", "groove", "bead"};
@@ -27,7 +28,9 @@ constexpr std::array<std::string_view, 13> kMaterialPresetNames = {
 constexpr std::array<std::string_view, 3> kBevelSidesNames = {"none", "front", "both"};
 constexpr std::array<std::string_view, 3> kBevelQualityNames = {"standard", "high", "highest"};
 constexpr std::array<std::string_view, 3> kJoinNames = {"round", "miter", "square"};
-constexpr std::array<std::string_view, 3> kLightNames = {"directional", "point", "spot"};
+constexpr std::array<std::string_view, kLightTypeCount> kLightNames = {"directional", "point", "spot", "area", "ambient"};
+constexpr std::array<std::string_view, kLightFalloffCount> kFalloffNames = {"none", "smooth", "inverseSquare"};
+constexpr std::array<std::string_view, 2> kAreaShapeNames = {"rectangle", "disc"};
 constexpr std::array<std::string_view, 4> kTextAnimKindNames = {"entrance", "delay", "arc", "wiggle"};
 constexpr std::array<std::string_view, 5> kAnimUnitNames = {"characters", "charactersExcludingSpaces", "words", "lines",
                                                              "whole"};
@@ -253,6 +256,21 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         sr.read("roundness", o.shape.roundness);
         sr.read("round_segments", o.shape.round_segments);
     }
+    if (const json::Value* lv = r.get("light")) {
+        Reader lr(*lv, r.at("light"), w);
+        LightProps& l = o.light;
+        lr.read_enum("type", kLightNames, l.type);
+        lr.read("color", l.color);
+        lr.read("intensity", l.intensity);
+        lr.read("cone", l.cone);
+        lr.read("feather", l.feather);
+        lr.read_enum("area_shape", kAreaShapeNames, l.area_shape);
+        lr.read("width", l.width);
+        lr.read("height", l.height);
+        lr.read_enum("falloff", kFalloffNames, l.falloff);
+        lr.read("radius", l.radius);
+        lr.read("falloff_distance", l.falloff_distance);
+    }
     return o;
 }
 
@@ -272,12 +290,29 @@ Camera read_camera(const json::Value& v, const std::string& path, std::vector<st
     return c;
 }
 
-Light read_light(const json::Value& v, const std::string& path, std::vector<std::string>& w) {
-    Light l;
+// 版 3 以前のライト (lights[] の 1 つ)。読み込み後に migrate_lights でオブジェクトにする
+struct LegacyLight {
+    std::string id;
+    std::string name;
+    LightType type = LightType::Directional;
+    Vec3 color{1.0f, 1.0f, 1.0f};
+    float intensity = 1.0f;
+    Vec3 position{0.0f, -500.0f, -500.0f};
+    Vec3 direction{0.0f, 0.5f, 1.0f};  // 光の進む向き
+    float cone = 30.0f;
+};
+
+LegacyLight read_legacy_light(const json::Value& v, const std::string& path, std::vector<std::string>& w) {
+    LegacyLight l;
     Reader r(v, path, w);
     r.read("id", l.id);
     r.read("name", l.name);
-    r.read_enum("type", kLightNames, l.type);
+    if (const json::Value* t = r.get("type")) {
+        const std::string_view name = t->as_string();
+        if (name == "point") l.type = LightType::Point;
+        else if (name == "spot") l.type = LightType::Spot;
+        else if (name != "directional") r.warn(r.at("type") + " の「" + t->as_string() + "」は知らない種類です (既定のままにします)");
+    }
     r.read("color", l.color);
     r.read("intensity", l.intensity);
     r.read("position", l.position);
@@ -506,7 +541,6 @@ std::uint32_t smallest_free_serial(const Scene& s) {
     for (const auto& x : s.materials) see(x.id);
     for (const auto& x : s.objects) see(x.id);
     for (const auto& x : s.cameras) see(x.id);
-    for (const auto& x : s.lights) see(x.id);
     for (const auto& x : s.controls) see(x.id);
     for (const auto& x : s.text_animators) see(x.id);
     return m + 1;
@@ -542,6 +576,57 @@ void migrate_text_slot(Scene& s) {
     text.id = kTextObjectId;
     text.type = ObjectType::Text;
     s.objects.insert(s.objects.begin(), std::move(text));
+}
+
+// 版 3 以前 → 4。ライトを lights[] からオブジェクト (type light) へ。id はそのままにし、キーとコントロールの
+// 結び付けの名前を直す (color → light.color など)。向き (direction) は回転 (rotation) にする。
+// 版 3 以前は減衰が無かった (描くのは最初の平行光源だけ) ので、減衰はなしにする
+void migrate_lights(Scene& s, const std::vector<LegacyLight>& lights, std::vector<std::string>& w) {
+    for (const LegacyLight& old : lights) {
+        Object o;
+        o.id = old.id;
+        o.name = old.name.empty() ? light_type_label(old.type) : old.name;
+        o.type = ObjectType::Light;
+        o.transform.position = old.position;
+        o.transform.rotation = rotation_toward(old.direction);
+        o.light.type = old.type;
+        o.light.color = old.color;
+        o.light.intensity = old.intensity;
+        o.light.cone = old.cone;
+        o.light.falloff = LightFalloff::None;
+        s.objects.push_back(std::move(o));
+        const std::string prefix = old.id + ".";
+        for (Track& t : s.animation) {
+            if (t.target.rfind(prefix, 0) != 0) continue;
+            const std::string name = t.target.substr(prefix.size());
+            if (name == "color" || name == "intensity" || name == "cone") {
+                t.target = prefix + "light." + name;
+            } else if (name == "direction") {
+                t.target = prefix + "rotation";
+                for (Key& k : t.keys) {
+                    if (k.v.size() != 3) continue;
+                    const Vec3 r = rotation_toward({k.v[0], k.v[1], k.v[2]});
+                    k.v = {r.x, r.y, r.z};
+                }
+            }
+        }
+        for (Control& c : s.controls) {
+            std::erase_if(c.bindings, [&](const ControlBinding& b) {
+                if (b.target.rfind(prefix, 0) != 0) return false;
+                const std::string name = b.target.substr(prefix.size());
+                if (name == "direction") {
+                    w.push_back("コントロール「" + c.name + "」のライトの向きへの結び付けは、回転に直せないので外しました");
+                    return true;
+                }
+                return false;
+            });
+            for (ControlBinding& b : c.bindings) {
+                if (b.target.rfind(prefix, 0) != 0) continue;
+                const std::string name = b.target.substr(prefix.size());
+                if (name == "color" || name == "intensity" || name == "cone") b.target = prefix + "light." + name;
+            }
+        }
+    }
 }
 
 // 削除したプロパティ (効果の「影」effects.shadow.*) を指すキーとコントロールの結び付けを捨てる
@@ -587,6 +672,7 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
 
     Scene s;
     std::vector<std::string>& w = res.warnings;
+    std::vector<LegacyLight> legacy_lights;
     {
         Reader r(root, "", w);
         r.get("format");
@@ -604,7 +690,8 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
         each(r, "objects", [&](const json::Value& v, const std::string& p) { s.objects.push_back(read_object(v, p, w)); });
         each(r, "cameras", [&](const json::Value& v, const std::string& p) { s.cameras.push_back(read_camera(v, p, w)); });
         r.read("active_camera", s.active_camera);
-        each(r, "lights", [&](const json::Value& v, const std::string& p) { s.lights.push_back(read_light(v, p, w)); });
+        // 版 3 以前のライト (版 4 からはオブジェクト)
+        each(r, "lights", [&](const json::Value& v, const std::string& p) { legacy_lights.push_back(read_legacy_light(v, p, w)); });
         if (const json::Value* e = r.get("environment")) {
             Reader er(*e, "environment", w);
             er.read_enum("preset", kEnvNames, s.environment.preset);
@@ -654,6 +741,7 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
     }
     if (from_version < 2) migrate_from_v1(s);
     if (from_version < 3) migrate_text_slot(s);
+    migrate_lights(s, legacy_lights, w);
     drop_removed_targets(s);
     // next_id は今ある id の番号より大きくする (手で書いたファイルや古い版のため)
     s.next_id = std::max(s.next_id, smallest_free_serial(s));
@@ -759,6 +847,27 @@ json::Value scene_to_json(const Scene& s) {
             json::Value m;
             m.set("front", o.materials.front);
             v.set("materials", std::move(m));
+        } else if (o.type == ObjectType::Light) {
+            const LightProps& l = o.light;
+            json::Value lv;
+            lv.set("type", name_of(kLightNames, l.type));
+            lv.set("color", vec3(l.color));
+            lv.set("intensity", l.intensity);
+            if (l.type == LightType::Spot) {
+                lv.set("cone", l.cone);
+                lv.set("feather", l.feather);
+            }
+            if (l.type == LightType::Area) {
+                lv.set("area_shape", name_of(kAreaShapeNames, l.area_shape));
+                lv.set("width", l.width);
+                lv.set("height", l.height);
+            }
+            if (l.type == LightType::Point || l.type == LightType::Spot || l.type == LightType::Area) {
+                lv.set("falloff", name_of(kFalloffNames, l.falloff));
+                lv.set("radius", l.radius);
+                lv.set("falloff_distance", l.falloff_distance);
+            }
+            v.set("light", std::move(lv));
         }
         objects.push(std::move(v));
     }
@@ -778,19 +887,6 @@ json::Value scene_to_json(const Scene& s) {
         cameras.push(std::move(v));
     }
     root.set("active_camera", s.active_camera);
-    json::Value& lights = root.set("lights", json::Array{});
-    for (const Light& l : s.lights) {
-        json::Value v;
-        v.set("id", l.id);
-        v.set("name", l.name);
-        v.set("type", name_of(kLightNames, l.type));
-        v.set("color", vec3(l.color));
-        v.set("intensity", l.intensity);
-        v.set("position", vec3(l.position));
-        v.set("direction", vec3(l.direction));
-        v.set("cone", l.cone);
-        lights.push(std::move(v));
-    }
     {
         json::Value e;
         e.set("preset", name_of(kEnvNames, s.environment.preset));

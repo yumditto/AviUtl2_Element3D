@@ -37,7 +37,9 @@ using text3d::Vec3;
 // シーンファイルの版。古い版は読み込み時に新しい版へ直す (scene_io.cpp)。
 // 2 (S4-0): id は作り直しても使い回さない (next_id)・外部ファイルはプロジェクトからの相対 (AssetPath)・
 //           ダイアログの文字 (_text) の並び・親子をシーンデータに持つ・エディタで足した文字を残す
-inline constexpr int kSceneFormat = 3;
+// 3 (S4-2): ダイアログの文字は _text の項目があるときだけ描く
+// 4 (S4-5): ライトはオブジェクト (type "light") にする。版 3 以前の lights[] は読み込み時にオブジェクトへ直す
+inline constexpr int kSceneFormat = 4;
 
 // ダイアログの文字の id (いつも同じ)。シーンデータにはこの id の項目に並び・親子・表示だけを持ち、
 // 文字そのもの (文字列・形・質感) はダイアログから毎回作る (compose_text_scene)
@@ -72,7 +74,37 @@ struct Material {
     Vec3 emission{0.0f, 0.0f, 0.0f};
 };
 
-enum class ObjectType { Empty, Text, Shape };  // Shape = 基本図形 (S4-2、basic_shape.hpp)
+// Shape = 基本図形 (S4-2、basic_shape.hpp)、Light = ライト (S4-5、light.hpp)
+enum class ObjectType { Empty, Text, Shape, Light };
+
+// ライトの種類 (S4-5)。ポイント = 1 点から全方向、ディレクショナル = 平行な光 (向きだけ)、スポット = 円錐、
+// エリア = 面 (長方形・円) から前へ、環境光 = どこにも同じだけ当たる光 (影の部分の底上げ)
+enum class LightType { Directional, Point, Spot, Area, Ambient };
+inline constexpr int kLightTypeCount = 5;
+// 距離による減衰 (ポイント・スポット・エリア)。なし / なめらか (半径の外で減衰の距離をかけて 0 へ) /
+// 逆 2 乗 (半径の外で (半径 / 距離)^2)
+enum class LightFalloff { None, Smooth, InverseSquare };
+inline constexpr int kLightFalloffCount = 3;
+enum class AreaShape { Rectangle, Disc };
+
+// ライトの値 (type == Light のオブジェクト)。場所はオブジェクトの位置、向きは回転 (回転 0 で +Z = 奥へ照らす)。
+// 拡大率は使わない
+struct LightProps {
+    LightType type = LightType::Point;
+    Vec3 color{1.0f, 1.0f, 1.0f};  // sRGB (人が選ぶ色。使う前にリニアへ)
+    float intensity = 1.0f;        // 1 でディレクショナルの既定のキーライトと同じ明るさ
+    // スポット
+    float cone = 60.0f;     // コーン角 (度。円錐の開きの全体)
+    float feather = 30.0f;  // フェザー (%): 縁をぼかす幅 (コーン角に対する割合)
+    // エリア
+    AreaShape area_shape = AreaShape::Rectangle;
+    float width = 300.0f;   // 面の幅 (円なら直径)
+    float height = 200.0f;  // 面の高さ (円では使わない)
+    // 減衰 (ポイント・スポット・エリア)
+    LightFalloff falloff = LightFalloff::InverseSquare;
+    float radius = 500.0f;             // この距離までは減衰しない
+    float falloff_distance = 1500.0f;  // なめらか: 半径からこの距離で 0 になる
+};
 
 struct TextShape {
     std::string string;  // UTF-8
@@ -174,6 +206,8 @@ struct Object {
     TextEffects effects;
     // type == Shape のときだけ使う
     BasicShape shape;
+    // type == Light のときだけ使う
+    LightProps light;
 };
 
 struct Camera {
@@ -188,19 +222,6 @@ struct Camera {
     float aperture = 0.0f;    // ぼけの強さ: 一番ぼけた所のぼけの半径 (出力の px、〜200)。0 なら被写界深度なし
     float focus_range = 20.0f;    // ピントが合っている奥行きの幅。この中はぼけない
     float focus_falloff = 200.0f; // ピントの範囲の端から、ぼけきるまでの奥行き。0 なら範囲の外はすぐぼける
-};
-
-enum class LightType { Directional, Point, Spot };
-
-struct Light {
-    std::string id;
-    std::string name;
-    LightType type = LightType::Directional;
-    Vec3 color{1.0f, 1.0f, 1.0f};
-    float intensity = 1.0f;
-    Vec3 position{0.0f, -500.0f, -500.0f};  // 点光源・スポット
-    Vec3 direction{0.0f, 0.5f, 1.0f};       // 平行光源・スポット (光の進む向き)
-    float cone = 30.0f;                     // スポットの広がり (度)
 };
 
 // 環境光 (環境マップ)。file が空でなければ画像 (プロジェクトファイルからの相対パス)、空なら preset
@@ -406,7 +427,7 @@ struct Scene {
     std::vector<Object> objects;
     std::vector<Camera> cameras;
     std::string active_camera;  // カメラの id。空なら先頭のカメラ
-    std::vector<Light> lights;
+    // ライトは objects の中 (type == Light。S4-5)。1 つも無ければ既定のキーライトで照らす (light.hpp)
     Environment environment;
     Effects effects;
     RenderSettings render;

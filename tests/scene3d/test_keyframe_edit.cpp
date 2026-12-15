@@ -17,9 +17,10 @@ Scene stage() {
 
 TEST_CASE("キー編集: 動かせるプロパティの一覧はどれも find_property で引ける") {
     Scene s = stage();
-    Light l;
+    Object l;
     l.id = "l1";
-    s.lights.push_back(l);
+    l.type = ObjectType::Light;
+    s.objects.push_back(l);
     const std::vector<std::string> all = list_properties(s);
     CHECK(all.size() >= 2 + 9 + 5 + 5);
     for (const std::string& t : all) {

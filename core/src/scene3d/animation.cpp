@@ -30,6 +30,18 @@ PropertyRef object_property(Object& o, std::string_view name) {
         if (name == "shape.roundness") return scalar_ref(o.shape.roundness);
         return {};
     }
+    if (o.type == ObjectType::Light) {
+        LightProps& l = o.light;
+        if (name == "light.color") return vec3_ref(l.color);
+        if (name == "light.intensity") return scalar_ref(l.intensity);
+        if (name == "light.cone") return scalar_ref(l.cone);
+        if (name == "light.feather") return scalar_ref(l.feather);
+        if (name == "light.width") return scalar_ref(l.width);
+        if (name == "light.height") return scalar_ref(l.height);
+        if (name == "light.radius") return scalar_ref(l.radius);
+        if (name == "light.falloff_distance") return scalar_ref(l.falloff_distance);
+        return {};
+    }
     if (o.type != ObjectType::Text) return {};
     if (name == "text.size") return scalar_ref(o.text.size, true);
     if (name == "text.depth") return scalar_ref(o.text.depth, true);
@@ -63,15 +75,6 @@ PropertyRef camera_property(Camera& c, std::string_view name) {
     if (name == "aperture") return scalar_ref(c.aperture);
     if (name == "focus_range") return scalar_ref(c.focus_range);
     if (name == "focus_falloff") return scalar_ref(c.focus_falloff);
-    return {};
-}
-
-PropertyRef light_property(Light& l, std::string_view name) {
-    if (name == "color") return vec3_ref(l.color);
-    if (name == "position") return vec3_ref(l.position);
-    if (name == "direction") return vec3_ref(l.direction);
-    if (name == "intensity") return scalar_ref(l.intensity);
-    if (name == "cone") return scalar_ref(l.cone);
     return {};
 }
 
@@ -136,9 +139,6 @@ PropertyRef find_property(Scene& scene, std::string_view target) {
     for (Camera& c : scene.cameras) {
         if (c.id == id) return camera_property(c, name);
     }
-    for (Light& l : scene.lights) {
-        if (l.id == id) return light_property(l, name);
-    }
     for (Material& m : scene.materials) {
         if (m.id == id) return material_property(m, name);
     }
@@ -167,7 +167,6 @@ std::vector<std::string> list_properties(const Scene& scene) {
     add("effects", {"exposure", "bloom.intensity", "bloom.threshold", "bloom.scatter", "glint.intensity",
                     "glint.threshold", "glint.angle", "glint.length", "glint.spacing", "ao.strength", "ao.radius"});
     for (const Camera& c : scene.cameras) add(c.id, {"position", "target", "fov", "roll", "focus", "aperture", "focus_range", "focus_falloff"});
-    for (const Light& l : scene.lights) add(l.id, {"color", "position", "direction", "intensity", "cone"});
     for (const Material& m : scene.materials) add(m.id, {"base_color", "emission", "metallic", "roughness"});
     for (const TextAnimator& a : scene.text_animators) {
         if (a.kind == TextAnimKind::Arc) {
@@ -188,6 +187,10 @@ std::vector<std::string> list_properties(const Scene& scene) {
     for (const Object& o : scene.objects) {
         add(o.id, {"position", "rotation", "scale", "pivot"});
         if (o.type == ObjectType::Shape) add(o.id, {"shape.size", "shape.roundness"});
+        if (o.type == ObjectType::Light) {
+            add(o.id, {"light.color", "light.intensity", "light.cone", "light.feather", "light.width", "light.height",
+                       "light.radius", "light.falloff_distance"});
+        }
         if (o.type != ObjectType::Text) continue;
         add(o.id, {"text.size", "text.depth", "text.letter_spacing", "text.line_spacing", "bevel.width", "bevel.depth"});
         for (std::size_t i = 0; i < o.borders.size(); ++i) {
