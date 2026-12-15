@@ -126,6 +126,12 @@ PropertyRef text_animator_property(TextAnimator& a, std::string_view name) {
     if (name == "wiggle_speed") return scalar_ref(a.wiggle_speed);
     if (name == "wiggle_correlation") return scalar_ref(a.wiggle_correlation);
     if (name == "wiggle_scale") return scalar_ref(a.wiggle_scale);
+    if (name == "wave_length") return scalar_ref(a.wave_length);
+    if (name == "scatter_opacity") return scalar_ref(a.scatter_opacity);
+    if (name == "range_start") return scalar_ref(a.range_start);
+    if (name == "range_end") return scalar_ref(a.range_end);
+    if (name == "range_offset") return scalar_ref(a.range_offset);
+    if (name == "type_speed") return scalar_ref(a.type_speed);
     return {};
 }
 
@@ -200,9 +206,22 @@ std::vector<std::string> list_properties(const Scene& scene) {
             add(a.id, {"wiggle_speed", "wiggle_correlation", "position", "rotation", "wiggle_scale", "pivot"});
             continue;
         }
+        if (a.kind == TextAnimKind::Wave) {
+            add(a.id, {"wiggle_speed", "wave_length", "position", "rotation", "wiggle_scale", "pivot"});
+            continue;
+        }
+        if (a.kind == TextAnimKind::Scatter) {
+            add(a.id, {"position", "rotation", "wiggle_scale", "scatter_opacity", "pivot"});
+            continue;
+        }
+        if (a.kind == TextAnimKind::Typewriter) {
+            add(a.id, {"start", "type_speed"});
+            continue;
+        }
+        if (a.kind == TextAnimKind::Range) add(a.id, {"range_start", "range_end", "range_offset"});
         if (a.kind == TextAnimKind::Entrance) {
             add(a.id, {"start", "duration", "overlap"});
-        } else {
+        } else if (a.kind == TextAnimKind::Delay) {
             add(a.id, {"delay"});
         }
         add(a.id, {"position", "rotation", "scale", "opacity", "pivot"});

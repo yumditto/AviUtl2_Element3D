@@ -149,6 +149,12 @@ void apply_text_animators(const Scene& base, double time, Scene& shown);
 
 // ゆらぎ: units 個の単位の、時刻 time (シーン時間、秒) での変形 (揺れ幅は a.position・a.rotation・a.wiggle_scale)
 std::vector<text3d::AnimTransform> wiggle_transforms(const TextAnimator& a, std::size_t units, double time);
+// 波: 順番 r の単位は sin(2π (揺れ / 秒 × time - r / 波長)) × 揺れ幅 (位置・回転・拡大率)
+std::vector<text3d::AnimTransform> wave_transforms(const TextAnimator& a, std::size_t units, double time);
+// ばらつき: 単位 r ごとに乱数で決まった -1〜1 × 幅のずれ (時間で変わらない)。不透明度は 100% から下げる向きだけ
+std::vector<text3d::AnimTransform> scatter_transforms(const TextAnimator& a, std::size_t units);
+// タイプライター: 順番 r の単位は start + r / type_speed 秒に出る (type_fade 秒かけて不透明に)。退場なら同じ時刻に消える
+std::vector<text3d::AnimTransform> typewriter_transforms(const TextAnimator& a, std::size_t units, double time);
 
 // 文字アニメ (ダイアログのもの → エディタのものを上から順に) を重ねてかけた、描く並び
 text3d::AnimatedTextMesh animate_text(const text3d::TextMesh& mesh, std::u32string_view text, const TextAnimation& anim);

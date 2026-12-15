@@ -2603,6 +2603,10 @@ const char* text_anim_kind_label(TextAnimKind kind) {
         case TextAnimKind::Entrance: return "登場・退場";
         case TextAnimKind::Arc: return "弧に並べる";
         case TextAnimKind::Wiggle: return "ゆらぎ";
+        case TextAnimKind::Wave: return "波";
+        case TextAnimKind::Scatter: return "ばらつき";
+        case TextAnimKind::Range: return "範囲";
+        case TextAnimKind::Typewriter: return "タイプライター";
         case TextAnimKind::Delay: break;
     }
     return "ディレイ";
@@ -2614,6 +2618,12 @@ const char* text_anim_kind_help(TextAnimKind kind) {
             return "始まりから長さの間に、1 文字ずつ「変形した状態 → 元の位置」(登場) か「元の位置 → 変形した状態」(退場) へ動かす";
         case TextAnimKind::Arc: return "文字を 3 次元の弧 (円) に沿って並べる。曲げ・向き・送りにキーを打てる";
         case TextAnimKind::Wiggle: return "文字を 1 つずつばらばらに、なめらかに揺らす。揺れ幅にキーを打って強弱を付けられる";
+        case TextAnimKind::Wave: return "揺れが文字の順に伝わる波。揺れ幅・揺れ / 秒・波長にキーを打てる";
+        case TextAnimKind::Scatter:
+            return "文字ごとにランダムにずらす。幅にキーを打って 0 へ戻すと、ばらばらの所から集まる";
+        case TextAnimKind::Range:
+            return "始まり〜終わりの文字だけに変形をかける。オフセットにキーを打つと、変形が文字の上を流れる";
+        case TextAnimKind::Typewriter: return "始まりから 1 文字ずつ出す (退場なら 1 文字ずつ消す)";
         case TextAnimKind::Delay: break;
     }
     return "位置・回転などにキーを打って作った動きを、1 文字ずつ遅らせて同じように動かす";
@@ -2623,17 +2633,24 @@ void draw_text_anim_inspector() {
     static const char* const kUnits[] = {"文字", "文字 (空白を除く)", "単語", "行", "全体"};
     static const char* const kOrders[] = {"先頭から", "末尾から", "ランダム", "中央から", "外側から"};
     static const char* const kDirections[] = {"登場", "退場"};
-    static const TextAnimKind kKinds[] = {TextAnimKind::Entrance, TextAnimKind::Delay, TextAnimKind::Arc, TextAnimKind::Wiggle};
-    // 種類ごとの初めの値 (右クリックで戻す値)
-    static const TextAnimator kDefs[] = {make_text_animator(TextAnimKind::Entrance, {}), make_text_animator(TextAnimKind::Delay, {}),
-                                         make_text_animator(TextAnimKind::Arc, {}), make_text_animator(TextAnimKind::Wiggle, {})};
+    static const char* const kRangeShapes[] = {"四角", "上り", "下り", "三角", "丸", "なめらか"};
+    // 追加のメニューの並び (出す・消す → 一部だけ → 揺らす → 並べる)
+    static const TextAnimKind kKinds[] = {TextAnimKind::Entrance, TextAnimKind::Typewriter, TextAnimKind::Delay,
+                                          TextAnimKind::Range,    TextAnimKind::Wave,       TextAnimKind::Wiggle,
+                                          TextAnimKind::Scatter,  TextAnimKind::Arc};
+    // 種類ごとの初めの値 (右クリックで戻す値)。TextAnimKind の番号の順
+    static const std::vector<TextAnimator> kDefs = [] {
+        std::vector<TextAnimator> v;
+        for (int k = 0; k < kTextAnimKindCount; ++k) v.push_back(make_text_animator(static_cast<TextAnimKind>(k), {}));
+        return v;
+    }();
     ui::note("文字を 1 文字ずつ動かします。上から順に重ねてかかります (ダイアログの文字アニメはその前)。"
              "値の左の ◇ でキーを打てます。");
     std::vector<TextAnimator>& list = g.eval.text_animators;
     const bool full = static_cast<int>(list.size()) >= kMaxTextAnimators;
     const auto add = [&](TextAnimKind kind) {
         TextAnimator a = make_text_animator(kind, make_unique_id(g.eval, "textanim"));
-        if (kind == TextAnimKind::Entrance) a.start = static_cast<float>(snap_time(g.time));
+        if (kind == TextAnimKind::Entrance || kind == TextAnimKind::Typewriter) a.start = static_cast<float>(snap_time(g.time));
         list.push_back(std::move(a));
         track(true);
     };
@@ -2658,7 +2675,7 @@ void draw_text_anim_inspector() {
     int remove = -1, move_up = -1;
     for (int i = 0; i < static_cast<int>(list.size()); ++i) {
         TextAnimator& a = list[static_cast<std::size_t>(i)];
-        const TextAnimator& def = kDefs[std::clamp(static_cast<int>(a.kind), 0, 3)];  // kKinds と同じ並び
+        const TextAnimator& def = kDefs[static_cast<std::size_t>(std::clamp(static_cast<int>(a.kind), 0, kTextAnimKindCount - 1))];
         ImGui::PushID(a.id.c_str());
         const bool entrance = a.kind == TextAnimKind::Entrance;
         const bool arc = a.kind == TextAnimKind::Arc;
@@ -2710,10 +2727,74 @@ void draw_text_anim_inspector() {
             ImGui::PopID();
             continue;
         }
-        combo_enum("単位", "1 つとして動かすまとまり", &a.unit, kUnits, 5);
-        combo_enum("順番", "どこから動き始めるか", &a.order, kOrders, 5);
-        if (a.order == text3d::AnimOrder::Random) {
-            int_num("乱数", "ランダムの順番を変える番号", &a.seed, 0.2f, 1, 100000, nullptr, def.seed);
+        // 順番 (と、ランダムなら乱数)
+        const auto order_row = [&](const char* help) {
+            combo_enum("順番", help, &a.order, kOrders, 5);
+            if (a.order == text3d::AnimOrder::Random) {
+                int_num("乱数", "ランダムの順番を変える番号", &a.seed, 0.2f, 1, 100000, nullptr, def.seed);
+            }
+        };
+        if (a.kind == TextAnimKind::Wave) {
+            combo_enum("単位", "1 つとして動かすまとまり", &a.unit, kUnits, 5);
+            order_row("どこから波が伝わるか");
+            num_key("揺れ / 秒", "1 秒に何回揺れるか。負で波が逆へ進む", &a.wiggle_speed, {0.02f, -100.0f, 100.0f, "%.2f"},
+                    def.wiggle_speed, a.id + ".wiggle_speed");
+            num_key("波長", "1 つの波が何単位 (文字・単語など) 分か。0 で全部が同じに揺れる", &a.wave_length,
+                    {0.05f, 0.0f, 1000.0f, "%.2f"}, def.wave_length, a.id + ".wave_length");
+            ui::note("下の値は揺れ幅です (0 の欄は揺れません)");
+            vec3_key("位置", nullptr, &a.position, move_num, def.position, a.id + ".position");
+            vec3_key("回転", nullptr, &a.rotation, angle_num, def.rotation, a.id + ".rotation");
+            num_key("拡大率", nullptr, &a.wiggle_scale, {0.5f, 0.0f, 1000.0f, "%.1f", "%"}, def.wiggle_scale,
+                    a.id + ".wiggle_scale");
+            vec3_key("中心", "回転・拡大の中心を、文字の中心からずらす", &a.pivot, move_num, def.pivot, a.id + ".pivot");
+            ImGui::PopID();
+            continue;
+        }
+        if (a.kind == TextAnimKind::Scatter) {
+            combo_enum("単位", "1 つとして動かすまとまり", &a.unit, kUnits, 5);
+            int_num("乱数", "ずらし方を変える番号", &a.seed, 0.2f, 1, 100000, nullptr, def.seed);
+            ui::note("下の値はばらつきの幅です (0 の欄はずらしません)");
+            vec3_key("位置", nullptr, &a.position, move_num, def.position, a.id + ".position");
+            vec3_key("回転", nullptr, &a.rotation, angle_num, def.rotation, a.id + ".rotation");
+            num_key("拡大率", nullptr, &a.wiggle_scale, {0.5f, 0.0f, 1000.0f, "%.1f", "%"}, def.wiggle_scale,
+                    a.id + ".wiggle_scale");
+            num_key("不透明度", "文字ごとに 100% からこの値まで下げる", &a.scatter_opacity, {0.5f, 0.0f, 100.0f, "%.1f", "%"},
+                    def.scatter_opacity, a.id + ".scatter_opacity");
+            vec3_key("中心", "回転・拡大の中心を、文字の中心からずらす", &a.pivot, move_num, def.pivot, a.id + ".pivot");
+            ImGui::PopID();
+            continue;
+        }
+        if (a.kind == TextAnimKind::Typewriter) {
+            combo_enum("単位", "1 つとして出すまとまり", &a.unit, kUnits, 5);
+            order_row("どこから出すか");
+            combo_enum("向き", "登場: 1 つずつ出す。退場: 1 つずつ消す", &a.direction, kDirections, 2);
+            num_key("始まり", "1 つ目が出る時間", &a.start, {0.01f, -10000.0f, 10000.0f, "%.2f", "秒"}, def.start,
+                    a.id + ".start");
+            num_key("速さ", "1 秒に出す文字 (単位) の数", &a.type_speed, {0.1f, 0.0f, 1000.0f, "%.1f", "/秒"}, def.type_speed,
+                    a.id + ".type_speed");
+            num("フェード", "1 つが出きるまでの時間。0 でぱっと出る", &a.type_fade, {0.005f, 0.0f, 10.0f, "%.2f", "秒"},
+                def.type_fade);
+            ImGui::PopID();
+            continue;
+        }
+        if (a.kind == TextAnimKind::Range) {
+            combo_enum("単位", "1 つとして動かすまとまり", &a.unit, kUnits, 5);
+            order_row("並べる順。範囲の 0% がこの順の先頭");
+            num_key("始まり", "範囲の始まり。0% = 先頭、100% = 最後", &a.range_start, {0.2f, -1000.0f, 1000.0f, "%.1f", "%"},
+                    def.range_start, a.id + ".range_start");
+            num_key("終わり", "範囲の終わり", &a.range_end, {0.2f, -1000.0f, 1000.0f, "%.1f", "%"}, def.range_end,
+                    a.id + ".range_end");
+            num_key("オフセット", "始まりと終わりを一緒にずらす。キーを打つと範囲が文字の上を流れる", &a.range_offset,
+                    {0.2f, -1000.0f, 1000.0f, "%.1f", "%"}, def.range_offset, a.id + ".range_offset");
+            combo_enum("形", "範囲の中のかかり方。四角は一様、上り・下りは端へ向けて強く、三角・丸・なめらかは真ん中が一番強い",
+                       &a.range_shape, kRangeShapes, text3d::kRangeShapeCount);
+            ui::note("下の値は範囲の中の変形です");
+        } else {
+            combo_enum("単位", "1 つとして動かすまとまり", &a.unit, kUnits, 5);
+            combo_enum("順番", "どこから動き始めるか", &a.order, kOrders, 5);
+            if (a.order == text3d::AnimOrder::Random) {
+                int_num("乱数", "ランダムの順番を変える番号", &a.seed, 0.2f, 1, 100000, nullptr, def.seed);
+            }
         }
         if (entrance) {
             combo_enum("向き", "登場: 変形した状態から元の位置へ。退場: 元の位置から変形した状態へ", &a.direction, kDirections, 2);
@@ -2735,7 +2816,7 @@ void draw_text_anim_inspector() {
             }
             ui::note(a.direction == text3d::AnimDirection::In ? "下の値は動き始めの状態です (そこから元の位置へ)"
                                                               : "下の値は動き終わりの状態です (元の位置から)");
-        } else {
+        } else if (a.kind == TextAnimKind::Delay) {
             num_key("ディレイ", "1 文字ごとの遅れ。2 文字目はこの秒数、3 文字目は 2 倍遅れて同じ動きをする", &a.delay,
                     {0.002f, -10.0f, 10.0f, "%.3f", "秒"}, def.delay, a.id + ".delay");
             ui::note("下の値にキーを打って動きを作ります (1 文字目の動き)");
@@ -2951,6 +3032,8 @@ std::string property_label(const Scene& s, const std::string& target) {
         {"overlap", "重なり"}, {"bend", "曲げ"}, {"bend_direction", "曲げる向き"}, {"arc_rotate", "送り"},
         {"shape.size", "大きさ"}, {"shape.roundness", "角の丸み"}, {"model.depth", "奥行き"},
         {"wiggle_speed", "揺れ / 秒"}, {"wiggle_correlation", "そろい具合"}, {"wiggle_scale", "拡大率の揺れ"},
+        {"wave_length", "波長"}, {"scatter_opacity", "不透明度のばらつき"}, {"range_start", "始まり"},
+        {"range_end", "終わり"}, {"range_offset", "オフセット"}, {"type_speed", "速さ"},
     };
     std::string what = name;
     for (const Name& n : kNames) {
@@ -2979,6 +3062,7 @@ std::string property_label(const Scene& s, const std::string& target) {
             const TextAnimator& a = s.text_animators[i];
             if (a.id != id) continue;
             who = "文字アニメ" + std::to_string(i + 1) + " (" + text_anim_kind_label(a.kind) + ")";
+            if (name == "wiggle_scale" && a.kind == TextAnimKind::Scatter) what = "拡大率のばらつき";
         }
     }
     return who + ": " + what;

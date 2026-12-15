@@ -196,6 +196,39 @@ std::vector<GlyphPose> arc_glyph_poses(const TextMesh& mesh, const ArcParams& pa
 // seed・index (文字の番号)・channel (x/y/z など) ごとに別の揺れ。同じ引数なら同じ値
 float wiggle_noise(std::uint32_t seed, std::uint32_t index, std::uint32_t channel, double t);
 
+// 範囲: 単位の並び (順番 rank / 単位の数) のうち、始まり〜終わりの所だけに変形をかける (After Effects の範囲セレクター)。
+// 単位 i は [rank/count, (rank+1)/count] を占め、範囲との重なりや形で重み (0〜1) が決まる
+enum class RangeShape : std::uint8_t {
+    Square = 0,    // 四角: 範囲の中は 1 (端の単位は重なっている割合)
+    RampUp = 1,    // 上り: 始まりで 0 → 終わりで 1、終わりより後ろは 1
+    RampDown = 2,  // 下り: 始まりで 1 → 終わりで 0、始まりより前は 1
+    Triangle = 3,  // 三角: 真ん中で 1、両端で 0
+    Round = 4,     // 丸: 半円
+    Smooth = 5,    // なめらか: 真ん中で 1、両端へなめらかに 0
+};
+inline constexpr int kRangeShapeCount = 6;
+
+struct RangeSelector {
+    AnimUnit unit = AnimUnit::CharactersExcludingSpaces;
+    AnimOrder order = AnimOrder::Forward;
+    std::uint32_t seed = 1;
+    float start = 0.0f;   // 0〜1 (単位の並びの割合)。終わりより大きければ入れ替える
+    float end = 1.0f;
+    float offset = 0.0f;  // 始まりと終わりを一緒にずらす (0〜1 の外も可。外へ出た所は選ばれない)
+    RangeShape shape = RangeShape::Square;
+    AnimTransform transform;  // 重み 1 の所の変形
+};
+
+// 順番 rank の単位の重み (0 = かけない、1 = transform をそのまま)。count は単位の数
+float range_unit_weight(int rank, int count, const RangeSelector& range);
+// どの単位も動かない (変形が元のまま・範囲が空)
+bool range_at_rest(const RangeSelector& range);
+// 文字ごとの変形 (mesh.glyphs と同じ並び)
+std::vector<GlyphPose> range_glyph_poses(const TextMesh& mesh, std::u32string_view text, const RangeSelector& range);
+
+// 変形を重み weight の分だけにした変形 (make_glyph_pose(t, weight) と make_glyph_pose(weighted_transform(t, weight), 1) は同じ)
+AnimTransform weighted_transform(const AnimTransform& transform, float weight);
+
 // first をかけたあとに then をかける変形。不透明度は掛け算
 GlyphPose compose_glyph_pose(const GlyphPose& first, const GlyphPose& then);
 
