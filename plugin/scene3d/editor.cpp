@@ -2356,6 +2356,8 @@ void parent_row(const std::string& id) {
     ui::end_combo();
 }
 
+void draw_object_shadow_section(ShadowFlags& f);  // 下で定義 (オブジェクトの影)
+
 void draw_text_inspector() {
     if (!find_object(g.eval, kTextObjectId)) {
         ui::note("3Dテキストはありません (一覧の右クリック → オブジェクトを追加 → 3Dテキスト)");
@@ -2387,6 +2389,8 @@ void draw_text_inspector() {
     }
     ui::begin_disabled(locked);
     draw_dialog_items(false);
+    // ライトの影はシーンデータに持つ (ダイアログに項目が無い)
+    if (Object* slot = eval_object(kTextObjectId); slot && ui::section("影")) draw_object_shadow_section(slot->shadow);
     ui::end_disabled();
     flush_item_pending();
 }
@@ -2514,6 +2518,21 @@ void draw_lighting_inspector() {
         char text[128];
         std::snprintf(text, sizeof(text), "ライトは %d 個までです (環境光は数えません)。一覧の下の %d 個は照らしません",
                       kMaxLights, rig.dropped);
+        ui::warn(text);
+    }
+    {
+        int shadows = 0;
+        for (const ShadeLight& l : rig.lights) shadows += l.shadows ? 1 : 0;
+        if (shadows > 0) {
+            char text[96];
+            std::snprintf(text, sizeof(text), "影を落としているライト: %d 個", shadows);
+            ui::note(text);
+        }
+    }
+    if (rig.shadow_dropped > 0) {
+        char text[160];
+        std::snprintf(text, sizeof(text), "影を落とせるライトは %d 個までです。一覧の下の %d 個は影なしで照らします",
+                      kMaxShadowLights, rig.shadow_dropped);
         ui::warn(text);
     }
     ui::note("周りの景色の映り込み (HDRI) は「環境」で変えます");
@@ -2814,6 +2833,12 @@ void draw_settings_inspector() {
         const ui::Edit b = ui::combo("##ssaa", &ss, kSsaaNames, 3);
         if (b.changed) q.ssaa = ss + 1;
         track(b);
+        static const char* const kShadowNames[] = {"1024", "2048", "4096"};
+        int sm = q.shadow_map <= 1024 ? 0 : (q.shadow_map <= 2048 ? 1 : 2);
+        ui::prop_row("影の解像度", "ライトの影の細かさ (px)。上げると縁がきれいになり、GPU のメモリを多く使います");
+        const ui::Edit c = ui::combo("##shadow_map", &sm, kShadowNames, 3);
+        if (c.changed) q.shadow_map = 1024 << sm;
+        track(c);
     };
     if (ui::section("プレビューの品質", false)) {
         ImGui::PushID("preview");
@@ -2871,6 +2896,7 @@ std::string property_label(const Scene& s, const std::string& target) {
         {"color", "色"}, {"direction", "向き"}, {"intensity", "強さ"}, {"cone", "広がり"}, {"rotation", "回転"},
         {"light.color", "色"}, {"light.intensity", "強さ"}, {"light.cone", "コーン角"}, {"light.feather", "フェザー"},
         {"light.width", "幅"}, {"light.height", "高さ"}, {"light.radius", "半径"}, {"light.falloff_distance", "減衰の距離"},
+        {"light.shadow_darkness", "影の暗さ"}, {"light.shadow_diffusion", "影の拡散"},
         {"scale", "拡大率"}, {"base_color", "色"}, {"emission", "発光"}, {"metallic", "金属感"},
         {"roughness", "粗さ"}, {"exposure", "露出"}, {"bloom.intensity", "ブルームの強さ"},
         {"bloom.threshold", "ブルームのしきい値"}, {"bloom.scatter", "ブルームの広がり"},
@@ -3180,8 +3206,9 @@ void draw_light_section(Object& o) {
     end_key_row();
     track(e);
     num_key("強さ",
-            l.type == LightType::Ambient ? "影の部分も含めて、全体を底上げする明るさ" : "光の強さ。1 で既定のキーライトと同じ明るさ",
-            &l.intensity, {0.01f, 0.0f, 100.0f, "%.2f"}, l.type == LightType::Ambient ? 0.3f : kDef.intensity,
+            l.type == LightType::Ambient ? "影の部分も含めて、全体を底上げする明るさ"
+                                         : "光の強さ。100% で既定のキーライトと同じ明るさ",
+            &l.intensity, {1.0f, 0.0f, 10000.0f, "%.0f", "%", 100.0f}, l.type == LightType::Ambient ? 0.3f : kDef.intensity,
             id + ".light.intensity");
     if (l.type == LightType::Spot) {
         num_key("コーン角", "円錐の開きの角度", &l.cone, {0.5f, 1.0f, 179.0f, "%.1f", "°"}, kDef.cone, id + ".light.cone");
@@ -3198,7 +3225,7 @@ void draw_light_section(Object& o) {
         num_key("高さ", disc ? "円では使いません" : "光る面の高さ", &l.height, {1.0f, 0.0f, 100000.0f, "%.1f"}, kDef.height,
                 id + ".light.height");
         ui::end_disabled();
-        ui::note("面が大きいほど、映り込みのハイライトが広く柔らかくなります。柔らかい影は影の段で足します");
+        ui::note("面が大きいほど、映り込みのハイライトと影が広く柔らかくなります");
     }
     if (l.type == LightType::Point || l.type == LightType::Spot || l.type == LightType::Area) {
         static const char* const kFalloffs[] = {"なし", "なめらか", "逆 2 乗"};
@@ -3216,6 +3243,41 @@ void draw_light_section(Object& o) {
     }
     if (l.type == LightType::Directional) ui::note("太陽のように、どこにも同じ向き・同じ強さで当たります");
     if (l.type == LightType::Ambient) ui::note("周りの景色の映り込み (HDRI) は「環境」で変えます");
+}
+
+// ライトの影 (S4-6。After Effects のライトの「シャドウを落とす・暗さ・拡散」と同じ)
+void draw_light_shadow_section(Object& o) {
+    static const LightProps kDef;
+    LightProps& l = o.light;
+    const std::string& id = o.id;
+    if (l.type == LightType::Ambient) {
+        ui::note("環境光は影を落としません");
+        return;
+    }
+    check("影を落とす", "このライトで、オブジェクトの影を出します。影を落とせるライトは 8 個まで", &l.casts_shadows);
+    ui::begin_disabled(!l.casts_shadows);
+    num_key("影の暗さ", "影の中にこのライトの光がどれだけ届かないか。100% で全く届かない", &l.shadow_darkness,
+            {0.5f, 0.0f, 100.0f, "%.0f", "%"}, kDef.shadow_darkness, id + ".light.shadow_darkness");
+    const char* diffusion_help =
+        l.type == LightType::Directional ? "影の縁のぼけ。物から 1000px 離れた所でのぼけの半径。物に近い所ほどくっきり"
+        : l.type == LightType::Area      ? "面の大きさに足す、光る所の半径。大きいほど物から離れた影がぼける"
+                                         : "光る所の半径。大きいほど物から離れた影がぼける (物に近い所はくっきり)";
+    num_key("影の拡散", diffusion_help, &l.shadow_diffusion, {0.5f, 0.0f, 10000.0f, "%.1f", "px"}, kDef.shadow_diffusion,
+            id + ".light.shadow_diffusion");
+    ui::end_disabled();
+    if (l.type == LightType::Point) ui::note("ポイントライトの影は 6 方向を調べるので、ほかのライトより重くなります");
+}
+
+// オブジェクトの影 (S4-6。Element 3D の物ごとの「影を落とす・受ける」と Matte Shadow)
+void draw_object_shadow_section(ShadowFlags& f) {
+    check("影を落とす", "ライトの影をほかのオブジェクトに落とします", &f.cast);
+    ui::begin_disabled(f.only);
+    bool receive = f.receive || f.only;
+    if (check("影を受ける", f.only ? "影だけのときはいつも受けます" : "ほかのオブジェクトの影を受けます", &receive) && !f.only) {
+        f.receive = receive;
+    }
+    ui::end_disabled();
+    check("影だけ", "自分は見えず、受けた影だけを出します。床にすると背景に影を落とせます", &f.only);
 }
 
 // 一覧で選んだオブジェクト (ダイアログの文字のほか)
@@ -3247,6 +3309,7 @@ void draw_object_inspector() {
     if (o->type == ObjectType::Light) {
         if (ui::section("位置・向き")) draw_light_place_section(*o);
         if (ui::section("ライト")) draw_light_section(*o);
+        if (ui::section("影")) draw_light_shadow_section(*o);
         ui::end_disabled();
         return;
     }
@@ -3270,6 +3333,9 @@ void draw_object_inspector() {
     if (o->type == ObjectType::Shape) {
         if (ui::section("形")) draw_shape_section(*o);
         if (ui::section("質感")) draw_shape_material_section(*o);
+    }
+    if (o->type == ObjectType::Shape || o->type == ObjectType::Text) {
+        if (ui::section("影")) draw_object_shadow_section(o->shadow);
     }
     ui::end_disabled();
 }
