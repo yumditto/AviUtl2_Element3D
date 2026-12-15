@@ -1,0 +1,258 @@
+#include "scenes.hpp"
+
+#include <array>
+#include <span>
+#include <stdexcept>
+#include <utility>
+
+#include "scene3d/animation.hpp"
+#include "scene3d/light.hpp"
+#include "scene3d/model.hpp"
+#include "scene3d/object_edit.hpp"
+#include "scene3d/text_look.hpp"
+
+namespace scene3d::render_test {
+
+namespace {
+
+using text3d::MaterialPreset;
+
+Settings base_settings() {
+    Settings s;
+    s.width = 1920;
+    s.height = 1080;
+    s.fps = 60.0;
+    s.duration = 5.0;
+    return s;
+}
+
+Object& object(Scene& s, const std::string& id) {
+    for (Object& o : s.objects) {
+        if (o.id == id) return o;
+    }
+    throw std::runtime_error("見た目のテスト: オブジェクトが無い: " + id);
+}
+
+// 基本図形を足して置く (エディタの「オブジェクトを追加」と同じ add_shape)
+Object& shape(Scene& s, BasicShapeKind kind, Vec3 position, MaterialPreset preset, Vec3 color = {1.0f, 1.0f, 1.0f}) {
+    Object& o = object(s, add_shape(s, kind));
+    o.transform.position = position;
+    set_shape_material(s, o, preset, color);
+    return o;
+}
+
+Object& light(Scene& s, LightType type, Vec3 position, Vec3 aim_at) {
+    Object& o = object(s, add_light(s, type));
+    o.transform.position = position;
+    if (type != LightType::Point && type != LightType::Ambient) o.transform.rotation = rotation_toward(aim_at - position);
+    return o;
+}
+
+// エディタでファイルを選んだときと同じ add_model (ファイルの質感をシーンの質感にする)。
+// パスはプロジェクト (assets/render_test.aup2) のフォルダからの相対
+Object& model(Scene& s, const std::string& assets_dir, const std::string& file, Vec3 position) {
+    AssetPath path;
+    path.path = file;
+    Object& o = object(s, add_model(s, path, load_model_file(assets_dir + "/" + file)));
+    o.transform.position = position;
+    return o;
+}
+
+void set_camera(Scene& s, Vec3 position, Vec3 target) {
+    Camera& c = s.cameras.front();
+    c.position = position;
+    c.target = target;
+}
+
+// ダイアログの文字の既定 (フォントはどの Windows にもある Arial)
+TextLook text_look(const char* text) {
+    TextLook look;
+    look.text.string = text;
+    look.text.font = "Arial";
+    look.text.size = 360.0f;
+    look.text.depth = 70.0f;
+    look.bevel.width = 10.0f;
+    look.bevel.depth = 10.0f;
+    look.bevel.profile = text3d::BevelProfile::Round;
+    return look;
+}
+
+// 本体のメディアオブジェクトと同じ道で、描く瞬間のシーンにする
+Scene frame_of(const Scene& base, double time, const TextLook* look) {
+    Scene shown = evaluate_frame(base, time, std::span<const float>{});
+    if (look) shown = compose_text_scene(std::move(shown), *look);
+    apply_text_animators(base, time, shown);
+    return shown;
+}
+
+TestScene make(std::string name, std::string about, Scene scene) {
+    TestScene t;
+    t.name = std::move(name);
+    t.about = std::move(about);
+    t.scene = std::move(scene);
+    t.quality = t.scene.render.preview;
+    return t;
+}
+
+// 1. ダイアログの 3D テキスト: ベベル・縁取り 2 本・金 (既定のキーライトとスタジオの環境)
+TestScene text_gold() {
+    Scene s = make_default_stage(base_settings());
+    add_dialog_text(s);
+    TextLook look = text_look("3D");
+    look.border_count = 2;
+    look.borders[0].width = 14.0f;
+    look.borders[0].material = MaterialPreset::BlackPlastic;
+    look.borders[1].width = 10.0f;
+    look.borders[1].bevel = 3.0f;
+    look.borders[1].material = MaterialPreset::RedMetal;
+    look.transform.rotation = {-12.0f, 24.0f, 0.0f};
+    return make("text_gold", "3Dテキスト: ベベル・縁取り 2 本・金", frame_of(s, 0.0, &look));
+}
+
+// 2. 文字の質感の効果: グラデーション・シャイン・発光・模様・縁取りの発光、ブルーム・グリント (ネオンの環境)
+TestScene text_effects() {
+    Scene s = make_default_stage(base_settings());
+    add_dialog_text(s);
+    s.environment.preset = text3d::EnvPreset::Neon;
+    s.effects.bloom.intensity = 0.8f;
+    s.effects.bloom.threshold = 0.9f;
+    s.effects.glint.intensity = 0.6f;
+    s.effects.glint.threshold = 1.2f;
+    TextLook look = text_look("Ag");
+    look.face_material = MaterialPreset::Silver;
+    look.side_material = MaterialPreset::Chrome;
+    look.gradient.enabled = true;
+    look.shine.strength = 1.2f;
+    look.shine.position = 0.45f;
+    look.glow.strength = 0.35f;
+    look.pattern_count = 1;
+    look.patterns[0].type = text3d::PatternType::Hairline;
+    look.border_count = 1;
+    look.borders[0].width = 10.0f;
+    look.borders[0].material = MaterialPreset::ColorMetal;
+    look.borders[0].color = {0.5f, 0.1f, 0.9f};
+    look.borders[0].glow = 0.8f;
+    look.transform.rotation = {-8.0f, -18.0f, 0.0f};
+    return make("text_effects", "文字の効果: グラデ・シャイン・発光・模様・ブルーム・グリント", frame_of(s, 0.0, &look));
+}
+
+// 3. 基本図形 6 種・質感・角の丸み・親子・キー (0.5 秒目)・透ける質感 (奥から重ねる)
+TestScene shapes() {
+    Scene s = make_default_stage(base_settings());
+    Object& box = shape(s, BasicShapeKind::Box, {-400.0f, -170.0f, 0.0f}, MaterialPreset::Chrome);
+    box.shape.roundness = 24.0f;
+    s.animation.push_back(Track{box.id + ".rotation", {Key(0.0, {0.0f, 0.0f, 0.0f}), Key(1.0, {40.0f, 90.0f, 0.0f})}});
+    shape(s, BasicShapeKind::Sphere, {0.0f, -170.0f, 0.0f}, MaterialPreset::Gold);
+    shape(s, BasicShapeKind::Cylinder, {400.0f, -170.0f, 0.0f}, MaterialPreset::RedMetal).transform.rotation = {25.0f, 0.0f, 0.0f};
+    shape(s, BasicShapeKind::Cone, {-400.0f, 180.0f, 0.0f}, MaterialPreset::BlueMetal).transform.rotation = {-20.0f, 0.0f, 0.0f};
+    shape(s, BasicShapeKind::Plane, {0.0f, 180.0f, 0.0f}, MaterialPreset::WhitePlastic).transform.rotation = {0.0f, 35.0f, 0.0f};
+    // 円環は回した親 (空のオブジェクト) の子: 親の位置・回転が子に掛かる
+    Object parent;
+    parent.id = make_unique_id(s, "o");
+    parent.name = "親";
+    parent.type = ObjectType::Empty;
+    parent.transform.position = {400.0f, 180.0f, 0.0f};
+    parent.transform.rotation = {0.0f, 0.0f, 30.0f};
+    const std::string parent_id = parent.id;
+    s.objects.push_back(std::move(parent));
+    Object& torus = shape(s, BasicShapeKind::Torus, {0.0f, 0.0f, 0.0f}, MaterialPreset::PinkGold);
+    torus.parent = parent_id;
+    torus.transform.rotation = {35.0f, 0.0f, 0.0f};
+    // 手前のクリスタル (透けて後ろの図形が見える)
+    Object& crystal = shape(s, BasicShapeKind::Sphere, {-200.0f, 0.0f, -250.0f}, MaterialPreset::Crystal);
+    crystal.shape.size = {260.0f, 260.0f, 260.0f};
+    return make("shapes", "基本図形 6 種・親子・キー・クリスタル", frame_of(s, 0.5, nullptr));
+}
+
+// 4. ライトと影: ディレクショナル (くっきり)・スポット (拡散あり)・ポイント (影なし・減衰)・環境光・影を受けない物・影だけの壁
+TestScene shadows() {
+    Scene s = make_default_stage(base_settings());
+    set_camera(s, {0.0f, -420.0f, -950.0f}, {0.0f, 60.0f, 150.0f});
+    s.environment.intensity = 0.35f;  // 環境の光を弱めて、ライトと影をはっきり見せる
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 150.0f, 100.0f}, MaterialPreset::WhitePlastic);
+    floor.shape.size = {2400.0f, 1600.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    shape(s, BasicShapeKind::Box, {-300.0f, 50.0f, 0.0f}, MaterialPreset::Gold);
+    shape(s, BasicShapeKind::Sphere, {0.0f, 50.0f, 150.0f}, MaterialPreset::Silver);
+    Object& torus = shape(s, BasicShapeKind::Torus, {300.0f, 30.0f, 0.0f}, MaterialPreset::RedMetal);
+    torus.transform.rotation = {0.0f, 30.0f, 0.0f};
+    torus.shadow.receive = false;
+    Object& wall = shape(s, BasicShapeKind::Plane, {0.0f, -150.0f, 450.0f}, MaterialPreset::WhitePlastic);
+    wall.shape.size = {2400.0f, 800.0f, 0.0f};
+    wall.shadow.only = true;  // 影だけ (後ろの絵に影を落とす)
+
+    Object& sun = light(s, LightType::Directional, {-500.0f, -700.0f, -300.0f}, {0.0f, 100.0f, 200.0f});
+    sun.light.intensity = 1.0f;
+    Object& spot = light(s, LightType::Spot, {600.0f, -600.0f, -200.0f}, {200.0f, 150.0f, 100.0f});
+    spot.light.color = {1.0f, 0.8f, 0.6f};
+    spot.light.cone = 70.0f;
+    spot.light.shadow_diffusion = 25.0f;
+    spot.light.shadow_darkness = 80.0f;
+    Object& point = light(s, LightType::Point, {-150.0f, -150.0f, -350.0f}, {});
+    point.light.color = {0.4f, 0.6f, 1.0f};
+    point.light.casts_shadows = false;
+    point.light.falloff = LightFalloff::Smooth;
+    point.light.radius = 200.0f;
+    point.light.falloff_distance = 700.0f;
+    light(s, LightType::Ambient, {0.0f, -400.0f, 0.0f}, {}).light.intensity = 0.2f;
+    return make("lights_shadows", "ライトと影: 平行・スポット (拡散)・ポイント・環境光・影だけの壁", frame_of(s, 0.0, nullptr));
+}
+
+// 5. 読み込んだモデル: OBJ (+MTL 2 質感)・glTF (埋め込み)・SVG (押し出し・ベベル・穴)・無いファイル (代わりの箱)
+TestScene models(const std::string& assets_dir) {
+    Scene s = make_default_stage(base_settings());
+    Object& gem = model(s, assets_dir, "gem.obj", {-420.0f, -110.0f, 0.0f});
+    gem.model.size = 260.0f;
+    gem.transform.rotation = {15.0f, 20.0f, 0.0f};
+    Object& pyramid = model(s, assets_dir, "pyramid.gltf", {-80.0f, -110.0f, 0.0f});
+    pyramid.model.size = 260.0f;
+    pyramid.transform.rotation = {-10.0f, 30.0f, 0.0f};
+    Object& svg = model(s, assets_dir, "star.svg", {330.0f, -110.0f, 0.0f});
+    svg.model.size = 460.0f;
+    svg.model.depth = 50.0f;
+    svg.bevel.width = 6.0f;
+    svg.bevel.depth = 6.0f;
+    svg.transform.rotation = {-15.0f, -25.0f, 0.0f};
+    model(s, assets_dir, "missing.obj", {0.0f, 200.0f, 0.0f}).model.size = 160.0f;
+    return make("models", "モデル: OBJ・glTF・SVG・無いファイルの代わりの箱", frame_of(s, 0.0, nullptr));
+}
+
+// 6. カメラの効果: 被写界深度 (奥・手前がぼける)・すき間の陰り (AO)・高品質の縮小 (SSAA 2 倍)
+TestScene camera_fx() {
+    Scene s = make_default_stage(base_settings());
+    set_camera(s, {0.0f, -300.0f, -1100.0f}, {0.0f, 50.0f, 0.0f});
+    Camera& cam = s.cameras.front();
+    cam.aperture = 14.0f;
+    cam.focus_range = 40.0f;
+    cam.focus_falloff = 300.0f;
+    s.effects.ao.strength = 0.9f;
+    s.effects.ao.radius = 40.0f;
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 150.0f, 200.0f}, MaterialPreset::WhitePlastic);
+    floor.shape.size = {2600.0f, 2400.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    const std::array<MaterialPreset, 5> presets = {MaterialPreset::Gold, MaterialPreset::Silver, MaterialPreset::Copper,
+                                                   MaterialPreset::BlueMetal, MaterialPreset::GreenMetal};
+    for (int i = 0; i < 5; ++i) {
+        const float z = -450.0f + 300.0f * static_cast<float>(i);
+        shape(s, BasicShapeKind::Box, {-360.0f + 180.0f * static_cast<float>(i), 50.0f, z}, presets[static_cast<std::size_t>(i)]);
+    }
+    shape(s, BasicShapeKind::Sphere, {0.0f, 50.0f, -100.0f}, MaterialPreset::WhitePlastic).shape.size = {160.0f, 160.0f, 160.0f};
+    TestScene t = make("camera_fx", "被写界深度・AO・SSAA 2 倍", frame_of(s, 0.0, nullptr));
+    t.quality.ssaa = 2;
+    return t;
+}
+
+}  // namespace
+
+std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
+    std::vector<TestScene> v;
+    v.push_back(text_gold());
+    v.push_back(text_effects());
+    v.push_back(shapes());
+    v.push_back(shadows());
+    v.push_back(models(assets_dir));
+    v.push_back(camera_fx());
+    return v;
+}
+
+}  // namespace scene3d::render_test

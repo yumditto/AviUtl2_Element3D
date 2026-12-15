@@ -1,0 +1,460 @@
+// 見た目のテスト (S4 の WARP 画像比較。docs/s4-warp.md)
+//
+// D3D11 の WARP (CPU で描くソフトウェアの D3D11。GPU の無い CI でも同じ結果になる) で代表的なシーンを描き、
+// 基準画像 (plugin/render_test/baseline/*.png) と許容差つきで比べる。見た目が変わる変更を CI で見つけるため。
+//
+//   scene3d_render_test.exe [--out DIR] [--baseline DIR] [--assets DIR] [--only NAME] [--update]
+//     --out      描いた画像・差の画像・結果 (result.txt) を書く所 (既定: 今のフォルダの render_test_out)
+//     --baseline 基準画像のフォルダ (既定: ソースの plugin/render_test/baseline)
+//     --assets   モデルのファイルのフォルダ (既定: ソースの plugin/render_test/assets)
+//     --only     名前がこれのシーンだけ
+//     --update   比べずに、描いた画像を基準画像として書く (見た目を変えた変更で、新しい見た目が正しいと確かめた後)
+//
+// 終了コード: 0 = 全部が許容差の中、1 = 違うシーンか基準画像の無いシーンがある、2 = 描けない (WARP を作れないなど)
+#include <windows.h>
+#include <d3d11_1.h>
+#include <dxgi.h>
+#include <shellapi.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "common.hpp"
+#include "dwrite_glyph_source.hpp"
+#include "glyph_factory.hpp"
+#include "image_io.hpp"
+#include "plugin_state.hpp"
+#include "scene_renderer.hpp"
+#include "scenes.hpp"
+
+namespace {
+
+using Microsoft::WRL::ComPtr;
+using scene3d::render_test::Image;
+using scene3d::render_test::TestScene;
+using scene3d::render_test::Tolerance;
+namespace fs = std::filesystem;
+
+// 透ける所 (αが 1 未満) を重ねる背景の色 (0〜1、ガンマ済み)。画像は乗算済みαなので 色 + 背景 × (1 - α)
+constexpr float kBackground = 0.19f;
+
+std::string narrow(const std::wstring& s) { return scene3d::plugin::to_utf8(s); }
+
+void print(const std::string& s) {
+    std::fwrite(s.data(), 1, s.size(), stdout);
+    std::fflush(stdout);
+}
+
+std::string format(const char* fmt, ...) {
+    char buf[1024];
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+    return buf;
+}
+
+std::string hr_text(const char* what, HRESULT hr) {
+    return format("%s (0x%08lX)", what, static_cast<unsigned long>(hr));
+}
+
+float half_to_float(std::uint16_t h) {
+    const std::uint32_t sign = (h >> 15) & 1u;
+    const std::uint32_t exp = (h >> 10) & 0x1Fu;
+    const std::uint32_t mant = h & 0x3FFu;
+    float v = 0.0f;
+    if (exp == 0) {
+        v = std::ldexp(static_cast<float>(mant), -24);
+    } else if (exp == 31) {
+        v = mant ? 0.0f : 65504.0f;  // 無限大は一番大きな値に、NaN は 0 に
+    } else {
+        v = std::ldexp(static_cast<float>(mant | 0x400u), static_cast<int>(exp) - 25);
+    }
+    return sign ? -v : v;
+}
+
+std::uint8_t to_byte(float v) {
+    if (!(v > 0.0f)) return 0;
+    if (v >= 1.0f) return 255;
+    return static_cast<std::uint8_t>(std::lround(v * 255.0f));
+}
+
+// 描いた画像 (R16G16B16A16_FLOAT、乗算済みα・ガンマ済み) を CPU へ読み、背景に重ねて 8 ビットの RGB にする
+bool read_back(ID3D11Device* device, ID3D11Texture2D* target, Image& out, std::string& error) {
+    D3D11_TEXTURE2D_DESC desc{};
+    target->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    desc.MiscFlags = 0;
+    ComPtr<ID3D11Texture2D> staging;
+    HRESULT hr = device->CreateTexture2D(&desc, nullptr, &staging);
+    if (FAILED(hr)) {
+        error = hr_text("読み戻しのテクスチャを作れません", hr);
+        return false;
+    }
+    ComPtr<ID3D11DeviceContext> ctx;
+    device->GetImmediateContext(&ctx);
+    ctx->CopyResource(staging.Get(), target);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    hr = ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+    if (FAILED(hr)) {
+        error = hr_text("読み戻せません", hr);
+        return false;
+    }
+    out.width = static_cast<int>(desc.Width);
+    out.height = static_cast<int>(desc.Height);
+    out.rgb.assign(static_cast<std::size_t>(desc.Width) * desc.Height * 3, 0);
+    for (UINT y = 0; y < desc.Height; ++y) {
+        const auto* row = reinterpret_cast<const std::uint16_t*>(static_cast<const std::uint8_t*>(mapped.pData) +
+                                                                 static_cast<std::size_t>(y) * mapped.RowPitch);
+        for (UINT x = 0; x < desc.Width; ++x) {
+            const float a = std::clamp(half_to_float(row[x * 4 + 3]), 0.0f, 1.0f);
+            for (int c = 0; c < 3; ++c) {
+                const float v = half_to_float(row[x * 4 + static_cast<UINT>(c)]) + kBackground * (1.0f - a);
+                out.rgb[(static_cast<std::size_t>(y) * desc.Width + x) * 3 + static_cast<std::size_t>(c)] = to_byte(v);
+            }
+        }
+    }
+    ctx->Unmap(staging.Get(), 0);
+    return true;
+}
+
+struct Diff {
+    bool same_size = false;
+    int max = 0;                // 一番大きな画素の差
+    std::size_t over = 0;       // 許容差 (Tolerance::pixel) を超えた画素の数
+    double fraction = 0.0;      // その割合
+    double mean = 0.0;          // 差の平均 (全画素・全チャンネル)
+    Image image;                // 差を見やすくした画像 (違う所を赤、少しの差を灰色で)
+};
+
+Diff compare(const Image& actual, const Image& expected, const Tolerance& tol) {
+    Diff d;
+    if (actual.width != expected.width || actual.height != expected.height) return d;
+    d.same_size = true;
+    d.image.width = actual.width;
+    d.image.height = actual.height;
+    d.image.rgb.assign(actual.rgb.size(), 0);
+    const std::size_t pixels = static_cast<std::size_t>(actual.width) * static_cast<std::size_t>(actual.height);
+    double sum = 0.0;
+    for (std::size_t i = 0; i < pixels; ++i) {
+        int m = 0;
+        for (std::size_t c = 0; c < 3; ++c) {
+            const int e = std::abs(static_cast<int>(actual.rgb[i * 3 + c]) - static_cast<int>(expected.rgb[i * 3 + c]));
+            m = std::max(m, e);
+            sum += e;
+        }
+        d.max = std::max(d.max, m);
+        // 下地は基準画像を暗くしたもの。許容差を超えた所は赤、超えない差は差の大きさの灰色
+        const std::uint8_t base = static_cast<std::uint8_t>(expected.rgb[i * 3 + 1] / 4);
+        if (m > tol.pixel) {
+            ++d.over;
+            d.image.rgb[i * 3 + 0] = 255;
+            d.image.rgb[i * 3 + 1] = base;
+            d.image.rgb[i * 3 + 2] = base;
+        } else {
+            const auto g = static_cast<std::uint8_t>(std::min(255, base + m * 24));
+            d.image.rgb[i * 3 + 0] = g;
+            d.image.rgb[i * 3 + 1] = g;
+            d.image.rgb[i * 3 + 2] = g;
+        }
+    }
+    d.fraction = pixels ? static_cast<double>(d.over) / static_cast<double>(pixels) : 0.0;
+    d.mean = pixels ? sum / static_cast<double>(pixels * 3) : 0.0;
+    return d;
+}
+
+bool identical(const Image& a, const Image& b) { return a.width == b.width && a.height == b.height && a.rgb == b.rgb; }
+
+// WARP の DLL の版 (基準画像と合わなくなったとき、WARP が変わったせいかを見分けるため)
+std::string warp_version() {
+    HMODULE m = GetModuleHandleW(L"d3d10warp.dll");
+    if (!m) return "不明";
+    wchar_t path[MAX_PATH] = {};
+    if (!GetModuleFileNameW(m, path, MAX_PATH)) return "不明";
+    DWORD handle = 0;
+    const DWORD size = GetFileVersionInfoSizeW(path, &handle);
+    if (!size) return "不明";
+    std::vector<std::uint8_t> data(size);
+    if (!GetFileVersionInfoW(path, 0, size, data.data())) return "不明";
+    VS_FIXEDFILEINFO* info = nullptr;
+    UINT len = 0;
+    if (!VerQueryValueW(data.data(), L"\\", reinterpret_cast<void**>(&info), &len) || !info) return "不明";
+    return format("%u.%u.%u.%u", HIWORD(info->dwFileVersionMS), LOWORD(info->dwFileVersionMS),
+                  HIWORD(info->dwFileVersionLS), LOWORD(info->dwFileVersionLS));
+}
+
+struct Options {
+    fs::path out = L"render_test_out";
+    fs::path baseline = fs::path(SCENE3D_RENDER_TEST_DIR) / L"baseline";
+    fs::path assets = fs::path(SCENE3D_RENDER_TEST_DIR) / L"assets";
+    std::wstring only;
+    bool update = false;
+};
+
+bool parse_options(Options& o) {
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv) return false;
+    bool ok = true;
+    for (int i = 1; i < argc; ++i) {
+        const std::wstring a = argv[i];
+        const bool has_value = i + 1 < argc;
+        if (a == L"--update") {
+            o.update = true;
+        } else if (a == L"--out" && has_value) {
+            o.out = argv[++i];
+        } else if (a == L"--baseline" && has_value) {
+            o.baseline = argv[++i];
+        } else if (a == L"--assets" && has_value) {
+            o.assets = argv[++i];
+        } else if (a == L"--only" && has_value) {
+            o.only = argv[++i];
+        } else {
+            print("分からない引数: " + narrow(a) + "\n");
+            ok = false;
+        }
+    }
+    LocalFree(argv);
+    return ok;
+}
+
+struct Result {
+    std::string name;
+    std::string about;
+    std::string status;  // OK / 違う / 基準なし / 更新 / 失敗
+    bool failed = false;
+    double first_ms = 0.0;   // 1 回目 (形を作る・頂点を GPU へ送る・シェーダを作るを含む)
+    double second_ms = 0.0;  // 2 回目 (作り置きを使う)
+    bool stable = true;      // 2 回描いて同じ画素になった
+    Diff diff;
+    bool compared = false;
+    std::string note;
+};
+
+int run() {
+    Options opt;
+    if (!parse_options(opt)) return 2;
+    std::error_code ec;
+    fs::create_directories(opt.out, ec);
+    if (opt.update) fs::create_directories(opt.baseline, ec);
+
+    // WARP の D3D11 (本体と同じ機能レベル 11 以上。BGRA は DirectWrite と合わせるため本体と同じく付ける)
+    const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels,
+                                   static_cast<UINT>(std::size(levels)), D3D11_SDK_VERSION, &device, nullptr, &context);
+    if (FAILED(hr)) {
+        print(hr_text("WARP の D3D11 を作れません", hr) + "\n");
+        return 2;
+    }
+    std::string adapter = "?";
+    ComPtr<IDXGIDevice> dxgi_device;
+    ComPtr<IDXGIAdapter> dxgi_adapter;
+    DXGI_ADAPTER_DESC adapter_desc{};
+    if (SUCCEEDED(device.As(&dxgi_device)) && SUCCEEDED(dxgi_device->GetAdapter(&dxgi_adapter)) &&
+        SUCCEEDED(dxgi_adapter->GetDesc(&adapter_desc))) {
+        adapter = narrow(adapter_desc.Description);
+    }
+    const std::string warp = warp_version();
+    print(format("描画: %s / WARP %s / 機能レベル 0x%X\n", adapter.c_str(), warp.c_str(),
+                 static_cast<unsigned>(device->GetFeatureLevel())));
+
+    auto& state = scene3d::plugin::state();
+    state.dwrite = text3d::win::create_dwrite_factory();
+    if (!state.dwrite) {
+        print("DirectWrite を作れません\n");
+        return 2;
+    }
+    // モデルはプロジェクトファイルのフォルダからの相対で探す (assets にプロジェクトがあることにする)
+    const fs::path project = fs::absolute(opt.assets / L"render_test.aup2", ec);
+    scene3d::plugin::set_project_file(project.wstring());
+
+    std::vector<TestScene> scenes;
+    try {
+        scenes = scene3d::render_test::make_test_scenes(narrow(fs::absolute(opt.assets, ec).wstring()));
+    } catch (const std::exception& e) {
+        print(std::string("シーンを作れません: ") + e.what() + "\n");
+        return 2;
+    }
+
+    std::vector<Result> results;
+    for (const TestScene& t : scenes) {
+        if (!opt.only.empty() && scene3d::plugin::from_utf8(t.name) != opt.only) continue;
+        Result r;
+        r.name = t.name;
+        r.about = t.about;
+
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = scene3d::render_test::kImageWidth;
+        td.Height = scene3d::render_test::kImageHeight;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;  // 本体の画像と同じ (HF64)
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        ComPtr<ID3D11Texture2D> target;
+        hr = device->CreateTexture2D(&td, nullptr, &target);
+        if (FAILED(hr)) {
+            print(hr_text("描く先を作れません", hr) + "\n");
+            return 2;
+        }
+
+        // 本体のメディアオブジェクトと同じ: 形を先に揃えてから描く
+        scene3d::ShapeBuilder shapes{&state.shapes};
+        shapes.project_file = scene3d::plugin::project_file();
+        scene3d::plugin::DWriteGlyphFactory glyphs{state.dwrite.Get()};
+        scene3d::plugin::SceneRenderer renderer;
+        scene3d::plugin::SceneRenderInput in;
+        in.scene = &t.scene;
+        in.owner = &renderer;
+        in.quality = t.quality;
+        in.shape_of = [&](const scene3d::Object& o) { return shapes.get(o, scene3d::ShapeQuality::Final, glyphs); };
+
+        Image first, second;
+        bool ok = true;
+        for (int pass_no = 0; pass_no < 2 && ok; ++pass_no) {
+            const auto t0 = std::chrono::steady_clock::now();
+            for (const scene3d::Object& o : t.scene.objects) {
+                if (!scene3d::has_shape(o)) continue;
+                const auto s = shapes.get(o, scene3d::ShapeQuality::Final, glyphs);
+                if (pass_no == 0 && s && !s->error.empty() && o.model.file.path != "missing.obj") {
+                    r.note += o.name + ": " + s->error + " ";
+                }
+                if (pass_no == 0 && o.type == scene3d::ObjectType::Text && (!s || !s->mesh || s->mesh->glyphs.empty())) {
+                    r.note += "文字の形を作れません (フォント " + o.text.font + ") ";
+                }
+            }
+            scene3d::plugin::SceneRenderReport report;
+            if (!renderer.render(target.Get(), in, report)) {
+                r.note += "描けません: " + narrow(report.render.error) + " ";
+                ok = false;
+                break;
+            }
+            if (!report.env_error.empty()) r.note += "環境: " + narrow(report.env_error) + " ";
+            std::string error;
+            if (!read_back(device.Get(), target.Get(), pass_no == 0 ? first : second, error)) {
+                r.note += error + " ";
+                ok = false;
+                break;
+            }
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            (pass_no == 0 ? r.first_ms : r.second_ms) = ms;
+        }
+        if (!ok) {
+            r.status = "失敗";
+            r.failed = true;
+            results.push_back(std::move(r));
+            continue;
+        }
+        r.stable = identical(first, second);
+
+        std::wstring werror;
+        const fs::path actual_path = opt.out / (scene3d::plugin::from_utf8(t.name) + L".png");
+        if (!scene3d::render_test::write_png(actual_path.wstring(), first, werror)) {
+            r.note += "画像を書けません: " + narrow(werror) + " ";
+        }
+        const fs::path baseline_path = opt.baseline / (scene3d::plugin::from_utf8(t.name) + L".png");
+        if (opt.update) {
+            if (scene3d::render_test::write_png(baseline_path.wstring(), first, werror)) {
+                r.status = "更新";
+            } else {
+                r.status = "失敗";
+                r.failed = true;
+                r.note += "基準画像を書けません: " + narrow(werror) + " ";
+            }
+        } else {
+            Image expected;
+            if (!fs::exists(baseline_path)) {
+                r.status = "基準なし";
+                r.failed = true;
+            } else if (!scene3d::render_test::read_png(baseline_path.wstring(), expected, werror)) {
+                r.status = "失敗";
+                r.failed = true;
+                r.note += "基準画像を読めません: " + narrow(werror) + " ";
+            } else {
+                r.diff = compare(first, expected, t.tolerance);
+                r.compared = true;
+                const bool pass = r.diff.same_size && r.diff.fraction <= t.tolerance.fraction && r.diff.mean <= t.tolerance.mean;
+                r.status = pass ? "OK" : "違う";
+                r.failed = !pass;
+                if (!r.diff.same_size) r.note += "大きさが違う ";
+                if (r.diff.same_size && r.diff.max > 0) {
+                    const fs::path diff_path = opt.out / (scene3d::plugin::from_utf8(t.name) + L".diff.png");
+                    scene3d::render_test::write_png(diff_path.wstring(), r.diff.image, werror);
+                }
+            }
+        }
+        if (!r.stable) r.note += "2 回描いて画素が違った (WARP が毎回同じでない) ";
+        results.push_back(std::move(r));
+    }
+
+    // 結果の表 (ログと、CI ならジョブの概要にも)
+    std::string table = "| シーン | 結果 | 違う画素 | 最大の差 | 平均の差 | 1 回目 | 2 回目 | 確かめること | メモ |\n"
+                        "|---|---|---|---|---|---|---|---|---|\n";
+    bool failed = false;
+    for (const Result& r : results) {
+        failed = failed || r.failed;
+        const std::string over = r.compared ? format("%zu (%.3f%%)", r.diff.over, r.diff.fraction * 100.0) : "-";
+        const std::string max = r.compared ? format("%d", r.diff.max) : "-";
+        const std::string mean = r.compared ? format("%.3f", r.diff.mean) : "-";
+        table += format("| %s | %s | %s | %s | %s | %.0f ms | %.0f ms | ", r.name.c_str(), r.status.c_str(), over.c_str(),
+                        max.c_str(), mean.c_str(), r.first_ms, r.second_ms) +
+                 r.about + " | " + r.note + " |\n";
+    }
+    if (results.empty()) {
+        print("描くシーンがありません\n");
+        return 2;
+    }
+    const std::string header = format("見た目のテスト (WARP %s、%dx%d、許容差: 画素の差 %d を超える画素が %.1f%% まで・平均の差 %.1f まで)\n\n", warp.c_str(),
+                                      scene3d::render_test::kImageWidth, scene3d::render_test::kImageHeight,
+                                      Tolerance{}.pixel, Tolerance{}.fraction * 100.0, Tolerance{}.mean);
+    std::string footer;
+    if (failed && !opt.update) {
+        footer = "\n違うシーンは、描いた画像 (name.png) と差の画像 (name.diff.png。許容差を超えた所が赤) を見てください。"
+                 "見た目を変える変更で、新しい見た目が正しければ基準画像を更新します (docs/s4-warp.md)。\n";
+    }
+    print("\n" + header + table + footer);
+    wchar_t summary[MAX_PATH * 2] = {};
+    const DWORD summary_len = GetEnvironmentVariableW(L"GITHUB_STEP_SUMMARY", summary, static_cast<DWORD>(std::size(summary)));
+    if (summary_len > 0 && summary_len < std::size(summary)) {
+        std::ofstream f(fs::path(summary), std::ios::binary | std::ios::app);
+        f << "## " << header << table << footer << "\n";
+    }
+    {
+        std::ofstream f(opt.out / L"result.txt", std::ios::binary);
+        f << (failed ? "fail\n" : "pass\n");
+    }
+    return failed ? 1 : 0;
+}
+
+}  // namespace
+
+int main() {
+    SetConsoleOutputCP(CP_UTF8);
+    const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);  // WIC (PNG・環境の画像)
+    int code = 2;
+    try {
+        code = run();
+    } catch (const std::exception& e) {
+        print(std::string("例外: ") + e.what() + "\n");
+        code = 2;
+    }
+    if (SUCCEEDED(co)) CoUninitialize();
+    return code;
+}
