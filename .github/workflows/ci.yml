@@ -77,6 +77,7 @@ jobs:
             "bloom" = @(@("vsmain", "vs_5_0"), @("psprefilter", "ps_5_0"), @("psdown", "ps_5_0"), @("psup", "ps_5_0"), @("psglintbright", "ps_5_0"), @("psglintrowmax", "ps_5_0"), @("psglintselect", "ps_5_0"), @("psglintstreak", "ps_5_0"))
             "ao"    = @(@("vsmain", "vs_5_0"), @("psao", "ps_5_0"), @("psaoblur", "ps_5_0"), @("psaoapply", "ps_5_0"))
             "dof"   = @(@("vsmain", "vs_5_0"), @("psdofcolor", "ps_5_0"), @("psdofcoc", "ps_5_0"), @("psdofdilate", "ps_5_0"), @("psdofgather", "ps_5_0"), @("psdoftent", "ps_5_0"), @("psdofapply", "ps_5_0"))
+            "shadow" = @(,@("vsshadow", "vs_5_0"))  # 1 つだけの配列は , を付けないと平らになる
           }
           # 1 つずつコンパイルの時間を出す (プラグインは起動時に同じものを D3DCompile する。置いてから出るまでの待ちに効く)
           $total = 0.0

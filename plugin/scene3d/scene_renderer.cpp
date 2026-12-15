@@ -10,6 +10,7 @@
 #include "plugin_state.hpp"
 #include "scene3d/frame.hpp"
 #include "scene3d/light.hpp"
+#include "scene3d/shadow.hpp"
 #include "scene3d/text_look.hpp"
 #include "text3d/supersample.hpp"
 
@@ -21,6 +22,16 @@ using text3d::win::FrameParams;
 void warm_up_environment() { text3d::win::default_environment(); }
 
 namespace {
+text3d::Bounds vertex_bounds(const std::vector<text3d::win::GpuVertex>& vs) {
+    if (vs.empty()) return {};
+    text3d::Bounds b{{vs[0].px, vs[0].py, vs[0].pz}, {vs[0].px, vs[0].py, vs[0].pz}};
+    for (const auto& v : vs) {
+        b.min = {std::min(b.min.x, v.px), std::min(b.min.y, v.py), std::min(b.min.z, v.pz)};
+        b.max = {std::max(b.max.x, v.px), std::max(b.max.y, v.py), std::max(b.max.z, v.pz)};
+    }
+    return b;
+}
+
 // 頂点の作り置きの上限 (頂点の数の合計)。GpuVertex は 68 バイトなので、およそ 100MB (GPU 側も同じだけ)。
 // 長い文字列 (9 文字・縁 1 本・精度 最高) で 30 万頂点ほど
 constexpr std::size_t kMaxCachedVertices = 1'500'000;
@@ -113,6 +124,8 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         g.falloff_distance = l.falloff_distance;
         g.cos_outer = l.cos_outer;
         g.cos_inner = l.cos_inner;
+        g.shadow_darkness = l.shadow_darkness;
+        g.source_radius = l.source_radius;
         p.lights.push_back(g);
     }
     p.ambient = rig.ambient;
@@ -160,6 +173,8 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     const std::vector<std::size_t> order = draw_order(objects, centers, cam);
     std::vector<DrawItem> items;
     items.reserve(objects.size());
+    std::vector<text3d::Bounds> item_bounds;  // items と同じ並び (ワールド)
+    std::vector<const Object*> item_objects;
     for (const std::size_t index : order) {
         const FrameObject& fo = objects[index];
         const auto& shape = shapes[index];
@@ -177,6 +192,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         item.vertices = &gm.vertices;
         item.version = shape->version;
         item.cache_key = &gm;
+        text3d::Bounds local = shape->mesh->bounds;  // 影の範囲を決める外接直方体 (オブジェクトの座標)
         // 文字アニメ: 動いている間は文字ごとに動かした頂点 (半透明の文字は後ろに並べて奥から描く)
         const TextAnimation& anim = fo.object->effects.anim;
         if (fo.object->type == ObjectType::Text && !text_anim_at_rest(anim)) {
@@ -185,6 +201,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
             if (am.shape_version != shape->version || am.key != key || am.version == 0) {
                 const auto t0 = std::chrono::steady_clock::now();
                 am.vertices = text3d::win::to_gpu_vertices(animate_text(*shape->mesh, shape->text, anim), am.translucent);
+                am.bounds = vertex_bounds(am.vertices);
                 am.shape_version = shape->version;
                 am.key = std::move(key);
                 am.version = ++anim_version_;
@@ -196,11 +213,17 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
             item.version = am.version;
             item.cache_key = &am;
             item.translucent = &am.translucent;
+            local = am.bounds;
         }
         item.world = fo.world;
         item.materials = &fo.materials;  // objects は render が終わるまで残る
         item.text_effects = fo.object->type == ObjectType::Text;
         item.blend = has_see_through(fo.materials);
+        // ライトの影 (S4-6)。影だけのものは自分を描かず、受けた影だけを出す
+        item.receive_shadows = fo.object->shadow.receive;
+        item.shadow_only = fo.object->shadow.only;
+        item_bounds.push_back(transform_bounds(local, fo.world));
+        item_objects.push_back(fo.object);
         items.push_back(item);
     }
     evict(tick);
@@ -214,6 +237,51 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         }
     }
     report.objects = static_cast<int>(items.size());
+    // ライトの影 (S4-6): 影を落とす物の範囲に合わせてスライスを決め、物ごとにどのスライスへ描くかを決める
+    {
+        std::vector<text3d::Bounds> casters;
+        text3d::Bounds receivers{};
+        bool has_receivers = false;
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            const ShadowFlags& f = item_objects[i]->shadow;
+            if (f.cast) casters.push_back(item_bounds[i]);
+            if (!f.receive && !f.only) continue;
+            const text3d::Bounds& b = item_bounds[i];
+            if (!has_receivers) {
+                receivers = b;
+                has_receivers = true;
+            } else {
+                receivers.min = {std::min(receivers.min.x, b.min.x), std::min(receivers.min.y, b.min.y),
+                                 std::min(receivers.min.z, b.min.z)};
+                receivers.max = {std::max(receivers.max.x, b.max.x), std::max(receivers.max.y, b.max.y),
+                                 std::max(receivers.max.z, b.max.z)};
+            }
+        }
+        const ShadowPlan plan = plan_shadows(rig, casters, receivers, has_receivers, input.quality.shadow_map);
+        p.shadow_resolution = plan.resolution;
+        for (std::size_t li = 0; li < p.lights.size() && li < plan.first.size(); ++li) {
+            p.lights[li].shadow_first = plan.first[li];
+            if (plan.first[li] >= 0) ++report.shadow_lights;
+        }
+        const std::size_t n = std::min<std::size_t>(plan.slices.size(), text3d::win::kMaxShadowSlices);
+        for (std::size_t si = 0; si < n; ++si) {
+            const ShadowSlice& sl = plan.slices[si];
+            text3d::win::SceneShadowSlice g;
+            g.view_proj = sl.view_proj;
+            g.near_z = sl.near_z;
+            g.far_z = sl.far_z;
+            g.scale = sl.scale;
+            g.ortho = sl.ortho;
+            g.empty = sl.empty;
+            p.shadow_slices.push_back(g);
+            if (sl.empty) continue;
+            for (std::size_t i = 0; i < items.size(); ++i) {
+                if (item_objects[i]->shadow.cast && !outside_clip(sl.view_proj, item_bounds[i])) {
+                    items[i].shadow_slices |= std::uint64_t{1} << si;
+                }
+            }
+        }
+    }
     // 文字の質感の効果: 描画の部品は 1 組しか持てないので、最初に描く文字のものを使う
     for (const FrameObject& fo : objects) {
         if (fo.object->type != ObjectType::Text) continue;

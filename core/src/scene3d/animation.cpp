@@ -40,6 +40,8 @@ PropertyRef object_property(Object& o, std::string_view name) {
         if (name == "light.height") return scalar_ref(l.height);
         if (name == "light.radius") return scalar_ref(l.radius);
         if (name == "light.falloff_distance") return scalar_ref(l.falloff_distance);
+        if (name == "light.shadow_darkness") return scalar_ref(l.shadow_darkness);
+        if (name == "light.shadow_diffusion") return scalar_ref(l.shadow_diffusion);
         return {};
     }
     if (o.type != ObjectType::Text) return {};
@@ -189,7 +191,7 @@ std::vector<std::string> list_properties(const Scene& scene) {
         if (o.type == ObjectType::Shape) add(o.id, {"shape.size", "shape.roundness"});
         if (o.type == ObjectType::Light) {
             add(o.id, {"light.color", "light.intensity", "light.cone", "light.feather", "light.width", "light.height",
-                       "light.radius", "light.falloff_distance"});
+                       "light.radius", "light.falloff_distance", "light.shadow_darkness", "light.shadow_diffusion"});
         }
         if (o.type != ObjectType::Text) continue;
         add(o.id, {"text.size", "text.depth", "text.letter_spacing", "text.line_spacing", "bevel.width", "bevel.depth"});

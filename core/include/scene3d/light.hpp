@@ -17,7 +17,9 @@
 namespace scene3d {
 
 // GPU に渡せるライトの数 (環境光は数えずに足し合わせる)。多い分はシーンの順で後ろのものを使わない
-inline constexpr int kMaxLights = 8;
+inline constexpr int kMaxLights = 32;
+// 影を落とせるライトの数 (After Effects と同じ 8 個)。多い分はシーンの順で後ろのものが影なしで照らす
+inline constexpr int kMaxShadowLights = 8;
 
 // 既定のキーライトの進む向き (左上手前から右下奥へ。3Dtext の key_dir の逆)
 inline constexpr Vec3 kDefaultKeyDirection{0.45f, 0.8f, 0.55f};
@@ -46,14 +48,23 @@ struct ShadeLight {
     // スポット: 光の軸からの角度の cos。outer の外は 0、inner の内は 1
     float cos_outer = 0.0f;
     float cos_inner = 1.0f;
+    // 影 (S4-6、shadow.hpp)。shadows: 影を落とす (kMaxShadowLights まで)。darkness: 0〜1。
+    // source_radius: 光る所の半径 (ワールド。エリアは面の大きさを足した値)。ディレクショナルは 1 離れた所のぼけ (tan)
+    bool shadows = false;
+    float shadow_darkness = 1.0f;
+    float source_radius = 0.0f;
 };
 
 struct LightRig {
     std::vector<ShadeLight> lights;  // 環境光のほか (最大 kMaxLights)
     Vec3 ambient{0.0f, 0.0f, 0.0f};  // 環境光の合計 (リニア)
     int dropped = 0;                 // kMaxLights を超えて使わなかった数
+    int shadow_dropped = 0;          // 影を落とす設定だが kMaxShadowLights を超えて影なしにした数
     bool fallback = false;           // ライトが無いので既定のキーライトを入れた
 };
+
+// ディレクショナルライトの「影の拡散」の基準の距離 (物からこの距離の所で、ぼけの半径が拡散の値になる)
+inline constexpr float kDirectionalDiffusionDistance = 1000.0f;
 
 // その瞬間のシーン (evaluate の結果) のライトを集める。見えないもの (自分か親が非表示) は照らさない
 LightRig resolve_lights(const Scene& scene);

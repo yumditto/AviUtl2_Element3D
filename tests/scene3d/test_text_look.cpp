@@ -103,6 +103,7 @@ TEST_CASE("ダイアログの文字: シーンデータの項目 (_text) の並�
     slot.visible = false;
     slot.transform.pivot = {0.0f, 12.0f, 0.0f};
     slot.transform.position = {99.0f, 0.0f, 0.0f};  // 位置はダイアログのもの
+    slot.shadow.cast = false;  // ライトの影はシーンデータのもの
     stage.objects.push_back(slot);
     const Scene s = compose_text_scene(stage, sample_look());
     REQUIRE(s.objects.size() == 2);
@@ -113,6 +114,8 @@ TEST_CASE("ダイアログの文字: シーンデータの項目 (_text) の並�
     CHECK(t.parent == "g1");
     CHECK_FALSE(t.visible);
     CHECK(t.transform.pivot.y == 12.0f);  // ピボットはシーンデータから
+    CHECK_FALSE(t.shadow.cast);
+    CHECK(t.shadow.receive);
     CHECK(t.transform.position.x == sample_look().transform.position.x);
     CHECK(t.text.string == sample_look().text.string);  // 文字はダイアログから
     CHECK(validate(s).empty());

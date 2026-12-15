@@ -79,11 +79,26 @@ struct DrawItem {
     bool text_effects = true;
     // 後ろに重ねて描く (乗算済みαで混ぜる)。後ろが透けて見える質感のもの。不透明なものの後に奥から並べること (S4-2)
     bool blend = false;
+    // ライトの影 (S4-6)。shadow_slices: 影を落とすスライスのビット (FrameParams::shadow_slices の番号。0 なら影を落とさない)。
+    // receive_shadows: 影を受ける。shadow_only: 自分は見えず、受けた影の濃さだけをαで出す (影だけの床)
+    std::uint64_t shadow_slices = 0;
+    bool receive_shadows = true;
+    bool shadow_only = false;
 };
 
 // ライト 1 つ (core の scene3d::ShadeLight と同じ値。plugin/render は scene3d に依存しないので写す)。
 // type: 0 ディレクショナル, 1 ポイント, 2 スポット, 3 エリア。falloff: 0 なし, 1 なめらか, 2 逆 2 乗
-inline constexpr int kMaxSceneLights = 8;
+inline constexpr int kMaxSceneLights = 32;
+// 影のスライス (core の scene3d::ShadowSlice と同じ値)。影を落とすライト 8 個 × ポイントの 6 面まで
+inline constexpr int kMaxShadowSlices = 48;
+struct SceneShadowSlice {
+    Mat4 view_proj;  // ワールド → スライスのクリップ
+    float near_z = 1.0f;
+    float far_z = 1000.0f;
+    float scale = 1.0f;  // 正射影: 幅 (ワールド)、透視: 2 × tan(画角の半分)
+    bool ortho = false;
+    bool empty = false;  // 何も写らない (描かない。調べると影なし)
+};
 struct SceneLight {
     int type = 0;
     Vec3 radiance{1.0f, 1.0f, 1.0f};
@@ -97,6 +112,10 @@ struct SceneLight {
     float falloff_distance = 0.0f;
     float cos_outer = 0.0f;
     float cos_inner = 1.0f;
+    // 影 (S4-6): 最初のスライス (-1 なら影なし)・暗さ (0〜1)・光る所の半径 (ディレクショナルは tan)
+    int shadow_first = -1;
+    float shadow_darkness = 1.0f;
+    float source_radius = 0.0f;
 };
 
 struct FrameParams {
@@ -114,6 +133,9 @@ struct FrameParams {
     // 空なら直接の光なし (環境だけ)。既定のキーライトは呼ぶ側 (scene3d::resolve_lights) で入れる
     std::vector<SceneLight> lights;
     Vec3 ambient{0.0f, 0.0f, 0.0f};
+    // ライトの影のスライス (最大 kMaxShadowSlices) と、その縦横 (px)。空なら影なし
+    std::vector<SceneShadowSlice> shadow_slices;
+    int shadow_resolution = 2048;
     int view_mode = 0;  // 0 質感, 1 法線, 2 面の種類
     bool culling = true;
     bool tonemap = true;
@@ -175,6 +197,8 @@ struct RenderReport {
     double shader_compile_ms = -1.0;  // 今回コンパイルした場合だけ
     double shader_build_ms = -1.0;    // シェーダをコンパイルした時間 (プロセスで 1 回。裏のスレッドで作ったときも入る)
     double env_upload_ms = -1.0;      // 今回環境マップを GPU へ送った場合だけ (既定の環境を作る時間を含む)
+    int shadow_slices = 0;            // 描いた影のスライスの数 (S4-6)
+    std::size_t shadow_triangles = 0; // 影のスライスに描いた三角形の数
 };
 
 // 既定のスタジオ環境 (= preset_environment(EnvPreset::Studio))。
@@ -279,6 +303,9 @@ private:
                                  const FrameParams& params);
     bool draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, const std::vector<DrawItem>& items,
                     const FrameParams& params, RenderReport& report);
+    bool ensure_shadow_maps(int resolution, int count, RenderReport& report);
+    void draw_shadow_maps(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items, const FrameParams& params,
+                          RenderReport& report);
 
     Microsoft::WRL::ComPtr<ID3D11Device> device_;
     Microsoft::WRL::ComPtr<ID3DDeviceContextState> state_;  // Swap 用の自前の状態
@@ -325,6 +352,19 @@ private:
     Microsoft::WRL::ComPtr<ID3D11BlendState> blend_multiply_;  // AO を色に掛ける
     Microsoft::WRL::ComPtr<ID3D11SamplerState> border_zero_;     // グリントの筋 (画像の外は 0)
     Microsoft::WRL::ComPtr<ID3D11BlendState> blend_additive_;    // グリントの筋を足す
+    // ライトの影 (S4-6): 奥行きだけを描くシェーダ・スライスごとの行列・全スライスの値 (scene.hlsl の cbuffer Shadows)
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> shadow_vs_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> shadow_pass_cb_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> shadows_cb_;
+    Microsoft::WRL::ComPtr<ID3D11RasterizerState> rs_shadow_;
+    Microsoft::WRL::ComPtr<ID3D11SamplerState> shadow_cmp_;    // 比べて 2×2 を線形補間 (LESS_EQUAL、端で止める)
+    Microsoft::WRL::ComPtr<ID3D11SamplerState> point_clamp_;   // 遮る物を探す (Gather)
+    // 影のスライス (R32 の配列。スライスごとに DSV)
+    int shadow_res_ = 0;
+    int shadow_count_ = 0;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> shadow_tex_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> shadow_srv_;
+    std::vector<Microsoft::WRL::ComPtr<ID3D11DepthStencilView>> shadow_dsv_;
 
     // 環境マップ (R16G16B16A16_FLOAT、ミップ = 粗さ)
     const EnvMips* env_source_ = nullptr;
