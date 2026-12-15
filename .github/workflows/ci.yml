@@ -116,3 +116,18 @@ jobs:
           path: ${{ runner.temp }}/scene3d-package/
           if-no-files-found: error
           retention-days: 30
+      # 見た目のテスト (docs/s4-warp.md)。プラグインの成果物を上げた後に置く (見た目を変えた変更でも、実機で試す .aux2 は取れるように)
+      - name: 見た目のテスト (WARP で描いて基準画像と比べる)
+        id: render
+        shell: pwsh
+        run: |
+          & build/plugin/render_test/Release/scene3d_render_test.exe --out "$env:RUNNER_TEMP\render-test"
+          exit $LASTEXITCODE
+      - name: 見た目のテストの画像を保存 (描いた画像・差の画像)
+        if: always() && steps.render.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: render-test
+          path: ${{ runner.temp }}/render-test/
+          if-no-files-found: ignore
+          retention-days: 14
