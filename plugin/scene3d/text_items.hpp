@@ -53,6 +53,7 @@ enum class ItemKind { Group, Track, Check, Select, Color, ColorList, Text, Font,
 struct GradientStopValue {
     int code = 0;      // 0xRRGGBB
     int position = 0;  // 0〜10000
+    bool operator==(const GradientStopValue&) const = default;
 };
 struct ItemValue {
     double num = 0.0;  // トラックバー・チェック (0/1)・選択 (値)・色 (0xRRGGBB)

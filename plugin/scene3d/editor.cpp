@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <functional>
 #include <iterator>
 #include <memory>
@@ -105,7 +106,9 @@ struct Editor {
     std::string loaded_data;  // 最後に読んだ・書いた「シーンデータ」(本体の Undo などで外から変わったら読み直す)
     Scene scene;      // 編集中 (ドラッグ中の値も入る)
     Scene committed;  // 最後に確定した値 (元に戻すの履歴に積む「操作の前」)
-    TextPlace committed_place;  // その時のダイアログの文字の配置 (シーンの外の値。一緒に元に戻す)
+    // その時のダイアログの文字の項目の値 (シーンの外の値。配置はギズモで動かした値。TextItemValues か空)。
+    // 次の操作の「前」として、元に戻すの履歴に「後」と一緒に覚える
+    HostState committed_host;
     Scene shown;      // 描くシーン = その瞬間のシーン + ダイアログの文字
     // 画面の右 (設定) と視点の操作は「その瞬間のシーン」(eval) を書き換え、フレームの終わりに apply_edit で
     // scene へ戻す (アニメしている値はその時間のキーへ、していない値は元の値へ)
@@ -154,6 +157,7 @@ struct Editor {
     std::vector<char> item_moving;  // トラックバーに移動が付いている項目 (エディタでは見るだけ)
     int item_editing = -1;          // エディタで変えている項目 (変え終わって書くまで本体からの値で上書きしない)
     int item_pending = -1;          // 変え終わった項目 (選ぶ窓が閉じたらダイアログへ書く)
+    std::vector<std::size_t> pending_items;  // 次の確定で、シーンデータと同じ操作でダイアログへ書く項目
     History history;
     bool request_shapes = true;  // 形を頼み直す
     bool pending_commit = false;
@@ -394,7 +398,8 @@ void close_document() {
     g.loaded_data.clear();
     g.scene = Scene{};
     g.committed = Scene{};
-    g.committed_place.reset();
+    g.committed_host.reset();
+    g.pending_items.clear();
     g.history.clear();
     g.has_host_time = false;
     g.host_time_version = 0;
@@ -419,11 +424,7 @@ void select_first() {
 void read_text_tracks();
 bool same_vec3(Vec3 a, Vec3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
 
-// 今のダイアログの文字の配置 (元に戻すの履歴に一緒に覚える)。本体がまだ描いていなければ分からない
-TextPlace place_now() {
-    if (!g.has_look) return std::nullopt;
-    return g.look.transform;
-}
+HostState host_state_now();
 
 // ダイアログの文字を読み直す。変わっていれば描き直す
 void refresh_look() {
@@ -445,7 +446,7 @@ void refresh_look() {
     g.look_version = version;
     g.has_look = true;
     // 本体が描き直した値 (エディタで書いた値か、ダイアログで変えた値) を次の操作の「前」にする
-    if (!g.gizmo_dragging) g.committed_place = place_now();
+    if (!g.gizmo_dragging) g.committed_host = host_state_now();
     read_text_tracks();
     remember_scene_fonts();
     g.request_shapes = true;
@@ -524,41 +525,60 @@ void clear_camera_target() {
 
 // ダイアログの文字の項目 index (text_item_infos の番号) に、エディタで変えた値を書く
 // (本体の Undo に 1 つ積まれ、オブジェクトが描き直される)。書けなければ本体の値へ戻す
-void write_dialog_item(std::size_t index) {
+struct ItemWrite {
+    int written = 0;
+    int moving = 0;       // トラックバーに移動が付いていて書かなかった
+    int unsupported = 0;  // 書き方が分からない
+    int failed = 0;
+    std::wstring first_bad;  // 書けなかった項目の名前 (知らせる用)
+};
+
+// es の中で、ダイアログの文字の項目 (text_item_infos の番号) に今の値 (g.items) を書く
+ItemWrite write_items_in(EDIT_SECTION* es, EFFECT_HANDLE effect, const std::vector<std::size_t>& indices) {
+    ItemWrite r;
     const std::vector<TextItemInfo>& infos = text_item_infos();
-    EDIT_HANDLE* edit = state().edit;
-    if (index >= infos.size() || index >= g.items.values.size()) return;
-    struct Param {
-        OBJECT_HANDLE object;
-        std::size_t index;
-        const ItemValue* value;
-        bool ok = false;
-        bool unsupported = false;
-    } p{g.object, index, &g.items.values[index]};
-    const bool called = edit && edit->call_edit_section_param && g.object &&
-                        edit->call_edit_section_param(&p, [](void* param, EDIT_SECTION* es) {
-                            auto& q = *static_cast<Param*>(param);
-                            EFFECT_HANDLE effect = es->find_effect ? es->find_effect(q.object, kFilterName) : nullptr;
-                            if (!effect || !es->set_effect_item_value) return;
-                            const LPCWSTR name = text_item_infos()[q.index].name;
-                            const char* current = es->get_effect_item_value ? es->get_effect_item_value(effect, name) : nullptr;
-                            const std::string v = text_item_value_text(q.index, *q.value, current);
-                            if (v.empty()) {
-                                q.unsupported = true;
-                                return;
-                            }
-                            q.ok = es->set_effect_item_value(effect, name, v.c_str());
-                        });
-    if (called && p.ok) {
-        g.status.clear();
+    for (const std::size_t i : indices) {
+        if (i >= infos.size() || i >= g.items.values.size()) continue;
+        const LPCWSTR name = infos[i].name;
+        const auto bad = [&](int& counter) {
+            ++counter;
+            if (r.first_bad.empty()) r.first_bad = name;
+        };
+        if (!effect || !es->set_effect_item_value) {
+            bad(r.failed);
+            continue;
+        }
+        TRACK_INFO info{};
+        if (infos[i].kind == ItemKind::Track && es->get_effect_track_info &&
+            es->get_effect_track_info(effect, name, &info, static_cast<int>(sizeof(info))) && info.mode) {
+            bad(r.moving);
+            continue;
+        }
+        const char* current = es->get_effect_item_value ? es->get_effect_item_value(effect, name) : nullptr;
+        const std::string v = text_item_value_text(i, g.items.values[i], current);
+        if (v.empty()) {
+            bad(r.unsupported);
+        } else if (es->set_effect_item_value(effect, name, v.c_str())) {
+            ++r.written;
+        } else {
+            bad(r.failed);
+        }
+    }
+    return r;
+}
+
+// 書けなかった項目があれば知らせ、本体が最後に描いた値へ戻す
+void report_item_write(const ItemWrite& r) {
+    if (r.unsupported > 0) {
+        g.status = L"この値はダイアログで変えてください: " + r.first_bad;
+    } else if (r.moving > 0) {
+        g.status = L"トラックバーに移動が付いている値は、ダイアログで変えてください: " + r.first_bad;
+    } else if (r.failed > 0) {
+        g.status = L"本体のダイアログを書き換えられません (再生・出力中?): " + r.first_bad;
+    } else {
         return;
     }
-    if (p.unsupported) {
-        g.status = std::wstring(L"この値はダイアログで変えてください: ") + infos[index].name;
-    } else {
-        g.status = std::wstring(L"本体のダイアログを書き換えられません (再生・出力中?): ") + infos[index].name;
-    }
-    g.look_version = 0;  // 本体が最後に描いた値へ戻す
+    g.look_version = 0;
     refresh_look();
 }
 
@@ -679,25 +699,33 @@ void read_text_tracks() {
     g.item_moving = std::move(p.items);
 }
 
-// ギズモで動かしたダイアログの文字の配置を書く (本体の Undo に 1 つ積まれ、オブジェクトが描き直される)
-void write_text_place(unsigned mask, Transform t) {
+// シーンデータは変えずに、ダイアログの文字の配置 (mask) と項目 (items) を書く
+// (本体の Undo に 1 つ積まれ、オブジェクトが描き直される)
+void write_text_state(unsigned mask, Transform t, const std::vector<std::size_t>& items) {
     EDIT_HANDLE* edit = state().edit;
     PlaceWrite r;
-    r.failed = 1;
+    ItemWrite ir;
+    r.failed = mask != 0 ? 1 : 0;
+    ir.failed = items.empty() ? 0 : 1;
     if (edit && edit->call_edit_section_param && g.object) {
         struct Param {
             OBJECT_HANDLE object;
             unsigned mask;
             const Transform* t;
+            const std::vector<std::size_t>* items;
             PlaceWrite r;
-        } p{g.object, mask, &t, {}};
-        p.r.failed = 1;
+            ItemWrite ir;
+        } p{g.object, mask, &t, &items, {}, {}};
         if (edit->call_edit_section_param(&p, [](void* param, EDIT_SECTION* es) {
                 auto& q = *static_cast<Param*>(param);
                 EFFECT_HANDLE effect = es->find_effect ? es->find_effect(q.object, kFilterName) : nullptr;
-                q.r = write_place_items(es, effect, q.mask, *q.t);
+                if (q.mask != 0) q.r = write_place_items(es, effect, q.mask, *q.t);
+                if (!q.items->empty()) q.ir = write_items_in(es, effect, *q.items);
             })) {
             r = p.r;
+            ir = p.ir;
+        } else if (ir.failed > 0) {
+            ir.first_bad = L"(呼び出し)";
         }
     }
     if (r.moving > 0 || r.failed > 0) {
@@ -707,6 +735,7 @@ void write_text_place(unsigned mask, Transform t) {
     } else {
         g.status.clear();
     }
+    report_item_write(ir);
 }
 
 //---------------------------------------------------------------------
@@ -765,7 +794,7 @@ void open_document(OBJECT_HANDLE object, const std::string& data) {
         // 本体の Undo などで外から変わった: 読み直す (エディタの履歴は残す)
         g.scene = scene_of_data(data);
         g.committed = g.scene;
-        g.committed_place = place_now();
+        g.committed_host = host_state_now();
         g.loaded_data = data;
         g.text_pivot_host = text_slot_pivot(g.scene);  // 本体の Undo ではダイアログの位置も一緒に戻る
         g.request_shapes = true;
@@ -791,8 +820,10 @@ void open_document(OBJECT_HANDLE object, const std::string& data) {
 
 // 「シーンデータ」を書き換える (本体の Undo に積まれ、オブジェクトが描き直される)
 // place_mask が 0 でなければ、同じ操作でダイアログの文字の配置も書く (本体の Undo 1 回で両方戻るように)
+// items が空でなければ、同じ操作でダイアログの文字の項目 (エディタで変えた値・元に戻した値) も書く
 bool write_scene_data(const std::string& data, bool text_enabled, unsigned place_mask = 0,
-                      const Transform* place = nullptr, PlaceWrite* place_result = nullptr) {
+                      const Transform* place = nullptr, PlaceWrite* place_result = nullptr,
+                      const std::vector<std::size_t>* items = nullptr, ItemWrite* item_result = nullptr) {
     EDIT_HANDLE* edit = state().edit;
     if (!edit || !edit->call_edit_section_param || !g.object) return false;
     struct Param {
@@ -802,15 +833,18 @@ bool write_scene_data(const std::string& data, bool text_enabled, unsigned place
         const Transform* place;
         PlaceWrite place_result;
         bool text_enabled;
+        const std::vector<std::size_t>* items;
+        ItemWrite item_result;
         bool ok = false;
         bool same = true;
-    } p{g.object, &data, place ? place_mask : 0u, place, {}, text_enabled};
+    } p{g.object, &data, place ? place_mask : 0u, place, {}, text_enabled, items, {}};
     const bool called = edit->call_edit_section_param(&p, [](void* param, EDIT_SECTION* es) {
         auto& q = *static_cast<Param*>(param);
         EFFECT_HANDLE effect = es->find_effect ? es->find_effect(q.object, kFilterName) : nullptr;
         if (!effect || !es->set_effect_item_value) return;
         q.ok = es->set_effect_item_value(effect, kItemSceneData, q.data->c_str());
         if (q.ok && q.place_mask != 0) q.place_result = write_place_items(es, effect, q.place_mask, *q.place);
+        if (q.ok && q.items && !q.items->empty()) q.item_result = write_items_in(es, effect, *q.items);
         // 3Dテキストを追加・削除した: ダイアログの文字の項目を出す・隠す (同じ操作で。本体の Undo 1 回で両方戻る)
         if (q.ok) write_text_enabled(es, effect, q.text_enabled);
         // 書いた値がそのまま読み戻せるか (文字列の項目の長さや文字の制限が分からないため確かめる)
@@ -824,6 +858,7 @@ bool write_scene_data(const std::string& data, bool text_enabled, unsigned place
                  L" バイト)。この表示が出たら教えてください");
     }
     if (place_result) *place_result = p.place_result;
+    if (item_result) *item_result = p.item_result;
     return called && p.ok;
 }
 
@@ -840,6 +875,13 @@ void push_to_host(bool live) {
     // ギズモ・整列でダイアログの文字も動かした: 同じ操作でダイアログの文字の配置も書く (本体の Undo 1 回で戻るように)
     const unsigned extra = g.has_look ? g.pending_place : 0u;
     g.pending_place = 0;
+    // エディタで変えた・元に戻したダイアログの文字の項目も、同じ操作で書く
+    std::vector<std::size_t> items;
+    if (g.has_look) items.swap(g.pending_items);
+    g.pending_items.clear();
+    std::sort(items.begin(), items.end());
+    items.erase(std::unique(items.begin(), items.end()), items.end());
+    ItemWrite item_result;
     const bool had_live = SceneStore::instance().get(g.object).scene != nullptr;
     // ダイアログの文字のピボットが変わった: 見た目の場所を保つよう、ダイアログの位置も同じ操作で書く
     const Vec3 pivot = text_slot_pivot(g.scene);
@@ -854,14 +896,16 @@ void push_to_host(bool live) {
     const unsigned place_mask = (pivot_moved ? kPlacePosition : 0u) | extra;
     const bool written =
         unchanged || write_scene_data(data, find_object(g.scene, kTextObjectId) != nullptr, place_mask, &place,
-                                      &place_result);
+                                      &place_result, &items, &item_result);
     if (written) {
         g.loaded_data = data;
         SceneStore::instance().release(g.object);
         // 値は同じだがドラッグ中に途中のシーンを送っていた: 本体を項目の中身に戻して描き直させる
         if (unchanged && had_live) bump_host_revision();
         g.status.clear();
-        if (unchanged && extra != 0) write_text_place(extra, place);  // シーンデータは同じ: 文字の配置だけ書く
+        // シーンデータは同じ: 文字の配置・項目だけ書く
+        if (unchanged && (extra != 0 || !items.empty())) write_text_state(extra, place, items);
+        if (!unchanged && !items.empty()) report_item_write(item_result);
         if (!unchanged) {
             // 書けた位置は、本体が描き直すまでの間もエディタで使う (書けなければ文字の見た目が動く)
             if (pivot_moved && place_result.written == 3) g.look.transform.position = place.position;
@@ -874,7 +918,7 @@ void push_to_host(bool live) {
             g.view_dirty = true;
         }
     } else {
-        if (extra != 0) {
+        if (extra != 0 || !items.empty()) {
             g.look_version = 0;
             refresh_look();
         }
@@ -915,44 +959,115 @@ void keep_text_place(const Scene& before) {
     g.pending_place |= mask;
 }
 
+// ダイアログの配置の項目 (kTextPlaceItems) の番号。配置の項目でなければ -1
+int place_slot(std::size_t index) {
+    static std::vector<int> slots;
+    const std::vector<TextItemInfo>& infos = text_item_infos();
+    if (slots.size() != infos.size()) {
+        slots.assign(infos.size(), -1);
+        for (std::size_t i = 0; i < infos.size(); ++i) {
+            for (int k = 0; k < 7; ++k) {
+                if (infos[i].name && std::wcscmp(infos[i].name, kTextPlaceItems[k]) == 0) slots[i] = k;
+            }
+        }
+    }
+    return index < slots.size() ? slots[index] : -1;
+}
+
+// 今のダイアログの文字の項目の値 (元に戻すの履歴に一緒に覚える)。配置はギズモで動かした値 (g.look) にする。
+// 本体がまだ描いていなければ空
+HostState host_state_now() {
+    if (!g.has_look || g.items.values.size() != text_item_infos().size()) return {};
+    TextItemValues v = g.items;
+    for (std::size_t i = 0; i < v.values.size(); ++i) {
+        const int k = place_slot(i);
+        if (k >= 0) v.values[i].num = place_value(g.look.transform, k);
+    }
+    return v;
+}
+
+// 操作 1 つ分のダイアログの文字の項目 (前と後)。元に戻すとき、この操作で変わった項目だけを戻す
+// (ダイアログで直接変えたほかの項目は戻さない)
+struct ItemsStep {
+    TextItemValues before, after;
+};
+
 // 1 つの操作を確定する: 元に戻すの履歴に積み、保存し、本体に描き直させる。
-// ダイアログの文字の配置 (ギズモ・整列・親子で動かした値) も一緒に覚える (エディタの元に戻すで戻るように)
+// ダイアログの文字の項目 (エディタで変えた値・ギズモ・整列・親子で動かした配置) も一緒に覚える (エディタの元に戻すで戻るように)
 void commit() {
     if (!g.has_doc) return;
     invalidate_labels();
-    g.history.commit(g.committed, g.committed_place);
+    HostState after = host_state_now();
+    HostState step;
+    const auto* b = std::any_cast<TextItemValues>(&g.committed_host);
+    const auto* a = std::any_cast<TextItemValues>(&after);
+    if (b && a && b->values.size() == a->values.size() && !(b->values == a->values)) step = ItemsStep{*b, *a};
+    g.history.commit(g.committed, std::move(step));
     g.committed = g.scene;
-    g.committed_place = place_now();
+    g.committed_host = std::move(after);
     remember_scene_fonts();
     push_to_host(false);
 }
 
-// 元に戻す・やり直すで戻したダイアログの文字の配置を、シーンデータと同じ操作で書く (変わった項目だけ)
-bool restore_text_place(const TextPlace& place) {
-    if (!place || !g.has_look || !find_object(g.scene, kTextObjectId)) return false;
-    Transform& look = g.look.transform;
+void apply_items_local();
+
+// エディタで変えられる項目 (文字アニメ・見えない項目・色のリストは除く)。元に戻すで書くのはこれだけ
+bool undoable_item(std::size_t i) {
+    const TextItemInfo& in = text_item_infos()[i];
+    if (in.anim || !in.name || std::wcscmp(in.name, kItemTextEnabled) == 0) return false;
+    switch (in.kind) {
+        case ItemKind::Track:
+        case ItemKind::Check:
+        case ItemKind::Select:
+        case ItemKind::Color:
+        case ItemKind::Font:
+        case ItemKind::Text: return true;
+        default: return false;
+    }
+}
+
+// 元に戻す・やり直すで、その操作で変わったダイアログの文字の項目を戻した先の値にし、シーンデータと同じ操作で書く。
+// 操作に項目の値が無い (本体がまだ描いていなかった・項目を変えていない) なら false
+bool restore_host_state(const HostState& op, bool undo_step) {
+    const ItemsStep* st = std::any_cast<ItemsStep>(&op);
+    if (!st || !g.has_look || !find_object(g.scene, kTextObjectId)) return false;
+    const TextItemValues& to = undo_step ? st->before : st->after;
+    const TextItemValues& from = undo_step ? st->after : st->before;
+    const HostState now_state = host_state_now();
+    const TextItemValues* now = std::any_cast<TextItemValues>(&now_state);
+    if (!now || to.values.size() != now->values.size() || from.values.size() != now->values.size()) return false;
+    TextItemValues next = *now;
     unsigned mask = 0;
-    if (!same_vec3(place->position, look.position)) mask |= kPlacePosition;
-    if (!same_vec3(place->rotation, look.rotation)) mask |= kPlaceRotation;
-    if (!same_vec3(place->scale, look.scale)) mask |= kPlaceScale;
-    look.position = place->position;
-    look.rotation = place->rotation;
-    look.scale = place->scale;
+    for (std::size_t i = 0; i < to.values.size(); ++i) {
+        if (to.values[i] == from.values[i] || to.values[i] == now->values[i] || !undoable_item(i)) continue;
+        next.values[i] = to.values[i];
+        const int k = place_slot(i);
+        if (k >= 0) {
+            mask |= 1u << k;  // 配置はギズモと同じ書き方 (トラックバーの移動・ピボットを見る)
+        } else {
+            g.pending_items.push_back(i);
+        }
+    }
+    if (mask == 0 && g.pending_items.empty()) return true;
+    g.items = std::move(next);
+    apply_items_local();     // 見た目 (配置も) を戻した値で作り直す
+    remember_scene_fonts();  // フォントを戻したときのため (形を作る裏のスレッドで使えるように)
     g.pending_place |= mask;
     return true;
 }
 
-// 元に戻す・やり直す (dir: true = 元に戻す)
+// 元に戻す・やり直す (undo_step: true = 元に戻す)
 void step_history(bool undo_step) {
     if (!g.has_doc) return;
     const Scene before = g.scene;
-    TextPlace place = place_now();
-    if (!(undo_step ? g.history.undo(g.scene, &place) : g.history.redo(g.scene, &place))) return;
-    // 覚えていた配置へ戻す。覚えていない (本体がまだ描いていなかった) 操作で親が変わったなら、見た目の場所を保つ値に
-    if (!restore_text_place(place)) keep_text_place(before);
+    HostState op;
+    if (!(undo_step ? g.history.undo(g.scene, &op) : g.history.redo(g.scene, &op))) return;
+    // その操作で変わったダイアログの項目を戻す。覚えていない (本体がまだ描いていなかった) 操作で 3Dテキストの親が
+    // 変わったなら、見た目の場所を保つ値に
+    if (!restore_host_state(op, undo_step)) keep_text_place(before);
     invalidate_labels();
     g.committed = g.scene;
-    g.committed_place = place_now();
+    g.committed_host = host_state_now();
     g.request_shapes = true;
     g.view_dirty = true;
     push_to_host(false);
@@ -2105,7 +2220,9 @@ void flush_item_pending() {
     g.item_pending = -1;
     later([i] {
         g.item_editing = -1;
-        write_dialog_item(i);
+        // 確定でシーンデータと同じ操作で書く (エディタの元に戻すの履歴にも積む)
+        g.pending_items.push_back(i);
+        g.pending_commit = true;
     });
 }
 
@@ -2206,7 +2323,7 @@ void draw_text_inspector() {
         ui::note("3Dテキストはありません (一覧の右クリック → オブジェクトを追加 → 3Dテキスト)");
         return;
     }
-    ui::note("ここで変えた値はダイアログにも書きます (本体の「元に戻す」で戻せます)。文字アニメはダイアログで変えます。");
+    ui::note("ここで変えた値はダイアログにも書きます (Ctrl+Z でも本体の「元に戻す」でも戻せます)。文字アニメはダイアログで変えます。");
     if (!g.has_look) {
         ui::note("本体のプレビューにこのオブジェクトが一度表示されると、ここに文字が出ます。");
         return;

@@ -52,24 +52,23 @@ TEST_CASE("元に戻す: 新しい操作でやり直しは消える・上限を�
     CHECK(h.undo_count() == 2);
 }
 
-TEST_CASE("元に戻す: ダイアログの文字の配置も一緒に戻す・やり直す") {
+TEST_CASE("元に戻す: 操作のシーンの外の値 (ダイアログの項目) を、戻す・やり直すの両方で返す") {
     History h;
     Scene cur = with_text("A");
-    Transform p0;
-    p0.position = {10.0f, 0.0f, 0.0f};
-    h.commit(cur, p0);  // 操作の前 (配置 p0)
-    TextPlace now = Transform{};
-    now->position = {50.0f, 0.0f, 0.0f};  // 操作の後 (配置を動かした)
-    REQUIRE(h.undo(cur, &now));
-    REQUIRE(now);
-    CHECK(now->position.x == 10.0f);
-    REQUIRE(h.redo(cur, &now));
-    REQUIRE(now);
-    CHECK(now->position.x == 50.0f);
-    // 配置の分からない操作 (本体がまだ文字を描いていない)
-    h.commit(cur);
-    REQUIRE(h.undo(cur, &now));
-    CHECK_FALSE(now);
-    // 配置を渡さなければ今まで通り
+    h.commit(cur, 7);  // 操作 1 (外の値 7)
+    cur = with_text("B");
+    h.commit(cur);  // 操作 2 (外の値なし)
+    cur = with_text("C");
+    HostState op;
+    REQUIRE(h.undo(cur, &op));
+    CHECK_FALSE(op.has_value());
+    REQUIRE(h.undo(cur, &op));
+    REQUIRE(std::any_cast<int>(&op));
+    CHECK(std::any_cast<int>(op) == 7);
+    CHECK(cur.objects[0].text.string == "A");
+    REQUIRE(h.redo(cur, &op));
+    CHECK(std::any_cast<int>(op) == 7);  // やり直しでも同じ操作の値
+    CHECK(cur.objects[0].text.string == "B");
     REQUIRE(h.redo(cur));
+    CHECK(cur.objects[0].text.string == "C");
 }
