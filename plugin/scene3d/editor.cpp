@@ -883,8 +883,42 @@ void commit() {
     push_to_host(false);
 }
 
+// 元に戻す・やり直すでダイアログの文字の親が変わった (グループ化・解除・親を変えたのを戻した): ダイアログの
+// 「文字の配置」はエディタの履歴に入っていないので、見た目の場所を保つ値 (= 操作の前の値) を同じ操作で書く
+void keep_text_place(const Scene& before) {
+    const Object* a = find_object(before, kTextObjectId);
+    const Object* b = find_object(g.scene, kTextObjectId);
+    if (!a || !b || a->parent == b->parent || !g.has_look) return;
+    if (!same_vec3(a->transform.pivot, g.text_pivot_host) || !same_vec3(b->transform.pivot, g.text_pivot_host)) return;
+    Scene from = evaluate(before, g.time, host_controls());
+    Scene to = evaluate(g.scene, g.time, host_controls());
+    for (Scene* sc : {&from, &to}) {
+        for (Object& o : sc->objects) {
+            if (o.id != kTextObjectId) continue;
+            o.transform.position = g.look.transform.position;
+            o.transform.rotation = g.look.transform.rotation;
+            o.transform.scale = g.look.transform.scale;
+        }
+    }
+    const std::optional<Transform> t = transform_keeping_world(from, to, kTextObjectId);
+    if (!t) return;
+    Transform& look = g.look.transform;
+    const float sc = (t->scale.x + t->scale.y + t->scale.z) / 3.0f;  // ダイアログの拡大率は 1 つ
+    unsigned mask = 0;
+    if (!same_vec3(t->position, look.position)) mask |= kPlacePosition;
+    if (!same_vec3(t->rotation, look.rotation)) mask |= kPlaceRotation;
+    if (sc != look.scale.x) mask |= kPlaceScale;
+    look.position = t->position;
+    look.rotation = t->rotation;
+    look.scale = {sc, sc, sc};
+    g.pending_place |= mask;
+}
+
 void undo() {
-    if (!g.has_doc || !g.history.undo(g.scene)) return;
+    if (!g.has_doc) return;
+    const Scene before = g.scene;
+    if (!g.history.undo(g.scene)) return;
+    keep_text_place(before);
     invalidate_labels();
     g.committed = g.scene;
     g.request_shapes = true;
@@ -893,7 +927,10 @@ void undo() {
 }
 
 void redo() {
-    if (!g.has_doc || !g.history.redo(g.scene)) return;
+    if (!g.has_doc) return;
+    const Scene before = g.scene;
+    if (!g.history.redo(g.scene)) return;
+    keep_text_place(before);
     invalidate_labels();
     g.committed = g.scene;
     g.request_shapes = true;

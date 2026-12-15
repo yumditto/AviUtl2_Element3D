@@ -58,6 +58,10 @@ text3d::Mat4 parent_world(const Scene& scene, const Object& object);
 // scene はその瞬間のシーン (evaluate の結果)。id が無ければ nullopt
 std::optional<Transform> transform_in_parent(const Scene& scene, std::string_view id, std::string_view parent);
 
+// from の中の id の見た目の場所 (ワールド) を、to の中で保つ値 (to での id の親の座標)。from・to はその瞬間のシーン。
+// 元に戻すで親が変わったとき、ダイアログの文字 (値がシーンの外にある) の見た目を保つのに使う。どちらかに無ければ nullopt
+std::optional<Transform> transform_keeping_world(const Scene& from, const Scene& to, std::string_view id);
+
 // 親を変える。time の時点の見た目の場所 (ワールド) は変えない (After Effects・Blender の親子付けと同じ)。
 // その後は新しい親の動きに付いていく。アニメしている値 (位置・回転・拡大率のキー) も同じだけ直す
 // (回転のキーは角度で補間するので、親の回転で直したときはキーの間が少しずれることがある)。

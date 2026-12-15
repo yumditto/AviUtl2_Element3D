@@ -371,3 +371,25 @@ TEST_CASE("読み込み: 輪になった親子と無い親は外す (警告は�
     CHECK(repair_parents(back).size() == 1);
     CHECK(obj(back, a).parent.empty());
 }
+
+TEST_CASE("元に戻す: 親が変わる前のシーンの見た目を、変わった後のシーンで保つ値 (ダイアログの文字のため)") {
+    std::string a, b, c;
+    Scene before = three(&a, &b, &c);
+    Scene grouped = before;
+    const std::string ids[2] = {c, b};
+    const std::string g = group_objects(grouped, ids, {40.0f, -30.0f, 10.0f}, 0.0);
+    REQUIRE_FALSE(g.empty());
+    // グループ化を元に戻す: グループの中の値 → グループの無いシーンの値 (グループ化の前の値に戻る)
+    const std::optional<Transform> back = transform_keeping_world(grouped, before, c);
+    REQUIRE(back);
+    const Transform& orig = obj(before, c).transform;
+    CHECK(back->position.x == doctest::Approx(orig.position.x).epsilon(1e-4));
+    CHECK(back->position.y == doctest::Approx(orig.position.y).epsilon(1e-4));
+    CHECK(back->rotation.z == doctest::Approx(orig.rotation.z).epsilon(1e-4));
+    CHECK(back->scale.x == doctest::Approx(orig.scale.x).epsilon(1e-4));
+    // やり直す: グループの無いシーンの値 → グループの中の値
+    const std::optional<Transform> again = transform_keeping_world(before, grouped, c);
+    REQUIRE(again);
+    CHECK(again->position.x == doctest::Approx(obj(grouped, c).transform.position.x).epsilon(1e-4));
+    CHECK_FALSE(transform_keeping_world(before, grouped, "o999"));
+}

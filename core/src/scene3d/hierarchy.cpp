@@ -375,6 +375,14 @@ std::optional<Transform> transform_in_parent(const Scene& scene, std::string_vie
     return local_in(scene, id, parent);
 }
 
+std::optional<Transform> transform_keeping_world(const Scene& from, const Scene& to, std::string_view id) {
+    const Object* a = find_object(from, id);
+    const Object* b = find_object(to, id);
+    if (!a || !b) return std::nullopt;
+    const D4 l = mul(inverse_affine(parent_world_d(to, b->parent)), world_d(from, *a));
+    return tidy(decompose_d(l, a->transform.pivot, a->transform));
+}
+
 bool set_parent_keep_world(Scene& scene, std::string_view id_view, std::string_view parent_view, double time,
                            std::span<const float> controls) {
     const std::string id(id_view), parent(parent_view);
