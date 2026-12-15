@@ -104,6 +104,20 @@ struct LightProps {
     LightFalloff falloff = LightFalloff::InverseSquare;
     float radius = 500.0f;             // この距離までは減衰しない
     float falloff_distance = 1500.0f;  // なめらか: 半径からこの距離で 0 になる
+    // 影 (S4-6。After Effects のライトの「シャドウを落とす」「シャドウの暗さ」「シャドウの拡散」と同じ項目)。環境光は影なし。
+    // 読み込みで書かれていなければ影なし (前の見た目のまま)。新しく足したライトは影あり (add_light)
+    bool casts_shadows = false;
+    float shadow_darkness = 100.0f;  // % (0 = 影なし、100 = その光が全く届かない)
+    // 光る所の半径 (px)。0 ならくっきりした影。大きいほど、物から離れた所の影がぼける (接している所はくっきり)。
+    // ディレクショナルは「物から 1000 離れた所のぼけの半径」。エリアは面の大きさにこの値を足す
+    float shadow_diffusion = 0.0f;
+};
+
+// オブジェクトの影 (S4-6。Element 3D の物ごとの「影を落とす・受ける」と Matte Shadow)。ライトでないオブジェクトだけが使う
+struct ShadowFlags {
+    bool cast = true;      // ライトの影を落とす
+    bool receive = true;   // ほかのオブジェクトの影を受ける
+    bool only = false;     // 影だけ: 自分は見えず、受けた影だけを出す (影だけの床。背景に影を落とす)
 };
 
 struct TextShape {
@@ -208,6 +222,8 @@ struct Object {
     BasicShape shape;
     // type == Light のときだけ使う
     LightProps light;
+    // ライトの影 (ライトでないもの。S4-6)
+    ShadowFlags shadow;
 };
 
 struct Camera {
@@ -264,10 +280,12 @@ struct Effects {
 struct RenderQuality {
     int msaa = 4;
     int ssaa = 1;
+    // 影の解像度 (シャドウマップ 1 枚の縦横の px。1024 / 2048 / 4096)。S4-6
+    int shadow_map = 2048;
 };
 struct RenderSettings {
-    RenderQuality preview{4, 1};
-    RenderQuality final{4, 2};
+    RenderQuality preview{4, 1, 2048};
+    RenderQuality final{4, 2, 2048};
 };
 
 // イージング。キーに付け、そのキーから次のキーまでの動き方を決める

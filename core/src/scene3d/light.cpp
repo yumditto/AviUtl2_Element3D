@@ -114,6 +114,27 @@ LightRig resolve_lights(const Scene& scene) {
         const float inner = outer * (1.0f - std::clamp(finite_or(p.feather, 0.0f), 0.0f, 100.0f) / 100.0f);
         l.cos_outer = std::cos(outer / kDeg);
         l.cos_inner = std::cos(inner / kDeg);
+        // 影: 落とすライトは一覧の順に kMaxShadowLights まで
+        if (p.casts_shadows) {
+            int count = 0;
+            for (const ShadeLight& x : rig.lights) count += x.shadows ? 1 : 0;
+            if (count < kMaxShadowLights) {
+                l.shadows = true;
+                l.shadow_darkness = std::clamp(finite_or(p.shadow_darkness, 100.0f), 0.0f, 100.0f) / 100.0f;
+                const float diffusion = std::max(finite_or(p.shadow_diffusion, 0.0f), 0.0f);
+                if (p.type == LightType::Directional) {
+                    l.source_radius = diffusion / kDirectionalDiffusionDistance;
+                } else if (p.type == LightType::Area) {
+                    // 面と同じ広さの円の半径 + 拡散
+                    const float area = l.disc ? kPi * width * height * 0.25f : width * height;
+                    l.source_radius = std::sqrt(area / kPi) + diffusion;
+                } else {
+                    l.source_radius = diffusion;
+                }
+            } else {
+                ++rig.shadow_dropped;
+            }
+        }
         rig.lights.push_back(l);
     }
     if (!any) {
@@ -207,6 +228,7 @@ std::string add_light(Scene& scene, LightType type) {
     o.type = ObjectType::Light;
     o.name = light_type_label(type);
     o.light.type = type;
+    o.light.casts_shadows = type != LightType::Ambient;  // 新しく足したライトは影を落とす (S4-6)
     Vec3 pos{-300.0f, -300.0f, -400.0f};
     Vec3 aim = kDefaultKeyDirection;
     switch (type) {

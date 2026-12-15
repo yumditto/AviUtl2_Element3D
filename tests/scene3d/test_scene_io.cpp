@@ -426,7 +426,7 @@ TEST_CASE("シーン: 削除した効果の「影」は警告せずに捨てる 
     REQUIRE(s.controls.size() == 1);
     REQUIRE(s.controls[0].bindings.size() == 1);
     CHECK(s.controls[0].bindings[0].target == "c1.fov");
-    CHECK(write_scene(s).find("shadow") == std::string::npos);
+    CHECK(write_scene(s).find("\"shadow\"") == std::string::npos);
 }
 
 TEST_CASE("アニメ: すき間の陰り・ピントの値もキーを打てる") {

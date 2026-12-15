@@ -270,6 +270,18 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         lr.read_enum("falloff", kFalloffNames, l.falloff);
         lr.read("radius", l.radius);
         lr.read("falloff_distance", l.falloff_distance);
+        if (const json::Value* sv = lr.get("shadow")) {
+            Reader sr(*sv, lr.at("shadow"), w);
+            sr.read("cast", l.casts_shadows);
+            sr.read("darkness", l.shadow_darkness);
+            sr.read("diffusion", l.shadow_diffusion);
+        }
+    }
+    if (const json::Value* sv = r.get("shadow")) {
+        Reader sr(*sv, r.at("shadow"), w);
+        sr.read("cast", o.shadow.cast);
+        sr.read("receive", o.shadow.receive);
+        sr.read("only", o.shadow.only);
     }
     return o;
 }
@@ -419,6 +431,7 @@ RenderQuality read_quality(const json::Value& v, const std::string& path, std::v
     Reader r(v, path, w);
     r.read("msaa", q.msaa);
     r.read("ssaa", q.ssaa);
+    r.read("shadow_map", q.shadow_map);
     return q;
 }
 
@@ -786,6 +799,17 @@ json::Value scene_to_json(const Scene& s) {
         if (!o.parent.empty()) v.set("parent", o.parent);
         v.set("visible", o.visible);
         if (o.locked) v.set("locked", true);
+        if (o.type != ObjectType::Light) {
+            // 影 (S4-6): 既定 (落とす・受ける・影だけでない) と違うときだけ書く
+            const ShadowFlags def;
+            if (o.shadow.cast != def.cast || o.shadow.receive != def.receive || o.shadow.only != def.only) {
+                json::Value sv;
+                sv.set("cast", o.shadow.cast);
+                sv.set("receive", o.shadow.receive);
+                sv.set("only", o.shadow.only);
+                v.set("shadow", std::move(sv));
+            }
+        }
         if (o.id == kTextObjectId) {
             // ダイアログの文字: 並び・名前・親・表示とピボットだけ (位置や文字はダイアログのもの)
             const Vec3& pv = o.transform.pivot;
@@ -867,6 +891,13 @@ json::Value scene_to_json(const Scene& s) {
                 lv.set("radius", l.radius);
                 lv.set("falloff_distance", l.falloff_distance);
             }
+            if (l.type != LightType::Ambient) {
+                json::Value sv;
+                sv.set("cast", l.casts_shadows);
+                sv.set("darkness", l.shadow_darkness);
+                sv.set("diffusion", l.shadow_diffusion);
+                lv.set("shadow", std::move(sv));
+            }
             v.set("light", std::move(lv));
         }
         objects.push(std::move(v));
@@ -922,6 +953,7 @@ json::Value scene_to_json(const Scene& s) {
             json::Value v;
             v.set("msaa", q.msaa);
             v.set("ssaa", q.ssaa);
+            v.set("shadow_map", q.shadow_map);
             return v;
         };
         json::Value r;
