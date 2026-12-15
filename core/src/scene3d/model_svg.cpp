@@ -4,7 +4,13 @@
 // - 押し出すときは、後から描く形が上に来るよう、重なった所を前の形から切り取る (同じ奥行きの面がちらつかないように)。
 //   そのあと同じ色の形を 1 つにまとめ、文字と同じ部品 (tessellate・extrude・ベベル) で押し出す。
 #include <clipper2/clipper.h>
+#ifdef _MSC_VER
+#pragma warning(push, 0)
+#endif
 #include <nanosvg.h>
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 #include <algorithm>
 #include <cmath>

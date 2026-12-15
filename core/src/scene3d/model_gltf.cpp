@@ -2,7 +2,13 @@
 // 既定のシーン (無ければ最初のシーン、それも無ければ親の無いノード全部) のノードをたどり、メッシュを
 // ノードの変形ごと 1 つの形に焼き込む。三角形 (ストリップ・ファンも) だけを読み、線・点は読まない。
 // スキン・モーフ・アニメーションは読まず、静止した形 (バインドの姿勢) で読む。Draco・meshopt の圧縮は読めない
+#ifdef _MSC_VER
+#pragma warning(push, 0)
+#endif
 #include <cgltf.h>
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -90,6 +96,11 @@ ModelMaterial read_material(const cgltf_material& m, ModelFile& file) {
     }
     const float strength = m.has_emissive_strength ? m.emissive_strength.emissive_strength : 1.0f;
     out.emission = Vec3{m.emissive_factor[0], m.emissive_factor[1], m.emissive_factor[2]} * strength;
+    if (m.emissive_texture.texture) {
+        // 発光の画像もまだ使わない。値は画像に掛ける数 (多くは 1) なので、画像無しでは全体が光ってしまう → 光らせない
+        out.emission = {};
+        add_note(file, "発光の画像はまだ使わないので、その質感は光らせずに読みます");
+    }
     if (!out.base_color_texture.empty()) add_note(file, "テクスチャ (画像) はまだ描きません。質感の色で描きます");
     return out;
 }
