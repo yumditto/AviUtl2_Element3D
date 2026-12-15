@@ -233,6 +233,7 @@ std::vector<std::string> validate(const Scene& scene) {
         check_material(o.materials.side, o.id);
         check_material(o.materials.back, o.id);
         for (const Border& b : o.borders) check_material(b.material, o.id);
+        for (const std::string& m : o.model.materials) check_material(m, o.id);
     }
     if (!scene.active_camera.empty() && !find_camera(scene, scene.active_camera)) {
         problems.push_back("使うカメラ「" + scene.active_camera + "」がありません");

@@ -1,0 +1,326 @@
+// glTF 2.0 (.gltf / .glb) を読む (S4-7、cgltf)。
+// 既定のシーン (無ければ最初のシーン、それも無ければ親の無いノード全部) のノードをたどり、メッシュを
+// ノードの変形ごと 1 つの形に焼き込む。三角形 (ストリップ・ファンも) だけを読み、線・点は読まない。
+// スキン・モーフ・アニメーションは読まず、静止した形 (バインドの姿勢) で読む。Draco・meshopt の圧縮は読めない
+#ifdef _MSC_VER
+#pragma warning(push, 0)
+#endif
+#include <cgltf.h>
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+
+#include "model_internal.hpp"
+
+namespace scene3d {
+
+namespace {
+
+// cgltf のファイルの読み込み口: UTF-8 のパスで読む (cgltf の既定は fopen なので日本語のパスを開けない)
+cgltf_result read_callback(const cgltf_memory_options*, const cgltf_file_options*, const char* path, cgltf_size* size,
+                           void** data) {
+    std::optional<std::string> bytes = detail::read_file(path ? path : "");
+    if (!bytes) return cgltf_result_file_not_found;
+    void* p = std::malloc(bytes->empty() ? 1 : bytes->size());
+    if (!p) return cgltf_result_out_of_memory;
+    if (!bytes->empty()) std::memcpy(p, bytes->data(), bytes->size());
+    *size = bytes->size();
+    *data = p;
+    return cgltf_result_success;
+}
+
+void release_callback(const cgltf_memory_options*, const cgltf_file_options*, void* data) { std::free(data); }
+
+const char* result_message(cgltf_result r) {
+    switch (r) {
+        case cgltf_result_data_too_short: return "ファイルが途中で切れています";
+        case cgltf_result_unknown_format: return "glTF・GLB ではありません";
+        case cgltf_result_invalid_json: return "JSON の書き方が正しくありません";
+        case cgltf_result_invalid_gltf: return "glTF の中身が正しくありません";
+        case cgltf_result_file_not_found: return "ファイルが見つかりません";
+        case cgltf_result_io_error: return "ファイルを読めません";
+        case cgltf_result_out_of_memory: return "メモリが足りません";
+        case cgltf_result_legacy_gltf: return "古い glTF 1.0 は読めません (2.0 で書き出してください)";
+        default: return "読めません";
+    }
+}
+
+void add_note(ModelFile& file, std::string note) {
+    if (std::find(file.notes.begin(), file.notes.end(), note) == file.notes.end()) file.notes.push_back(std::move(note));
+}
+
+std::string texture_name(const cgltf_texture_view& view) {
+    if (!view.texture) return {};
+    const cgltf_image* image = view.texture->image ? view.texture->image : view.texture->basisu_image;
+    if (!image) return {};
+    if (image->uri && std::strncmp(image->uri, "data:", 5) != 0) return image->uri;
+    return "(埋め込み)";
+}
+
+ModelMaterial read_material(const cgltf_material& m, ModelFile& file) {
+    ModelMaterial out;
+    out.name = m.name ? m.name : "";
+    out.double_sided = m.double_sided != 0;
+    bool metal_texture = false;
+    if (m.has_pbr_metallic_roughness) {
+        const cgltf_pbr_metallic_roughness& p = m.pbr_metallic_roughness;
+        out.base_color = {p.base_color_factor[0], p.base_color_factor[1], p.base_color_factor[2]};
+        out.opacity = p.base_color_factor[3];
+        out.metallic = p.metallic_factor;
+        out.roughness = p.roughness_factor;
+        out.base_color_texture = texture_name(p.base_color_texture);
+        metal_texture = p.metallic_roughness_texture.texture != nullptr;
+    } else if (m.has_pbr_specular_glossiness) {
+        // 古い拡張 (KHR_materials_pbrSpecularGlossiness): 拡散の色・つや → 非金属
+        const cgltf_pbr_specular_glossiness& p = m.pbr_specular_glossiness;
+        out.base_color = {p.diffuse_factor[0], p.diffuse_factor[1], p.diffuse_factor[2]};
+        out.opacity = p.diffuse_factor[3];
+        out.metallic = 0.0f;
+        out.roughness = 1.0f - p.glossiness_factor;
+        out.base_color_texture = texture_name(p.diffuse_texture);
+    } else {
+        out.base_color = {1.0f, 1.0f, 1.0f};
+        out.metallic = 1.0f;  // glTF の既定 (質感の値が無いとき)
+        out.roughness = 1.0f;
+    }
+    if (metal_texture) {
+        // 金属・粗さの画像はまだ使わない。値は画像に掛ける数なので、画像無しでは全体が金属になりやすい。
+        // 多くのモデルは金属の所が一部だけなので、金属 0 で読む (エディタで変えられる)
+        out.metallic = 0.0f;
+        add_note(file, "金属・粗さの画像はまだ使わないので、その質感は金属 0 で読みます");
+    }
+    const float strength = m.has_emissive_strength ? m.emissive_strength.emissive_strength : 1.0f;
+    out.emission = Vec3{m.emissive_factor[0], m.emissive_factor[1], m.emissive_factor[2]} * strength;
+    if (m.emissive_texture.texture) {
+        // 発光の画像もまだ使わない。値は画像に掛ける数 (多くは 1) なので、画像無しでは全体が光ってしまう → 光らせない
+        out.emission = {};
+        add_note(file, "発光の画像はまだ使わないので、その質感は光らせずに読みます");
+    }
+    if (!out.base_color_texture.empty()) add_note(file, "テクスチャ (画像) はまだ描きません。質感の色で描きます");
+    return out;
+}
+
+// 4x4 (列優先) で点・向きを写す
+Vec3 transform_point(const float* m, Vec3 p) {
+    return {m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12], m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13],
+            m[2] * p.x + m[6] * p.y + m[10] * p.z + m[14]};
+}
+
+struct Mat3c {
+    float a[9];  // 行優先
+};
+
+// 法線の行列 (左上 3x3 の逆行列の転置) と、行列式の符号
+Mat3c normal_matrix(const float* m, bool& flipped) {
+    // 左上 3x3 (行優先 r[i][j] = m[j * 4 + i])
+    const float r00 = m[0], r01 = m[4], r02 = m[8];
+    const float r10 = m[1], r11 = m[5], r12 = m[9];
+    const float r20 = m[2], r21 = m[6], r22 = m[10];
+    const float c00 = r11 * r22 - r12 * r21, c01 = r12 * r20 - r10 * r22, c02 = r10 * r21 - r11 * r20;
+    const float c10 = r02 * r21 - r01 * r22, c11 = r00 * r22 - r02 * r20, c12 = r01 * r20 - r00 * r21;
+    const float c20 = r01 * r12 - r02 * r11, c21 = r02 * r10 - r00 * r12, c22 = r00 * r11 - r01 * r10;
+    const float det = r00 * c00 + r01 * c01 + r02 * c02;
+    flipped = det < 0.0f;
+    // 逆行列の転置 = 余因子行列 / det。向きだけ使うので det の大きさは割らず符号だけ合わせる
+    const float s = det < 0.0f ? -1.0f : 1.0f;
+    return {{c00 * s, c01 * s, c02 * s, c10 * s, c11 * s, c12 * s, c20 * s, c21 * s, c22 * s}};
+}
+
+Vec3 mul(const Mat3c& n, Vec3 v) {
+    return {n.a[0] * v.x + n.a[1] * v.y + n.a[2] * v.z, n.a[3] * v.x + n.a[4] * v.y + n.a[5] * v.z,
+            n.a[6] * v.x + n.a[7] * v.y + n.a[8] * v.z};
+}
+
+bool readable(const cgltf_accessor* a) {
+    if (!a || a->count == 0) return false;
+    if (a->is_sparse) return true;
+    if (!a->buffer_view) return false;
+    return a->buffer_view->data || (a->buffer_view->buffer && a->buffer_view->buffer->data);
+}
+
+std::vector<float> unpack(const cgltf_accessor* a, std::size_t comps) {
+    if (!readable(a) || cgltf_num_components(a->type) != comps) return {};
+    std::vector<float> out(a->count * comps);
+    if (cgltf_accessor_unpack_floats(a, out.data(), out.size()) != out.size()) return {};
+    return out;
+}
+
+const cgltf_accessor* find_attr(const cgltf_primitive& p, cgltf_attribute_type type, int index) {
+    for (cgltf_size i = 0; i < p.attributes_count; ++i) {
+        if (p.attributes[i].type == type && p.attributes[i].index == index) return p.attributes[i].data;
+    }
+    return nullptr;
+}
+
+struct Loader {
+    cgltf_data* data = nullptr;
+    ModelFile& file;
+    std::vector<ModelPart> parts;  // [質感の番号]
+    std::uint32_t default_material = 0xffffffffu;
+
+    std::uint32_t material_of(const cgltf_primitive& p) {
+        if (p.material) return static_cast<std::uint32_t>(cgltf_material_index(data, p.material));
+        if (default_material == 0xffffffffu) {
+            default_material = static_cast<std::uint32_t>(file.materials.size());
+            ModelMaterial m;
+            m.name = "既定";
+            m.base_color = {1.0f, 1.0f, 1.0f};
+            m.metallic = 1.0f;
+            m.roughness = 1.0f;
+            file.materials.push_back(m);
+        }
+        return default_material;
+    }
+
+    void add_primitive(const cgltf_primitive& prim, const float* world) {
+        if (prim.has_draco_mesh_compression) {
+            add_note(file, "Draco で圧縮したメッシュは読めません (圧縮せずに書き出してください)");
+            return;
+        }
+        if (prim.type != cgltf_primitive_type_triangles && prim.type != cgltf_primitive_type_triangle_strip &&
+            prim.type != cgltf_primitive_type_triangle_fan) {
+            add_note(file, "線・点のメッシュは読みません");
+            return;
+        }
+        if (prim.targets_count > 0) add_note(file, "モーフ (シェイプキー) は読みません (元の形で読みます)");
+        const cgltf_accessor* pos_a = find_attr(prim, cgltf_attribute_type_position, 0);
+        const std::vector<float> pos = unpack(pos_a, 3);
+        if (pos.empty()) {
+            add_note(file, "読めないメッシュがありました (meshopt などの圧縮・頂点の位置が無い)");
+            return;
+        }
+        const std::size_t count = pos.size() / 3;
+        const std::vector<float> nrm = unpack(find_attr(prim, cgltf_attribute_type_normal, 0), 3);
+        const std::vector<float> uv = unpack(find_attr(prim, cgltf_attribute_type_texcoord, 0), 2);
+        const bool has_n = nrm.size() == count * 3;
+        const bool has_uv = uv.size() == count * 2;
+        std::vector<std::uint32_t> idx;
+        if (prim.indices) {
+            if (!readable(prim.indices)) {
+                add_note(file, "読めないメッシュがありました (meshopt などの圧縮)");
+                return;
+            }
+            idx.resize(prim.indices->count);
+            for (std::size_t i = 0; i < idx.size(); ++i) {
+                idx[i] = static_cast<std::uint32_t>(cgltf_accessor_read_index(prim.indices, i));
+            }
+        } else {
+            idx.resize(count);
+            for (std::size_t i = 0; i < count; ++i) idx[i] = static_cast<std::uint32_t>(i);
+        }
+        // 三角形の並びにする (ストリップ・ファン)
+        std::vector<std::uint32_t> tri;
+        if (prim.type == cgltf_primitive_type_triangles) {
+            tri = std::move(idx);
+            tri.resize(tri.size() / 3 * 3);
+        } else if (prim.type == cgltf_primitive_type_triangle_strip) {
+            for (std::size_t i = 2; i < idx.size(); ++i) {
+                const bool odd = (i % 2) == 1;
+                tri.insert(tri.end(), {idx[i - 2], odd ? idx[i] : idx[i - 1], odd ? idx[i - 1] : idx[i]});
+            }
+        } else {
+            for (std::size_t i = 2; i < idx.size(); ++i) tri.insert(tri.end(), {idx[0], idx[i - 1], idx[i]});
+        }
+        bool flipped = false;
+        const Mat3c nm = normal_matrix(world, flipped);
+        ModelPart part;
+        part.material = material_of(prim);
+        part.positions.resize(count);
+        if (has_n) part.normals.resize(count);
+        if (has_uv) part.uvs.resize(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            const Vec3 p = transform_point(world, {pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]});
+            part.positions[i] = {p.x, -p.y, -p.z};  // y 上・手前 +z → シーンの向き
+            if (has_n) {
+                const Vec3 n = mul(nm, {nrm[i * 3], nrm[i * 3 + 1], nrm[i * 3 + 2]});
+                part.normals[i] = {n.x, -n.y, -n.z};
+            }
+            if (has_uv) part.uvs[i] = {uv[i * 2], uv[i * 2 + 1]};
+        }
+        // glTF は手前から見て反時計回りが表。シーンの規約 (時計回り) へ入れ替える (鏡写しの変形ならそのまま)
+        part.indices.reserve(tri.size());
+        for (std::size_t t = 0; t + 2 < tri.size(); t += 3) {
+            if (tri[t] >= count || tri[t + 1] >= count || tri[t + 2] >= count) continue;
+            if (flipped) {
+                part.indices.insert(part.indices.end(), {tri[t], tri[t + 1], tri[t + 2]});
+            } else {
+                part.indices.insert(part.indices.end(), {tri[t], tri[t + 2], tri[t + 1]});
+            }
+        }
+        if (part.indices.empty()) return;
+        if (!has_n) detail::make_normals(part, 0.0f);  // glTF の決まり: 法線が無ければ面ごと (平ら)
+        // 同じ質感の部品へまとめる
+        if (parts.size() <= part.material) parts.resize(part.material + 1);
+        ModelPart& dst = parts[part.material];
+        dst.material = part.material;
+        const auto base = static_cast<std::uint32_t>(dst.positions.size());
+        const bool dst_uv = dst.uvs.size() == dst.positions.size();
+        dst.positions.insert(dst.positions.end(), part.positions.begin(), part.positions.end());
+        dst.normals.insert(dst.normals.end(), part.normals.begin(), part.normals.end());
+        if (dst_uv && part.uvs.size() == part.positions.size()) {
+            dst.uvs.insert(dst.uvs.end(), part.uvs.begin(), part.uvs.end());
+        } else {
+            dst.uvs.clear();  // UV が無い部品と混ざったら UV は持たない
+        }
+        for (const std::uint32_t i : part.indices) dst.indices.push_back(base + i);
+    }
+
+    void visit(const cgltf_node* node, int depth) {
+        if (!node || depth > 256) return;
+        if (node->mesh) {
+            float world[16];
+            cgltf_node_transform_world(node, world);
+            if (node->skin) add_note(file, "スキン (ボーン) は読みません (バインドの姿勢で読みます)");
+            for (cgltf_size i = 0; i < node->mesh->primitives_count; ++i) add_primitive(node->mesh->primitives[i], world);
+        }
+        for (cgltf_size i = 0; i < node->children_count; ++i) visit(node->children[i], depth + 1);
+    }
+};
+
+}  // namespace
+
+ModelFile parse_gltf(const void* bytes, std::size_t size, const std::string& path) {
+    ModelFile file;
+    file.format = ModelFormat::Gltf;
+    cgltf_options options{};
+    options.file.read = read_callback;
+    options.file.release = release_callback;
+    cgltf_data* data = nullptr;
+    cgltf_result r = cgltf_parse(&options, bytes, size, &data);
+    if (r != cgltf_result_success) {
+        file.error = result_message(r);
+        return file;
+    }
+    r = cgltf_load_buffers(&options, data, path.c_str());
+    if (r != cgltf_result_success) {
+        file.error = std::string("データ (.bin) を読めません: ") + result_message(r);
+        cgltf_free(data);
+        return file;
+    }
+    for (cgltf_size i = 0; i < data->materials_count; ++i) file.materials.push_back(read_material(data->materials[i], file));
+    Loader loader{data, file, {}, 0xffffffffu};
+    const cgltf_scene* scene = data->scene ? data->scene : (data->scenes_count > 0 ? &data->scenes[0] : nullptr);
+    if (scene) {
+        for (cgltf_size i = 0; i < scene->nodes_count; ++i) loader.visit(scene->nodes[i], 0);
+    } else {
+        for (cgltf_size i = 0; i < data->nodes_count; ++i) {
+            if (!data->nodes[i].parent) loader.visit(&data->nodes[i], 0);
+        }
+    }
+    if (data->animations_count > 0) add_note(file, "アニメーションは読みません (動きはエディタのキーで付けてください)");
+    cgltf_free(data);
+    for (ModelPart& p : loader.parts) {
+        if (!p.indices.empty()) file.parts.push_back(std::move(p));
+    }
+    if (file.materials.empty()) file.materials.push_back({});
+    detail::finish_model(file);
+    if (file.parts.empty() && file.error.empty()) file.error = "描ける三角形がありません";
+    return file;
+}
+
+}  // namespace scene3d

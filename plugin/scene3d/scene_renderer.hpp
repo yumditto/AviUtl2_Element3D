@@ -53,7 +53,7 @@ public:
 private:
     // 形 (BuiltShape::version) ごとの GPU の頂点。同じ形なら、どのインスタンス・オブジェクトからでも使い回す
     struct GpuMesh {
-        std::vector<text3d::win::GpuVertex> vertices;
+        text3d::win::GpuVertices vertices;
         std::uint64_t last_used = 0;
     };
     void evict(std::uint64_t keep_tick);
@@ -63,7 +63,7 @@ private:
     struct AnimMesh {
         std::uint64_t shape_version = 0;
         std::string key;  // text_anim_key
-        std::vector<text3d::win::GpuVertex> vertices;
+        text3d::win::GpuVertices vertices;
         std::vector<text3d::win::TranslucentRange> translucent;
         text3d::Bounds bounds;  // 動かした頂点の外接直方体 (影の範囲を決める)
         std::uint64_t version = 0;

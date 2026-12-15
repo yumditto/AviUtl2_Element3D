@@ -22,6 +22,8 @@ include(cmake/CompileOptions.cmake)
 
 add_subdirectory(third_party/libtess2)
 add_subdirectory(third_party/clipper2)
+add_subdirectory(third_party/cgltf)
+add_subdirectory(third_party/nanosvg)
 add_subdirectory(core)
 
 if(SCENE3D_BUILD_TESTS)

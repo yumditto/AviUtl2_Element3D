@@ -1,0 +1,13 @@
+# NanoSVG (zlib)。SVG のパスを 3 次ベジェにする。サードパーティなので警告設定は付けない
+add_library(scene3d_nanosvg STATIC nanosvg.c)
+target_include_directories(scene3d_nanosvg SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+set_target_properties(scene3d_nanosvg PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+  target_compile_options(scene3d_nanosvg PRIVATE /w)
+  target_compile_definitions(scene3d_nanosvg PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+  target_compile_options(scene3d_nanosvg PRIVATE -w)
+endif()
+if(NOT MSVC)
+  target_link_libraries(scene3d_nanosvg PUBLIC m)
+endif()

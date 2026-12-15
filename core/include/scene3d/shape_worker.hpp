@@ -28,8 +28,8 @@ public:
     ShapeWorker(const ShapeWorker&) = delete;
     ShapeWorker& operator=(const ShapeWorker&) = delete;
 
-    // scene の文字オブジェクトの形を頼む (前の頼みは捨てる)
-    void request(const Scene& scene, bool interacting);
+    // scene の文字・図形・モデルの形を頼む (前の頼みは捨てる)。project_file: モデルのファイルを探す基準 (UTF-8)
+    void request(const Scene& scene, bool interacting, const std::string& project_file = {});
     // object の最新の形 (粗い形のことも、少し古い値の形のこともある)。まだ無ければ null
     std::shared_ptr<const BuiltShape> shape(const std::string& object_id) const;
     // 頼まれた形をすべて作り終えている
@@ -43,8 +43,9 @@ public:
 
 private:
     struct Request {
-        std::vector<Object> objects;  // 文字オブジェクトだけ
+        std::vector<Object> objects;  // 形を持つオブジェクトだけ
         bool interacting = false;
+        std::string project_file;
         std::uint64_t serial = 0;
     };
     void run();

@@ -22,7 +22,7 @@ using text3d::win::FrameParams;
 void warm_up_environment() { text3d::win::default_environment(); }
 
 namespace {
-text3d::Bounds vertex_bounds(const std::vector<text3d::win::GpuVertex>& vs) {
+text3d::Bounds vertex_bounds(const text3d::win::GpuVertices& vs) {
     if (vs.empty()) return {};
     text3d::Bounds b{{vs[0].px, vs[0].py, vs[0].pz}, {vs[0].px, vs[0].py, vs[0].pz}};
     for (const auto& v : vs) {
@@ -183,7 +183,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         GpuMesh& gm = it->second;
         if (inserted) {
             const auto t0 = std::chrono::steady_clock::now();
-            gm.vertices = text3d::win::to_gpu_vertices(text3d::concat_triangles(*shape->mesh));
+            gm.vertices = text3d::win::to_gpu_vertices(*shape->mesh);  // つなげた写しを作らずに (大きなモデルで速い)
             report.convert_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             ++report.meshes_converted;
         }
@@ -192,7 +192,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         item.vertices = &gm.vertices;
         item.version = shape->version;
         item.cache_key = &gm;
-        text3d::Bounds local = shape->mesh->bounds;  // 影の範囲を決める外接直方体 (オブジェクトの座標)
+        text3d::Bounds local = shape->mesh->bounds;  // 影の範囲を決める外接直方体 (形の座標。fo.world で変える)
         // 文字アニメ: 動いている間は文字ごとに動かした頂点 (半透明の文字は後ろに並べて奥から描く)
         const TextAnimation& anim = fo.object->effects.anim;
         if (fo.object->type == ObjectType::Text && !text_anim_at_rest(anim)) {

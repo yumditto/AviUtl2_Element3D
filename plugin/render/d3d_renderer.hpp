@@ -14,6 +14,8 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "text3d/bloom.hpp"
@@ -47,7 +49,33 @@ struct GpuVertex {
     std::uint32_t letter;  // 文字列での位置 (MeshVertex::letter)。文字ごとの質感に使う
 };
 
-std::vector<GpuVertex> to_gpu_vertices(const TriangleList& tris);
+// 要素を 0 で埋めずに確保するアロケータ (大きなモデルの頂点は 1GB を超えることがあり、0 で埋めるだけで数百 ms かかる。
+// 中身はすぐ全部書く)
+template <class T>
+struct NoInitAllocator : std::allocator<T> {
+    using value_type = T;
+    template <class U>
+    struct rebind {
+        using other = NoInitAllocator<U>;
+    };
+    NoInitAllocator() noexcept = default;
+    template <class U>
+    NoInitAllocator(const NoInitAllocator<U>&) noexcept {}
+    template <class U>
+    void construct(U* p) noexcept(std::is_nothrow_default_constructible_v<U>) {
+        ::new (static_cast<void*>(p)) U;  // 既定の初期化 (GpuVertex は何も書かない)
+    }
+    template <class U, class... Args>
+    void construct(U* p, Args&&... args) {
+        ::new (static_cast<void*>(p)) U(std::forward<Args>(args)...);
+    }
+};
+using GpuVertices = std::vector<GpuVertex, NoInitAllocator<GpuVertex>>;
+
+GpuVertices to_gpu_vertices(const TriangleList& tris);
+// 形全体 (文字 → 縁取り、それぞれ側面 → 面の順。concat_triangles と同じ並び) を、つなげた写しを作らずに直す。
+// 大きな形 (モデル) は CPU のコアに分けて直す
+GpuVertices to_gpu_vertices(const TextMesh& mesh);
 
 // シェーダのコンパイルを裏のスレッドで始める (プロセスで 1 回。起動時に呼ぶと最初の描画で待たない)
 void warm_up_shaders();
@@ -60,14 +88,14 @@ struct TranslucentRange {
 };
 
 // 文字アニメの結果 (不透明 → 半透明の順) を GPU の頂点にする。半透明の文字は face に透明度を入れ、範囲を ranges に返す
-std::vector<GpuVertex> to_gpu_vertices(const AnimatedTextMesh& mesh, std::vector<TranslucentRange>& ranges);
+GpuVertices to_gpu_vertices(const AnimatedTextMesh& mesh, std::vector<TranslucentRange>& ranges);
 // 四角形リスト (core の make_uv_sphere など) を三角形 2 枚ずつに分けて変換する。頂点順の規約は保つ
-std::vector<GpuVertex> quads_to_gpu_vertices(const QuadList& quads);
+GpuVertices quads_to_gpu_vertices(const QuadList& quads);
 
 enum class StateGuard : int { Swap = 0, Manual = 1 };
 
 struct DrawItem {
-    const std::vector<GpuVertex>* vertices = nullptr;  // 内容が変わったら version を変える
+    const GpuVertices* vertices = nullptr;  // 内容が変わったら version を変える
     std::uint64_t version = 0;                         // 頂点バッファを作り直すかどうかの判断に使う
     const void* cache_key = nullptr;                   // 頂点バッファのキャッシュの持ち主 (インスタンスなど)
     Mat4 world;

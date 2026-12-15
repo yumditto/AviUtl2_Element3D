@@ -61,6 +61,10 @@ add_library(scene3d_core STATIC
   src/scene3d/number_input.cpp
   src/scene3d/asset_path.cpp
   src/scene3d/basic_shape.cpp
+  src/scene3d/model.cpp
+  src/scene3d/model_gltf.cpp
+  src/scene3d/model_obj.cpp
+  src/scene3d/model_svg.cpp
   src/scene3d/scene.cpp
   src/scene3d/scene_io.cpp
   src/scene3d/text_look.cpp
@@ -71,4 +75,6 @@ add_library(scene3d::core ALIAS scene3d_core)
 target_include_directories(scene3d_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(scene3d_core PUBLIC cxx_std_20)
 target_link_libraries(scene3d_core PUBLIC text3d::core)
+# モデルの読み込み (S4-7): glTF は cgltf、SVG は NanoSVG、SVG の線・重なりは Clipper2。どれも実装の詳細なので公開しない
+target_link_libraries(scene3d_core PRIVATE scene3d_cgltf scene3d_nanosvg text3d_clipper2)
 scene3d_configure_target(scene3d_core)

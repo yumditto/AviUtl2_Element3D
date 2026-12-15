@@ -1,5 +1,8 @@
 #include "scene3d/frame.hpp"
 
+#include "scene3d/model.hpp"
+#include "scene3d/shape.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -116,6 +119,24 @@ text3d::MeshMaterials object_materials(const Scene& scene, const Object& object)
     const text3d::PbrMaterial fallback = text3d::preset_material(text3d::MaterialPreset::Gold);
     const FaceMaterialIds& ids = object.materials;
     text3d::MeshMaterials out;
+    if (object.type == ObjectType::Model) {
+        // モデル: 質感の番号ごとに枠を 1 つ使う (model_material_face)。無い番号は 1 つ目、それも無ければ既定の質感
+        const std::vector<std::string>& mids = object.model.materials;
+        const text3d::PbrMaterial first = material_or(scene, mids.empty() ? std::string() : mids.front(), fallback);
+        for (int i = 0; i < kMaxModelMaterials; ++i) {
+            const std::size_t at = static_cast<std::size_t>(i);
+            const text3d::PbrMaterial m = at < mids.size() ? material_or(scene, mids[at], first) : first;
+            const text3d::FaceId f = model_material_face(i);
+            text3d::FaceMaterials& fm = f.layer == 0 ? out.text : out.borders[f.layer - 1u];
+            switch (i % 4) {
+                case 0: fm.front = m; break;
+                case 1: fm.bevel = m; break;
+                case 2: fm.side = m; break;
+                default: fm.back = m; break;
+            }
+        }
+        return out;
+    }
     const text3d::PbrMaterial front = material_or(scene, ids.front, fallback);
     out.text.front = front;
     out.text.bevel = material_or(scene, ids.bevel, front);
@@ -244,8 +265,15 @@ std::string pick_object(const Scene& scene, const FrameCamera& camera, float wid
 std::vector<FrameObject> frame_objects(const Scene& scene) {
     std::vector<FrameObject> out;
     for (const Object& o : scene.objects) {
-        if ((o.type != ObjectType::Text && o.type != ObjectType::Shape) || !is_visible(scene, o)) continue;
-        out.push_back({&o, world_matrix(scene, o), object_materials(scene, o)});
+        if (!has_shape(o) || !is_visible(scene, o)) continue;
+        text3d::Mat4 world = world_matrix(scene, o);
+        // glTF・OBJ の形は基準の大きさで作ってあるので、見た目の大きさを掛ける (形の座標 → オブジェクトの座標)
+        if (const float s = model_draw_scale(o); s != 1.0f) {
+            for (int r = 0; r < 4; ++r) {
+                for (int c = 0; c < 3; ++c) world.m[r][c] *= s;
+            }
+        }
+        out.push_back({&o, world, object_materials(scene, o)});
     }
     return out;
 }
