@@ -7,6 +7,7 @@
 
 #include "scene3d/animation.hpp"
 #include "scene3d/light.hpp"
+#include "scene3d/model.hpp"
 #include "scene3d/object_edit.hpp"
 #include "scene3d/text_look.hpp"
 
@@ -47,15 +48,14 @@ Object& light(Scene& s, LightType type, Vec3 position, Vec3 aim_at) {
     return o;
 }
 
-Object& model(Scene& s, const std::string& file, Vec3 position) {
-    Object o;
-    o.id = make_unique_id(s, "o");
-    o.name = file;
-    o.type = ObjectType::Model;
-    o.model.file.path = file;  // プロジェクト (assets/render_test.aup2) のフォルダからの相対
+// エディタでファイルを選んだときと同じ add_model (ファイルの質感をシーンの質感にする)。
+// パスはプロジェクト (assets/render_test.aup2) のフォルダからの相対
+Object& model(Scene& s, const std::string& assets_dir, const std::string& file, Vec3 position) {
+    AssetPath path;
+    path.path = file;
+    Object& o = object(s, add_model(s, path, load_model_file(assets_dir + "/" + file)));
     o.transform.position = position;
-    s.objects.push_back(std::move(o));
-    return s.objects.back();
+    return o;
 }
 
 void set_camera(Scene& s, Vec3 position, Vec3 target) {
@@ -139,19 +139,19 @@ TestScene text_effects() {
 // 3. 基本図形 6 種・質感・角の丸み・親子・キー (0.5 秒目)・透ける質感 (奥から重ねる)
 TestScene shapes() {
     Scene s = make_default_stage(base_settings());
-    Object& box = shape(s, BasicShapeKind::Box, {-500.0f, -220.0f, 0.0f}, MaterialPreset::Chrome);
+    Object& box = shape(s, BasicShapeKind::Box, {-400.0f, -170.0f, 0.0f}, MaterialPreset::Chrome);
     box.shape.roundness = 24.0f;
     s.animation.push_back(Track{box.id + ".rotation", {Key(0.0, {0.0f, 0.0f, 0.0f}), Key(1.0, {40.0f, 90.0f, 0.0f})}});
-    shape(s, BasicShapeKind::Sphere, {0.0f, -220.0f, 0.0f}, MaterialPreset::Gold);
-    shape(s, BasicShapeKind::Cylinder, {500.0f, -220.0f, 0.0f}, MaterialPreset::RedMetal).transform.rotation = {25.0f, 0.0f, 0.0f};
-    shape(s, BasicShapeKind::Cone, {-500.0f, 230.0f, 0.0f}, MaterialPreset::BlueMetal).transform.rotation = {-20.0f, 0.0f, 0.0f};
-    shape(s, BasicShapeKind::Plane, {0.0f, 230.0f, 0.0f}, MaterialPreset::WhitePlastic).transform.rotation = {0.0f, 35.0f, 0.0f};
+    shape(s, BasicShapeKind::Sphere, {0.0f, -170.0f, 0.0f}, MaterialPreset::Gold);
+    shape(s, BasicShapeKind::Cylinder, {400.0f, -170.0f, 0.0f}, MaterialPreset::RedMetal).transform.rotation = {25.0f, 0.0f, 0.0f};
+    shape(s, BasicShapeKind::Cone, {-400.0f, 180.0f, 0.0f}, MaterialPreset::BlueMetal).transform.rotation = {-20.0f, 0.0f, 0.0f};
+    shape(s, BasicShapeKind::Plane, {0.0f, 180.0f, 0.0f}, MaterialPreset::WhitePlastic).transform.rotation = {0.0f, 35.0f, 0.0f};
     // 円環は回した親 (空のオブジェクト) の子: 親の位置・回転が子に掛かる
     Object parent;
     parent.id = make_unique_id(s, "o");
     parent.name = "親";
     parent.type = ObjectType::Empty;
-    parent.transform.position = {500.0f, 230.0f, 0.0f};
+    parent.transform.position = {400.0f, 180.0f, 0.0f};
     parent.transform.rotation = {0.0f, 0.0f, 30.0f};
     const std::string parent_id = parent.id;
     s.objects.push_back(std::move(parent));
@@ -159,7 +159,7 @@ TestScene shapes() {
     torus.parent = parent_id;
     torus.transform.rotation = {35.0f, 0.0f, 0.0f};
     // 手前のクリスタル (透けて後ろの図形が見える)
-    Object& crystal = shape(s, BasicShapeKind::Sphere, {-250.0f, 0.0f, -250.0f}, MaterialPreset::Crystal);
+    Object& crystal = shape(s, BasicShapeKind::Sphere, {-200.0f, 0.0f, -250.0f}, MaterialPreset::Crystal);
     crystal.shape.size = {260.0f, 260.0f, 260.0f};
     return make("shapes", "基本図形 6 種・親子・キー・クリスタル", frame_of(s, 0.5, nullptr));
 }
@@ -167,16 +167,17 @@ TestScene shapes() {
 // 4. ライトと影: ディレクショナル (くっきり)・スポット (拡散あり)・ポイント (影なし・減衰)・環境光・影を受けない物・影だけの壁
 TestScene shadows() {
     Scene s = make_default_stage(base_settings());
-    set_camera(s, {0.0f, -500.0f, -1300.0f}, {0.0f, 60.0f, 0.0f});
+    set_camera(s, {0.0f, -420.0f, -950.0f}, {0.0f, 60.0f, 150.0f});
+    s.environment.intensity = 0.35f;  // 環境の光を弱めて、ライトと影をはっきり見せる
     Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 150.0f, 100.0f}, MaterialPreset::WhitePlastic);
     floor.shape.size = {2400.0f, 1600.0f, 0.0f};
     floor.transform.rotation = {90.0f, 0.0f, 0.0f};
-    shape(s, BasicShapeKind::Box, {-380.0f, 50.0f, 0.0f}, MaterialPreset::Gold);
+    shape(s, BasicShapeKind::Box, {-300.0f, 50.0f, 0.0f}, MaterialPreset::Gold);
     shape(s, BasicShapeKind::Sphere, {0.0f, 50.0f, 150.0f}, MaterialPreset::Silver);
-    Object& torus = shape(s, BasicShapeKind::Torus, {380.0f, 30.0f, 0.0f}, MaterialPreset::RedMetal);
+    Object& torus = shape(s, BasicShapeKind::Torus, {300.0f, 30.0f, 0.0f}, MaterialPreset::RedMetal);
     torus.transform.rotation = {0.0f, 30.0f, 0.0f};
     torus.shadow.receive = false;
-    Object& wall = shape(s, BasicShapeKind::Plane, {0.0f, -250.0f, 700.0f}, MaterialPreset::WhitePlastic);
+    Object& wall = shape(s, BasicShapeKind::Plane, {0.0f, -150.0f, 450.0f}, MaterialPreset::WhitePlastic);
     wall.shape.size = {2400.0f, 800.0f, 0.0f};
     wall.shadow.only = true;  // 影だけ (後ろの絵に影を落とす)
 
@@ -198,21 +199,21 @@ TestScene shadows() {
 }
 
 // 5. 読み込んだモデル: OBJ (+MTL 2 質感)・glTF (埋め込み)・SVG (押し出し・ベベル・穴)・無いファイル (代わりの箱)
-TestScene models() {
+TestScene models(const std::string& assets_dir) {
     Scene s = make_default_stage(base_settings());
-    Object& gem = model(s, "gem.obj", {-560.0f, -150.0f, 0.0f});
-    gem.model.size = 300.0f;
+    Object& gem = model(s, assets_dir, "gem.obj", {-420.0f, -110.0f, 0.0f});
+    gem.model.size = 260.0f;
     gem.transform.rotation = {15.0f, 20.0f, 0.0f};
-    Object& pyramid = model(s, "pyramid.gltf", {-150.0f, -150.0f, 0.0f});
-    pyramid.model.size = 300.0f;
+    Object& pyramid = model(s, assets_dir, "pyramid.gltf", {-80.0f, -110.0f, 0.0f});
+    pyramid.model.size = 260.0f;
     pyramid.transform.rotation = {-10.0f, 30.0f, 0.0f};
-    Object& svg = model(s, "star.svg", {350.0f, -150.0f, 0.0f});
-    svg.model.size = 520.0f;
+    Object& svg = model(s, assets_dir, "star.svg", {330.0f, -110.0f, 0.0f});
+    svg.model.size = 460.0f;
     svg.model.depth = 50.0f;
     svg.bevel.width = 6.0f;
     svg.bevel.depth = 6.0f;
     svg.transform.rotation = {-15.0f, -25.0f, 0.0f};
-    model(s, "missing.obj", {0.0f, 260.0f, 0.0f}).model.size = 200.0f;
+    model(s, assets_dir, "missing.obj", {0.0f, 200.0f, 0.0f}).model.size = 160.0f;
     return make("models", "モデル: OBJ・glTF・SVG・無いファイルの代わりの箱", frame_of(s, 0.0, nullptr));
 }
 
@@ -233,7 +234,7 @@ TestScene camera_fx() {
                                                    MaterialPreset::BlueMetal, MaterialPreset::GreenMetal};
     for (int i = 0; i < 5; ++i) {
         const float z = -450.0f + 300.0f * static_cast<float>(i);
-        shape(s, BasicShapeKind::Box, {-500.0f + 250.0f * static_cast<float>(i), 50.0f, z}, presets[static_cast<std::size_t>(i)]);
+        shape(s, BasicShapeKind::Box, {-360.0f + 180.0f * static_cast<float>(i), 50.0f, z}, presets[static_cast<std::size_t>(i)]);
     }
     shape(s, BasicShapeKind::Sphere, {0.0f, 50.0f, -100.0f}, MaterialPreset::WhitePlastic).shape.size = {160.0f, 160.0f, 160.0f};
     TestScene t = make("camera_fx", "被写界深度・AO・SSAA 2 倍", frame_of(s, 0.0, nullptr));
@@ -243,13 +244,13 @@ TestScene camera_fx() {
 
 }  // namespace
 
-std::vector<TestScene> make_test_scenes() {
+std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     std::vector<TestScene> v;
     v.push_back(text_gold());
     v.push_back(text_effects());
     v.push_back(shapes());
     v.push_back(shadows());
-    v.push_back(models());
+    v.push_back(models(assets_dir));
     v.push_back(camera_fx());
     return v;
 }

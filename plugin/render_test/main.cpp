@@ -286,7 +286,7 @@ int run() {
 
     std::vector<TestScene> scenes;
     try {
-        scenes = scene3d::render_test::make_test_scenes();
+        scenes = scene3d::render_test::make_test_scenes(narrow(fs::absolute(opt.assets, ec).wstring()));
     } catch (const std::exception& e) {
         print(std::string("シーンを作れません: ") + e.what() + "\n");
         return 2;

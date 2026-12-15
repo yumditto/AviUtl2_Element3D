@@ -29,6 +29,7 @@ struct TestScene {
 inline constexpr int kImageWidth = 480;
 inline constexpr int kImageHeight = 270;
 
-std::vector<TestScene> make_test_scenes();
+// assets_dir: モデルのファイルのフォルダ (UTF-8)
+std::vector<TestScene> make_test_scenes(const std::string& assets_dir);
 
 }  // namespace scene3d::render_test
