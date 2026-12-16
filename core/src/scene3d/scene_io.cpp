@@ -19,7 +19,8 @@ namespace {
 //	enum の名前 (シーンファイルに書く名前。並びは enum と同じ)
 //---------------------------------------------------------------------
 constexpr std::array<std::string_view, 6> kObjectTypeNames = {"empty", "text", "shape", "light", "model", "extrude"};
-constexpr std::array<std::string_view, kProfileKindCount> kProfileKindNames = {"rectangle", "ellipse", "polygon", "star", "heart"};
+constexpr std::array<std::string_view, kProfileKindCount> kProfileKindNames = {"rectangle", "ellipse", "polygon", "star", "heart",
+                                                                                     "path"};
 constexpr std::array<std::string_view, kBasicShapeKindCount> kShapeKindNames = {"box", "sphere", "cylinder", "cone", "plane", "torus"};
 constexpr std::array<std::string_view, 3> kAlignNames = {"left", "center", "right"};
 constexpr std::array<std::string_view, 8> kBevelNames = {"flat", "round", "concave", "step", "double", "ogee", "groove", "bead"};
@@ -167,6 +168,66 @@ void each(Reader& r, std::string_view key, F&& f) {
     for (std::size_t i = 0; i < a.size(); ++i) f(a[i], index_path(r.at(key), i));
 }
 
+// パス (S6-2): [{"points": [[x, y, 入る x, 入る y, 出る x, 出る y, なめらか 0/1], ...]}, ...]
+ProfilePath read_profile_path(const json::Value& v, const std::string& path, std::vector<std::string>& w) {
+    ProfilePath out;
+    if (!v.is_array()) {
+        w.push_back(path + " が配列ではありません (読み飛ばします)");
+        return out;
+    }
+    const json::Array& contours = v.as_array();
+    for (std::size_t ci = 0; ci < contours.size(); ++ci) {
+        if (static_cast<int>(out.size()) >= kMaxPathContours) {
+            w.push_back(path + " は輪郭の上限 (" + std::to_string(kMaxPathContours) + " 個) を超えています (残りは読み飛ばします)");
+            break;
+        }
+        const std::string cp = index_path(path, ci);
+        Reader r(contours[ci], cp, w);
+        PathContour c;
+        if (const json::Value* pts = r.get("points")) {
+            const json::Array& a = pts->as_array();
+            for (std::size_t i = 0; i < a.size(); ++i) {
+                if (static_cast<int>(c.points.size()) >= kMaxPathPoints) {
+                    w.push_back(cp + ".points は点の上限 (" + std::to_string(kMaxPathPoints) + " 個) を超えています (残りは読み飛ばします)");
+                    break;
+                }
+                const json::Array& q = a[i].as_array();
+                bool ok = q.size() == 6 || q.size() == 7;
+                float f[7] = {};
+                for (std::size_t k = 0; ok && k < q.size(); ++k) {
+                    const double d = q[k].as_number(std::nan(""));
+                    if (!q[k].is_number() || !std::isfinite(d)) ok = false;
+                    else f[k] = static_cast<float>(std::clamp(d, -1e7, 1e7));
+                }
+                if (!ok) {
+                    w.push_back(index_path(cp + ".points", i) + " は数 6〜7 つの配列ではありません (読み飛ばします)");
+                    continue;
+                }
+                c.points.push_back({{f[0], f[1]}, {f[2], f[3]}, {f[4], f[5]}, f[6] != 0.0f});
+            }
+        }
+        out.push_back(std::move(c));
+    }
+    return out;
+}
+
+json::Value write_profile_path(const ProfilePath& p) {
+    json::Array contours;
+    for (const PathContour& c : p) {
+        json::Array pts;
+        for (const PathPoint& q : c.points) {
+            json::Array a{json::Value(q.p.x), json::Value(q.p.y), json::Value(q.in.x), json::Value(q.in.y),
+                          json::Value(q.out.x), json::Value(q.out.y)};
+            if (q.smooth) a.emplace_back(1);
+            pts.push_back(std::move(a));
+        }
+        json::Value cv;
+        cv.set("points", std::move(pts));
+        contours.push_back(std::move(cv));
+    }
+    return contours;
+}
+
 Transform read_transform(const json::Value& v, const std::string& path, std::vector<std::string>& w) {
     Transform t;
     Reader r(v, path, w);
@@ -273,6 +334,7 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         er.read("inner", e.inner);
         er.read("corner", e.corner);
         er.read("frame", e.frame);
+        if (const json::Value* pv = er.get("path")) e.path = read_profile_path(*pv, er.at("path"), w);
     }
     if (const json::Value* mv = r.get("model")) {
         Reader mr(*mv, r.at("model"), w);
@@ -884,6 +946,7 @@ json::Value scene_to_json(const Scene& s) {
                 ev.set("inner", e.inner);
                 ev.set("corner", e.corner);
                 ev.set("frame", e.frame);
+                if (e.kind == ProfileKind::Path) ev.set("path", write_profile_path(e.path));
                 v.set("extrude", std::move(ev));
             }
             json::Value b;

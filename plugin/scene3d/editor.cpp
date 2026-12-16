@@ -41,6 +41,7 @@
 #include "scene3d/model.hpp"
 #include "scene3d/number_input.hpp"
 #include "scene3d/object_edit.hpp"
+#include "text3d/tessellate.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/shape_worker.hpp"
 #include "scene3d/text_look.hpp"
@@ -144,6 +145,20 @@ struct Editor {
     float curve_x0 = 0.0f, curve_x1 = 1.0f, curve_y0 = -0.25f, curve_y1 = 1.25f;
     ImVec2 curve_drag_from{0.0f, 0.0f};  // ドラッグを始めたときの点の位置 (Shift で縦か横に固定するため)
     bool curve_hovered = false;          // 曲線の窓の上 (Alt を本体のメニューに渡さないため)
+    // 「パス」の窓 (S6-2。押し出しのパスを描く)
+    bool path_open = false;
+    std::string path_obj;      // 編集しているオブジェクトの id
+    int path_contour = -1;     // 選んだ点 (輪郭の番号・点の番号)
+    int path_point = -1;
+    int path_drag = -1;        // ドラッグ中: 0 = 点、1 = 入るハンドル、2 = 出るハンドル、3 = ペンで足した点のハンドルを引き出す
+    bool path_pen = false;     // ペン: クリックで点を足す
+    bool path_new_contour = false;  // 次にペンで足す点から新しい輪郭を始める
+    bool path_fit = true;      // 次のフレームで表示を形に合わせる
+    float path_cx = 0.0f, path_cy = 0.0f;  // 表示の中心 (オブジェクトの px)
+    float path_zoom = 1.0f;                // 1px の画面の大きさ
+    text3d::Vec2 path_drag_from{};         // ドラッグを始めたときの、つかんだ物 (点・ハンドルの先) の位置
+    text3d::Vec2 path_grab{};              // ドラッグを始めたときのマウスの位置 (オブジェクトの px)
+    bool path_hovered = false;             // パスの窓の上 (Alt を本体のメニューに渡さないため)
 
     // ダイアログの文字 (メディアオブジェクトが最後に描いた値)
     TextLook look;
@@ -415,6 +430,7 @@ void close_document() {
     g.item_editing = -1;
     g.item_pending = -1;
     g.items = TextItemValues{};
+    g.path_open = false;
     g.view_dirty = true;
 }
 
@@ -1537,10 +1553,14 @@ void add_shape_later(BasicShapeKind kind) {
     });
 }
 
+void open_path_editor(const std::string& id);
+
 void add_extrude_later(ProfileKind kind) {
     later([kind] {
-        select_object(add_extrude(g.scene, kind));
+        const std::string id = add_extrude(g.scene, kind);
+        select_object(id);
         structure_changed();
+        if (kind == ProfileKind::Path) open_path_editor(id);  // 足したらすぐ描けるように
     });
 }
 
@@ -1964,7 +1984,7 @@ const char* const kLightHelp[kLightTypeCount] = {
     "場所・向きに関係なく、影の部分も同じだけ明るくします (周りの景色の映り込みは「環境」)"};
 const char* const kExtrudeHelp[kProfileKindCount] = {"長方形の板。角の丸めで角丸の板", "楕円・円の板",
                                                       "正多角形の板 (頂点の数を選べる)", "星の板 (角の数・内側の半径を選べる)",
-                                                      "ハートの板"};
+                                                      "ハートの板", "自分で描いた形の板 (パスの窓で点とハンドルを描く)"};
 const char* const kModelAddHelp = "glTF (.gltf / .glb)・OBJ・SVG を読み込みます。SVG は押し出して立体にします";
 const char* const kTextAddHelp = "本体のダイアログの文字を 3D で置きます (1 つだけ)";
 const char* const kTextAddedHelp = "3Dテキストはもう追加しています (ダイアログの文字は 1 つだけ)";
@@ -3663,11 +3683,24 @@ void draw_extrude_shape_section(Object& o) {
     const ProfileKind before = e.kind;
     if (combo_enum("種類", "押し出す 2D の形", &e.kind, kKinds, kProfileKindCount) && e.kind != before) {
         const ExtrudeProps d = default_extrude(e.kind);
-        if (!find_track(g.scene, id + ".extrude.size")) e.size = {d.size.x, d.size.y, e.size.z};  // 奥行きはそのまま
+        if (!find_track(g.scene, id + ".extrude.size") && profile_uses_size(e.kind)) {
+            e.size = {d.size.x, d.size.y, e.size.z};  // 奥行きはそのまま
+        }
         if (profile_uses_sides(e.kind) && !profile_uses_sides(before)) e.sides = d.sides;
+        if (e.kind == ProfileKind::Path && e.path.empty()) e.path = d.path;
+        if (e.kind == ProfileKind::Path) open_path_editor(id);
     }
     const ExtrudeProps def = default_extrude(e.kind);
-    vec3_key("大きさ", extrude_size_help(e.kind), &e.size, {1.0f, 0.0f, 100000.0f, "%.1f", "px"}, def.size, id + ".extrude.size");
+    if (e.kind == ProfileKind::Path) {
+        // パスは描いた大きさのまま (幅・高さは使わない)。奥行きは大きさのキーの Z
+        num_key("奥行き", "押し出す厚み。パスの大きさは描いた px のまま (拡大率で変えられます)", &e.size.z,
+                {1.0f, 0.0f, 100000.0f, "%.1f", "px"}, def.size.z, id + ".extrude.size");
+        ui::prop_row("パス", "点とハンドルで描いた輪郭。重なった輪郭は穴になります");
+        if (ui::button("パスを編集", "パスの窓を開きます")) open_path_editor(id);
+    } else {
+        vec3_key("大きさ", extrude_size_help(e.kind), &e.size, {1.0f, 0.0f, 100000.0f, "%.1f", "px"}, def.size,
+                 id + ".extrude.size");
+    }
     const bool sides = profile_uses_sides(e.kind);
     ui::begin_disabled(!sides);
     int_num(e.kind == ProfileKind::Star ? "角の数" : "頂点の数", sides ? "多角形の頂点・星のとがった角の数" : "多角形・星だけで使います",
@@ -5558,6 +5591,436 @@ void draw_curve_editor() {
 }
 
 //---------------------------------------------------------------------
+//	画面: パス (S6-2。押し出しの 2D の輪郭を点とハンドルで描く窓)
+//---------------------------------------------------------------------
+void open_path_editor(const std::string& id) {
+    if (g.path_obj != id) {
+        g.path_contour = -1;
+        g.path_point = -1;
+        g.path_new_contour = false;
+        g.path_fit = true;
+    }
+    g.path_obj = id;
+    g.path_open = true;
+    g.path_drag = -1;
+}
+
+// 窓で編集しているパス (画面の値 g.eval の中)。無い・パスでなければ null
+Object* path_target() {
+    Object* o = eval_object(g.path_obj);
+    if (!o || o->type != ObjectType::Extrude || o->extrude.kind != ProfileKind::Path) return nullptr;
+    return o;
+}
+
+PathPoint* selected_path_point(ProfilePath& path) {
+    if (g.path_contour < 0 || g.path_contour >= static_cast<int>(path.size())) return nullptr;
+    PathContour& c = path[static_cast<std::size_t>(g.path_contour)];
+    if (g.path_point < 0 || g.path_point >= static_cast<int>(c.points.size())) return nullptr;
+    return &c.points[static_cast<std::size_t>(g.path_point)];
+}
+
+// 選んだ点を消す (点が無くなった輪郭も消す)
+void delete_path_point(ProfilePath& path) {
+    if (!selected_path_point(path)) return;
+    PathContour& c = path[static_cast<std::size_t>(g.path_contour)];
+    c.points.erase(c.points.begin() + g.path_point);
+    if (c.points.empty()) {
+        path.erase(path.begin() + g.path_contour);
+        g.path_contour = -1;
+        g.path_point = -1;
+    } else {
+        g.path_point = std::max(g.path_point - 1, 0);
+    }
+}
+
+// グリッドの間隔 (px): 画面で kPathGridGap 以上空く 1・2・5 × 10^n
+float path_grid_step(float zoom) {
+    const float want = ui::px(ui::kPathGridGap) / std::max(zoom, 1e-6f);
+    float step = std::pow(10.0f, std::floor(std::log10(std::max(want, 1e-3f))));
+    for (const float k : {1.0f, 2.0f, 5.0f, 10.0f}) {
+        if (step * k >= want) return step * k;
+    }
+    return step * 10.0f;
+}
+
+void draw_path_editor() {
+    g.path_hovered = false;
+    if (!g.path_open) return;
+    // 一覧でほかのパスを選んだら、そのパスを編集する
+    if (g.sel == Selection::Object && g.sel_id != g.path_obj) {
+        const Object* s = eval_object(g.sel_id);
+        if (s && s->type == ObjectType::Extrude && s->extrude.kind == ProfileKind::Path) open_path_editor(g.sel_id);
+    }
+    Object* o = path_target();
+    if (!o) {
+        g.path_open = false;
+        g.path_drag = -1;
+        return;
+    }
+    ImGui::SetNextWindowSize(ImVec2(ui::px(ui::kPathWindowWidth), ui::px(ui::kPathWindowHeight)), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("パス", &g.path_open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+        ImGui::End();
+        return;
+    }
+    ProfilePath& path = o->extrude.path;
+    const bool locked = is_locked(g.eval, *o);
+    ui::Edit edit;  // この窓で変えた値 (最後に track)
+    const auto changed_now = [&edit] { edit.changed = edit.finished = true; };
+    ui::note_inline("%s", o->name.c_str());
+    if (locked) {
+        ImGui::SameLine();
+        ui::note_inline("(ロック中)");
+    }
+    ui::begin_disabled(locked);
+    // 道具: 選択 / ペン、輪郭を追加、全体を表示
+    if (ui::radio("選択", !g.path_pen)) g.path_pen = false;
+    ui::help("点・ハンドルをドラッグで動かす。線をダブルクリックで点を追加");
+    ImGui::SameLine();
+    if (ui::radio("ペン", g.path_pen)) g.path_pen = true;
+    ui::help("クリックで選んだ点の次に点を追加。ドラッグでハンドルを引き出す (なめらかな点)");
+    ImGui::SameLine();
+    if (ui::button("輪郭を追加", "ペンの次のクリックから新しい輪郭を描きます。重なった輪郭は穴になります")) {
+        g.path_pen = true;
+        g.path_new_contour = true;
+    }
+    ImGui::SameLine();
+    if (ui::button("全体を表示")) g.path_fit = true;
+    // 選んだ点の値
+    if (PathPoint* sel = selected_path_point(path)) {
+        float xy[2] = {sel->p.x, sel->p.y};
+        const float zero[2] = {0.0f, 0.0f};
+        ui::prop_row("点の位置", "選んだ点の X・Y (オブジェクトの座標。原点は形の回転・拡大の中心)");
+        const ui::Edit e = ui::drag_float2("##pos", xy, {1.0f, 0.0f, 0.0f, "%.1f", "px"}, zero);
+        if (e.changed) sel->p = {xy[0], xy[1]};
+        edit.changed |= e.changed;
+        edit.finished |= e.finished;
+        bool smooth = sel->smooth;
+        ui::prop_row("なめらか", "ハンドルを一直線に連動させます。オフにすると角 (ハンドルを消す)");
+        if (ui::check("##smooth", &smooth).changed) {
+            set_path_point_smooth(path[static_cast<std::size_t>(g.path_contour)], static_cast<std::size_t>(g.path_point), smooth);
+            changed_now();
+        }
+    } else {
+        ui::note("点を選ぶと位置を数値で変えられます");
+    }
+    ui::note(g.path_pen ? "クリック: 点を追加 / ドラッグ: ハンドルを引き出す / 点をクリック: その点の次へ足す / Esc: 選択へ"
+                        : "ドラッグ: 点・ハンドルを動かす / 線をダブルクリック: 点を追加 / 点をダブルクリック: なめらか⇄角 / "
+                          "右クリック: メニュー / Delete: 点を削除");
+    ui::note("Ctrl + ホイール: 拡大縮小 / 中ドラッグ: 移動 / Shift: 縦か横だけ / Alt: グリッドに合わせる");
+
+    // 描く所
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const ImVec2 size(std::max(avail.x, ui::px(ui::kMinArea)), std::max(avail.y, ui::px(ui::kMinArea)));
+    const ImVec2 org = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("##path", size,
+                           ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
+    const bool hovered = ImGui::IsItemHovered();
+    const bool active = ImGui::IsItemActive();
+    g.path_hovered = hovered || active;
+    const ImGuiIO& io = ImGui::GetIO();
+    // 表示を形に合わせる (原点も入れる)
+    if (g.path_fit) {
+        text3d::Vec2 lo{0.0f, 0.0f}, hi{0.0f, 0.0f};
+        text3d::Vec2 plo, phi;
+        if (path_bounds(path, plo, phi)) {
+            lo = {std::min(lo.x, plo.x), std::min(lo.y, plo.y)};
+            hi = {std::max(hi.x, phi.x), std::max(hi.y, phi.y)};
+        } else {
+            lo = {-200.0f, -200.0f};
+            hi = {200.0f, 200.0f};
+        }
+        const float pad = ui::px(ui::kPathPad);
+        const float w = std::max(hi.x - lo.x, 1.0f), h = std::max(hi.y - lo.y, 1.0f);
+        g.path_zoom = std::clamp(std::min((size.x - pad * 2.0f) / w, (size.y - pad * 2.0f) / h), 0.001f, 1000.0f);
+        g.path_cx = (lo.x + hi.x) * 0.5f;
+        g.path_cy = (lo.y + hi.y) * 0.5f;
+        g.path_fit = false;
+    }
+    const ImVec2 mid(org.x + size.x * 0.5f, org.y + size.y * 0.5f);
+    const auto to_screen = [&](text3d::Vec2 p) {
+        return ImVec2(mid.x + (p.x - g.path_cx) * g.path_zoom, mid.y + (p.y - g.path_cy) * g.path_zoom);
+    };
+    const auto from_screen = [&](ImVec2 q) {
+        return text3d::Vec2{g.path_cx + (q.x - mid.x) / g.path_zoom, g.path_cy + (q.y - mid.y) / g.path_zoom};
+    };
+    // Ctrl+ホイール: カーソルの所を中心に拡大縮小。中ドラッグ: 移動
+    if (hovered && io.KeyCtrl && io.MouseWheel != 0.0f) {
+        const text3d::Vec2 m = from_screen(io.MousePos);
+        g.path_zoom = std::clamp(g.path_zoom * std::pow(1.25f, io.MouseWheel), 0.001f, 1000.0f);
+        g.path_cx = m.x - (io.MousePos.x - mid.x) / g.path_zoom;
+        g.path_cy = m.y - (io.MousePos.y - mid.y) / g.path_zoom;
+    }
+    if (active && ImGui::IsMouseDragging(ImGuiMouseButton_Middle, 0.0f)) {
+        g.path_cx -= io.MouseDelta.x / g.path_zoom;
+        g.path_cy -= io.MouseDelta.y / g.path_zoom;
+    }
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(org, ImVec2(org.x + size.x, org.y + size.y), ui::color::bg);
+    dl->PushClipRect(org, ImVec2(org.x + size.x, org.y + size.y), true);
+    // グリッド (細かい線と、5 つごとの線) と原点の線
+    const float step = path_grid_step(g.path_zoom);
+    const text3d::Vec2 v0 = from_screen(org), v1 = from_screen(ImVec2(org.x + size.x, org.y + size.y));
+    for (int axis = 0; axis < 2; ++axis) {
+        const float lo = axis == 0 ? v0.x : v0.y, hi = axis == 0 ? v1.x : v1.y;
+        for (float v = std::ceil(lo / step) * step; v <= hi; v += step) {
+            const bool major = std::abs(std::remainder(v, step * 5.0f)) < step * 1e-3f;
+            const bool zero = std::abs(v) < step * 1e-3f;
+            const ImU32 col = zero ? ui::color::text_weak : major ? ui::color::border : ui::color::panel;
+            if (axis == 0) dl->AddLine(to_screen({v, v0.y}), to_screen({v, v1.y}), col);
+            else dl->AddLine(to_screen({v0.x, v}), to_screen({v1.x, v}), col);
+        }
+    }
+    {
+        char buf[48];
+        std::snprintf(buf, sizeof(buf), "グリッド %g px", static_cast<double>(step));
+        dl->AddText(ImVec2(org.x + ui::px(ui::space::s), org.y + ui::px(ui::space::xs)), ui::color::text_weak, buf);
+    }
+    // 形 (角の丸め・枠をかけた結果) を薄く塗る。値が変わったときだけ作り直す
+    {
+        static std::string cached_key;
+        static text3d::FlatShape flat;
+        const ProfileParams params = profile_params(o->extrude);
+        // 曲線の細かさは画面の 0.5px 程度 (2 の累乗に丸めて、拡大縮小のたびには作り直さない)
+        const float tol = std::exp2(std::round(std::log2(0.5f / std::max(g.path_zoom, 0.001f))));
+        std::string key;
+        append_profile_key(key, params);
+        key += std::to_string(tol);
+        if (key != cached_key) {
+            cached_key = key;
+            flat = text3d::tessellate(build_profile_outline(params, tol));
+        }
+        const ImU32 fill = (ui::color::accent & ~IM_COL32_A_MASK) | (static_cast<ImU32>(ui::kPathFillAlpha) << IM_COL32_A_SHIFT);
+        for (std::size_t i = 0; i + 2 < flat.cap_indices.size(); i += 3) {
+            dl->AddTriangleFilled(to_screen(flat.cap_vertices[flat.cap_indices[i]]), to_screen(flat.cap_vertices[flat.cap_indices[i + 1]]),
+                                  to_screen(flat.cap_vertices[flat.cap_indices[i + 2]]), fill);
+        }
+    }
+    // パスの線 (区間ごとに 3 次ベジェ)
+    for (const PathContour& c : path) {
+        const std::size_t n = c.points.size();
+        if (n < 2) continue;
+        for (std::size_t i = 0; i < n; ++i) {
+            const PathPoint& a = c.points[i];
+            const PathPoint& b = c.points[(i + 1) % n];
+            dl->AddBezierCubic(to_screen(a.p), to_screen(a.p + a.out), to_screen(b.p + b.in), to_screen(b.p), ui::color::accent,
+                               ui::px(ui::kLineBold));
+        }
+    }
+    // つかめる物: 選んだ点のハンドルと、その前後の点の、選んだ点の側のハンドル
+    struct Grip {
+        int contour, point, kind;  // kind: 0 = 点、1 = 入るハンドル、2 = 出るハンドル
+        ImVec2 at;
+    };
+    std::vector<Grip> grips;
+    for (std::size_t ci = 0; ci < path.size(); ++ci) {
+        const PathContour& c = path[ci];
+        const int n = static_cast<int>(c.points.size());
+        for (int i = 0; i < n; ++i) {
+            const PathPoint& p = c.points[static_cast<std::size_t>(i)];
+            grips.push_back({static_cast<int>(ci), i, 0, to_screen(p.p)});
+        }
+        if (static_cast<int>(ci) != g.path_contour || g.path_point < 0 || g.path_point >= n) continue;
+        const int s = g.path_point;
+        const auto handle = [&](int i, int kind) {
+            const PathPoint& p = c.points[static_cast<std::size_t>(i)];
+            const text3d::Vec2 h = kind == 1 ? p.in : p.out;
+            if (h.x == 0.0f && h.y == 0.0f) return;
+            grips.push_back({static_cast<int>(ci), i, kind, to_screen(p.p + h)});
+            dl->AddLine(to_screen(p.p), to_screen(p.p + h), ui::color::text_weak);
+        };
+        handle(s, 1);
+        handle(s, 2);
+        if (n > 1) {
+            handle((s + n - 1) % n, 2);
+            handle((s + 1) % n, 1);
+        }
+    }
+    // マウスの下の物 (ハンドルを点より先に)
+    int hit = -1;
+    float hit_d = ui::px(ui::kCurveHit);
+    for (int pass = 0; pass < 2 && hit < 0; ++pass) {
+        for (std::size_t i = 0; i < grips.size(); ++i) {
+            if ((grips[i].kind == 0) != (pass == 1)) continue;
+            const float dx = grips[i].at.x - io.MousePos.x, dy = grips[i].at.y - io.MousePos.y;
+            const float d = std::sqrt(dx * dx + dy * dy);
+            if (d < hit_d) {
+                hit_d = d;
+                hit = static_cast<int>(i);
+            }
+        }
+    }
+    for (std::size_t i = 0; i < grips.size(); ++i) {
+        const Grip& gr = grips[i];
+        const bool hot = static_cast<int>(i) == hit;
+        const bool selected = gr.kind == 0 && gr.contour == g.path_contour && gr.point == g.path_point;
+        if (gr.kind == 0) {
+            const float r = ui::px(ui::kCurveAnchor);
+            const bool smooth = path[static_cast<std::size_t>(gr.contour)].points[static_cast<std::size_t>(gr.point)].smooth;
+            const ImU32 col = hot || selected ? ui::color::text : ui::color::accent;
+            if (smooth) {
+                if (selected) dl->AddCircleFilled(gr.at, r, col);
+                else dl->AddCircle(gr.at, r, col, 0, ui::px(ui::kLineBold));
+            } else {
+                if (selected) dl->AddRectFilled(ImVec2(gr.at.x - r, gr.at.y - r), ImVec2(gr.at.x + r, gr.at.y + r), col);
+                else dl->AddRect(ImVec2(gr.at.x - r, gr.at.y - r), ImVec2(gr.at.x + r, gr.at.y + r), col, 0.0f, 0, ui::px(ui::kLineBold));
+            }
+        } else {
+            dl->AddCircleFilled(gr.at, ui::px(ui::kCurveHandle), hot ? ui::color::text : ui::color::text_weak);
+        }
+    }
+    dl->PopClipRect();
+
+    // つかんだ物の新しい位置 (始めの位置 + マウスの動き): Alt でグリッドに合わせ、Shift で縦か横だけ
+    const auto place = [&]() {
+        const text3d::Vec2 from = g.path_drag_from;
+        text3d::Vec2 q = from + (from_screen(io.MousePos) - g.path_grab);
+        if (io.KeyAlt) {
+            q.x = std::round(q.x / step) * step;
+            q.y = std::round(q.y / step) * step;
+        }
+        if (io.KeyShift) {
+            if (std::abs(q.x - from.x) >= std::abs(q.y - from.y)) q.y = from.y;
+            else q.x = from.x;
+        }
+        return q;
+    };
+    if (!locked) {
+        const bool double_click = hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+        if (ImGui::IsItemActivated() && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !double_click) {
+            g.path_grab = from_screen(io.MousePos);
+            if (hit >= 0) {
+                const Grip& gr = grips[static_cast<std::size_t>(hit)];
+                g.path_contour = gr.contour;
+                g.path_point = gr.point;
+                g.path_drag = gr.kind;
+                g.path_new_contour = false;
+                const PathPoint& p = path[static_cast<std::size_t>(gr.contour)].points[static_cast<std::size_t>(gr.point)];
+                g.path_drag_from = gr.kind == 0 ? p.p : p.p + (gr.kind == 1 ? p.in : p.out);
+            } else if (g.path_pen) {
+                // 点を足す: 選んだ点の次 (無ければ / 新しい輪郭なら、新しい輪郭の最初)
+                g.path_drag_from = g.path_grab;
+                const text3d::Vec2 q = place();
+                PathPoint np;
+                np.p = q;
+                if (g.path_new_contour || !selected_path_point(path)) {
+                    if (static_cast<int>(path.size()) < kMaxPathContours) {
+                        path.push_back(PathContour{});
+                        path.back().points.push_back(np);
+                        g.path_contour = static_cast<int>(path.size()) - 1;
+                        g.path_point = 0;
+                    }
+                } else {
+                    PathContour& c = path[static_cast<std::size_t>(g.path_contour)];
+                    if (static_cast<int>(c.points.size()) < kMaxPathPoints) {
+                        c.points.insert(c.points.begin() + g.path_point + 1, np);
+                        ++g.path_point;
+                    }
+                }
+                g.path_new_contour = false;
+                g.path_drag = 3;
+                g.path_drag_from = q;
+                g.path_grab = q;
+                edit.changed = true;
+            } else {
+                g.path_contour = -1;
+                g.path_point = -1;
+            }
+        }
+        PathPoint* sel = selected_path_point(path);
+        if (g.path_drag >= 0 && sel && active && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            if (g.path_drag == 0) {
+                const text3d::Vec2 q = place();
+                if (q.x != sel->p.x || q.y != sel->p.y) {
+                    sel->p = q;
+                    edit.changed = true;
+                }
+            } else if (ImGui::IsMouseDragging(ImGuiMouseButton_Left, ui::px(ui::kDragThreshold))) {
+                // ハンドル: 点からの差。ペンで引き出すときは、なめらかな点にして両側へ
+                const text3d::Vec2 h = place() - sel->p;
+                if (g.path_drag == 3) {
+                    sel->smooth = true;
+                    sel->out = h;
+                    sel->in = h * -1.0f;
+                } else {
+                    move_path_handle(*sel, g.path_drag == 2, h);
+                }
+                edit.changed = true;
+            }
+        }
+        if (ImGui::IsItemDeactivated() && g.path_drag >= 0) {
+            g.path_drag = -1;
+            edit.finished = true;
+        }
+        if (double_click) {
+            g.path_drag = -1;
+            if (hit >= 0 && grips[static_cast<std::size_t>(hit)].kind == 0) {
+                // 点: なめらか ⇄ 角
+                const Grip& gr = grips[static_cast<std::size_t>(hit)];
+                PathContour& c = path[static_cast<std::size_t>(gr.contour)];
+                set_path_point_smooth(c, static_cast<std::size_t>(gr.point), !c.points[static_cast<std::size_t>(gr.point)].smooth);
+                g.path_contour = gr.contour;
+                g.path_point = gr.point;
+                changed_now();
+            } else if (hit < 0 && !g.path_pen) {
+                // 線: そこに点を足す (形は変わらない)
+                const PathHit h = nearest_path_segment(path, from_screen(io.MousePos));
+                if (h.contour >= 0 && h.distance * g.path_zoom < ui::px(ui::kCurveHit)) {
+                    PathContour& c = path[static_cast<std::size_t>(h.contour)];
+                    if (static_cast<int>(c.points.size()) < kMaxPathPoints) {
+                        g.path_contour = h.contour;
+                        g.path_point = static_cast<int>(insert_path_point(c, static_cast<std::size_t>(h.segment), h.t));
+                        changed_now();
+                    }
+                }
+            }
+        }
+        // 右クリック: 点のメニュー
+        if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right) && hit >= 0 && grips[static_cast<std::size_t>(hit)].kind == 0) {
+            g.path_contour = grips[static_cast<std::size_t>(hit)].contour;
+            g.path_point = grips[static_cast<std::size_t>(hit)].point;
+            ui::open_menu("##pathmenu");
+        }
+        if (ui::begin_menu("##pathmenu")) {
+            if (PathPoint* p = selected_path_point(path)) {
+                PathContour& c = path[static_cast<std::size_t>(g.path_contour)];
+                if (ui::menu_item(p->smooth ? "角の点へ" : "なめらかな点へ")) {
+                    set_path_point_smooth(c, static_cast<std::size_t>(g.path_point), !p->smooth);
+                    changed_now();
+                }
+                if (ui::menu_item("点を削除")) {
+                    delete_path_point(path);
+                    changed_now();
+                } else if (ui::menu_item("輪郭を削除", "この点の輪郭を全部消します")) {
+                    path.erase(path.begin() + g.path_contour);
+                    g.path_contour = -1;
+                    g.path_point = -1;
+                    changed_now();
+                }
+            }
+            ui::end_menu();
+        }
+        if (ImGui::IsWindowFocused() && !io.WantTextInput) {
+            if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) || ImGui::IsKeyPressed(ImGuiKey_Backspace, false)) {
+                if (selected_path_point(path)) {
+                    delete_path_point(path);
+                    changed_now();
+                }
+            }
+            if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+                if (g.path_pen) g.path_pen = false;
+                else {
+                    g.path_contour = -1;
+                    g.path_point = -1;
+                }
+            }
+        }
+    }
+    ui::end_disabled();
+    track(edit);
+    ImGui::End();
+}
+
+//---------------------------------------------------------------------
 //	画面: 全体
 //---------------------------------------------------------------------
 void draw_toolbar() {
@@ -5683,6 +6146,7 @@ void draw_ui() {
     }
     ImGui::End();
     if (!locked) draw_curve_editor();
+    if (!locked) draw_path_editor();
 }
 
 // 1 フレーム描く
@@ -5792,7 +6256,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
             break;
         case WM_SYSCOMMAND:
             // 曲線の窓で Alt (グリッドに合わせる) を使うので、本体のメニューを開かない
-            if ((wparam & 0xFFF0) == SC_KEYMENU && g.curve_hovered) return 0;
+            if ((wparam & 0xFFF0) == SC_KEYMENU && (g.curve_hovered || g.path_hovered)) return 0;
             break;
         case WM_MOUSEMOVE:
         case WM_MOUSEWHEEL:
@@ -5804,7 +6268,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
         case WM_SYSKEYDOWN:
         case WM_SYSKEYUP:
             request_frame();
-            if (wparam == VK_MENU && g.curve_hovered) return 0;  // 本体のメニューに Alt を渡さない
+            if (wparam == VK_MENU && (g.curve_hovered || g.path_hovered)) return 0;  // 本体のメニューに Alt を渡さない
             break;
         case WM_CHAR:
         case WM_IME_COMPOSITION:

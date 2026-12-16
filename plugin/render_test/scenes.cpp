@@ -323,6 +323,65 @@ TestScene extrudes() {
     return make("extrudes", "押し出し 5 種: 角の丸め・枠・ベベル・縁取り・面ごとの質感・大きさのキー", frame_of(s, 0.5, nullptr));
 }
 
+// パスの点 (位置・入る / 出るハンドル)。smooth はハンドルがあるとき
+PathPoint pt(float x, float y, float ix = 0.0f, float iy = 0.0f, float ox = 0.0f, float oy = 0.0f) {
+    return {{x, y}, {ix, iy}, {ox, oy}, ix != 0.0f || iy != 0.0f || ox != 0.0f || oy != 0.0f};
+}
+
+// 円 (なめらかな 4 点)
+PathContour path_circle(float cx, float cy, float r) {
+    const float h = r * 0.5522847f;
+    PathContour c;
+    c.points = {pt(cx, cy - r, -h, 0.0f, h, 0.0f), pt(cx + r, cy, 0.0f, -h, 0.0f, h), pt(cx, cy + r, h, 0.0f, -h, 0.0f),
+                pt(cx - r, cy, 0.0f, h, 0.0f, -h)};
+    return c;
+}
+
+// 9. パス (S6-2): 描いた輪郭 (直線と曲線)・重なった輪郭の穴・角の丸め・枠・ベベル・縁取り
+TestScene paths() {
+    Scene s = make_default_stage(base_settings());
+    const auto add = [&](ProfilePath path, Vec3 position, MaterialPreset preset) -> Object& {
+        Object& o = object(s, add_extrude(s, ProfileKind::Path));
+        o.extrude.path = std::move(path);
+        o.transform.position = position;
+        o.transform.rotation = {-15.0f, 25.0f, 0.0f};
+        set_slot_material(s, o, kSlotFront, preset, {1.0f, 1.0f, 1.0f});
+        return o;
+    };
+    // 初めの形 (盾): 縁取り 1 本 (銀)
+    Object& shield = add(default_profile_path(), {-380.0f, -150.0f, 0.0f}, MaterialPreset::Gold);
+    Border b;
+    b.width = 10.0f;
+    b.bevel = 3.0f;
+    shield.borders.push_back(b);
+    set_slot_material(s, shield, kSlotBorder, MaterialPreset::Silver, {1.0f, 1.0f, 1.0f});
+    // 稲妻 (直線だけ): 角の丸め・大きなベベル
+    PathContour bolt;
+    bolt.points = {pt(30.0f, -140.0f), pt(-70.0f, 20.0f), pt(-5.0f, 20.0f), pt(-40.0f, 140.0f), pt(80.0f, -30.0f), pt(10.0f, -30.0f),
+                   pt(60.0f, -140.0f)};
+    Object& lightning = add({bolt}, {0.0f, -150.0f, 0.0f}, MaterialPreset::Chrome);
+    lightning.extrude.corner = 4.0f;
+    lightning.bevel.width = 8.0f;
+    lightning.bevel.depth = 8.0f;
+    // 円 3 つ (重なった所は穴): 外の円 + 中の円 = リング、横にはみ出した円で欠ける
+    Object& rings = add({path_circle(0.0f, 0.0f, 130.0f), path_circle(0.0f, 0.0f, 80.0f), path_circle(110.0f, -60.0f, 45.0f)},
+                        {380.0f, -150.0f, 0.0f}, MaterialPreset::Copper);
+    rings.bevel.sides = text3d::BevelSides::Both;
+    // しずく (曲線と 1 つの角): 枠
+    PathContour drop;
+    drop.points = {pt(0.0f, -150.0f), pt(100.0f, 40.0f, 0.0f, -70.0f, 0.0f, 60.0f), pt(0.0f, 130.0f, 60.0f, 0.0f, -60.0f, 0.0f),
+                   pt(-100.0f, 40.0f, 0.0f, 60.0f, 0.0f, -70.0f)};
+    Object& frame = add({drop}, {-200.0f, 190.0f, 0.0f}, MaterialPreset::BlueMetal);
+    frame.extrude.frame = 24.0f;
+    frame.extrude.corner = 6.0f;
+    // 原点から離れた所に描いた四角 (原点のまわりに回す: 位置は原点のまま)
+    PathContour sq;
+    sq.points = {pt(60.0f, -80.0f), pt(260.0f, -80.0f), pt(260.0f, 80.0f), pt(60.0f, 80.0f)};
+    Object& off = add({sq}, {150.0f, 190.0f, 0.0f}, MaterialPreset::RedMetal);
+    off.extrude.corner = 20.0f;
+    return make("paths", "パス: 直線と曲線・重なった輪郭の穴・角の丸め・枠・ベベル・縁取り・原点から離れた形", frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -335,6 +394,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(camera_fx());
     v.push_back(text_anims());
     v.push_back(extrudes());
+    v.push_back(paths());
     return v;
 }
 
