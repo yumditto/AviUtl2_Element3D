@@ -626,6 +626,35 @@ int tool_icon(const char* id, ToolIcon icon, const char* help_text, bool enabled
             for (const int i : {1, 3, 5}) dl->AddLine(c, p[i], col, line);
             break;
         }
+        case ToolIcon::ExtrudeRectangle:
+            dl->AddRect(ImVec2(c.x - r, c.y - r * 0.65f), ImVec2(c.x + r, c.y + r * 0.65f), col, 0.0f, 0, line);
+            break;
+        case ToolIcon::ExtrudeEllipse:
+            dl->AddEllipse(c, ImVec2(r, r * 0.75f), col, 0.0f, 0, line);
+            break;
+        case ToolIcon::ExtrudePolygon:
+        case ToolIcon::ExtrudeStar: {
+            // 外接円に頂点 (最初が真上)。星は内側の頂点を挟む
+            const bool star = icon == ToolIcon::ExtrudeStar;
+            const int n = star ? 10 : 6;
+            ImVec2 p[10];
+            for (int i = 0; i < n; ++i) {
+                const float a = 2.0f * kPi * static_cast<float>(i) / static_cast<float>(n);
+                const float k = star && (i % 2) ? 0.45f : 1.0f;
+                p[i] = ImVec2(c.x + std::sin(a) * r * k, c.y - std::cos(a) * r * k);
+            }
+            dl->AddPolyline(p, n, col, ImDrawFlags_Closed, line);
+            break;
+        }
+        case ToolIcon::ExtrudeHeart: {
+            // 2 つの山 (ベジェ) と下の先
+            const ImVec2 top(c.x, c.y - r * 0.45f), tip(c.x, c.y + r);
+            dl->PathLineTo(top);
+            dl->PathBezierCubicCurveTo(ImVec2(c.x + r * 0.3f, c.y - r * 1.1f), ImVec2(c.x + r * 1.25f, c.y - r * 0.8f), tip);
+            dl->PathBezierCubicCurveTo(ImVec2(c.x - r * 1.25f, c.y - r * 0.8f), ImVec2(c.x - r * 0.3f, c.y - r * 1.1f), top);
+            dl->PathStroke(col, ImDrawFlags_Closed, line);
+            break;
+        }
         case ToolIcon::Text: {
             const char* t = "T";
             push_heading_font();

@@ -118,6 +118,18 @@ const Material* find_material(const Scene& scene, std::string_view id) { return 
 const Object* find_object(const Scene& scene, std::string_view id) { return find_by_id(scene.objects, id); }
 const Camera* find_camera(const Scene& scene, std::string_view id) { return find_by_id(scene.cameras, id); }
 
+ProfileParams profile_params(const ExtrudeProps& e) {
+    ProfileParams p;
+    p.kind = e.kind;
+    p.width = e.size.x;
+    p.height = e.size.y;
+    p.sides = e.sides;
+    p.inner = e.inner;
+    p.corner = e.corner;
+    p.frame = e.frame;
+    return p;
+}
+
 Scene copy_without_animation(const Scene& scene) {
     Scene out;
     out.settings = scene.settings;

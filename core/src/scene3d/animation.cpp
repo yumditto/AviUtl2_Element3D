@@ -51,11 +51,21 @@ PropertyRef object_property(Object& o, std::string_view name) {
         if (name == "light.shadow_diffusion") return scalar_ref(l.shadow_diffusion);
         return {};
     }
-    if (o.type != ObjectType::Text) return {};
-    if (name == "text.size") return scalar_ref(o.text.size, true);
-    if (name == "text.depth") return scalar_ref(o.text.depth, true);
-    if (name == "text.letter_spacing") return scalar_ref(o.text.letter_spacing, true);
-    if (name == "text.line_spacing") return scalar_ref(o.text.line_spacing, true);
+    if (o.type == ObjectType::Extrude) {
+        // 押し出しの値は形を作り直す (文字と同じく重い)。ベベル・縁取りの幅は下の文字と同じもの
+        ExtrudeProps& e = o.extrude;
+        if (name == "extrude.size") return make_ref(true, {&e.size.x, &e.size.y, &e.size.z});
+        if (name == "extrude.inner") return scalar_ref(e.inner, true);
+        if (name == "extrude.corner") return scalar_ref(e.corner, true);
+        if (name == "extrude.frame") return scalar_ref(e.frame, true);
+    } else if (o.type != ObjectType::Text) {
+        return {};
+    } else {
+        if (name == "text.size") return scalar_ref(o.text.size, true);
+        if (name == "text.depth") return scalar_ref(o.text.depth, true);
+        if (name == "text.letter_spacing") return scalar_ref(o.text.letter_spacing, true);
+        if (name == "text.line_spacing") return scalar_ref(o.text.line_spacing, true);
+    }
     if (name == "bevel.width") return scalar_ref(o.bevel.width, true);
     if (name == "bevel.depth") return scalar_ref(o.bevel.depth, true);
     // borders.<番号>.width
@@ -234,8 +244,13 @@ std::vector<std::string> list_properties(const Scene& scene) {
             add(o.id, {"light.color", "light.intensity", "light.cone", "light.feather", "light.width", "light.height",
                        "light.radius", "light.falloff_distance", "light.shadow_darkness", "light.shadow_diffusion"});
         }
-        if (o.type != ObjectType::Text) continue;
-        add(o.id, {"text.size", "text.depth", "text.letter_spacing", "text.line_spacing", "bevel.width", "bevel.depth"});
+        if (o.type == ObjectType::Extrude) {
+            add(o.id, {"extrude.size", "extrude.inner", "extrude.corner", "extrude.frame", "bevel.width", "bevel.depth"});
+        } else if (o.type == ObjectType::Text) {
+            add(o.id, {"text.size", "text.depth", "text.letter_spacing", "text.line_spacing", "bevel.width", "bevel.depth"});
+        } else {
+            continue;
+        }
         for (std::size_t i = 0; i < o.borders.size(); ++i) {
             out.push_back(o.id + ".borders." + std::to_string(i) + ".width");
         }

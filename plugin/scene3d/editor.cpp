@@ -197,6 +197,7 @@ struct Editor {
     bool view_focused = false;      // 視点にキーボードが向いている
     BasicShapeKind tool_shape = BasicShapeKind::Box;  // 一覧の上の図形のアイコンで追加する図形 (右クリックで選ぶ)
     LightType tool_light = LightType::Point;          // 一覧の上のライトのアイコンで追加するライト (右クリックで選ぶ)
+    ProfileKind tool_profile = ProfileKind::Star;     // 一覧の上の押し出しのアイコンで追加する形 (右クリックで選ぶ)
     // 視点のギズモ (S4-3)
     GizmoMode gizmo_mode = GizmoMode::Move;
     GizmoHandle gizmo_hover = GizmoHandle::None;
@@ -1536,6 +1537,13 @@ void add_shape_later(BasicShapeKind kind) {
     });
 }
 
+void add_extrude_later(ProfileKind kind) {
+    later([kind] {
+        select_object(add_extrude(g.scene, kind));
+        structure_changed();
+    });
+}
+
 void add_light_later(LightType type) {
     later([type] {
         select_object(add_light(g.scene, type));
@@ -1954,6 +1962,9 @@ const char* const kLightHelp[kLightTypeCount] = {
     "懐中電灯や舞台照明のように、円錐の形に照らします",
     "窓やソフトボックスのように、長方形か円の面から前へ柔らかく照らします",
     "場所・向きに関係なく、影の部分も同じだけ明るくします (周りの景色の映り込みは「環境」)"};
+const char* const kExtrudeHelp[kProfileKindCount] = {"長方形の板。角の丸めで角丸の板", "楕円・円の板",
+                                                      "正多角形の板 (頂点の数を選べる)", "星の板 (角の数・内側の半径を選べる)",
+                                                      "ハートの板"};
 const char* const kModelAddHelp = "glTF (.gltf / .glb)・OBJ・SVG を読み込みます。SVG は押し出して立体にします";
 const char* const kTextAddHelp = "本体のダイアログの文字を 3D で置きます (1 つだけ)";
 const char* const kTextAddedHelp = "3Dテキストはもう追加しています (ダイアログの文字は 1 つだけ)";
@@ -1972,6 +1983,13 @@ void add_object_menu() {
         for (int t = 0; t < kLightTypeCount; ++t) {
             const auto type = static_cast<LightType>(t);
             if (ui::command(light_type_label(type), nullptr, kLightHelp[t])) add_light_later(type);
+        }
+        ui::end_submenu();
+    }
+    if (ui::begin_submenu("押し出し")) {
+        for (int k = 0; k < kProfileKindCount; ++k) {
+            const auto kind = static_cast<ProfileKind>(k);
+            if (ui::command(profile_kind_label(kind), nullptr, kExtrudeHelp[k])) add_extrude_later(kind);
         }
         ui::end_submenu();
     }
@@ -1994,6 +2012,10 @@ ui::ToolIcon shape_icon(BasicShapeKind kind) {
     return ui::ToolIcon::Box;
 }
 
+ui::ToolIcon profile_icon(ProfileKind kind) {
+    return static_cast<ui::ToolIcon>(static_cast<int>(ui::ToolIcon::ExtrudeRectangle) + static_cast<int>(kind));
+}
+
 // 一覧の上の追加のアイコン: 図形 (左クリックで追加、右クリックで種類) と 3Dテキスト
 void draw_add_tools() {
     static std::string shape_help;
@@ -2009,6 +2031,23 @@ void draw_add_tools() {
         for (int k = 0; k < kBasicShapeKindCount; ++k) {
             const auto kind = static_cast<BasicShapeKind>(k);
             if (ui::menu_item(shape_kind_label(kind), kShapeHelp[k], kind == g.tool_shape)) g.tool_shape = kind;
+        }
+        ui::end_menu();
+    }
+    static std::string extrude_help;
+    static ProfileKind help_profile = ProfileKind::Heart;
+    if (extrude_help.empty() || help_profile != g.tool_profile) {
+        help_profile = g.tool_profile;
+        extrude_help = std::string(profile_kind_label(g.tool_profile)) + "の押し出しを追加 (右クリックで形を選ぶ)";
+    }
+    const int extrude_click =
+        ui::tool_icon("##add_extrude", profile_icon(g.tool_profile), extrude_help.c_str(), true, true);
+    if (extrude_click == 1) add_extrude_later(g.tool_profile);
+    if (extrude_click == 2) ui::open_menu("##profile_kind");
+    if (ui::begin_menu("##profile_kind")) {
+        for (int k = 0; k < kProfileKindCount; ++k) {
+            const auto kind = static_cast<ProfileKind>(k);
+            if (ui::menu_item(profile_kind_label(kind), kExtrudeHelp[k], kind == g.tool_profile)) g.tool_profile = kind;
         }
         ui::end_menu();
     }
@@ -3518,12 +3557,12 @@ void draw_model_file_section(Object& o, const BuiltShape* shape) {
           &m.double_sided);
 }
 
-void draw_model_extrude_section(Object& o) {
+// ベベルの行 (SVG のモデル・押し出しで共通。文字のダイアログと同じ項目)
+void draw_bevel_rows(Object& o) {
     static const char* const kSides[] = {"なし", "前面のみ", "前後"};
     static const char* const kQuality[] = {"標準", "高", "最高"};
     static const std::vector<SelectChoice> profiles = bevel_profile_choices();
     const std::string& id = o.id;
-    num_key("奥行き", "押し出す厚み", &o.model.depth, {0.5f, 0.0f, 100000.0f, "%.1f"}, 40.0f, id + ".model.depth");
     combo_enum("ベベルの向き", "角を削る面。前後なら奥の面の角も削ります", &o.bevel.sides, kSides, 3);
     const bool on = o.bevel.sides != text3d::BevelSides::None;
     ui::begin_disabled(!on);
@@ -3537,6 +3576,11 @@ void draw_model_extrude_section(Object& o) {
             id + ".bevel.depth");
     combo_enum("ベベルの精度", "曲線とベベルの細かさ。高いほどきれいで重くなります", &o.bevel.quality, kQuality, 3);
     ui::end_disabled();
+}
+
+void draw_model_extrude_section(Object& o) {
+    num_key("奥行き", "押し出す厚み", &o.model.depth, {0.5f, 0.0f, 100000.0f, "%.1f"}, 40.0f, o.id + ".model.depth");
+    draw_bevel_rows(o);
 }
 
 void draw_model_material_sections(Object& o, const BuiltShape* shape) {
@@ -3602,6 +3646,143 @@ void draw_model_material_sections(Object& o, const BuiltShape* shape) {
     }
 }
 
+//---------------------------------------------------------------------
+//	押し出し (S6-1)
+//---------------------------------------------------------------------
+const char* extrude_size_help(ProfileKind kind) {
+    return profile_uses_sides(kind) ? "外接円の幅・高さと、奥行き" : "幅・高さ・奥行き";
+}
+
+void draw_extrude_shape_section(Object& o) {
+    ExtrudeProps& e = o.extrude;
+    const std::string& id = o.id;
+    static const char* kKinds[kProfileKindCount];
+    if (!kKinds[0]) {
+        for (int k = 0; k < kProfileKindCount; ++k) kKinds[k] = profile_kind_label(static_cast<ProfileKind>(k));
+    }
+    const ProfileKind before = e.kind;
+    if (combo_enum("種類", "押し出す 2D の形", &e.kind, kKinds, kProfileKindCount) && e.kind != before) {
+        const ExtrudeProps d = default_extrude(e.kind);
+        if (!find_track(g.scene, id + ".extrude.size")) e.size = {d.size.x, d.size.y, e.size.z};  // 奥行きはそのまま
+        if (profile_uses_sides(e.kind) && !profile_uses_sides(before)) e.sides = d.sides;
+    }
+    const ExtrudeProps def = default_extrude(e.kind);
+    vec3_key("大きさ", extrude_size_help(e.kind), &e.size, {1.0f, 0.0f, 100000.0f, "%.1f", "px"}, def.size, id + ".extrude.size");
+    const bool sides = profile_uses_sides(e.kind);
+    ui::begin_disabled(!sides);
+    int_num(e.kind == ProfileKind::Star ? "角の数" : "頂点の数", sides ? "多角形の頂点・星のとがった角の数" : "多角形・星だけで使います",
+            &e.sides, 0.1f, kMinProfileSides, kMaxProfileSides, nullptr, def.sides);
+    ui::end_disabled();
+    const bool inner = profile_uses_inner(e.kind);
+    ui::begin_disabled(!inner);
+    num_key("内側の半径", inner ? "凹んだ角の位置 (外側の半径に対する割合)。小さいほど鋭い星" : "星だけで使います", &e.inner,
+            {0.2f, 1.0f, 100.0f, "%.1f", "%"}, def.inner, id + ".extrude.inner");
+    ui::end_disabled();
+    const bool corner = profile_uses_corner(e.kind);
+    ui::begin_disabled(!corner);
+    num_key("角の丸め", corner ? "出た角も凹んだ角も、この半径で丸めます。大きすぎると収まる大きさに縮めます"
+                               : "楕円には角がありません",
+            &e.corner, {0.2f, 0.0f, 100000.0f, "%.1f", "px"}, 0.0f, id + ".extrude.corner");
+    ui::end_disabled();
+    num_key("枠", "外の形からこの太さだけ残して中を抜きます (額縁・リング)。0 で中まで", &e.frame,
+            {0.2f, 0.0f, 100000.0f, "%.1f", "px"}, 0.0f, id + ".extrude.frame");
+}
+
+void draw_extrude_border_section(Object& o) {
+    static const char* const kJoins[] = {"丸い", "とがった", "平ら"};  // ダイアログと同じ
+    static const std::vector<SelectChoice> profiles = bevel_profile_choices();
+    int count = static_cast<int>(o.borders.size());
+    if (int_num("縁取りの数", "外側に重ねる縁の数 (内側から順)", &count, 0.05f, 0, text3d::kMaxBorderLayers, nullptr, 0)) {
+        count = std::clamp(count, 0, text3d::kMaxBorderLayers);
+        while (static_cast<int>(o.borders.size()) > count) o.borders.pop_back();
+        while (static_cast<int>(o.borders.size()) < count) {
+            Border b;
+            b.width = 8.0f;
+            o.borders.push_back(b);
+        }
+    }
+    if (o.borders.empty()) return;
+    combo_enum("縁取りの角", "縁の角の形", &o.border_join, kJoins, 3);
+    for (std::size_t i = 0; i < o.borders.size(); ++i) {
+        Border& b = o.borders[i];
+        ImGui::PushID(static_cast<int>(i));
+        char title[32];
+        std::snprintf(title, sizeof(title), "縁取り%zu", i + 1);
+        if (!ui::section(title, i < 2)) {
+            ImGui::PopID();
+            continue;
+        }
+        num_key("太さ", "縁の太さ (1 つ内側の縁からの幅)", &b.width, {0.1f, 0.0f, 1000.0f, "%.1f", "px"}, 8.0f,
+                o.id + ".borders." + std::to_string(i) + ".width");
+        num("奥ずらし", "内側の前面から、この縁の前面までの奥行き", &b.step_back, {0.1f, 0.0f, 1000.0f, "%.1f", "px"}, 2.0f);
+        num("厚み", "縁の厚み。0 で押し出しの奥行きと同じ", &b.thickness, {0.1f, 0.0f, 100000.0f, "%.1f", "px"}, 0.0f);
+        num("ベベル", "縁の角を削る幅と深さ。0 でなし", &b.bevel, {0.1f, 0.0f, 200.0f, "%.1f", "px"}, 0.0f);
+        ui::begin_disabled(b.bevel <= 0.0f);
+        int profile = bevel_profile_dialog_value(b.bevel_profile);
+        if (select_row("ベベルの形", "縁の角の削り方", &profile, profiles)) b.bevel_profile = bevel_profile_from_dialog(profile);
+        ui::end_disabled();
+        ImGui::PopID();
+    }
+}
+
+// 面・縁取りの質感 1 つ。same: 「前面と同じ」などの名前 (null なら選べない = 前面)
+void slot_material_row(Object& o, int slot, const char* label, const char* help, const char* same) {
+    static const std::vector<SelectChoice> presets = material_choices();
+    const std::string* id = material_slot(o, slot);
+    if (!id) return;
+    const Material* m = id->empty() ? nullptr : find_material(g.eval, *id);
+    const int current = m ? (m->preset ? static_cast<int>(*m->preset) : -2) : -1;  // -1: 同じ、-2: 独自
+    const char* preview = m ? "(独自)" : (same ? same : "");
+    for (const SelectChoice& c : presets) {
+        if (c.value == current) preview = c.label.c_str();
+    }
+    ui::prop_row(label, help);
+    ImGui::PushID(label);
+    if (ui::begin_combo("##material", preview)) {
+        if (same && ui::menu_item(same, nullptr, current == -1) && current != -1) {
+            set_slot_material(g.eval, o, slot, std::nullopt, {});
+            track(true);
+        }
+        for (const SelectChoice& c : presets) {
+            if (ui::menu_item(c.label.c_str(), nullptr, c.value == current) && c.value != current) {
+                const Vec3 color = m ? m->base_color : Vec3{1.0f, 1.0f, 1.0f};  // カラーメタルは今の色を引き継ぐ
+                set_slot_material(g.eval, o, slot, static_cast<text3d::MaterialPreset>(c.value), color);
+                track(true);
+            }
+        }
+        ui::end_combo();
+    }
+    ImGui::PopID();
+    const std::string* after = material_slot(o, slot);  // 作り直したかもしれない
+    Material* mm = nullptr;
+    for (Material& x : g.eval.materials) {
+        if (after && !after->empty() && x.id == *after) mm = &x;
+    }
+    if (mm && mm->preset == text3d::MaterialPreset::ColorMetal) {
+        const std::string color_label = std::string(label) + "の色";
+        material_color_row(*mm, color_label.c_str(), "金属の色");
+    }
+}
+
+void draw_extrude_material_section(Object& o) {
+    slot_material_row(o, kSlotFront, "前面", "手前の面の質感。ほかの面の「前面と同じ」もこれ", nullptr);
+    slot_material_row(o, kSlotBevel, "ベベル", "角を削った面の質感", "前面と同じ");
+    slot_material_row(o, kSlotSide, "側面", "まわりの面の質感", "前面と同じ");
+    slot_material_row(o, kSlotBack, "背面", "奥の面の質感", "側面と同じ");
+    for (std::size_t i = 0; i < o.borders.size(); ++i) {
+        char label[32];
+        std::snprintf(label, sizeof(label), "縁取り%zu", i + 1);
+        slot_material_row(o, kSlotBorder + static_cast<int>(i), label, "この縁の質感 (全部の面)", "前面と同じ");
+    }
+}
+
+void draw_extrude_sections(Object& o) {
+    if (ui::section("形")) draw_extrude_shape_section(o);
+    if (ui::section("ベベル")) draw_bevel_rows(o);
+    if (ui::section("縁取り")) draw_extrude_border_section(o);
+    if (ui::section("質感")) draw_extrude_material_section(o);
+}
+
 void draw_model_sections(Object& o) {
     const std::shared_ptr<const BuiltShape> shape = g.worker ? g.worker->shape(o.id) : nullptr;
     if (ui::section("モデル")) draw_model_file_section(o, shape.get());
@@ -3664,7 +3845,9 @@ void draw_object_inspector() {
         if (ui::section("質感")) draw_shape_material_section(*o);
     }
     if (o->type == ObjectType::Model) draw_model_sections(*o);
-    if (o->type == ObjectType::Shape || o->type == ObjectType::Text || o->type == ObjectType::Model) {
+    if (o->type == ObjectType::Extrude) draw_extrude_sections(*o);
+    if (o->type == ObjectType::Shape || o->type == ObjectType::Text || o->type == ObjectType::Model ||
+        o->type == ObjectType::Extrude) {
         if (ui::section("影")) draw_object_shadow_section(o->shadow);
     }
     ui::end_disabled();
