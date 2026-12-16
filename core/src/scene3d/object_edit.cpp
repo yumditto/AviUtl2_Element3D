@@ -6,6 +6,7 @@
 
 #include "scene3d/hierarchy.hpp"
 #include "scene3d/revolve.hpp"
+#include "scene3d/sweep.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/text_look.hpp"
 
@@ -137,8 +138,21 @@ std::string add_revolve(Scene& scene) {
     return added.id;
 }
 
+std::string add_sweep(Scene& scene) {
+    Object o;
+    o.id = make_unique_id(scene, "o");
+    o.type = ObjectType::Sweep;
+    o.name = "スイープ";
+    o.sweep.section = default_sweep_section();
+    o.sweep.rail = default_sweep_rail();
+    scene.objects.push_back(std::move(o));
+    Object& added = scene.objects.back();
+    shape_material(scene, added);
+    return added.id;
+}
+
 const char* material_slot_label(const Object& object, int slot) {
-    if (object.type == ObjectType::Revolve) {
+    if (object.type == ObjectType::Revolve || object.type == ObjectType::Sweep) {
         switch (slot) {
             case kSlotFront: return "表";
             case kSlotSide: return "切り口";
@@ -217,7 +231,9 @@ bool add_dialog_text(Scene& scene) {
 }
 
 Material* shape_material(Scene& scene, Object& object) {
-    if (object.type != ObjectType::Shape && object.type != ObjectType::Extrude && object.type != ObjectType::Revolve) return nullptr;
+    if (object.type != ObjectType::Shape && object.type != ObjectType::Extrude && object.type != ObjectType::Revolve &&
+        object.type != ObjectType::Sweep)
+        return nullptr;
     if (Material* m = find_material_mut(scene, object.materials.front)) return m;
     Material m = make_preset_material(make_unique_id(scene, "m"), text3d::MaterialPreset::Gold, 1.0f, {1.0f, 1.0f, 1.0f});
     m.name = object.name;

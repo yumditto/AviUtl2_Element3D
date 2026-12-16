@@ -18,7 +18,8 @@ namespace {
 //---------------------------------------------------------------------
 //	enum の名前 (シーンファイルに書く名前。並びは enum と同じ)
 //---------------------------------------------------------------------
-constexpr std::array<std::string_view, 7> kObjectTypeNames = {"empty", "text", "shape", "light", "model", "extrude", "revolve"};
+constexpr std::array<std::string_view, 8> kObjectTypeNames = {"empty", "text", "shape", "light", "model", "extrude", "revolve",
+                                                               "sweep"};
 constexpr std::array<std::string_view, kProfileKindCount> kProfileKindNames = {"rectangle", "ellipse", "polygon", "star", "heart",
                                                                                      "path"};
 constexpr std::array<std::string_view, kBasicShapeKindCount> kShapeKindNames = {"box", "sphere", "cylinder", "cone", "plane", "torus"};
@@ -344,6 +345,16 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         if (const json::Value* pv = rr.get("path")) rp.path = read_profile_path(*pv, rr.at("path"), w);
         rr.read("angle", rp.angle);
         rr.read("segments", rp.segments);
+    }
+    if (const json::Value* sv = r.get("sweep")) {
+        Reader sr(*sv, r.at("sweep"), w);
+        SweepProps& sp = o.sweep;
+        if (const json::Value* pv = sr.get("section")) sp.section = read_profile_path(*pv, sr.at("section"), w);
+        if (const json::Value* pv = sr.get("rail")) sp.rail = read_profile_path(*pv, sr.at("rail"), w);
+        sr.read("start", sp.start);
+        sr.read("end", sp.end);
+        sr.read("twist", sp.twist);
+        sr.read("scale", sp.scale);
     }
     if (const json::Value* mv = r.get("model")) {
         Reader mr(*mv, r.at("model"), w);
@@ -992,6 +1003,21 @@ json::Value scene_to_json(const Scene& s) {
             rv.set("angle", rp.angle);
             rv.set("segments", rp.segments);
             v.set("revolve", std::move(rv));
+            json::Value m;
+            m.set("front", o.materials.front);
+            m.set("side", o.materials.side);
+            m.set("back", o.materials.back);
+            v.set("materials", std::move(m));
+        } else if (o.type == ObjectType::Sweep) {
+            const SweepProps& sp = o.sweep;
+            json::Value sv;
+            sv.set("section", write_profile_path(sp.section));
+            sv.set("rail", write_profile_path(sp.rail));
+            sv.set("start", sp.start);
+            sv.set("end", sp.end);
+            sv.set("twist", sp.twist);
+            sv.set("scale", sp.scale);
+            v.set("sweep", std::move(sv));
             json::Value m;
             m.set("front", o.materials.front);
             m.set("side", o.materials.side);

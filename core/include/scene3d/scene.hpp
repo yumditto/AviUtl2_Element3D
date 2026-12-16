@@ -77,8 +77,8 @@ struct Material {
 };
 
 // Shape = 基本図形 (S4-2、basic_shape.hpp)、Light = ライト (S4-5、light.hpp)、Model = 読み込んだモデル (S4-7、model.hpp)、
-// Extrude = 2D の形の押し出し (S6-1、profile.hpp)、Revolve = 回転体 (S6-3、revolve.hpp)
-enum class ObjectType { Empty, Text, Shape, Light, Model, Extrude, Revolve };
+// Extrude = 2D の形の押し出し (S6-1、profile.hpp)、Revolve = 回転体 (S6-3、revolve.hpp)、Sweep = スイープ (S6-4、sweep.hpp)
+enum class ObjectType { Empty, Text, Shape, Light, Model, Extrude, Revolve, Sweep };
 
 // ライトの種類 (S4-5)。ポイント = 1 点から全方向、ディレクショナル = 平行な光 (向きだけ)、スポット = 円錐、
 // エリア = 面 (長方形・円) から前へ、環境光 = どこにも同じだけ当たる光 (影の部分の底上げ)
@@ -159,6 +159,18 @@ struct RevolveProps {
     ProfilePath path;
     float angle = 360.0f;  // 回す角度 (度、0〜360)
     int segments = 64;     // 一周の分割
+};
+
+// スイープの値 (type == Sweep。S6-4)。断面のパスをレールのパス (正面の平面 = XY に描いた線) に沿わせた形 (sweep.hpp)。
+// パスはどちらも描いた px のまま。断面の原点がレールの上の点、断面の x = レールの進む向きの右、断面の y (下) = 奥。
+// 質感: 表 = materials.front、裏 (開いた断面の裏側) = materials.back、切り口 (両端のふた) = materials.side (空なら表と同じ)
+struct SweepProps {
+    ProfilePath section;
+    ProfilePath rail;
+    float start = 0.0f;    // 作る範囲の始め (レールの長さの %)
+    float end = 100.0f;    // 作る範囲の終わり (%)
+    float twist = 0.0f;    // レールの始めから終わりまでに断面を回す角度 (度)
+    float scale = 100.0f;  // レールの終わりの断面の大きさ (%。始めは 100 で、その間は長さに比例)
 };
 
 struct TextShape {
@@ -271,6 +283,8 @@ struct Object {
     ExtrudeProps extrude;
     // type == Revolve のときだけ使う (S6-3)
     RevolveProps revolve;
+    // type == Sweep のときだけ使う (S6-4)
+    SweepProps sweep;
     // ライトの影 (ライトでないもの。S4-6)
     ShadowFlags shadow;
 };

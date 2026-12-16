@@ -16,6 +16,8 @@
 
 #include "scene3d/revolve.hpp"
 
+#include "section_internal.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -42,60 +44,10 @@ constexpr float kAxisEpsilon = 1e-4f;  // これより軸に近い点は軸の�
 
 float sane_tolerance(float t) { return std::isfinite(t) ? std::clamp(t, 0.01f, 10.0f) : 0.1f; }
 
-Vec2 normalized(Vec2 v) {
-    const float l = text3d::length(v);
-    return l > 1e-12f ? v * (1.0f / l) : Vec2{0.0f, 0.0f};
-}
-
-// 区間 a → b の法線 (塗りが進む向きの右にある輪郭なら外向き。y 下の画面で進む向きの左)
-Vec2 segment_normal(Vec2 a, Vec2 b) { return normalized(Vec2{b.y - a.y, -(b.x - a.x)}); }
-
-// 断面の 1 本の線 (折れ線と、その区間ごとの外向きの法線)
-struct Strip {
-    Contour points;
-    bool closed = false;
-    bool two_sided = false;  // 開いた輪郭: 裏の面も作る
-};
-
-// 断面の頂点 1 つ (位置と、断面の中での法線)
-struct Row {
-    Vec2 p;
-    Vec2 n;
-};
-
-// 折れ線 → 行と、つなぐ区間 (行の番号の組)。折れる所 (法線の角度が kRevolveSmoothAngle より大きい) は行を分ける。
-// 軸の上を通る区間 (両端の半径が 0) は回しても面にならないので足さない
-void strip_rows(const Strip& s, std::vector<Row>& rows, std::vector<std::pair<std::uint32_t, std::uint32_t>>& segs) {
-    const std::size_t n = s.points.size();
-    const std::size_t count = s.closed ? n : n - 1;
-    if (n < 2 || count == 0) return;
-    std::vector<Vec2> normals(count);
-    for (std::size_t i = 0; i < count; ++i) normals[i] = segment_normal(s.points[i], s.points[(i + 1) % n]);
-    const float cos_limit = std::cos(kRevolveSmoothAngle * kPi / 180.0f);
-    // 点 i を出る区間の行 (out) と、点 i に入る区間の行 (in)
-    std::vector<std::uint32_t> in(n), out(n);
-    for (std::size_t i = 0; i < n; ++i) {
-        const bool has_prev = s.closed || i > 0;
-        const bool has_next = s.closed || i + 1 < n;
-        const Vec2 np = has_prev ? normals[(i + count - 1) % count] : Vec2{};
-        const Vec2 nn = has_next ? normals[i % count] : Vec2{};
-        const auto add = [&](Vec2 nrm) {
-            rows.push_back({s.points[i], nrm});
-            return static_cast<std::uint32_t>(rows.size() - 1);
-        };
-        if (has_prev && has_next && text3d::dot(np, nn) >= cos_limit) {
-            in[i] = out[i] = add(normalized(np + nn));
-        } else {
-            if (has_prev) in[i] = add(np);
-            if (has_next) out[i] = add(nn);
-        }
-    }
-    for (std::size_t i = 0; i < count; ++i) {
-        const std::size_t j = (i + 1) % n;
-        if (s.points[i].x <= kAxisEpsilon && s.points[j].x <= kAxisEpsilon) continue;
-        segs.emplace_back(out[i], in[j]);
-    }
-}
+using section::add_triangle;
+using section::Row;
+using section::segment_normal;
+using section::Strip;
 
 // 開いた折れ線を x >= 0 で切る (軸をまたぐ所で分ける)。軸の左の部分は捨てる
 void clip_open(const Contour& c, std::vector<Contour>& out) {
@@ -151,17 +103,6 @@ Contour from_path(const Clipper2Lib::PathD& p) {
     c.reserve(p.size());
     for (const Clipper2Lib::PointD& q : p) c.push_back({static_cast<float>(q.x), static_cast<float>(q.y)});
     return c;
-}
-
-// 三角形を 1 枚足す。頂点の順は法線 (3 頂点の和) から決める (表から見て時計回り = 文字と同じ規約)。面積の無いものは足さない
-void add_triangle(std::vector<std::uint32_t>& out, const std::vector<MeshVertex>& v, std::uint32_t a, std::uint32_t b,
-                  std::uint32_t c) {
-    const Vec3 w = text3d::cross(v[b].pos - v[a].pos, v[c].pos - v[a].pos);
-    const float wl = text3d::length(w);
-    if (!(wl > 1e-6f)) return;
-    const Vec3 n = v[a].normal + v[b].normal + v[c].normal;
-    if (text3d::dot(w, n) > 0.0f) std::swap(b, c);
-    out.insert(out.end(), {a, b, c});
 }
 
 Vec3 around(Vec2 p, float cos_t, float sin_t) { return {p.x * cos_t, p.y, -p.x * sin_t}; }
@@ -248,8 +189,8 @@ text3d::TextMesh build_revolve_mesh(const RevolveParams& params, float tolerance
     base.letter = text3d::kNoLetter;  // 文字ではない (文字ごとの質感を当てない)
     for (const Strip& s : strips) {
         std::vector<Row> rows;
-        std::vector<std::pair<std::uint32_t, std::uint32_t>> segs;
-        strip_rows(s, rows, segs);
+        section::Segments segs;
+        section::strip_rows(s, kRevolveSmoothAngle, true, kAxisEpsilon, rows, segs);
         if (segs.empty()) continue;
         for (int side = 0; side < (s.two_sided ? 2 : 1); ++side) {
             const float flip = side == 0 ? 1.0f : -1.0f;

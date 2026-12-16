@@ -125,9 +125,9 @@ bool icon_toggle(const char* id, Icon icon, bool on, const char* help = nullptr)
 // 印 1 つ分の幅 (right_space を決めるため)
 float icon_width();
 // 一覧の上に並べる追加のアイコン
-// Extrude* = 押し出しの 2D の形 (S6-1。scene3d::ProfileKind と同じ並び)、Revolve = 回転体 (S6-3)
+// Extrude* = 押し出しの 2D の形 (S6-1。scene3d::ProfileKind と同じ並び)、Revolve = 回転体 (S6-3)、Sweep = スイープ (S6-4)
 enum class ToolIcon { Box, Sphere, Cylinder, Cone, Plane, Torus, Text, Light, Model,
-                      ExtrudeRectangle, ExtrudeEllipse, ExtrudePolygon, ExtrudeStar, ExtrudeHeart, ExtrudePath, Revolve };
+                      ExtrudeRectangle, ExtrudeEllipse, ExtrudePolygon, ExtrudeStar, ExtrudeHeart, ExtrudePath, Revolve, Sweep };
 // ライトの印 (太陽の形: 丸と光の線)。一覧の上のアイコンと視点のライトの印で共通。r: 半径 (px)
 void light_glyph(ImDrawList* dl, ImVec2 center, float r, ImU32 col, float line, bool filled);
 // アイコンのボタン (前のボタンと同じ行に並べるときは same_line)。押したボタン: 0 なし・1 左・2 右
