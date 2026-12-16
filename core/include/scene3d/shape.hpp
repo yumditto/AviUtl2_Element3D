@@ -20,6 +20,7 @@
 #include "scene3d/model.hpp"
 #include "scene3d/profile.hpp"
 #include "scene3d/revolve.hpp"
+#include "scene3d/sweep.hpp"
 #include "scene3d/scene.hpp"
 #include "text3d/text_mesh.hpp"
 
@@ -70,7 +71,15 @@ struct RevolveShapeRequest {
 inline constexpr int kDraftRevolveSegments = 32;
 RevolveShapeRequest make_revolve_shape_request(const Object& object, ShapeQuality quality);
 
-// 形の本番の鍵 (文字・押し出し・回転体。粗い形を作るか決めるのに使う)。それ以外は空
+// スイープのオブジェクト (S6-4) の形を作るのに要る値。これ (key) が同じなら形も同じ
+struct SweepShapeRequest {
+    SweepParams params;
+    float curve_tolerance = 0.1f;  // 断面・レールの曲線を折れ線にするときの最大のずれ (px)
+    std::string key;
+};
+SweepShapeRequest make_sweep_shape_request(const Object& object, ShapeQuality quality);
+
+// 形の本番の鍵 (文字・押し出し・回転体・スイープ。粗い形を作るか決めるのに使う)。それ以外は空
 std::string final_shape_key(const Object& object);
 
 // UTF-8 → コードポイント列 (壊れたバイトは U+FFFD)
@@ -159,6 +168,7 @@ private:
     std::shared_ptr<const BuiltShape> get_model(const Object& object, ShapeQuality quality);
     std::shared_ptr<const BuiltShape> get_extrude(const Object& object, ShapeQuality quality);
     std::shared_ptr<const BuiltShape> get_revolve(const Object& object, ShapeQuality quality);
+    std::shared_ptr<const BuiltShape> get_sweep(const Object& object, ShapeQuality quality);
     ModelFileCache& models() { return shared_ ? shared_->models : local_models_; }
 
     SharedShapeCache* shared_ = nullptr;
@@ -166,12 +176,12 @@ private:
     ModelFileCache local_models_{2};
 };
 
-// 形を持つオブジェクトか (文字・図形・モデル・押し出し・回転体)
+// 形を持つオブジェクトか (文字・図形・モデル・押し出し・回転体・スイープ)
 inline bool has_shape(const Object& o) {
     return o.type == ObjectType::Text || o.type == ObjectType::Shape || o.type == ObjectType::Model ||
-           o.type == ObjectType::Extrude || o.type == ObjectType::Revolve;
+           o.type == ObjectType::Extrude || o.type == ObjectType::Revolve || o.type == ObjectType::Sweep;
 }
-// 粗い形 (ドラッグ中) を作る種類か (文字・押し出し・回転体・SVG のモデル)
+// 粗い形 (ドラッグ中) を作る種類か (文字・押し出し・回転体・スイープ・SVG のモデル)
 bool has_draft_shape(const Object& o);
 
 // 新しい形の版 (全体で一意)

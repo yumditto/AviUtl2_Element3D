@@ -683,6 +683,17 @@ int tool_icon(const char* id, ToolIcon icon, const char* help_text, bool enabled
             }
             break;
         }
+        case ToolIcon::Sweep: {
+            // 曲がった管: 並んだ 2 本の S 字の線と、手前の端の断面 (楕円)
+            const float w = r * 0.32f;
+            for (const float side : {-1.0f, 1.0f}) {
+                const float d = side * w;
+                dl->AddBezierCubic(ImVec2(c.x - r, c.y + r * 0.5f + d), ImVec2(c.x - r * 0.1f, c.y + r * 0.5f + d),
+                                   ImVec2(c.x + r * 0.1f, c.y - r * 0.5f + d), ImVec2(c.x + r * 0.75f, c.y - r * 0.5f + d), col, line);
+            }
+            dl->AddEllipse(ImVec2(c.x + r * 0.75f, c.y - r * 0.5f), ImVec2(w * 0.55f, w), col, 0.0f, 0, line);
+            break;
+        }
         case ToolIcon::Text: {
             const char* t = "T";
             push_heading_font();

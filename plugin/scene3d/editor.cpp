@@ -148,6 +148,7 @@ struct Editor {
     // 「パス」の窓 (S6-2。押し出しのパスを描く)
     bool path_open = false;
     std::string path_obj;      // 編集しているオブジェクトの id
+    int path_part = 0;         // スイープ (S6-4) のどちらのパスか: 0 = レール、1 = 断面 (ほかの種類は 0)
     int path_contour = -1;     // 選んだ点 (輪郭の番号・点の番号)
     int path_point = -1;
     int path_drag = -1;        // ドラッグ中: 0 = 点、1 = 入るハンドル、2 = 出るハンドル、3 = ペンで足した点のハンドルを引き出す
@@ -1553,7 +1554,7 @@ void add_shape_later(BasicShapeKind kind) {
     });
 }
 
-void open_path_editor(const std::string& id);
+void open_path_editor(const std::string& id, int part = 0);
 
 void add_extrude_later(ProfileKind kind) {
     later([kind] {
@@ -1570,6 +1571,15 @@ void add_revolve_later() {
         select_object(id);
         structure_changed();
         open_path_editor(id);  // 足したらすぐ断面を描けるように
+    });
+}
+
+void add_sweep_later() {
+    later([] {
+        const std::string id = add_sweep(g.scene);
+        select_object(id);
+        structure_changed();
+        open_path_editor(id, 0);  // 足したらすぐレールを描けるように
     });
 }
 
@@ -1995,6 +2005,7 @@ const char* const kExtrudeHelp[kProfileKindCount] = {"長方形の板。角の�
                                                       "正多角形の板 (頂点の数を選べる)", "星の板 (角の数・内側の半径を選べる)",
                                                       "ハートの板", "自分で描いた形の板 (パスの窓で点とハンドルを描く)"};
 const char* const kRevolveAddHelp = "描いた断面 (パス) を縦の軸のまわりに回した形 (つぼ・グラス・こま・リングなど)";
+const char* const kSweepAddHelp = "描いた断面 (パス) を、描いたレール (正面の線) に沿わせた形 (管・リボン・線・枠など)";
 const char* const kModelAddHelp = "glTF (.gltf / .glb)・OBJ・SVG を読み込みます。SVG は押し出して立体にします";
 const char* const kTextAddHelp = "本体のダイアログの文字を 3D で置きます (1 つだけ)";
 const char* const kTextAddedHelp = "3Dテキストはもう追加しています (ダイアログの文字は 1 つだけ)";
@@ -2024,6 +2035,7 @@ void add_object_menu() {
         ui::end_submenu();
     }
     if (ui::command("回転体", nullptr, kRevolveAddHelp)) add_revolve_later();
+    if (ui::command("スイープ", nullptr, kSweepAddHelp)) add_sweep_later();
     const bool has_text = find_object(g.scene, kTextObjectId) != nullptr;
     if (ui::command("3Dテキスト", nullptr, has_text ? kTextAddedHelp : kTextAddHelp, !has_text)) add_text_later();
     if (ui::command("モデル...", nullptr, kModelAddHelp)) add_model_later();
@@ -2083,6 +2095,7 @@ void draw_add_tools() {
         ui::end_menu();
     }
     if (ui::tool_icon("##add_revolve", ui::ToolIcon::Revolve, "回転体を追加", true, true) == 1) add_revolve_later();
+    if (ui::tool_icon("##add_sweep", ui::ToolIcon::Sweep, "スイープを追加", true, true) == 1) add_sweep_later();
     static std::string light_help;
     static LightType help_light = LightType::Ambient;
     if (light_help.empty() || help_light != g.tool_light) {
@@ -3855,6 +3868,38 @@ void draw_revolve_sections(Object& o) {
     if (ui::section("質感")) draw_revolve_material_section(o);
 }
 
+//---------------------------------------------------------------------
+//	スイープ (S6-4)
+//---------------------------------------------------------------------
+void draw_sweep_shape_section(Object& o) {
+    SweepProps& w = o.sweep;
+    const std::string& id = o.id;
+    ui::prop_row("レール", "断面を沿わせる線 (パス)。正面から見た平面に描きます。開いた線でも、閉じた輪でも");
+    if (ui::button("レールを編集", "パスの窓でレールを開きます")) open_path_editor(id, 0);
+    ui::prop_row("断面", "レールに沿わせる形 (パス)。原点がレールの上の点、上が手前。閉じた輪郭は中の詰まった管、開いた線は帯");
+    if (ui::button("断面を編集", "パスの窓で断面を開きます")) open_path_editor(id, 1);
+    num_key("始め", "レールのどこから作るか (長さの %)。キーで動かすと線が伸びるように出せます", &w.start,
+            {0.2f, 0.0f, 100.0f, "%.1f", "%"}, 0.0f, id + ".sweep.start");
+    num_key("終わり", "レールのどこまで作るか (長さの %)", &w.end, {0.2f, 0.0f, 100.0f, "%.1f", "%"}, 100.0f, id + ".sweep.end");
+    num_key("ねじり", "レールの始めから終わりまでに断面を回す角度", &w.twist, {0.5f, -36000.0f, 36000.0f, "%.1f", "°"}, 0.0f,
+            id + ".sweep.twist");
+    num_key("終わりの大きさ", "レールの終わりの断面の大きさ。始めは 100% で、その間は長さに比例して変わります", &w.scale,
+            {0.5f, 0.0f, 10000.0f, "%.1f", "%"}, 100.0f, id + ".sweep.scale");
+    const std::shared_ptr<const BuiltShape> shape = g.worker ? g.worker->shape(id) : nullptr;
+    if (shape && !shape->error.empty()) ui::warn(shape->error.c_str());
+}
+
+void draw_sweep_material_section(Object& o) {
+    slot_material_row(o, kSlotFront, "表", "外側の面の質感。ほかの面の「表と同じ」もこれ", nullptr);
+    slot_material_row(o, kSlotBack, "裏", "開いた断面の裏側の面の質感", "表と同じ");
+    slot_material_row(o, kSlotSide, "切り口", "閉じた断面の、レールの端 (始め・終わり) のふたの質感", "表と同じ");
+}
+
+void draw_sweep_sections(Object& o) {
+    if (ui::section("形")) draw_sweep_shape_section(o);
+    if (ui::section("質感")) draw_sweep_material_section(o);
+}
+
 void draw_model_sections(Object& o) {
     const std::shared_ptr<const BuiltShape> shape = g.worker ? g.worker->shape(o.id) : nullptr;
     if (ui::section("モデル")) draw_model_file_section(o, shape.get());
@@ -3919,6 +3964,7 @@ void draw_object_inspector() {
     if (o->type == ObjectType::Model) draw_model_sections(*o);
     if (o->type == ObjectType::Extrude) draw_extrude_sections(*o);
     if (o->type == ObjectType::Revolve) draw_revolve_sections(*o);
+    if (o->type == ObjectType::Sweep) draw_sweep_sections(*o);
     if (has_shape(*o)) {
         if (ui::section("影")) draw_object_shadow_section(o->shadow);
     }
@@ -5630,25 +5676,31 @@ void draw_curve_editor() {
 }
 
 //---------------------------------------------------------------------
-//	画面: パス (S6-2。押し出しの 2D の輪郭・回転体 (S6-3) の断面を点とハンドルで描く窓)
+//	画面: パス (S6-2。押し出しの 2D の輪郭・回転体 (S6-3) の断面・スイープ (S6-4) のレールと断面を点とハンドルで描く窓)
 //---------------------------------------------------------------------
-void open_path_editor(const std::string& id) {
-    if (g.path_obj != id) {
+void open_path_editor(const std::string& id, int part) {
+    if (g.path_obj != id || g.path_part != part) {
         g.path_contour = -1;
         g.path_point = -1;
         g.path_new_contour = false;
         g.path_fit = true;
     }
     g.path_obj = id;
+    g.path_part = part;
     g.path_open = true;
     g.path_drag = -1;
 }
 
-// パスを持つオブジェクトか (押し出しのパス・回転体)
+// パスを持つオブジェクトか (押し出しのパス・回転体・スイープ)
 bool has_path(const Object* o) {
-    return o && (o->type == ObjectType::Revolve || (o->type == ObjectType::Extrude && o->extrude.kind == ProfileKind::Path));
+    return o && (o->type == ObjectType::Revolve || o->type == ObjectType::Sweep ||
+                 (o->type == ObjectType::Extrude && o->extrude.kind == ProfileKind::Path));
 }
-ProfilePath& object_path(Object& o) { return o.type == ObjectType::Revolve ? o.revolve.path : o.extrude.path; }
+// 窓で編集するパス (スイープは g.path_part でレールか断面)
+ProfilePath& object_path(Object& o) {
+    if (o.type == ObjectType::Sweep) return g.path_part == 1 ? o.sweep.section : o.sweep.rail;
+    return o.type == ObjectType::Revolve ? o.revolve.path : o.extrude.path;
+}
 
 // 窓で編集しているパスのオブジェクト (画面の値 g.eval の中)。無い・パスでなければ null
 Object* path_target() {
@@ -5692,7 +5744,7 @@ void draw_path_editor() {
     if (!g.path_open) return;
     // 一覧でほかのパスを選んだら、そのパスを編集する
     if (g.sel == Selection::Object && g.sel_id != g.path_obj) {
-        if (has_path(eval_object(g.sel_id))) open_path_editor(g.sel_id);
+        if (has_path(eval_object(g.sel_id))) open_path_editor(g.sel_id, 0);
     }
     Object* o = path_target();
     if (!o) {
@@ -5705,8 +5757,12 @@ void draw_path_editor() {
         ImGui::End();
         return;
     }
-    ProfilePath& path = object_path(*o);
     const bool revolve = o->type == ObjectType::Revolve;  // 回転体の断面: 開いた線も描ける・縦の軸 (X = 0) を出す
+    const bool sweep = o->type == ObjectType::Sweep;       // スイープ: レールと断面を切り替える。どちらも開いた線を描ける
+    if (!sweep) g.path_part = 0;
+    const bool rail = sweep && g.path_part == 0;
+    const bool open_ok = revolve || sweep;  // 開いた線を描ける (押し出しはいつも閉じて塗る)
+    ProfilePath& path = object_path(*o);
     const bool locked = is_locked(g.eval, *o);
     ui::Edit edit;  // この窓で変えた値 (最後に track)
     const auto changed_now = [&edit] { edit.changed = edit.finished = true; };
@@ -5714,6 +5770,17 @@ void draw_path_editor() {
     if (locked) {
         ImGui::SameLine();
         ui::note_inline("(ロック中)");
+    }
+    if (sweep) {
+        // スイープ: どちらのパスを描くか
+        ImGui::SameLine();
+        int part = g.path_part;
+        if (ui::radio("レール", part == 0)) part = 0;
+        ui::help("断面を沿わせる線 (正面から見た平面)");
+        ImGui::SameLine();
+        if (ui::radio("断面", part == 1)) part = 1;
+        ui::help("レールに沿わせる形 (原点がレールの上の点、上が手前)");
+        if (part != g.path_part) open_path_editor(o->id, part);
     }
     ui::begin_disabled(locked);
     // 道具: 選択 / ペン、輪郭を追加、全体を表示
@@ -5723,7 +5790,7 @@ void draw_path_editor() {
     if (ui::radio("ペン", g.path_pen)) g.path_pen = true;
     ui::help("クリックで選んだ点の次に点を追加。ドラッグでハンドルを引き出す (なめらかな点)");
     ImGui::SameLine();
-    if (ui::button("輪郭を追加", revolve ? "ペンの次のクリックから新しい線を描きます。最初の点をクリックすると閉じた輪郭になります"
+    if (ui::button("輪郭を追加", open_ok ? "ペンの次のクリックから新しい線を描きます。最初の点をクリックすると閉じた輪郭になります"
                                          : "ペンの次のクリックから新しい輪郭を描きます。重なった輪郭は穴になります")) {
         g.path_pen = true;
         g.path_new_contour = true;
@@ -5745,9 +5812,10 @@ void draw_path_editor() {
             set_path_point_smooth(path[static_cast<std::size_t>(g.path_contour)], static_cast<std::size_t>(g.path_point), smooth);
             changed_now();
         }
-        if (revolve) {
+        if (open_ok) {
             bool closed = path[static_cast<std::size_t>(g.path_contour)].closed;
-            ui::prop_row("閉じる", "選んだ点の輪郭を閉じます (中の詰まった立体)。オフで開いた線 (厚みの無い面)");
+            ui::prop_row("閉じる", rail ? "選んだ点の線を閉じて輪にします (始めと終わりがつながる)"
+                                        : "選んだ点の輪郭を閉じます (中の詰まった立体)。オフで開いた線 (厚みの無い面)");
             if (ui::check("##closed", &closed).changed) {
                 path[static_cast<std::size_t>(g.path_contour)].closed = closed;
                 changed_now();
@@ -5757,7 +5825,9 @@ void draw_path_editor() {
         ui::note("点を選ぶと位置を数値で変えられます");
     }
     if (revolve) ui::note("縦の線 (X = 0) が回転の軸。軸の左は使いません");
-    ui::note(g.path_pen ? (revolve ? "クリック: 点を追加 / ドラッグ: ハンドルを引き出す / 端の点をクリック: そこから足す / "
+    if (rail) ui::note("正面から見た線。断面はこの線に沿って、描いた向き (最初の点から) に進みます");
+    if (sweep && !rail) ui::note("原点 (十字) がレールの上の点。右 = レールの進む向きの右、上 = 手前");
+    ui::note(g.path_pen ? (open_ok ? "クリック: 点を追加 / ドラッグ: ハンドルを引き出す / 端の点をクリック: そこから足す / "
                                      "最初の点をクリック: 閉じる / Esc: 選択へ"
                                    : "クリック: 点を追加 / ドラッグ: ハンドルを引き出す / 点をクリック: その点の次へ足す / Esc: 選択へ")
                         : "ドラッグ: 点・ハンドルを動かす / 線をダブルクリック: 点を追加 / 点をダブルクリック: なめらか⇄角 / "
@@ -5836,8 +5906,11 @@ void draw_path_editor() {
         static std::string cached_key;
         static text3d::FlatShape flat;
         ProfileParams params;
-        if (revolve) {
-            // 回転体: 閉じた輪郭だけを塗る (開いた線は面にならない)
+        if (rail) {
+            // レール: 塗らない (線だけ)
+            params.kind = ProfileKind::Path;
+        } else if (open_ok) {
+            // 回転体・スイープの断面: 閉じた輪郭だけを塗る (開いた線は面にならない)
             params.kind = ProfileKind::Path;
             for (const PathContour& c : path) {
                 if (c.closed) params.path.push_back(c);
@@ -5850,16 +5923,24 @@ void draw_path_editor() {
         std::string key;
         append_profile_key(key, params);
         key += std::to_string(tol);
-        if (revolve) key += 'R';
+        if (open_ok) key += 'R';
         if (key != cached_key) {
             cached_key = key;
-            flat = params.path.empty() && revolve ? text3d::FlatShape{} : text3d::tessellate(build_profile_outline(params, tol));
+            flat = params.path.empty() && open_ok ? text3d::FlatShape{} : text3d::tessellate(build_profile_outline(params, tol));
         }
         const ImU32 fill = (ui::color::accent & ~IM_COL32_A_MASK) | (static_cast<ImU32>(ui::kPathFillAlpha) << IM_COL32_A_SHIFT);
         for (std::size_t i = 0; i + 2 < flat.cap_indices.size(); i += 3) {
             dl->AddTriangleFilled(to_screen(flat.cap_vertices[flat.cap_indices[i]]), to_screen(flat.cap_vertices[flat.cap_indices[i + 1]]),
                                   to_screen(flat.cap_vertices[flat.cap_indices[i + 2]]), fill);
         }
+    }
+    if (sweep && !rail) {
+        // スイープの断面: 原点 (レールの上の点) に印
+        const ImVec2 o0 = to_screen({0.0f, 0.0f});
+        const float r = ui::px(ui::kPathOriginMark);
+        dl->AddCircle(o0, r, ui::color::text, 0, ui::px(ui::kLine));
+        dl->AddLine(ImVec2(o0.x - r * 1.8f, o0.y), ImVec2(o0.x + r * 1.8f, o0.y), ui::color::text, ui::px(ui::kLine));
+        dl->AddLine(ImVec2(o0.x, o0.y - r * 1.8f), ImVec2(o0.x, o0.y + r * 1.8f), ui::color::text, ui::px(ui::kLine));
     }
     if (revolve) {
         // 回転体: 軸の左 (使わない所) を暗くし、軸の線と、軸で折り返した断面 (回した形の輪郭) を薄く出す
@@ -5972,9 +6053,9 @@ void draw_path_editor() {
         const bool double_click = hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
         if (ImGui::IsItemActivated() && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !double_click) {
             g.path_grab = from_screen(io.MousePos);
-            // ペンで開いた線の端からもう一方の端をクリック: 閉じる (回転体)
+            // ペンで開いた線の端からもう一方の端をクリック: 閉じる (回転体・スイープ)
             bool closed_now = false;
-            if (hit >= 0 && g.path_pen && revolve && grips[static_cast<std::size_t>(hit)].kind == 0 &&
+            if (hit >= 0 && g.path_pen && open_ok && grips[static_cast<std::size_t>(hit)].kind == 0 &&
                 grips[static_cast<std::size_t>(hit)].contour == g.path_contour && selected_path_point(path)) {
                 PathContour& c = path[static_cast<std::size_t>(g.path_contour)];
                 const int n = static_cast<int>(c.points.size());
@@ -6006,7 +6087,7 @@ void draw_path_editor() {
                 if (g.path_new_contour || !selected_path_point(path)) {
                     if (static_cast<int>(path.size()) < kMaxPathContours) {
                         path.push_back(PathContour{});
-                        path.back().closed = !revolve;  // 回転体の新しい線は開いたまま (最初の点をクリックで閉じる)
+                        path.back().closed = !open_ok;  // 回転体・スイープの新しい線は開いたまま (最初の点をクリックで閉じる)
                         path.back().points.push_back(np);
                         g.path_contour = static_cast<int>(path.size()) - 1;
                         g.path_point = 0;
@@ -6093,8 +6174,9 @@ void draw_path_editor() {
                     set_path_point_smooth(c, static_cast<std::size_t>(g.path_point), !p->smooth);
                     changed_now();
                 }
-                if (revolve && ui::menu_item(c.closed ? "輪郭を開く" : "輪郭を閉じる",
-                                             c.closed ? "閉じた輪郭を開いた線にします (厚みの無い面)" : "最後の点と最初の点をつなぎます (中の詰まった立体)")) {
+                const char* open_help = rail ? "輪を開いた線にします" : "閉じた輪郭を開いた線にします (厚みの無い面)";
+                const char* close_help = rail ? "最後の点と最初の点をつなぎます (輪)" : "最後の点と最初の点をつなぎます (中の詰まった立体)";
+                if (open_ok && ui::menu_item(c.closed ? "輪郭を開く" : "輪郭を閉じる", c.closed ? open_help : close_help)) {
                     c.closed = !c.closed;
                     changed_now();
                 }

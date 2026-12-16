@@ -115,6 +115,7 @@ constexpr float kPathPad = 24.0f;            // 「全体を表示」のとき�
 constexpr float kPathGridGap = 40.0f;        // パスの窓のグリッドの線の最小の間隔
 constexpr float kPathFillAlpha = 40.0f;      // パスの窓の形の塗り (アクセントの濃さ 0〜255)
 constexpr float kPathCutAlpha = 150.0f;      // 回転体の断面の窓で、使わない軸の左を暗くする濃さ (0〜255。S6-3)
+constexpr float kPathOriginMark = 5.0f;      // スイープの断面の窓の原点 (レールの上の点) の印の半径 (S6-4)
 
 //---------------------------------------------------------------------
 //	高 DPI

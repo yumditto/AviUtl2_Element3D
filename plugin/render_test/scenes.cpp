@@ -1,6 +1,7 @@
 #include "scenes.hpp"
 
 #include <array>
+#include <cmath>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -431,6 +432,70 @@ TestScene revolves() {
     return make("revolves", "回転体: 開いた線 (表と裏)・閉じた輪郭・270 度の切り口・平らな面 (分割 8・10)・角度のキー", frame_of(s, 0.5, nullptr));
 }
 
+// 11. スイープ (S6-4): 曲線のレールの管・角のある閉じたレール (額縁)・開いた断面のねじり (帯の表と裏)・範囲のキー・
+//     終わりの大きさ (先細り)・閉じたレールと半円の断面
+TestScene sweeps() {
+    Scene s = make_default_stage(base_settings());
+    const auto add = [&](ProfilePath section, ProfilePath rail, Vec3 position, Vec3 rotation, MaterialPreset preset) -> Object& {
+        Object& o = object(s, add_sweep(s));
+        if (!section.empty()) o.sweep.section = std::move(section);
+        if (!rail.empty()) o.sweep.rail = std::move(rail);
+        o.transform.position = position;
+        o.transform.rotation = rotation;
+        set_slot_material(s, o, kSlotFront, preset, {1.0f, 1.0f, 1.0f});
+        return o;
+    };
+    const auto open = [](PathContour c) {
+        c.closed = false;
+        return c;
+    };
+    const auto rect = [](float x0, float y0, float x1, float y1) {
+        PathContour c;
+        c.points = {pt(x0, y0), pt(x1, y0), pt(x1, y1), pt(x0, y1)};
+        return c;
+    };
+    // 初めのスイープ (円の断面・S 字のレール): 少し上からのぞく。小さくして左上へ
+    Object& tube = add({}, {}, {-380.0f, -190.0f, 0.0f}, {-20.0f, 0.0f, 0.0f}, MaterialPreset::Gold);
+    tube.transform.scale = {0.7f, 0.7f, 0.7f};
+    // 角のある閉じたレール (正方形) と四角の断面 = 額縁 (角は二等分で折る)。断面の上に段を付ける
+    PathContour frame_sec;
+    frame_sec.points = {pt(-18.0f, -10.0f), pt(-6.0f, -10.0f), pt(-6.0f, -20.0f), pt(18.0f, -20.0f), pt(18.0f, 12.0f), pt(-18.0f, 12.0f)};
+    PathContour square = rect(-110.0f, -110.0f, 110.0f, 110.0f);
+    add({frame_sec}, {square}, {300.0f, -170.0f, 0.0f}, {-25.0f, 20.0f, 0.0f}, MaterialPreset::Chrome);
+    // 開いた断面 (平らな線) を 180 度ねじった帯: 表は金、裏は青
+    Object& ribbon = add({open(PathContour{{pt(-34.0f, 0.0f), pt(34.0f, 0.0f)}})}, {open(PathContour{{pt(-240.0f, 0.0f), pt(240.0f, 0.0f)}})},
+                         {-40.0f, 40.0f, 0.0f}, {-10.0f, 0.0f, 0.0f}, MaterialPreset::Gold);
+    ribbon.sweep.twist = 180.0f;
+    set_slot_material(s, ribbon, kSlotBack, MaterialPreset::BlueMetal, {1.0f, 1.0f, 1.0f});
+    // 範囲のキー: うずまきのレールを 1 秒で 0 → 100% 伸ばす (0.5 秒 = 半分)。切り口はクロム
+    PathContour spiral = open({});
+    spiral.points = {pt(0.0f, -110.0f, 0.0f, 0.0f, 80.0f, 0.0f), pt(100.0f, 0.0f, 0.0f, -70.0f, 0.0f, 70.0f),
+                     pt(0.0f, 80.0f, 55.0f, 0.0f, -55.0f, 0.0f), pt(-70.0f, 0.0f, 0.0f, 45.0f, 0.0f, -45.0f),
+                     pt(0.0f, -50.0f, -30.0f, 0.0f, 30.0f, 0.0f), pt(40.0f, 0.0f, 0.0f, -25.0f, 0.0f, 0.0f)};
+    Object& grow = add({path_circle(0.0f, 0.0f, 12.0f)}, {spiral}, {-460.0f, 200.0f, 0.0f}, {-15.0f, 0.0f, 0.0f}, MaterialPreset::RedMetal);
+    set_slot_material(s, grow, kSlotSide, MaterialPreset::Chrome, {1.0f, 1.0f, 1.0f});
+    s.animation.push_back(Track{grow.id + ".sweep.end", {Key(0.0, {0.0f}), Key(1.0, {100.0f})}});
+    // 終わりの大きさ 10% (先細りの角): 星の形の断面を弧に沿わせ、少しねじる
+    PathContour star;
+    for (int i = 0; i < 10; ++i) {
+        const float a = static_cast<float>(i) * 3.14159265f / 5.0f;
+        const float r = i % 2 == 0 ? 46.0f : 20.0f;
+        star.points.push_back(pt(std::sin(a) * r, -std::cos(a) * r));
+    }
+    PathContour arc = open({});
+    arc.points = {pt(-120.0f, 60.0f, 0.0f, 0.0f, 0.0f, -110.0f), pt(120.0f, 40.0f, -40.0f, -150.0f, 0.0f, 0.0f)};
+    Object& horn = add({star}, {arc}, {170.0f, 210.0f, 0.0f}, {-10.0f, 0.0f, 0.0f}, MaterialPreset::PinkGold);
+    horn.sweep.scale = 10.0f;
+    horn.sweep.twist = 90.0f;
+    // 閉じた円のレールと半円の断面 (上 = 手前へふくらむ): 平らな背の輪
+    const float h = 26.0f * 0.5522847f;
+    PathContour dome;
+    dome.points = {pt(-26.0f, 6.0f), pt(-26.0f, 0.0f, 0.0f, 0.0f, 0.0f, -h), pt(0.0f, -26.0f, -h, 0.0f, h, 0.0f),
+                   pt(26.0f, 0.0f, 0.0f, -h, 0.0f, 0.0f), pt(26.0f, 6.0f)};
+    add({dome}, {path_circle(0.0f, 0.0f, 90.0f)}, {480.0f, 190.0f, 0.0f}, {-30.0f, -20.0f, 0.0f}, MaterialPreset::GreenMetal);
+    return make("sweeps", "スイープ: 管・角のある額縁・ねじった帯 (表と裏)・範囲のキー・先細り・半円の断面の輪", frame_of(s, 0.5, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -445,6 +510,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(extrudes());
     v.push_back(paths());
     v.push_back(revolves());
+    v.push_back(sweeps());
     return v;
 }
 
