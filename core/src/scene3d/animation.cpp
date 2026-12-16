@@ -51,6 +51,11 @@ PropertyRef object_property(Object& o, std::string_view name) {
         if (name == "light.shadow_diffusion") return scalar_ref(l.shadow_diffusion);
         return {};
     }
+    if (o.type == ObjectType::Revolve) {
+        // 回す角度は形を作り直す (S6-3)
+        if (name == "revolve.angle") return scalar_ref(o.revolve.angle, true);
+        return {};
+    }
     if (o.type == ObjectType::Extrude) {
         // 押し出しの値は形を作り直す (文字と同じく重い)。ベベル・縁取りの幅は下の文字と同じもの
         ExtrudeProps& e = o.extrude;
@@ -240,6 +245,7 @@ std::vector<std::string> list_properties(const Scene& scene) {
         add(o.id, {"position", "rotation", "scale", "pivot"});
         if (o.type == ObjectType::Shape) add(o.id, {"shape.size", "shape.roundness"});
         if (o.type == ObjectType::Model) add(o.id, {"model.depth", "bevel.width", "bevel.depth"});
+        if (o.type == ObjectType::Revolve) add(o.id, {"revolve.angle"});
         if (o.type == ObjectType::Light) {
             add(o.id, {"light.color", "light.intensity", "light.cone", "light.feather", "light.width", "light.height",
                        "light.radius", "light.falloff_distance", "light.shadow_darkness", "light.shadow_diffusion"});

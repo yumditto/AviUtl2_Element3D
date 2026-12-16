@@ -114,6 +114,7 @@ constexpr float kPathWindowHeight = 560.0f;
 constexpr float kPathPad = 24.0f;            // 「全体を表示」のとき、形のまわりに空ける幅
 constexpr float kPathGridGap = 40.0f;        // パスの窓のグリッドの線の最小の間隔
 constexpr float kPathFillAlpha = 40.0f;      // パスの窓の形の塗り (アクセントの濃さ 0〜255)
+constexpr float kPathCutAlpha = 150.0f;      // 回転体の断面の窓で、使わない軸の左を暗くする濃さ (0〜255。S6-3)
 
 //---------------------------------------------------------------------
 //	高 DPI

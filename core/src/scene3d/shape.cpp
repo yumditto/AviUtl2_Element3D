@@ -249,9 +249,27 @@ text3d::TextMesh build_extrude_mesh(const ExtrudeShapeRequest& req, text3d::Text
     return text3d::build_text_mesh(U"A", source, req.params, cache);
 }
 
+RevolveShapeRequest make_revolve_shape_request(const Object& object, ShapeQuality quality) {
+    const bool draft = quality == ShapeQuality::Draft;
+    RevolveShapeRequest r;
+    r.params.path = object.revolve.path;
+    r.params.angle = std::clamp(finite_or(object.revolve.angle, 360.0f), 0.0f, 360.0f);
+    r.params.segments = std::clamp(object.revolve.segments, kMinRevolveSegments, kMaxRevolveSegments);
+    if (draft) r.params.segments = std::min(r.params.segments, kDraftRevolveSegments);
+    // 曲線の細かさは押し出しの本番 (ベベルの精度「高」) と同じ。粗い形は 1px
+    r.curve_tolerance = draft ? kDraftCurveTolerance : text3d::bevel_quality_curve_tolerance(text3d::BevelQuality::High);
+    std::string& k = r.key;
+    k.reserve(64 + r.params.path.size() * 8);
+    k += draft ? "RD|" : "RF|";
+    append_float(k, r.curve_tolerance);
+    append_revolve_key(k, r.params);
+    return r;
+}
+
 std::string final_shape_key(const Object& object) {
     if (object.type == ObjectType::Text) return make_text_shape_request(object, ShapeQuality::Final).key;
     if (object.type == ObjectType::Extrude) return make_extrude_shape_request(object, ShapeQuality::Final).key;
+    if (object.type == ObjectType::Revolve) return make_revolve_shape_request(object, ShapeQuality::Final).key;
     return {};
 }
 
@@ -325,6 +343,7 @@ std::shared_ptr<const BuiltShape> ShapeBuilder::get(const Object& object, ShapeQ
     }
     if (object.type == ObjectType::Model) return get_model(object, quality);
     if (object.type == ObjectType::Extrude) return get_extrude(object, quality);
+    if (object.type == ObjectType::Revolve) return get_revolve(object, quality);
     if (object.type != ObjectType::Text) return nullptr;
     Slot& slot = entries_[object.id].slots[quality == ShapeQuality::Draft ? 1 : 0];
     TextShapeRequest req = make_text_shape_request(object, quality);
@@ -415,8 +434,37 @@ std::shared_ptr<const BuiltShape> ShapeBuilder::get_extrude(const Object& object
     return slot.shape;
 }
 
+std::shared_ptr<const BuiltShape> ShapeBuilder::get_revolve(const Object& object, ShapeQuality quality) {
+    Slot& slot = entries_[object.id].slots[quality == ShapeQuality::Draft ? 1 : 0];
+    RevolveShapeRequest req = make_revolve_shape_request(object, quality);
+    if (slot.shape && slot.key == req.key) return slot.shape;
+    if (shared_ && quality == ShapeQuality::Final) {
+        if (auto hit = shared_->find(req.key)) {
+            ++shared_hits;
+            slot.key = std::move(req.key);
+            slot.shape = hit;
+            return slot.shape;
+        }
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    auto shape = std::make_shared<BuiltShape>();
+    shape->key = req.key;
+    shape->quality = quality;
+    shape->version = next_shape_version();
+    shape->mesh = std::make_shared<text3d::TextMesh>(build_revolve_mesh(req.params, req.curve_tolerance));
+    // 角度 0 で空なのは正しい形 (回し始め)。断面が無くて空のときだけ知らせる
+    shape->ok = !shape->mesh->empty() || req.params.angle <= 0.0f;
+    if (!shape->ok) shape->error = "断面がありません (軸の右に線か輪郭を描いてください)";
+    shape->build_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    ++built;
+    slot.key = std::move(req.key);
+    slot.shape = std::move(shape);
+    if (shared_ && quality == ShapeQuality::Final && slot.shape->ok) shared_->put(slot.shape);
+    return slot.shape;
+}
+
 bool has_draft_shape(const Object& o) {
-    return o.type == ObjectType::Text || o.type == ObjectType::Extrude ||
+    return o.type == ObjectType::Text || o.type == ObjectType::Extrude || o.type == ObjectType::Revolve ||
            (o.type == ObjectType::Model && model_format_of(o.model.file.path) == ModelFormat::Svg);
 }
 

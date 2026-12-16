@@ -29,10 +29,16 @@ ExtrudeProps default_extrude(ProfileKind kind);
 // 押し出しを足す (前面は金の質感、ほかの面は前面と同じ。小さな丸いベベル付き)。足したオブジェクトの id
 std::string add_extrude(Scene& scene, ProfileKind kind);
 
+// 回転体を足す (S6-3。断面はつぼの線、表は金の質感)。足したオブジェクトの id
+std::string add_revolve(Scene& scene);
+
 // 押し出しの質感の枠 (S6-1): 0 = 前面、1 = ベベル、2 = 側面、3 = 背面、4 + i = 縁取り i。
 // 空の id は「前面と同じ」(背面は側面と同じ。frame.cpp の object_materials)
 inline constexpr int kSlotFront = 0, kSlotBevel = 1, kSlotSide = 2, kSlotBack = 3, kSlotBorder = 4;
+// 回転体 (S6-3) は 0 = 表、2 = 切り口、3 = 裏 (空ならどちらも表と同じ)
 std::string* material_slot(Object& object, int slot);
+// 枠の名前 (前面・ベベル・側面・背面 / 回転体は 表・切り口・裏)。縁取りは空
+const char* material_slot_label(const Object& object, int slot);
 // 枠の質感を変える。preset が無ければ「前面と同じ」に戻す (その枠だけが使っていた質感は消す。前面はいつも持つ)。
 // 枠に自分の質感が無ければ作る (名前は「オブジェクトの名前 + 枠の名前」)。色はカラーメタルのときだけ使う (リニア)
 void set_slot_material(Scene& scene, Object& object, int slot, std::optional<text3d::MaterialPreset> preset, Vec3 color);
@@ -40,7 +46,7 @@ void set_slot_material(Scene& scene, Object& object, int slot, std::optional<tex
 // ダイアログの文字 (_text) をシーンに追加する (先頭に)。もうあれば何もしない (false)
 bool add_dialog_text(Scene& scene);
 
-// 図形・押し出しの前面の質感 (そのオブジェクト専用。無ければ作る)。図形・押し出しでなければ null
+// 図形・押し出し・回転体の前面 (表) の質感 (そのオブジェクト専用。無ければ作る)。それ以外は null
 Material* shape_material(Scene& scene, Object& object);
 // 図形の質感の種類を変える (色はカラーメタルのときだけ使う。sRGB ではなくリニア)
 void set_shape_material(Scene& scene, Object& object, text3d::MaterialPreset preset, Vec3 color);

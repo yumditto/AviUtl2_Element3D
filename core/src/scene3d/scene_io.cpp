@@ -18,7 +18,7 @@ namespace {
 //---------------------------------------------------------------------
 //	enum の名前 (シーンファイルに書く名前。並びは enum と同じ)
 //---------------------------------------------------------------------
-constexpr std::array<std::string_view, 6> kObjectTypeNames = {"empty", "text", "shape", "light", "model", "extrude"};
+constexpr std::array<std::string_view, 7> kObjectTypeNames = {"empty", "text", "shape", "light", "model", "extrude", "revolve"};
 constexpr std::array<std::string_view, kProfileKindCount> kProfileKindNames = {"rectangle", "ellipse", "polygon", "star", "heart",
                                                                                      "path"};
 constexpr std::array<std::string_view, kBasicShapeKindCount> kShapeKindNames = {"box", "sphere", "cylinder", "cone", "plane", "torus"};
@@ -206,6 +206,7 @@ ProfilePath read_profile_path(const json::Value& v, const std::string& path, std
                 c.points.push_back({{f[0], f[1]}, {f[2], f[3]}, {f[4], f[5]}, f[6] != 0.0f});
             }
         }
+        r.read("closed", c.closed);  // 開いた輪郭 (回転体の断面。S6-3)。書いていなければ閉じている
         out.push_back(std::move(c));
     }
     return out;
@@ -223,6 +224,7 @@ json::Value write_profile_path(const ProfilePath& p) {
         }
         json::Value cv;
         cv.set("points", std::move(pts));
+        if (!c.closed) cv.set("closed", false);
         contours.push_back(std::move(cv));
     }
     return contours;
@@ -335,6 +337,13 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         er.read("corner", e.corner);
         er.read("frame", e.frame);
         if (const json::Value* pv = er.get("path")) e.path = read_profile_path(*pv, er.at("path"), w);
+    }
+    if (const json::Value* rv = r.get("revolve")) {
+        Reader rr(*rv, r.at("revolve"), w);
+        RevolveProps& rp = o.revolve;
+        if (const json::Value* pv = rr.get("path")) rp.path = read_profile_path(*pv, rr.at("path"), w);
+        rr.read("angle", rp.angle);
+        rr.read("segments", rp.segments);
     }
     if (const json::Value* mv = r.get("model")) {
         Reader mr(*mv, r.at("model"), w);
@@ -973,6 +982,18 @@ json::Value scene_to_json(const Scene& s) {
             json::Value m;
             m.set("front", o.materials.front);
             m.set("bevel", o.materials.bevel);
+            m.set("side", o.materials.side);
+            m.set("back", o.materials.back);
+            v.set("materials", std::move(m));
+        } else if (o.type == ObjectType::Revolve) {
+            const RevolveProps& rp = o.revolve;
+            json::Value rv;
+            rv.set("path", write_profile_path(rp.path));
+            rv.set("angle", rp.angle);
+            rv.set("segments", rp.segments);
+            v.set("revolve", std::move(rv));
+            json::Value m;
+            m.set("front", o.materials.front);
             m.set("side", o.materials.side);
             m.set("back", o.materials.back);
             v.set("materials", std::move(m));

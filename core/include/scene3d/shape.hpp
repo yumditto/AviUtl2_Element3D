@@ -19,6 +19,7 @@
 
 #include "scene3d/model.hpp"
 #include "scene3d/profile.hpp"
+#include "scene3d/revolve.hpp"
 #include "scene3d/scene.hpp"
 #include "text3d/text_mesh.hpp"
 
@@ -59,7 +60,17 @@ ExtrudeShapeRequest make_extrude_shape_request(const Object& object, ShapeQualit
 // 押し出しの形を作る。2D の形を 1 文字として文字と同じ部品 (build_text_mesh) で押し出すので、ベベル・縁取り・
 // 作り置き (cache: 奥行きだけ変えたときは 2D を作り直さない) も文字と同じ。形の中心 (外接円・外接矩形の中心) が原点
 text3d::TextMesh build_extrude_mesh(const ExtrudeShapeRequest& req, text3d::TextMeshCache* cache = nullptr);
-// 形の本番の鍵 (文字・押し出し。粗い形を作るか決めるのに使う)。それ以外は空
+// 回転体のオブジェクト (S6-3) の形を作るのに要る値。これ (key) が同じなら形も同じ
+struct RevolveShapeRequest {
+    RevolveParams params;
+    float curve_tolerance = 0.1f;  // 断面の曲線を折れ線にするときの最大のずれ (px)
+    std::string key;
+};
+// 粗い形 (ドラッグ中) のまわりの分割の上限
+inline constexpr int kDraftRevolveSegments = 32;
+RevolveShapeRequest make_revolve_shape_request(const Object& object, ShapeQuality quality);
+
+// 形の本番の鍵 (文字・押し出し・回転体。粗い形を作るか決めるのに使う)。それ以外は空
 std::string final_shape_key(const Object& object);
 
 // UTF-8 → コードポイント列 (壊れたバイトは U+FFFD)
@@ -147,6 +158,7 @@ private:
     };
     std::shared_ptr<const BuiltShape> get_model(const Object& object, ShapeQuality quality);
     std::shared_ptr<const BuiltShape> get_extrude(const Object& object, ShapeQuality quality);
+    std::shared_ptr<const BuiltShape> get_revolve(const Object& object, ShapeQuality quality);
     ModelFileCache& models() { return shared_ ? shared_->models : local_models_; }
 
     SharedShapeCache* shared_ = nullptr;
@@ -154,12 +166,12 @@ private:
     ModelFileCache local_models_{2};
 };
 
-// 形を持つオブジェクトか (文字・図形・モデル・押し出し)
+// 形を持つオブジェクトか (文字・図形・モデル・押し出し・回転体)
 inline bool has_shape(const Object& o) {
     return o.type == ObjectType::Text || o.type == ObjectType::Shape || o.type == ObjectType::Model ||
-           o.type == ObjectType::Extrude;
+           o.type == ObjectType::Extrude || o.type == ObjectType::Revolve;
 }
-// 粗い形 (ドラッグ中) を作る種類か (文字・押し出し・SVG のモデル)
+// 粗い形 (ドラッグ中) を作る種類か (文字・押し出し・回転体・SVG のモデル)
 bool has_draft_shape(const Object& o);
 
 // 新しい形の版 (全体で一意)

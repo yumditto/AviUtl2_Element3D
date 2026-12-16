@@ -667,6 +667,22 @@ int tool_icon(const char* id, ToolIcon icon, const char* help_text, bool enabled
             dl->AddCircleFilled(h, k, col);
             break;
         }
+        case ToolIcon::Revolve: {
+            // つぼの形 (左右対称の線) と、真ん中の軸 (点線)
+            const float top = c.y - r, bottom = c.y + r;
+            for (const float side : {-1.0f, 1.0f}) {
+                const ImVec2 lip(c.x + side * r * 0.45f, top);
+                const ImVec2 foot(c.x + side * r * 0.5f, bottom);
+                dl->AddBezierCubic(lip, ImVec2(c.x + side * r * 0.2f, c.y - r * 0.3f), ImVec2(c.x + side * r * 1.25f, c.y + r * 0.1f),
+                                   foot, col, line);
+            }
+            dl->AddLine(ImVec2(c.x - r * 0.5f, bottom), ImVec2(c.x + r * 0.5f, bottom), col, line);
+            for (int i = 0; i < 4; ++i) {
+                const float y0 = top + r * 0.5f * static_cast<float>(i);
+                dl->AddLine(ImVec2(c.x, y0), ImVec2(c.x, y0 + r * 0.25f), col, line * 0.5f);
+            }
+            break;
+        }
         case ToolIcon::Text: {
             const char* t = "T";
             push_heading_font();
