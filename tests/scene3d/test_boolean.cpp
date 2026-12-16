@@ -358,8 +358,8 @@ TEST_CASE("くり抜き・合体のグループ: 描く形は残った面。値�
     const auto whole = b.get(box, ShapeQuality::Final, f);
     const auto part = b.get_in_scene(t.scene, box, ShapeQuality::Final, f);
     const auto wall = b.get_in_scene(t.scene, cyl, ShapeQuality::Final, f);
-    REQUIRE(part);
-    REQUIRE(wall);
+    REQUIRE(part.get() != nullptr);
+    REQUIRE(wall.get() != nullptr);
     CHECK(part.get() != whole.get());
     CHECK(part->mesh->triangle_count > whole->mesh->triangle_count);  // 穴の周りで分かれる
     CHECK(wall->mesh->triangle_count > 0);
@@ -410,8 +410,8 @@ TEST_CASE("くり抜き・合体のグループ: 中の形の変形は形に焼�
     ShapeBuilder b2;
     const auto bent_wall = b.get_in_scene(t.scene, cyl, ShapeQuality::Final, f);
     const auto straight_wall = b2.get_in_scene(straight.scene, *find_object(straight.scene, straight.cyl), ShapeQuality::Final, f);
-    REQUIRE(bent_wall);
-    REQUIRE(straight_wall);
+    REQUIRE(bent_wall.get() != nullptr);
+    REQUIRE(straight_wall.get() != nullptr);
     // 曲げた円柱の壁は、まっすぐな円柱の壁より横に広がる
     const auto width = [](const BuiltShape& s) { return s.mesh->bounds.max.x - s.mesh->bounds.min.x; };
     CHECK(width(*bent_wall) > width(*straight_wall) + 1.0f);
@@ -424,10 +424,10 @@ TEST_CASE("くり抜き・合体のグループ: 裏で形を作るときも残�
     w.request(t.scene, false);
     w.wait_idle();
     const auto part = w.shape(t.box);
-    REQUIRE(part);
+    REQUIRE(part.get() != nullptr);
     CHECK(part->mesh->triangle_count > 12);
     const auto res = w.boolean(t.group);
-    REQUIRE(res);
+    REQUIRE(res.get() != nullptr);
     CHECK(res->ok);
     CHECK(res->closed.size() == 2);
     CHECK(w.shape(t.cyl).get() == res->parts[1].get());
