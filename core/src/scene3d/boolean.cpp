@@ -121,7 +121,7 @@ void cap_planar_holes(FlatMesh& f, manifold::MeshGL& gl, std::size_t first) {
     half.reserve(tris * 3);
     auto edge_key = [](std::uint32_t a, std::uint32_t b) { return (static_cast<std::uint64_t>(a) << 32) | b; };
     for (std::size_t t = 0; t < tris; ++t) {
-        for (int j = 0; j < 3; ++j) ++half[edge_key(gl.triVerts[t * 3 + j], gl.triVerts[t * 3 + (j + 1) % 3])];
+        for (std::size_t j = 0; j < 3; ++j) ++half[edge_key(gl.triVerts[t * 3 + j], gl.triVerts[t * 3 + (j + 1) % 3])];
     }
     // 開いた辺 a → b。縁取りの内側の輪郭は 1 点で接することがある (その点から開いた辺が 2 本) ので、1 点に何本でも持つ
     std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> next;
@@ -496,7 +496,7 @@ BooleanResult boolean_meshes(std::span<const BooleanInput> inputs) {
             const std::size_t s = out.faceID[t];
             if (s * 3 + 2 >= src.size()) continue;
             manifold::vec3 p[3];
-            for (int j = 0; j < 3; ++j) p[j] = inv.apply(out.GetVertPos(out.triVerts[t * 3 + j]));
+            for (std::size_t j = 0; j < 3; ++j) p[j] = inv.apply(out.GetVertPos(out.triVerts[t * 3 + j]));
             // Manifold の順 (外から見て反時計回り) → この形の順。裏返した形は形の座標に戻すと向きが逆になる
             if (!mirrored) std::swap(p[1], p[2]);
             const MeshVertex* sv = &src[s * 3];
