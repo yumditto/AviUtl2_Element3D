@@ -1,7 +1,9 @@
 // S6-6 くり抜き・合体 (立体どうしの引く・足す・重なり) のテスト
 #include <doctest.h>
 
+#include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <stdexcept>
 
 #include "../test_helpers.hpp"
