@@ -291,11 +291,11 @@ TEST_CASE("変形: 形の作り置き (値のキーでは切り直さない)") {
     NoGlyphs fonts;
     ShapeBuilder builder;
     const auto plain = builder.get(o, ShapeQuality::Final, fonts);
-    REQUIRE(plain != nullptr);
+    REQUIRE(plain.get() != nullptr);
     CHECK(plain->uncut_key.empty());
     o.deforms.push_back(deformer(DeformType::Bend, DeformAxis::X, 90.0f, 50.0f));
     const auto cut = builder.get(o, ShapeQuality::Final, fonts);
-    REQUIRE(cut != nullptr);
+    REQUIRE(cut.get() != nullptr);
     CHECK(cut->version != plain->version);
     CHECK(cut->uncut_key == plain->key);
     CHECK(cut->base_key() == plain->key);
