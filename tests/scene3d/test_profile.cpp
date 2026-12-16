@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "../test_helpers.hpp"
+#include "shape_string_maker.hpp"
 #include "scene3d/animation.hpp"
 #include "scene3d/object_edit.hpp"
 #include "scene3d/profile.hpp"
