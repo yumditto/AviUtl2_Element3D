@@ -1,0 +1,399 @@
+// S6-5 変形 (曲げ・ねじり・先細り・波打ち) のテスト
+#include <doctest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
+#include "scene3d/animation.hpp"
+#include "scene3d/basic_shape.hpp"
+#include "scene3d/deform.hpp"
+#include "scene3d/frame.hpp"
+#include "scene3d/keyframe_edit.hpp"
+#include "scene3d/object_edit.hpp"
+#include "scene3d/scene_io.hpp"
+#include "scene3d/shape.hpp"
+#include "scene3d/sweep.hpp"
+
+using namespace scene3d;
+using text3d::Bounds;
+using text3d::MeshVertex;
+using text3d::TriangleList;
+using text3d::Vec3;
+
+namespace {
+constexpr float kPi = 3.14159265358979f;
+
+// 幅 400・高さ 40・奥行き 40 の箱 (原点が中心)
+const Bounds kBar{{-200.0f, -20.0f, -20.0f}, {200.0f, 20.0f, 20.0f}};
+
+Deformer deformer(DeformType type, DeformAxis axis, float amount, float base) {
+    Deformer d = make_deformer(type);
+    d.id = "d1";
+    d.axis = axis;
+    d.amount = amount;
+    d.base = base;
+    return d;
+}
+
+void check_vec(Vec3 a, Vec3 b, float eps = 1e-2f) {
+    CHECK(std::abs(a.x - b.x) <= eps);
+    CHECK(std::abs(a.y - b.y) <= eps);
+    CHECK(std::abs(a.z - b.z) <= eps);
+}
+
+// 三角形を順に見る (頂点を共有する形も)
+template <class Fn>
+void each_triangle(const text3d::TextMesh& m, Fn&& fn) {
+    for (const auto* list : {&m.glyphs, &m.borders}) {
+        for (const text3d::ExtrudedGlyph& g : *list) {
+            TriangleList t;
+            text3d::append_triangles(g, t);
+            for (std::size_t i = 0; i + 2 < t.size(); i += 3) fn(&t[i]);
+        }
+    }
+}
+
+double area(const text3d::TextMesh& m) {
+    double a = 0.0;
+    each_triangle(m, [&](const MeshVertex* t) { a += 0.5 * text3d::length(cross(t[1].pos - t[0].pos, t[2].pos - t[0].pos)); });
+    return a;
+}
+
+class NoGlyphs : public GlyphSourceFactory {
+public:
+    std::unique_ptr<text3d::GlyphSource> open(std::string_view, float, float) override { return nullptr; }
+};
+}  // namespace
+
+TEST_CASE("変形: 曲げ 180 度で中心の線が半円になる") {
+    const Deformer d = deformer(DeformType::Bend, DeformAxis::X, 180.0f, 50.0f);
+    const auto ops = resolve_deforms(std::span(&d, 1), kBar);
+    REQUIRE(ops.size() == 1);
+    const float r = 400.0f / kPi;  // 半径 = 長さ / 角度
+    check_vec(deform_point(ops, {0.0f, 0.0f, 0.0f}), {0.0f, 0.0f, 0.0f});
+    // 両端は上 (-Y) へ半径だけ上がり、横は半径の所
+    check_vec(deform_point(ops, {200.0f, 0.0f, 0.0f}), {r, -r, 0.0f});
+    check_vec(deform_point(ops, {-200.0f, 0.0f, 0.0f}), {-r, -r, 0.0f});
+    // 奥行き (向きに垂直) は変わらない
+    check_vec(deform_point(ops, {200.0f, 0.0f, 15.0f}), {r, -r, 15.0f});
+    // 端の上の面の法線は軸の逆向きへ倒れる
+    const float eps = deform_epsilon(kBar);
+    check_vec(deform_normal(ops, {200.0f, -20.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, eps), {-1.0f, 0.0f, 0.0f}, 2e-2f);
+    // 範囲の外は端の向きにまっすぐ伸びる (端で上を向いている)
+    check_vec(deform_point(ops, {250.0f, 0.0f, 0.0f}), {r, -r - 50.0f, 0.0f});
+}
+
+TEST_CASE("変形: 曲げ 0 度・とても小さい角度は元のまま") {
+    for (const float deg : {0.0f, 1e-5f, -1e-5f}) {
+        const Deformer d = deformer(DeformType::Bend, DeformAxis::X, deg, 50.0f);
+        const auto ops = resolve_deforms(std::span(&d, 1), kBar);
+        check_vec(deform_point(ops, {150.0f, 10.0f, -5.0f}), {150.0f, 10.0f, -5.0f});
+    }
+    // 向き 90 度 = 奥へ曲がる
+    Deformer d = deformer(DeformType::Bend, DeformAxis::X, 180.0f, 50.0f);
+    d.direction = 90.0f;
+    const auto ops = resolve_deforms(std::span(&d, 1), kBar);
+    const float r = 400.0f / kPi;
+    check_vec(deform_point(ops, {200.0f, 0.0f, 0.0f}), {r, 0.0f, r});
+    // 基点 0 = 始めは動かない
+    d.base = 0.0f;
+    d.direction = 0.0f;
+    const auto ops0 = resolve_deforms(std::span(&d, 1), kBar);
+    check_vec(deform_point(ops0, {-200.0f, 0.0f, 0.0f}), {-200.0f, 0.0f, 0.0f});
+}
+
+TEST_CASE("変形: ねじり・先細り・波打ち") {
+    {
+        // ねじり 180 度 (基点 = 始め): 終わりで上下が入れ替わる。中ほどは 90 度 (上 → 奥)
+        const Deformer d = deformer(DeformType::Twist, DeformAxis::X, 180.0f, 0.0f);
+        const auto ops = resolve_deforms(std::span(&d, 1), kBar);
+        check_vec(deform_point(ops, {-200.0f, -10.0f, 0.0f}), {-200.0f, -10.0f, 0.0f});
+        check_vec(deform_point(ops, {200.0f, -10.0f, 0.0f}), {200.0f, 10.0f, 0.0f});
+        check_vec(deform_point(ops, {0.0f, -10.0f, 0.0f}), {0.0f, 0.0f, 10.0f});
+    }
+    {
+        // 先細り 100% (軸 Y・基点 = 始め = 上): 下の端で点になる
+        const Bounds col{{-20.0f, -200.0f, -20.0f}, {20.0f, 200.0f, 20.0f}};
+        const Deformer d = deformer(DeformType::Taper, DeformAxis::Y, 100.0f, 0.0f);
+        const auto ops = resolve_deforms(std::span(&d, 1), col);
+        check_vec(deform_point(ops, {20.0f, -200.0f, 20.0f}), {20.0f, -200.0f, 20.0f});
+        check_vec(deform_point(ops, {20.0f, 0.0f, 20.0f}), {10.0f, 0.0f, 10.0f});
+        check_vec(deform_point(ops, {20.0f, 200.0f, 20.0f}), {0.0f, 200.0f, 0.0f});
+        // 先の外も 0 より小さくしない (裏返らない)
+        check_vec(deform_point(ops, {20.0f, 300.0f, 20.0f}), {0.0f, 300.0f, 0.0f});
+        // 基点 50 = 中心から両端へ細る
+        const Deformer mid = deformer(DeformType::Taper, DeformAxis::Y, 100.0f, 50.0f);
+        const auto ops_mid = resolve_deforms(std::span(&mid, 1), col);
+        check_vec(deform_point(ops_mid, {20.0f, -200.0f, 20.0f}), {10.0f, -200.0f, 10.0f});
+        check_vec(deform_point(ops_mid, {20.0f, 200.0f, 20.0f}), {10.0f, 200.0f, 10.0f});
+    }
+    {
+        // 波打ち 振幅 20・波長 200 (基点 = 始め): 始めから 1/4 波長で山 (上へ 20)
+        Deformer d = deformer(DeformType::Wave, DeformAxis::X, 20.0f, 0.0f);
+        d.wavelength = 200.0f;
+        const auto ops = resolve_deforms(std::span(&d, 1), kBar);
+        check_vec(deform_point(ops, {-150.0f, 5.0f, 0.0f}), {-150.0f, -15.0f, 0.0f});
+        check_vec(deform_point(ops, {-100.0f, 5.0f, 0.0f}), {-100.0f, 5.0f, 0.0f});
+        d.phase = 90.0f;
+        const auto ops2 = resolve_deforms(std::span(&d, 1), kBar);
+        check_vec(deform_point(ops2, {-200.0f, 5.0f, 0.0f}), {-200.0f, -15.0f, 0.0f});
+    }
+}
+
+TEST_CASE("変形: 重ねる順で形が変わる・オフ・4 つまで") {
+    Deformer twist = deformer(DeformType::Twist, DeformAxis::X, 90.0f, 0.0f);
+    Deformer bend = deformer(DeformType::Bend, DeformAxis::X, 90.0f, 50.0f);
+    const std::vector<Deformer> tb{twist, bend}, bt{bend, twist};
+    const Vec3 p{200.0f, -20.0f, 0.0f};
+    const Vec3 a = deform_point(resolve_deforms(tb, kBar), p);
+    const Vec3 b = deform_point(resolve_deforms(bt, kBar), p);
+    CHECK(text3d::length(a - b) > 5.0f);
+    // オフのものは掛けない
+    std::vector<Deformer> off{twist, bend};
+    off[0].enabled = false;
+    CHECK(resolve_deforms(off, kBar).size() == 1);
+    // 4 つまで
+    std::vector<Deformer> many(6, bend);
+    CHECK(resolve_deforms(many, kBar).size() == static_cast<std::size_t>(kMaxDeformers));
+    // おかしな値のものは掛けない
+    bend.amount = std::nanf("");
+    CHECK(resolve_deforms(std::span(&bend, 1), kBar).empty());
+}
+
+TEST_CASE("変形: 切る細かさ") {
+    const Deformer bend = deformer(DeformType::Bend, DeformAxis::X, 90.0f, 50.0f);
+    SlicePlan p = slice_plan(std::span(&bend, 1), kBar, false);
+    CHECK(p.count[0] == kSliceCount);
+    CHECK(p.count[1] == 0);
+    CHECK(p.count[2] == 0);
+    CHECK(slice_plan(std::span(&bend, 1), kBar, true).count[0] == kDraftSliceCount);
+    // 波打ちは波長が短いと細かく (2 の累乗)。波長を少し変えても同じ
+    Deformer wave = deformer(DeformType::Wave, DeformAxis::X, 20.0f, 0.0f);
+    wave.wavelength = 20.0f;  // 長さ 400 で 20 波 → 240 区間 → 256
+    CHECK(slice_plan(std::span(&wave, 1), kBar, false).count[0] == 256);
+    wave.wavelength = 22.0f;
+    CHECK(slice_plan(std::span(&wave, 1), kBar, false).count[0] == 256);
+    wave.wavelength = 1.0f;
+    CHECK(slice_plan(std::span(&wave, 1), kBar, false).count[0] == kMaxSliceCount);
+    // 軸ごと。オフ・平らな向きは切らない
+    std::vector<Deformer> two{bend, deformer(DeformType::Taper, DeformAxis::Y, 50.0f, 0.0f)};
+    p = slice_plan(two, kBar, false);
+    CHECK(p.count[0] == kSliceCount);
+    CHECK(p.count[1] == kSliceCount);
+    two[1].enabled = false;
+    CHECK(slice_plan(two, kBar, false).count[1] == 0);
+    const Bounds flat{{-100.0f, -100.0f, 0.0f}, {100.0f, 100.0f, 0.0f}};
+    const Deformer z = deformer(DeformType::Twist, DeformAxis::Z, 90.0f, 0.0f);
+    CHECK(slice_plan(std::span(&z, 1), flat, false).empty());
+    std::string k1, k2;
+    append_slice_key(k1, slice_plan(std::span(&bend, 1), kBar, false));
+    append_slice_key(k2, slice_plan(std::span(&bend, 1), kBar, true));
+    CHECK(k1 != k2);
+}
+
+TEST_CASE("変形: 形を切っても面積・外接直方体は同じで、三角形は区間に収まる") {
+    BasicShape box;
+    box.kind = BasicShapeKind::Box;
+    box.size = {400.0f, 40.0f, 40.0f};
+    const text3d::TextMesh mesh = build_basic_shape_mesh(box);
+    SlicePlan plan;
+    plan.bounds = mesh.bounds;
+    plan.count = {8, 0, 0};
+    const text3d::TextMesh cut = slice_mesh(mesh, plan);
+    CHECK(cut.triangle_count > mesh.triangle_count);
+    CHECK(area(cut) == doctest::Approx(area(mesh)).epsilon(1e-4));
+    CHECK(cut.bounds.min.x == mesh.bounds.min.x);
+    const float lo = mesh.bounds.min.x, step = (mesh.bounds.max.x - lo) / 8.0f;
+    bool inside = true;
+    each_triangle(cut, [&](const MeshVertex* t) {
+        const float a = std::min({t[0].pos.x, t[1].pos.x, t[2].pos.x});
+        const float b = std::max({t[0].pos.x, t[1].pos.x, t[2].pos.x});
+        const float k = std::floor((a - lo) / step + 1e-3f);
+        if (b > lo + step * (k + 1.0f) + 1e-3f) inside = false;
+    });
+    CHECK(inside);
+    // 2 つの軸で切る
+    plan.count = {4, 4, 0};
+    const text3d::TextMesh cut2 = slice_mesh(mesh, plan);
+    CHECK(area(cut2) == doctest::Approx(area(mesh)).epsilon(1e-4));
+    CHECK(cut2.triangle_count > cut.triangle_count / 2);
+}
+
+TEST_CASE("変形: 頂点を共有する形は共有したまま切り、すき間ができない") {
+    SweepParams sp;
+    sp.section = default_sweep_section();
+    sp.rail = default_sweep_rail();
+    const text3d::TextMesh mesh = build_sweep_mesh(sp, 0.5f);
+    REQUIRE(!mesh.glyphs.empty());
+    REQUIRE(!mesh.glyphs[0].indices.empty());
+    SlicePlan plan;
+    plan.bounds = mesh.bounds;
+    plan.count = {32, 0, 0};
+    const text3d::TextMesh cut = slice_mesh(mesh, plan);
+    REQUIRE(!cut.glyphs[0].indices.empty());
+    CHECK(cut.glyphs[0].indices.size() > mesh.glyphs[0].indices.size());
+    CHECK(area(cut) == doctest::Approx(area(mesh)).epsilon(1e-4));
+    // すき間が無い: どの辺も、逆向きの辺がちょうど 1 回ある (管は閉じている)
+    const auto& idx = cut.glyphs[0].indices;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> edges;
+    for (std::size_t i = 0; i + 2 < idx.size(); i += 3) {
+        for (std::size_t e = 0; e < 3; ++e) edges.emplace_back(idx[i + e], idx[i + (e + 1) % 3]);
+    }
+    std::sort(edges.begin(), edges.end());
+    std::size_t open = 0;
+    for (const auto& [a, b] : edges) {
+        if (!std::binary_search(edges.begin(), edges.end(), std::make_pair(b, a))) ++open;
+    }
+    std::size_t open_before = 0;
+    {
+        const auto& i0 = mesh.glyphs[0].indices;
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> e0;
+        for (std::size_t i = 0; i + 2 < i0.size(); i += 3) {
+            for (std::size_t e = 0; e < 3; ++e) e0.emplace_back(i0[i + e], i0[i + (e + 1) % 3]);
+        }
+        std::sort(e0.begin(), e0.end());
+        for (const auto& [a, b] : e0) {
+            if (!std::binary_search(e0.begin(), e0.end(), std::make_pair(b, a))) ++open_before;
+        }
+    }
+    CHECK(open == open_before);  // 端 (ふたとの境目) の辺だけ
+}
+
+TEST_CASE("変形: 変形した外接直方体は変形した頂点を囲む") {
+    BasicShape box;
+    box.size = {400.0f, 40.0f, 40.0f};
+    const text3d::TextMesh mesh = build_basic_shape_mesh(box);
+    std::vector<Deformer> list{deformer(DeformType::Bend, DeformAxis::X, 270.0f, 50.0f),
+                               deformer(DeformType::Wave, DeformAxis::X, 30.0f, 0.0f)};
+    list[1].wavelength = 37.0f;
+    list[1].direction = 90.0f;
+    const auto ops = resolve_deforms(list, mesh.bounds);
+    const text3d::TextMesh cut = slice_mesh(mesh, slice_plan(list, mesh.bounds, false));
+    const Bounds b = deformed_bounds(ops, mesh.bounds);
+    bool inside = true;
+    each_triangle(cut, [&](const MeshVertex* t) {
+        for (int i = 0; i < 3; ++i) {
+            const Vec3 p = deform_point(ops, t[i].pos);
+            if (p.x < b.min.x || p.y < b.min.y || p.z < b.min.z || p.x > b.max.x || p.y > b.max.y || p.z > b.max.z) {
+                inside = false;
+            }
+        }
+    });
+    CHECK(inside);
+    CHECK(b.max.x - b.min.x < 400.0f);  // 曲がって縮む
+}
+
+TEST_CASE("変形: 形の作り置き (値のキーでは切り直さない)") {
+    Scene s;
+    const std::string id = add_shape(s, BasicShapeKind::Box);
+    Object o = *find_object(s, id);
+    NoGlyphs fonts;
+    ShapeBuilder builder;
+    const auto plain = builder.get(o, ShapeQuality::Final, fonts);
+    REQUIRE(plain != nullptr);
+    CHECK(plain->uncut_key.empty());
+    o.deforms.push_back(deformer(DeformType::Bend, DeformAxis::X, 90.0f, 50.0f));
+    const auto cut = builder.get(o, ShapeQuality::Final, fonts);
+    REQUIRE(cut != nullptr);
+    CHECK(cut->version != plain->version);
+    CHECK(cut->uncut_key == plain->key);
+    CHECK(cut->base_key() == plain->key);
+    CHECK(cut->mesh->triangle_count > plain->mesh->triangle_count);
+    CHECK(builder.last(id, ShapeQuality::Final)->version == cut->version);
+    // 角度・向き・基点を変えても同じ形
+    o.deforms[0].amount = 45.0f;
+    o.deforms[0].direction = 30.0f;
+    o.deforms[0].base = 10.0f;
+    CHECK(builder.get(o, ShapeQuality::Final, fonts)->version == cut->version);
+    // 軸を変えると切り直す
+    o.deforms[0].axis = DeformAxis::Y;
+    const auto cut_y = builder.get(o, ShapeQuality::Final, fonts);
+    CHECK(cut_y->version != cut->version);
+    // 変形を消すと元の形
+    o.deforms.clear();
+    CHECK(builder.get(o, ShapeQuality::Final, fonts)->version == plain->version);
+    CHECK(builder.last(id, ShapeQuality::Final)->version == plain->version);
+}
+
+TEST_CASE("変形: シーンファイル・キー・ダイアログの文字") {
+    Scene s;
+    const std::string id = add_shape(s, BasicShapeKind::Box);
+    Object* o = nullptr;
+    for (Object& x : s.objects) {
+        if (x.id == id) o = &x;
+    }
+    REQUIRE(o != nullptr);
+    Deformer w = make_deformer(DeformType::Wave);
+    w.id = next_deformer_id(o->deforms);
+    CHECK(w.id == "d1");
+    w.axis = DeformAxis::Y;
+    w.wavelength = 120.0f;
+    w.phase = 45.0f;
+    w.direction = 90.0f;
+    w.enabled = false;
+    o->deforms.push_back(w);
+    Deformer t = make_deformer(DeformType::Twist);
+    t.id = next_deformer_id(o->deforms);
+    CHECK(t.id == "d2");
+    o->deforms.push_back(t);
+
+    Scene back;
+    REQUIRE(parse_scene(write_scene(s), back).ok);
+    const Object* b = find_object(back, id);
+    REQUIRE(b != nullptr);
+    REQUIRE(b->deforms.size() == 2);
+    CHECK(b->deforms[0].id == "d1");
+    CHECK(b->deforms[0].type == DeformType::Wave);
+    CHECK(b->deforms[0].axis == DeformAxis::Y);
+    CHECK_FALSE(b->deforms[0].enabled);
+    CHECK(b->deforms[0].wavelength == doctest::Approx(120.0f));
+    CHECK(b->deforms[0].phase == doctest::Approx(45.0f));
+    CHECK(b->deforms[0].direction == doctest::Approx(90.0f));
+    CHECK(b->deforms[1].type == DeformType::Twist);
+    CHECK(b->deforms[1].amount == doctest::Approx(90.0f));
+
+    // キー: id で指すので、並べ替えても同じ変形に掛かる
+    const std::string target = id + ".deform.d2.amount";
+    const std::vector<std::string> props = list_properties(s);
+    CHECK(std::find(props.begin(), props.end(), target) != props.end());
+    CHECK(std::find(props.begin(), props.end(), id + ".deform.d1.phase") != props.end());
+    CHECK(std::find(props.begin(), props.end(), id + ".deform.d2.phase") == props.end());  // ねじりに位相は無い
+    CHECK_FALSE(property_info(s, target).affects_shape);
+    const float v0[] = {0.0f}, v1[] = {180.0f};
+    set_key(s, target, 0.0, v0, 1e-6);
+    set_key(s, target, 1.0, v1, 1e-6);
+    std::swap(o->deforms[0], o->deforms[1]);
+    const Scene at = evaluate(s, 0.5);
+    CHECK(find_object(at, id)->deforms[0].amount == doctest::Approx(90.0f));
+    CHECK(find_object(at, id)->deforms[1].wavelength == doctest::Approx(120.0f));
+    // 変形を消すとキーも消える
+    o->deforms.erase(o->deforms.begin());
+    CHECK(prune_animation(s) == 1);
+}
+
+TEST_CASE("変形: 当たり判定は変形した形で") {
+    Scene s;
+    const std::string id = add_shape(s, BasicShapeKind::Box);
+    Object* o = nullptr;
+    for (Object& x : s.objects) {
+        if (x.id == id) o = &x;
+    }
+    REQUIRE(o != nullptr);
+    o->shape.size = {400.0f, 40.0f, 40.0f};
+    Deformer d = make_deformer(DeformType::Bend);
+    d.id = "d1";
+    d.amount = 180.0f;
+    o->deforms.push_back(d);
+    NoGlyphs fonts;
+    ShapeBuilder builder;
+    const auto shape = builder.get(*o, ShapeQuality::Final, fonts);
+    const FrameCamera cam = make_frame_camera(nullptr, 1280.0f, 720.0f, 720.0f);
+    const auto mesh_of = [&](const Object&) { return shape->mesh.get(); };
+    // 変形前の右端 (x = 190) は空、曲がった右端 (x = 127, y = -127 の辺り) に当たる
+    const auto screen = [&](Vec3 p) { return text3d::project_to_screen(cam.view_proj, p, 1280.0f, 720.0f); };
+    const text3d::ScreenPoint before = screen({190.0f, 0.0f, 0.0f});
+    const text3d::ScreenPoint after = screen({127.0f, -127.0f, 0.0f});
+    CHECK(pick_object(s, cam, 1280.0f, 720.0f, before.x, before.y, mesh_of).empty());
+    CHECK(pick_object(s, cam, 1280.0f, 720.0f, after.x, after.y, mesh_of) == id);
+}

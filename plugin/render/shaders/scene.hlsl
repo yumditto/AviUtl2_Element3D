@@ -33,6 +33,17 @@ struct Light {
     float cos_inner;   int shadow_first;  float shadow_darkness; float source_radius;
 };
 
+// 変形 (S6-5。core の scene3d::DeformOp)。type: 0 曲げ, 1 ねじり, 2 先細り, 3 波打ち。
+// deform_point は core の scene3d::deform_point (core/src/scene3d/deform.cpp) を写したもの。式を変えるときは両方をそろえる
+// (scene.hlsl と shadow.hlsl の両方にある)
+struct Deform {
+    float3 axis;   uint type;
+    float3 u;      float lo;
+    float3 v;      float hi;
+    float3 center; float base;
+    float length;  float amount; float freq; float phase;
+};
+
 cbuffer Scene : register(b0) {
     row_major float4x4 world_view_proj;
     row_major float4x4 world;
@@ -72,6 +83,9 @@ cbuffer Scene : register(b0) {
     Material letter_mats[12];  // [(番号 - 1) * 4 + 面 (0 前面, 1 ベベル, 2 側面, 3 背面)]
     uint4 letter_flags;        // x: 文字のグラデーションも掛けるか (ビット 番号 - 1)
     uint4 letter_ids[32];      // 文字列での位置ごとの番号 (0 = 変えない)。4 ビットずつ、1 つの uint に 8 文字
+    // 変形 (S6-5)。上から順に掛ける。deform_eps: 法線を求めるときにずらす距離
+    Deform deforms[4];
+    uint deform_count;   float deform_eps;  float2 deform_pad;
 };
 
 // ライトの影のスライス (core の scene3d::ShadowSlice)。flags: bit 0 正射影、bit 1 何も写らない (影なし)
@@ -111,13 +125,61 @@ struct VSOut {
     nointerpolation uint letter : LETTER;
 };
 
+float3 deform_point(float3 p) {
+    for (uint k = 0u; k < deform_count; ++k) {
+        Deform d = deforms[k];
+        float3 q = p - d.center;
+        float t = dot(q, d.axis);
+        if (d.type == 0u) {
+            float w = dot(q, d.u);
+            float dd = t - d.base;
+            float dc = clamp(dd, d.lo - d.base, d.hi - d.base);
+            float th = d.amount * dc / d.length;
+            float sn = sin(th), cs = cos(th);
+            float s = 1.0, vv = 0.5 * th;  // sin(θ)/θ と (1 - cos θ)/θ (θ が小さいときは級数)
+            if (abs(th) > 1e-4) { s = sn / th; vv = (1.0 - cs) / th; }
+            float e = dd - dc;  // 範囲の外: 端の向きにまっすぐ
+            float along = d.base + dc * s - w * sn + e * cs;
+            float w2 = dc * vv + w * cs + e * sn;
+            p += d.axis * (along - t) + d.u * (w2 - w);
+        } else if (d.type == 1u) {
+            float th = d.amount * (t - d.base) / d.length;
+            float sn = sin(th), cs = cos(th);
+            float pu = dot(q, d.u), pv = dot(q, d.v);
+            p += d.u * (pu * cs - pv * sn - pu) + d.v * (pu * sn + pv * cs - pv);
+        } else if (d.type == 2u) {
+            float s = max(1.0 - d.amount * abs(t - d.base) / d.length, 0.0);
+            float pu = dot(q, d.u), pv = dot(q, d.v);
+            p += (d.u * pu + d.v * pv) * (s - 1.0);
+        } else {
+            p += d.u * (d.amount * sin(d.freq * (t - d.base) + d.phase));
+        }
+    }
+    return p;
+}
+
+// 変形した法線 (2 つの接線を変形して外積。core の deform_normal と同じ)
+float3 deform_normal(float3 p, float3 n, float3 p0) {
+    float3 ref = abs(n.x) < 0.9 ? float3(1.0, 0.0, 0.0) : float3(0.0, 1.0, 0.0);
+    float3 t1 = normalize(cross(n, ref));
+    float3 t2 = cross(n, t1);
+    float3 c = cross(deform_point(p + t1 * deform_eps) - p0, deform_point(p + t2 * deform_eps) - p0);
+    float len = length(c);
+    return len > 1e-12 ? c / len : n;
+}
+
 VSOut vsmain(VSIn i) {
     VSOut o;
-    o.pos  = mul(world_view_proj, float4(i.pos, 1.0));
-    o.wpos = mul(world, float4(i.pos, 1.0)).xyz;
-    o.opos = i.pos;
-    o.onrm = i.nrm;
-    o.nrm  = mul((float3x3)world, i.nrm);
+    float3 pos = i.pos, nrm = i.nrm;
+    if (deform_count > 0u) {
+        pos = deform_point(i.pos);
+        nrm = deform_normal(i.pos, normalize(i.nrm), pos);
+    }
+    o.pos  = mul(world_view_proj, float4(pos, 1.0));
+    o.wpos = mul(world, float4(pos, 1.0)).xyz;
+    o.opos = i.pos;  // シャイン・模様は変形する前の位置で (形に貼り付く)
+    o.onrm = nrm;
+    o.nrm  = mul((float3x3)world, nrm);
     o.face = i.face;
     o.rest = i.rest;
     o.gbox = i.gbox;

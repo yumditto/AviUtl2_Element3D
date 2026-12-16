@@ -11,6 +11,7 @@
 #include <d3d11_1.h>
 #include <wrl/client.h>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -98,6 +99,16 @@ GpuVertices quads_to_gpu_vertices(const QuadList& quads);
 
 enum class StateGuard : int { Swap = 0, Manual = 1 };
 
+// 変形 1 つ (S6-5。core の scene3d::DeformOp と同じ値。plugin/render は scene3d に依存しないので写す)。
+// type: 0 曲げ, 1 ねじり, 2 先細り, 3 波打ち。式は scene.hlsl / shadow.hlsl の deform_point (core の deform_point を写したもの)
+inline constexpr int kMaxMeshDeforms = 4;
+struct MeshDeform {
+    int type = 0;
+    Vec3 axis, u, v, center;
+    float lo = 0.0f, hi = 0.0f, base = 0.0f, length = 1.0f;
+    float amount = 0.0f, freq = 0.0f, phase = 0.0f;
+};
+
 struct DrawItem {
     const GpuVertices* vertices = nullptr;  // 内容が変わったら version を変える
     // 三角形の番号 (3 つずつ。vertices と同じ version)。null か空なら vertices を 3 頂点ずつ描く。
@@ -119,6 +130,10 @@ struct DrawItem {
     std::uint64_t shadow_slices = 0;
     bool receive_shadows = true;
     bool shadow_only = false;
+    // 変形 (S6-5)。頂点シェーダで上から順に掛ける (deform_count 0 ならなし)。deform_eps: 法線を求めるときにずらす距離
+    std::array<MeshDeform, kMaxMeshDeforms> deforms{};
+    int deform_count = 0;
+    float deform_eps = 1.0f;
 };
 
 // ライト 1 つ (core の scene3d::ShadeLight と同じ値。plugin/render は scene3d に依存しないので写す)。

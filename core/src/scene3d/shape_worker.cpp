@@ -91,7 +91,7 @@ void ShapeWorker::run() {
                                                                           : final_shape_key(o);
                 const auto last_final = builder_.last(o.id, ShapeQuality::Final);
                 const bool final_ready =
-                    (last_final && last_final->key == final_key) || (shared_ && shared_->find(final_key));
+                    (last_final && last_final->base_key() == final_key) || (shared_ && shared_->find(final_key));
                 if (!final_ready) quality = ShapeQuality::Draft;
             }
             const int before = builder_.built;

@@ -1,0 +1,104 @@
+#pragma once
+// 3Dシーン core: 変形 (S6-5。曲げ・ねじり・先細り・波打ち)
+//
+// オブジェクトの形 (形の座標) を、上から順に重ねた変形で歪める。変形そのものは描くときに頂点シェーダで掛ける
+// (scene.hlsl / shadow.hlsl の deform_point はここの deform_point を写したもの。式を変えるときは両方をそろえる)。
+// 値 (角度・振幅など) にキーを打って動かしても形は作り直さない。
+//
+// 頂点シェーダは頂点しか動かせないので、長い三角形 (文字の前面・箱の面など) はそのままでは曲がらない。
+// そこで変形の軸ごとに、形を軸に垂直な等間隔の面で切っておく (slice_mesh)。切る細かさは形の大きさと軸・波長
+// (2 の累乗に丸める) だけで決まるので、角度などを動かしても切り直さない。切った形は作り置く (ShapeBuilder)。
+//
+// 変形の範囲・中心は「形の外接直方体」(変形する前・文字アニメで動かす前) で決める。重ねても、どの変形も同じ外接直方体を使う
+// (前の変形で動いた形の外接直方体にすると、角度を動かすたびに後の変形の中心がずれるため)。
+//   t = 軸の向きの座標 (外接直方体の中心から)、L = 外接直方体の軸の向きの長さ、基点 = 範囲の中の % (0 = 始め、100 = 終わり)
+//   曲げ: 基点から両端までで、合わせて amount 度曲げる (円弧)。両端が「向き」の側へ曲がる。範囲の外 (文字アニメで出た所) はまっすぐ伸ばす
+//   ねじり: 基点からの距離に比例して軸のまわりに回す。端から端までで amount 度
+//   先細り: 基点から離れるほど (両側とも) 軸に垂直な向きに縮める。基点から L 離れた所で amount % 縮む (0 より小さくはしない。負なら太る)
+//   波打ち: 「向き」へ amount px ずらす。ずらす量は t の正弦波 (波長 px・位相 度)
+// 向き (曲げ・波打ち): 軸に垂直な面の角度。0 度 = 軸 X・Z では上 (-Y)、軸 Y では右 (+X)。90 度 = 軸 X・Y では奥 (+Z)、軸 Z では右
+// (deform_frame)。ねじりの正の向きは 0 度の向きから 90 度の向きへ回る向き。
+#include <array>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "text3d/math.hpp"
+#include "text3d/mesh.hpp"
+#include "text3d/text_mesh.hpp"
+
+namespace scene3d {
+
+enum class DeformType { Bend, Twist, Taper, Wave };
+inline constexpr int kDeformTypeCount = 4;
+enum class DeformAxis { X, Y, Z };
+inline constexpr int kMaxDeformers = 4;  // 1 つのオブジェクトに重ねられる数 (シェーダの配列の大きさ)
+
+// 変形 1 つ (Object::deforms、上から順に掛ける)。id はオブジェクトの中で一意 ("d1" など)。キーは "<オブジェクト>.deform.<id>.<名前>"
+struct Deformer {
+    std::string id;
+    DeformType type = DeformType::Bend;
+    DeformAxis axis = DeformAxis::X;
+    bool enabled = true;
+    float amount = 90.0f;      // 曲げ・ねじり: 度、先細り: %、波打ち: 振幅 (px)
+    float direction = 0.0f;    // 曲げ・波打ちの向き (度)
+    float base = 50.0f;        // 基点 (範囲の %。0 = 始め、50 = 中心、100 = 終わり)
+    float wavelength = 200.0f; // 波打ちの波長 (px)
+    float phase = 0.0f;        // 波打ちの位相 (度)
+};
+
+// 種類ごとの初めの値 (エディタで足したとき)。id は呼ぶ側が付ける
+Deformer make_deformer(DeformType type);
+// オブジェクトの中で使っていない id ("d1", "d2", ...)
+std::string next_deformer_id(std::span<const Deformer> list);
+const char* deform_type_label(DeformType type);  // 曲げ・ねじり・先細り・波打ち
+const char* deform_type_name(DeformType type);   // シーンファイルの名前 bend / twist / taper / wave
+bool deform_type_from_name(std::string_view name, DeformType& out);
+
+// 変形を、形の外接直方体から決めた値 (形の座標)。描くとき (シェーダの定数) と、当たり判定・外接直方体に使う
+struct DeformOp {
+    int type = 0;           // DeformType
+    text3d::Vec3 axis;      // 軸 (単位ベクトル)
+    text3d::Vec3 u;         // 向き (軸に垂直な単位ベクトル。曲げ・波打ちはこちらへ)
+    text3d::Vec3 v;         // u から 90 度 (ねじり・先細りの 2 つめの向き)
+    text3d::Vec3 center;    // 外接直方体の中心
+    float lo = 0.0f;        // 範囲 (center からの t)
+    float hi = 0.0f;
+    float base = 0.0f;      // 基点の t
+    float length = 1.0f;    // L (hi - lo。0 にはしない)
+    float amount = 0.0f;    // 曲げ・ねじり: rad、先細り: 割合 (1 = 100%)、波打ち: px
+    float freq = 0.0f;      // 波打ち: 2π / 波長 (rad/px)
+    float phase = 0.0f;     // 波打ち: rad
+};
+
+// 0 度・90 度の向き (軸に垂直)
+void deform_frame(DeformAxis axis, text3d::Vec3& u0, text3d::Vec3& v0);
+// 有効な変形 (enabled・値が有限) を最大 kMaxDeformers 個。rest: 形の外接直方体
+std::vector<DeformOp> resolve_deforms(std::span<const Deformer> list, const text3d::Bounds& rest);
+// 変形した点
+text3d::Vec3 deform_point(std::span<const DeformOp> ops, text3d::Vec3 p);
+// 変形した法線 (点の近くの 2 つの接線を変形して外積で求める。シェーダと同じ)。eps = deform_epsilon
+text3d::Vec3 deform_normal(std::span<const DeformOp> ops, text3d::Vec3 p, text3d::Vec3 n, float eps);
+// 法線を求めるときにずらす距離 (形の大きさの 1/1000)
+float deform_epsilon(const text3d::Bounds& rest);
+// 変形した box (形の座標) を囲む外接直方体 (面の上の点を細かく変形して、少し広げる。影の範囲・選んだものの枠に使う)
+text3d::Bounds deformed_bounds(std::span<const DeformOp> ops, const text3d::Bounds& box);
+
+// 変形のために形を切る細かさ。count[軸] = 外接直方体をその軸の向きに何等分するか (0 なら切らない)
+struct SlicePlan {
+    std::array<int, 3> count{};
+    text3d::Bounds bounds;
+    bool empty() const { return count[0] == 0 && count[1] == 0 && count[2] == 0; }
+};
+inline constexpr int kSliceCount = 64;        // 曲げ・ねじり・先細り (本番)。曲げ 360 度で 1 区間 5.6 度
+inline constexpr int kDraftSliceCount = 16;   // 粗い形 (ドラッグ中)
+inline constexpr int kMaxSliceCount = 512;    // 波打ちの波長が短いとき (1 波長を 12 区間) の上限
+// draft: 粗い形。切る細かさは 2 の累乗に丸める (波長を動かしても、たまにしか切り直さない)
+SlicePlan slice_plan(std::span<const Deformer> list, const text3d::Bounds& rest, bool draft);
+// 形の鍵に足す (切り方が同じなら同じ)
+void append_slice_key(std::string& key, const SlicePlan& plan);
+// 形を軸に垂直な面で切る (三角形を面ごとの多角形に分けて扇に分ける)。隣り合う三角形の同じ辺は同じ点で切るので、すき間はできない。
+// 頂点の値 (位置・法線・rest など) は辺の上で補間する。頂点を共有する形は共有したまま切る
+text3d::TextMesh slice_mesh(const text3d::TextMesh& mesh, const SlicePlan& plan);
+
+}  // namespace scene3d

@@ -259,12 +259,21 @@ std::string pick_object(const Scene& scene, const FrameCamera& camera, float wid
         const text3d::TextMesh* mesh = mesh_of ? mesh_of(*fo.object) : nullptr;
         if (!mesh || mesh->empty()) continue;
         const text3d::Mat4 m = camera.view_proj * fo.world;
-        if (!bounds_may_hit(m, mesh->bounds, width, height, x, y)) continue;
+        // 変形 (S6-5): 描くときと同じく頂点を動かして当てる
+        const std::vector<DeformOp> ops = resolve_deforms(fo.object->deforms, mesh->bounds);
+        if (!bounds_may_hit(m, deformed_bounds(ops, mesh->bounds), width, height, x, y)) continue;
         float best = nearest;
+        text3d::TriangleList moved;
+        const auto deformed = [&](const text3d::TriangleList& list) -> const text3d::TriangleList& {
+            if (ops.empty()) return list;
+            moved = list;
+            for (text3d::MeshVertex& v : moved) v.pos = deform_point(ops, v.pos);
+            return moved;
+        };
         for (const auto* list : {&mesh->glyphs, &mesh->borders}) {
             for (const text3d::ExtrudedGlyph& g : *list) {
-                hit_triangles(m, g.walls, g.indices, width, height, x, y, best);
-                hit_triangles(m, g.caps, {}, width, height, x, y, best);
+                hit_triangles(m, deformed(g.walls), g.indices, width, height, x, y, best);
+                hit_triangles(m, deformed(g.caps), {}, width, height, x, y, best);
             }
         }
         if (best < nearest) {

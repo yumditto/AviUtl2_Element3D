@@ -338,6 +338,54 @@ std::size_t SharedShapeCache::size() const {
 //---------------------------------------------------------------------
 std::shared_ptr<const BuiltShape> ShapeBuilder::get(const Object& object, ShapeQuality quality,
                                                     GlyphSourceFactory& factory) {
+    std::shared_ptr<const BuiltShape> base = get_base(object, quality, factory);
+    if (!base) return nullptr;
+    Entry& entry = entries_[object.id];
+    const int q = base->quality == ShapeQuality::Draft ? 1 : 0;
+    if (object.deforms.empty() || !base->mesh || base->mesh->empty()) {
+        entry.last[q] = base;
+        return base;
+    }
+    const SlicePlan plan = slice_plan(object.deforms, base->mesh->bounds, q == 1);
+    if (plan.empty()) {
+        entry.last[q] = base;
+        return base;
+    }
+    // 元の形の版で鍵を作る (同じ鍵の元の形を作り直したときも切り直す。共有の作り置きは元の鍵 + 切り方)
+    std::string key = base->key;
+    append_slice_key(key, plan);
+    CutSlot& cut = entry.cuts[q];
+    const std::string local_key = key + "#" + std::to_string(base->version);
+    if (cut.shape && cut.key == local_key) {
+        entry.last[q] = cut.shape;
+        return cut.shape;
+    }
+    if (shared_ && q == 0 && base->ok && !base->key.empty()) {
+        if (auto hit = shared_->find(key)) {
+            ++shared_hits;
+            cut.key = local_key;
+            cut.shape = hit;
+            entry.last[q] = hit;
+            return hit;
+        }
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    auto shape = std::make_shared<BuiltShape>(*base);
+    shape->key = key;
+    shape->uncut_key = base->key;
+    shape->version = next_shape_version();
+    shape->mesh = std::make_shared<text3d::TextMesh>(slice_mesh(*base->mesh, plan));
+    shape->build_ms = base->build_ms +
+                      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    cut.key = local_key;
+    cut.shape = std::move(shape);
+    if (shared_ && q == 0 && base->ok && !base->key.empty()) shared_->put(cut.shape);
+    entry.last[q] = cut.shape;
+    return cut.shape;
+}
+
+std::shared_ptr<const BuiltShape> ShapeBuilder::get_base(const Object& object, ShapeQuality quality,
+                                                         GlyphSourceFactory& factory) {
     if (object.type == ObjectType::Shape) {
         // 基本図形: 1ms 未満で作れるので、粗い形は作らず共有の作り置きも使わない
         Slot& slot = entries_[object.id].slots[0];
@@ -565,8 +613,8 @@ std::shared_ptr<const BuiltShape> ShapeBuilder::get_model(const Object& object, 
 std::shared_ptr<const BuiltShape> ShapeBuilder::last(const std::string& object_id, ShapeQuality quality) const {
     const auto it = entries_.find(object_id);
     if (it == entries_.end()) return nullptr;
-    if (quality == ShapeQuality::Draft && !it->second.slots[1].shape) return it->second.slots[0].shape;  // 図形は本番だけ
-    return it->second.slots[quality == ShapeQuality::Draft ? 1 : 0].shape;
+    if (quality == ShapeQuality::Draft && !it->second.last[1]) return it->second.last[0];  // 図形は本番だけ
+    return it->second.last[quality == ShapeQuality::Draft ? 1 : 0];
 }
 
 void ShapeBuilder::prune(const Scene& scene) {

@@ -64,6 +64,7 @@ add_library(scene3d_core STATIC
   src/scene3d/profile.cpp
   src/scene3d/revolve.cpp
   src/scene3d/sweep.cpp
+  src/scene3d/deform.cpp
   src/scene3d/model.cpp
   src/scene3d/model_gltf.cpp
   src/scene3d/model_obj.cpp
