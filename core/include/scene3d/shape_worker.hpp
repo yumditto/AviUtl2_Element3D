@@ -30,8 +30,11 @@ public:
 
     // scene の文字・図形・モデルの形を頼む (前の頼みは捨てる)。project_file: モデルのファイルを探す基準 (UTF-8)
     void request(const Scene& scene, bool interacting, const std::string& project_file = {});
-    // object の最新の形 (粗い形のことも、少し古い値の形のこともある)。まだ無ければ null
+    // object の最新の形 (粗い形のことも、少し古い値の形のこともある)。まだ無ければ null。
+    // くり抜き・合体のグループの中の形は、組み合わせた後の残った面 (S6-6)
     std::shared_ptr<const BuiltShape> shape(const std::string& object_id) const;
+    // くり抜き・合体のグループの最新の結果 (エディタの表示用)。まだ無ければ null
+    std::shared_ptr<const BooleanShapes> boolean(const std::string& group_id) const;
     // 頼まれた形をすべて作り終えている
     bool idle() const;
     // 作り終えるまで待つ (テスト用)
@@ -44,6 +47,7 @@ public:
 private:
     struct Request {
         std::vector<Object> objects;  // 形を持つオブジェクトだけ
+        std::vector<Object> groups;   // くり抜き・合体のグループ (S6-6)
         bool interacting = false;
         std::string project_file;
         std::uint64_t serial = 0;
@@ -64,6 +68,7 @@ private:
     Request pending_;
     std::uint64_t serial_ = 0;
     std::map<std::string, std::shared_ptr<const BuiltShape>> shapes_;
+    std::map<std::string, std::shared_ptr<const BooleanShapes>> booleans_;
     int built_count_ = 0;
     double last_build_ms_ = 0.0;
     std::thread thread_;

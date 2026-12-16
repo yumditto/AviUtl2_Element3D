@@ -61,6 +61,7 @@ add_library(scene3d_core STATIC
   src/scene3d/number_input.cpp
   src/scene3d/asset_path.cpp
   src/scene3d/basic_shape.cpp
+  src/scene3d/boolean.cpp
   src/scene3d/profile.cpp
   src/scene3d/revolve.cpp
   src/scene3d/sweep.cpp
@@ -81,4 +82,6 @@ target_compile_features(scene3d_core PUBLIC cxx_std_20)
 target_link_libraries(scene3d_core PUBLIC text3d::core)
 # モデルの読み込み (S4-7): glTF は cgltf、SVG は NanoSVG、SVG の線・重なりは Clipper2。どれも実装の詳細なので公開しない
 target_link_libraries(scene3d_core PRIVATE scene3d_cgltf scene3d_nanosvg text3d_clipper2)
+# くり抜き・合体 (S6-6) は Manifold。実装の詳細なので公開しない
+target_link_libraries(scene3d_core PRIVATE scene3d_manifold)
 scene3d_configure_target(scene3d_core)

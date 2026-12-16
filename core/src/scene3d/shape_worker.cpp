@@ -2,6 +2,8 @@
 
 #include <utility>
 
+#include "scene3d/frame.hpp"
+
 namespace scene3d {
 
 ShapeWorker::ShapeWorker(GlyphSourceFactory& factory, SharedShapeCache* shared, std::function<void()> on_ready)
@@ -24,6 +26,7 @@ void ShapeWorker::request(const Scene& scene, bool interacting, const std::strin
     r.project_file = project_file;
     for (const Object& o : scene.objects) {
         if (has_shape(o)) r.objects.push_back(o);
+        if (is_boolean_group(o) && is_visible(scene, o)) r.groups.push_back(o);
     }
     {
         const std::lock_guard lock(mutex_);
@@ -36,6 +39,11 @@ void ShapeWorker::request(const Scene& scene, bool interacting, const std::strin
             for (const Object& o : pending_.objects) alive = alive || o.id == it->first;
             it = alive ? std::next(it) : shapes_.erase(it);
         }
+        for (auto it = booleans_.begin(); it != booleans_.end();) {
+            bool alive = false;
+            for (const Object& o : pending_.groups) alive = alive || o.id == it->first;
+            it = alive ? std::next(it) : booleans_.erase(it);
+        }
     }
     wake_.notify_one();
 }
@@ -44,6 +52,12 @@ std::shared_ptr<const BuiltShape> ShapeWorker::shape(const std::string& object_i
     const std::lock_guard lock(mutex_);
     const auto it = shapes_.find(object_id);
     return it == shapes_.end() ? nullptr : it->second;
+}
+
+std::shared_ptr<const BooleanShapes> ShapeWorker::boolean(const std::string& group_id) const {
+    const std::lock_guard lock(mutex_);
+    const auto it = booleans_.find(group_id);
+    return it == booleans_.end() ? nullptr : it->second;
 }
 
 bool ShapeWorker::idle() const {
@@ -79,11 +93,24 @@ void ShapeWorker::run() {
         }
         Scene alive;  // prune 用 (id と種類だけ見る)
         builder_.project_file = req.project_file;
+        // くり抜き・合体のグループの中の形 (S6-6): 形だけ作って出さずにおき、後で組み合わせた残った面を出す
+        // (組み合わせる前の形を一瞬出すと、穴の無い形がちらつく)
+        std::map<std::string, std::shared_ptr<const BuiltShape>> held;
+        std::vector<std::vector<const Object*>> operands;
+        operands.reserve(req.groups.size());
+        for (const Object& grp : req.groups) {
+            operands.push_back(boolean_operands(req.objects, grp));
+            for (const Object* o : operands.back()) held[o->id] = nullptr;
+        }
+        bool interrupted = false;
         for (const Object& o : req.objects) {
             // 新しい頼みが来ていたら、そちらへ移る
             {
                 const std::lock_guard lock(mutex_);
-                if (has_request_ || stop_) break;
+                if (has_request_ || stop_) {
+                    interrupted = true;
+                    break;
+                }
             }
             ShapeQuality quality = ShapeQuality::Final;
             if (req.interacting && has_draft_shape(o)) {
@@ -102,6 +129,15 @@ void ShapeWorker::run() {
                 s = nullptr;  // 形を作れなかった (メモリ不足など)。前の形のままにする
             }
             bool changed = false;
+            if (const auto h = held.find(o.id); h != held.end()) {
+                h->second = s;
+                const std::lock_guard lock(mutex_);
+                if (builder_.built != before && s) {
+                    ++built_count_;
+                    last_build_ms_ = s->build_ms;
+                }
+                continue;
+            }
             {
                 const std::lock_guard lock(mutex_);
                 if (s) {
@@ -116,7 +152,44 @@ void ShapeWorker::run() {
             }
             if (changed && on_ready_) on_ready_();
         }
+        for (std::size_t gi = 0; gi < req.groups.size() && !interrupted; ++gi) {
+            {
+                const std::lock_guard lock(mutex_);
+                if (has_request_ || stop_) break;
+            }
+            const std::vector<const Object*>& ops = operands[gi];
+            std::vector<std::shared_ptr<const BuiltShape>> bases(ops.size());
+            for (std::size_t i = 0; i < ops.size(); ++i) bases[i] = held[ops[i]->id];
+            const int before = builder_.built;
+            std::shared_ptr<const BooleanShapes> res;
+            try {
+                res = builder_.combine(req.groups[gi], ops, bases);
+            } catch (...) {
+                res = nullptr;
+            }
+            bool changed = false;
+            {
+                const std::lock_guard lock(mutex_);
+                if (res) {
+                    auto& slot = booleans_[req.groups[gi].id];
+                    changed = slot != res;
+                    slot = res;
+                    for (std::size_t i = 0; i < res->ids.size(); ++i) {
+                        if (!res->parts[i]) continue;
+                        auto& s = shapes_[res->ids[i]];
+                        changed = changed || s != res->parts[i];
+                        s = res->parts[i];
+                    }
+                    if (builder_.built != before) {
+                        ++built_count_;
+                        last_build_ms_ = res->build_ms;
+                    }
+                }
+            }
+            if (changed && on_ready_) on_ready_();
+        }
         alive.objects = req.objects;
+        alive.objects.insert(alive.objects.end(), req.groups.begin(), req.groups.end());
         builder_.prune(alive);
         {
             const std::lock_guard lock(mutex_);

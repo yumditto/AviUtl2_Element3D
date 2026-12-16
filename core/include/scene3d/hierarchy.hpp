@@ -78,6 +78,18 @@ std::string add_group(Scene& scene);
 std::string group_objects(Scene& scene, std::span<const std::string> ids, text3d::Vec3 center, double time,
                           std::span<const float> controls = {});
 
+// くり抜き・合体 (S6-6): 空のくり抜き・合体のグループを足す (一番後ろに)。足したグループの id
+std::string add_boolean_group(Scene& scene);
+
+// ids (topmost にしたもの) を新しいくり抜き・合体のグループにまとめる (group_objects と同じ。中身の見た目の場所は変えない)。
+// 一覧の順で 1 つめが元、ほかは op で組み合わせる。グループの id (まとめられなければ空)
+std::string make_boolean_group(Scene& scene, std::span<const std::string> ids, BooleanOp op, text3d::Vec3 center,
+                               double time, std::span<const float> controls = {});
+
+// 同じ親の中の並び (一覧の順) で、id を 1 つ前 (step < 0) / 後 (step > 0) の兄弟と入れ替える。
+// 動かせなければ (端・無い id) false。くり抜き・合体の元を選ぶ (1 つめにする) のに使う
+bool move_among_siblings(Scene& scene, std::string_view id, int step);
+
 // グループを解除する: 中身 (子) をグループの親へ移し (見た目の場所は変えない)、グループを消す。中身の id。
 // グループでなければ何もしない (空)
 std::vector<std::string> ungroup(Scene& scene, std::string_view group, double time, std::span<const float> controls = {});

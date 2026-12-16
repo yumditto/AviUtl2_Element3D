@@ -101,4 +101,8 @@ void append_slice_key(std::string& key, const SlicePlan& plan);
 // 頂点の値 (位置・法線・rest など) は辺の上で補間する。頂点を共有する形は共有したまま切る
 text3d::TextMesh slice_mesh(const text3d::TextMesh& mesh, const SlicePlan& plan);
 
+// 変形を CPU で形に掛けた写し (くり抜き・合体 S6-6 で、変形した形どうしを組み合わせるため)。範囲は mesh.bounds (変形する前)。
+// 位置と法線だけを動かす (rest は動かさないので模様・グラデーションは形に貼り付いたまま)。bounds は変形した後のもの
+text3d::TextMesh deform_mesh(const text3d::TextMesh& mesh, std::span<const Deformer> list);
+
 }  // namespace scene3d

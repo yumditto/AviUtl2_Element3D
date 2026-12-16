@@ -32,6 +32,7 @@
 #include "scene3d/asset_path.hpp"
 #include "scene3d/profile.hpp"
 #include "scene3d/deform.hpp"
+#include "scene3d/boolean.hpp"
 
 namespace scene3d {
 
@@ -290,6 +291,11 @@ struct Object {
     ShadowFlags shadow;
     // 変形 (形のあるもの。S6-5、deform.hpp)。上から順に掛ける (kMaxDeformers まで)。ダイアログの文字もシーンデータに持つ
     std::vector<Deformer> deforms;
+    // くり抜き・合体 (S6-6、boolean.hpp)。グループ (Empty) のとき: 中の形 (直接の子) を組み合わせる。
+    // 一覧の順で 1 つめが元、2 つめからは boolean_op で前までの形と組み合わせる
+    bool boolean = false;
+    // くり抜き・合体のグループの中の形: 前までの形との組み合わせ方 (1 つめ = 元では使わない)
+    BooleanOp boolean_op = BooleanOp::Subtract;
 };
 
 struct Camera {
