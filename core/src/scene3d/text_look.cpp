@@ -260,6 +260,17 @@ std::string text_anim_key(const TextAnimation& a) {
             out += abuf;
             continue;
         }
+        if (l.range) {
+            // 範囲: 選び方と変形 (値が変われば作り置きの動かした形を作り直す)
+            char rbuf[96];
+            const text3d::RangeSelector& r = l.range_params;
+            std::snprintf(rbuf, sizeof(rbuf), "R%d,%d,%u,%g,%g,%g,%d;", static_cast<int>(r.unit), static_cast<int>(r.order), r.seed,
+                          static_cast<double>(r.start), static_cast<double>(r.end), static_cast<double>(r.offset),
+                          static_cast<int>(r.shape));
+            out += rbuf;
+            append_transform_key(out, r.transform);
+            continue;
+        }
         if (!l.delay) {
             out += "L";
             append_range_key(out, l.params, l.progress, true);

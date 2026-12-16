@@ -890,6 +890,29 @@ TEST_CASE("エディタの文字アニメ: 範囲") {
     REQUIRE(an.layers.size() == 1);
     CHECK(an.layers[0].range);
     CHECK(an.layers[0].range_params.start == doctest::Approx(0.1f));
+    // オフセット・変形・形を変えると見た目の鍵が変わる (作り置きの動かした形を作り直す)
+    TextAnimator moved_a = a;
+    moved_a.range_offset = 40.0f;
+    CHECK(text_anim_key(anim_layer_at(moved_a, "ABCDE", 0.0)) != text_anim_key(an));
+    moved_a = a;
+    moved_a.position.y = 99.0f;
+    CHECK(text_anim_key(anim_layer_at(moved_a, "ABCDE", 0.0)) != text_anim_key(an));
+    moved_a = a;
+    moved_a.range_shape = text3d::RangeShape::Triangle;
+    CHECK(text_anim_key(anim_layer_at(moved_a, "ABCDE", 0.0)) != text_anim_key(an));
+    // キーを打ったオフセットは時間で鍵が変わる
+    Scene keyed;
+    keyed.text_animators.push_back(a);
+    keyed.animation.push_back(Track{"textanim1.range_offset", {Key(0.0, {-30.0f}), Key(1.0, {100.0f})}});
+    const auto keyed_at = [&](double time) {
+        Scene shown = compose_text_scene(with_text(evaluate(keyed, time)), TextLook{});
+        apply_text_animators(keyed, time, shown);
+        for (const Object& o : shown.objects) {
+            if (o.type == ObjectType::Text) return text_anim_key(o.effects.anim);
+        }
+        return std::string{};
+    };
+    CHECK(keyed_at(0.2) != keyed_at(0.6));
     CHECK(text_anim_per_glyph(an));
     CHECK_FALSE(text_anim_at_rest(an));
     const text3d::AnimatedTextMesh moved = animate_text(mesh, u, an);
