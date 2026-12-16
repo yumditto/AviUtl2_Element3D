@@ -305,6 +305,36 @@ Vec2 path_segment_point(const PathContour& c, std::size_t segment, float t) {
     return cubic_at(p0, c1, c2, p1, std::clamp(t, 0.0f, 1.0f));
 }
 
+std::size_t path_segment_count(const PathContour& c) {
+    const std::size_t n = c.points.size();
+    if (n < 2) return 0;
+    return c.closed ? n : n - 1;
+}
+
+Contour flatten_path_contour(const PathContour& c, float tolerance) {
+    const float tol = std::isfinite(tolerance) ? std::clamp(tolerance, 0.01f, 10.0f) : 0.1f;
+    Contour out;
+    const std::size_t segments = path_segment_count(c);
+    if (segments == 0) return out;
+    const std::size_t n = c.points.size();
+    out.push_back(c.points[0].p);
+    for (std::size_t i = 0; i < segments; ++i) {
+        Vec2 p0, c1, c2, p1;
+        segment_controls(c, i, p0, c1, c2, p1);
+        if (!finite2(p1)) continue;
+        if (!(is_zero(c.points[i].out) && is_zero(c.points[(i + 1) % n].in)) && finite2(c1) && finite2(c2)) {
+            const int k = text3d::cubic_segments(p0, c1, c2, p1, tol);
+            for (int j = 1; j < k; ++j) out.push_back(cubic_at(p0, c1, c2, p1, static_cast<float>(j) / static_cast<float>(k)));
+        }
+        out.push_back(p1);
+    }
+    if (c.closed && out.size() > 1) out.pop_back();  // 最後 = 最初の点
+    // 同じ点が続く所 (長さ 0 の区間) を詰める
+    out.erase(std::unique(out.begin(), out.end(), [](Vec2 a, Vec2 b) { return a.x == b.x && a.y == b.y; }), out.end());
+    if (c.closed && out.size() > 1 && out.front().x == out.back().x && out.front().y == out.back().y) out.pop_back();
+    return out;
+}
+
 text3d::Outline flatten_profile_path(const ProfilePath& path, float tolerance) {
     text3d::OutlineBuilder b(std::isfinite(tolerance) ? std::clamp(tolerance, 0.01f, 10.0f) : 0.1f);
     b.set_fill_rule(text3d::FillRule::EvenOdd);
@@ -329,8 +359,8 @@ PathHit nearest_path_segment(const ProfilePath& path, Vec2 q) {
     constexpr int kSamples = 48;  // 区間ごとに調べる数 (その後、近い所を細かく)
     for (std::size_t ci = 0; ci < path.size(); ++ci) {
         const PathContour& c = path[ci];
-        if (c.points.size() < 2) continue;
-        for (std::size_t s = 0; s < c.points.size(); ++s) {
+        const std::size_t segments = path_segment_count(c);
+        for (std::size_t s = 0; s < segments; ++s) {
             Vec2 p0, c1, c2, p1;
             segment_controls(c, s, p0, c1, c2, p1);
             float bt = 0.0f, bd = std::numeric_limits<float>::infinity();
@@ -402,7 +432,10 @@ void set_path_point_smooth(PathContour& c, std::size_t index, bool smooth) {
         return;
     }
     if (n < 2) return;
-    const Vec2 prev = c.points[(index + n - 1) % n].p, next = c.points[(index + 1) % n].p;
+    // 開いた輪郭の端: 無い側は自分の位置 (その側のハンドルは長さ 0)
+    const bool first = !c.closed && index == 0, last = !c.closed && index + 1 == n;
+    const Vec2 prev = first ? p.p : c.points[(index + n - 1) % n].p;
+    const Vec2 next = last ? p.p : c.points[(index + 1) % n].p;
     Vec2 dir = normalized(!is_zero(p.out) ? p.out : (!is_zero(p.in) ? p.in * -1.0f : next - prev));
     if (is_zero(dir)) dir = {1.0f, 0.0f};
     // 長さは前後の点までの 1/3 (片方だけあれば、その長さを残す)

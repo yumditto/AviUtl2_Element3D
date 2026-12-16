@@ -142,7 +142,8 @@ text3d::MeshMaterials object_materials(const Scene& scene, const Object& object,
     out.text.front = front;
     out.text.bevel = material_or(scene, mat.bevel, front, table);
     out.text.side = material_or(scene, mat.side, front, table);
-    out.text.back = material_or(scene, mat.back, out.text.side, table);
+    // 背面は側面と同じ。回転体 (S6-3) の裏は表と同じ
+    out.text.back = material_or(scene, mat.back, object.type == ObjectType::Revolve ? front : out.text.side, table);
     for (std::size_t i = 0; i < out.borders.size(); ++i) {
         const std::string& id = i < object.borders.size() ? object.borders[i].material : std::string();
         out.borders[i] = text3d::uniform_face_materials(material_or(scene, id, front, table));

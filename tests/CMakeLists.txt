@@ -48,6 +48,7 @@ add_executable(scene3d_core_tests
   scene3d/test_object_edit.cpp
   scene3d/test_profile.cpp
   scene3d/test_profile_path.cpp
+  scene3d/test_revolve.cpp
   scene3d/test_gizmo.cpp
   scene3d/test_hierarchy.cpp
   scene3d/test_arrange.cpp

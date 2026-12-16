@@ -77,8 +77,8 @@ struct Material {
 };
 
 // Shape = 基本図形 (S4-2、basic_shape.hpp)、Light = ライト (S4-5、light.hpp)、Model = 読み込んだモデル (S4-7、model.hpp)、
-// Extrude = 2D の形の押し出し (S6-1、profile.hpp)
-enum class ObjectType { Empty, Text, Shape, Light, Model, Extrude };
+// Extrude = 2D の形の押し出し (S6-1、profile.hpp)、Revolve = 回転体 (S6-3、revolve.hpp)
+enum class ObjectType { Empty, Text, Shape, Light, Model, Extrude, Revolve };
 
 // ライトの種類 (S4-5)。ポイント = 1 点から全方向、ディレクショナル = 平行な光 (向きだけ)、スポット = 円錐、
 // エリア = 面 (長方形・円) から前へ、環境光 = どこにも同じだけ当たる光 (影の部分の底上げ)
@@ -151,6 +151,15 @@ struct ExtrudeProps {
 };
 // 2D の形の値 (幅・高さは size.x・size.y)
 ProfileParams profile_params(const ExtrudeProps& e);
+
+// 回転体の値 (type == Revolve。S6-3)。パスを断面にして Y 軸 (パスの x = 0) のまわりに回す (revolve.hpp)。
+// パスは描いた px のまま (大きさは拡大率で変える)。開いた輪郭も使える (厚みの無い両面の面)。
+// 質感: 表 = materials.front、裏 (開いた輪郭の裏側) = materials.back、切り口 = materials.side (空なら表と同じ)
+struct RevolveProps {
+    ProfilePath path;
+    float angle = 360.0f;  // 回す角度 (度、0〜360)
+    int segments = 64;     // 一周の分割
+};
 
 struct TextShape {
     std::string string;  // UTF-8
@@ -260,6 +269,8 @@ struct Object {
     ModelProps model;
     // type == Extrude のときだけ使う (ベベル・縁取り・面ごとの質感は文字と同じ項目)
     ExtrudeProps extrude;
+    // type == Revolve のときだけ使う (S6-3)
+    RevolveProps revolve;
     // ライトの影 (ライトでないもの。S4-6)
     ShadowFlags shadow;
 };

@@ -382,6 +382,55 @@ TestScene paths() {
     return make("paths", "パス: 直線と曲線・重なった輪郭の穴・角の丸め・枠・ベベル・縁取り・原点から離れた形", frame_of(s, 0.0, nullptr));
 }
 
+// 10. 回転体 (S6-3): 開いた線 (両面)・閉じた輪郭・切り口のふた・平らな面 (分割が少ない)・角度のキー
+TestScene revolves() {
+    Scene s = make_default_stage(base_settings());
+    const auto add = [&](ProfilePath path, Vec3 position, Vec3 rotation, MaterialPreset preset) -> Object& {
+        Object& o = object(s, add_revolve(s));
+        if (!path.empty()) o.revolve.path = std::move(path);
+        o.transform.position = position;
+        o.transform.rotation = rotation;
+        set_slot_material(s, o, kSlotFront, preset, {1.0f, 1.0f, 1.0f});
+        return o;
+    };
+    const auto open = [](PathContour c) {
+        c.closed = false;
+        return c;
+    };
+    // 初めの断面 (つぼ、開いた線): 上から少しのぞき (X の正の回転で上が手前へ)、裏 (内側) は銀
+    Object& vase = add({}, {-470.0f, -110.0f, 0.0f}, {25.0f, 0.0f, 0.0f}, MaterialPreset::Gold);
+    vase.transform.scale = {0.85f, 0.85f, 0.85f};
+    set_slot_material(s, vase, kSlotBack, MaterialPreset::Silver, {1.0f, 1.0f, 1.0f});
+    // 軸から離した円 (閉じた輪郭) = トーラス
+    add({path_circle(80.0f, 0.0f, 28.0f)}, {-150.0f, -170.0f, 0.0f}, {-60.0f, 0.0f, 0.0f}, MaterialPreset::Silver);
+    // 閉じた輪郭を 270 度 (切り口のふたはクロム)。欠けた 90 度が手前に来るよう Y に回す
+    PathContour dome;
+    dome.points = {pt(0.0f, -110.0f), pt(60.0f, -110.0f, 0.0f, 0.0f, 50.0f, 0.0f), pt(110.0f, 0.0f, 0.0f, -60.0f, 0.0f, 50.0f),
+                   pt(60.0f, 100.0f), pt(0.0f, 100.0f)};
+    Object& cut = add({dome}, {160.0f, -130.0f, 0.0f}, {20.0f, 120.0f, 0.0f}, MaterialPreset::Copper);
+    cut.revolve.angle = 270.0f;
+    set_slot_material(s, cut, kSlotSide, MaterialPreset::Chrome, {1.0f, 1.0f, 1.0f});
+    // 宝石 (直線の閉じた輪郭・分割 8 = 平らな面)
+    PathContour gem;
+    gem.points = {pt(0.0f, -55.0f), pt(70.0f, -55.0f), pt(105.0f, -15.0f), pt(0.0f, 95.0f)};
+    Object& jewel = add({gem}, {470.0f, -140.0f, 0.0f}, {25.0f, 10.0f, 0.0f}, MaterialPreset::RedMetal);
+    jewel.revolve.segments = 8;
+    // グラス (開いた線: 口 → 脚 → 台)。角度のキー: 1 秒で 0 → 360 (0.5 秒 = 180 度)。欠けた半分を手前に向け、裏 (内側の青) を見せる
+    PathContour glass = open({});
+    glass.points = {pt(80.0f, -130.0f), pt(8.0f, 0.0f, 70.0f, -30.0f), pt(8.0f, 90.0f), pt(70.0f, 120.0f, -40.0f, -10.0f),
+                    pt(0.0f, 120.0f)};
+    Object& wine = add({glass}, {-200.0f, 200.0f, 0.0f}, {15.0f, 180.0f, 0.0f}, MaterialPreset::Chrome);
+    set_slot_material(s, wine, kSlotBack, MaterialPreset::BlueMetal, {1.0f, 1.0f, 1.0f});
+    s.animation.push_back(Track{wine.id + ".revolve.angle", {Key(0.0, {0.0f}), Key(1.0, {360.0f})}});
+    // こま (なめらかな閉じた輪郭・分割 10 = 平らな面と、断面の角)
+    PathContour top;
+    top.points = {pt(0.0f, -110.0f), pt(14.0f, -110.0f), pt(14.0f, -40.0f), pt(120.0f, 0.0f, 0.0f, -30.0f, 0.0f, 20.0f),
+                  pt(0.0f, 90.0f, 60.0f, -10.0f, 0.0f, 0.0f)};
+    Object& koma = add({top}, {220.0f, 200.0f, 0.0f}, {20.0f, 0.0f, 0.0f}, MaterialPreset::GreenMetal);
+    koma.revolve.segments = 10;
+    return make("revolves", "回転体: 開いた線 (表と裏)・閉じた輪郭・270 度の切り口・平らな面 (分割 8・10)・角度のキー", frame_of(s, 0.5, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -395,6 +444,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(text_anims());
     v.push_back(extrudes());
     v.push_back(paths());
+    v.push_back(revolves());
     return v;
 }
 

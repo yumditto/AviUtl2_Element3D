@@ -33,9 +33,11 @@ struct PathPoint {
     text3d::Vec2 out;
     bool smooth = false;
 };
-// 閉じた輪郭 1 つ (最後の点から最初の点へ閉じる)
+// 輪郭 1 つ。closed なら最後の点から最初の点へ閉じる。開いた輪郭 (closed = false) は回転体 (S6-3) の断面だけで使う
+// (押し出しはいつも閉じて塗る)
 struct PathContour {
     std::vector<PathPoint> points;
+    bool closed = true;
 };
 using ProfilePath = std::vector<PathContour>;
 inline constexpr int kMaxPathContours = 256;
@@ -70,10 +72,15 @@ text3d::Outline build_profile_outline(const ProfileParams& params, float toleran
 // パスを足したときの初めの形 (盾の形: 上の 2 つの角と、下へ丸く絞った先)
 ProfilePath default_profile_path();
 
-// 区間 segment (点 segment → 次の点。最後は最初の点へ戻る) の t (0〜1) の位置
+// 区間 segment (点 segment → 次の点。閉じた輪郭の最後は最初の点へ戻る) の t (0〜1) の位置
 text3d::Vec2 path_segment_point(const PathContour& c, std::size_t segment, float t);
+// 区間の数 (閉じた輪郭は点の数、開いた輪郭は点の数 - 1。点が 2 つ未満なら 0)
+std::size_t path_segment_count(const PathContour& c);
 
-// 曲線を折れ線にした輪郭 (塗りは EvenOdd。点が 2 つ未満の輪郭は入れない)
+// 輪郭 1 つを折れ線にする (S6-3)。閉じた輪郭は最初の点を繰り返さない。開いた輪郭は最初の点から最後の点まで
+text3d::Contour flatten_path_contour(const PathContour& c, float tolerance);
+
+// 曲線を折れ線にした輪郭 (塗りは EvenOdd。点が 2 つ未満の輪郭は入れない。開いた輪郭も閉じて塗る)
 text3d::Outline flatten_profile_path(const ProfilePath& path, float tolerance);
 
 // q に一番近い区間の上の点
@@ -88,7 +95,7 @@ PathHit nearest_path_segment(const ProfilePath& path, text3d::Vec2 q);
 // 区間を t で 2 つに分けて点を足す (形は変わらない)。足した点の番号 (segment + 1) を返す
 std::size_t insert_path_point(PathContour& c, std::size_t segment, float t);
 
-// なめらかな点にする (ハンドルが無ければ前後の点の向きから作る) / 角にする (ハンドルを消す)
+// なめらかな点にする (ハンドルが無ければ前後の点の向きから作る。開いた輪郭の端は片側だけ) / 角にする (ハンドルを消す)
 void set_path_point_smooth(PathContour& c, std::size_t index, bool smooth);
 
 // ハンドルを動かす (out: 出るハンドル)。なめらかな点なら反対のハンドルを一直線に (長さはそのまま)

@@ -5,6 +5,7 @@
 #include <set>
 
 #include "scene3d/hierarchy.hpp"
+#include "scene3d/revolve.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/text_look.hpp"
 
@@ -124,6 +125,36 @@ std::string add_extrude(Scene& scene, ProfileKind kind) {
     return added.id;
 }
 
+std::string add_revolve(Scene& scene) {
+    Object o;
+    o.id = make_unique_id(scene, "o");
+    o.type = ObjectType::Revolve;
+    o.name = "回転体";
+    o.revolve.path = default_revolve_path();
+    scene.objects.push_back(std::move(o));
+    Object& added = scene.objects.back();
+    shape_material(scene, added);
+    return added.id;
+}
+
+const char* material_slot_label(const Object& object, int slot) {
+    if (object.type == ObjectType::Revolve) {
+        switch (slot) {
+            case kSlotFront: return "表";
+            case kSlotSide: return "切り口";
+            case kSlotBack: return "裏";
+            default: return "";
+        }
+    }
+    switch (slot) {
+        case kSlotFront: return "前面";
+        case kSlotBevel: return "ベベル";
+        case kSlotSide: return "側面";
+        case kSlotBack: return "背面";
+        default: return "";
+    }
+}
+
 std::string* material_slot(Object& object, int slot) {
     switch (slot) {
         case kSlotFront: return &object.materials.front;
@@ -168,10 +199,9 @@ void set_slot_material(Scene& scene, Object& object, int slot, std::optional<tex
         *m = std::move(n);
         return;
     }
-    static const char* const kSlotNames[] = {"前面", "ベベル", "側面", "背面"};
     Material m = make_preset_material(make_unique_id(scene, "m"), *preset, 1.0f, tint);
     m.name = object.name + " " +
-             (slot < kSlotBorder ? std::string(kSlotNames[slot]) : "縁取り" + std::to_string(slot - kSlotBorder + 1));
+             (slot < kSlotBorder ? std::string(material_slot_label(object, slot)) : "縁取り" + std::to_string(slot - kSlotBorder + 1));
     *id = m.id;
     scene.materials.push_back(std::move(m));
 }
@@ -187,7 +217,7 @@ bool add_dialog_text(Scene& scene) {
 }
 
 Material* shape_material(Scene& scene, Object& object) {
-    if (object.type != ObjectType::Shape && object.type != ObjectType::Extrude) return nullptr;
+    if (object.type != ObjectType::Shape && object.type != ObjectType::Extrude && object.type != ObjectType::Revolve) return nullptr;
     if (Material* m = find_material_mut(scene, object.materials.front)) return m;
     Material m = make_preset_material(make_unique_id(scene, "m"), text3d::MaterialPreset::Gold, 1.0f, {1.0f, 1.0f, 1.0f});
     m.name = object.name;
