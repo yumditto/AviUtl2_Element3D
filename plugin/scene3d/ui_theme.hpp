@@ -109,6 +109,11 @@ constexpr float kCurveHit = 9.0f;       // 点をつかめる距離
 constexpr float kCurveLineHit = 5.0f;   // 線をつかめる距離
 constexpr float kCurveFineGrid = 6.0f;  // 細かいグリッドを出す最小の間隔
 constexpr float kCurveClipMargin = 6.0f;  // 曲線のグラフの左端から外へ描いてよい幅 (端の点が切れないように)
+constexpr float kPathWindowWidth = 520.0f;   // 「パス」の窓 (S6-2) の初めの大きさ
+constexpr float kPathWindowHeight = 560.0f;
+constexpr float kPathPad = 24.0f;            // 「全体を表示」のとき、形のまわりに空ける幅
+constexpr float kPathGridGap = 40.0f;        // パスの窓のグリッドの線の最小の間隔
+constexpr float kPathFillAlpha = 40.0f;      // パスの窓の形の塗り (アクセントの濃さ 0〜255)
 
 //---------------------------------------------------------------------
 //	高 DPI

@@ -127,6 +127,7 @@ ProfileParams profile_params(const ExtrudeProps& e) {
     p.inner = e.inner;
     p.corner = e.corner;
     p.frame = e.frame;
+    if (e.kind == ProfileKind::Path) p.path = e.path;
     return p;
 }
 

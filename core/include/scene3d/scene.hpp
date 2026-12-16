@@ -146,6 +146,8 @@ struct ExtrudeProps {
     float inner = 45.0f;    // 星の内側の半径 (%)
     float corner = 0.0f;    // 角の丸め (半径)
     float frame = 0.0f;     // 枠の太さ。0 なら中まで塗る
+    // パス (kind == Path。S6-2)。エディタで描いた輪郭 (px、原点もそのまま)。幅・高さ (size.x・size.y) は使わない
+    ProfilePath path;
 };
 // 2D の形の値 (幅・高さは size.x・size.y)
 ProfileParams profile_params(const ExtrudeProps& e);

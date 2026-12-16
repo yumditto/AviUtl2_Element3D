@@ -655,6 +655,18 @@ int tool_icon(const char* id, ToolIcon icon, const char* help_text, bool enabled
             dl->PathStroke(col, ImDrawFlags_Closed, line);
             break;
         }
+        case ToolIcon::ExtrudePath: {
+            // ベジェの線と、両端の点・片方のハンドル (パスを描く)
+            const ImVec2 a(c.x - r, c.y + r * 0.6f), b(c.x + r, c.y - r * 0.6f);
+            const ImVec2 h(c.x - r * 0.1f, c.y - r * 0.9f);
+            dl->AddBezierCubic(a, h, ImVec2(c.x + r * 0.1f, c.y + r * 0.9f), b, col, line);
+            dl->AddLine(a, h, col, line * 0.5f);
+            const float k = r * 0.22f;
+            dl->AddRectFilled(ImVec2(a.x - k, a.y - k), ImVec2(a.x + k, a.y + k), col);
+            dl->AddRectFilled(ImVec2(b.x - k, b.y - k), ImVec2(b.x + k, b.y + k), col);
+            dl->AddCircleFilled(h, k, col);
+            break;
+        }
         case ToolIcon::Text: {
             const char* t = "T";
             push_heading_font();

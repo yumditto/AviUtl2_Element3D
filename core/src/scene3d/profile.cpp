@@ -1,6 +1,7 @@
 // モデリングの 2D の形 (S6-1)。角の丸め・枠は Clipper2 の offset で作る:
 //   角の丸め = 内へ r 縮めて外へ r 戻す (出た角が半径 r の円弧になる) → 外へ r 広げて内へ r 戻す (凹んだ角も)
 //   枠 = 外の輪郭から、内へ太さだけ縮めた輪郭を引く
+// パス (S6-2) は 3 次ベジェを折れ線にして、Clipper2 の Union (偶奇) で向きをそろえる (重なった所は穴、交差も直す)
 // Clipper2 のヘッダは MSVC の /W4 で C4702 (到達しないコード) を出すので、include の範囲だけ止める (bevel.cpp と同じ)
 #ifdef _MSC_VER
 #pragma warning(push, 0)
@@ -116,23 +117,90 @@ Clipper2Lib::PathsD to_paths(const Contour& c) {
     return {p};
 }
 
+bool finite2(Vec2 v) { return std::isfinite(v.x) && std::isfinite(v.y); }
+bool is_zero(Vec2 v) { return v.x == 0.0f && v.y == 0.0f; }
+
+// 区間 i の 4 つの制御点 (直線ならハンドルは端の点と同じ)
+void segment_controls(const PathContour& c, std::size_t i, Vec2& p0, Vec2& c1, Vec2& c2, Vec2& p1) {
+    const std::size_t n = c.points.size();
+    const PathPoint& a = c.points[i % n];
+    const PathPoint& b = c.points[(i + 1) % n];
+    p0 = a.p;
+    p1 = b.p;
+    if (is_zero(a.out) && is_zero(b.in)) {
+        // 直線: 3 等分の点をハンドルにして、t と位置が比例するようにする (点を足す所が見た目どおりになる)
+        c1 = p0 + (p1 - p0) * (1.0f / 3.0f);
+        c2 = p0 + (p1 - p0) * (2.0f / 3.0f);
+        return;
+    }
+    c1 = a.p + a.out;
+    c2 = b.p + b.in;
+}
+
+Vec2 cubic_at(Vec2 p0, Vec2 c1, Vec2 c2, Vec2 p1, float t) {
+    const float u = 1.0f - t;
+    return p0 * (u * u * u) + c1 * (3.0f * u * u * t) + c2 * (3.0f * u * t * t) + p1 * (t * t * t);
+}
+
+Vec2 normalized(Vec2 v) {
+    const float l = text3d::length(v);
+    return l > 1e-12f ? v * (1.0f / l) : Vec2{0.0f, 0.0f};
+}
+
+// パス: 折れ線にして Union (偶奇)。向きのそろった輪郭 (外 = 正の面積) になる
+Clipper2Lib::PathsD path_region(const ProfilePath& path, float tolerance) {
+    using namespace Clipper2Lib;
+    const text3d::Outline flat = flatten_profile_path(path, tolerance);
+    PathsD in;
+    in.reserve(flat.contours.size());
+    for (const Contour& c : flat.contours) {
+        PathD p;
+        p.reserve(c.size());
+        for (const Vec2& v : c) p.emplace_back(v.x, v.y);
+        in.push_back(std::move(p));
+    }
+    if (in.empty()) return {};
+    // Wang の式の分割数は多めなので (1 区間に 4〜5 点)、ずれの許容の半分で間引く (点の数がそのまま形を作る重さになる)
+    return SimplifyPaths(Union(in, FillRule::EvenOdd, kClipperPrecision), static_cast<double>(tolerance) * 0.5, true);
+}
+
 }  // namespace
 
 bool profile_uses_sides(ProfileKind kind) { return kind == ProfileKind::Polygon || kind == ProfileKind::Star; }
 bool profile_uses_inner(ProfileKind kind) { return kind == ProfileKind::Star; }
 bool profile_uses_corner(ProfileKind kind) { return kind != ProfileKind::Ellipse; }
+bool profile_uses_size(ProfileKind kind) { return kind != ProfileKind::Path; }
 
 text3d::Outline build_profile_outline(const ProfileParams& params, float tolerance) {
     using namespace Clipper2Lib;
-    const float hw = sane_size(params.width, 240.0f) * 0.5f;
-    const float hh = sane_size(params.height, 240.0f) * 0.5f;
+    const float size_hw = sane_size(params.width, 240.0f) * 0.5f;
+    const float size_hh = sane_size(params.height, 240.0f) * 0.5f;
     const float tol = std::isfinite(tolerance) ? std::clamp(tolerance, 0.01f, 10.0f) : 0.1f;
     const int sides = std::clamp(params.sides, kMinProfileSides, kMaxProfileSides);
     Contour base;
+    PathsD region;
+    float hw = 0.0f, hh = 0.0f;  // 角の丸めの上限を決める半分の大きさ
+    if (params.kind == ProfileKind::Path) {
+        region = path_region(params.path, tol);
+        Vec2 lo{1e30f, 1e30f}, hi{-1e30f, -1e30f};
+        for (const PathD& p : region) {
+            for (const PointD& q : p) {
+                lo = {std::min(lo.x, static_cast<float>(q.x)), std::min(lo.y, static_cast<float>(q.y))};
+                hi = {std::max(hi.x, static_cast<float>(q.x)), std::max(hi.y, static_cast<float>(q.y))};
+            }
+        }
+        if (region.empty()) return {};  // 面積のある輪郭が無い (点を全部消した・一直線)
+        hw = (hi.x - lo.x) * 0.5f;
+        hh = (hi.y - lo.y) * 0.5f;
+    } else {
+        hw = size_hw;
+        hh = size_hh;
+    }
     switch (params.kind) {
         case ProfileKind::Rectangle: base = rectangle(hw, hh); break;
         case ProfileKind::Ellipse: base = ellipse(hw, hh, tol); break;
         case ProfileKind::Polygon: base = polygon(hw, hh, sides, -1.0f); break;
+        case ProfileKind::Path: break;
         case ProfileKind::Star: {
             const float inner = std::isfinite(params.inner) ? std::clamp(params.inner, 1.0f, 100.0f) : 45.0f;
             base = polygon(hw, hh, sides, inner / 100.0f);
@@ -140,7 +208,8 @@ text3d::Outline build_profile_outline(const ProfileParams& params, float toleran
         }
         case ProfileKind::Heart: base = heart(hw, hh, tol); break;
     }
-    PathsD region = to_paths(base);
+    if (params.kind != ProfileKind::Path) region = to_paths(base);
+    const PathsD original = region;  // 丸め・枠で消えたときに使う
     const double arc = static_cast<double>(tol);
     // 角の丸め (半径は形の短い方の半分まで)
     // (ちょうど半分だと内へ縮めたときに消えるので、ほんの少し小さくする)
@@ -166,16 +235,20 @@ text3d::Outline build_profile_outline(const ProfileParams& params, float toleran
             region = Difference(region, SimplifyPaths(hole, arc * 0.5, true), FillRule::NonZero, kClipperPrecision);
         }
     }
-    text3d::Outline out;
-    out.fill_rule = text3d::FillRule::NonZero;
-    for (const PathD& p : region) {
-        if (p.size() < 3) continue;
-        Contour c;
-        c.reserve(p.size());
-        for (const PointD& q : p) c.push_back({static_cast<float>(q.x), static_cast<float>(q.y)});
-        out.contours.push_back(std::move(c));
-    }
-    if (out.contours.empty()) out.contours.push_back(base);  // 丸め・枠で消えたときは元の形
+    const auto to_outline = [](const PathsD& paths) {
+        text3d::Outline out;
+        out.fill_rule = text3d::FillRule::NonZero;
+        for (const PathD& p : paths) {
+            if (p.size() < 3) continue;
+            Contour c;
+            c.reserve(p.size());
+            for (const PointD& q : p) c.push_back({static_cast<float>(q.x), static_cast<float>(q.y)});
+            out.contours.push_back(std::move(c));
+        }
+        return out;
+    };
+    text3d::Outline out = to_outline(region);
+    if (out.contours.empty()) out = to_outline(original);  // 丸め・枠で消えたときは元の形
     return out;
 }
 
@@ -189,11 +262,179 @@ text3d::Vec2 profile_half_extent(const text3d::Outline& outline) {
 
 void append_profile_key(std::string& key, const ProfileParams& p) {
     char buf[160];
+    const bool sized = profile_uses_size(p.kind);
     std::snprintf(buf, sizeof(buf), "P%d|%.9g|%.9g|%d|%.9g|%.9g|%.9g|", static_cast<int>(p.kind),
-                  static_cast<double>(p.width), static_cast<double>(p.height), profile_uses_sides(p.kind) ? p.sides : 0,
+                  static_cast<double>(sized ? p.width : 0.0f), static_cast<double>(sized ? p.height : 0.0f), profile_uses_sides(p.kind) ? p.sides : 0,
                   static_cast<double>(profile_uses_inner(p.kind) ? p.inner : 0.0f),
                   static_cast<double>(profile_uses_corner(p.kind) ? p.corner : 0.0f), static_cast<double>(p.frame));
     key += buf;
+    if (p.kind != ProfileKind::Path) return;
+    // パスの点は数が多いので、数をそのままのバイトで足す (smooth は形に関係ないので入れない)
+    const auto add = [&key](const void* data, std::size_t size) { key.append(static_cast<const char*>(data), size); };
+    for (const PathContour& c : p.path) {
+        const std::uint32_t n = static_cast<std::uint32_t>(c.points.size());
+        add(&n, sizeof(n));
+        for (const PathPoint& q : c.points) {
+            const float v[6] = {q.p.x, q.p.y, q.in.x, q.in.y, q.out.x, q.out.y};
+            add(v, sizeof(v));
+        }
+    }
+    key += '|';
+}
+
+//---------------------------------------------------------------------
+// パス (S6-2)
+//---------------------------------------------------------------------
+ProfilePath default_profile_path() {
+    // 盾: 上の 2 つの角 → 右の肩から下の先へ丸く絞る → 左の肩へ
+    PathContour c;
+    c.points = {
+        {{-120.0f, -120.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}, false},
+        {{120.0f, -120.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}, false},
+        {{120.0f, 0.0f}, {0.0f, 0.0f}, {0.0f, 70.0f}, false},
+        {{0.0f, 130.0f}, {70.0f, -30.0f}, {-70.0f, -30.0f}, false},
+        {{-120.0f, 0.0f}, {0.0f, 70.0f}, {0.0f, 0.0f}, false},
+    };
+    return {c};
+}
+
+Vec2 path_segment_point(const PathContour& c, std::size_t segment, float t) {
+    if (c.points.empty()) return {};
+    Vec2 p0, c1, c2, p1;
+    segment_controls(c, segment, p0, c1, c2, p1);
+    return cubic_at(p0, c1, c2, p1, std::clamp(t, 0.0f, 1.0f));
+}
+
+text3d::Outline flatten_profile_path(const ProfilePath& path, float tolerance) {
+    text3d::OutlineBuilder b(std::isfinite(tolerance) ? std::clamp(tolerance, 0.01f, 10.0f) : 0.1f);
+    b.set_fill_rule(text3d::FillRule::EvenOdd);
+    for (const PathContour& c : path) {
+        const std::size_t n = c.points.size();
+        if (n < 2) continue;
+        b.move_to(c.points[0].p);
+        for (std::size_t i = 0; i < n; ++i) {
+            Vec2 p0, c1, c2, p1;
+            segment_controls(c, i, p0, c1, c2, p1);
+            if (!finite2(c1) || !finite2(c2)) continue;
+            if (is_zero(c.points[i].out) && is_zero(c.points[(i + 1) % n].in)) b.line_to(p1);
+            else b.cubic_to(c1, c2, p1);
+        }
+        b.close();
+    }
+    return b.finish();
+}
+
+PathHit nearest_path_segment(const ProfilePath& path, Vec2 q) {
+    PathHit best;
+    constexpr int kSamples = 48;  // 区間ごとに調べる数 (その後、近い所を細かく)
+    for (std::size_t ci = 0; ci < path.size(); ++ci) {
+        const PathContour& c = path[ci];
+        if (c.points.size() < 2) continue;
+        for (std::size_t s = 0; s < c.points.size(); ++s) {
+            Vec2 p0, c1, c2, p1;
+            segment_controls(c, s, p0, c1, c2, p1);
+            float bt = 0.0f, bd = std::numeric_limits<float>::infinity();
+            for (int k = 0; k <= kSamples; ++k) {
+                const float t = static_cast<float>(k) / kSamples;
+                const float d = text3d::length(cubic_at(p0, c1, c2, p1, t) - q);
+                if (d < bd) {
+                    bd = d;
+                    bt = t;
+                }
+            }
+            // 近い所の前後を半分ずつ狭めて詰める
+            float step = 1.0f / kSamples;
+            for (int it = 0; it < 12; ++it) {
+                step *= 0.5f;
+                for (const float t : {bt - step, bt + step}) {
+                    if (t < 0.0f || t > 1.0f) continue;
+                    const float d = text3d::length(cubic_at(p0, c1, c2, p1, t) - q);
+                    if (d < bd) {
+                        bd = d;
+                        bt = t;
+                    }
+                }
+            }
+            if (bd < best.distance) best = {static_cast<int>(ci), static_cast<int>(s), bt, bd};
+        }
+    }
+    return best;
+}
+
+std::size_t insert_path_point(PathContour& c, std::size_t segment, float t) {
+    const std::size_t n = c.points.size();
+    if (n == 0) return 0;
+    segment %= n;
+    t = std::clamp(t, 0.0f, 1.0f);
+    Vec2 p0, c1, c2, p1;
+    segment_controls(c, segment, p0, c1, c2, p1);
+    PathPoint& a = c.points[segment];
+    PathPoint& b = c.points[(segment + 1) % n];
+    const bool straight = is_zero(a.out) && is_zero(b.in);
+    PathPoint m;
+    if (straight) {
+        m.p = p0 + (p1 - p0) * t;
+    } else {
+        // de Casteljau で 2 つの 3 次ベジェに分ける
+        const Vec2 q0 = p0 + (c1 - p0) * t, q1 = c1 + (c2 - c1) * t, q2 = c2 + (p1 - c2) * t;
+        const Vec2 r0 = q0 + (q1 - q0) * t, r1 = q1 + (q2 - q1) * t;
+        const Vec2 s = r0 + (r1 - r0) * t;
+        a.out = q0 - p0;
+        b.in = q2 - p1;
+        m.p = s;
+        m.in = r0 - s;
+        m.out = r1 - s;
+        m.smooth = true;  // 曲線の途中は一直線のハンドル
+    }
+    const std::size_t at = segment + 1;
+    c.points.insert(c.points.begin() + static_cast<std::ptrdiff_t>(at), m);
+    return at;
+}
+
+void set_path_point_smooth(PathContour& c, std::size_t index, bool smooth) {
+    const std::size_t n = c.points.size();
+    if (index >= n) return;
+    PathPoint& p = c.points[index];
+    p.smooth = smooth;
+    if (!smooth) {
+        p.in = {};
+        p.out = {};
+        return;
+    }
+    if (n < 2) return;
+    const Vec2 prev = c.points[(index + n - 1) % n].p, next = c.points[(index + 1) % n].p;
+    Vec2 dir = normalized(!is_zero(p.out) ? p.out : (!is_zero(p.in) ? p.in * -1.0f : next - prev));
+    if (is_zero(dir)) dir = {1.0f, 0.0f};
+    // 長さは前後の点までの 1/3 (片方だけあれば、その長さを残す)
+    const float li = !is_zero(p.in) ? text3d::length(p.in) : text3d::length(p.p - prev) / 3.0f;
+    const float lo = !is_zero(p.out) ? text3d::length(p.out) : text3d::length(next - p.p) / 3.0f;
+    p.in = dir * -li;
+    p.out = dir * lo;
+}
+
+void move_path_handle(PathPoint& p, bool out, Vec2 offset) {
+    (out ? p.out : p.in) = offset;
+    if (!p.smooth) return;
+    Vec2& other = out ? p.in : p.out;
+    const Vec2 dir = normalized(offset);
+    if (is_zero(dir)) return;
+    const float l = text3d::length(other);
+    other = dir * -(l > 1e-6f ? l : text3d::length(offset));
+}
+
+bool path_bounds(const ProfilePath& path, Vec2& lo, Vec2& hi) {
+    const text3d::Outline flat = flatten_profile_path(path, 0.25f);
+    lo = {1e30f, 1e30f};
+    hi = {-1e30f, -1e30f};
+    bool any = false;
+    for (const Contour& c : flat.contours) {
+        for (const Vec2& p : c) {
+            lo = {std::min(lo.x, p.x), std::min(lo.y, p.y)};
+            hi = {std::max(hi.x, p.x), std::max(hi.y, p.y)};
+            any = true;
+        }
+    }
+    return any;
 }
 
 }  // namespace scene3d

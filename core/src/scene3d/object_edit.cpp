@@ -90,6 +90,7 @@ const char* profile_kind_label(ProfileKind kind) {
         case ProfileKind::Polygon: return "多角形";
         case ProfileKind::Star: return "星";
         case ProfileKind::Heart: return "ハート";
+        case ProfileKind::Path: return "パス";
     }
     return "押し出し";
 }
@@ -101,6 +102,7 @@ ExtrudeProps default_extrude(ProfileKind kind) {
         case ProfileKind::Rectangle: e.size = {280.0f, 160.0f, 40.0f}; break;
         case ProfileKind::Polygon: e.sides = 6; break;
         case ProfileKind::Heart: e.size = {240.0f, 220.0f, 40.0f}; break;
+        case ProfileKind::Path: e.path = default_profile_path(); break;
         default: break;
     }
     return e;
