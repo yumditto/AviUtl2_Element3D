@@ -3,6 +3,7 @@
 //
 // 図形は自分専用の質感を 1 つ持つ (足す・複製・貼り付けのときに質感も作る)。一覧で質感を変えても、ほかの図形は変わらない。
 // コピーはシーンデータと同じ JSON (1 行) で、オブジェクト・その質感・そのキーだけを入れる (別の 3Dシーンにも貼れる)。
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -21,10 +22,25 @@ const char* shape_kind_label(BasicShapeKind kind);
 // 図形を足す (金の質感付き)。足したオブジェクトの id
 std::string add_shape(Scene& scene, BasicShapeKind kind);
 
+// 押し出しの 2D の形の名前 (一覧・既定の名前。S6-1)
+const char* profile_kind_label(ProfileKind kind);
+// 押し出しの形ごとの初めの値 (大きさ・頂点の数)
+ExtrudeProps default_extrude(ProfileKind kind);
+// 押し出しを足す (前面は金の質感、ほかの面は前面と同じ。小さな丸いベベル付き)。足したオブジェクトの id
+std::string add_extrude(Scene& scene, ProfileKind kind);
+
+// 押し出しの質感の枠 (S6-1): 0 = 前面、1 = ベベル、2 = 側面、3 = 背面、4 + i = 縁取り i。
+// 空の id は「前面と同じ」(背面は側面と同じ。frame.cpp の object_materials)
+inline constexpr int kSlotFront = 0, kSlotBevel = 1, kSlotSide = 2, kSlotBack = 3, kSlotBorder = 4;
+std::string* material_slot(Object& object, int slot);
+// 枠の質感を変える。preset が無ければ「前面と同じ」に戻す (その枠だけが使っていた質感は消す。前面はいつも持つ)。
+// 枠に自分の質感が無ければ作る (名前は「オブジェクトの名前 + 枠の名前」)。色はカラーメタルのときだけ使う (リニア)
+void set_slot_material(Scene& scene, Object& object, int slot, std::optional<text3d::MaterialPreset> preset, Vec3 color);
+
 // ダイアログの文字 (_text) をシーンに追加する (先頭に)。もうあれば何もしない (false)
 bool add_dialog_text(Scene& scene);
 
-// 図形の質感 (その図形専用。無ければ作る)。図形でなければ null
+// 図形・押し出しの前面の質感 (そのオブジェクト専用。無ければ作る)。図形・押し出しでなければ null
 Material* shape_material(Scene& scene, Object& object);
 // 図形の質感の種類を変える (色はカラーメタルのときだけ使う。sRGB ではなくリニア)
 void set_shape_material(Scene& scene, Object& object, text3d::MaterialPreset preset, Vec3 color);

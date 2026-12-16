@@ -278,6 +278,51 @@ TestScene text_anims() {
     return make("text_anims", "文字アニメ: 範囲・波・ばらつき・タイプライターの重ね掛け", frame_of(s, 0.5, &look));
 }
 
+// 8. 押し出し (S6-1): 5 種の形・角の丸め・枠・ベベル・縁取り・面ごとの質感・大きさのキー
+TestScene extrudes() {
+    Scene s = make_default_stage(base_settings());
+    const auto add = [&](ProfileKind kind, Vec3 position, MaterialPreset preset) -> Object& {
+        Object& o = object(s, add_extrude(s, kind));
+        o.transform.position = position;
+        o.transform.rotation = {-15.0f, 25.0f, 0.0f};
+        set_slot_material(s, o, kSlotFront, preset, {1.0f, 1.0f, 1.0f});
+        return o;
+    };
+    // 星: 縁取り 2 本 (銀・金) と、側面だけクロム
+    Object& star = add(ProfileKind::Star, {-380.0f, -160.0f, 0.0f}, MaterialPreset::Gold);
+    star.extrude.corner = 4.0f;
+    for (const float w : {10.0f, 8.0f}) {
+        Border b;
+        b.width = w;
+        b.bevel = 2.0f;
+        star.borders.push_back(b);
+    }
+    set_slot_material(s, star, kSlotSide, MaterialPreset::Chrome, {1.0f, 1.0f, 1.0f});
+    set_slot_material(s, star, kSlotBorder, MaterialPreset::Silver, {1.0f, 1.0f, 1.0f});
+    set_slot_material(s, star, kSlotBorder + 1, MaterialPreset::Gold, {1.0f, 1.0f, 1.0f});
+    // ハート: 大きなベベル・ベベルだけピンクゴールド
+    Object& heart = add(ProfileKind::Heart, {0.0f, -160.0f, 0.0f}, MaterialPreset::RedMetal);
+    heart.bevel.width = 12.0f;
+    heart.bevel.depth = 10.0f;
+    set_slot_material(s, heart, kSlotBevel, MaterialPreset::PinkGold, {1.0f, 1.0f, 1.0f});
+    // 角丸の額縁 (枠)
+    Object& frame = add(ProfileKind::Rectangle, {380.0f, -160.0f, 0.0f}, MaterialPreset::Silver);
+    frame.extrude.corner = 30.0f;
+    frame.extrude.frame = 28.0f;
+    // 6 角形 (大きさのキー: 0.5 秒で 200 → 260)
+    Object& hex = add(ProfileKind::Polygon, {-250.0f, 190.0f, 0.0f}, MaterialPreset::BlueMetal);
+    hex.extrude.corner = 12.0f;
+    s.animation.push_back(Track{hex.id + ".extrude.size", {Key(0.0, {200.0f, 200.0f, 30.0f}), Key(1.0, {320.0f, 320.0f, 90.0f})}});
+    // 楕円のリング (前後のベベル)
+    Object& ring = add(ProfileKind::Ellipse, {250.0f, 190.0f, 0.0f}, MaterialPreset::Copper);
+    ring.extrude.size = {300.0f, 220.0f, 50.0f};
+    ring.extrude.frame = 40.0f;
+    ring.bevel.sides = text3d::BevelSides::Both;
+    ring.bevel.width = 6.0f;
+    ring.bevel.depth = 6.0f;
+    return make("extrudes", "押し出し 5 種: 角の丸め・枠・ベベル・縁取り・面ごとの質感・大きさのキー", frame_of(s, 0.5, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -289,6 +334,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(models(assets_dir));
     v.push_back(camera_fx());
     v.push_back(text_anims());
+    v.push_back(extrudes());
     return v;
 }
 

@@ -18,6 +18,7 @@
 #include <unordered_map>
 
 #include "scene3d/model.hpp"
+#include "scene3d/profile.hpp"
 #include "scene3d/scene.hpp"
 #include "text3d/text_mesh.hpp"
 
@@ -46,6 +47,20 @@ inline constexpr float kDraftCurveTolerance = 1.0f;
 inline constexpr int kDraftMaxBevelSegments = 2;
 
 TextShapeRequest make_text_shape_request(const Object& object, ShapeQuality quality);
+
+// 押し出しのオブジェクト (S6-1) の形を作るのに要る値。これ (key) が同じなら形も同じ
+struct ExtrudeShapeRequest {
+    ProfileParams profile;
+    float curve_tolerance = 0.1f;  // 曲線・角の丸めを折れ線にするときの最大のずれ (px)
+    text3d::TextMeshParams params;  // 押し出し・ベベル・縁取り (文字と同じ部品で作る)
+    std::string key;
+};
+ExtrudeShapeRequest make_extrude_shape_request(const Object& object, ShapeQuality quality);
+// 押し出しの形を作る。2D の形を 1 文字として文字と同じ部品 (build_text_mesh) で押し出すので、ベベル・縁取り・
+// 作り置き (cache: 奥行きだけ変えたときは 2D を作り直さない) も文字と同じ。形の中心 (外接円・外接矩形の中心) が原点
+text3d::TextMesh build_extrude_mesh(const ExtrudeShapeRequest& req, text3d::TextMeshCache* cache = nullptr);
+// 形の本番の鍵 (文字・押し出し。粗い形を作るか決めるのに使う)。それ以外は空
+std::string final_shape_key(const Object& object);
 
 // UTF-8 → コードポイント列 (壊れたバイトは U+FFFD)
 std::u32string utf8_to_utf32(std::string_view s);
@@ -131,6 +146,7 @@ private:
         Slot slots[2];  // [0] Final, [1] Draft (粗い形と本番の形で作り置きを分ける: 交互に作っても無駄にならない)
     };
     std::shared_ptr<const BuiltShape> get_model(const Object& object, ShapeQuality quality);
+    std::shared_ptr<const BuiltShape> get_extrude(const Object& object, ShapeQuality quality);
     ModelFileCache& models() { return shared_ ? shared_->models : local_models_; }
 
     SharedShapeCache* shared_ = nullptr;
@@ -138,11 +154,12 @@ private:
     ModelFileCache local_models_{2};
 };
 
-// 形を持つオブジェクトか (文字・図形・モデル)
+// 形を持つオブジェクトか (文字・図形・モデル・押し出し)
 inline bool has_shape(const Object& o) {
-    return o.type == ObjectType::Text || o.type == ObjectType::Shape || o.type == ObjectType::Model;
+    return o.type == ObjectType::Text || o.type == ObjectType::Shape || o.type == ObjectType::Model ||
+           o.type == ObjectType::Extrude;
 }
-// 粗い形 (ドラッグ中) を作る種類か (文字と SVG のモデル)
+// 粗い形 (ドラッグ中) を作る種類か (文字・押し出し・SVG のモデル)
 bool has_draft_shape(const Object& o);
 
 // 新しい形の版 (全体で一意)

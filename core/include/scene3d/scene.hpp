@@ -30,6 +30,7 @@
 #include "text3d/pbr.hpp"
 #include "scene3d/basic_shape.hpp"
 #include "scene3d/asset_path.hpp"
+#include "scene3d/profile.hpp"
 
 namespace scene3d {
 
@@ -75,8 +76,9 @@ struct Material {
     Vec3 emission{0.0f, 0.0f, 0.0f};
 };
 
-// Shape = 基本図形 (S4-2、basic_shape.hpp)、Light = ライト (S4-5、light.hpp)、Model = 読み込んだモデル (S4-7、model.hpp)
-enum class ObjectType { Empty, Text, Shape, Light, Model };
+// Shape = 基本図形 (S4-2、basic_shape.hpp)、Light = ライト (S4-5、light.hpp)、Model = 読み込んだモデル (S4-7、model.hpp)、
+// Extrude = 2D の形の押し出し (S6-1、profile.hpp)
+enum class ObjectType { Empty, Text, Shape, Light, Model, Extrude };
 
 // ライトの種類 (S4-5)。ポイント = 1 点から全方向、ディレクショナル = 平行な光 (向きだけ)、スポット = 円錐、
 // エリア = 面 (長方形・円) から前へ、環境光 = どこにも同じだけ当たる光 (影の部分の底上げ)
@@ -134,6 +136,19 @@ struct ModelProps {
     // 質感: ファイルの質感の順 (SVG は色の順) → シーンの質感の id。空・無い id は既定の質感
     std::vector<std::string> materials;
 };
+
+// 押し出しの値 (type == Extrude。S6-1)。2D の形 (profile.hpp) を奥行きだけ押し出す。
+// ベベル・縁取り・面ごとの質感は文字と同じ項目 (Object::bevel・borders・border_join・materials) を使う
+struct ExtrudeProps {
+    ProfileKind kind = ProfileKind::Star;
+    Vec3 size{240.0f, 240.0f, 40.0f};  // 幅・高さ・奥行き (多角形・星の幅・高さは外接円)
+    int sides = 5;          // 多角形の辺の数・星の角の数
+    float inner = 45.0f;    // 星の内側の半径 (%)
+    float corner = 0.0f;    // 角の丸め (半径)
+    float frame = 0.0f;     // 枠の太さ。0 なら中まで塗る
+};
+// 2D の形の値 (幅・高さは size.x・size.y)
+ProfileParams profile_params(const ExtrudeProps& e);
 
 struct TextShape {
     std::string string;  // UTF-8
@@ -241,6 +256,8 @@ struct Object {
     LightProps light;
     // type == Model のときだけ使う (SVG のベベルは上の bevel)
     ModelProps model;
+    // type == Extrude のときだけ使う (ベベル・縁取り・面ごとの質感は文字と同じ項目)
+    ExtrudeProps extrude;
     // ライトの影 (ライトでないもの。S4-6)
     ShadowFlags shadow;
 };

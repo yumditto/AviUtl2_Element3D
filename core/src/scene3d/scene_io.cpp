@@ -18,7 +18,8 @@ namespace {
 //---------------------------------------------------------------------
 //	enum の名前 (シーンファイルに書く名前。並びは enum と同じ)
 //---------------------------------------------------------------------
-constexpr std::array<std::string_view, 5> kObjectTypeNames = {"empty", "text", "shape", "light", "model"};
+constexpr std::array<std::string_view, 6> kObjectTypeNames = {"empty", "text", "shape", "light", "model", "extrude"};
+constexpr std::array<std::string_view, kProfileKindCount> kProfileKindNames = {"rectangle", "ellipse", "polygon", "star", "heart"};
 constexpr std::array<std::string_view, kBasicShapeKindCount> kShapeKindNames = {"box", "sphere", "cylinder", "cone", "plane", "torus"};
 constexpr std::array<std::string_view, 3> kAlignNames = {"left", "center", "right"};
 constexpr std::array<std::string_view, 8> kBevelNames = {"flat", "round", "concave", "step", "double", "ogee", "groove", "bead"};
@@ -262,6 +263,16 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         sr.read("rings", o.shape.rings);
         sr.read("roundness", o.shape.roundness);
         sr.read("round_segments", o.shape.round_segments);
+    }
+    if (const json::Value* ev = r.get("extrude")) {
+        Reader er(*ev, r.at("extrude"), w);
+        ExtrudeProps& e = o.extrude;
+        er.read_enum("kind", kProfileKindNames, e.kind);
+        er.read("size", e.size);
+        er.read("sides", e.sides);
+        er.read("inner", e.inner);
+        er.read("corner", e.corner);
+        er.read("frame", e.frame);
     }
     if (const json::Value* mv = r.get("model")) {
         Reader mr(*mv, r.at("model"), w);
@@ -853,16 +864,28 @@ json::Value scene_to_json(const Scene& s) {
             continue;
         }
         v.set("transform", transform_json(o.transform));
-        if (o.type == ObjectType::Text) {
-            json::Value t;
-            t.set("string", o.text.string);
-            t.set("font", o.text.font);
-            t.set("size", o.text.size);
-            t.set("depth", o.text.depth);
-            t.set("letter_spacing", o.text.letter_spacing);
-            t.set("line_spacing", o.text.line_spacing);
-            t.set("align", name_of(kAlignNames, o.text.align));
-            v.set("text", std::move(t));
+        if (o.type == ObjectType::Text || o.type == ObjectType::Extrude) {
+            if (o.type == ObjectType::Text) {
+                json::Value t;
+                t.set("string", o.text.string);
+                t.set("font", o.text.font);
+                t.set("size", o.text.size);
+                t.set("depth", o.text.depth);
+                t.set("letter_spacing", o.text.letter_spacing);
+                t.set("line_spacing", o.text.line_spacing);
+                t.set("align", name_of(kAlignNames, o.text.align));
+                v.set("text", std::move(t));
+            } else {
+                const ExtrudeProps& e = o.extrude;
+                json::Value ev;
+                ev.set("kind", name_of(kProfileKindNames, e.kind));
+                ev.set("size", vec3(e.size));
+                ev.set("sides", e.sides);
+                ev.set("inner", e.inner);
+                ev.set("corner", e.corner);
+                ev.set("frame", e.frame);
+                v.set("extrude", std::move(ev));
+            }
             json::Value b;
             b.set("profile", name_of(kBevelNames, o.bevel.profile));
             b.set("width", o.bevel.width);

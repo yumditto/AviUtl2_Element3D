@@ -87,9 +87,8 @@ void ShapeWorker::run() {
             }
             ShapeQuality quality = ShapeQuality::Final;
             if (req.interacting && has_draft_shape(o)) {
-                const std::string final_key = o.type == ObjectType::Text
-                                                  ? make_text_shape_request(o, ShapeQuality::Final).key
-                                                  : builder_.model_key(o, ShapeQuality::Final);
+                const std::string final_key = o.type == ObjectType::Model ? builder_.model_key(o, ShapeQuality::Final)
+                                                                          : final_shape_key(o);
                 const auto last_final = builder_.last(o.id, ShapeQuality::Final);
                 const bool final_ready =
                     (last_final && last_final->key == final_key) || (shared_ && shared_->find(final_key));

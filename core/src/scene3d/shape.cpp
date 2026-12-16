@@ -35,6 +35,77 @@ void append_bevel(std::string& out, const text3d::BevelParams& b) {
 
 float finite_or(float v, float fallback) { return std::isfinite(v) ? v : fallback; }
 
+text3d::BevelQuality object_bevel_quality(const Object& object, bool draft) {
+    if (draft) return text3d::BevelQuality::Standard;
+    const int v = std::clamp(static_cast<int>(object.bevel.quality), 0, static_cast<int>(text3d::BevelQuality::Count) - 1);
+    return static_cast<text3d::BevelQuality>(v);
+}
+
+// 押し出し・ベベル・縁取りの値 (文字と押し出しで同じ)
+void fill_extrude_params(const Object& object, float depth, text3d::BevelQuality bevel_quality, bool draft,
+                         text3d::TextMeshParams& p) {
+    p.extrude.depth = std::max(finite_or(depth, 0.0f), 0.0f);
+    const float bw = std::max(finite_or(object.bevel.width, 0.0f), 0.0f);
+    const float bd = std::max(finite_or(object.bevel.depth, 0.0f), 0.0f);
+    if (bw > 0.0f && bd > 0.0f && object.bevel.sides != text3d::BevelSides::None) {
+        text3d::BevelParams& b = p.extrude.bevel;
+        b.sides = object.bevel.sides == text3d::BevelSides::Both ? text3d::BevelSides::Both : text3d::BevelSides::Front;
+        b.profile = object.bevel.profile;
+        b.width = bw;
+        b.depth = bd;
+        int segments = object.bevel.segments > 0
+                           ? object.bevel.segments
+                           : text3d::auto_bevel_segments(b.profile, bw, bd, bevel_quality, 4);
+        if (draft) segments = std::min(segments, kDraftMaxBevelSegments);
+        b.segments = std::clamp(segments, 1, text3d::kMaxBevelSegments);
+        b.notch = object.bevel.notch == text3d::BevelNotch::Sharp ? text3d::BevelNotch::Sharp : text3d::BevelNotch::Round;
+    }
+    for (const Border& border : object.borders) {
+        if (static_cast<int>(p.borders.layers.size()) >= text3d::kMaxBorderLayers) break;
+        text3d::BorderLayerParams layer;
+        layer.width = std::max(finite_or(border.width, 0.0f), 0.0f);  // 0 の縁は core が飛ばす (番号は詰めない)
+        layer.step_back = std::max(finite_or(border.step_back, 0.0f), 0.0f);
+        layer.thickness = std::max(finite_or(border.thickness, 0.0f), 0.0f);
+        layer.join = object.border_join;
+        const float bevel = std::max(finite_or(border.bevel, 0.0f), 0.0f);
+        if (bevel > 0.0f) {
+            // 縁のベベルの段数は精度から自動 (階段は 2 段)。3Dtext と同じ
+            int segments = text3d::auto_bevel_segments(border.bevel_profile, bevel, bevel, bevel_quality, 2);
+            if (draft) segments = std::min(segments, kDraftMaxBevelSegments);
+            layer.bevel = {text3d::BevelSides::Front, border.bevel_profile, bevel, bevel,
+                           std::clamp(segments, 1, text3d::kMaxBevelSegments),
+                           object.bevel.notch == text3d::BevelNotch::Sharp ? text3d::BevelNotch::Sharp
+                                                                           : text3d::BevelNotch::Round};
+        }
+        if (text3d::side_steps_active(border.steps)) {
+            layer.steps = border.steps;
+            layer.steps.count = std::clamp(border.steps.count, 0, text3d::kMaxSideGrooves);
+        }
+        p.borders.layers.push_back(layer);
+    }
+}
+
+void append_extrude_key(std::string& k, const text3d::TextMeshParams& p) {
+    append_float(k, p.extrude.depth);
+    append_float(k, p.extrude.smooth_angle_deg);
+    append_bevel(k, p.extrude.bevel);
+    append_float(k, p.borders.smooth_angle_deg);
+    for (const text3d::BorderLayerParams& b : p.borders.layers) {
+        k += "B";
+        append_float(k, b.width);
+        append_float(k, b.thickness);
+        append_float(k, b.step_back);
+        append_int(k, static_cast<int>(b.join));
+        append_bevel(k, b.bevel);
+        if (text3d::side_steps_active(b.steps)) {
+            k += "S";
+            append_int(k, b.steps.count);
+            append_float(k, b.steps.width);
+            append_float(k, b.steps.height);
+        }
+    }
+}
+
 }  // namespace
 
 std::u32string utf8_to_utf32(std::string_view s) {
@@ -110,45 +181,7 @@ TextShapeRequest make_text_shape_request(const Object& object, ShapeQuality qual
     p.layout.align = object.text.align;
     p.layout.letter_spacing = finite_or(object.text.letter_spacing, 0.0f);
     p.layout.line_spacing = finite_or(object.text.line_spacing, 0.0f);
-    p.extrude.depth = std::max(finite_or(object.text.depth, 0.0f), 0.0f);
-    const float bw = std::max(finite_or(object.bevel.width, 0.0f), 0.0f);
-    const float bd = std::max(finite_or(object.bevel.depth, 0.0f), 0.0f);
-    if (bw > 0.0f && bd > 0.0f && object.bevel.sides != text3d::BevelSides::None) {
-        text3d::BevelParams& b = p.extrude.bevel;
-        b.sides = object.bevel.sides == text3d::BevelSides::Both ? text3d::BevelSides::Both : text3d::BevelSides::Front;
-        b.profile = object.bevel.profile;
-        b.width = bw;
-        b.depth = bd;
-        int segments = object.bevel.segments > 0
-                           ? object.bevel.segments
-                           : text3d::auto_bevel_segments(b.profile, bw, bd, bevel_quality, 4);
-        if (draft) segments = std::min(segments, kDraftMaxBevelSegments);
-        b.segments = std::clamp(segments, 1, text3d::kMaxBevelSegments);
-        b.notch = object.bevel.notch == text3d::BevelNotch::Sharp ? text3d::BevelNotch::Sharp : text3d::BevelNotch::Round;
-    }
-    for (const Border& border : object.borders) {
-        if (static_cast<int>(p.borders.layers.size()) >= text3d::kMaxBorderLayers) break;
-        text3d::BorderLayerParams layer;
-        layer.width = std::max(finite_or(border.width, 0.0f), 0.0f);  // 0 の縁は core が飛ばす (番号は詰めない)
-        layer.step_back = std::max(finite_or(border.step_back, 0.0f), 0.0f);
-        layer.thickness = std::max(finite_or(border.thickness, 0.0f), 0.0f);
-        layer.join = object.border_join;
-        const float bevel = std::max(finite_or(border.bevel, 0.0f), 0.0f);
-        if (bevel > 0.0f) {
-            // 縁のベベルの段数は精度から自動 (階段は 2 段)。3Dtext と同じ
-            int segments = text3d::auto_bevel_segments(border.bevel_profile, bevel, bevel, bevel_quality, 2);
-            if (draft) segments = std::min(segments, kDraftMaxBevelSegments);
-            layer.bevel = {text3d::BevelSides::Front, border.bevel_profile, bevel, bevel,
-                           std::clamp(segments, 1, text3d::kMaxBevelSegments),
-                           object.bevel.notch == text3d::BevelNotch::Sharp ? text3d::BevelNotch::Sharp
-                                                                           : text3d::BevelNotch::Round};
-        }
-        if (text3d::side_steps_active(border.steps)) {
-            layer.steps = border.steps;
-            layer.steps.count = std::clamp(border.steps.count, 0, text3d::kMaxSideGrooves);
-        }
-        p.borders.layers.push_back(layer);
-    }
+    fill_extrude_params(object, object.text.depth, bevel_quality, draft, p);
 
     // 文字アニメで単位が「全体」以外なら、縁取りも文字と一緒に動くよう文字ごとに作る (3Dtext と同じ)
     p.borders_per_glyph = text_anim_per_glyph(object.effects.anim);
@@ -162,29 +195,64 @@ TextShapeRequest make_text_shape_request(const Object& object, ShapeQuality qual
     append_int(k, static_cast<int>(p.layout.align));
     append_float(k, p.layout.letter_spacing);
     append_float(k, p.layout.line_spacing);
-    append_float(k, p.extrude.depth);
-    append_float(k, p.extrude.smooth_angle_deg);
-    append_bevel(k, p.extrude.bevel);
-    append_float(k, p.borders.smooth_angle_deg);
-    for (const text3d::BorderLayerParams& b : p.borders.layers) {
-        k += "B";
-        append_float(k, b.width);
-        append_float(k, b.thickness);
-        append_float(k, b.step_back);
-        append_int(k, static_cast<int>(b.join));
-        append_bevel(k, b.bevel);
-        if (text3d::side_steps_active(b.steps)) {
-            k += "S";
-            append_int(k, b.steps.count);
-            append_float(k, b.steps.width);
-            append_float(k, b.steps.height);
-        }
-    }
+    append_extrude_key(k, p);
     append_int(k, p.borders_per_glyph ? 1 : 0);
     k += object.text.font;
     k += '\x1f';
     k += object.text.string;
     return r;
+}
+
+ExtrudeShapeRequest make_extrude_shape_request(const Object& object, ShapeQuality quality) {
+    const bool draft = quality == ShapeQuality::Draft;
+    const text3d::BevelQuality bevel_quality = object_bevel_quality(object, draft);
+    ExtrudeShapeRequest r;
+    r.profile = profile_params(object.extrude);
+    r.curve_tolerance = draft ? kDraftCurveTolerance : text3d::bevel_quality_curve_tolerance(bevel_quality);
+    fill_extrude_params(object, object.extrude.size.z, bevel_quality, draft, r.params);
+    std::string& k = r.key;
+    k.reserve(256);
+    k += draft ? "XD|" : "XF|";
+    append_profile_key(k, r.profile);
+    append_float(k, r.curve_tolerance);
+    append_extrude_key(k, r.params);
+    return r;
+}
+
+namespace {
+
+// 2D の形を 1 文字の字形として渡す (形の中心が原点に来るよう、文字の並べ方の外接矩形を原点で対称にする)
+class ProfileGlyphSource final : public text3d::GlyphSource {
+public:
+    explicit ProfileGlyphSource(text3d::Outline outline) {
+        const text3d::Vec2 half = profile_half_extent(outline);
+        for (text3d::Contour& c : outline.contours) {
+            for (text3d::Vec2& p : c) p.x += half.x;  // 原点 = ベースラインの左端
+        }
+        data_.outline = std::move(outline);
+        data_.advance = half.x * 2.0f;
+        metrics_.ascent = half.y;
+        metrics_.descent = half.y;
+    }
+    text3d::FontMetrics metrics() override { return metrics_; }
+    const text3d::GlyphData& glyph(char32_t) override { return data_; }
+
+private:
+    text3d::GlyphData data_;
+    text3d::FontMetrics metrics_;
+};
+
+}  // namespace
+
+text3d::TextMesh build_extrude_mesh(const ExtrudeShapeRequest& req, text3d::TextMeshCache* cache) {
+    ProfileGlyphSource source(build_profile_outline(req.profile, req.curve_tolerance));
+    return text3d::build_text_mesh(U"A", source, req.params, cache);
+}
+
+std::string final_shape_key(const Object& object) {
+    if (object.type == ObjectType::Text) return make_text_shape_request(object, ShapeQuality::Final).key;
+    if (object.type == ObjectType::Extrude) return make_extrude_shape_request(object, ShapeQuality::Final).key;
+    return {};
 }
 
 std::u32string display_text(std::string_view utf8) { return text3d::parse_control_tags(utf8_to_utf32(utf8)).text; }
@@ -256,6 +324,7 @@ std::shared_ptr<const BuiltShape> ShapeBuilder::get(const Object& object, ShapeQ
         return slot.shape;
     }
     if (object.type == ObjectType::Model) return get_model(object, quality);
+    if (object.type == ObjectType::Extrude) return get_extrude(object, quality);
     if (object.type != ObjectType::Text) return nullptr;
     Slot& slot = entries_[object.id].slots[quality == ShapeQuality::Draft ? 1 : 0];
     TextShapeRequest req = make_text_shape_request(object, quality);
@@ -318,8 +387,36 @@ std::shared_ptr<const BuiltShape> ShapeBuilder::get(const Object& object, ShapeQ
     return slot.shape;
 }
 
+std::shared_ptr<const BuiltShape> ShapeBuilder::get_extrude(const Object& object, ShapeQuality quality) {
+    Slot& slot = entries_[object.id].slots[quality == ShapeQuality::Draft ? 1 : 0];
+    ExtrudeShapeRequest req = make_extrude_shape_request(object, quality);
+    if (slot.shape && slot.key == req.key) return slot.shape;
+    if (shared_ && quality == ShapeQuality::Final) {
+        if (auto hit = shared_->find(req.key)) {
+            ++shared_hits;
+            slot.key = std::move(req.key);
+            slot.shape = hit;
+            return slot.shape;
+        }
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    auto shape = std::make_shared<BuiltShape>();
+    shape->key = req.key;
+    shape->quality = quality;
+    shape->version = next_shape_version();
+    shape->mesh = std::make_shared<text3d::TextMesh>(build_extrude_mesh(req, &slot.cache));
+    shape->ok = !shape->mesh->empty();
+    if (!shape->ok) shape->error = "形を作れません";
+    shape->build_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    ++built;
+    slot.key = std::move(req.key);
+    slot.shape = std::move(shape);
+    if (shared_ && quality == ShapeQuality::Final && slot.shape->ok) shared_->put(slot.shape);
+    return slot.shape;
+}
+
 bool has_draft_shape(const Object& o) {
-    return o.type == ObjectType::Text ||
+    return o.type == ObjectType::Text || o.type == ObjectType::Extrude ||
            (o.type == ObjectType::Model && model_format_of(o.model.file.path) == ModelFormat::Svg);
 }
 

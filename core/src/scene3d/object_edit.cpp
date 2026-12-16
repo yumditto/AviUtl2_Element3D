@@ -83,6 +83,97 @@ std::string add_shape(Scene& scene, BasicShapeKind kind) {
     return added.id;
 }
 
+const char* profile_kind_label(ProfileKind kind) {
+    switch (kind) {
+        case ProfileKind::Rectangle: return "長方形";
+        case ProfileKind::Ellipse: return "楕円";
+        case ProfileKind::Polygon: return "多角形";
+        case ProfileKind::Star: return "星";
+        case ProfileKind::Heart: return "ハート";
+    }
+    return "押し出し";
+}
+
+ExtrudeProps default_extrude(ProfileKind kind) {
+    ExtrudeProps e;
+    e.kind = kind;
+    switch (kind) {
+        case ProfileKind::Rectangle: e.size = {280.0f, 160.0f, 40.0f}; break;
+        case ProfileKind::Polygon: e.sides = 6; break;
+        case ProfileKind::Heart: e.size = {240.0f, 220.0f, 40.0f}; break;
+        default: break;
+    }
+    return e;
+}
+
+std::string add_extrude(Scene& scene, ProfileKind kind) {
+    Object o;
+    o.id = make_unique_id(scene, "o");
+    o.type = ObjectType::Extrude;
+    o.name = profile_kind_label(kind);
+    o.extrude = default_extrude(kind);
+    o.bevel.profile = text3d::BevelProfile::Round;
+    o.bevel.sides = text3d::BevelSides::Front;
+    o.bevel.width = 4.0f;
+    o.bevel.depth = 4.0f;
+    scene.objects.push_back(std::move(o));
+    Object& added = scene.objects.back();
+    shape_material(scene, added);
+    return added.id;
+}
+
+std::string* material_slot(Object& object, int slot) {
+    switch (slot) {
+        case kSlotFront: return &object.materials.front;
+        case kSlotBevel: return &object.materials.bevel;
+        case kSlotSide: return &object.materials.side;
+        case kSlotBack: return &object.materials.back;
+        default: break;
+    }
+    const int border = slot - kSlotBorder;
+    if (border < 0 || border >= static_cast<int>(object.borders.size())) return nullptr;
+    return &object.borders[static_cast<std::size_t>(border)].material;
+}
+
+void set_slot_material(Scene& scene, Object& object, int slot, std::optional<text3d::MaterialPreset> preset, Vec3 color) {
+    if (slot == kSlotFront) {
+        if (preset) set_shape_material(scene, object, *preset, color);
+        return;
+    }
+    std::string* id = material_slot(object, slot);
+    if (!id) return;
+    if (!preset) {
+        const std::string old = *id;
+        id->clear();
+        // ほかが使っていなければ消す (そのキーも)
+        const bool used = old.empty() || std::any_of(scene.objects.begin(), scene.objects.end(), [&](const Object& o) {
+            const std::vector<std::string> r = material_refs(o);
+            return std::find(r.begin(), r.end(), old) != r.end();
+        });
+        if (!used && old.rfind("_", 0) != 0) {
+            std::erase_if(scene.materials, [&](const Material& m) { return m.id == old; });
+            std::erase_if(scene.animation, [&](const Track& t) { return owner_of(t.target) == old; });
+            for (Control& c : scene.controls) {
+                std::erase_if(c.bindings, [&](const ControlBinding& b) { return owner_of(b.target) == old; });
+            }
+        }
+        return;
+    }
+    const Vec3 tint = *preset == text3d::MaterialPreset::ColorMetal ? color : Vec3{1.0f, 1.0f, 1.0f};
+    if (Material* m = find_material_mut(scene, *id)) {
+        Material n = make_preset_material(m->id, *preset, 1.0f, tint);
+        n.name = m->name;
+        *m = std::move(n);
+        return;
+    }
+    static const char* const kSlotNames[] = {"前面", "ベベル", "側面", "背面"};
+    Material m = make_preset_material(make_unique_id(scene, "m"), *preset, 1.0f, tint);
+    m.name = object.name + " " +
+             (slot < kSlotBorder ? std::string(kSlotNames[slot]) : "縁取り" + std::to_string(slot - kSlotBorder + 1));
+    *id = m.id;
+    scene.materials.push_back(std::move(m));
+}
+
 bool add_dialog_text(Scene& scene) {
     if (find_object(scene, kTextObjectId)) return false;
     Object text;
@@ -94,7 +185,7 @@ bool add_dialog_text(Scene& scene) {
 }
 
 Material* shape_material(Scene& scene, Object& object) {
-    if (object.type != ObjectType::Shape) return nullptr;
+    if (object.type != ObjectType::Shape && object.type != ObjectType::Extrude) return nullptr;
     if (Material* m = find_material_mut(scene, object.materials.front)) return m;
     Material m = make_preset_material(make_unique_id(scene, "m"), text3d::MaterialPreset::Gold, 1.0f, {1.0f, 1.0f, 1.0f});
     m.name = object.name;
