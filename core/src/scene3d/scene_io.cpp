@@ -32,7 +32,10 @@ constexpr std::array<std::string_view, 3> kJoinNames = {"round", "miter", "squar
 constexpr std::array<std::string_view, kLightTypeCount> kLightNames = {"directional", "point", "spot", "area", "ambient"};
 constexpr std::array<std::string_view, kLightFalloffCount> kFalloffNames = {"none", "smooth", "inverseSquare"};
 constexpr std::array<std::string_view, 2> kAreaShapeNames = {"rectangle", "disc"};
-constexpr std::array<std::string_view, 4> kTextAnimKindNames = {"entrance", "delay", "arc", "wiggle"};
+constexpr std::array<std::string_view, kTextAnimKindCount> kTextAnimKindNames = {"entrance", "delay",   "arc",   "wiggle",
+                                                                                "wave",     "scatter", "range", "typewriter"};
+constexpr std::array<std::string_view, text3d::kRangeShapeCount> kRangeShapeNames = {"square",   "rampUp", "rampDown",
+                                                                                     "triangle", "round",  "smooth"};
 constexpr std::array<std::string_view, 5> kAnimUnitNames = {"characters", "charactersExcludingSpaces", "words", "lines",
                                                              "whole"};
 constexpr std::array<std::string_view, 5> kAnimOrderNames = {"forward", "reverse", "random", "centerOut", "outsideIn"};
@@ -439,6 +442,14 @@ TextAnimator read_text_animator(const json::Value& v, const std::string& path, s
     r.read("wiggle_speed", a.wiggle_speed);
     r.read("wiggle_correlation", a.wiggle_correlation);
     r.read("wiggle_scale", a.wiggle_scale);
+    r.read("wave_length", a.wave_length);
+    r.read("scatter_opacity", a.scatter_opacity);
+    r.read("range_start", a.range_start);
+    r.read("range_end", a.range_end);
+    r.read("range_offset", a.range_offset);
+    r.read_enum("range_shape", kRangeShapeNames, a.range_shape);
+    r.read("type_speed", a.type_speed);
+    r.read("type_fade", a.type_fade);
     r.read("position", a.position);
     r.read("rotation", a.rotation);
     r.read("scale", a.scale);
@@ -1062,6 +1073,23 @@ json::Value scene_to_json(const Scene& s) {
                 v.set("wiggle_speed", a.wiggle_speed);
                 v.set("wiggle_correlation", a.wiggle_correlation);
                 v.set("wiggle_scale", a.wiggle_scale);
+            } else if (a.kind == TextAnimKind::Wave) {
+                v.set("wiggle_speed", a.wiggle_speed);
+                v.set("wave_length", a.wave_length);
+                v.set("wiggle_scale", a.wiggle_scale);
+            } else if (a.kind == TextAnimKind::Scatter) {
+                v.set("wiggle_scale", a.wiggle_scale);
+                v.set("scatter_opacity", a.scatter_opacity);
+            } else if (a.kind == TextAnimKind::Range) {
+                v.set("range_start", a.range_start);
+                v.set("range_end", a.range_end);
+                v.set("range_offset", a.range_offset);
+                v.set("range_shape", name_of(kRangeShapeNames, a.range_shape));
+            } else if (a.kind == TextAnimKind::Typewriter) {
+                v.set("direction", name_of(kAnimDirectionNames, a.direction));
+                v.set("start", a.start);
+                v.set("type_speed", a.type_speed);
+                v.set("type_fade", a.type_fade);
             } else {
                 v.set("delay", a.delay);
             }

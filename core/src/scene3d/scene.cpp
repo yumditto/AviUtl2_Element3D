@@ -52,6 +52,8 @@ bool text_anim_at_rest(const TextAnimation& a) {
     for (const TextAnimLayer& l : a.layers) {
         if (l.arc) {
             if (!text3d::arc_at_rest(l.arc_params)) return false;
+        } else if (l.range) {
+            if (!text3d::range_at_rest(l.range_params)) return false;
         } else if (l.delay) {
             for (const text3d::AnimTransform& t : l.by_rank) {
                 if (!transform_is_rest(t)) return false;
@@ -66,7 +68,9 @@ bool text_anim_at_rest(const TextAnimation& a) {
 bool text_anim_per_glyph(const TextAnimation& a) {
     if (a.enabled && a.params.unit != text3d::AnimUnit::Whole) return true;
     for (const TextAnimLayer& l : a.layers) {
-        if (l.arc || (l.delay ? l.delay_params.unit : l.params.unit) != text3d::AnimUnit::Whole) return true;
+        if (l.arc) return true;
+        const text3d::AnimUnit unit = l.range ? l.range_params.unit : l.delay ? l.delay_params.unit : l.params.unit;
+        if (unit != text3d::AnimUnit::Whole) return true;
     }
     return false;
 }
@@ -87,6 +91,23 @@ TextAnimator make_text_animator(TextAnimKind kind, std::string id) {
         a.unit = text3d::AnimUnit::Characters;
         a.position = {6.0f, 6.0f, 0.0f};
         a.rotation = {0.0f, 0.0f, 8.0f};
+    } else if (kind == TextAnimKind::Wave) {
+        a.name = "波";
+        a.unit = text3d::AnimUnit::Characters;
+        a.wiggle_speed = 1.0f;
+        a.position = {0.0f, 24.0f, 0.0f};
+    } else if (kind == TextAnimKind::Scatter) {
+        a.name = "ばらつき";
+        a.unit = text3d::AnimUnit::Characters;
+        a.position = {80.0f, 60.0f, 0.0f};
+        a.rotation = {0.0f, 0.0f, 20.0f};
+    } else if (kind == TextAnimKind::Range) {
+        a.name = "範囲";
+        a.range_end = 30.0f;
+        a.position = {0.0f, -40.0f, 0.0f};
+        a.scale = 130.0f;
+    } else if (kind == TextAnimKind::Typewriter) {
+        a.name = "タイプライター";
     } else {
         a.name = "ディレイ";
     }

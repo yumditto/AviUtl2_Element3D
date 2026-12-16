@@ -679,6 +679,292 @@ TEST_CASE("エディタの文字アニメ: ゆらぎ") {
     CHECK(text_anim_at_rest(layer_at(s_still, 0.4)));
 }
 
+namespace {
+// 文字アニメ 1 つだけのシーンを、時刻 time で決めた文字の TextAnimation
+TextAnimation anim_layer_at(const TextAnimator& a, const char* text, double time) {
+    Scene s;
+    s.text_animators.push_back(a);
+    TextLook look;
+    look.text.string = text;
+    Scene shown = compose_text_scene(with_text(evaluate(s, time)), look);
+    apply_text_animators(s, time, shown);
+    for (const Object& o : shown.objects) {
+        if (o.type == ObjectType::Text) return o.effects.anim;
+    }
+    return TextAnimation{};
+}
+bool has_property(const Scene& s, const std::string& name) {
+    const std::vector<std::string> props = list_properties(s);
+    return std::find(props.begin(), props.end(), name) != props.end();
+}
+}  // namespace
+
+TEST_CASE("エディタの文字アニメ: 波") {
+    TextAnimator a = make_text_animator(TextAnimKind::Wave, "textanim1");
+    a.position = {0.0f, 10.0f, 0.0f};
+    a.rotation = {0.0f, 0.0f, 0.0f};
+    a.wiggle_speed = 1.0f;
+    a.wave_length = 4.0f;
+    // 揺れ幅の中に収まり、波長 4 の単位ごとに同じ揺れ (sin)。順番 1 つ分 = 1/4 周期遅れる
+    const std::vector<text3d::AnimTransform> t = wave_transforms(a, 6, 0.25);
+    REQUIRE(t.size() == 6);
+    CHECK(t[0].position.y == doctest::Approx(10.0f));            // sin(π/2)
+    CHECK(t[1].position.y == doctest::Approx(0.0f).epsilon(1e-4));  // sin(0)
+    CHECK(t[2].position.y == doctest::Approx(-10.0f));
+    CHECK(t[4].position.y == doctest::Approx(t[0].position.y));
+    for (const auto& tr : t) {
+        CHECK(tr.position.x == 0.0f);
+        CHECK(tr.scale.x == 1.0f);
+    }
+    // 時間が 1 周期進むと同じ形
+    const std::vector<text3d::AnimTransform> t1 = wave_transforms(a, 6, 1.25);
+    for (std::size_t i = 0; i < t.size(); ++i) CHECK(t1[i].position.y == doctest::Approx(t[i].position.y).epsilon(1e-4));
+    // 波長 0 なら全部同じ揺れ
+    a.wave_length = 0.0f;
+    const std::vector<text3d::AnimTransform> same = wave_transforms(a, 3, 0.1);
+    CHECK(same[1].position.y == doctest::Approx(same[0].position.y));
+    CHECK(same[2].position.y == doctest::Approx(same[0].position.y));
+    // 拡大率の揺れ幅
+    a.position = {};
+    a.wiggle_scale = 20.0f;
+    CHECK(wave_transforms(a, 1, 0.25)[0].scale.x == doctest::Approx(1.2f));
+
+    // シーン: 保存して読み戻せて、波長などにキーを打てる。順番が効く層になる
+    a = make_text_animator(TextAnimKind::Wave, "textanim1");
+    a.wave_length = 5.5f;
+    a.order = text3d::AnimOrder::Reverse;
+    Scene s;
+    s.text_animators.push_back(a);
+    Scene back;
+    const LoadResult lr = parse_scene(write_scene(s), back);
+    REQUIRE(lr.ok);
+    CHECK(lr.warnings.empty());
+    REQUIRE(back.text_animators.size() == 1);
+    CHECK(back.text_animators[0].kind == TextAnimKind::Wave);
+    CHECK(back.text_animators[0].wave_length == doctest::Approx(5.5f));
+    CHECK(back.text_animators[0].order == text3d::AnimOrder::Reverse);
+    CHECK(has_property(s, "textanim1.wave_length"));
+    CHECK(has_property(s, "textanim1.wiggle_speed"));
+    CHECK_FALSE(has_property(s, "textanim1.opacity"));
+    const TextAnimation an = anim_layer_at(a, "ABCDE", 0.3);
+    REQUIRE(an.layers.size() == 1);
+    CHECK(an.layers[0].delay);
+    CHECK(an.layers[0].delay_params.order == text3d::AnimOrder::Reverse);
+    CHECK_FALSE(text_anim_at_rest(an));
+}
+
+TEST_CASE("エディタの文字アニメ: ばらつき") {
+    TextAnimator a = make_text_animator(TextAnimKind::Scatter, "textanim1");
+    a.position = {50.0f, 0.0f, 0.0f};
+    a.rotation = {};
+    a.scatter_opacity = 60.0f;
+    // 幅の中に収まり、単位ごとに違い、時間で変わらない。不透明度は 40〜100%
+    const std::vector<text3d::AnimTransform> t = scatter_transforms(a, 8);
+    REQUIRE(t.size() == 8);
+    for (const auto& tr : t) {
+        CHECK(std::abs(tr.position.x) <= 50.0f);
+        CHECK(tr.position.y == 0.0f);
+        CHECK(tr.rotation_deg.z == 0.0f);
+        CHECK(tr.opacity >= 0.4f - 1e-5f);
+        CHECK(tr.opacity <= 1.0f + 1e-5f);
+    }
+    CHECK(t[0].position.x != t[1].position.x);
+    CHECK(scatter_transforms(a, 8)[3].position.x == t[3].position.x);
+    a.seed = 7;  // 乱数を変えると変わる
+    CHECK(scatter_transforms(a, 8)[3].position.x != t[3].position.x);
+    // 幅 0 なら動かない
+    TextAnimator still = make_text_animator(TextAnimKind::Scatter, "textanim1");
+    still.position = {};
+    still.rotation = {};
+    CHECK(text_anim_at_rest(anim_layer_at(still, "ABC", 0.0)));
+    CHECK_FALSE(text_anim_at_rest(anim_layer_at(a, "ABC", 0.0)));
+
+    Scene s;
+    a.wiggle_scale = 15.0f;
+    s.text_animators.push_back(a);
+    Scene back;
+    const LoadResult lr = parse_scene(write_scene(s), back);
+    REQUIRE(lr.ok);
+    CHECK(lr.warnings.empty());
+    REQUIRE(back.text_animators.size() == 1);
+    CHECK(back.text_animators[0].kind == TextAnimKind::Scatter);
+    CHECK(back.text_animators[0].scatter_opacity == doctest::Approx(60.0f));
+    CHECK(back.text_animators[0].wiggle_scale == doctest::Approx(15.0f));
+    CHECK(has_property(s, "textanim1.scatter_opacity"));
+    CHECK(has_property(s, "textanim1.position"));
+}
+
+TEST_CASE("エディタの文字アニメ: 範囲") {
+    text3d::RangeSelector r;
+    r.start = 0.0f;
+    r.end = 0.5f;
+    // 四角: 範囲の中は 1、外は 0、端の単位は重なっている割合
+    CHECK(text3d::range_unit_weight(0, 4, r) == doctest::Approx(1.0f));
+    CHECK(text3d::range_unit_weight(1, 4, r) == doctest::Approx(1.0f));
+    CHECK(text3d::range_unit_weight(2, 4, r) == doctest::Approx(0.0f));
+    r.end = 0.375f;
+    CHECK(text3d::range_unit_weight(1, 4, r) == doctest::Approx(0.5f));
+    // オフセットで一緒にずれる。外へ出た所は選ばれない
+    r.end = 0.25f;
+    r.offset = 0.5f;
+    CHECK(text3d::range_unit_weight(0, 4, r) == doctest::Approx(0.0f));
+    CHECK(text3d::range_unit_weight(2, 4, r) == doctest::Approx(1.0f));
+    r.offset = 1.0f;
+    r.transform.position = {0.0f, 10.0f, 0.0f};
+    CHECK(text3d::range_at_rest(r));
+    r.offset = 0.0f;
+    CHECK_FALSE(text3d::range_at_rest(r));
+    // 上り・下り・三角・なめらか
+    r.start = 0.0f;
+    r.end = 1.0f;
+    r.shape = text3d::RangeShape::RampUp;
+    CHECK(text3d::range_unit_weight(0, 4, r) == doctest::Approx(0.125f));
+    CHECK(text3d::range_unit_weight(3, 4, r) == doctest::Approx(0.875f));
+    r.shape = text3d::RangeShape::RampDown;
+    CHECK(text3d::range_unit_weight(0, 4, r) == doctest::Approx(0.875f));
+    r.shape = text3d::RangeShape::Triangle;
+    CHECK(text3d::range_unit_weight(0, 2, r) == doctest::Approx(0.5f));
+    CHECK(text3d::range_unit_weight(1, 2, r) == doctest::Approx(0.5f));
+    r.shape = text3d::RangeShape::Smooth;
+    CHECK(text3d::range_unit_weight(1, 3, r) == doctest::Approx(1.0f));
+    CHECK(text3d::range_unit_weight(0, 3, r) == doctest::Approx(0.25f));
+    r.shape = text3d::RangeShape::Round;
+    CHECK(text3d::range_unit_weight(1, 3, r) == doctest::Approx(1.0f));
+    // 上りは終わりより後ろが 1
+    r.shape = text3d::RangeShape::RampUp;
+    r.end = 0.5f;
+    CHECK(text3d::range_unit_weight(3, 4, r) == doctest::Approx(1.0f));
+    // 重みの分だけかけた変形 = make_glyph_pose の重み
+    text3d::AnimTransform tr;
+    tr.position = {4.0f, 0.0f, 0.0f};
+    tr.scale = {3.0f, 3.0f, 3.0f};
+    tr.opacity = 0.0f;
+    const text3d::AnimTransform half = text3d::weighted_transform(tr, 0.5f);
+    CHECK(half.position.x == doctest::Approx(2.0f));
+    CHECK(half.scale.x == doctest::Approx(2.0f));
+    CHECK(half.opacity == doctest::Approx(0.5f));
+
+    // 文字の形にかける: 先頭の 2 文字だけ上へ
+    SquareSource src;
+    text3d::TextMeshParams mp;
+    mp.extrude.depth = 10.0f;
+    const std::u32string u = U"ABCD";
+    const text3d::TextMesh mesh = text3d::build_text_mesh(u, src, mp);
+    REQUIRE(mesh.glyphs.size() == 4);
+    text3d::RangeSelector sel;
+    sel.end = 0.5f;
+    sel.transform.position = {0.0f, -30.0f, 0.0f};
+    const std::vector<text3d::GlyphPose> poses = text3d::range_glyph_poses(mesh, u, sel);
+    REQUIRE(poses.size() == 4);
+    CHECK(poses[0].offset.y == doctest::Approx(-30.0f));
+    CHECK(poses[1].offset.y == doctest::Approx(-30.0f));
+    CHECK(poses[2].offset.y == doctest::Approx(0.0f));
+    sel.order = text3d::AnimOrder::Reverse;  // 末尾から: 後ろの 2 文字
+    const std::vector<text3d::GlyphPose> rev = text3d::range_glyph_poses(mesh, u, sel);
+    CHECK(rev[0].offset.y == doctest::Approx(0.0f));
+    CHECK(rev[3].offset.y == doctest::Approx(-30.0f));
+
+    // シーン: 保存して読み戻せて、始まり・終わり・オフセットにキーを打てる
+    TextAnimator a = make_text_animator(TextAnimKind::Range, "textanim1");
+    a.range_start = 10.0f;
+    a.range_end = 60.0f;
+    a.range_offset = -5.0f;
+    a.range_shape = text3d::RangeShape::RampDown;
+    Scene s;
+    s.text_animators.push_back(a);
+    Scene back;
+    const LoadResult lr = parse_scene(write_scene(s), back);
+    REQUIRE(lr.ok);
+    CHECK(lr.warnings.empty());
+    REQUIRE(back.text_animators.size() == 1);
+    const TextAnimator& b = back.text_animators[0];
+    CHECK(b.kind == TextAnimKind::Range);
+    CHECK(b.range_start == doctest::Approx(10.0f));
+    CHECK(b.range_end == doctest::Approx(60.0f));
+    CHECK(b.range_offset == doctest::Approx(-5.0f));
+    CHECK(b.range_shape == text3d::RangeShape::RampDown);
+    CHECK(has_property(s, "textanim1.range_offset"));
+    CHECK(has_property(s, "textanim1.opacity"));
+    CHECK_FALSE(has_property(s, "textanim1.delay"));
+    const TextAnimation an = anim_layer_at(a, "ABCDE", 0.0);
+    REQUIRE(an.layers.size() == 1);
+    CHECK(an.layers[0].range);
+    CHECK(an.layers[0].range_params.start == doctest::Approx(0.1f));
+    // オフセット・変形・形を変えると見た目の鍵が変わる (作り置きの動かした形を作り直す)
+    TextAnimator moved_a = a;
+    moved_a.range_offset = 40.0f;
+    CHECK(text_anim_key(anim_layer_at(moved_a, "ABCDE", 0.0)) != text_anim_key(an));
+    moved_a = a;
+    moved_a.position.y = 99.0f;
+    CHECK(text_anim_key(anim_layer_at(moved_a, "ABCDE", 0.0)) != text_anim_key(an));
+    moved_a = a;
+    moved_a.range_shape = text3d::RangeShape::Triangle;
+    CHECK(text_anim_key(anim_layer_at(moved_a, "ABCDE", 0.0)) != text_anim_key(an));
+    // キーを打ったオフセットは時間で鍵が変わる
+    Scene keyed;
+    keyed.text_animators.push_back(a);
+    keyed.animation.push_back(Track{"textanim1.range_offset", {Key(0.0, {-30.0f}), Key(1.0, {100.0f})}});
+    const auto keyed_at = [&](double time) {
+        Scene shown = compose_text_scene(with_text(evaluate(keyed, time)), TextLook{});
+        apply_text_animators(keyed, time, shown);
+        for (const Object& o : shown.objects) {
+            if (o.type == ObjectType::Text) return text_anim_key(o.effects.anim);
+        }
+        return std::string{};
+    };
+    CHECK(keyed_at(0.2) != keyed_at(0.6));
+    CHECK(text_anim_per_glyph(an));
+    CHECK_FALSE(text_anim_at_rest(an));
+    const text3d::AnimatedTextMesh moved = animate_text(mesh, u, an);
+    CHECK(moved.triangles.size() == text3d::concat_triangles(mesh).size());
+}
+
+TEST_CASE("エディタの文字アニメ: タイプライター") {
+    TextAnimator a = make_text_animator(TextAnimKind::Typewriter, "textanim1");
+    a.start = 1.0f;
+    a.type_speed = 10.0f;
+    // 1 秒から 0.1 秒ごとに 1 つずつ出る
+    std::vector<text3d::AnimTransform> t = typewriter_transforms(a, 4, 1.15);
+    CHECK(t[0].opacity == 1.0f);
+    CHECK(t[1].opacity == 1.0f);
+    CHECK(t[2].opacity == 0.0f);
+    CHECK(typewriter_transforms(a, 4, 0.9)[0].opacity == 0.0f);
+    // フェード: 出るまでに 0.1 秒かける
+    a.type_fade = 0.1f;
+    t = typewriter_transforms(a, 4, 1.15);
+    CHECK(t[1].opacity == doctest::Approx(0.5f));
+    // 退場は同じ時刻に消える
+    a.type_fade = 0.0f;
+    a.direction = text3d::AnimDirection::Out;
+    t = typewriter_transforms(a, 4, 1.15);
+    CHECK(t[0].opacity == 0.0f);
+    CHECK(t[2].opacity == 1.0f);
+    // 全部出たら元の形のまま描ける
+    a.direction = text3d::AnimDirection::In;
+    CHECK_FALSE(text_anim_at_rest(anim_layer_at(a, "ABC", 1.05)));
+    CHECK(text_anim_at_rest(anim_layer_at(a, "ABC", 2.0)));
+
+    Scene s;
+    a.type_speed = 7.5f;
+    a.type_fade = 0.2f;
+    a.direction = text3d::AnimDirection::Out;
+    s.text_animators.push_back(a);
+    Scene back;
+    const LoadResult lr = parse_scene(write_scene(s), back);
+    REQUIRE(lr.ok);
+    CHECK(lr.warnings.empty());
+    REQUIRE(back.text_animators.size() == 1);
+    const TextAnimator& b = back.text_animators[0];
+    CHECK(b.kind == TextAnimKind::Typewriter);
+    CHECK(b.type_speed == doctest::Approx(7.5f));
+    CHECK(b.type_fade == doctest::Approx(0.2f));
+    CHECK(b.start == doctest::Approx(1.0f));
+    CHECK(b.direction == text3d::AnimDirection::Out);
+    CHECK(has_property(s, "textanim1.type_speed"));
+    CHECK(has_property(s, "textanim1.start"));
+    CHECK_FALSE(has_property(s, "textanim1.position"));
+}
+
 TEST_CASE("ダイアログの文字: 見た目の鍵は形・質感・配置・効果の違いで変わる") {
     // 本体が描いたときにエディタへ知らせるかを決める鍵。ダイアログで変えた値はどれでも鍵が変わること
     const TextLook look = sample_look();

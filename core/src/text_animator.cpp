@@ -365,8 +365,10 @@ std::vector<GlyphPose> text_glyph_poses(const TextMesh& mesh, std::u32string_vie
     return glyph_poses(mesh, text, params, progress);
 }
 
-std::vector<GlyphPose> ranked_glyph_poses(const TextMesh& mesh, std::u32string_view text, AnimUnit unit, AnimOrder order,
-                                          std::uint32_t seed, const std::function<AnimTransform(int)>& transform_of_rank) {
+namespace {
+// ranked_glyph_poses の中身。transform_of_rank(rank, 単位の数)
+std::vector<GlyphPose> ranked_poses(const TextMesh& mesh, std::u32string_view text, AnimUnit unit, AnimOrder order,
+                                    std::uint32_t seed, const std::function<AnimTransform(int, int)>& transform_of_rank) {
     std::vector<std::size_t> indices;
     indices.reserve(mesh.glyphs.size());
     for (const auto& g : mesh.glyphs) indices.push_back(g.text_index);
@@ -390,12 +392,100 @@ std::vector<GlyphPose> ranked_glyph_poses(const TextMesh& mesh, std::u32string_v
         }
         const auto r = static_cast<std::size_t>(ranks[static_cast<std::size_t>(u)]);
         if (!known[r]) {
-            by_rank[r] = transform_of_rank(static_cast<int>(r));
+            by_rank[r] = transform_of_rank(static_cast<int>(r), count);
             known[r] = true;
         }
         poses.push_back(make_glyph_pose(by_rank[r], 1.0f, center));
     }
     return poses;
+}
+}  // namespace
+
+std::vector<GlyphPose> ranked_glyph_poses(const TextMesh& mesh, std::u32string_view text, AnimUnit unit, AnimOrder order,
+                                          std::uint32_t seed, const std::function<AnimTransform(int)>& transform_of_rank) {
+    if (!transform_of_rank) return ranked_poses(mesh, text, unit, order, seed, {});
+    return ranked_poses(mesh, text, unit, order, seed, [&](int rank, int) { return transform_of_rank(rank); });
+}
+
+AnimTransform weighted_transform(const AnimTransform& tr, float weight) {
+    AnimTransform out;
+    out.pivot = tr.pivot;
+    if (!std::isfinite(weight) || weight == 0.0f) return out;
+    out.position = tr.position * weight;
+    out.rotation_deg = tr.rotation_deg * weight;
+    out.scale = {1.0f + (finite_or(tr.scale.x, 1.0f) - 1.0f) * weight, 1.0f + (finite_or(tr.scale.y, 1.0f) - 1.0f) * weight,
+                 1.0f + (finite_or(tr.scale.z, 1.0f) - 1.0f) * weight};
+    out.opacity = 1.0f + (finite_or(tr.opacity, 1.0f) - 1.0f) * weight;
+    return out;
+}
+
+namespace {
+// 範囲の両端 (offset 込み、小さい順)
+void range_ends(const RangeSelector& r, float& s, float& e) {
+    const float off = finite_or(r.offset, 0.0f);
+    s = finite_or(r.start, 0.0f) + off;
+    e = finite_or(r.end, 1.0f) + off;
+    if (s > e) std::swap(s, e);
+}
+bool transform_is_rest(const AnimTransform& t) {
+    return t.position.x == 0.0f && t.position.y == 0.0f && t.position.z == 0.0f && t.rotation_deg.x == 0.0f &&
+           t.rotation_deg.y == 0.0f && t.rotation_deg.z == 0.0f && t.scale.x == 1.0f && t.scale.y == 1.0f &&
+           t.scale.z == 1.0f && t.opacity >= 1.0f;
+}
+}  // namespace
+
+float range_unit_weight(int rank, int count, const RangeSelector& range) {
+    if (count <= 0 || rank < 0 || rank >= count) return 0.0f;
+    float s = 0.0f, e = 1.0f;
+    range_ends(range, s, e);
+    const float n = static_cast<float>(count);
+    const float a = static_cast<float>(rank) / n;
+    const float b = static_cast<float>(rank + 1) / n;
+    const float c = (a + b) * 0.5f;  // 単位の真ん中
+    const float width = e - s;
+    switch (range.shape) {
+        case RangeShape::Square: {
+            const float overlap = std::min(b, e) - std::max(a, s);
+            return std::clamp(overlap * n, 0.0f, 1.0f);
+        }
+        case RangeShape::RampUp:
+        case RangeShape::RampDown: {
+            float w = 0.0f;
+            if (c >= e) {
+                w = 1.0f;
+            } else if (c > s) {
+                w = (c - s) / width;
+            }
+            return range.shape == RangeShape::RampUp ? w : 1.0f - w;
+        }
+        case RangeShape::Triangle:
+        case RangeShape::Round:
+        case RangeShape::Smooth: {
+            if (width <= 0.0f || c <= s || c >= e) return 0.0f;
+            const float x = (c - s) / width * 2.0f - 1.0f;  // -1〜1
+            if (range.shape == RangeShape::Triangle) return 1.0f - std::abs(x);
+            if (range.shape == RangeShape::Round) return std::sqrt(std::max(1.0f - x * x, 0.0f));
+            return 0.5f + 0.5f * std::cos(x * 3.14159265358979f);
+        }
+    }
+    return 0.0f;
+}
+
+bool range_at_rest(const RangeSelector& range) {
+    if (transform_is_rest(range.transform)) return true;
+    float s = 0.0f, e = 1.0f;
+    range_ends(range, s, e);
+    switch (range.shape) {
+        case RangeShape::RampUp: return s >= 1.0f;     // 全部の単位が始まりより前
+        case RangeShape::RampDown: return e <= 0.0f;   // 全部の単位が終わりより後ろ
+        default: return e <= 0.0f || s >= 1.0f || e <= s;
+    }
+}
+
+std::vector<GlyphPose> range_glyph_poses(const TextMesh& mesh, std::u32string_view text, const RangeSelector& range) {
+    return ranked_poses(mesh, text, range.unit, range.order, range.seed, [&](int rank, int count) {
+        return weighted_transform(range.transform, range_unit_weight(rank, count, range));
+    });
 }
 
 std::vector<GlyphPose> delay_glyph_poses(const TextMesh& mesh, std::u32string_view text, const DelayAnimParams& params,

@@ -182,6 +182,8 @@ struct TextAnimLayer {
     bool delay = false;  // false: 登場・退場 (params と progress)、true: ディレイ (by_rank)
     bool arc = false;    // 弧に並べる (arc_params。delay より優先)
     text3d::ArcParams arc_params;
+    bool range = false;  // 範囲 (range_params。delay より優先)
+    text3d::RangeSelector range_params;
     text3d::TextAnimParams params;
     float progress = 1.0f;
     text3d::DelayAnimParams delay_params;
@@ -410,7 +412,12 @@ enum class TextAnimKind : std::uint8_t {
     Delay = 1,     // ディレイ: キーで作った変形を、1 単位ごとに delay 秒遅らせてかける
     Arc = 2,       // 弧に並べる: 文字を 3 次元の弧 (円) に沿って並べる
     Wiggle = 3,    // ゆらぎ: 文字ごとにばらばらに、なめらかに揺らす (位置・回転・拡大率の揺れ幅にキー)
+    Wave = 4,      // 波: 揺れが単位の順に伝わる (位置・回転・拡大率の揺れ幅、揺れ / 秒、波長)
+    Scatter = 5,   // ばらつき: 単位ごとに決まったランダムなずれ (位置・回転・拡大率・不透明度の幅にキー)
+    Range = 6,     // 範囲: 始まり〜終わりの単位だけに変形をかける (始まり・終わり・オフセットにキー)
+    Typewriter = 7,  // タイプライター: 始まりから 1 秒に type_speed 単位ずつ出す (退場なら消す)
 };
+inline constexpr int kTextAnimKindCount = 8;
 inline constexpr int kMaxTextAnimators = 4;
 
 // 文字アニメ (登場・退場) の動き方の既定 (減速)
@@ -444,7 +451,19 @@ struct TextAnimator {
     // ゆらぎ。揺れ幅は position (位置)・rotation (回転) と wiggle_scale。中心は pivot
     float wiggle_speed = 2.0f;        // 1 秒に揺れる回数
     float wiggle_correlation = 0.0f;  // 文字どうしのそろい具合 (%): 0 = ばらばら、100 = 全部同じ揺れ
-    float wiggle_scale = 0.0f;        // 拡大率の揺れ幅 (%)
+    float wiggle_scale = 0.0f;        // 拡大率の揺れ幅 (%)。波・ばらつきも使う (波は揺れ / 秒も wiggle_speed)
+    // 波
+    float wave_length = 8.0f;  // 1 つの波の長さ (単位の数)。0 なら全部の単位が同じ揺れ
+    // ばらつき
+    float scatter_opacity = 0.0f;  // 不透明度のばらつき (%): 単位ごとに 100% 〜 (100 - この値)% のどれか
+    // 範囲。変形は position・rotation・scale・opacity・pivot (範囲の中の値)
+    float range_start = 0.0f;     // %
+    float range_end = 100.0f;     // %
+    float range_offset = 0.0f;    // % (始まりと終わりを一緒にずらす)
+    text3d::RangeShape range_shape = text3d::RangeShape::Smooth;
+    // タイプライター。始まりは start、向きは direction
+    float type_speed = 12.0f;  // 1 秒に出す単位の数
+    float type_fade = 0.0f;    // 1 単位が出きるまでの時間 (秒)。0 でぱっと出る
     // 変形 (登場・退場: 動き始め/終わりの状態、ディレイ: そのままかける値、ゆらぎ: 位置・回転の揺れ幅)。キーを打てる
     Vec3 position{0.0f, 0.0f, 0.0f};
     Vec3 rotation{0.0f, 0.0f, 0.0f};  // 度

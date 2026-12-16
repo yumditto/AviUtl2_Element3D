@@ -242,6 +242,42 @@ TestScene camera_fx() {
     return t;
 }
 
+// 7. エディタの文字アニメの重ね掛け (S5): 範囲 (なめらか)・波・ばらつき・タイプライター (フェード中の半透明の文字)
+TestScene text_anims() {
+    Scene s = make_default_stage(base_settings());
+    add_dialog_text(s);
+    TextAnimator range = make_text_animator(TextAnimKind::Range, "textanim1");
+    range.range_start = 0.0f;
+    range.range_end = 45.0f;
+    range.position = {0.0f, -60.0f, -80.0f};
+    range.rotation = {0.0f, 0.0f, -10.0f};
+    range.scale = 135.0f;
+    s.text_animators.push_back(range);
+    TextAnimator wave = make_text_animator(TextAnimKind::Wave, "textanim2");
+    wave.position = {0.0f, 30.0f, 0.0f};
+    wave.rotation = {20.0f, 0.0f, 0.0f};
+    wave.wave_length = 5.0f;
+    s.text_animators.push_back(wave);
+    TextAnimator scatter = make_text_animator(TextAnimKind::Scatter, "textanim3");
+    scatter.position = {0.0f, 0.0f, 60.0f};
+    scatter.rotation = {0.0f, 25.0f, 12.0f};
+    s.text_animators.push_back(scatter);
+    TextAnimator type = make_text_animator(TextAnimKind::Typewriter, "textanim4");
+    type.start = 0.0f;
+    type.type_speed = 12.0f;
+    type.type_fade = 0.1f;
+    s.text_animators.push_back(type);
+    TextLook look = text_look("ANIMATE");
+    look.text.size = 200.0f;
+    look.text.depth = 40.0f;
+    look.face_material = MaterialPreset::Silver;
+    look.border_count = 1;
+    look.borders[0].width = 8.0f;
+    look.borders[0].material = MaterialPreset::BlueMetal;
+    // 0.5 秒目: 6 文字目はフェードの途中 (半透明)、7 文字目はまだ出ていない
+    return make("text_anims", "文字アニメ: 範囲・波・ばらつき・タイプライターの重ね掛け", frame_of(s, 0.5, &look));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -252,6 +288,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(shadows());
     v.push_back(models(assets_dir));
     v.push_back(camera_fx());
+    v.push_back(text_anims());
     return v;
 }
 
