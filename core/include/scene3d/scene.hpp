@@ -31,6 +31,7 @@
 #include "scene3d/basic_shape.hpp"
 #include "scene3d/asset_path.hpp"
 #include "scene3d/profile.hpp"
+#include "scene3d/deform.hpp"
 
 namespace scene3d {
 
@@ -287,6 +288,8 @@ struct Object {
     SweepProps sweep;
     // ライトの影 (ライトでないもの。S4-6)
     ShadowFlags shadow;
+    // 変形 (形のあるもの。S6-5、deform.hpp)。上から順に掛ける (kMaxDeformers まで)。ダイアログの文字もシーンデータに持つ
+    std::vector<Deformer> deforms;
 };
 
 struct Camera {

@@ -91,6 +91,61 @@ struct ShadowsConstants {
 };
 static_assert(kMaxShadowSlices == 48, "scene.hlsl の shadow_slices[] の数と合わせる");
 
+// 変形 1 つ (scene.hlsl / shadow.hlsl の Deform)
+struct GpuDeform {
+    float axis[3];
+    std::uint32_t type;
+    float u[3];
+    float lo;
+    float v[3];
+    float hi;
+    float center[3];
+    float base;
+    float length;
+    float amount;
+    float freq;
+    float phase;
+};
+static_assert(sizeof(GpuDeform) == 80);
+static_assert(kMaxMeshDeforms == 4, "scene.hlsl / shadow.hlsl の deforms[] の数と合わせる");
+
+// 変形 (DrawItem) を定数に写す
+void put_deforms(const DrawItem& item, GpuDeform (&out)[kMaxMeshDeforms], std::uint32_t& count, float& eps) {
+    const auto put = [](float* dst, Vec3 v) {
+        dst[0] = v.x;
+        dst[1] = v.y;
+        dst[2] = v.z;
+    };
+    count = static_cast<std::uint32_t>(std::clamp(item.deform_count, 0, kMaxMeshDeforms));
+    eps = item.deform_eps > 0.0f ? item.deform_eps : 1.0f;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const MeshDeform& d = item.deforms[i];
+        GpuDeform& g = out[i];
+        put(g.axis, d.axis);
+        g.type = static_cast<std::uint32_t>(d.type);
+        put(g.u, d.u);
+        g.lo = d.lo;
+        put(g.v, d.v);
+        g.hi = d.hi;
+        put(g.center, d.center);
+        g.base = d.base;
+        g.length = d.length;
+        g.amount = d.amount;
+        g.freq = d.freq;
+        g.phase = d.phase;
+    }
+}
+
+// shadow.hlsl の cbuffer ShadowPass
+struct ShadowPassConstants {
+    float slice_world_view_proj[16];
+    GpuDeform deforms[kMaxMeshDeforms];
+    std::uint32_t deform_count;
+    float deform_eps;
+    float pad[2];
+};
+static_assert(sizeof(ShadowPassConstants) == 64 + 80 * kMaxMeshDeforms + 16);
+
 struct SceneConstants {
     float world_view_proj[16];
     float world[16];
@@ -148,6 +203,11 @@ struct SceneConstants {
     GpuMaterial letter_mats[kMaxLetterMaterials * 4];
     std::uint32_t letter_flags[4];
     std::uint32_t letter_ids[kMaxLetterMaterialLetters / 8];
+    // 変形 (S6-5)
+    GpuDeform deforms[kMaxMeshDeforms];
+    std::uint32_t deform_count;
+    float deform_eps;
+    float deform_pad[2];
 };
 static_assert(kMeshMaterialSlots == 36, "scene.hlsl の materials[] の数と合わせる");
 static_assert(kMaxSurfacePatterns == 4, "scene.hlsl の patterns[] の数と合わせる");
@@ -155,10 +215,11 @@ static_assert(kMaxGradientStops == 8, "scene.hlsl の grad_stops[] の数と合�
 static_assert(kMaxSceneLights == 32, "scene.hlsl の lights[] の数と合わせる");
 static_assert(sizeof(SceneConstants) == 176 + 96 * kMaxSceneLights + 48 * kMeshMaterialSlots + 48 + 32 * kMaxSurfacePatterns + 16 * kMaxGradientStops + 48 + 32 + 32 + (16 * 3 + 48) * (kEffectBorderLayers + 1) +
               16 * kMaxGradientStops * kEffectBorderLayers + 48 * kEffectBorderLayers + 48 * 4 * kMaxLetterMaterials + 16 +
-              4 * (kMaxLetterMaterialLetters / 8));
+              4 * (kMaxLetterMaterialLetters / 8) + 80 * kMaxMeshDeforms + 16);
 static_assert(kEffectBorderLayers == 4, "scene.hlsl の bgrad_*・groove_range の数と合わせる");
 static_assert(kMaxLetterMaterials == 3 && kMaxLetterMaterialLetters == 1024, "scene.hlsl の letter_* の数と合わせる");
 static_assert(offsetof(SceneConstants, letter_ids) % 16 == 0);
+static_assert(offsetof(SceneConstants, deforms) % 16 == 0);
 
 GpuLight to_gpu(const SceneLight& l) {
     GpuLight g{};
@@ -721,7 +782,7 @@ bool Renderer::ensure_device(ID3D11Device* device, RenderReport& report) {
     if (SUCCEEDED(hr)) hr = device->CreateBuffer(&cb, nullptr, &ao_cb_);
     cb.ByteWidth = sizeof(DofConstants);
     if (SUCCEEDED(hr)) hr = device->CreateBuffer(&cb, nullptr, &dof_cb_);
-    cb.ByteWidth = 64;  // shadow.hlsl の cbuffer ShadowPass
+    cb.ByteWidth = sizeof(ShadowPassConstants);  // shadow.hlsl の cbuffer ShadowPass
     if (SUCCEEDED(hr)) hr = device->CreateBuffer(&cb, nullptr, &shadow_pass_cb_);
     cb.ByteWidth = sizeof(ShadowsConstants);
     if (SUCCEEDED(hr)) hr = device->CreateBuffer(&cb, nullptr, &shadows_cb_);
@@ -1509,9 +1570,10 @@ void Renderer::draw_shadow_maps(ID3D11DeviceContext* ctx, const std::vector<Draw
             if (!mb) continue;
             D3D11_MAPPED_SUBRESOURCE mapped{};
             if (FAILED(ctx->Map(shadow_pass_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) continue;
-            float m[16];
-            copy_matrix(m, slice.view_proj * item.world);
-            std::memcpy(mapped.pData, m, sizeof(m));
+            ShadowPassConstants sc{};
+            copy_matrix(sc.slice_world_view_proj, slice.view_proj * item.world);
+            put_deforms(item, sc.deforms, sc.deform_count, sc.deform_eps);
+            std::memcpy(mapped.pData, &sc, sizeof(sc));
             ctx->Unmap(shadow_pass_cb_.Get(), 0);
             const UINT n = draw_mesh(ctx, *mb, std::numeric_limits<UINT>::max());  // 半透明の文字も影を落とす (薄くはしない)
             report.shadow_triangles += n / 3;
@@ -1764,6 +1826,7 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         copy_matrix(c.world, item.world);
         // 影だけのものはいつも影を受ける
         c.item_flags = (item.receive_shadows || item.shadow_only ? 1u : 0u) | (item.shadow_only ? 2u : 0u);
+        put_deforms(item, c.deforms, c.deform_count, c.deform_eps);
         const MeshMaterials& item_materials = item.materials ? *item.materials : params.materials;
         for (int layer = 0; layer <= kMaxBorderLayers; ++layer) {
             const FaceMaterials& fm =

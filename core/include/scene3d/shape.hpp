@@ -105,6 +105,9 @@ struct BuiltShape {
     std::shared_ptr<const text3d::TextMesh> mesh;  // 作れなければ空のメッシュ
     std::u32string text;
     std::string key;
+    // 変形のために切った形 (S6-5) なら、切る前の形の鍵 (粗い形を作るか決めるのに使う)。切っていなければ空
+    std::string uncut_key;
+    const std::string& base_key() const { return uncut_key.empty() ? key : uncut_key; }
     ShapeQuality quality = ShapeQuality::Final;
     std::uint64_t version = 0;  // 形ごとに一意 (GPU の頂点バッファを作り直すかの判断に使う)
     double build_ms = 0.0;
@@ -138,7 +141,9 @@ public:
     explicit ShapeBuilder(SharedShapeCache* shared = nullptr) : shared_(shared) {}
 
     // object の形。鍵が前回と同じなら前回のもの、共有の作り置きにあればそれ、無ければ作る。
-    // 文字・図形・モデルのオブジェクトでなければ null
+    // 文字・図形・モデルのオブジェクトでなければ null。
+    // 変形 (S6-5) があれば、変形の軸に垂直な面で切った形 (slice_mesh。鍵は元の鍵 + 切り方) を返す
+    // (変形そのものは描くときに掛ける。外接直方体 mesh->bounds は変形する前のもの)
     std::shared_ptr<const BuiltShape> get(const Object& object, ShapeQuality quality, GlyphSourceFactory& factory);
     // 作らずに、今ある形だけを返す (無ければ null)。ドラッグ中に前の形を表示し続けるのに使う
     std::shared_ptr<const BuiltShape> last(const std::string& object_id, ShapeQuality quality) const;
@@ -162,9 +167,18 @@ private:
         // 基本図形: 前回の値 (同じなら鍵の文字列を作らずに前回の形を返す。毎フレーム全部の図形で鍵を作らない)
         BasicShape basic;
     };
+    // 変形のために切った形 (S6-5)。元の形の版と切り方が同じなら使い回す
+    struct CutSlot {
+        std::string key;
+        std::shared_ptr<const BuiltShape> shape;
+    };
     struct Entry {
         Slot slots[2];  // [0] Final, [1] Draft (粗い形と本番の形で作り置きを分ける: 交互に作っても無駄にならない)
+        CutSlot cuts[2];
+        std::shared_ptr<const BuiltShape> last[2];  // 最後に get で返した形 (切った形のことも)
     };
+    // 変形の無い形 (今までの get)
+    std::shared_ptr<const BuiltShape> get_base(const Object& object, ShapeQuality quality, GlyphSourceFactory& factory);
     std::shared_ptr<const BuiltShape> get_model(const Object& object, ShapeQuality quality);
     std::shared_ptr<const BuiltShape> get_extrude(const Object& object, ShapeQuality quality);
     std::shared_ptr<const BuiltShape> get_revolve(const Object& object, ShapeQuality quality);

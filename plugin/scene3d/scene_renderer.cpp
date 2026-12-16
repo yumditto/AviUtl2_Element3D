@@ -221,6 +221,30 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
             item.translucent = &am.translucent;
             local = am.bounds;
         }
+        // 変形 (S6-5): 範囲は変形する前の形の外接直方体で決め、頂点シェーダで掛ける。影の範囲は変形した外接直方体
+        if (!fo.object->deforms.empty()) {
+            const text3d::Bounds& rest = shape->mesh->bounds;
+            const std::vector<DeformOp> ops = resolve_deforms(fo.object->deforms, rest);
+            item.deform_count = static_cast<int>(std::min<std::size_t>(ops.size(), text3d::win::kMaxMeshDeforms));
+            item.deform_eps = deform_epsilon(rest);
+            for (int k = 0; k < item.deform_count; ++k) {
+                const DeformOp& op = ops[static_cast<std::size_t>(k)];
+                text3d::win::MeshDeform& d = item.deforms[static_cast<std::size_t>(k)];
+                d.type = op.type;
+                d.axis = op.axis;
+                d.u = op.u;
+                d.v = op.v;
+                d.center = op.center;
+                d.lo = op.lo;
+                d.hi = op.hi;
+                d.base = op.base;
+                d.length = op.length;
+                d.amount = op.amount;
+                d.freq = op.freq;
+                d.phase = op.phase;
+            }
+            local = deformed_bounds(ops, local);
+        }
         item.world = fo.world;
         item.materials = &fo.materials;  // objects は render が終わるまで残る
         item.text_effects = fo.object->type == ObjectType::Text;

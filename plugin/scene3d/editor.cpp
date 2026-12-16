@@ -2482,6 +2482,7 @@ void parent_row(const std::string& id) {
 }
 
 void draw_object_shadow_section(ShadowFlags& f);  // 下で定義 (オブジェクトの影)
+void draw_deform_section(Object& o);              // 下で定義 (変形。S6-5)
 
 void draw_text_inspector() {
     if (!find_object(g.eval, kTextObjectId)) {
@@ -2514,7 +2515,8 @@ void draw_text_inspector() {
     }
     ui::begin_disabled(locked);
     draw_dialog_items(false);
-    // ライトの影はシーンデータに持つ (ダイアログに項目が無い)
+    // 変形・ライトの影はシーンデータに持つ (ダイアログに項目が無い)
+    if (Object* slot = eval_object(kTextObjectId); slot && ui::section("変形")) draw_deform_section(*slot);
     if (Object* slot = eval_object(kTextObjectId); slot && ui::section("影")) draw_object_shadow_section(slot->shadow);
     ui::end_disabled();
     flush_item_pending();
@@ -3088,6 +3090,20 @@ bool ease_menu_items(Ease& ease) {
 }
 const char* const kAxisNames[] = {"X", "Y", "Z"};
 
+// 変形の値の名前 (右の設定と同じ)
+std::string deform_value_label(DeformType type, const std::string& field) {
+    if (field == "amount") {
+        if (type == DeformType::Taper) return "強さ";
+        if (type == DeformType::Wave) return "振幅";
+        return "角度";
+    }
+    if (field == "direction") return "向き";
+    if (field == "base") return "基点";
+    if (field == "wavelength") return "波長";
+    if (field == "phase") return "位相";
+    return field;
+}
+
 std::string property_label(const Scene& s, const std::string& target) {
     const std::size_t dot = target.find('.');
     if (dot == std::string::npos) return target;
@@ -3141,6 +3157,18 @@ std::string property_label(const Scene& s, const std::string& target) {
             if (o.id != id) continue;
             who = o.name.empty() ? "オブジェクト" : o.name;
             if (name == "pivot") what = "ピボット";
+            // 変形 (S6-5): deform.<id>.<名前> → 「変形1 (曲げ) の角度」
+            if (name.rfind("deform.", 0) == 0) {
+                const std::size_t d2 = name.find('.', 7);
+                const std::string did = name.substr(7, d2 == std::string::npos ? std::string::npos : d2 - 7);
+                const std::string field = d2 == std::string::npos ? std::string() : name.substr(d2 + 1);
+                for (std::size_t i = 0; i < o.deforms.size(); ++i) {
+                    const Deformer& d = o.deforms[i];
+                    if (d.id != did) continue;
+                    what = deform_value_label(d.type, field);
+                    what = "変形" + std::to_string(i + 1) + " (" + deform_type_label(d.type) + ") の" + what;
+                }
+            }
         }
         for (std::size_t i = 0; i < s.text_animators.size(); ++i) {
             const TextAnimator& a = s.text_animators[i];
@@ -3900,6 +3928,111 @@ void draw_sweep_sections(Object& o) {
     if (ui::section("質感")) draw_sweep_material_section(o);
 }
 
+//---------------------------------------------------------------------
+//	変形 (S6-5)
+//---------------------------------------------------------------------
+const char* deform_type_help(DeformType type) {
+    switch (type) {
+    case DeformType::Bend: return "軸に沿って弧に曲げます (アーチ・リング)";
+    case DeformType::Twist: return "軸のまわりにねじります";
+    case DeformType::Taper: return "軸に沿って先を細く (太く) します";
+    case DeformType::Wave: return "軸に沿って波のようにうねらせます";
+    }
+    return "";
+}
+
+// 向き (曲げ・波打ち) の説明。軸ごとに 0 度・90 度の向きが違う (deform_frame)
+const char* deform_direction_help(DeformAxis axis) {
+    switch (axis) {
+    case DeformAxis::X: return "曲がる・ずれる向き。0 = 上、90 = 奥、180 = 下、-90 = 手前";
+    case DeformAxis::Y: return "曲がる・ずれる向き。0 = 右、90 = 奥、180 = 左、-90 = 手前";
+    case DeformAxis::Z: return "曲がる・ずれる向き。0 = 上、90 = 右、180 = 下、-90 = 左";
+    }
+    return "";
+}
+
+void draw_deform_section(Object& o) {
+    static const DeformType kTypes[] = {DeformType::Bend, DeformType::Twist, DeformType::Taper, DeformType::Wave};
+    static const char* const kAxes[] = {"X", "Y", "Z"};
+    std::vector<Deformer>& list = o.deforms;
+    const bool full = static_cast<int>(list.size()) >= kMaxDeformers;
+    ui::begin_disabled(full);
+    if (ui::button("変形を追加", full ? "変形は 4 つまでです" : "種類を選んで追加します。上から順に掛かります")) {
+        ui::open_menu("##add_deform");
+    }
+    ui::end_disabled();
+    if (ui::begin_menu("##add_deform")) {
+        for (const DeformType t : kTypes) {
+            if (ui::menu_item(deform_type_label(t), deform_type_help(t))) {
+                Deformer d = make_deformer(t);
+                d.id = next_deformer_id(list);
+                list.push_back(std::move(d));
+                track(true);
+            }
+        }
+        ui::end_menu();
+    }
+    if (list.empty()) {
+        ui::note("まだありません。「変形を追加」で曲げ・ねじり・先細り・波打ちを重ねます。");
+        return;
+    }
+    int remove = -1, move_up = -1;
+    for (int i = 0; i < static_cast<int>(list.size()); ++i) {
+        Deformer& d = list[static_cast<std::size_t>(i)];
+        const Deformer def = make_deformer(d.type);
+        ImGui::PushID(d.id.c_str());
+        char title[96];
+        std::snprintf(title, sizeof(title), "%d. %s%s###deform", i + 1, deform_type_label(d.type), d.enabled ? "" : " (オフ)");
+        if (!ui::section(title)) {
+            ImGui::PopID();
+            continue;
+        }
+        check("使う", "オフにすると、この変形を掛けません", &d.enabled);
+        ui::begin_disabled(i == 0);
+        if (ui::small_button("上へ", "先に掛けます")) move_up = i;
+        ui::end_disabled();
+        ImGui::SameLine();
+        ui::begin_disabled(i + 1 >= static_cast<int>(list.size()));
+        if (ui::small_button("下へ", "後に掛けます")) move_up = i + 1;
+        ui::end_disabled();
+        ImGui::SameLine();
+        if (ui::small_button("削除", "この変形とそのキーを消します")) remove = i;
+        combo_enum("軸", "変形の軸 (形の座標)。この向きに沿って曲げ・ねじり・先細り・波打ちが変わります", &d.axis, kAxes, 3);
+        const std::string key = o.id + ".deform." + d.id + ".";
+        const ui::Num angle{0.5f, -36000.0f, 36000.0f, "%.1f", "°"};
+        switch (d.type) {
+        case DeformType::Bend:
+            num_key("角度", "基点から両端までで曲げる角度の合計。360 で輪、負で逆へ", &d.amount, angle, def.amount, key + "amount");
+            num_key("向き", deform_direction_help(d.axis), &d.direction, angle, def.direction, key + "direction");
+            break;
+        case DeformType::Twist:
+            num_key("角度", "形の端から端までで回す角度。基点は回りません", &d.amount, angle, def.amount, key + "amount");
+            break;
+        case DeformType::Taper:
+            num_key("強さ", "基点から形の長さ 1 つ分離れた所で縮む割合 (基点の両側とも)。100 で点、負で太く", &d.amount,
+                    {0.5f, -1000.0f, 1000.0f, "%.1f", "%"}, def.amount, key + "amount");
+            break;
+        case DeformType::Wave:
+            num_key("振幅", "波の高さ", &d.amount, {0.5f, -10000.0f, 10000.0f, "%.1f", "px"}, def.amount, key + "amount");
+            num_key("波長", "1 つの波の長さ", &d.wavelength, {1.0f, 1.0f, 100000.0f, "%.1f", "px"}, def.wavelength,
+                    key + "wavelength");
+            num_key("位相", "波をずらす角度。キーで動かすと波が流れます", &d.phase, angle, def.phase, key + "phase");
+            num_key("向き", deform_direction_help(d.axis), &d.direction, angle, def.direction, key + "direction");
+            break;
+        }
+        num_key("基点", d.type == DeformType::Wave ? "波の始まる所 (形の範囲の %。0 = 始め、50 = 中心、100 = 終わり)"
+                                                   : "動かない所 (形の範囲の %。0 = 始め、50 = 中心、100 = 終わり)",
+                &d.base, {0.2f, -1000.0f, 1000.0f, "%.1f", "%"}, def.base, key + "base");
+        ImGui::PopID();
+    }
+    if (move_up > 0) {
+        std::swap(list[static_cast<std::size_t>(move_up - 1)], list[static_cast<std::size_t>(move_up)]);
+    } else if (remove >= 0) {
+        list.erase(list.begin() + remove);
+    }
+    if (move_up > 0 || remove >= 0) track(true);
+}
+
 void draw_model_sections(Object& o) {
     const std::shared_ptr<const BuiltShape> shape = g.worker ? g.worker->shape(o.id) : nullptr;
     if (ui::section("モデル")) draw_model_file_section(o, shape.get());
@@ -3966,6 +4099,7 @@ void draw_object_inspector() {
     if (o->type == ObjectType::Revolve) draw_revolve_sections(*o);
     if (o->type == ObjectType::Sweep) draw_sweep_sections(*o);
     if (has_shape(*o)) {
+        if (ui::section("変形")) draw_deform_section(*o);
         if (ui::section("影")) draw_object_shadow_section(o->shadow);
     }
     ui::end_disabled();
@@ -4294,14 +4428,19 @@ Body body_of(const Scene& scene, const Object& o) {
         const std::optional<text3d::Bounds> box = subtree_bounds(scene, o, [&](const Object& x) -> const text3d::Bounds* {
             std::shared_ptr<const BuiltShape> sh = g.worker ? g.worker->shape(x.id) : nullptr;
             if (!sh || !sh->mesh || sh->mesh->empty()) return nullptr;
-            return &keep.emplace_back(model_draw_bounds(x, sh->mesh->bounds));  // モデルは見た目の大きさにする
+            const text3d::Bounds& rest = sh->mesh->bounds;
+            const text3d::Bounds moved = x.deforms.empty() ? rest : deformed_bounds(resolve_deforms(x.deforms, rest), rest);
+            return &keep.emplace_back(model_draw_bounds(x, moved));  // モデルは見た目の大きさにする
         });
         b.bounds = box ? *box : text3d::Bounds{o.transform.pivot, o.transform.pivot};
         return b;
     }
     const std::shared_ptr<const BuiltShape> shape = g.worker ? g.worker->shape(o.id) : nullptr;
     if (shape && shape->mesh && !shape->mesh->empty()) {
-        b.bounds = model_draw_bounds(o, shape->mesh->bounds);  // モデルは見た目の大きさにする (形は基準の大きさ)
+        // 変形 (S6-5) したものは変形した形を囲む
+        const text3d::Bounds& rest = shape->mesh->bounds;
+        const text3d::Bounds box = o.deforms.empty() ? rest : deformed_bounds(resolve_deforms(o.deforms, rest), rest);
+        b.bounds = model_draw_bounds(o, box);  // モデルは見た目の大きさにする (形は基準の大きさ)
     } else {
         b.bounds = {o.transform.pivot, o.transform.pivot};
     }

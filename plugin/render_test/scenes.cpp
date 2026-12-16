@@ -496,6 +496,69 @@ TestScene sweeps() {
     return make("sweeps", "スイープ: 管・角のある額縁・ねじった帯 (表と裏)・範囲のキー・先細り・半円の断面の輪", frame_of(s, 0.5, nullptr));
 }
 
+// 12. 変形 (S6-5): ダイアログの文字のアーチ (曲げ)・ねじった柱・曲げて輪にした棒・先細りの円柱・波打つ板 (位相のキー)・
+//     重ねる順 (ねじり → 曲げ)。平行ライトの影 (影だけの床) で影にも変形が掛かるか見る
+TestScene deforms() {
+    Scene s = make_default_stage(base_settings());
+    add_dialog_text(s);
+    TextLook look = text_look("ARCH");
+    look.text.size = 220.0f;
+    look.text.depth = 40.0f;
+    look.bevel.width = 6.0f;
+    look.bevel.depth = 6.0f;
+    look.border_count = 1;
+    look.borders[0].width = 8.0f;
+    look.borders[0].material = MaterialPreset::Silver;
+    look.transform.position = {0.0f, -200.0f, 0.0f};
+    const auto add_deform = [](Object& o, DeformType type, DeformAxis axis, float amount, float base) -> Deformer& {
+        Deformer d = make_deformer(type);
+        d.id = next_deformer_id(o.deforms);
+        d.axis = axis;
+        d.amount = amount;
+        d.base = base;
+        o.deforms.push_back(std::move(d));
+        return o.deforms.back();
+    };
+    // アーチ: 両端が下がる (向き 0 = 上なので負の角度)
+    add_deform(object(s, kTextObjectId), DeformType::Bend, DeformAxis::X, -70.0f, 50.0f);
+    // ねじった柱 (軸 Y・180 度)
+    Object& column = shape(s, BasicShapeKind::Box, {-500.0f, 150.0f, 0.0f}, MaterialPreset::Gold);
+    column.shape.size = {70.0f, 300.0f, 70.0f};
+    column.transform.rotation = {15.0f, 20.0f, 0.0f};
+    add_deform(column, DeformType::Twist, DeformAxis::Y, 180.0f, 50.0f);
+    // 曲げて輪にした棒 (360 度。向き 90 = 奥へ曲げて、上から見る)
+    Object& ring = shape(s, BasicShapeKind::Box, {-250.0f, 150.0f, 0.0f}, MaterialPreset::Chrome);
+    ring.shape.size = {520.0f, 24.0f, 24.0f};
+    ring.transform.rotation = {35.0f, 0.0f, 0.0f};
+    add_deform(ring, DeformType::Bend, DeformAxis::X, 360.0f, 50.0f).direction = 90.0f;
+    // 先細りの円柱 (軸 Y・基点 = 下 → 上が細い)
+    Object& cone = shape(s, BasicShapeKind::Cylinder, {-20.0f, 150.0f, 0.0f}, MaterialPreset::RedMetal);
+    cone.shape.size = {150.0f, 260.0f, 150.0f};
+    cone.transform.rotation = {15.0f, 0.0f, 0.0f};
+    add_deform(cone, DeformType::Taper, DeformAxis::Y, 85.0f, 100.0f);
+    // 波打つ板 (奥へ。位相のキー: 1 秒で 0 → 360 度、0.5 秒 = 180 度)
+    Object& flag = shape(s, BasicShapeKind::Box, {250.0f, 140.0f, 0.0f}, MaterialPreset::BlueMetal);
+    flag.shape.size = {300.0f, 160.0f, 6.0f};
+    flag.transform.rotation = {35.0f, -25.0f, 0.0f};
+    Deformer& wave = add_deform(flag, DeformType::Wave, DeformAxis::X, 22.0f, 0.0f);
+    wave.wavelength = 150.0f;
+    wave.direction = 90.0f;
+    s.animation.push_back(Track{flag.id + ".deform." + wave.id + ".phase", {Key(0.0, {0.0f}), Key(1.0, {360.0f})}});
+    // 重ねる順: ねじってから曲げる
+    Object& twisted = shape(s, BasicShapeKind::Box, {500.0f, 150.0f, 0.0f}, MaterialPreset::PinkGold);
+    twisted.shape.size = {240.0f, 50.0f, 20.0f};
+    add_deform(twisted, DeformType::Twist, DeformAxis::X, 180.0f, 0.0f);
+    add_deform(twisted, DeformType::Bend, DeformAxis::X, 120.0f, 50.0f);
+    // 影だけの床と平行ライト (影の変形を見る)
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 330.0f, 100.0f}, MaterialPreset::WhitePlastic);
+    floor.shape.size = {2400.0f, 1600.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    floor.shadow.only = true;
+    light(s, LightType::Directional, {-300.0f, -800.0f, -400.0f}, {0.0f, 150.0f, 100.0f});
+    light(s, LightType::Ambient, {0.0f, -400.0f, 0.0f}, {}).light.intensity = 0.3f;
+    return make("deforms", "変形: アーチ (文字)・ねじり・360 度の曲げ・先細り・波打ち (位相のキー)・ねじり → 曲げ・影", frame_of(s, 0.5, &look));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -511,6 +574,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(paths());
     v.push_back(revolves());
     v.push_back(sweeps());
+    v.push_back(deforms());
     return v;
 }
 

@@ -35,6 +35,8 @@ constexpr std::array<std::string_view, 3> kJoinNames = {"round", "miter", "squar
 constexpr std::array<std::string_view, kLightTypeCount> kLightNames = {"directional", "point", "spot", "area", "ambient"};
 constexpr std::array<std::string_view, kLightFalloffCount> kFalloffNames = {"none", "smooth", "inverseSquare"};
 constexpr std::array<std::string_view, 2> kAreaShapeNames = {"rectangle", "disc"};
+constexpr std::array<std::string_view, kDeformTypeCount> kDeformTypeNames = {"bend", "twist", "taper", "wave"};
+constexpr std::array<std::string_view, 3> kDeformAxisNames = {"x", "y", "z"};
 constexpr std::array<std::string_view, kTextAnimKindCount> kTextAnimKindNames = {"entrance", "delay",   "arc",   "wiggle",
                                                                                 "wave",     "scatter", "range", "typewriter"};
 constexpr std::array<std::string_view, text3d::kRangeShapeCount> kRangeShapeNames = {"square",   "rampUp", "rampDown",
@@ -399,6 +401,32 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         sr.read("receive", o.shadow.receive);
         sr.read("only", o.shadow.only);
     }
+    // 変形 (S6-5)。id が無い・重なるものには新しい id を付ける (キーはその id で指す)
+    each(r, "deforms", [&](const json::Value& dv, const std::string& dp) {
+        Reader dr(dv, dp, w);
+        Deformer d;
+        dr.read("id", d.id);
+        dr.read_enum("type", kDeformTypeNames, d.type);
+        d = [&] {
+            Deformer def = make_deformer(d.type);
+            def.id = d.id;
+            return def;
+        }();
+        dr.read_enum("axis", kDeformAxisNames, d.axis);
+        dr.read("enabled", d.enabled);
+        dr.read("amount", d.amount);
+        dr.read("direction", d.direction);
+        dr.read("base", d.base);
+        dr.read("wavelength", d.wavelength);
+        dr.read("phase", d.phase);
+        const bool taken = std::any_of(o.deforms.begin(), o.deforms.end(), [&](const Deformer& x) { return x.id == d.id; });
+        if (d.id.empty() || taken) d.id = next_deformer_id(o.deforms);
+        if (static_cast<int>(o.deforms.size()) >= kMaxDeformers) {
+            dr.warn(dp + ": 変形は " + std::to_string(kMaxDeformers) + " つまでです (読み飛ばします)");
+            return;
+        }
+        o.deforms.push_back(std::move(d));
+    });
     return o;
 }
 
@@ -932,6 +960,25 @@ json::Value scene_to_json(const Scene& s) {
                 sv.set("receive", o.shadow.receive);
                 sv.set("only", o.shadow.only);
                 v.set("shadow", std::move(sv));
+            }
+            if (!o.deforms.empty()) {
+                json::Array list;
+                for (const Deformer& d : o.deforms) {
+                    json::Value dv;
+                    dv.set("id", d.id);
+                    dv.set("type", std::string(kDeformTypeNames[static_cast<std::size_t>(d.type)]));
+                    dv.set("axis", std::string(kDeformAxisNames[static_cast<std::size_t>(d.axis)]));
+                    if (!d.enabled) dv.set("enabled", false);
+                    dv.set("amount", d.amount);
+                    if (d.type == DeformType::Bend || d.type == DeformType::Wave) dv.set("direction", d.direction);
+                    dv.set("base", d.base);
+                    if (d.type == DeformType::Wave) {
+                        dv.set("wavelength", d.wavelength);
+                        dv.set("phase", d.phase);
+                    }
+                    list.push_back(std::move(dv));
+                }
+                v.set("deforms", std::move(list));
             }
         }
         if (o.id == kTextObjectId) {

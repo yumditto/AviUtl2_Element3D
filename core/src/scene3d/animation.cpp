@@ -24,6 +24,27 @@ PropertyRef object_property(Object& o, std::string_view name) {
     if (name == "rotation") return vec3_ref(o.transform.rotation);
     if (name == "scale") return vec3_ref(o.transform.scale);
     if (name == "pivot") return vec3_ref(o.transform.pivot);
+    // 変形 (S6-5): deform.<id>.<名前>。形は作り直さない (描くときに頂点シェーダで掛ける)
+    if (constexpr std::string_view kDeform = "deform."; name.substr(0, kDeform.size()) == kDeform) {
+        const std::string_view rest = name.substr(kDeform.size());
+        const std::size_t dot = rest.find('.');
+        if (dot == std::string_view::npos) return {};
+        const std::string_view did = rest.substr(0, dot), field = rest.substr(dot + 1);
+        for (Deformer& d : o.deforms) {
+            if (d.id != did) continue;
+            if (field == "amount") return scalar_ref(d.amount);
+            if (field == "base") return scalar_ref(d.base);
+            if (d.type == DeformType::Bend || d.type == DeformType::Wave) {
+                if (field == "direction") return scalar_ref(d.direction);
+            }
+            if (d.type == DeformType::Wave) {
+                if (field == "wavelength") return scalar_ref(d.wavelength);
+                if (field == "phase") return scalar_ref(d.phase);
+            }
+            return {};
+        }
+        return {};
+    }
     if (o.type == ObjectType::Shape) {
         // 図形の大きさ・丸みは形を作り直す (図形は 1ms 未満で作れるので「重い」にはしない)
         if (name == "shape.size") return vec3_ref(o.shape.size);
@@ -252,6 +273,16 @@ std::vector<std::string> list_properties(const Scene& scene) {
     }
     for (const Object& o : scene.objects) {
         add(o.id, {"position", "rotation", "scale", "pivot"});
+        for (const Deformer& d : o.deforms) {
+            const std::string p = "deform." + d.id + ".";
+            out.push_back(o.id + "." + p + "amount");
+            out.push_back(o.id + "." + p + "base");
+            if (d.type == DeformType::Bend || d.type == DeformType::Wave) out.push_back(o.id + "." + p + "direction");
+            if (d.type == DeformType::Wave) {
+                out.push_back(o.id + "." + p + "wavelength");
+                out.push_back(o.id + "." + p + "phase");
+            }
+        }
         if (o.type == ObjectType::Shape) add(o.id, {"shape.size", "shape.roundness"});
         if (o.type == ObjectType::Model) add(o.id, {"model.depth", "bevel.width", "bevel.depth"});
         if (o.type == ObjectType::Revolve) add(o.id, {"revolve.angle"});
