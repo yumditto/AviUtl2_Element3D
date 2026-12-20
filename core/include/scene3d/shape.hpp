@@ -13,10 +13,12 @@
 #include <list>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 
+#include "scene3d/boolean.hpp"
 #include "scene3d/model.hpp"
 #include "scene3d/profile.hpp"
 #include "scene3d/revolve.hpp"
@@ -118,6 +120,18 @@ struct BuiltShape {
     std::string error;  // 形を作れなかった理由 (モデルのファイルが無いなど)。空なら無し
 };
 
+// くり抜き・合体 (S6-6) の結果。operands と同じ順に、残った面の形 (それぞれの子の形の座標。子の変形は焼き込んである)
+struct BooleanShapes {
+    std::string key;
+    std::vector<std::string> ids;                           // 子の id
+    std::vector<std::shared_ptr<const BuiltShape>> parts;  // 子の形が無ければ null
+    std::vector<bool> closed;  // 閉じた立体にできた (できなければその子は組み合わせに使わず、そのまま描く)
+    bool ok = false;           // 元 (1 つめ) が閉じた立体で、組み合わせた
+    std::size_t triangles = 0;
+    double build_ms = 0.0;     // 組み合わせにかかった時間 (形を立体にする時間を含む)
+    const std::shared_ptr<const BuiltShape>* find(std::string_view id) const;
+};
+
 // 作った本番の形を、エディタとメディアオブジェクトで共有する (スレッド安全)。最近使った capacity 個まで持つ
 class SharedShapeCache {
 public:
@@ -145,6 +159,14 @@ public:
     // 変形 (S6-5) があれば、変形の軸に垂直な面で切った形 (slice_mesh。鍵は元の鍵 + 切り方) を返す
     // (変形そのものは描くときに掛ける。外接直方体 mesh->bounds は変形する前のもの)
     std::shared_ptr<const BuiltShape> get(const Object& object, ShapeQuality quality, GlyphSourceFactory& factory);
+    // くり抜き・合体 (S6-6): group の中の形 operands (boolean_operands の順) を、それぞれの形 bases (get で作ったもの) で組み合わせる。
+    // 値 (形・変形・位置・組み合わせ方) が前回と同じなら前回のもの、共有の作り置きにあればそれ。形を閉じた立体にしたものは子ごとに作り置く
+    std::shared_ptr<const BooleanShapes> combine(const Object& group, std::span<const Object* const> operands,
+                                                 std::span<const std::shared_ptr<const BuiltShape>> bases);
+    // object の描く形。くり抜き・合体のグループの中の形なら、組み合わせた後の残った面。ほかは get と同じ
+    // ids: scene の id の表 (null なら順に探す。毎フレーム全部のオブジェクトで呼ぶときは渡す)
+    std::shared_ptr<const BuiltShape> get_in_scene(const Scene& scene, const Object& object, ShapeQuality quality,
+                                                   GlyphSourceFactory& factory, const SceneIds* ids = nullptr);
     // 作らずに、今ある形だけを返す (無ければ null)。ドラッグ中に前の形を表示し続けるのに使う
     std::shared_ptr<const BuiltShape> last(const std::string& object_id, ShapeQuality quality) const;
     // シーンに無くなったオブジェクトの作り置きを捨てる
@@ -185,8 +207,20 @@ private:
     std::shared_ptr<const BuiltShape> get_sweep(const Object& object, ShapeQuality quality);
     ModelFileCache& models() { return shared_ ? shared_->models : local_models_; }
 
+    // くり抜き・合体のグループごとの作り置き
+    struct SolidSlot {
+        std::string key;  // 形の鍵 (版) + 変形
+        std::shared_ptr<const text3d::TextMesh> mesh;  // 変形を掛けた形
+        std::shared_ptr<const BooleanSolid> solid;
+    };
+    struct BooleanEntry {
+        std::shared_ptr<const BooleanShapes> result;
+        std::unordered_map<std::string, SolidSlot> solids;  // 子の id + 品質 → 閉じた立体
+    };
+
     SharedShapeCache* shared_ = nullptr;
     std::unordered_map<std::string, Entry> entries_;
+    std::unordered_map<std::string, BooleanEntry> booleans_;
     ModelFileCache local_models_{2};
 };
 
@@ -195,6 +229,15 @@ inline bool has_shape(const Object& o) {
     return o.type == ObjectType::Text || o.type == ObjectType::Shape || o.type == ObjectType::Model ||
            o.type == ObjectType::Extrude || o.type == ObjectType::Revolve || o.type == ObjectType::Sweep;
 }
+// くり抜き・合体のグループ (S6-6): 形の無いグループで boolean がオン
+inline bool is_boolean_group(const Object& o) { return o.type == ObjectType::Empty && o.boolean; }
+// group の中で組み合わせる形: 直接の子で、形があり、表示しているもの (objects の順 = 一覧の順。1 つめが元)
+std::vector<const Object*> boolean_operands(std::span<const Object> objects, const Object& group);
+// くり抜き・合体のグループの中で組み合わせる形か (描くのは残った面。変形は形に焼き込んである)
+bool is_boolean_operand(const Scene& scene, const Object& object, const SceneIds* ids = nullptr);
+// 描くときに頂点シェーダで掛ける変形 (くり抜き・合体の中の形は形に焼き込んであるので無し)
+std::span<const Deformer> draw_deforms(const Scene& scene, const Object& object, const SceneIds* ids = nullptr);
+
 // 粗い形 (ドラッグ中) を作る種類か (文字・押し出し・回転体・スイープ・SVG のモデル)
 bool has_draft_shape(const Object& o);
 

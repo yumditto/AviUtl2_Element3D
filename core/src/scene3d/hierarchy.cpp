@@ -472,6 +472,58 @@ std::string group_objects(Scene& scene, std::span<const std::string> ids, text3d
     return gid;
 }
 
+std::string add_boolean_group(Scene& scene) {
+    const std::string id = add_group(scene);
+    Object& g = scene.objects.back();
+    g.boolean = true;
+    g.name = "くり抜き・合体";
+    return id;
+}
+
+std::string make_boolean_group(Scene& scene, std::span<const std::string> ids, BooleanOp op, text3d::Vec3 center,
+                               double time, std::span<const float> controls) {
+    const std::string gid = group_objects(scene, ids, center, time, controls);
+    if (gid.empty()) return gid;
+    for (Object& o : scene.objects) {
+        if (o.id == gid) {
+            o.boolean = true;
+            o.name = "くり抜き・合体";
+        } else if (o.parent == gid) {
+            o.boolean_op = op;
+        }
+    }
+    return gid;
+}
+
+bool move_among_siblings(Scene& scene, std::string_view id, int step) {
+    if (step == 0) return false;
+    const std::size_t i = index_of(scene, id);
+    if (i >= scene.objects.size()) return false;
+    const std::string parent = scene.objects[i].parent;
+    std::size_t j = i;
+    if (step < 0) {
+        for (std::size_t k = i; k-- > 0;) {
+            if (scene.objects[k].parent == parent) {
+                j = k;
+                break;
+            }
+        }
+    } else {
+        for (std::size_t k = i + 1; k < scene.objects.size(); ++k) {
+            if (scene.objects[k].parent == parent) {
+                j = k;
+                break;
+            }
+        }
+    }
+    if (j == i) return false;
+    Object moved = std::move(scene.objects[i]);
+    scene.objects.erase(scene.objects.begin() + static_cast<std::ptrdiff_t>(i));
+    // 前へ: 前の兄弟の場所へ。後ろへ: 後ろの兄弟のすぐ後へ (消した分だけ番号が 1 つ前にずれている)
+    scene.objects.insert(scene.objects.begin() + static_cast<std::ptrdiff_t>(j), std::move(moved));
+    return true;
+}
+
 std::vector<std::string> ungroup(Scene& scene, std::string_view group_view, double time, std::span<const float> controls) {
     const std::string group(group_view);
     const Object* g = find_object(scene, group);

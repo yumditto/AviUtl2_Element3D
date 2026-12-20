@@ -515,4 +515,33 @@ text3d::TextMesh slice_mesh(const text3d::TextMesh& mesh, const SlicePlan& plan)
     return out;
 }
 
+text3d::TextMesh deform_mesh(const text3d::TextMesh& mesh, std::span<const Deformer> list) {
+    text3d::TextMesh out = mesh;
+    const std::vector<DeformOp> ops = resolve_deforms(list, mesh.bounds);
+    if (ops.empty()) return out;
+    const float eps = deform_epsilon(mesh.bounds);
+    bool first = true;
+    for (auto* glyphs : {&out.glyphs, &out.borders}) {
+        for (text3d::ExtrudedGlyph& g : *glyphs) {
+            for (auto* tris : {&g.walls, &g.caps}) {
+                for (text3d::MeshVertex& v : *tris) {
+                    v.normal = deform_normal(ops, v.pos, v.normal, eps);
+                    v.pos = deform_point(ops, v.pos);
+                    if (first) {
+                        out.bounds = {v.pos, v.pos};
+                        first = false;
+                    } else {
+                        out.bounds.min = {std::min(out.bounds.min.x, v.pos.x), std::min(out.bounds.min.y, v.pos.y),
+                                          std::min(out.bounds.min.z, v.pos.z)};
+                        out.bounds.max = {std::max(out.bounds.max.x, v.pos.x), std::max(out.bounds.max.y, v.pos.y),
+                                          std::max(out.bounds.max.z, v.pos.z)};
+                    }
+                }
+            }
+            if (!first) g.center = deform_point(ops, g.center);
+        }
+    }
+    return out;
+}
+
 }  // namespace scene3d

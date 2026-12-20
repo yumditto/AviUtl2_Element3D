@@ -255,12 +255,13 @@ std::string pick_object(const Scene& scene, const FrameCamera& camera, float wid
                         const std::function<const text3d::TextMesh*(const Object&)>& mesh_of) {
     std::string hit;
     float nearest = std::numeric_limits<float>::infinity();
+    const SceneIds ids(scene);
     for (const FrameObject& fo : frame_objects(scene)) {
         const text3d::TextMesh* mesh = mesh_of ? mesh_of(*fo.object) : nullptr;
         if (!mesh || mesh->empty()) continue;
         const text3d::Mat4 m = camera.view_proj * fo.world;
-        // 変形 (S6-5): 描くときと同じく頂点を動かして当てる
-        const std::vector<DeformOp> ops = resolve_deforms(fo.object->deforms, mesh->bounds);
+        // 変形 (S6-5): 描くときと同じく頂点を動かして当てる (くり抜き・合体の中の形は形に焼き込み済み)
+        const std::vector<DeformOp> ops = resolve_deforms(draw_deforms(scene, *fo.object, &ids), mesh->bounds);
         if (!bounds_may_hit(m, deformed_bounds(ops, mesh->bounds), width, height, x, y)) continue;
         float best = nearest;
         text3d::TriangleList moved;
