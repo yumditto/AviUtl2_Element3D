@@ -13,4 +13,9 @@ namespace scene3d {
 
 std::optional<double> eval_number(std::string_view text, double current);
 
+// リンクした 3 つの値 (図形の大きさ。M2-11): v[axis] を value にしたとき、ほかの 2 つも同じ比率で変える
+// (After Effects の「縦横比を固定」と同じ)。元の v[axis] が 0 のときは比率が無いので、同じ差だけ足す。
+// 0 の値は比率では 0 のまま (平面の奥行きなど)。lo < hi なら結果を範囲に収める
+void scale_linked(float v[3], int axis, float value, float lo = 0.0f, float hi = 0.0f);
+
 }  // namespace scene3d

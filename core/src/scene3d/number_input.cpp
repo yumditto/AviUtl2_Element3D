@@ -1,5 +1,6 @@
 #include "scene3d/number_input.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <string>
@@ -167,6 +168,18 @@ std::optional<double> eval_number(std::string_view text, double current) {
     }
     if (!std::isfinite(out) || std::abs(out) > 1e12) return std::nullopt;
     return out;
+}
+
+void scale_linked(float v[3], int axis, float value, float lo, float hi) {
+    if (axis < 0 || axis > 2) return;
+    const float before = v[axis];
+    const bool ratio = std::abs(before) > 1e-6f;
+    for (int i = 0; i < 3; ++i) {
+        float x = i == axis ? value : ratio ? v[i] * (value / before) : v[i] + (value - before);
+        if (!std::isfinite(x)) x = v[i];
+        if (lo < hi) x = std::clamp(x, lo, hi);
+        v[i] = x;
+    }
 }
 
 }  // namespace scene3d
