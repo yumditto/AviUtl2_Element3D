@@ -395,6 +395,52 @@ std::string pick_object(const Scene& scene, const FrameCamera& camera, float wid
     return hit ? hit->id : std::string();
 }
 
+int pick_letter(const Scene& scene, const Object& object, const text3d::TextMesh& mesh, const FrameCamera& camera,
+                float width, float height, float x, float y) {
+    if (mesh.glyphs.empty()) return -1;
+    const SceneIds ids(scene);
+    const text3d::Mat4 m = camera.view_proj * world_matrix(scene, object, &ids);
+    const std::vector<DeformOp> ops = resolve_deforms(draw_deforms(scene, object, &ids), mesh.bounds);
+    if (!bounds_may_hit(m, deformed_bounds(ops, mesh.bounds), width, height, x, y)) return -1;
+    text3d::TriangleList moved;
+    const auto deformed = [&](const text3d::TriangleList& list) -> const text3d::TriangleList& {
+        if (ops.empty()) return list;
+        moved = list;
+        for (text3d::MeshVertex& v : moved) v.pos = deform_point(ops, v.pos);
+        return moved;
+    };
+    int hit = -1;
+    float nearest = std::numeric_limits<float>::infinity();
+    for (const text3d::ExtrudedGlyph& g : mesh.glyphs) {
+        float best = nearest;
+        hit_triangles(m, deformed(g.walls), g.indices, width, height, x, y, best);
+        hit_triangles(m, deformed(g.caps), {}, width, height, x, y, best);
+        if (best < nearest) {
+            nearest = best;
+            hit = static_cast<int>(g.text_index);
+        }
+    }
+    return hit;
+}
+
+std::optional<text3d::Bounds> letter_bounds(const text3d::TextMesh& mesh, std::size_t text_index) {
+    std::optional<text3d::Bounds> out;
+    for (const text3d::ExtrudedGlyph& g : mesh.glyphs) {
+        if (g.text_index != text_index) continue;
+        for (const text3d::TriangleList* list : {&g.walls, &g.caps}) {
+            for (const text3d::MeshVertex& v : *list) {
+                if (!out) {
+                    out = text3d::Bounds{v.pos, v.pos};
+                    continue;
+                }
+                out->min = {std::min(out->min.x, v.pos.x), std::min(out->min.y, v.pos.y), std::min(out->min.z, v.pos.z)};
+                out->max = {std::max(out->max.x, v.pos.x), std::max(out->max.y, v.pos.y), std::max(out->max.z, v.pos.z)};
+            }
+        }
+    }
+    return out;
+}
+
 std::vector<FrameObject> frame_objects(const Scene& scene) {
     std::vector<FrameObject> out;
     out.reserve(scene.objects.size());

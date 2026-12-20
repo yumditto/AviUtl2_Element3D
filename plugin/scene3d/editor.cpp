@@ -38,6 +38,7 @@
 #include "scene3d/gizmo.hpp"
 #include "scene3d/hierarchy.hpp"
 #include "scene3d/history.hpp"
+#include "scene3d/kerning.hpp"
 #include "scene3d/keyframe_edit.hpp"
 #include "scene3d/light.hpp"
 #include "scene3d/model.hpp"
@@ -253,6 +254,15 @@ struct Editor {
     bool gizmo_lead_moves = true;
     std::string gizmo_typed;     // ドラッグ中に打った数値
     SnapResult gizmo_hit;        // 吸い付いた所 (視点に印を出す)
+    // 文字ごとのカーニング (M2-10): 選んでいる文字 (視点で、選んでいる文字のオブジェクトの文字の上を Shift+クリック)。
+    // 持ち主の選択が外れる・文字列が変わると空にする
+    std::string letters_of;    // 文字のオブジェクトの id
+    std::string letters_text;  // 選んだときの文字列 (kerning_text)
+    std::vector<int> letters;  // 制御文字を除いた文字列の位置 (小さい順)
+    bool letter_dragging = false;
+    Kerning letter_start;          // ドラッグを始めたときのカーニング
+    text3d::Mat3 letter_linear{};  // 文字のオブジェクトの座標 → ワールドの向き (動かした量を文字の座標に直す)
+    Vec3 letter_center{};          // 選んだ文字の中心 (ワールド。ギズモの原点)
     // スナップ・吸着 (エディタだけの設定。このセッションの間だけ覚える)
     bool snap_grid = false;     // スナップ (Ctrl で一時的に逆)
     bool show_grid = true;      // 視点の床のグリッド (12/22。視点の右クリックでオン・オフ。エディタを開いている間だけ覚える)
@@ -1581,6 +1591,41 @@ Object* eval_object(std::string_view id) {
     return nullptr;
 }
 
+// 文字ごとのカーニング (M2-10) の選んでいる文字
+// 文字を選べるオブジェクト (選んでいる文字のオブジェクト。描くシーン g.shown のもの)。無ければ null
+const Object* letter_owner() {
+    const std::string active = g.sel == Selection::Text     ? std::string(kTextObjectId)
+                               : g.sel == Selection::Object ? g.sel_id
+                                                            : std::string();
+    if (active.empty()) return nullptr;
+    const Object* o = find_object(g.shown, active);
+    return o && o->type == ObjectType::Text ? o : nullptr;
+}
+
+// 選んでいる文字を今の選択・文字列に合わせる (持ち主が選ばれていない・文字列が変わったら空)
+void sync_letters() {
+    const Object* o = letter_owner();
+    if (!o) {
+        if (!g.letter_dragging) g.letters.clear();
+        return;
+    }
+    const std::string text = kerning_text(display_text(o->text.string));
+    if (o->id != g.letters_of || text != g.letters_text) {
+        g.letters.clear();
+        g.letters_of = o->id;
+        g.letters_text = text;
+    }
+}
+
+// カーニングを書き換える所 (g.eval のオブジェクト。ダイアログの文字はシーンデータの項目)。番号は今の文字列に合わせる。
+// ロック中なら null
+Object* kerning_slot(const Object& shown) {
+    Object* slot = eval_object(shown.id);
+    if (!slot || is_locked(g.eval, *slot)) return nullptr;
+    remap_kerning(slot->kerning, display_text(shown.text.string));
+    return slot;
+}
+
 // 描くシーンのダイアログの文字 (ギズモで動かしている間、値を直接書き換える)
 Object* shown_text() {
     for (Object& o : g.shown.objects) {
@@ -2670,6 +2715,7 @@ void draw_object_shadow_section(ShadowFlags& f);  // 下で定義 (オブジェ�
 void draw_deform_section(Object& o);              // 下で定義 (変形。S6-5)
 
 void draw_boolean_operand_section(Object& o);
+void draw_kerning_section(const Object& shown);  // 下で定義 (文字ごとのカーニング。M2-10)
 
 void draw_text_inspector() {
     if (!find_object(g.eval, kTextObjectId)) {
@@ -2707,6 +2753,9 @@ void draw_text_inspector() {
         draw_boolean_operand_section(*slot);
     }
     if (Object* slot = eval_object(kTextObjectId); slot && ui::section("変形")) draw_deform_section(*slot);
+    if (const Object* shown = find_object(g.shown, kTextObjectId); shown && ui::section("カーニング")) {
+        draw_kerning_section(*shown);
+    }
     if (Object* slot = eval_object(kTextObjectId); slot && ui::section("影")) draw_object_shadow_section(slot->shadow);
     ui::end_disabled();
     flush_item_pending();
@@ -3432,6 +3481,17 @@ std::string deform_value_label(DeformType type, const std::string& field) {
 }
 
 // 値の名前を「持ち主」(オブジェクト・環境・効果など) と「値」に分ける
+// 文字の番号の名前 (M2-10): 「3 文字目「C」」。text は制御文字を除いた文字列 (UTF-8)
+std::string letter_label(const std::string& text, int index) {
+    const std::u32string t = utf8_to_utf32(text);
+    std::string out = std::to_string(index + 1) + " 文字目";
+    if (index < 0 || static_cast<std::size_t>(index) >= t.size()) return out;
+    const char32_t c = t[static_cast<std::size_t>(index)];
+    if (c == U' ' || c == U'\u3000' || c == U'\t') return out + " (空白)";
+    if (c == U'\n' || c == U'\r') return out + " (改行)";
+    return out + "「" + kerning_text(std::u32string_view(&c, 1)) + "」";
+}
+
 void property_label_parts(const Scene& s, const std::string& target, std::string& who_out, std::string& what_out) {
     const std::size_t dot = target.find('.');
     if (dot == std::string::npos) {
@@ -3496,6 +3556,14 @@ void property_label_parts(const Scene& s, const std::string& target, std::string
             if (o.id != id) continue;
             who = o.name.empty() ? "オブジェクト" : o.name;
             if (name == "pivot") what = "ピボット";
+            // 文字ごとのカーニング (M2-10): kern.<id> → 「カーニング (3 文字目「C」)」
+            if (name.rfind("kern.", 0) == 0) {
+                what = "カーニング";
+                for (const LetterKern& l : o.kerning.letters) {
+                    if (l.id != name.substr(5)) continue;
+                    what += " (" + letter_label(o.kerning.text, l.index) + ")";
+                }
+            }
             // 変形 (S6-5): deform.<id>.<名前> → 「変形1 (曲げ) の角度」
             if (name.rfind("deform.", 0) == 0) {
                 const std::size_t d2 = name.find('.', 7);
@@ -4529,6 +4597,57 @@ const char* deform_direction_help(DeformAxis axis) {
     case DeformAxis::Z: return "曲がる・ずれる向き。0 = 上、90 = 右、180 = 下、-90 = 左";
     }
     return "";
+}
+
+// 文字ごとのカーニング (M2-10): 選んでいる文字と、カーニングのある文字の横・縦 (キーを打てる)
+void draw_kerning_section(const Object& shown) {
+    sync_letters();
+    Object* slot = kerning_slot(shown);
+    ui::note("視点で文字を Shift+クリックして選び、ギズモの矢印で動かします。横はその文字から行の終わりまで、縦はその文字だけが動きます");
+    if (!slot) return;
+    const bool mine = g.letters_of == shown.id;
+    std::vector<int> rows;
+    if (mine) rows = g.letters;
+    for (const LetterKern& l : slot->kerning.letters) rows.push_back(l.index);
+    std::sort(rows.begin(), rows.end());
+    rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
+    if (rows.empty()) ui::note("カーニングのある文字はありません");
+    static constexpr const char* kHelp =
+        "横: この文字から行の終わりまでをずらす (カーニング)。縦: この文字だけを上下にずらす (ベースラインシフト、下が +)";
+    const float zero[2] = {0.0f, 0.0f};
+    for (const int i : rows) {
+        ImGui::PushID(i);
+        const bool picked = mine && std::binary_search(g.letters.begin(), g.letters.end(), i);
+        const std::string label = (picked ? "● " : "") + letter_label(slot->kerning.text, i);
+        LetterKern* l = find_kern(slot->kerning, i);
+        float v[2] = {l ? l->x : 0.0f, l ? l->y : 0.0f};
+        ui::Edit e;
+        if (l) {
+            key_row(label.c_str(), kHelp, shown.id + ".kern." + l->id);
+            e = ui::drag_float2("##v", v, {0.5f, 0.0f, 0.0f, "%.1f", "px"}, zero);
+            end_key_row();
+        } else {
+            ui::prop_row(label.c_str(), kHelp);
+            e = ui::drag_float2("##v", v, {0.5f, 0.0f, 0.0f, "%.1f", "px"}, zero);
+        }
+        if (e.changed) {
+            LetterKern& w = kern_at(slot->kerning, i);
+            w.x = v[0];
+            w.y = v[1];
+        }
+        track(e);
+        ImGui::PopID();
+    }
+    const bool any_picked = mine && !g.letters.empty();
+    ui::begin_disabled(slot->kerning.empty());
+    if (ui::button("カーニングを削除", any_picked ? "選んでいる文字 (●) のカーニングとキーを消します"
+                                                 : "すべての文字のカーニングとキーを消します")) {
+        std::erase_if(slot->kerning.letters, [&](const LetterKern& x) {
+            return !any_picked || std::binary_search(g.letters.begin(), g.letters.end(), x.index);
+        });
+        track(true);
+    }
+    ui::end_disabled();
 }
 
 void draw_deform_section(Object& o) {
@@ -5600,7 +5719,51 @@ std::string view_target_at(float x, float y, ImVec2 size, bool deeper) {
     return click_target(g.shown, id, active, deeper);
 }
 
+//---------------------------------------------------------------------
+//	文字ごとのカーニング (M2-10)
+//---------------------------------------------------------------------
+// 選んでいる文字の外接直方体 (文字のオブジェクトの座標)。形がまだ無ければ nullopt
+std::optional<text3d::Bounds> picked_letters_bounds(const Object& owner) {
+    if (g.letters.empty() || !g.worker) return std::nullopt;
+    const std::shared_ptr<const BuiltShape> shape = g.worker->shape(owner.id);
+    if (!shape || !shape->mesh) return std::nullopt;
+    std::optional<text3d::Bounds> out;
+    for (const int i : g.letters) {
+        const std::optional<text3d::Bounds> b = letter_bounds(*shape->mesh, static_cast<std::size_t>(i));
+        if (!b) continue;
+        if (!out) {
+            out = b;
+            continue;
+        }
+        out->min = {std::min(out->min.x, b->min.x), std::min(out->min.y, b->min.y), std::min(out->min.z, b->min.z)};
+        out->max = {std::max(out->max.x, b->max.x), std::max(out->max.y, b->max.y), std::max(out->max.z, b->max.z)};
+    }
+    return out;
+}
+
+// Shift+クリック: 選んでいる文字のオブジェクトの文字の上なら、その文字を選ぶ・外す。文字の上でなければ false
+bool toggle_letter_at(float x, float y, ImVec2 size) {
+    const Object* owner = letter_owner();
+    if (!owner || !g.worker) return false;
+    const std::shared_ptr<const BuiltShape> shape = g.worker->shape(owner->id);
+    if (!shape || !shape->mesh) return false;
+    const int i = pick_letter(g.shown, *owner, *shape->mesh, view_camera(size), size.x, size.y, x, y);
+    if (i < 0) return false;
+    sync_letters();
+    const auto it = std::find(g.letters.begin(), g.letters.end(), i);
+    if (it != g.letters.end()) {
+        g.letters.erase(it);
+    } else {
+        g.letters.insert(std::upper_bound(g.letters.begin(), g.letters.end(), i), i);
+    }
+    g.view_dirty = true;
+    return true;
+}
+
 void pick_in_view(float x, float y, ImVec2 size) {
+    // 文字ごとのカーニング (M2-10): 選んでいる文字のオブジェクトの文字の上を Shift+クリックすると文字を選ぶ
+    if (ImGui::GetIO().KeyShift && toggle_letter_at(x, y, size)) return;
+    g.letters.clear();
     // グループの中身は一番外のグループを選ぶ (ダブルクリックで 1 つ中へ)
     const bool deeper = ImGui::GetIO().MouseClickedLastCount[ImGuiMouseButton_Left] >= 2;
     const std::string id = view_target_at(x, y, size, deeper);
@@ -5629,6 +5792,21 @@ void draw_selection_box(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
         const Object* o = find_object(g.shown, id);
         if (!o || !is_visible(g.shown, *o)) continue;
         draw_object_box(dl, pos, size, cam, *o, ui::px(id == ids.back() && ids.size() > 1 ? ui::kLineBold : ui::kLine));
+    }
+    // 選んでいる文字 (M2-10): 文字ごとの枠 (太く)
+    if (const Object* owner = letter_owner(); owner && !g.letters.empty() && g.worker) {
+        if (const std::shared_ptr<const BuiltShape> shape = g.worker->shape(owner->id); shape && shape->mesh) {
+            const text3d::Mat4 world = world_matrix(g.shown, *owner);
+            for (const int i : g.letters) {
+                const std::optional<text3d::Bounds> b = letter_bounds(*shape->mesh, static_cast<std::size_t>(i));
+                if (!b) continue;
+                for (const ScreenEdge& e : bounds_edges(world, *b, cam, size.x, size.y)) {
+                    if (!e.visible) continue;
+                    dl->AddLine(ImVec2(pos.x + e.a.x, pos.y + e.a.y), ImVec2(pos.x + e.b.x, pos.y + e.b.y), ui::color::accent,
+                                ui::px(ui::kLineBold));
+                }
+            }
+        }
     }
     dl->PopClipRect();
 }
@@ -5992,6 +6170,86 @@ void handle_gizmo(ImVec2 size, const GizmoFrame& frame, const GizmoTarget& targe
     finish_gizmo();
 }
 
+// 選んだ文字を動かすギズモ (M2-10)。持ち主がギズモで動かせて (選んでいる・見えている・ロックしていない)、文字を選んでいれば
+// 原点 = 選んだ文字の中心 (ドラッグ中は動かした所)。軸はワールドの X・Y・Z (文字の座標に直して横・縦だけ使う)
+std::optional<GizmoFrame> letter_gizmo(ImVec2 size, float length) {
+    sync_letters();
+    if (g.letters.empty() || g.gizmo_dragging) return std::nullopt;
+    const Object* owner = letter_owner();
+    if (!owner || !gizmo_target_of(owner->id)) return std::nullopt;
+    if (!g.letter_dragging) {
+        const std::optional<text3d::Bounds> b = picked_letters_bounds(*owner);
+        if (!b) return std::nullopt;
+        const text3d::Mat4 w = world_matrix(g.shown, *owner);
+        const Vec3 c = (b->min + b->max) * 0.5f;
+        const text3d::Vec4 p = w * text3d::Vec4{c.x, c.y, c.z, 1.0f};
+        g.letter_center = {p.x, p.y, p.z};
+    }
+    Object proxy;  // 選んだ文字の中心に置いた、親の無い点 (ギズモの計算だけに使う)
+    proxy.transform.position = g.letter_center;
+    return make_gizmo(g.shown, proxy, g.gizmo_mode, view_camera(size), size.x, size.y, length);
+}
+
+void handle_letter_gizmo(ImVec2 size, const GizmoFrame& frame) {
+    ImGuiIO& io = ImGui::GetIO();
+    const ImVec2 mn = ImGui::GetItemRectMin();
+    const text3d::Vec2 mouse{io.MousePos.x - mn.x, io.MousePos.y - mn.y};
+    const Object* owner = letter_owner();
+    if (!g.letter_dragging) {
+        g.gizmo_hover = owner && ImGui::IsItemHovered()
+                            ? hit_gizmo(frame, g.gizmo_mode, mouse, ui::px(ui::kGizmoHit), ui::px(ui::kGizmoCenter))
+                            : GizmoHandle::None;
+    }
+    if (ImGui::IsItemActivated()) g.gizmo_pressed = false;
+    if (ImGui::IsItemActivated() && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && owner &&
+        g.gizmo_hover != GizmoHandle::None) {
+        g.gizmo_pressed = true;
+        Object* slot = kerning_slot(*owner);
+        if (g.gizmo_mode != GizmoMode::Move) {
+            g.status = L"選んだ文字は動かすだけです (移動 W。横はカーニング、縦はベースラインシフト)";
+        } else if (!slot) {
+            g.status = L"ロック中の文字は動かせません";
+        } else {
+            Object proxy;
+            proxy.transform.position = g.letter_center;
+            g.gizmo_drag = begin_gizmo_drag(g.shown, proxy, GizmoMode::Move, g.gizmo_hover, frame, mouse);
+            g.letter_dragging = true;
+            g.letter_start = slot->kerning;
+            const text3d::Mat4 w = world_matrix(g.shown, *owner);
+            for (int r = 0; r < 3; ++r) {
+                for (int c = 0; c < 3; ++c) g.letter_linear.m[r][c] = w.m[r][c];
+            }
+        }
+    }
+    if (!g.letter_dragging) return;
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        g.letter_dragging = false;
+        cancel_gizmo();  // シーンを確定したときに戻す
+        return;
+    }
+    Object* slot = owner ? eval_object(owner->id) : nullptr;
+    if (!slot) {
+        g.letter_dragging = false;
+        return;
+    }
+    if (ImGui::IsItemActive() && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        GizmoSnap snap = g.snap_steps;
+        snap.on = g.snap_grid != io.KeyCtrl;
+        const Transform t = drag_gizmo(g.gizmo_drag, view_camera(size), size.x, size.y, mouse, snap);
+        const Vec3 moved = t.position - g.gizmo_drag.start.position;
+        g.letter_center = t.position;
+        const Vec3 d = world_to_parent(g.letter_linear, moved);  // 文字の座標で動かした量
+        Kerning k = g.letter_start;
+        move_letters(k, g.letters, display_text(owner->text.string), d.x, d.y);
+        slot->kerning = std::move(k);
+        track(true);
+        g.pending_commit = false;  // 離したときに 1 回だけ確定する
+        return;
+    }
+    g.letter_dragging = false;
+    g.pending_commit = true;
+}
+
 ImU32 axis_color(int i, bool hot) {
     if (hot) return ui::color::text;
     return i == 0 ? ui::color::axis_x : i == 1 ? ui::color::axis_y : ui::color::axis_z;
@@ -6336,10 +6594,26 @@ void draw_view() {
                                ImGuiButtonFlags_MouseButtonMiddle);
     handle_material_drop(dl, pos, size);
     const float gizmo_len = ui::px(ui::kGizmoLength);
-    const GizmoTarget target = gizmo_target();
+    GizmoTarget target = gizmo_target();
     GizmoFrame gizmo;
-    if (target) gizmo = make_gizmo(*target.scene, *target.object, g.gizmo_mode, view_camera(size), size.x, size.y, gizmo_len);
-    handle_gizmo(size, gizmo, target);
+    if (const std::optional<GizmoFrame> lg = letter_gizmo(size, gizmo_len)) {
+        // 文字を選んでいる (M2-10): オブジェクトのギズモの代わりに、選んだ文字を動かすギズモ
+        gizmo = *lg;
+        handle_letter_gizmo(size, gizmo);
+        if (g.letter_dragging) {
+            if (const std::optional<GizmoFrame> now = letter_gizmo(size, gizmo_len)) gizmo = *now;
+        }
+        target = {};
+        dl->PushClipRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), true);
+        draw_pivot(dl, pos, gizmo);
+        draw_gizmo(dl, pos, gizmo);
+        dl->PopClipRect();
+    } else {
+        if (g.letter_dragging) g.pending_commit = true;  // 文字のドラッグの途中で選択が外れた: そこまでを確定
+        g.letter_dragging = false;
+        if (target) gizmo = make_gizmo(*target.scene, *target.object, g.gizmo_mode, view_camera(size), size.x, size.y, gizmo_len);
+        handle_gizmo(size, gizmo, target);
+    }
     if (target && g.gizmo_dragging) {
         // 動かした値でギズモを描き直す
         if (const GizmoTarget moved = gizmo_target()) {

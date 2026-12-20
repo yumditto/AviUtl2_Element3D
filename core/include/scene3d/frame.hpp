@@ -134,5 +134,11 @@ struct SurfaceHit {
 // pick_object と同じ当て方で、当たった面も返す。当たらなければ空
 std::optional<SurfaceHit> pick_surface(const Scene& scene, const FrameCamera& camera, float width, float height, float x,
                                        float y, const std::function<const text3d::TextMesh*(const Object&)>& mesh_of);
+// 文字のオブジェクトの形 mesh で、視点の点に写っている一番手前の文字 (縁取りは除く) の番号 (ExtrudedGlyph::text_index =
+// 制御文字を除いた文字列の位置)。当たらなければ -1 (M2-10: 文字ごとに選ぶ)
+int pick_letter(const Scene& scene, const Object& object, const text3d::TextMesh& mesh, const FrameCamera& camera,
+                float width, float height, float x, float y);
+// 形 mesh の text_index の文字 (縁取りは除く) の外接直方体 (オブジェクトの座標、変形の前)。形の無い文字なら nullopt
+std::optional<text3d::Bounds> letter_bounds(const text3d::TextMesh& mesh, std::size_t text_index);
 
 }  // namespace scene3d

@@ -8,6 +8,7 @@
 #include <unordered_set>
 
 #include "scene3d/frame.hpp"
+#include "scene3d/kerning.hpp"
 
 #include "text3d/bevel.hpp"
 
@@ -180,6 +181,15 @@ TextShapeRequest make_text_shape_request(const Object& object, ShapeQuality qual
         r.style_of = rich.style_of;
         if (!rich.moves.empty()) r.offsets = text3d::pen_offsets(rich);
     }
+    // 文字ごとのカーニング (M2-10): 制御文字 <p> のずれに足す
+    const std::vector<text3d::Offset3> kern = kerning_offsets(object.kerning, r.text);
+    if (!kern.empty()) {
+        if (r.offsets.size() < r.text.size()) r.offsets.resize(r.text.size());
+        for (std::size_t i = 0; i < kern.size(); ++i) {
+            r.offsets[i].x += kern[i].x;
+            r.offsets[i].y += kern[i].y;
+        }
+    }
     r.curve_tolerance = draft ? kDraftCurveTolerance : text3d::bevel_quality_curve_tolerance(bevel_quality);
 
     text3d::TextMeshParams& p = r.params;
@@ -205,6 +215,13 @@ TextShapeRequest make_text_shape_request(const Object& object, ShapeQuality qual
     k += object.text.font;
     k += '\x1f';
     k += object.text.string;
+    if (!kern.empty()) {
+        k += "\x1fK";
+        for (const text3d::Offset3& o : kern) {
+            append_float(k, o.x);
+            append_float(k, o.y);
+        }
+    }
     return r;
 }
 

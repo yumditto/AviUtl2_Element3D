@@ -9,11 +9,13 @@
 #include "scene3d/animation.hpp"
 #include "scene3d/camera_object.hpp"
 #include "scene3d/hierarchy.hpp"
+#include "scene3d/kerning.hpp"
 #include "scene3d/keyframe_edit.hpp"
 #include "scene3d/light.hpp"
 #include "scene3d/material_preview.hpp"
 #include "scene3d/model.hpp"
 #include "scene3d/object_edit.hpp"
+#include "scene3d/shape.hpp"
 #include "scene3d/text_look.hpp"
 
 namespace scene3d::render_test {
@@ -874,6 +876,34 @@ TestScene camera_free() {
     return make("camera_free", "注視点を向けないカメラ: 回転のキーで向きを変える (0.5 秒。右下を向き、物は上・左寄り)", frame_of(s, 0.5, nullptr));
 }
 
+// 20. 文字ごとのカーニング (M2-10): ダイアログの文字 2 行。1 行目は A から後ろを詰め (キーで 0 → -80 の真ん中 = -40)、
+//     E だけ上げる。2 行目は s から後ろを空け、t だけ下げる。縁取りはずらした文字でつながる
+TestScene kerning() {
+    Scene s = make_default_stage(base_settings());
+    add_dialog_text(s);
+    TextLook look = text_look("WAVE\n1st");
+    look.text.size = 220.0f;
+    look.text.depth = 50.0f;
+    look.bevel.width = 6.0f;
+    look.bevel.depth = 6.0f;
+    look.border_count = 1;
+    look.borders[0].width = 10.0f;
+    look.borders[0].material = MaterialPreset::BlackPlastic;
+    look.transform.rotation = {-10.0f, 18.0f, 0.0f};
+    Object& slot = object(s, kTextObjectId);
+    slot.kerning.text = kerning_text(display_text(look.text.string));
+    kern_at(slot.kerning, 1);                    // A (x はキーで)
+    kern_at(slot.kerning, 3).y = -60.0f;         // E だけ上げる
+    kern_at(slot.kerning, 6).x = 30.0f;          // s から後ろを空ける
+    kern_at(slot.kerning, 7).y = 40.0f;          // t だけ下げる
+    const std::string target = std::string(kTextObjectId) + ".kern." + find_kern(slot.kerning, 1)->id;
+    const float from[2] = {0.0f, 0.0f}, to[2] = {-80.0f, 0.0f};
+    set_key(s, target, 0.0, from, 1e-6);
+    set_key(s, target, 1.0, to, 1e-6);
+    return make("kerning", "文字ごとのカーニング: A から後ろを詰める (キーの真ん中)・E だけ上げる・2 行目は s から空けて t だけ下げる",
+                frame_of(s, 0.5, &look));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -897,6 +927,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(material_preview());
     v.push_back(cuts());
     v.push_back(camera_free());
+    v.push_back(kerning());
     return v;
 }
 
