@@ -177,6 +177,10 @@ struct SweepProps {
     float end = 100.0f;    // 作る範囲の終わり (%)
     float twist = 0.0f;    // レールの始めから終わりまでに断面を回す角度 (度)
     float scale = 100.0f;  // レールの終わりの断面の大きさ (%。始めは 100 で、その間は長さに比例)
+    // 断面の種類 (M2-7)。円なら section は使わず、半径 radius の円 (原点が中心)
+    SweepSectionKind section_kind = SweepSectionKind::Path;
+    float radius = 24.0f;
+    bool round_ends = false;  // 端を丸める (レールの端の切り口を、断面を縮めながら閉じた丸い頭にする。円なら半球)
 };
 
 struct TextShape {

@@ -25,6 +25,7 @@ inline constexpr float kSweepSmoothAngle = 30.0f;  // 度 (押し出しの側面
 inline constexpr float kMaxSweepMiter = 4.0f;      // 鋭い角で断面を広げる上限 (倍)
 inline constexpr float kSweepTwistStep = 4.0f;     // ねじるときの 1 区間の角度の上限 (度)
 inline constexpr float kMinSweepTwistStep = 1.0f;  // 同じく下限 (度。細い断面でも細かくしすぎない)
+inline constexpr float kMinSweepRadius = 0.1f;     // 円の断面の半径の下限 (px)
 
 struct SweepParams {
     ProfilePath section;
@@ -33,6 +34,9 @@ struct SweepParams {
     float end = 100.0f;    // %
     float twist = 0.0f;    // 度
     float scale = 100.0f;  // 終わりの大きさ (%)
+    SweepSectionKind section_kind = SweepSectionKind::Path;  // Circle なら section を使わず半径 radius の円 (M2-7)
+    float radius = 24.0f;    // px
+    bool round_ends = false;  // 端を丸める (M2-7)
 };
 
 // スイープの形。tolerance: 曲線を折れ線にするときの最大のずれ (px)。
@@ -41,6 +45,13 @@ text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance);
 
 // 形の鍵に足す (値が同じなら同じ形)
 void append_sweep_key(std::string& key, const SweepParams& params);
+
+// 端を丸める (round_ends) とき: レールの端 (開いた線・範囲で切った所) の切り口の代わりに、断面を縮めながら
+// 進む向きへ断面の半径 (原点から一番遠い点) の分だけ出した丸い頭を付ける (円の断面なら半球。カプセルの形)。
+// 断面が 1 つの閉じた輪郭 (穴なし) のときだけ。穴・複数の輪郭のときは平らな切り口のまま。開いた断面 (帯) には効かない
+
+// 半径 radius の円の断面 (原点が中心。4 点のベジェ。初めの断面と同じ形)
+ProfilePath sweep_circle_section(float radius);
 
 // スイープを足したときの初めの断面 (半径 24px の円) とレール (横に流れる S 字の開いた線)
 ProfilePath default_sweep_section();

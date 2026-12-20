@@ -21,6 +21,7 @@ namespace {
 constexpr std::array<std::string_view, kBooleanOpCount> kBooleanOpNames = {"subtract", "union", "intersect"};
 constexpr std::array<std::string_view, 8> kObjectTypeNames = {"empty", "text", "shape", "light", "model", "extrude", "revolve",
                                                                "sweep"};
+constexpr std::array<std::string_view, kSweepSectionKindCount> kSweepSectionNames = {"path", "circle"};
 constexpr std::array<std::string_view, kProfileKindCount> kProfileKindNames = {"rectangle", "ellipse", "polygon", "star", "heart",
                                                                                      "path"};
 constexpr std::array<std::string_view, kBasicShapeKindCount> kShapeKindNames = {"box", "sphere", "cylinder", "cone", "plane", "torus"};
@@ -361,6 +362,9 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         sr.read("end", sp.end);
         sr.read("twist", sp.twist);
         sr.read("scale", sp.scale);
+        sr.read_enum("section_kind", kSweepSectionNames, sp.section_kind);
+        sr.read("radius", sp.radius);
+        sr.read("round_ends", sp.round_ends);
     }
     if (const json::Value* mv = r.get("model")) {
         Reader mr(*mv, r.at("model"), w);
@@ -1073,6 +1077,12 @@ json::Value scene_to_json(const Scene& s) {
             sv.set("end", sp.end);
             sv.set("twist", sp.twist);
             sv.set("scale", sp.scale);
+            // 断面の円・端の丸め (M2-7)。使うときだけ書く
+            if (sp.section_kind != SweepSectionKind::Path) {
+                sv.set("section_kind", name_of(kSweepSectionNames, sp.section_kind));
+                sv.set("radius", sp.radius);
+            }
+            if (sp.round_ends) sv.set("round_ends", true);
             v.set("sweep", std::move(sv));
             json::Value m;
             m.set("front", o.materials.front);

@@ -3164,6 +3164,8 @@ std::string property_label(const Scene& s, const std::string& target) {
         {"wiggle_speed", "揺れ / 秒"}, {"wiggle_correlation", "そろい具合"}, {"wiggle_scale", "拡大率の揺れ"},
         {"wave_length", "波長"}, {"scatter_opacity", "不透明度のばらつき"}, {"range_start", "始まり"},
         {"range_end", "終わり"}, {"range_offset", "オフセット"}, {"type_speed", "速さ"},
+        {"sweep.start", "始め"}, {"sweep.end", "終わり"}, {"sweep.twist", "ねじり"}, {"sweep.scale", "終わりの大きさ"},
+        {"sweep.radius", "半径"},
     };
     std::string what = name;
     for (const Name& n : kNames) {
@@ -3987,8 +3989,20 @@ void draw_sweep_shape_section(Object& o) {
     const std::string& id = o.id;
     ui::prop_row("レール", "断面を沿わせる線 (パス)。正面から見た平面に描きます。開いた線でも、閉じた輪でも");
     if (ui::button("レールを編集", "パスの窓でレールを開きます")) open_path_editor(id, 0);
-    ui::prop_row("断面", "レールに沿わせる形 (パス)。原点がレールの上の点、上が手前。閉じた輪郭は中の詰まった管、開いた線は帯");
-    if (ui::button("断面を編集", "パスの窓で断面を開きます")) open_path_editor(id, 1);
+    static const char* const kSections[kSweepSectionKindCount] = {"パス", "円"};
+    combo_enum("断面", "レールに沿わせる形。パス = パスの窓で描いた形、円 = 半径の円 (丸い管。パスを描かずに作れます)",
+               &w.section_kind, kSections, kSweepSectionKindCount);
+    if (w.section_kind == SweepSectionKind::Circle) {
+        num_key("半径", "円の断面の半径", &w.radius, {0.2f, kMinSweepRadius, 100000.0f, "%.1f", "px"}, 24.0f,
+                id + ".sweep.radius");
+    } else {
+        ui::prop_row("断面のパス", "原点がレールの上の点、上が手前。閉じた輪郭は中の詰まった管、開いた線は帯");
+        if (ui::button("断面を編集", "パスの窓で断面を開きます")) open_path_editor(id, 1);
+    }
+    check("端を丸める",
+          "レールの端 (始め・終わり) の切り口を、断面を縮めながら閉じた丸い頭にします (円の断面なら半球。カプセルの形)。"
+          "穴のある断面・開いた断面 (帯)・閉じた輪のレールを一周作るときは変わりません",
+          &w.round_ends);
     num_key("始め", "レールのどこから作るか (長さの %)。キーで動かすと線が伸びるように出せます", &w.start,
             {0.2f, 0.0f, 100.0f, "%.1f", "%"}, 0.0f, id + ".sweep.start");
     num_key("終わり", "レールのどこまで作るか (長さの %)", &w.end, {0.2f, 0.0f, 100.0f, "%.1f", "%"}, 100.0f, id + ".sweep.end");
@@ -4003,7 +4017,8 @@ void draw_sweep_shape_section(Object& o) {
 void draw_sweep_material_section(Object& o) {
     slot_material_row(o, kSlotFront, "表", "外側の面の質感。ほかの面の「表と同じ」もこれ", nullptr);
     slot_material_row(o, kSlotBack, "裏", "開いた断面の裏側の面の質感", "表と同じ");
-    slot_material_row(o, kSlotSide, "切り口", "閉じた断面の、レールの端 (始め・終わり) のふたの質感", "表と同じ");
+    slot_material_row(o, kSlotSide, "切り口", "閉じた断面の、レールの端 (始め・終わり) のふたの質感 (端を丸めるときは使いません)",
+                      "表と同じ");
 }
 
 void draw_sweep_sections(Object& o) {
@@ -6137,6 +6152,9 @@ void draw_path_editor() {
         if (ui::radio("断面", part == 1)) part = 1;
         ui::help("レールに沿わせる形 (原点がレールの上の点、上が手前)");
         if (part != g.path_part) open_path_editor(o->id, part);
+        if (part == 1 && o->sweep.section_kind == SweepSectionKind::Circle) {
+            ui::warn("断面が「円」なので、この断面は使われません (右の設定の断面を「パス」にすると使います)");
+        }
     }
     // 操作の説明はヘルプマーク (?) にまとめる (12/21 ゆむさん)
     {
