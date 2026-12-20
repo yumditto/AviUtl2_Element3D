@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "scene3d/animation.hpp"
+#include "scene3d/hierarchy.hpp"
 #include "scene3d/light.hpp"
 #include "scene3d/model.hpp"
 #include "scene3d/object_edit.hpp"
@@ -559,6 +560,98 @@ TestScene deforms() {
     return make("deforms", "変形: アーチ (文字)・ねじり・360 度の曲げ・先細り・波打ち (位相のキー)・ねじり → 曲げ・影", frame_of(s, 0.5, &look));
 }
 
+// 13. くり抜き・合体 (S6-6): ダイアログの文字に斜めの溝 (切り口は赤)・球と円柱の合体・2 本の穴・箱と球の重なり・
+//     曲げた円柱でくり抜いた曲がった溝 (変形は形に焼き込む)。平行ライトの影 (影だけの床)
+TestScene booleans() {
+    Scene s = make_default_stage(base_settings());
+    add_dialog_text(s);
+    TextLook look = text_look("CUT");
+    look.text.size = 200.0f;
+    look.text.depth = 60.0f;
+    look.bevel.width = 5.0f;
+    look.bevel.depth = 5.0f;
+    look.border_count = 1;
+    look.borders[0].width = 8.0f;
+    look.borders[0].material = MaterialPreset::Silver;
+    look.transform.position = {-330.0f, -150.0f, 0.0f};
+    look.transform.rotation = {0.0f, -20.0f, 0.0f};
+    // くり抜き・合体のグループ (原点に置いて回すだけ。中身はグループの座標)
+    const auto group = [&s](Vec3 position, Vec3 rotation) {
+        const std::string id = add_boolean_group(s);
+        Object& g = object(s, id);
+        g.transform.position = position;
+        g.transform.rotation = rotation;
+        return id;
+    };
+    const auto member = [&s](const std::string& gid, BasicShapeKind kind, Vec3 position, Vec3 size, MaterialPreset preset,
+                             BooleanOp op) -> Object& {
+        Object& o = shape(s, kind, position, preset);
+        o.shape.size = size;
+        o.parent = gid;
+        o.boolean_op = op;
+        return o;
+    };
+    // 文字から斜めの板を引く: 前の面に溝 (溝の壁は板の質感 = 赤)
+    {
+        const std::string gid = group({0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f});
+        object(s, kTextObjectId).parent = gid;
+        Object& slab = member(gid, BasicShapeKind::Box, {-330.0f, -150.0f, -40.0f}, {700.0f, 36.0f, 60.0f},
+                              MaterialPreset::RedMetal, BooleanOp::Subtract);
+        slab.transform.rotation = {0.0f, -20.0f, -12.0f};
+    }
+    // 球と横の円柱の合体
+    {
+        const std::string gid = group({330.0f, -150.0f, 0.0f}, {-20.0f, 25.0f, 0.0f});
+        member(gid, BasicShapeKind::Sphere, {0.0f, 0.0f, 0.0f}, {200.0f, 200.0f, 200.0f}, MaterialPreset::PinkGold,
+               BooleanOp::Subtract);
+        Object& bar = member(gid, BasicShapeKind::Cylinder, {0.0f, 0.0f, 0.0f}, {90.0f, 380.0f, 90.0f},
+                             MaterialPreset::Silver, BooleanOp::Union);
+        bar.transform.rotation = {0.0f, 0.0f, 90.0f};
+    }
+    // 箱に 2 本の穴 (奥へ・横へ)。穴の壁はクロム
+    {
+        const std::string gid = group({-430.0f, 170.0f, 0.0f}, {-25.0f, 35.0f, 0.0f});
+        member(gid, BasicShapeKind::Box, {0.0f, 0.0f, 0.0f}, {200.0f, 200.0f, 200.0f}, MaterialPreset::Gold,
+               BooleanOp::Subtract);
+        Object& a = member(gid, BasicShapeKind::Cylinder, {0.0f, 0.0f, 0.0f}, {110.0f, 300.0f, 110.0f},
+                           MaterialPreset::Chrome, BooleanOp::Subtract);
+        a.transform.rotation = {90.0f, 0.0f, 0.0f};
+        Object& b = member(gid, BasicShapeKind::Cylinder, {0.0f, 40.0f, 0.0f}, {70.0f, 300.0f, 70.0f},
+                           MaterialPreset::Chrome, BooleanOp::Subtract);
+        b.transform.rotation = {0.0f, 0.0f, 90.0f};
+    }
+    // 箱と球の重なり (角の丸い箱)
+    {
+        const std::string gid = group({0.0f, 170.0f, 0.0f}, {-25.0f, 35.0f, 0.0f});
+        member(gid, BasicShapeKind::Box, {0.0f, 0.0f, 0.0f}, {200.0f, 200.0f, 200.0f}, MaterialPreset::BlueMetal,
+               BooleanOp::Subtract);
+        member(gid, BasicShapeKind::Sphere, {0.0f, 0.0f, 0.0f}, {270.0f, 270.0f, 270.0f}, MaterialPreset::GreenMetal,
+               BooleanOp::Intersect);
+    }
+    // 曲げた円柱で板をくり抜く (曲がった溝)
+    {
+        const std::string gid = group({430.0f, 170.0f, 0.0f}, {-35.0f, 20.0f, 0.0f});
+        member(gid, BasicShapeKind::Box, {0.0f, 0.0f, 0.0f}, {280.0f, 200.0f, 80.0f}, MaterialPreset::WhitePlastic,
+               BooleanOp::Subtract);
+        Object& rod = member(gid, BasicShapeKind::Cylinder, {0.0f, 0.0f, -40.0f}, {50.0f, 300.0f, 50.0f},
+                             MaterialPreset::Gold, BooleanOp::Subtract);
+        Deformer d = make_deformer(DeformType::Bend);
+        d.id = "d1";
+        d.axis = DeformAxis::Y;
+        d.amount = 120.0f;
+        d.direction = 0.0f;
+        rod.deforms.push_back(d);
+    }
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 330.0f, 100.0f}, MaterialPreset::WhitePlastic);
+    floor.shape.size = {2400.0f, 1600.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    floor.shadow.only = true;
+    light(s, LightType::Directional, {-300.0f, -800.0f, -400.0f}, {0.0f, 150.0f, 100.0f});
+    light(s, LightType::Ambient, {0.0f, -400.0f, 0.0f}, {}).light.intensity = 0.3f;
+    return make("booleans", "くり抜き・合体: 文字の溝 (切り口は赤)・球と円柱の合体・2 本の穴・箱と球の重なり・曲げた円柱の溝・影",
+                frame_of(s, 0.0, &look));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -575,6 +668,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(revolves());
     v.push_back(sweeps());
     v.push_back(deforms());
+    v.push_back(booleans());
     return v;
 }
 

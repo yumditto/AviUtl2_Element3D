@@ -18,6 +18,7 @@ namespace {
 //---------------------------------------------------------------------
 //	enum の名前 (シーンファイルに書く名前。並びは enum と同じ)
 //---------------------------------------------------------------------
+constexpr std::array<std::string_view, kBooleanOpCount> kBooleanOpNames = {"subtract", "union", "intersect"};
 constexpr std::array<std::string_view, 8> kObjectTypeNames = {"empty", "text", "shape", "light", "model", "extrude", "revolve",
                                                                "sweep"};
 constexpr std::array<std::string_view, kProfileKindCount> kProfileKindNames = {"rectangle", "ellipse", "polygon", "star", "heart",
@@ -281,6 +282,8 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
     r.read("parent", o.parent);
     r.read("visible", o.visible);
     r.read("locked", o.locked);
+    r.read("boolean", o.boolean);
+    r.read_enum("boolean_op", kBooleanOpNames, o.boolean_op);
     if (const json::Value* t = r.get("transform")) o.transform = read_transform(*t, r.at("transform"), w);
     if (const json::Value* t = r.get("text")) {
         Reader tr(*t, r.at("text"), w);
@@ -951,6 +954,9 @@ json::Value scene_to_json(const Scene& s) {
         if (!o.parent.empty()) v.set("parent", o.parent);
         v.set("visible", o.visible);
         if (o.locked) v.set("locked", true);
+        // くり抜き・合体 (S6-6): グループのオン・中の形の組み合わせ方 (既定の「引く」でないときだけ)
+        if (o.boolean) v.set("boolean", true);
+        if (o.boolean_op != BooleanOp::Subtract) v.set("boolean_op", std::string(boolean_op_name(o.boolean_op)));
         if (o.type != ObjectType::Light) {
             // 影 (S4-6): 既定 (落とす・受ける・影だけでない) と違うときだけ書く
             const ShadowFlags def;

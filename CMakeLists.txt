@@ -24,6 +24,7 @@ add_subdirectory(third_party/libtess2)
 add_subdirectory(third_party/clipper2)
 add_subdirectory(third_party/cgltf)
 add_subdirectory(third_party/nanosvg)
+add_subdirectory(third_party/manifold)
 add_subdirectory(core)
 
 if(SCENE3D_BUILD_TESTS)

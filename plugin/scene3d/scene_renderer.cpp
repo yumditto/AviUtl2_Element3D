@@ -163,6 +163,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     // 形 → GPU の頂点 (作り置きに無い形だけ作る)
     const std::uint64_t tick = ++tick_;
     const std::vector<FrameObject> objects = frame_objects(scene);
+    const SceneIds scene_ids(scene);
     std::vector<std::shared_ptr<const BuiltShape>> shapes(objects.size());
     std::vector<text3d::Vec3> centers(objects.size());
     for (std::size_t i = 0; i < objects.size(); ++i) {
@@ -199,8 +200,11 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         item.cache_key = &gm;
         text3d::Bounds local = shape->mesh->bounds;  // 影の範囲を決める外接直方体 (形の座標。fo.world で変える)
         // 文字アニメ: 動いている間は文字ごとに動かした頂点 (半透明の文字は後ろに並べて奥から描く)
+        // (くり抜き・合体の中の文字は動かす前の形で組み合わせるので動かさない。S6-6)
         const TextAnimation& anim = fo.object->effects.anim;
-        if (fo.object->type == ObjectType::Text && !text_anim_at_rest(anim)) {
+        const std::span<const Deformer> deforms = draw_deforms(scene, *fo.object, &scene_ids);
+        const bool operand = is_boolean_operand(scene, *fo.object, &scene_ids);
+        if (fo.object->type == ObjectType::Text && !text_anim_at_rest(anim) && !operand) {
             AnimMesh& am = anims_[{input.owner, fo.object->id}];
             std::string key = text_anim_key(anim);
             if (am.shape_version != shape->version || am.key != key || am.version == 0) {
@@ -222,9 +226,9 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
             local = am.bounds;
         }
         // 変形 (S6-5): 範囲は変形する前の形の外接直方体で決め、頂点シェーダで掛ける。影の範囲は変形した外接直方体
-        if (!fo.object->deforms.empty()) {
+        if (!deforms.empty()) {
             const text3d::Bounds& rest = shape->mesh->bounds;
-            const std::vector<DeformOp> ops = resolve_deforms(fo.object->deforms, rest);
+            const std::vector<DeformOp> ops = resolve_deforms(deforms, rest);
             item.deform_count = static_cast<int>(std::min<std::size_t>(ops.size(), text3d::win::kMaxMeshDeforms));
             item.deform_eps = deform_epsilon(rest);
             for (int k = 0; k < item.deform_count; ++k) {

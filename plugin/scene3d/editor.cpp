@@ -1769,13 +1769,14 @@ void set_parent_later(std::vector<std::string> ids, std::string parent) {
 // 吸着・整列で使う形の外接直方体とワールド行列 (グループは中身全体。形の無いものはピボットの点)
 Body body_of(const Scene& scene, const Object& o);
 
-// Ctrl+G: 選んでいるものを新しいグループにまとめる。原点は中身の外接直方体の中心
-void group_later() {
+// Ctrl+G: 選んでいるものを新しいグループにまとめる。原点は中身の外接直方体の中心。
+// boolean があれば、くり抜き・合体のグループにまとめる (一覧の順で 1 つめが元、ほかはその組み合わせ方。S6-6)
+void group_later(std::optional<BooleanOp> boolean = std::nullopt) {
     bool locked = false;
     const std::vector<std::string> ids = picked_unlocked(&locked);
     if (locked) g.status = L"ロック中のものはグループにまとめられません";
     if (ids.empty()) return;
-    later([ids] {
+    later([ids, boolean] {
         hierarchy_op([&](Scene& s) {
             const std::vector<std::string> top = topmost(s, ids);
             if (top.empty()) return false;
@@ -1793,7 +1794,8 @@ void group_later() {
                 }
             }
             const Vec3 center = box ? (box->min + box->max) * 0.5f : Vec3{0.0f, 0.0f, 0.0f};
-            const std::string gid = group_objects(s, top, center, g.time, host_controls());
+            const std::string gid = boolean ? make_boolean_group(s, top, *boolean, center, g.time, host_controls())
+                                            : group_objects(s, top, center, g.time, host_controls());
             if (gid.empty()) return false;
             select_object(gid);
             return true;
@@ -1827,10 +1829,10 @@ void ungroup_later() {
     });
 }
 
-// 空のグループを足す (選んでいるものがあれば、その中身にはせず一番上に)
-void add_group_later() {
-    later([] {
-        select_object(add_group(g.scene));
+// 空のグループを足す (選んでいるものがあれば、その中身にはせず一番上に)。boolean: くり抜き・合体のグループ (S6-6)
+void add_group_later(bool boolean = false) {
+    later([boolean] {
+        select_object(boolean ? add_boolean_group(g.scene) : add_group(g.scene));
         structure_changed();
     });
 }
@@ -1877,6 +1879,13 @@ void delete_later() {
 // 行の右クリックのメニュー (選んでいるものに対して。ダイアログの文字は複製・コピーできない)
 void add_object_menu();
 
+// 選んだ形をくり抜き・合体のグループにまとめるときの説明 (BooleanOp の順)
+const char* const kBooleanOpGroupHelp[kBooleanOpCount] = {
+    "一覧で一番上の形から、ほかの形をくり抜きます (穴の壁はくり抜いた形の質感)",
+    "選んだ形を 1 つの形に合体します (重なった所の面は消えます)",
+    "選んだ形の重なった所だけを残します",
+};
+
 void object_menu() {
     const bool shapes = !picked_shapes().empty();
     const char* text_help = "3Dテキスト (ダイアログの文字) は 1 つだけなので複製・コピーできません";
@@ -1896,6 +1905,15 @@ void object_menu() {
                     !free.empty())) {
         group_later();
     }
+    // くり抜き・合体 (S6-6): 選んだ形をまとめる。一覧で上の形が元
+    const bool two = free.size() >= 2;
+    if (ui::begin_submenu("くり抜き・合体", two)) {
+        for (int i = 0; i < kBooleanOpCount; ++i) {
+            const auto op = static_cast<BooleanOp>(i);
+            if (ui::command(boolean_op_label(op), nullptr, kBooleanOpGroupHelp[i])) group_later(op);
+        }
+        ui::end_submenu();
+    }
     if (ui::command("グループ解除", "Ctrl+Shift+G",
                     has_group ? "中身をグループの外へ出し、グループを消します (見た目は変わりません)" : "グループを選んでいません",
                     has_group)) {
@@ -1914,6 +1932,7 @@ void object_menu() {
 const char* object_label(const Object& o) {
     if (!o.name.empty()) return o.name.c_str();
     if (o.id == kTextObjectId) return "3Dテキスト";
+    if (is_boolean_group(o)) return "くり抜き・合体";
     return is_group(o) ? "グループ" : "(名前なし)";
 }
 
@@ -2007,6 +2026,8 @@ const char* const kExtrudeHelp[kProfileKindCount] = {"長方形の板。角の�
 const char* const kRevolveAddHelp = "描いた断面 (パス) を縦の軸のまわりに回した形 (つぼ・グラス・こま・リングなど)";
 const char* const kSweepAddHelp = "描いた断面 (パス) を、描いたレール (正面の線) に沿わせた形 (管・リボン・線・枠など)";
 const char* const kModelAddHelp = "glTF (.gltf / .glb)・OBJ・SVG を読み込みます。SVG は押し出して立体にします";
+const char* const kBooleanAddHelp =
+    "空のくり抜き・合体のグループ。一覧で中へドラッグした形を、一番上の形から順に引く・足す・重ねて 1 つの形にします";
 const char* const kTextAddHelp = "本体のダイアログの文字を 3D で置きます (1 つだけ)";
 const char* const kTextAddedHelp = "3Dテキストはもう追加しています (ダイアログの文字は 1 つだけ)";
 
@@ -2040,6 +2061,7 @@ void add_object_menu() {
     if (ui::command("3Dテキスト", nullptr, has_text ? kTextAddedHelp : kTextAddHelp, !has_text)) add_text_later();
     if (ui::command("モデル...", nullptr, kModelAddHelp)) add_model_later();
     if (ui::command("グループ", nullptr, "空のグループ (形の無い親)。一覧で中へドラッグしたものが一緒に動きます")) add_group_later();
+    if (ui::command("くり抜き・合体", nullptr, kBooleanAddHelp)) add_group_later(true);
     ui::end_submenu();
 }
 
@@ -2484,6 +2506,8 @@ void parent_row(const std::string& id) {
 void draw_object_shadow_section(ShadowFlags& f);  // 下で定義 (オブジェクトの影)
 void draw_deform_section(Object& o);              // 下で定義 (変形。S6-5)
 
+void draw_boolean_operand_section(Object& o);
+
 void draw_text_inspector() {
     if (!find_object(g.eval, kTextObjectId)) {
         ui::note("3Dテキストはありません (一覧の右クリック → オブジェクトを追加 → 3Dテキスト)");
@@ -2515,7 +2539,10 @@ void draw_text_inspector() {
     }
     ui::begin_disabled(locked);
     draw_dialog_items(false);
-    // 変形・ライトの影はシーンデータに持つ (ダイアログに項目が無い)
+    // くり抜き・合体・変形・ライトの影はシーンデータに持つ (ダイアログに項目が無い)
+    if (Object* slot = eval_object(kTextObjectId); slot && is_boolean_operand(g.eval, *slot) && ui::section("くり抜き・合体")) {
+        draw_boolean_operand_section(*slot);
+    }
     if (Object* slot = eval_object(kTextObjectId); slot && ui::section("変形")) draw_deform_section(*slot);
     if (Object* slot = eval_object(kTextObjectId); slot && ui::section("影")) draw_object_shadow_section(slot->shadow);
     ui::end_disabled();
@@ -4033,6 +4060,82 @@ void draw_deform_section(Object& o) {
     if (move_up > 0 || remove >= 0) track(true);
 }
 
+//---------------------------------------------------------------------
+//	くり抜き・合体 (S6-6)
+//---------------------------------------------------------------------
+const char* const kBooleanOpLabels[kBooleanOpCount] = {"引く", "足す", "重なり"};
+const char* const kBooleanOpHelp =
+    "上の形 (ここまでに組み合わせた形) との組み合わせ方。引く = くり抜く、足す = 合体、重なり = 重なった所だけ残す";
+
+// 同じ親の中で並びを 1 つ上 (step < 0)・下へ。くり抜き・合体では一番上の形が元
+void move_sibling_later(const std::string& id, int step) {
+    later([id, step] { hierarchy_op([&](Scene& s) { return move_among_siblings(s, id, step); }); });
+}
+
+// くり抜き・合体のグループの中の形 1 つの行 (組み合わせ方・並び)。index: 中の形の順番 (0 = 元)
+void draw_boolean_operand_rows(Object& o, std::size_t index, std::size_t count, const BooleanShapes* res) {
+    if (index == 0) {
+        ui::prop_row("組み合わせ方", "一番上の形が元です。下の形をここから引く・足す・重ねます");
+        ui::value_text("元");
+    } else {
+        combo_enum("組み合わせ方", kBooleanOpHelp, &o.boolean_op, kBooleanOpLabels, kBooleanOpCount);
+    }
+    ui::prop_row("並び", "一覧の中の順番。一番上の形が元になり、上から順に組み合わせます");
+    ui::begin_disabled(index == 0);
+    if (ui::small_button("上へ", "1 つ上へ (一番上にすると元になります)")) move_sibling_later(o.id, -1);
+    ui::end_disabled();
+    ImGui::SameLine();
+    ui::begin_disabled(index + 1 >= count);
+    if (ui::small_button("下へ", "1 つ下へ")) move_sibling_later(o.id, 1);
+    ui::end_disabled();
+    if (res && index < res->closed.size() && res->ids[index] == o.id && !res->closed[index]) {
+        ui::warn(index == 0 ? "閉じた立体ではないので元にできません (組み合わせずにそのまま出します)"
+                            : "閉じた立体ではないので組み合わせに使えません (そのまま出します)");
+    }
+}
+
+// くり抜き・合体のグループの中の形の設定 (右の設定の「くり抜き・合体」)
+void draw_boolean_operand_section(Object& o) {
+    const Object* grp = find_object(g.eval, o.parent);
+    if (!grp) return;
+    const std::vector<const Object*> ops = boolean_operands(g.eval.objects, *grp);
+    const auto it = std::find_if(ops.begin(), ops.end(), [&](const Object* x) { return x->id == o.id; });
+    if (it == ops.end()) return;
+    const std::shared_ptr<const BooleanShapes> res = g.worker ? g.worker->boolean(grp->id) : nullptr;
+    draw_boolean_operand_rows(o, static_cast<std::size_t>(it - ops.begin()), ops.size(), res.get());
+}
+
+// くり抜き・合体のグループの設定: オン・オフと、中の形の一覧 (組み合わせ方・並び)・結果
+void draw_boolean_group_section(Object& o) {
+    check("くり抜き・合体", "中の形を、一番上の形から順に引く・足す・重ねて 1 つの形にします。オフでふつうのグループ", &o.boolean);
+    if (!o.boolean) return;
+    const std::vector<const Object*> ops = boolean_operands(g.eval.objects, o);
+    if (ops.empty()) {
+        ui::note("中に形がありません。一覧で形をこの行へドラッグすると中に入ります。");
+        return;
+    }
+    const std::shared_ptr<const BooleanShapes> res = g.worker ? g.worker->boolean(o.id) : nullptr;
+    std::vector<std::string> ids;
+    ids.reserve(ops.size());
+    for (const Object* x : ops) ids.push_back(x->id);
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        Object* x = eval_object(ids[i]);
+        if (!x) continue;
+        ImGui::PushID(x->id.c_str());
+        char title[160];
+        std::snprintf(title, sizeof(title), "%zu. %s%s###operand", i + 1, x->name.empty() ? "(名前なし)" : x->name.c_str(),
+                      i == 0 ? " (元)" : "");
+        if (ui::section(title)) draw_boolean_operand_rows(*x, i, ids.size(), res.get());
+        ImGui::PopID();
+    }
+    if (ops.size() == 1) ui::note("形が 1 つだけです。2 つめの形から組み合わせます。");
+    if (res && res->ok) {
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "三角形 %zu・組み合わせ %.1f ms", res->triangles, res->build_ms);
+        ui::note(buf);
+    }
+}
+
 void draw_model_sections(Object& o) {
     const std::shared_ptr<const BuiltShape> shape = g.worker ? g.worker->shape(o.id) : nullptr;
     if (ui::section("モデル")) draw_model_file_section(o, shape.get());
@@ -4064,7 +4167,9 @@ void draw_object_inspector() {
     } else if (locked) {
         ui::note("親がロック中 (親のロックを外すと変更できます)");
     }
-    if (is_group(*o)) ui::note("グループ: 動かすと中身が一緒に動きます。一覧で行をこの行へドラッグすると中に入ります。");
+    if (is_group(*o) && !o->boolean) {
+        ui::note("グループ: 動かすと中身が一緒に動きます。一覧で行をこの行へドラッグすると中に入ります。");
+    }
     ui::begin_disabled(locked);
     if (o->type == ObjectType::Light) {
         if (ui::section("位置・向き")) draw_light_place_section(*o);
@@ -4090,6 +4195,9 @@ void draw_object_inspector() {
         Transform& t = o->transform;
         pivot_buttons(id, [&t](Vec3 p) { move_pivot_keep_place(t, p); });
     }
+    // くり抜き・合体 (S6-6): グループのオン・オフと中の形の一覧 / 中の形の組み合わせ方
+    if (is_group(*o) && ui::section("くり抜き・合体")) draw_boolean_group_section(*o);
+    if (is_boolean_operand(g.eval, *o) && ui::section("くり抜き・合体")) draw_boolean_operand_section(*o);
     if (o->type == ObjectType::Shape) {
         if (ui::section("形")) draw_shape_section(*o);
         if (ui::section("質感")) draw_shape_material_section(*o);
@@ -4429,7 +4537,8 @@ Body body_of(const Scene& scene, const Object& o) {
             std::shared_ptr<const BuiltShape> sh = g.worker ? g.worker->shape(x.id) : nullptr;
             if (!sh || !sh->mesh || sh->mesh->empty()) return nullptr;
             const text3d::Bounds& rest = sh->mesh->bounds;
-            const text3d::Bounds moved = x.deforms.empty() ? rest : deformed_bounds(resolve_deforms(x.deforms, rest), rest);
+            const std::span<const Deformer> list = draw_deforms(scene, x);  // くり抜き・合体の中は焼き込み済み
+            const text3d::Bounds moved = list.empty() ? rest : deformed_bounds(resolve_deforms(list, rest), rest);
             return &keep.emplace_back(model_draw_bounds(x, moved));  // モデルは見た目の大きさにする
         });
         b.bounds = box ? *box : text3d::Bounds{o.transform.pivot, o.transform.pivot};
@@ -4439,7 +4548,8 @@ Body body_of(const Scene& scene, const Object& o) {
     if (shape && shape->mesh && !shape->mesh->empty()) {
         // 変形 (S6-5) したものは変形した形を囲む
         const text3d::Bounds& rest = shape->mesh->bounds;
-        const text3d::Bounds box = o.deforms.empty() ? rest : deformed_bounds(resolve_deforms(o.deforms, rest), rest);
+        const std::span<const Deformer> list = draw_deforms(scene, o);  // くり抜き・合体の中は焼き込み済み
+        const text3d::Bounds box = list.empty() ? rest : deformed_bounds(resolve_deforms(list, rest), rest);
         b.bounds = model_draw_bounds(o, box);  // モデルは見た目の大きさにする (形は基準の大きさ)
     } else {
         b.bounds = {o.transform.pivot, o.transform.pivot};
