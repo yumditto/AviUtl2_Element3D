@@ -108,12 +108,12 @@ TEST_CASE("アニメ: その瞬間のシーン") {
     const Scene s = evaluate(base, 1.0, ctl, &rep);
     CHECK(rep.unknown_targets == 0);
     CHECK_FALSE(rep.shape_animated);
-    CHECK(s.cameras[0].position.z == doctest::Approx(-1200.0f));
+    CHECK(find_object(s, "c1")->transform.position.z == doctest::Approx(-1200.0f));
     CHECK(s.objects[0].transform.rotation.y == doctest::Approx(90.0f));
     CHECK(s.objects[0].transform.rotation.z == doctest::Approx(90.0f));  // コントロール 25 × 3.6
     CHECK(s.environment.intensity == doctest::Approx(0.75f));
     // 元のシーンは変えない
-    CHECK(base.cameras[0].position.z == -1000.0f);
+    CHECK(find_object(base, "c1")->transform.position.z == -1000.0f);
 
     // コントロールを渡さなければ既定値、範囲外は収める
     CHECK(evaluate(base, 0.0).objects[0].transform.rotation.z == doctest::Approx(180.0f));

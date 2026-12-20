@@ -116,7 +116,6 @@ TextAnimator make_text_animator(TextAnimKind kind, std::string id) {
 
 const Material* find_material(const Scene& scene, std::string_view id) { return find_by_id(scene.materials, id); }
 const Object* find_object(const Scene& scene, std::string_view id) { return find_by_id(scene.objects, id); }
-const Camera* find_camera(const Scene& scene, std::string_view id) { return find_by_id(scene.cameras, id); }
 
 ProfileParams profile_params(const ExtrudeProps& e) {
     ProfileParams p;
@@ -136,7 +135,6 @@ Scene copy_without_animation(const Scene& scene) {
     out.settings = scene.settings;
     out.materials = scene.materials;
     out.objects = scene.objects;
-    out.cameras = scene.cameras;
     out.active_camera = scene.active_camera;
     out.environment = scene.environment;
     out.effects = scene.effects;
@@ -155,7 +153,6 @@ SceneIds::SceneIds(const Scene& scene) {
     };
     fill(objects_, scene.objects);
     fill(materials_, scene.materials);
-    fill(cameras_, scene.cameras);
     fill(animators_, scene.text_animators);
 }
 
@@ -171,9 +168,18 @@ const Material* find_material(const Scene& scene, std::string_view id, const Sce
     return i < scene.materials.size() ? &scene.materials[i] : nullptr;
 }
 
-const Camera* active_camera(const Scene& scene) {
-    if (const Camera* c = find_camera(scene, scene.active_camera)) return c;
-    return scene.cameras.empty() ? nullptr : &scene.cameras.front();
+const Object* active_camera_object(const Scene& scene) {
+    const Object* first = nullptr;
+    for (const Object& o : scene.objects) {
+        if (o.type != ObjectType::Camera) continue;
+        if (o.id == scene.active_camera) return &o;
+        if (!first) first = &o;
+    }
+    return first;
+}
+
+Object* active_camera_object(Scene& scene) {
+    return const_cast<Object*>(active_camera_object(static_cast<const Scene&>(scene)));
 }
 
 text3d::PbrMaterial resolve_material(const Material& m) {
@@ -225,6 +231,15 @@ void apply_preset_values(Material& m, text3d::MaterialPreset preset) {
     m.double_sided = d.double_sided;
 }
 
+Object default_camera_object(std::string id) {
+    Object cam;
+    cam.id = std::move(id);
+    cam.name = "カメラ";
+    cam.type = ObjectType::Camera;
+    cam.transform.position = Camera{}.position;
+    return cam;
+}
+
 Scene make_default_scene(const Settings& settings) {
     Scene s;
     s.settings = settings;
@@ -246,11 +261,8 @@ Scene make_default_scene(const Settings& settings) {
     text.materials.front = "m1";
     s.objects.push_back(text);
 
-    Camera cam;
-    cam.id = "c1";
-    cam.name = "カメラ";
-    s.cameras.push_back(cam);
-    s.active_camera = cam.id;
+    s.objects.push_back(default_camera_object("c1"));
+    s.active_camera = "c1";
     s.next_id = 2;
     return s;
 }
@@ -258,11 +270,8 @@ Scene make_default_scene(const Settings& settings) {
 Scene make_default_stage(const Settings& settings) {
     Scene s;
     s.settings = settings;
-    Camera cam;
-    cam.id = "c1";
-    cam.name = "カメラ";
-    s.cameras.push_back(cam);
-    s.active_camera = cam.id;
+    s.objects.push_back(default_camera_object("c1"));
+    s.active_camera = "c1";
     s.next_id = 2;
     return s;
 }
@@ -271,7 +280,6 @@ std::string make_unique_id(Scene& scene, std::string_view prefix) {
     std::set<std::string> used;
     for (const auto& m : scene.materials) used.insert(m.id);
     for (const auto& o : scene.objects) used.insert(o.id);
-    for (const auto& c : scene.cameras) used.insert(c.id);
     for (const auto& c : scene.controls) used.insert(c.id);
     for (const auto& a : scene.text_animators) used.insert(a.id);
     for (std::uint32_t n = std::max<std::uint32_t>(scene.next_id, 1u);; ++n) {
@@ -289,6 +297,11 @@ bool remove_object(Scene& scene, std::string_view id) {
     scene.objects.erase(it);
     for (Object& o : scene.objects) {
         if (o.parent == id) o.parent.clear();
+    }
+    // 描画カメラを消した: 残ったカメラの先頭を描画カメラにする (無ければ空)
+    if (scene.active_camera == id) {
+        scene.active_camera.clear();
+        if (const Object* c = active_camera_object(scene)) scene.active_camera = c->id;
     }
     const auto owned = [&](const std::string& target) { return std::string_view(target).substr(0, target.find('.')) == id; };
     std::erase_if(scene.animation, [&](const Track& t) { return owned(t.target); });
@@ -312,7 +325,6 @@ std::vector<std::string> validate(const Scene& scene) {
     };
     for (const auto& m : scene.materials) check_id(m.id, "質感");
     for (const auto& o : scene.objects) check_id(o.id, "オブジェクト");
-    for (const auto& c : scene.cameras) check_id(c.id, "カメラ");
     for (const auto& c : scene.controls) check_id(c.id, "コントロール");
     for (const auto& a : scene.text_animators) check_id(a.id, "文字アニメ");
 
@@ -344,7 +356,8 @@ std::vector<std::string> validate(const Scene& scene) {
         for (const Border& b : o.borders) check_material(b.material, o.id);
         for (const std::string& m : o.model.materials) check_material(m, o.id);
     }
-    if (!scene.active_camera.empty() && !find_camera(scene, scene.active_camera)) {
+    if (const Object* ac = scene.active_camera.empty() ? nullptr : find_object(scene, scene.active_camera);
+        !scene.active_camera.empty() && (!ac || ac->type != ObjectType::Camera)) {
         problems.push_back("使うカメラ「" + scene.active_camera + "」がありません");
     }
 

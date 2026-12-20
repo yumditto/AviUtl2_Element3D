@@ -9,6 +9,9 @@
 #include <string>
 #include <vector>
 
+#include <optional>
+
+#include "scene3d/camera_object.hpp"
 #include "scene3d/scene.hpp"
 #include "text3d/camera.hpp"
 #include "text3d/pbr.hpp"
@@ -32,6 +35,11 @@ struct FrameCamera {
 // output_height: 出力 (シーンの設定) の高さ。カメラが null なら正面 1000 の既定のカメラ
 FrameCamera make_frame_camera(const Camera* camera, float width, float height, float output_height,
                               float focal_scale = 1.0f);
+// 描画カメラ (active_camera の結果) から。カメラが無ければ正面 1000 の既定のカメラ
+inline FrameCamera make_frame_camera(const std::optional<Camera>& camera, float width, float height, float output_height,
+                                     float focal_scale = 1.0f) {
+    return make_frame_camera(camera ? &*camera : nullptr, width, height, output_height, focal_scale);
+}
 
 // 視点の向き (エディタのマウス操作用)。right: 画面右、down: 画面下、forward: 視線 (look_at と同じ)
 struct CameraBasis {

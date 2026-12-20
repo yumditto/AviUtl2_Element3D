@@ -3,6 +3,7 @@
 #include <cmath>
 
 #include "../test_helpers.hpp"
+#include "camera_helpers.hpp"
 #include "scene3d/animation.hpp"
 #include "scene3d/basic_shape.hpp"
 #include "scene3d/scene_io.hpp"
@@ -128,7 +129,7 @@ TEST_CASE("基本図形: 文字の効果を当てない印 (文字ではない) 
 }
 
 TEST_CASE("基本図形: シーンデータに書いて読み戻せ、形の作り置きで作られる") {
-    Scene s = make_default_stage(Settings{});
+    Scene s = test::stage_without_camera();
     Object o;
     o.id = make_unique_id(s, "o");
     o.name = "球";

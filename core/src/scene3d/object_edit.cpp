@@ -296,7 +296,7 @@ std::vector<std::string> paste_objects_impl(Scene& scene, std::string_view text,
     std::vector<std::string> added;
     for (const Object& o : clip.objects) {
         if (o.id == kTextObjectId || o.id.rfind("_", 0) == 0) continue;
-        objects[o.id] = make_unique_id(scene, o.type == ObjectType::Light ? "l" : "o");
+        objects[o.id] = make_unique_id(scene, o.type == ObjectType::Light ? "l" : o.type == ObjectType::Camera ? "c" : "o");
     }
     for (const Object& o : clip.objects) {
         const auto it = objects.find(o.id);

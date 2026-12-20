@@ -24,9 +24,7 @@ namespace {
 // オブジェクト・質感・カメラ・ライト・文字アニメ・グループのあるシーン
 Scene busy_scene() {
     Scene s = make_default_stage(Settings{});
-    Camera c2;
-    c2.id = "cam2";
-    s.cameras.push_back(c2);
+    s.objects.push_back(default_camera_object("cam2"));
     std::vector<std::string> ids;
     for (int i = 0; i < 6; ++i) ids.push_back(add_shape(s, static_cast<BasicShapeKind>(i)));
     add_light(s, LightType::Spot);
@@ -64,18 +62,17 @@ TEST_CASE("重さ: id の表で探しても、順に調べたときと同じプ�
     }
 }
 
-TEST_CASE("重さ: 同じ id がオブジェクトとカメラにあれば、オブジェクトに書く (順に調べるときと同じ)") {
+TEST_CASE("重さ: 同じ id のオブジェクトが 2 つあれば、先のものに書く (順に調べるときと同じ)") {
     Scene base = busy_scene();
-    Camera dup;
-    dup.id = base.objects.back().id;  // オブジェクトと同じ id のカメラ (壊れたファイル)
-    dup.position = {0.0f, 0.0f, -500.0f};
-    base.cameras.push_back(dup);
+    Object dup = default_camera_object(base.objects.back().id);  // 前のオブジェクトと同じ id のカメラ (壊れたファイル)
+    dup.transform.position = {0.0f, 0.0f, -500.0f};
+    base.objects.push_back(dup);
     for (int i = 0; i < 6; ++i) {
         base.animation.push_back(Track{dup.id + ".position", {Key{0.0, {1.0f, 2.0f, 3.0f + static_cast<float>(i)}}}});
     }
     const Scene s = evaluate(base, 0.0);
-    CHECK(s.objects.back().transform.position.z == doctest::Approx(8.0f));
-    CHECK(s.cameras.back().position.z == doctest::Approx(-500.0f));
+    CHECK(s.objects[s.objects.size() - 2].transform.position.z == doctest::Approx(8.0f));
+    CHECK(s.objects.back().transform.position.z == doctest::Approx(-500.0f));
 }
 
 TEST_CASE("重さ: 描くための evaluate はキーを写さないだけで、ほかは同じ") {

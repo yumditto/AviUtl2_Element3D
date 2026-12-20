@@ -2,6 +2,7 @@
 
 #include <cmath>
 
+#include "camera_helpers.hpp"
 #include "scene3d/gizmo.hpp"
 #include "scene3d/object_edit.hpp"
 
@@ -25,8 +26,9 @@ text3d::Vec3 world_origin(const Scene& s, const Object& o) {
 
 Scene one_box(text3d::Vec3 eye = {0.0f, 0.0f, -1000.0f}) {
     Scene s = make_default_stage(Settings{});
-    s.cameras[0].position = eye;
+    s.objects[0].transform.position = eye;  // カメラ (c1)
     add_shape(s, BasicShapeKind::Box);
+    test::cameras_last(s);
     return s;
 }
 
@@ -90,6 +92,7 @@ TEST_CASE("ギズモ: 移動の軸・真ん中は、マウスの下へ原点を�
 TEST_CASE("ギズモ: 親があるときは、ワールドで動かした量を親の座標に直す") {
     Scene s = one_box();
     add_shape(s, BasicShapeKind::Sphere);
+    test::cameras_last(s);
     Object& parent = s.objects[0];
     parent.transform.rotation = {0.0f, 0.0f, 90.0f};
     parent.transform.scale = {2.0f, 2.0f, 2.0f};
@@ -243,6 +246,7 @@ TEST_CASE("ギズモ: 複数選んでいるときは、ほかのオブジェク�
     Scene s = one_box();
     add_shape(s, BasicShapeKind::Sphere);
     add_shape(s, BasicShapeKind::Cone);
+    test::cameras_last(s);
     Object& lead = s.objects[0];
     Object& other = s.objects[1];
     other.transform.position = {300.0f, 0.0f, 0.0f};

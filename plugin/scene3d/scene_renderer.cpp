@@ -97,7 +97,8 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     const int ssaa = text3d::supersample_scale(input.quality.ssaa, out_w, out_h, text3d::win::kMaxTextureSize);
     const float scene_h = static_cast<float>(scene.settings.height > 0 ? scene.settings.height : out_h);
     const float view_scale = static_cast<float>(out_h) / scene_h;  // 出力の大きさ / シーンの大きさ
-    const FrameCamera cam = make_frame_camera(active_camera(scene), static_cast<float>(out_w * ssaa),
+    const std::optional<Camera> view = input.camera ? std::optional<Camera>(*input.camera) : active_camera(scene);
+    const FrameCamera cam = make_frame_camera(view, static_cast<float>(out_w * ssaa),
                                               static_cast<float>(out_h * ssaa), scene_h,
                                               view_scale * static_cast<float>(ssaa));
 
@@ -148,7 +149,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     p.ao.strength = std::isfinite(fx.ao.strength) ? std::clamp(fx.ao.strength, 0.0f, 1.0f) : 0.0f;
     p.ao.radius = std::isfinite(fx.ao.radius) ? std::clamp(fx.ao.radius, 1.0f, 1000.0f) : 24.0f;
     // 被写界深度: ぼけの半径は出力の px (エディタは縮める)。ピントの距離は make_frame_camera が決める
-    if (const Camera* c = active_camera(scene)) {
+    if (const std::optional<Camera>& c = view) {
         const float blur = std::isfinite(c->aperture) ? std::clamp(c->aperture, 0.0f, text3d::kDofMaxBlur) : 0.0f;
         p.dof.blur = blur * view_scale;
         p.dof.focus_offset = 0.0f;

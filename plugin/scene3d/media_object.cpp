@@ -14,6 +14,7 @@
 #include "glyph_factory.hpp"
 #include "plugin_state.hpp"
 #include "scene3d/animation.hpp"
+#include "scene3d/camera_object.hpp"
 #include "scene3d/host_camera.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/shape.hpp"
@@ -280,8 +281,8 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         // 「カメラ」項目: id か名前で選ぶ (空ならシーンの既定)
         const std::string camera_name = to_utf8(camera_item.value ? camera_item.value : L"");
         if (!camera_name.empty()) {
-            for (const Camera& c : scene.cameras) {
-                if (c.id == camera_name || c.name == camera_name) {
+            for (const Object& c : scene.objects) {
+                if (c.type == ObjectType::Camera && (c.id == camera_name || c.name == camera_name)) {
                     scene.active_camera = c.id;
                     break;
                 }
@@ -294,20 +295,11 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
             link_camera_item.value && find_host_camera(video->scene->id, video->scene->rendering_id, host_cam);
         LinkedCamera linked;
         if (use_host_camera) {
-            if (scene.cameras.empty()) {
-                Camera c;
-                c.id = "host";
-                c.name = "本体のカメラ";
-                scene.cameras.push_back(c);
-                scene.active_camera = c.id;
-            }
-            Camera* active = nullptr;
-            for (Camera& c : scene.cameras) {
-                if (c.id == scene.active_camera) active = &c;
-            }
-            if (!active) active = &scene.cameras.front();
-            *active = camera_from_host(host_cam, static_cast<float>(std::max(video->scene->height, 1)), *active);
-            linked = linked_camera_from(*active);
+            // 描画カメラ (無ければ既定のカメラ) のピントなどを残し、場所・向き・画角を本体の値にする
+            const Camera before = active_camera(scene).value_or(Camera{});
+            const Camera host = camera_from_host(host_cam, static_cast<float>(std::max(video->scene->height, 1)), before);
+            override_active_camera(scene, host);
+            linked = linked_camera_from(host);
             if (camera_mode == static_cast<int>(CAMERA_MODE::ON)) {
                 log_once(inst,
                          L"[scene3d] このオブジェクトがカメラ制御の対象になっているので、本体のカメラで 2 回写されます。"

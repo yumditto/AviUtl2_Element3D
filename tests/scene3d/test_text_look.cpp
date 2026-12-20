@@ -5,6 +5,7 @@
 #include <numbers>
 #include <cmath>
 
+#include "camera_helpers.hpp"
 #include "scene3d/animation.hpp"
 #include "scene3d/frame.hpp"
 #include "scene3d/scene_io.hpp"
@@ -50,7 +51,7 @@ TEST_CASE("ダイアログの文字: オブジェクトと質感を作る") {
     REQUIRE(o.borders.size() == 2);  // 数で切る (3, 4 本目は使わない)
     CHECK(o.borders[0].width == 12.0f);
 
-    Scene stage = make_default_stage(Settings{});
+    Scene stage = test::stage_without_camera();
     CHECK(compose_text_scene(stage, look).objects.empty());  // 項目 (_text) が無ければ描かない (版 3)
     add_dialog_text(stage);
     const Scene s = compose_text_scene(stage, look);
@@ -91,7 +92,7 @@ TEST_CASE("ダイアログの文字: 項目の場所に入れ、エディタで�
 }
 
 TEST_CASE("ダイアログの文字: シーンデータの項目 (_text) の並び・親・名前・表示を使う") {
-    Scene stage = make_default_stage(Settings{});
+    Scene stage = test::stage_without_camera();
     Object group;
     group.id = "g1";
     stage.objects.push_back(group);

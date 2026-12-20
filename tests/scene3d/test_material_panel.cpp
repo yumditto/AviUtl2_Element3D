@@ -180,9 +180,11 @@ TEST_CASE("質感の窓: サムネイル・プレビューのシーン") {
     const Material& m = *find_material(src, id);
 
     const Scene p = make_material_preview_scene(src, m, PreviewShape::Sphere);
-    REQUIRE(p.objects.size() == 1);
+    REQUIRE(p.objects.size() == 2);  // プレビューの立体とカメラ (M2-1)
     REQUIRE(p.materials.size() == 1);
     const Object& o = p.objects.front();
+    CHECK(p.objects.back().type == ObjectType::Camera);
+    CHECK(p.active_camera == p.objects.back().id);
     CHECK(o.type == ObjectType::Shape);
     CHECK(o.shape.kind == BasicShapeKind::Sphere);
     CHECK(o.materials.front == id);

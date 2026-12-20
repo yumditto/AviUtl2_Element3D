@@ -4,6 +4,7 @@
 #include <map>
 #include <memory>
 
+#include "camera_helpers.hpp"
 #include "scene3d/frame.hpp"
 #include "scene3d/keyframe_edit.hpp"
 #include "scene3d/material_edit.hpp"
@@ -13,7 +14,7 @@
 using namespace scene3d;
 
 TEST_CASE("一覧: 図形を足すと専用の質感が付き、質感を変えてもほかの図形は変わらない") {
-    Scene s = make_default_stage(Settings{});
+    Scene s = test::stage_without_camera();
     const std::string a = add_shape(s, BasicShapeKind::Sphere);
     const std::string b = add_shape(s, BasicShapeKind::Box);
     REQUIRE(s.objects.size() == 2);
@@ -37,7 +38,7 @@ TEST_CASE("一覧: 図形を足すと専用の質感が付き、質感を変え�
 }
 
 TEST_CASE("一覧: 複製は元のすぐ後ろに、キーも写す。質感は共有し、単独にすると別になる (M1-1)") {
-    Scene s = make_default_stage(Settings{});
+    Scene s = test::stage_without_camera();
     const std::string a = add_shape(s, BasicShapeKind::Box);
     const std::string b = add_shape(s, BasicShapeKind::Cone);
     Object& oa = s.objects[0];
@@ -90,7 +91,7 @@ TEST_CASE("一覧: 複製は元のすぐ後ろに、キーも写す。質感は�
 }
 
 TEST_CASE("一覧: コピーして別のシーンに貼り付けられる (親子・質感・キーを付け替える)") {
-    Scene src = make_default_stage(Settings{});
+    Scene src = test::stage_without_camera();
     const std::string parent = add_shape(src, BasicShapeKind::Box);
     const std::string child = add_shape(src, BasicShapeKind::Sphere);
     src.objects[1].parent = parent;
@@ -99,7 +100,7 @@ TEST_CASE("一覧: コピーして別のシーンに貼り付けられる (親�
     const std::string both[2] = {parent, child};
     const std::string clip = copy_objects(src, both);
 
-    Scene dst = make_default_stage(Settings{});
+    Scene dst = test::stage_without_camera();
     add_shape(dst, BasicShapeKind::Torus);  // o2 / m3 を先に使っておく
     const std::vector<std::string> added = paste_objects(dst, clip);
     REQUIRE(added.size() == 2);
@@ -114,7 +115,7 @@ TEST_CASE("一覧: コピーして別のシーンに貼り付けられる (親�
 
     // 子だけをコピーすると、親は外れる
     const std::string only[1] = {child};
-    Scene dst2 = make_default_stage(Settings{});
+    Scene dst2 = test::stage_without_camera();
     const std::vector<std::string> one = paste_objects(dst2, copy_objects(src, only));
     REQUIRE(one.size() == 1);
     CHECK(dst2.objects[0].parent.empty());
@@ -124,7 +125,7 @@ TEST_CASE("一覧: コピーして別のシーンに貼り付けられる (親�
 }
 
 TEST_CASE("一覧: ロックはシーンデータに書いて読み戻せる (ロックしていなければ書かない)") {
-    Scene s = make_default_stage(Settings{});
+    Scene s = test::stage_without_camera();
     add_shape(s, BasicShapeKind::Plane);
     CHECK(write_scene(s).find("locked") == std::string::npos);
     s.objects[0].locked = true;
@@ -134,7 +135,7 @@ TEST_CASE("一覧: ロックはシーンデータに書いて読み戻せる (�
 }
 
 TEST_CASE("一覧: 消しても質感は消えず未使用に残る (M1-1)。未使用を削除で消える") {
-    Scene s = make_default_stage(Settings{});
+    Scene s = test::stage_without_camera();
     const std::string a = add_shape(s, BasicShapeKind::Box);
     const std::string b = add_shape(s, BasicShapeKind::Sphere);
     const std::string ma = s.objects[0].materials.front;
@@ -180,7 +181,7 @@ TEST_CASE("一覧: 消しても質感は消えず未使用に残る (M1-1)。未
 }
 
 TEST_CASE("一覧: 視点でクリックした所の一番手前のオブジェクトを選ぶ") {
-    Scene s = make_default_stage(Settings{});
+    Scene s = test::stage_without_camera();
     const std::string far_box = add_shape(s, BasicShapeKind::Box);
     const std::string near_box = add_shape(s, BasicShapeKind::Box);
     const std::string side = add_shape(s, BasicShapeKind::Sphere);
@@ -208,7 +209,7 @@ TEST_CASE("一覧: 視点でクリックした所の一番手前のオブジェ�
 }
 
 TEST_CASE("描く順: 不透明なものが先、透けるもの (クリスタル) は後に奥から") {
-    Scene s = make_default_stage(Settings{});
+    Scene s = test::stage_without_camera();
     add_shape(s, BasicShapeKind::Box);     // 0: 金
     add_shape(s, BasicShapeKind::Box);     // 1: クリスタル (手前)
     add_shape(s, BasicShapeKind::Sphere);  // 2: クリスタル (奥)
@@ -237,7 +238,7 @@ TEST_CASE("描く順: 不透明なものが先、透けるもの (クリスタ�
 }
 
 TEST_CASE("描く順: 半透明 (不透明度 < 1) の質感も透けるものとして後に奥から (M1-2)") {
-    Scene s = make_default_stage(Settings{});
+    Scene s = test::stage_without_camera();
     add_shape(s, BasicShapeKind::Box);  // 0: 半透明 (手前)
     add_shape(s, BasicShapeKind::Box);  // 1: 金
     s.objects[0].transform.position = {0.0f, 0.0f, -200.0f};

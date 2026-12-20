@@ -3,8 +3,11 @@
 #include <algorithm>
 #include <string>
 
+#include "camera_helpers.hpp"
 #include "scene3d/animation.hpp"
+#include "scene3d/hierarchy.hpp"
 #include "scene3d/keyframe_edit.hpp"
+#include "scene3d/camera_object.hpp"
 #include "scene3d/scene_io.hpp"
 
 using namespace scene3d;
@@ -22,10 +25,11 @@ TEST_CASE("シーン: 最小構成のシーン") {
     st.height = 720;
     const Scene s = make_default_scene(st);
     CHECK(s.settings.width == 1280);
-    REQUIRE(s.objects.size() == 1);
+    REQUIRE(s.objects.size() == 2);  // 文字とカメラ (M2-1)
     CHECK(s.objects[0].type == ObjectType::Text);
+    CHECK(s.objects[1].type == ObjectType::Camera);
     CHECK(s.objects[0].text.size == doctest::Approx(180.0f));
-    REQUIRE(active_camera(s) != nullptr);
+    REQUIRE(active_camera(s).has_value());
     CHECK(active_camera(s)->id == "c1");
     CHECK(validate(s).empty());
     const Material* gold = find_material(s, "m1");
@@ -134,8 +138,9 @@ TEST_CASE("シーン: 書いて読み戻すと同じ") {
 
 TEST_CASE("シーン: 文字を置かないシーン") {
     const Scene s = make_default_stage(Settings{});
-    CHECK(s.objects.empty());
-    REQUIRE(active_camera(s) != nullptr);
+    REQUIRE(s.objects.size() == 1);  // カメラだけ (M2-1)
+    CHECK(s.objects[0].type == ObjectType::Camera);
+    REQUIRE(active_camera(s).has_value());
     CHECK(validate(s).empty());
 }
 
@@ -163,7 +168,9 @@ TEST_CASE("シーン: 設計たたき台の例を読める") {
     const LoadResult r = parse_scene(text, s);
     REQUIRE_MESSAGE(r.ok, r.error);
     CHECK(r.warnings.empty());
-    REQUIRE(s.objects.size() == 1);
+    REQUIRE(s.objects.size() == 2);  // 文字と、版 5 以前の cameras[] から直したカメラ (M2-1)
+    CHECK(s.objects[1].type == ObjectType::Camera);
+    CHECK(s.objects[1].id == "c1");
     CHECK(s.objects[0].text.string == "大当り");
     CHECK(s.objects[0].text.font == "源ノ角ゴシック Heavy");
     CHECK(s.objects[0].bevel.width == 6.0f);
@@ -182,7 +189,7 @@ TEST_CASE("シーン: 版の確認") {
     LoadResult r = parse_scene(R"({"objects": []})", s);
     CHECK_FALSE(r.ok);
     CHECK(r.error.find("format") != std::string::npos);
-    r = parse_scene(R"({"format": 6})", s);
+    r = parse_scene(R"({"format": 7})", s);
     CHECK_FALSE(r.ok);
     CHECK(r.error.find("新しい版") != std::string::npos);
     r = parse_scene(R"({"format": 0})", s);
@@ -248,7 +255,7 @@ TEST_CASE("シーン: 中身の矛盾を見つける") {
     CHECK(validate(s).empty());
 
     Scene dup = s;
-    dup.cameras[0].id = "o1";
+    active_camera_object(dup)->id = "o1";
     CHECK_FALSE(validate(dup).empty());
 
     Scene reserved = s;
@@ -366,32 +373,32 @@ TEST_CASE("シーン: 1 行に詰めて書いても読み戻せる") {
 
 TEST_CASE("シーン: カメラの傾きは 0 でなければ書き、読み戻せる") {
     Scene s = make_default_scene(Settings{});
-    REQUIRE_FALSE(s.cameras.empty());
+    REQUIRE(active_camera_object(s));
     CHECK(write_scene(s).find("\"roll\"") == std::string::npos);
-    s.cameras[0].roll = 12.5f;
+    active_camera_object(s)->camera.roll = 12.5f;
     Scene back;
     REQUIRE(parse_scene(write_scene(s), back).ok);
-    REQUIRE_FALSE(back.cameras.empty());
-    CHECK(back.cameras[0].roll == doctest::Approx(12.5f));
+    REQUIRE(active_camera_object(back));
+    CHECK(active_camera_object(back)->camera.roll == doctest::Approx(12.5f));
 }
 
 TEST_CASE("シーン: すき間の陰り・被写界深度を書いて読み戻せる (無い古いシーンは既定値)") {
     Scene s = make_default_scene(Settings{});
     s.effects.ao.strength = 0.6f;
     s.effects.ao.radius = 40.0f;
-    REQUIRE_FALSE(s.cameras.empty());
-    s.cameras[0].aperture = 12.0f;
-    s.cameras[0].focus = 900.0f;
-    s.cameras[0].focus_range = 50.0f;
-    s.cameras[0].focus_falloff = 300.0f;
+    REQUIRE(active_camera_object(s));
+    active_camera_object(s)->camera.aperture = 12.0f;
+    active_camera_object(s)->camera.focus = 900.0f;
+    active_camera_object(s)->camera.focus_range = 50.0f;
+    active_camera_object(s)->camera.focus_falloff = 300.0f;
     Scene back;
     REQUIRE(parse_scene(write_scene(s), back).ok);
     CHECK(back.effects.ao.strength == doctest::Approx(0.6f));
     CHECK(back.effects.ao.radius == doctest::Approx(40.0f));
-    CHECK(back.cameras[0].aperture == doctest::Approx(12.0f));
-    CHECK(back.cameras[0].focus == doctest::Approx(900.0f));
-    CHECK(back.cameras[0].focus_range == doctest::Approx(50.0f));
-    CHECK(back.cameras[0].focus_falloff == doctest::Approx(300.0f));
+    CHECK(active_camera_object(back)->camera.aperture == doctest::Approx(12.0f));
+    CHECK(active_camera_object(back)->camera.focus == doctest::Approx(900.0f));
+    CHECK(active_camera_object(back)->camera.focus_range == doctest::Approx(50.0f));
+    CHECK(active_camera_object(back)->camera.focus_falloff == doctest::Approx(300.0f));
 
     // ao の無い古いシーン
     std::string text = write_scene(make_default_scene(Settings{}));
@@ -432,11 +439,11 @@ TEST_CASE("シーン: 削除した効果の「影」は警告せずに捨てる 
 TEST_CASE("アニメ: すき間の陰り・ピントの値もキーを打てる") {
     Scene s = make_default_scene(Settings{});
     s.animation.push_back(Track{"effects.ao.strength", {Key{0.0, {0.0f}, Ease::Linear, {}, {}}, Key{1.0, {1.0f}, Ease::Linear, {}, {}}}});
-    s.animation.push_back(Track{s.cameras[0].id + ".focus_range", {Key{0.0, {10.0f}, Ease::Linear, {}, {}}, Key{1.0, {30.0f}, Ease::Linear, {}, {}}}});
+    s.animation.push_back(Track{active_camera_object(s)->id + ".focus_range", {Key{0.0, {10.0f}, Ease::Linear, {}, {}}, Key{1.0, {30.0f}, Ease::Linear, {}, {}}}});
     CHECK(validate(s).empty());
     const Scene at = evaluate(s, 0.5);
     CHECK(at.effects.ao.strength == doctest::Approx(0.5f));
-    CHECK(at.cameras[0].focus_range == doctest::Approx(20.0f));
+    CHECK(active_camera_object(at)->camera.focus_range == doctest::Approx(20.0f));
 }
 
 TEST_CASE("シーン: 版 1 → 2 の読み替え") {
@@ -459,10 +466,11 @@ TEST_CASE("シーン: 版 1 → 2 の読み替え") {
     const LoadResult r = parse_scene(v1, s);
     REQUIRE_MESSAGE(r.ok, r.error);
     CHECK(r.warnings.empty());
-    REQUIRE(s.objects.size() == 2);
+    REQUIRE(s.objects.size() == 3);
     CHECK(s.objects[0].id == kTextObjectId);  // 版 3 へ: ダイアログの文字の項目を先頭に足す
     CHECK(s.objects[1].id == "e7");
     CHECK(s.objects[1].parent.empty());
+    CHECK(s.objects[2].id == "c1");  // 版 6 へ: カメラはオブジェクト
     REQUIRE(s.animation.size() == 1);
     CHECK(s.animation[0].target == "c1.fov");
     CHECK(s.materials.size() == 1);  // 質感は残す
@@ -480,7 +488,7 @@ TEST_CASE("シーン: 版 1 → 2 の読み替え") {
 }
 
 TEST_CASE("シーン: 版 2 ではエディタで足した文字とダイアログの文字の項目を残す") {
-    Scene s = make_default_stage(Settings{});
+    Scene s = test::stage_without_camera();
     Object slot;
     slot.id = kTextObjectId;
     slot.type = ObjectType::Text;
@@ -507,7 +515,7 @@ TEST_CASE("シーン: 版 2 ではエディタで足した文字とダイアロ�
 }
 
 TEST_CASE("シーン: ダイアログの文字の項目はピボットだけ書く (0 なら書かない)") {
-    Scene s = make_default_stage(Settings{});
+    Scene s = test::stage_without_camera();
     Object slot;
     slot.id = kTextObjectId;
     slot.type = ObjectType::Text;
@@ -606,4 +614,118 @@ TEST_CASE("シーン: 版 3 以前のライト (lights[]) はオブジェクト�
     Scene back;
     REQUIRE(parse_scene(out, back).ok);
     CHECK(write_scene(back) == out);
+}
+
+TEST_CASE("シーン: 版 5 以前の cameras[] はカメラのオブジェクトにする (M2-1。キー・コントロール・描画カメラはそのまま)") {
+    const char* v4 = R"({
+      "format": 4,
+      "objects": [ { "id": "o2", "type": "shape", "shape": { "kind": "box" } } ],
+      "cameras": [ { "id": "c1", "name": "正面", "position": [0, 0, -1000], "target": [0, 0, 0], "fov": 40 },
+                   { "id": "c5", "name": "寄り", "position": [100, -50, -600], "target": [10, 20, 30], "fov": 25, "roll": 5,
+                     "aperture": 12, "focus": 700, "focus_range": 40, "focus_falloff": 150 } ],
+      "active_camera": "c5",
+      "animation": [ { "target": "c5.fov", "keys": [ { "t": 0, "v": 20 }, { "t": 1, "v": 30 } ] },
+                     { "target": "c5.position", "keys": [ { "t": 0, "v": [0, 0, -800] }, { "t": 1, "v": [0, 0, -400] } ] } ],
+      "controls": [ { "id": "k9", "name": "寄り", "bindings": [ { "target": "c5.roll" } ] } ]
+    })";
+    Scene s;
+    const LoadResult r = parse_scene(v4, s);
+    REQUIRE_MESSAGE(r.ok, r.error);
+    CHECK(r.warnings.empty());
+    REQUIRE(s.objects.size() == 3);
+    const Object* c5 = find_object(s, "c5");
+    REQUIRE(c5);
+    CHECK(c5->type == ObjectType::Camera);
+    CHECK(c5->name == "寄り");
+    CHECK(c5->transform.position.x == 100.0f);
+    CHECK(c5->camera.target.z == 30.0f);
+    CHECK(c5->camera.fov == 25.0f);
+    CHECK(c5->camera.roll == 5.0f);
+    CHECK(c5->camera.aperture == 12.0f);
+    CHECK(c5->camera.focus == 700.0f);
+    CHECK(c5->camera.focus_range == 40.0f);
+    CHECK(c5->camera.focus_falloff == 150.0f);
+    CHECK(active_camera_object(s) == c5);
+    // キーとコントロールの行き先は同じ名前のまま
+    const Scene at = evaluate(s, 0.5, std::vector<float>{7.0f});
+    const std::optional<Camera> cam = active_camera(at);
+    REQUIRE(cam);
+    CHECK(cam->fov == doctest::Approx(25.0f));
+    CHECK(cam->position.z == doctest::Approx(-600.0f));
+    CHECK(cam->roll == doctest::Approx(7.0f));
+    // 書くと cameras[] は無く、カメラはオブジェクト。読み戻しても同じ
+    const std::string out = write_scene(s);
+    CHECK(out.find("\"cameras\"") == std::string::npos);
+    CHECK(out.find("\"camera\"") != std::string::npos);
+    Scene back;
+    REQUIRE(parse_scene(out, back).ok);
+    CHECK(write_scene(back) == out);
+}
+
+TEST_CASE("カメラのオブジェクト: 親をたどったワールドの値・ワールドの値を書く・足す・置き換える (M2-1)") {
+    Scene s = make_default_stage(Settings{});
+    // 既定のカメラ: 正面 1000 から原点
+    std::optional<Camera> c = active_camera(s);
+    REQUIRE(c);
+    CHECK(c->position.z == -1000.0f);
+    CHECK(c->fov == 40.0f);
+    // 親を付けると位置・注視点が親と一緒に動く
+    const std::string g = add_group(s);
+    for (Object& o : s.objects) {
+        if (o.id == g) o.transform.position = {100.0f, 0.0f, 0.0f};
+        if (o.type == ObjectType::Camera) o.parent = g;
+    }
+    c = active_camera(s);
+    CHECK(c->position.x == doctest::Approx(100.0f));
+    CHECK(c->target.x == doctest::Approx(100.0f));
+    // ワールドの値を書くと親の座標に直す
+    Camera w = *c;
+    w.position = {0.0f, -200.0f, -900.0f};
+    w.target = {50.0f, 0.0f, 0.0f};
+    w.fov = 30.0f;
+    set_world_camera(s, *active_camera_object(s), w);
+    CHECK(active_camera_object(s)->transform.position.x == doctest::Approx(-100.0f));
+    CHECK(active_camera_object(s)->camera.target.x == doctest::Approx(-50.0f));
+    c = active_camera(s);
+    CHECK(c->position.y == doctest::Approx(-200.0f));
+    CHECK(c->target.x == doctest::Approx(50.0f));
+    CHECK(c->fov == 30.0f);
+    // 足す: 今の見え方のまま、名前に番号、描画カメラにできる
+    const std::string id = add_camera(s, w, true);
+    CHECK(id[0] == 'c');
+    CHECK(find_object(s, id)->name == "カメラ 2");
+    CHECK(active_camera_object(s)->id == id);
+    CHECK(active_camera(s)->position.y == doctest::Approx(-200.0f));
+    CHECK(validate(s).empty());
+    // 本体のカメラで置き換える: 描画カメラの親を外して書く
+    Camera host;
+    host.position = {1.0f, 2.0f, -3.0f};
+    override_active_camera(s, host);
+    CHECK(active_camera(s)->position.z == doctest::Approx(-3.0f));
+    // カメラが無ければ足す
+    Scene none = test::stage_without_camera();
+    CHECK_FALSE(active_camera(none));
+    override_active_camera(none, host);
+    REQUIRE(active_camera(none));
+    CHECK(active_camera(none)->position.x == doctest::Approx(1.0f));
+    // 描画カメラが無いカメラを指していれば先頭のカメラ・カメラでないものを指していれば validate が知らせる
+    Scene bad = make_default_stage(Settings{});
+    bad.active_camera = "c999";
+    CHECK(active_camera_object(bad)->id == "c1");
+    CHECK_FALSE(validate(bad).empty());
+}
+
+TEST_CASE("カメラのオブジェクト: 描画カメラを消すと残ったカメラの先頭が描画カメラになる (M2-1)") {
+    Scene s = make_default_stage(Settings{});
+    const std::string second = add_camera(s, Camera{}, true);
+    REQUIRE(s.active_camera == second);
+    s.animation.push_back(Track{second + ".fov", {}});
+    REQUIRE(remove_object(s, second));
+    CHECK(s.active_camera == "c1");
+    CHECK(s.animation.empty());
+    CHECK(validate(s).empty());
+    REQUIRE(remove_object(s, "c1"));
+    CHECK(s.active_camera.empty());
+    CHECK_FALSE(active_camera(s));
+    CHECK(validate(s).empty());
 }

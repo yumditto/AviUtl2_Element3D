@@ -26,16 +26,6 @@ Scene make_material_preview_scene(const Scene& source, const Material& material,
     Material m = material;
     s.materials.push_back(std::move(m));
 
-    // カメラ: 原点の面でシーンの高さがちょうど写る距離 (シーンの単位 = その面の px)
-    Camera cam;
-    cam.id = "_preview_camera";
-    cam.fov = kFov;
-    const float distance = static_cast<float>(kPreviewSceneSize) * 0.5f / std::tan(kFov * 0.5f * kPi / 180.0f);
-    cam.position = {0.0f, 0.0f, -distance};
-    cam.target = {0.0f, 0.0f, 0.0f};
-    s.cameras.push_back(cam);
-    s.active_camera = cam.id;
-
     Object o;
     o.id = std::string(kPreviewObjectId);
     o.name = "プレビュー";
@@ -72,6 +62,16 @@ Scene make_material_preview_scene(const Scene& source, const Material& material,
             break;
     }
     s.objects.push_back(std::move(o));
+
+    // カメラ: 原点の面でシーンの高さがちょうど写る距離 (シーンの単位 = その面の px)。
+    // カメラはオブジェクト (M2-1)。プレビューの立体の後ろに置く
+    Object cam = default_camera_object("_preview_camera");
+    cam.camera.fov = kFov;
+    const float distance = static_cast<float>(kPreviewSceneSize) * 0.5f / std::tan(kFov * 0.5f * kPi / 180.0f);
+    cam.transform.position = {0.0f, 0.0f, -distance};
+    cam.camera.target = {0.0f, 0.0f, 0.0f};
+    s.active_camera = cam.id;
+    s.objects.push_back(std::move(cam));
     s.next_id = 1;
     return s;
 }

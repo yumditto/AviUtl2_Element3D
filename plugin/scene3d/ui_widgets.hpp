@@ -134,9 +134,13 @@ float icon_width();
 // 一覧の上に並べる追加のアイコン
 // Extrude* = 押し出しの 2D の形 (S6-1。scene3d::ProfileKind と同じ並び)、Revolve = 回転体 (S6-3)、Sweep = スイープ (S6-4)
 enum class ToolIcon { Box, Sphere, Cylinder, Cone, Plane, Torus, Text, Light, Model,
-                      ExtrudeRectangle, ExtrudeEllipse, ExtrudePolygon, ExtrudeStar, ExtrudeHeart, ExtrudePath, Revolve, Sweep };
+                      ExtrudeRectangle, ExtrudeEllipse, ExtrudePolygon, ExtrudeStar, ExtrudeHeart, ExtrudePath, Revolve, Sweep,
+                      Camera };
 // ライトの印 (太陽の形: 丸と光の線)。一覧の上のアイコンと視点のライトの印で共通。r: 半径 (px)
 void light_glyph(ImDrawList* dl, ImVec2 center, float r, ImU32 col, float line, bool filled);
+// カメラの印 (箱と右のレンズ)。一覧の上のアイコンと視点のカメラの印で共通 (M2-1)。r: 半分の幅 (px)。
+// filled: 描画カメラ (塗る)
+void camera_glyph(ImDrawList* dl, ImVec2 center, float r, ImU32 col, float line, bool filled);
 // アイコンのボタン (前のボタンと同じ行に並べるときは same_line)。押したボタン: 0 なし・1 左・2 右
 int tool_icon(const char* id, ToolIcon icon, const char* help = nullptr, bool enabled = true, bool same_line = false);
 // 窓の何も無い所の右クリックのメニュー (begin_area_menu が true なら command・begin_submenu を並べて end_menu)
@@ -148,6 +152,10 @@ void end_submenu();
 bool begin_item_menu(const char* id);
 // メニューの操作 1 つ (右に近道のキーを薄く出す。使えなければ薄くして help に理由)。押されたら true
 bool command(const char* label, const char* shortcut = nullptr, const char* help = nullptr, bool enabled = true);
+// メニューの中の、どれか 1 つを選ぶ項目 (checked なら左に印)。押されたら true
+bool command_check(const char* label, bool checked, const char* help = nullptr, bool enabled = true);
+// メニューの中の区切り線
+void menu_separator();
 
 //---------------------------------------------------------------------
 //	質感の窓 (M1-3): 区画のタブ・サムネイルの格子・画像

@@ -1,0 +1,114 @@
+#include "scene3d/camera_object.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <set>
+
+#include "scene3d/frame.hpp"
+#include "scene3d/hierarchy.hpp"
+
+namespace scene3d {
+
+namespace {
+
+text3d::Vec3 apply(const text3d::Mat4& m, text3d::Vec3 p) {
+    return {m.m[0][0] * p.x + m.m[0][1] * p.y + m.m[0][2] * p.z + m.m[0][3],
+            m.m[1][0] * p.x + m.m[1][1] * p.y + m.m[1][2] * p.z + m.m[1][3],
+            m.m[2][0] * p.x + m.m[2][1] * p.y + m.m[2][2] * p.z + m.m[2][3]};
+}
+
+}  // namespace
+
+text3d::Vec3 parent_to_world(const Scene& scene, const Object& object, text3d::Vec3 local) {
+    if (object.parent.empty()) return local;
+    return apply(parent_world(scene, object), local);
+}
+
+text3d::Vec3 world_to_parent(const Scene& scene, const Object& object, text3d::Vec3 world) {
+    if (object.parent.empty()) return world;
+    const text3d::Mat4 pw = parent_world(scene, object);
+    // pw の 3x3 (回転・拡大率) で解く
+    const double a = pw.m[0][0], b = pw.m[0][1], c = pw.m[0][2];
+    const double d = pw.m[1][0], e = pw.m[1][1], f = pw.m[1][2];
+    const double h = pw.m[2][0], i = pw.m[2][1], j = pw.m[2][2];
+    const double det = a * (e * j - f * i) - b * (d * j - f * h) + c * (d * i - e * h);
+    if (!(std::abs(det) > 1e-18)) return world;
+    const double x = world.x - pw.m[0][3], y = world.y - pw.m[1][3], z = world.z - pw.m[2][3];
+    return {static_cast<float>((x * (e * j - f * i) - b * (y * j - f * z) + c * (y * i - e * z)) / det),
+            static_cast<float>((a * (y * j - f * z) - x * (d * j - f * h) + c * (d * z - y * h)) / det),
+            static_cast<float>((a * (e * z - y * i) - b * (d * z - y * h) + x * (d * i - e * h)) / det)};
+}
+
+Camera world_camera(const Scene& scene, const Object& camera) {
+    Camera c;
+    c.id = camera.id;
+    c.name = camera.name;
+    c.position = parent_to_world(scene, camera, camera.transform.position);
+    c.target = parent_to_world(scene, camera, camera.camera.target);
+    const CameraProps& p = camera.camera;
+    c.fov = p.fov;
+    c.roll = p.roll;
+    c.focus = p.focus;
+    c.aperture = p.aperture;
+    c.focus_range = p.focus_range;
+    c.focus_falloff = p.focus_falloff;
+    return c;
+}
+
+std::optional<Camera> active_camera(const Scene& scene) {
+    const Object* o = active_camera_object(scene);
+    if (!o) return std::nullopt;
+    return world_camera(scene, *o);
+}
+
+void set_world_camera(const Scene& scene, Object& camera, const Camera& world) {
+    camera.transform.position = world_to_parent(scene, camera, world.position);
+    CameraProps& p = camera.camera;
+    p.target = world_to_parent(scene, camera, world.target);
+    p.fov = world.fov;
+    p.roll = world.roll;
+    p.focus = world.focus;
+    p.aperture = world.aperture;
+    p.focus_range = world.focus_range;
+    p.focus_falloff = world.focus_falloff;
+}
+
+void override_active_camera(Scene& scene, const Camera& world) {
+    Object* o = active_camera_object(scene);
+    if (!o) {
+        Object cam = default_camera_object("host");
+        cam.name = "本体のカメラ";
+        scene.objects.push_back(std::move(cam));
+        scene.active_camera = "host";
+        o = &scene.objects.back();
+    }
+    o->parent.clear();
+    set_world_camera(scene, *o, world);
+}
+
+std::string add_camera(Scene& scene, const Camera& world, bool make_active) {
+    int cameras = 0;
+    std::set<std::string> names;
+    for (const Object& o : scene.objects) {
+        if (o.type != ObjectType::Camera) continue;
+        ++cameras;
+        names.insert(o.name);
+    }
+    Object cam = default_camera_object(make_unique_id(scene, "c"));
+    if (cameras > 0) {
+        for (int n = cameras + 1;; ++n) {
+            std::string name = "カメラ " + std::to_string(n);
+            if (!names.count(name)) {
+                cam.name = std::move(name);
+                break;
+            }
+        }
+    }
+    set_world_camera(scene, cam, world);
+    const std::string id = cam.id;
+    scene.objects.push_back(std::move(cam));
+    if (make_active) scene.active_camera = id;
+    return id;
+}
+
+}  // namespace scene3d
