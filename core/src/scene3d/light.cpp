@@ -71,6 +71,19 @@ Vec3 rotation_toward(Vec3 dir) {
     return {x, y, 0.0f};
 }
 
+bool light_aims(const LightProps& light) {
+    return light.aim && (light.type == LightType::Directional || light.type == LightType::Spot || light.type == LightType::Area);
+}
+
+void aim_lights(Scene& scene) {
+    for (Object& o : scene.objects) {
+        if (o.type != ObjectType::Light || !light_aims(o.light)) continue;
+        const Vec3 dir = o.light.target - o.transform.position;
+        if (text3d::length(dir) <= 1e-3f) continue;
+        o.transform.rotation = rotation_toward(dir);
+    }
+}
+
 LightRig resolve_lights(const Scene& scene) {
     LightRig rig;
     bool any = false;
