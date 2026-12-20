@@ -319,3 +319,51 @@ TEST_CASE("build_borders: 側面の段は帯を外へ出す・内へ下げた閉
     CHECK(signed_volume(t) == doctest::Approx(-196.0 * 4.0).epsilon(0.001));
     for (const auto& v : t) CHECK(v.face.segment == 0);
 }
+
+TEST_CASE("build_borders: 縁の前後のベベル (M2-8 背面もベベル) は閉じた立体で、背面が細くなる") {
+    BorderParams p;
+    BorderLayerParams lp;
+    lp.width = 2.0f;
+    lp.thickness = 4.0f;
+    lp.step_back = 12.0f;  // 文字より奥: 前面 7, 背面 11 (閉じた立体)
+    lp.join = BorderJoin::Miter;
+    lp.bevel = {BevelSides::Both, BevelProfile::Flat, 1.0f, 1.0f, 1};
+    p.layers = {lp};
+    const auto layers = build_borders(square_base(false), p);
+    REQUIRE(layers.size() == 1);
+    const auto& l = layers[0];
+    CHECK(l.z.front_bevel);
+    CHECK(l.z.back_bevel);
+    const TriangleList t = all_triangles(l.mesh);
+    check_triangle_winding(t);
+    CHECK(is_closed_manifold(t));
+    int front_bevel = 0, back_bevel = 0;
+    for (const auto& v : t) {
+        if (v.face.group == FaceGroup::FrontBevel) ++front_bevel;
+        if (v.face.group == FaceGroup::BackBevel) ++back_bevel;
+    }
+    CHECK(front_bevel > 0);
+    CHECK(back_bevel == front_bevel);
+    // 前面・背面とも 14x14 から 1 ずつ削った 12x12
+    CHECK(cap_area(l.mesh.caps, l.z.front) == doctest::Approx(144.0).epsilon(0.001));
+    CHECK(cap_area(l.mesh.caps, l.z.back) == doctest::Approx(144.0).epsilon(0.001));
+}
+
+TEST_CASE("build_borders: 背面のベベルの縁が文字の中に背面を持つときは輪にして、溝を壁でふさぐ") {
+    BorderParams p;
+    BorderLayerParams lp;
+    lp.width = 2.0f;
+    lp.thickness = 6.0f;
+    lp.step_back = 1.0f;  // 前面 -4, 背面 2 (文字 -5〜5 の中)
+    lp.join = BorderJoin::Miter;
+    lp.bevel = {BevelSides::Both, BevelProfile::Flat, 1.0f, 1.0f, 1};
+    p.layers = {lp};
+    const auto layers = build_borders(square_base(false), p);
+    REQUIRE(layers.size() == 1);
+    const auto& l = layers[0];
+    const TriangleList t = all_triangles(l.mesh);
+    check_triangle_winding(t);
+    // 前面・背面とも、削った 12x12 から文字 10x10 を除いた輪
+    CHECK(cap_area(l.mesh.caps, l.z.front) == doctest::Approx(44.0).epsilon(0.001));
+    CHECK(cap_area(l.mesh.caps, l.z.back) == doctest::Approx(44.0).epsilon(0.001));
+}

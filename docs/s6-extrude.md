@@ -30,6 +30,7 @@
 - 形の鍵 (`make_extrude_shape_request`)・作り置き (`ShapeBuilder::get_extrude`)・エディタとメディアオブジェクトの共有
   (`SharedShapeCache`)・ドラッグ中の粗い形 (`has_draft_shape`) は文字と同じ。使わない値 (長方形の頂点の数など) は鍵に入れない。
 - 押し出しとベベル・縁取りの値の作り方は文字と共通の関数にした (`fill_extrude_params` / `append_extrude_key`。文字の形は変わらない)。
+- 縁取りのベベルの向きは文字・押し出しの「ベベルの向き」に合わせる (M2-8)。前後なら縁取りも背面の角を削る (前は縁取りはいつも前面だけ)。前面だけ・なしのときは今まで通り前面だけ。core の縁 (`build_borders`) は 3Dtext のときから背面のベベルを作れたので、渡す値を変えただけ。見た目のテスト `border_back`。
 
 ## シーンデータ
 - `objects[].type = "extrude"`、`extrude` {`kind` (`rectangle` `ellipse` `polygon` `star` `heart`) `size` (幅・高さ・奥行き)

@@ -137,7 +137,7 @@ TEST_CASE("形: 縁取りの細かい値とベベルの向き・精度") {
     CHECK(l.step_back == 4.0f);
     CHECK(l.thickness == 30.0f);
     CHECK(l.join == text3d::BorderJoin::Miter);
-    CHECK(l.bevel.sides == text3d::BevelSides::Front);
+    CHECK(l.bevel.sides == text3d::BevelSides::Both);  // 文字のベベルが前後なら縁取りも背面を削る (M2-8。前は前面だけ)
     CHECK(l.bevel.profile == text3d::BevelProfile::Flat);
     CHECK(l.bevel.width == 3.0f);
     CHECK(r.params.extrude.bevel.sides == text3d::BevelSides::Both);

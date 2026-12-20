@@ -203,6 +203,39 @@ TEST_CASE("押し出し: ベベル・縁取り・枠も文字と同じ部品で�
     CHECK(-text3d::test::signed_volume(t) == doctest::Approx(kPi * (100.0 * 100.0 - 80.0 * 80.0) * 30.0).epsilon(3e-3));
 }
 
+TEST_CASE("押し出し: ベベルが前後なら縁取りの背面もベベル (M2-8)、前面だけなら今まで通り") {
+    const auto count_back_bevel = [](const text3d::TextMesh& m) {
+        int n = 0;
+        for (const text3d::ExtrudedGlyph& l : m.borders) {
+            for (const text3d::MeshVertex& v : l.walls) n += v.face.group == text3d::FaceGroup::BackBevel ? 1 : 0;
+        }
+        return n;
+    };
+    Object o = extrude_object(ProfileKind::Rectangle, {200.0f, 120.0f, 40.0f});
+    o.bevel.width = 4.0f;
+    o.bevel.depth = 4.0f;
+    Border b;
+    b.width = 10.0f;
+    b.bevel = 3.0f;
+    o.borders.push_back(b);
+    o.bevel.sides = text3d::BevelSides::Front;
+    const text3d::TextMesh front = build_extrude_mesh(make_extrude_shape_request(o, ShapeQuality::Final));
+    REQUIRE(front.borders.size() == 1);
+    CHECK(count_back_bevel(front) == 0);
+    o.bevel.sides = text3d::BevelSides::Both;
+    const text3d::TextMesh both = build_extrude_mesh(make_extrude_shape_request(o, ShapeQuality::Final));
+    REQUIRE(both.borders.size() == 1);
+    CHECK(count_back_bevel(both) > 0);
+    CHECK(text3d::test::is_closed_manifold(text3d::concat_triangles(both)) ==
+          text3d::test::is_closed_manifold(text3d::concat_triangles(front)));
+    // 形の鍵が変わる (作り直す)
+    CHECK(make_extrude_shape_request(o, ShapeQuality::Final).key != [&] {
+        Object f = o;
+        f.bevel.sides = text3d::BevelSides::Front;
+        return make_extrude_shape_request(f, ShapeQuality::Final).key;
+    }());
+}
+
 TEST_CASE("押し出し: 形の鍵と作り置き (奥行きだけ変えたら 2D は作り直さない、粗い形は別の鍵)") {
     Object o = extrude_object(ProfileKind::Star, {240.0f, 240.0f, 40.0f});
     const std::string f = make_extrude_shape_request(o, ShapeQuality::Final).key;

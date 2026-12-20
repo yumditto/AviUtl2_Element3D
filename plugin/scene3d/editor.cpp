@@ -2207,7 +2207,7 @@ const char* item_help(const std::string& label) {
         {"揃え", "複数行のときの行の揃え方"},
         {"奥行き", "文字の厚み"},
         {"ベベルの形", "文字の角の削り方"},
-        {"ベベルの向き", "ベベルを前面だけに付けるか、前後に付けるか"},
+        {"ベベルの向き", "ベベルを前面だけに付けるか、前後に付けるか (前後なら縁取りのベベルも背面に付きます)"},
         {"ベベルの幅", "角を削る幅 (文字の内側への量)"},
         {"ベベルの深さ", "角を削る深さ (奥行きの方向の量)"},
         {"ベベルの段数", "ベベルの曲面の細かさ。0 で形と大きさから自動で決めます"},
@@ -3755,7 +3755,7 @@ void draw_bevel_rows(Object& o) {
     static const char* const kQuality[] = {"標準", "高", "最高"};
     static const std::vector<SelectChoice> profiles = bevel_profile_choices();
     const std::string& id = o.id;
-    combo_enum("ベベルの向き", "角を削る面。前後なら奥の面の角も削ります", &o.bevel.sides, kSides, 3);
+    combo_enum("ベベルの向き", "角を削る面。前後なら奥の面の角も削ります (縁取りのベベルも)", &o.bevel.sides, kSides, 3);
     const bool on = o.bevel.sides != text3d::BevelSides::None;
     ui::begin_disabled(!on);
     int profile = bevel_profile_dialog_value(o.bevel.profile);
