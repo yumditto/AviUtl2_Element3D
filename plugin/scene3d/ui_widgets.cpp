@@ -179,6 +179,30 @@ bool number_fields(const char* label, float* shown, int count, const Num& n) {
     return changed;
 }
 
+// 値の左のリンクのアイコン (鎖の輪 2 つ。オンはつながってアクセント色、オフは離して薄く)。押されたら *link を変えて true
+bool link_icon(const char* id, bool* link) {
+    ImGui::PushID(id);
+    const float s = ImGui::GetFrameHeight();
+    const bool pressed = ImGui::InvisibleButton("##link", ImVec2(s, s));
+    ImGui::PopID();
+    if (pressed) *link = !*link;
+    const bool hovered = ImGui::IsItemHovered();
+    ImGui::SetItemTooltip("%s", *link ? "リンクを外す (3 つを別々に変える)" : "リンク (1 つを変えると、ほかも同じ比率で動く)");
+    const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+    const ImVec2 c((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f);
+    const float r = std::min(px(kIconSize), s) * 0.5f;
+    const ImU32 col = *link ? color::accent : hovered ? color::text : color::text_weak;
+    const float line = px(kLine) * 1.5f;
+    // 縦に並んだ 2 つの輪 (角の丸い四角)。オンは重ねてつなぎ、オフは間を空ける
+    const float w = r * 0.45f, h = r * 0.55f, gap = *link ? -r * 0.15f : r * 0.2f;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRect(ImVec2(c.x - w, c.y - gap * 0.5f - h * 2.0f), ImVec2(c.x + w, c.y - gap * 0.5f), col, w, ImDrawFlags_None, line);
+    dl->AddRect(ImVec2(c.x - w, c.y + gap * 0.5f), ImVec2(c.x + w, c.y + gap * 0.5f + h * 2.0f), col, w, ImDrawFlags_None, line);
+    if (*link) dl->AddLine(ImVec2(c.x, c.y - h * 0.6f), ImVec2(c.x, c.y + h * 0.6f), col, line);
+    ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+    return pressed;
+}
+
 }  // namespace
 
 bool prop_row(const char* label, const char* help_text, KeyMark mark, int control) {
@@ -246,10 +270,22 @@ Edit drag_int(const char* id, int* v, float speed, int lo, int hi, const char* u
     return e;
 }
 
-Edit drag_vec3(const char* id, float v[3], const Num& n, const float reset[3]) {
+Edit drag_vec3(const char* id, float v[3], const Num& n, const float reset[3], bool* link) {
+    const bool link_pressed = link && link_icon(id, link);
     float shown[3] = {v[0] * n.ratio, v[1] * n.ratio, v[2] * n.ratio};
+    const float before[3] = {shown[0], shown[1], shown[2]};
     value_width(n.unit);
     bool changed = number_fields(id, shown, 3, n);
+    if (changed && link && *link) {
+        // 変わった 1 つに合わせて、ほかの 2 つを同じ比率で
+        for (int i = 0; i < 3; ++i) {
+            if (shown[i] == before[i]) continue;
+            const float value = shown[i];
+            for (int k = 0; k < 3; ++k) shown[k] = before[k];
+            scene3d::scale_linked(shown, i, value, n.lo, n.hi);
+            break;
+        }
+    }
     if (right_clicked() && (v[0] != reset[0] || v[1] != reset[1] || v[2] != reset[2])) {
         for (int i = 0; i < 3; ++i) shown[i] = reset[i] * n.ratio;
         changed = true;
@@ -257,7 +293,8 @@ Edit drag_vec3(const char* id, float v[3], const Num& n, const float reset[3]) {
     if (changed) {
         for (int i = 0; i < 3; ++i) v[i] = shown[i] / n.ratio;
     }
-    const Edit e = result(changed);
+    Edit e = result(changed);
+    if (link_pressed) e.changed = e.finished = true;
     draw_unit(n.unit);
     return e;
 }

@@ -147,7 +147,19 @@ TEST_CASE("基本図形: シーンデータに書いて読み戻せ、形の作�
     CHECK(b.shape.size.y == doctest::Approx(200.0f));
     CHECK(b.shape.segments == 96);
     CHECK(b.shape.round_segments == 3);
+    CHECK_FALSE(b.shape.size_link);
     CHECK(write_scene(back) == write_scene(s));
+    CHECK(write_scene(s).find("size_link") == std::string::npos);  // オフなら書かない (前の版と同じ文字)
+
+    // 大きさのリンク (M2-11): オンなら書いて読み戻せる。形の鍵には入らない (作り直さない)
+    {
+        Scene linked = s;
+        linked.objects[0].shape.size_link = true;
+        Scene lb;
+        REQUIRE(parse_scene(write_scene(linked), lb).ok);
+        CHECK(lb.objects[0].shape.size_link);
+        CHECK(basic_shape_key(linked.objects[0].shape) == basic_shape_key(s.objects[0].shape));
+    }
 
     // 大きさ・丸みはキーを打てる
     s.animation.push_back(Track{o.id + ".shape.size", {Key{0.0, {100.0f, 100.0f, 100.0f}, Ease::Linear, {}, {}},

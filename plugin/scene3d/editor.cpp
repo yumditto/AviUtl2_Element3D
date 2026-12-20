@@ -1367,12 +1367,14 @@ bool num_key(const char* label, const char* help, float* v, const ui::Num& n, fl
     return e.changed;
 }
 // X・Y・Z (キーを打てる)
-bool vec3_key(const char* label, const char* help, Vec3* v, const ui::Num& n, Vec3 reset, const std::string& target) {
+// link: 値の左にリンクのアイコン (オンなら 3 つが同じ比率で動く)
+bool vec3_key(const char* label, const char* help, Vec3* v, const ui::Num& n, Vec3 reset, const std::string& target,
+              bool* link = nullptr) {
     key_row(label, help, target);
     ImGui::PushID(label);
     float a[3] = {v->x, v->y, v->z};
     const float r[3] = {reset.x, reset.y, reset.z};
-    const ui::Edit e = ui::drag_vec3("##v", a, n, r);
+    const ui::Edit e = ui::drag_vec3("##v", a, n, r, link);
     if (e.changed) *v = {a[0], a[1], a[2]};
     end_key_row();
     ImGui::PopID();
@@ -3318,7 +3320,7 @@ void draw_shape_section(Object& o) {
         sh.size = default_shape_size(sh.kind);  // 種類ごとの初めの大きさに (キーを打っていれば変えない)
     }
     vec3_key("大きさ", shape_size_help(sh.kind), &sh.size, {1.0f, 0.0f, 100000.0f, "%.1f"}, default_shape_size(sh.kind),
-             o.id + ".shape.size");
+             o.id + ".shape.size", &sh.size_link);
     const bool seg = shape_uses_segments(sh.kind);
     ui::begin_disabled(!seg);
     int_num("分割", seg ? "周方向の分割数。多いほどなめらかで、少し重くなります" : "立方体・平面では使いません",

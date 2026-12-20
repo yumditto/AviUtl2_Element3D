@@ -47,3 +47,41 @@ TEST_CASE("数値の入力: 読めないときは値を変えない") {
     CHECK_FALSE(eval_number("1e999", 1.0));
     CHECK_FALSE(eval_number("*", 1.0));
 }
+
+TEST_CASE("大きさのリンク: 比率を保って 3 つを動かす") {
+    float v[3] = {160.0f, 240.0f, 160.0f};
+    scale_linked(v, 1, 480.0f);  // 高さを 2 倍
+    CHECK(v[0] == doctest::Approx(320.0f));
+    CHECK(v[1] == doctest::Approx(480.0f));
+    CHECK(v[2] == doctest::Approx(320.0f));
+    // 同じ値なら同じ値で動く
+    float same[3] = {200.0f, 200.0f, 200.0f};
+    scale_linked(same, 0, 250.0f);
+    CHECK(same[0] == doctest::Approx(250.0f));
+    CHECK(same[1] == doctest::Approx(250.0f));
+    CHECK(same[2] == doctest::Approx(250.0f));
+    // 0 の値は比率では 0 のまま (平面の奥行き)
+    float plane[3] = {300.0f, 300.0f, 0.0f};
+    scale_linked(plane, 0, 150.0f);
+    CHECK(plane[0] == doctest::Approx(150.0f));
+    CHECK(plane[1] == doctest::Approx(150.0f));
+    CHECK(plane[2] == doctest::Approx(0.0f));
+}
+
+TEST_CASE("大きさのリンク: 元が 0 なら同じ差を足す・範囲に収める・軸が違えば何もしない") {
+    float v[3] = {300.0f, 300.0f, 0.0f};
+    scale_linked(v, 2, 20.0f);
+    CHECK(v[0] == doctest::Approx(320.0f));
+    CHECK(v[1] == doctest::Approx(320.0f));
+    CHECK(v[2] == doctest::Approx(20.0f));
+    float c[3] = {100.0f, 50.0f, 10.0f};
+    scale_linked(c, 0, -100.0f, 0.0f, 100000.0f);  // 負は 0 に
+    CHECK(c[0] == doctest::Approx(0.0f));
+    CHECK(c[1] == doctest::Approx(0.0f));
+    CHECK(c[2] == doctest::Approx(0.0f));
+    float d[3] = {1.0f, 2.0f, 3.0f};
+    scale_linked(d, 3, 10.0f);
+    CHECK(d[0] == 1.0f);
+    CHECK(d[1] == 2.0f);
+    CHECK(d[2] == 3.0f);
+}

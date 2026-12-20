@@ -329,6 +329,7 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         sr.read("rings", o.shape.rings);
         sr.read("roundness", o.shape.roundness);
         sr.read("round_segments", o.shape.round_segments);
+        sr.read("size_link", o.shape.size_link);
     }
     if (const json::Value* ev = r.get("extrude")) {
         Reader er(*ev, r.at("extrude"), w);
@@ -1078,6 +1079,7 @@ json::Value scene_to_json(const Scene& s) {
             sv.set("rings", o.shape.rings);
             sv.set("roundness", o.shape.roundness);
             sv.set("round_segments", o.shape.round_segments);
+            if (o.shape.size_link) sv.set("size_link", true);  // オンのときだけ書く
             v.set("shape", std::move(sv));
             json::Value m;
             m.set("front", o.materials.front);

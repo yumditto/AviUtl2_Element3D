@@ -55,8 +55,10 @@ struct Num {
 // ドラッグで変える・ダブルクリックで直接入力・右クリックで初めの値 (reset、中の値) に戻す
 Edit drag_number(const char* id, float* v, const Num& n, float reset);
 Edit drag_int(const char* id, int* v, float speed, int lo, int hi, const char* unit, int reset);
-// 3 つの数値 (X・Y・Z)。右クリックで 3 つとも初めの値に戻す
-Edit drag_vec3(const char* id, float v[3], const Num& n, const float reset[3]);
+// 3 つの数値 (X・Y・Z)。右クリックで 3 つとも初めの値に戻す。
+// link を渡すと値の左にリンクのアイコン (押すとオン・オフ)。オンなら 1 つを変えるとほかの 2 つも同じ比率で動く
+// (scene3d::scale_linked)。リンクのオン・オフも変更 (changed・finished) として返す
+Edit drag_vec3(const char* id, float v[3], const Num& n, const float reset[3], bool* link = nullptr);
 // 2 つの数値 (幅・高さ、最小・最大 など)
 Edit drag_int2(const char* id, int v[2], float speed, int lo, int hi, const char* unit, const int reset[2]);
 Edit drag_float2(const char* id, float v[2], const Num& n, const float reset[2]);
