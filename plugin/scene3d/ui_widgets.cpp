@@ -179,6 +179,29 @@ bool number_fields(const char* label, float* shown, int count, const Num& n) {
     return changed;
 }
 
+// ヘルプマーク (?) の幅 (行の高さより少し狭い)
+float help_mark_width() { return ImGui::GetTextLineHeight() + px(space::xs); }
+
+// ヘルプマーク: 薄い丸の枠と「?」。マウスを乗せると明るくして説明を出す
+void help_mark_button(const char* text, float w, float h) {
+    ImGui::InvisibleButton("##help", ImVec2(w, h));
+    const bool hovered = ImGui::IsItemHovered();
+    const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+    const ImVec2 c((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f);
+    const float r = std::min(px(kIconSize), ImGui::GetTextLineHeight()) * 0.5f;
+    const ImU32 col = hovered ? color::text : color::text_weak;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddCircle(c, r, col, 0, px(kLine));
+    const ImVec2 ts = ImGui::CalcTextSize("?");
+    dl->AddText(ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), col, "?");
+    if (hovered && ImGui::BeginTooltip()) {
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * kTooltipEm);
+        ImGui::TextUnformatted(text);
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+    }
+}
+
 // 値の左のリンクのアイコン (鎖の輪 2 つ。オンはつながってアクセント色、オフは離して薄く)。押されたら *link を変えて true
 bool link_icon(const char* id, bool* link) {
     ImGui::PushID(id);
@@ -209,15 +232,19 @@ bool prop_row(const char* label, const char* help_text, KeyMark mark, int contro
     ImGui::PushID(label);
     const bool clicked = key_mark(mark, control);
     ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
-    // 名前の列 (幅は全画面で同じ。はみ出す分は切り、マウスを乗せると全部出す)
+    // 名前の列 (幅は全画面で同じ。はみ出す分は切り、マウスを乗せると全部出す)。
+    // 長い説明はヘルプマーク (?) を列の右端に置き、その分だけ名前を狭くする
     const float w = px(kLabelWidth), h = ImGui::GetFrameHeight();
+    const bool mark_help_text = is_long_help(help_text);
+    const float mark_w = mark_help_text ? help_mark_width() : 0.0f;
+    const float name_w = w - mark_w;
     const ImVec2 pos = ImGui::GetCursorScreenPos();
-    ImGui::Dummy(ImVec2(w, h));
+    ImGui::Dummy(ImVec2(name_w, h));
     const char* end = label_end(label);
     const ImVec2 ts = ImGui::CalcTextSize(label, end);
-    const bool cut = ts.x > w - px(space::xs);
+    const bool cut = ts.x > name_w - px(space::xs);
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->PushClipRect(pos, ImVec2(pos.x + w - px(space::xs), pos.y + h), true);
+    dl->PushClipRect(pos, ImVec2(pos.x + name_w - px(space::xs), pos.y + h), true);
     dl->AddText(ImVec2(pos.x, pos.y + (h - ts.y) * 0.5f), ImGui::GetColorU32(ImGuiCol_Text), label, end);
     dl->PopClipRect();
     if (cut || help_text) {
@@ -229,9 +256,24 @@ bool prop_row(const char* label, const char* help_text, KeyMark mark, int contro
             ImGui::EndTooltip();
         }
     }
+    if (mark_help_text) {
+        ImGui::SameLine(0.0f, 0.0f);
+        help_mark_button(help_text, mark_w, h);
+    }
     ImGui::PopID();
     ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
     return clicked;
+}
+
+bool is_long_help(const char* text) {
+    if (!text || !*text) return false;
+    return ImGui::CalcTextSize(text).x > ImGui::GetFontSize() * kHelpMarkEm;
+}
+
+void help_mark(const char* text) {
+    if (!text) return;
+    ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+    help_mark_button(text, help_mark_width(), ImGui::GetFrameHeight());
 }
 
 void help(const char* text) {

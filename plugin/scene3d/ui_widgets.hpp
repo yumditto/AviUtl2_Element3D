@@ -34,11 +34,16 @@ enum class KeyMark {
 };
 
 // 行を始める。名前にマウスを乗せると help を出す (名前が列に収まらないときは名前も)。
+// help が長い (is_long_help) ときは、名前の列の右端にヘルプマーク (?) を出し、そこにマウスを乗せても出す。
 // 続けて値の部品を 1 つ置く (部品は行の残りの幅を使う)。キーの印が押されたら true
 bool prop_row(const char* label, const char* help = nullptr, KeyMark mark = KeyMark::None, int control = 0);
 
 // 直前の部品にマウスを乗せたときの説明 (1〜2 文)。使えない部品にも出る
 void help(const char* text);
+// ヘルプマーク (?)。直前の部品と同じ行の右に置き、マウスを乗せると text を出す (長い説明用。UI_GUIDE 3 章)
+void help_mark(const char* text);
+// ヘルプマークを出す長さの説明か (吹き出しで kHelpMarkEm より長い)
+bool is_long_help(const char* text);
 
 //---------------------------------------------------------------------
 //	値の部品 (prop_row の後に置く。id は "##名前" のように見えない名前)
