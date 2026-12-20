@@ -1,0 +1,134 @@
+// M2-5 オブジェクトのカット: 出す範囲 (イン・アウト) と、今の時間で 2 つに分ける
+#include <doctest.h>
+
+#include <algorithm>
+
+#include "camera_helpers.hpp"
+#include "scene3d/animation.hpp"
+#include "scene3d/camera_object.hpp"
+#include "scene3d/frame.hpp"
+#include "scene3d/hierarchy.hpp"
+#include "scene3d/keyframe_edit.hpp"
+#include "scene3d/light.hpp"
+#include "scene3d/object_edit.hpp"
+#include "scene3d/scene_io.hpp"
+
+using namespace scene3d;
+
+namespace {
+
+bool drawn(const Scene& s, const std::string& id) {
+    for (const FrameObject& f : frame_objects(s)) {
+        if (f.object->id == id) return true;
+    }
+    return false;
+}
+
+Object& obj(Scene& s, const std::string& id) {
+    for (Object& o : s.objects) {
+        if (o.id == id) return o;
+    }
+    FAIL("no object " << id);
+    return s.objects.front();
+}
+
+}  // namespace
+
+TEST_CASE("カット: 出す範囲の外は描かない (子も・始めは含み終わりは含まない) (M2-5)") {
+    Scene s = test::stage_without_camera();
+    const std::string a = add_shape(s, BasicShapeKind::Box);
+    const std::string g = add_group(s);
+    const std::string child = add_shape(s, BasicShapeKind::Sphere);
+    obj(s, child).parent = g;
+    obj(s, a).time_in = 1.0f;
+    obj(s, a).time_out = 2.0f;
+    obj(s, g).time_out = 1.5f;
+    CHECK_FALSE(drawn(evaluate(s, 0.5), a));
+    CHECK(drawn(evaluate(s, 1.0), a));
+    CHECK(drawn(evaluate(s, 1.99), a));
+    CHECK_FALSE(drawn(evaluate(s, 2.0), a));
+    CHECK(drawn(evaluate(s, 1.0), child));
+    CHECK_FALSE(drawn(evaluate(s, 1.5), child));  // 親の範囲の外なら子も出ない
+    // 終わりなし (既定)
+    Object def;
+    CHECK(object_in_range(def, 0.0));
+    CHECK(object_in_range(def, 1.0e6));
+    CHECK_FALSE(object_in_range(def, -1.0));
+}
+
+TEST_CASE("カット: 範囲の外のライトは照らさない・描画カメラが範囲の外なら範囲の中のカメラ (M2-5)") {
+    Scene s = test::stage_without_camera();
+    const std::string l1 = add_light(s, LightType::Point);
+    const std::string l2 = add_light(s, LightType::Point);
+    obj(s, l2).time_in = 1.0f;
+    CHECK(resolve_lights(evaluate(s, 0.0)).lights.size() == 1u);
+    CHECK(resolve_lights(evaluate(s, 1.0)).lights.size() == 2u);
+    // カメラを切って切り替える: c1 は 1 秒まで、c2 は 1 秒から (描画カメラは c1)
+    const std::string c1 = add_camera(s, Camera{}, true);
+    Camera far;
+    far.position = {0.0f, 0.0f, -3000.0f};
+    const std::string c2 = add_camera(s, far, false);
+    obj(s, c1).time_out = 1.0f;
+    obj(s, c2).time_in = 1.0f;
+    CHECK(active_camera_object(evaluate(s, 0.5))->id == c1);
+    CHECK(active_camera_object(evaluate(s, 1.5))->id == c2);
+    CHECK(active_camera(evaluate(s, 1.5))->position.z == doctest::Approx(-3000.0f));
+    // どれも範囲の外なら描画カメラのまま
+    obj(s, c2).time_out = 2.0f;
+    CHECK(active_camera_object(evaluate(s, 3.0))->id == c1);
+}
+
+TEST_CASE("カット: 範囲はシーンデータに書いて読み戻せる (既定なら書かない)・画面の値を戻しても範囲の判定は残らない (M2-5)") {
+    Scene s = test::stage_without_camera();
+    const std::string a = add_shape(s, BasicShapeKind::Box);
+    const std::string b = add_shape(s, BasicShapeKind::Box);
+    std::string text = write_scene(s);
+    CHECK(text.find("time_in") == std::string::npos);
+    CHECK(text.find("time_out") == std::string::npos);
+    obj(s, a).time_in = 0.5f;
+    obj(s, a).time_out = 2.25f;
+    text = write_scene(s);
+    Scene back;
+    REQUIRE(parse_scene(text, back).ok);
+    CHECK(obj(back, a).time_in == 0.5f);
+    CHECK(obj(back, a).time_out == 2.25f);
+    CHECK(obj(back, b).time_out < 0.0f);
+    // エディタ: その時間の値 (範囲の外) を戻しても、元のシーンには範囲の判定を残さない
+    const Scene before = evaluate(s, 3.0);
+    CHECK_FALSE(obj(const_cast<Scene&>(before), a).in_range);
+    Scene after = before;
+    obj(after, b).transform.position.x = 10.0f;
+    const Scene result = apply_edit(s, before, after, 3.0, 0.01);
+    for (const Object& o : result.objects) CHECK(o.in_range);
+    CHECK(result.objects[1].transform.position.x == 10.0f);
+}
+
+TEST_CASE("カット: 今の時間で 2 つに分ける (前は今まで・後ろのコピーは今から・名前とキーは同じ) (M2-5)") {
+    Scene s = test::stage_without_camera();
+    const std::string a = add_shape(s, BasicShapeKind::Box);
+    obj(s, a).name = "箱";
+    obj(s, a).time_out = 3.0f;
+    s.animation.push_back(Track{a + ".position", {Key(0.0, {0.0f, 0.0f, 0.0f}), Key(2.0, {100.0f, 0.0f, 0.0f})}});
+    const std::string b = split_object(s, a, 1.0);
+    REQUIRE_FALSE(b.empty());
+    REQUIRE(s.objects.size() == 2);
+    CHECK(s.objects[1].id == b);  // すぐ後ろ
+    CHECK(obj(s, a).time_out == 1.0f);
+    CHECK(obj(s, b).time_in == 1.0f);
+    CHECK(obj(s, b).time_out == 3.0f);
+    CHECK(obj(s, b).name == "箱");
+    CHECK(find_track(s, b + ".position"));
+    // 見え方: 1 秒の前は元、後はコピーだけ。動きはつながる
+    const Scene at = evaluate(s, 1.5);
+    CHECK_FALSE(drawn(at, a));
+    CHECK(drawn(at, b));
+    CHECK(obj(const_cast<Scene&>(at), b).transform.position.x == doctest::Approx(75.0f));
+    // 範囲の端・外・ダイアログの文字・無いものは分けない
+    CHECK(split_object(s, a, 1.0).empty());
+    CHECK(split_object(s, a, 0.0).empty());
+    CHECK(split_object(s, b, 3.5).empty());
+    CHECK(split_object(s, "nothing", 1.0).empty());
+    add_dialog_text(s);
+    CHECK(split_object(s, kTextObjectId, 1.0).empty());
+    CHECK(validate(s).empty());
+}

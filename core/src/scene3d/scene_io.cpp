@@ -302,6 +302,8 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
     r.read_enum("type", kObjectTypeNames, o.type);
     r.read("parent", o.parent);
     r.read("visible", o.visible);
+    r.read("time_in", o.time_in);    // 出す範囲 (M2-5)
+    r.read("time_out", o.time_out);
     r.read("locked", o.locked);
     r.read("boolean", o.boolean);
     r.read_enum("boolean_op", kBooleanOpNames, o.boolean_op);
@@ -1028,6 +1030,9 @@ json::Value scene_to_json(const Scene& s) {
         if (!o.parent.empty()) v.set("parent", o.parent);
         v.set("visible", o.visible);
         if (o.locked) v.set("locked", true);
+        // 出す範囲 (M2-5): 既定 (0 から終わりなし) と違うときだけ書く
+        if (o.time_in != 0.0f) v.set("time_in", o.time_in);
+        if (o.time_out >= 0.0f) v.set("time_out", o.time_out);
         // くり抜き・合体 (S6-6): グループのオン・中の形の組み合わせ方 (既定の「引く」でないときだけ)
         if (o.boolean) v.set("boolean", true);
         if (o.boolean_op != BooleanOp::Subtract) v.set("boolean_op", std::string(boolean_op_name(o.boolean_op)));

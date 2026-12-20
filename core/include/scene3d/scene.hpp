@@ -349,7 +349,16 @@ struct Object {
     bool boolean = false;
     // くり抜き・合体のグループの中の形: 前までの形との組み合わせ方 (1 つめ = 元では使わない)
     BooleanOp boolean_op = BooleanOp::Subtract;
+    // 出す範囲 (M2-5。AE のレイヤーのイン・アウト。シーン時間の秒)。time_in 以上 time_out より前だけ出す。
+    // time_out が負なら終わりなし。範囲の外は「表示」がオフと同じ (子も出ない・ライトは照らさない・カメラは使わない)
+    float time_in = 0.0f;
+    float time_out = -1.0f;
+    // evaluate がその時間で決める (範囲の中か)。保存しない
+    bool in_range = true;
 };
+
+// 出す範囲の中か (time_in <= time < time_out)
+bool object_in_range(const Object& object, double time);
 
 // ワールドの値にしたカメラ (描く・視点に使う)。シーンのカメラはオブジェクト (type == Camera。M2-1) で、
 // active_camera() がそれをワールドの値にして返す。エディットカメラ (エディタの作業用の視点) もこの形

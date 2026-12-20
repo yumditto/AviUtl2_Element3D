@@ -64,6 +64,9 @@ void set_shape_material(Scene& scene, Object& object, text3d::MaterialPreset pre
 // オブジェクトを複製して元のすぐ後ろに置く (キーも。子孫 (グループの中身) も一緒に)。質感は元と共有する (M1-1)。
 // ダイアログの文字 (_text) は複製できない (空を返す)
 std::string duplicate_object(Scene& scene, std::string_view id);
+// 今の時間 time で 2 つに分ける (M2-5。AE のレイヤーの分割)。元は time まで、すぐ後ろに足すコピー (同じ名前・キー・
+// 子も一緒) は time から。time が出す範囲の中 (端を除く) でない・ダイアログの文字・無いなら何もしない (空)。コピーの id
+std::string split_object(Scene& scene, std::string_view id, double time);
 
 // オブジェクトを消す (キー・コントロールの結び付けも)。質感は消さない (使う物が無くなれば一覧の「未使用」に残る。M1-1)。
 // ダイアログの文字 (_text) も消せる (描かなくなる。add_dialog_text で戻せる)

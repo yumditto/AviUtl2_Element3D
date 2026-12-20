@@ -1,6 +1,7 @@
 #include "scene3d/object_edit.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <set>
 
@@ -352,6 +353,34 @@ std::string duplicate_object(Scene& scene, std::string_view id_view) {
     const auto at = std::find_if(scene.objects.begin(), scene.objects.end(), [&](const Object& o) { return o.id == id; });
     scene.objects.insert(at == scene.objects.end() ? at : std::next(at), std::move(moved));
     return copy_id;
+}
+
+std::string split_object(Scene& scene, std::string_view id_view, double time) {
+    const std::string id(id_view);
+    const Object* src = find_object(scene, id);
+    if (!src || src->id == kTextObjectId || !std::isfinite(time)) return {};
+    constexpr double kEps = 1e-6;
+    const double in = src->time_in;
+    const bool has_out = src->time_out >= 0.0f;
+    if (!(time > in + kEps) || (has_out && !(time < static_cast<double>(src->time_out) - kEps))) return {};
+    const std::string name = src->name;
+    const float out = src->time_out;
+    const std::string copy = duplicate_object(scene, id);  // src は動くので、ここからは id で探す
+    if (copy.empty()) return {};
+    const auto find = [&scene](const std::string& x) -> Object* {
+        for (Object& o : scene.objects) {
+            if (o.id == x) return &o;
+        }
+        return nullptr;
+    };
+    Object* a = find(id);
+    Object* b = find(copy);
+    if (!a || !b) return {};
+    a->time_out = static_cast<float>(time);
+    b->name = name;
+    b->time_in = static_cast<float>(time);
+    b->time_out = out;
+    return copy;
 }
 
 }  // namespace scene3d

@@ -162,6 +162,7 @@ int prune_animation(Scene& scene) {
 Scene apply_edit(const Scene& base, const Scene& before, const Scene& after, double time, double tolerance) {
     Scene result = after;
     result.animation = base.animation;
+    for (Object& o : result.objects) o.in_range = true;  // その時間で決めた値 (evaluate がまた決める。M2-5)
     for (const std::string& target : list_properties(result)) {
         const std::vector<float> base_v = read_property(base, target);
         const std::vector<float> after_v = read_property(after, target);

@@ -1,6 +1,7 @@
 #include "scene3d/scene.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <set>
 #include <string>
 
@@ -169,13 +170,29 @@ const Material* find_material(const Scene& scene, std::string_view id, const Sce
 }
 
 const Object* active_camera_object(const Scene& scene) {
+    // 描画カメラ。出す範囲の外 (M2-5) なら、範囲の中のカメラの先頭 (AE のカメラのレイヤーを切って切り替えるように)。
+    // どれも範囲の外なら描画カメラのまま
     const Object* first = nullptr;
+    const Object* active = nullptr;
+    const Object* first_in = nullptr;
     for (const Object& o : scene.objects) {
         if (o.type != ObjectType::Camera) continue;
-        if (o.id == scene.active_camera) return &o;
+        if (o.id == scene.active_camera) active = &o;
         if (!first) first = &o;
+        if (!first_in && o.in_range) first_in = &o;
     }
-    return first;
+    const Object* chosen = active ? active : first;
+    if (chosen && !chosen->in_range && first_in) return first_in;
+    return chosen;
+}
+
+bool object_in_range(const Object& object, double time) {
+    constexpr double kEps = 1e-6;
+    if (std::isfinite(object.time_in) && time < static_cast<double>(object.time_in) - kEps) return false;
+    if (std::isfinite(object.time_out) && object.time_out >= 0.0f && time >= static_cast<double>(object.time_out) - kEps) {
+        return false;
+    }
+    return true;
 }
 
 Object* active_camera_object(Scene& scene) {

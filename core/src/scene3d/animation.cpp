@@ -592,6 +592,7 @@ Scene evaluate_into(Scene scene, const Scene& base, double time, std::span<const
             write_component(ref, bind.index, bind.offset + bind.scale * v, report);
         }
     }
+    for (Object& o : scene.objects) o.in_range = object_in_range(o, time);  // 出す範囲 (M2-5)
     aim_lights(scene);  // 注視点を向けるライトは、動いた位置・注視点から向きを決める (M2-3)
     if (report_out) *report_out = report;
     return scene;

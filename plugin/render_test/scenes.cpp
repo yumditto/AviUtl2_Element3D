@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "scene3d/animation.hpp"
+#include "scene3d/camera_object.hpp"
 #include "scene3d/hierarchy.hpp"
 #include "scene3d/light.hpp"
 #include "scene3d/material_preview.hpp"
@@ -825,6 +826,32 @@ TestScene material_preview() {
     return make("material_preview", "質感のプレビュー: 文字 (Aa・ベベル) の形が真ん中に収まる", s);
 }
 
+// 18. カット (M2-5): 0.75 秒の絵。0.5 秒で終わる箱は出ない・0.5 秒から出る球は出る・分割した円柱は後ろのコピーだけ。
+//     描画カメラ (正面) は 0.5 秒まで、0.5 秒からは斜め上のカメラ (範囲の中のカメラに切り替わる)
+TestScene cuts() {
+    Scene s = make_default_stage(base_settings());
+    Object& box = shape(s, BasicShapeKind::Box, {-250.0f, 0.0f, 0.0f}, MaterialPreset::RedMetal);
+    box.shape.size = {160.0f, 160.0f, 160.0f};
+    box.time_out = 0.5f;
+    Object& ball = shape(s, BasicShapeKind::Sphere, {0.0f, 0.0f, 0.0f}, MaterialPreset::Gold);
+    ball.shape.size = {200.0f, 200.0f, 200.0f};
+    ball.time_in = 0.5f;
+    Object& pole = shape(s, BasicShapeKind::Cylinder, {250.0f, 0.0f, 0.0f}, MaterialPreset::Silver);
+    pole.shape.size = {120.0f, 260.0f, 120.0f};
+    const std::string pole_id = pole.id;
+    // 分割: 前は 0.6 秒まで (青)、後ろのコピーは 0.6 秒から (金のまま。0.75 秒ではこちらだけ)
+    const std::string copy = split_object(s, pole_id, 0.6);
+    set_slot_material(s, object(s, pole_id), kSlotFront, MaterialPreset::BlueMetal, {1.0f, 1.0f, 1.0f});
+    object(s, copy).transform.rotation = {0.0f, 0.0f, 20.0f};
+    // カメラ: 描画カメラ c1 (正面) は 0.5 秒まで。0.5 秒からは斜め上のカメラ
+    active_camera_object(s)->time_out = 0.5f;
+    Camera high;
+    high.position = {500.0f, -700.0f, -900.0f};
+    const std::string c2 = add_camera(s, high, false);
+    object(s, c2).time_in = 0.5f;
+    return make("cuts", "カット: 範囲の外の箱は出ない・範囲の中の球・分割した後ろの円柱・範囲でカメラを切り替える", frame_of(s, 0.75, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -846,6 +873,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(materials_basic(assets_dir));
     v.push_back(border_back());
     v.push_back(material_preview());
+    v.push_back(cuts());
     return v;
 }
 
