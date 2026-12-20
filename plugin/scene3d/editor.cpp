@@ -186,6 +186,7 @@ struct Editor {
     bool live_update = false;  // ドラッグ中も本体に反映
     bool wheel_lens = false;   // ホイール: false = カメラ位置 (近づく・離れる) / true = レンズ (画角)。Ctrl で逆
     bool lens_keep_size = true;  // 画角を変えても注視点の面の大きさを保つ (レンズ。視点を前後に動かす)
+    bool view_menu_object = false;  // 視点の右クリックのメニュー: オブジェクトの上で開いた (M2-2。一覧の行と同じメニュー)
     bool view_host_camera = false;  // 視点を本体のカメラにする (本体のカメラ制御と連携しているとき)
     std::chrono::steady_clock::time_point last_live{};
     bool interacting = false;
@@ -4552,13 +4553,12 @@ void draw_light_marks(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
 }
 
 // 視点の点 (視点の左上から px) に写っているオブジェクトを選ぶ。何も無い所なら選択はそのまま
-void pick_in_view(float x, float y, ImVec2 size) {
+// 視点の点 (視点の左上から px) に写っている、選ぶオブジェクト (グループの中身は一番外のグループ。deeper なら 1 つ中へ)。
+// ライトは印の近く。何も無ければ空
+std::string view_target_at(float x, float y, ImVec2 size, bool deeper) {
     // ライトの印を先に (形が無いので、印の近くをクリックして選ぶ)
-    if (const std::string light = pick_light_mark(x, y, size); !light.empty()) {
-        click_select(light, false);
-        return;
-    }
-    if (!g.worker) return;
+    if (std::string light = pick_light_mark(x, y, size); !light.empty()) return light;
+    if (!g.worker) return {};
     std::vector<std::shared_ptr<const BuiltShape>> keep;  // 調べ終わるまで形を持っておく
     const std::string id =
         pick_object(g.shown, view_camera(size), size.x, size.y, x, y, [&](const Object& o) -> const text3d::TextMesh* {
@@ -4567,11 +4567,16 @@ void pick_in_view(float x, float y, ImVec2 size) {
             keep.push_back(shape);
             return shape->mesh.get();
         });
-    if (id.empty()) return;
+    if (id.empty()) return {};
+    const std::string active = g.sel == Selection::Text ? std::string(kTextObjectId) : g.sel == Selection::Object ? g.sel_id : std::string();
+    return click_target(g.shown, id, active, deeper);
+}
+
+void pick_in_view(float x, float y, ImVec2 size) {
     // グループの中身は一番外のグループを選ぶ (ダブルクリックで 1 つ中へ)
     const bool deeper = ImGui::GetIO().MouseClickedLastCount[ImGuiMouseButton_Left] >= 2;
-    const std::string active = g.sel == Selection::Text ? std::string(kTextObjectId) : g.sel == Selection::Object ? g.sel_id : std::string();
-    click_select(click_target(g.shown, id, active, deeper), false);
+    const std::string id = view_target_at(x, y, size, deeper);
+    if (!id.empty()) click_select(id, false);
 }
 
 // 選んでいるオブジェクトを囲む立体の枠 (形の外接直方体の 12 本の辺)。最後に選んだものは太く
@@ -5041,6 +5046,16 @@ void draw_view_tools() {
     }
 }
 
+// 視点の右クリックのメニュー (一覧の行・何も無い所と同じ中身。M2-2)
+void view_menu() {
+    if (g.view_menu_object) {
+        object_menu();
+        return;
+    }
+    add_object_menu();
+    if (ui::command("貼り付け", "Ctrl+V", "コピーしたオブジェクトを追加します (別の 3Dシーンからも貼れます)")) paste_later();
+}
+
 void handle_view_mouse(ImVec2 size) {
     ImGuiIO& io = ImGui::GetIO();
     // 左クリック (ドラッグしていない): そこに写っているオブジェクトを選ぶ
@@ -5050,11 +5065,25 @@ void handle_view_mouse(ImVec2 size) {
         const ImVec2 mn = ImGui::GetItemRectMin();
         pick_in_view(io.MousePos.x - mn.x, io.MousePos.y - mn.y, size);
     }
+    // 右クリック (ドラッグしていない。右ドラッグは回り込み): 一覧と同じメニュー (M2-2)。
+    // オブジェクトの上なら、選んでいなければそれだけを選んで一覧の行のメニュー、何も無い所なら一覧の何も無い所のメニュー
+    if (ImGui::IsItemDeactivated() && ImGui::IsMouseReleased(ImGuiMouseButton_Right) && !io.KeyShift &&
+        io.MouseDragMaxDistanceSqr[ImGuiMouseButton_Right] < drag * drag) {
+        const ImVec2 mn = ImGui::GetItemRectMin();
+        const std::string id = view_target_at(io.MousePos.x - mn.x, io.MousePos.y - mn.y, size, false);
+        g.view_menu_object = !id.empty();
+        if (g.view_menu_object && !is_picked(id)) select_object(id);
+        ui::open_menu("##view_menu");
+    }
+    if (ui::begin_menu("##view_menu")) {
+        view_menu();
+        ui::end_menu();
+    }
     Camera* cam = edit_camera();
     if (!cam) return;
     if (showing_host_camera()) {
         // 本体のカメラで見ている間は、エディタのカメラを動かさない
-        if (ImGui::IsItemHovered() && (ImGui::IsMouseClicked(ImGuiMouseButton_Right) || io.MouseWheel != 0.0f)) {
+        if (ImGui::IsItemHovered() && ((ImGui::IsMouseDragging(ImGuiMouseButton_Right) && ImGui::IsItemActive()) || io.MouseWheel != 0.0f)) {
             g.status = L"本体のカメラで見ています (カメラを動かすには「視点を本体のカメラにする」を外してください)";
         }
         return;
