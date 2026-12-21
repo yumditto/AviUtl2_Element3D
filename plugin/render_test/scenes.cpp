@@ -696,7 +696,7 @@ TestScene sweep_round() {
                 frame_of(s, 0.0, nullptr));
 }
 
-// 15. 質感ごとに描き分ける (M1-2): 半透明 (不透明度 0.4 の箱の奥に金の球)・両面 (裏を向けた板: 両面は見え、片面は見えない)・
+// 15. 質感ごとに描き分ける (M1-2): 半透明 (不透明度 0.4 の箱の奥に金の球)・両面 (手前の開いた箱: 両面は内側が見え、片面は見えない)・
 //     切り抜き (しきい値未満の赤い箱は見えず影も落とさない)・スペキュラー (1 と 0)・側面だけ半透明の押し出し (枠ごとの描き分け)・
 //     屈折の強さ (1 と 0 のクリスタル)・質感 40 個のモデル (37 個目以降も自分の色)・両面の半透明の球
 TestScene materials_basic(const std::string& assets_dir) {
@@ -707,39 +707,39 @@ TestScene materials_basic(const std::string& assets_dir) {
         }
         throw std::runtime_error("見た目のテスト: 質感が無い: " + id);
     };
-    // 上の段
-    shape(s, BasicShapeKind::Sphere, {-640.0f, -180.0f, 150.0f}, MaterialPreset::Gold).shape.size = {170.0f, 170.0f, 170.0f};
-    Object& glass_box = shape(s, BasicShapeKind::Box, {-640.0f, -180.0f, -60.0f}, MaterialPreset::WhitePlastic);
+    // 上の段: 不透明度 0.4 の箱の奥に金の球
+    shape(s, BasicShapeKind::Sphere, {-520.0f, -180.0f, 150.0f}, MaterialPreset::Gold).shape.size = {140.0f, 140.0f, 140.0f};
+    Object& glass_box = shape(s, BasicShapeKind::Box, {-520.0f, -180.0f, -60.0f}, MaterialPreset::WhitePlastic);
     glass_box.transform.rotation = {-20.0f, 30.0f, 0.0f};
-    glass_box.shape.size = {180.0f, 180.0f, 180.0f};
+    glass_box.shape.size = {150.0f, 150.0f, 150.0f};
     Material& glass = mat(glass_box.materials.front);
     glass.alpha_mode = AlphaMode::Blend;
     glass.opacity = 0.4f;
-    // 裏を向けた板 (左: 両面で見える、右: 片面なので見えない)
+    // 手前の開いた箱 (左: 両面で内側が見える、右: 片面なので内側が見えない)
     for (const bool both : {true, false}) {
-        Object& board = shape(s, BasicShapeKind::Plane, {both ? -330.0f : -120.0f, -180.0f, 0.0f}, MaterialPreset::Copper);
-        board.shape.size = {170.0f, 170.0f, 0.0f};
-        board.transform.rotation = {15.0f, 160.0f, 0.0f};
-        mat(board.materials.front).double_sided = both;
+        Object& box = model(s, assets_dir, "open_box.obj", {both ? -290.0f : -110.0f, -180.0f, 0.0f});
+        box.model.size = 140.0f;
+        box.transform.rotation = {-25.0f, 25.0f, 0.0f};
+        mat(box.model.materials.front()).double_sided = both;
     }
     // 切り抜き: 不透明度 0.3 < しきい値 0.5 の赤い箱 (見えない・影も無い) の奥に銀の球
-    shape(s, BasicShapeKind::Sphere, {200.0f, -180.0f, 100.0f}, MaterialPreset::Silver).shape.size = {160.0f, 160.0f, 160.0f};
-    Object& cut_box = shape(s, BasicShapeKind::Box, {200.0f, -180.0f, -80.0f}, MaterialPreset::RedMetal);
-    cut_box.shape.size = {150.0f, 150.0f, 150.0f};
+    shape(s, BasicShapeKind::Sphere, {110.0f, -180.0f, 100.0f}, MaterialPreset::Silver).shape.size = {140.0f, 140.0f, 140.0f};
+    Object& cut_box = shape(s, BasicShapeKind::Box, {110.0f, -180.0f, -80.0f}, MaterialPreset::RedMetal);
+    cut_box.shape.size = {130.0f, 130.0f, 130.0f};
     Material& cut = mat(cut_box.materials.front);
     cut.alpha_mode = AlphaMode::Mask;
     cut.opacity = 0.3f;
     // スペキュラー 1 と 0 (黒いプラスチック)
     for (const float spec : {1.0f, 0.0f}) {
-        Object& ball = shape(s, BasicShapeKind::Sphere, {spec > 0.5f ? 470.0f : 650.0f, -180.0f, 0.0f}, MaterialPreset::BlackPlastic);
-        ball.shape.size = {150.0f, 150.0f, 150.0f};
+        Object& ball = shape(s, BasicShapeKind::Sphere, {spec > 0.5f ? 320.0f : 490.0f, -180.0f, 0.0f}, MaterialPreset::BlackPlastic);
+        ball.shape.size = {130.0f, 130.0f, 130.0f};
         mat(ball.materials.front).specular = spec;
     }
     // 下の段: 側面だけ半透明の星の押し出し (前面は金・ベベルは赤)
     Object& star = object(s, add_extrude(s, ProfileKind::Star));
-    star.transform.position = {-600.0f, 200.0f, 0.0f};
+    star.transform.position = {-460.0f, 190.0f, 0.0f};
     star.transform.rotation = {-20.0f, 35.0f, 0.0f};
-    star.extrude.size = {300.0f, 300.0f, 90.0f};
+    star.extrude.size = {240.0f, 240.0f, 80.0f};
     star.bevel.width = 8.0f;
     star.bevel.depth = 8.0f;
     set_slot_material(s, star, kSlotFront, MaterialPreset::Gold, {1.0f, 1.0f, 1.0f});
@@ -750,20 +750,22 @@ TestScene materials_basic(const std::string& assets_dir) {
     side.opacity = 0.35f;
     // 屈折の強さ 1 と 0 のクリスタル
     for (const float refr : {1.0f, 0.0f}) {
-        Object& ball = shape(s, BasicShapeKind::Sphere, {refr > 0.5f ? -300.0f : -130.0f, 200.0f, 0.0f}, MaterialPreset::Crystal);
-        ball.shape.size = {150.0f, 150.0f, 150.0f};
+        Object& ball = shape(s, BasicShapeKind::Sphere, {refr > 0.5f ? -240.0f : -90.0f, 190.0f, 0.0f}, MaterialPreset::Crystal);
+        ball.shape.size = {130.0f, 130.0f, 130.0f};
         mat(ball.materials.front).refraction = refr;
     }
     // 質感 40 個のモデル
-    Object& tiles = model(s, assets_dir, "many_materials.obj", {200.0f, 200.0f, 0.0f});
-    tiles.model.size = 380.0f;
+    Object& tiles = model(s, assets_dir, "many_materials.obj", {160.0f, 190.0f, 0.0f});
+    tiles.model.size = 300.0f;
     tiles.transform.rotation = {-15.0f, 20.0f, 0.0f};
     // 両面の半透明の球 (奥の面も透けて見える)
-    Object& bubble = shape(s, BasicShapeKind::Sphere, {600.0f, 200.0f, 0.0f}, MaterialPreset::BlueMetal);
-    bubble.shape.size = {190.0f, 190.0f, 190.0f};
+    Object& bubble = shape(s, BasicShapeKind::Sphere, {450.0f, 190.0f, 0.0f}, MaterialPreset::WhitePlastic);
+    bubble.shape.size = {170.0f, 170.0f, 170.0f};
     Material& b = mat(bubble.materials.front);
+    b.base_color = {0.1f, 0.35f, 0.9f};
+    b.roughness = 0.1f;
     b.alpha_mode = AlphaMode::Blend;
-    b.opacity = 0.5f;
+    b.opacity = 0.4f;
     b.double_sided = true;
     // 影 (切り抜きの箱は影を落とさない)
     Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 330.0f, 100.0f}, MaterialPreset::WhitePlastic);
@@ -773,7 +775,7 @@ TestScene materials_basic(const std::string& assets_dir) {
     light(s, LightType::Directional, {-300.0f, -800.0f, -400.0f}, {0.0f, 150.0f, 100.0f});
     light(s, LightType::Ambient, {0.0f, -400.0f, 0.0f}, {}).light.intensity = 0.3f;
     return make("materials_basic",
-                "質感の描き分け: 半透明・両面 (片面は見えない)・切り抜き (見えず影も無い)・スペキュラー 1/0・側面だけ半透明・"
+                "質感の描き分け: 半透明・両面 (開いた箱の内側)・切り抜き (見えず影も無い)・スペキュラー 1/0・側面だけ半透明・"
                 "屈折の強さ 1/0・質感 40 個のモデル・両面の半透明",
                 frame_of(s, 0.0, nullptr));
 }
