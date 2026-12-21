@@ -814,6 +814,149 @@ bool command(const char* label, const char* shortcut, const char* help_text, boo
     return pressed;
 }
 
+bool tab(const char* label, bool active, const char* help_text) {
+    const ImVec2 ts = ImGui::CalcTextSize(label, label_end(label));
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const ImVec2 size(ts.x + st.FramePadding.x * 2.0f, ImGui::GetFrameHeight());
+    const bool pressed = ImGui::InvisibleButton(label, size);
+    help(help_text);
+    const bool hovered = ImGui::IsItemHovered();
+    const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (hovered && !active) dl->AddRectFilled(mn, mx, color::frame_hover, px(kRadiusFrame));
+    dl->AddText(ImVec2(mn.x + st.FramePadding.x, mn.y + st.FramePadding.y), active || hovered ? color::text : color::text_weak,
+                label, label_end(label));
+    if (active) dl->AddLine(ImVec2(mn.x, mx.y - px(kLine)), ImVec2(mx.x, mx.y - px(kLine)), color::accent, px(kLineBold));
+    return pressed;
+}
+
+namespace {
+// 画像か、描いている途中の灰色の丸
+void draw_image(ImDrawList* dl, ImTextureID tex, ImVec2 mn, float size) {
+    const ImVec2 mx(mn.x + size, mn.y + size);
+    if (tex) {
+        dl->AddImage(ImTextureRef(tex), mn, mx);
+    } else {
+        dl->AddCircleFilled(ImVec2(mn.x + size * 0.5f, mn.y + size * 0.5f), size * kThumbPlaceholder, color::frame_active);
+    }
+}
+}  // namespace
+
+void image(ImTextureID tex, float size) {
+    const ImVec2 mn = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(size, size));
+    draw_image(ImGui::GetWindowDrawList(), tex, mn, size);
+}
+
+ImVec2 thumbnail_cell_size(float size) {
+    return ImVec2(size, size + px(space::xs) + ImGui::GetTextLineHeight());
+}
+
+bool thumbnail_cell(const char* id, ImTextureID tex, float size, const char* name, const char* sub, bool selected) {
+    const ImVec2 cell = thumbnail_cell_size(size);
+    const bool pressed = ImGui::InvisibleButton(id, cell, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+    const bool hovered = ImGui::IsItemHovered();
+    const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (selected || hovered) {
+        dl->AddRectFilled(mn, mx, selected ? color::accent_bg : color::frame_hover, px(kRadiusFrame));
+    }
+    const float pad = px(space::xs);
+    draw_image(dl, tex, ImVec2(mn.x + pad, mn.y + pad), size - pad * 2.0f);
+    // 名前 (はみ出す所は切る) と、その右に薄く sub
+    const float text_y = mn.y + size + px(space::xs) * 0.5f;
+    const ImVec2 sub_size = sub && *sub ? ImGui::CalcTextSize(sub) : ImVec2(0.0f, 0.0f);
+    const float gap = sub_size.x > 0.0f ? px(space::xs) : 0.0f;
+    const float name_w = std::min(ImGui::CalcTextSize(name).x, std::max(cell.x - sub_size.x - gap - pad * 2.0f, 0.0f));
+    const float x0 = mn.x + std::max((cell.x - name_w - gap - sub_size.x) * 0.5f, pad);
+    dl->PushClipRect(ImVec2(x0, text_y), ImVec2(x0 + name_w, text_y + ImGui::GetTextLineHeight()), true);
+    dl->AddText(ImVec2(x0, text_y), color::text, name);
+    dl->PopClipRect();
+    if (sub_size.x > 0.0f) dl->AddText(ImVec2(x0 + name_w + gap, text_y), color::text_weak, sub);
+    if (selected) dl->AddRect(mn, mx, color::accent, px(kRadiusFrame), 0, px(kLineBold));
+    // 名前が切れているときは全部を吹き出しに
+    if (hovered && name_w < ImGui::CalcTextSize(name).x) ImGui::SetItemTooltip("%s", name);
+    return pressed;
+}
+
+bool image_button(const char* id, ImTextureID tex, const char* help_text) {
+    const float h = ImGui::GetFrameHeight();
+    const bool pressed = ImGui::InvisibleButton(id, ImVec2(h, h));
+    help(help_text);
+    const ImVec2 mn = ImGui::GetItemRectMin();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(mn, ImVec2(mn.x + h, mn.y + h), ImGui::IsItemHovered() ? color::frame_hover : color::frame,
+                      px(kRadiusFrame));
+    draw_image(dl, tex, mn, h);
+    return pressed;
+}
+
+Edit rename_input(const char* id, std::string* s, float width) {
+    const ImGuiID iid = ImGui::GetID(id);
+    static ImGuiID focused = 0;  // 入力を始めた欄
+    static std::string original;
+    if (focused != iid) {
+        focused = iid;
+        original = *s;
+        ImGui::SetKeyboardFocusHere();
+    }
+    ImGui::SetNextItemWidth(width);
+    Edit e;
+    e.changed = ImGui::InputText(id, s, ImGuiInputTextFlags_AutoSelectAll);
+    if (ImGui::IsItemDeactivated()) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+            *s = original;
+            e.changed = false;
+        }
+        e.finished = true;
+        focused = 0;
+    }
+    return e;
+}
+
+DropPeek drop_peek(const char* type, std::string* payload) {
+    DropPeek r;
+    if (!ImGui::BeginDragDropTarget()) return r;
+    const ImGuiPayload* p =
+        ImGui::AcceptDragDropPayload(type, ImGuiDragDropFlags_AcceptBeforeDelivery | ImGuiDragDropFlags_AcceptNoDrawDefaultRect);
+    if (p) {
+        r.hovering = true;
+        r.dropped = p->IsDelivery();
+        if (payload) payload->assign(static_cast<const char*>(p->Data), static_cast<std::size_t>(p->DataSize));
+    }
+    ImGui::EndDragDropTarget();
+    return r;
+}
+
+void title(const char* kind, const char* name, const char* sub) {
+    ImGui::AlignTextToFramePadding();
+    ImGui::PushStyleColor(ImGuiCol_Text, color::text_weak);
+    ImGui::TextUnformatted(kind);
+    ImGui::PopStyleColor();
+    ImGui::SameLine(0.0f, px(space::s));
+    push_heading_font();
+    ImGui::TextUnformatted(name && *name ? name : "(名前なし)");
+    pop_font();
+    if (sub && *sub) {
+        ImGui::SameLine(0.0f, px(space::s));
+        note_inline("%s", sub);
+    }
+}
+
+Edit drag_number_width(const char* id, float* v, const Num& n, float reset, float width) {
+    float shown = *v * n.ratio;
+    ImGui::SetNextItemWidth(width);
+    bool changed = number_field(id, &shown, n);
+    if (right_clicked() && *v != reset) {
+        shown = reset * n.ratio;
+        changed = true;
+    }
+    if (changed) *v = shown / n.ratio;
+    const Edit e = result(changed);
+    draw_unit(n.unit);
+    return e;
+}
+
 bool section(const char* title, bool default_open) {
     // まとまりの間は 16 (部品の間の 8 + 8)
     // (高さ 0 の空きの前後に部品の間の 8 が入る。窓の一番上では空けない)

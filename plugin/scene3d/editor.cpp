@@ -26,6 +26,7 @@
 
 #include "common.hpp"
 #include "glyph_factory.hpp"
+#include "material_thumbs.hpp"
 #include "imgui.h"
 #include "imgui_impl_dx11.h"
 #include "imgui_impl_win32.h"
@@ -41,6 +42,7 @@
 #include "scene3d/model.hpp"
 #include "scene3d/number_input.hpp"
 #include "scene3d/material_edit.hpp"
+#include "scene3d/material_preview.hpp"
 #include "scene3d/object_edit.hpp"
 #include "text3d/tessellate.hpp"
 #include "scene3d/scene_io.hpp"
@@ -74,6 +76,7 @@ constexpr UINT kFrameTimerMs = 16;
 constexpr auto kWheelCommitDelay = std::chrono::milliseconds(400);  // ホイールが止まってから保存するまで
 constexpr auto kLiveCommitInterval = std::chrono::milliseconds(150);  // 「ドラッグ中も本体に反映」の間隔
 constexpr auto kSeekInterval = std::chrono::milliseconds(60);         // 時間をドラッグ中に本体のカーソルを動かす間隔
+constexpr double kThumbBudgetMs = 12.0;  // 質感のサムネイルを 1 フレームに描く時間 (1 つは必ず描く。M1-3)
 constexpr int kMaxViewportSize = 4096;
 
 const char* const kEnvNames[] = {"スタジオ", "暖色スタジオ", "ネオン", "屋外", "黒バック"};
@@ -82,7 +85,12 @@ static_assert(std::size(kEnvNames) == text3d::kEnvPresetCount, "EnvPreset と合
 // 文字はダイアログで編集する (エディタでは見るのと、質感・ベベルの形の切り替えだけ)。
 // エディタはシーン全体 (カメラ・ライティング・環境・効果・設定) を受け持つ
 // Object = 一覧のオブジェクト (sel_id)。ダイアログの文字 (_text) は Text
-enum class Selection { None, Text, TextAnim, Object, Camera, Lighting, Environment, Effects, Controls, Settings };
+// Material = 質感の一覧で選んだシーンの質感、Preset = 質感の一覧で選んだプリセット (M1-3)
+enum class Selection { None, Text, TextAnim, Object, Camera, Lighting, Environment, Effects, Controls, Settings, Material, Preset };
+// 質感の一覧の左の列 (M1-3)
+enum class MaterialList { Scene, Presets, Unused };
+// 質感を運ぶドラッグ＆ドロップの種類。中身は「m:<質感の id>」か「p:<プリセットの番号>」
+constexpr const char* kMaterialPayload = "SCENE3D_MATERIAL";
 
 struct Editor {
     HWND hwnd = nullptr;
@@ -247,6 +255,19 @@ struct Editor {
     // 右の設定の幅・下のタイムラインの高さ (px。境目のドラッグで変える。0 なら初めの値。このセッションの間だけ覚える)
     float inspector_w = 0.0f;
     float timeline_h = 0.0f;
+
+    // 質感の窓 (M1-3)。下の区画のタブ・一覧の列・サムネイルの大きさはエディタの設定 (シーンに入れない。このセッションの間だけ)
+    bool bottom_materials = false;  // 下の区画: false = タイムライン、true = 質感
+    MaterialList material_list = MaterialList::Scene;
+    float thumb_size = 0.0f;        // サムネイルの大きさ (100% 表示の px。0 なら初めの値)
+    std::string sel_material;       // sel == Material のときの質感の id
+    int sel_preset = -1;            // sel == Preset のときのプリセットの番号
+    PreviewShape preview_shape = PreviewShape::Sphere;  // 右の設定のプレビューの形
+    std::string renaming_material;  // 一覧で名前を変えている質感の id
+    std::string rename_text;
+    bool materials_focused = false;  // 質感の一覧にキーボードが向いている (Delete・Ctrl+C など)
+    std::string drop_hint;           // 質感をドラッグ中、落とす先の説明 (視点・枠の行が書き、運んでいる吹き出しに出す)
+    MaterialThumbnails thumbs;
 
     int extra_frames = 2;  // 入力の後に描く回数 (ImGui はホバーなどの反映に 1〜2 フレーム要る)
     bool in_frame = false;  // ImGui のフレームの途中
@@ -434,6 +455,9 @@ void close_document() {
     g.item_pending = -1;
     g.items = TextItemValues{};
     g.path_open = false;
+    g.sel_material.clear();
+    g.sel_preset = -1;
+    g.renaming_material.clear();
     g.view_dirty = true;
 }
 
@@ -3167,6 +3191,10 @@ std::string property_label(const Scene& s, const std::string& target) {
         {"range_end", "終わり"}, {"range_offset", "オフセット"}, {"type_speed", "速さ"},
         {"sweep.start", "始め"}, {"sweep.end", "終わり"}, {"sweep.twist", "ねじり"}, {"sweep.scale", "終わりの大きさ"},
         {"sweep.radius", "半径"},
+        // 質感 (版 5)
+        {"specular", "スペキュラー"}, {"ior", "屈折率"}, {"transmission", "透過"}, {"refraction", "屈折"},
+        {"dispersion", "分散"}, {"thickness", "厚み"}, {"see_through", "透けて見える割合"},
+        {"emission_strength", "発光の強さ"}, {"normal_scale", "法線の強さ"}, {"occlusion", "AO"},
     };
     std::string what = name;
     for (const Name& n : kNames) {
@@ -3184,7 +3212,11 @@ std::string property_label(const Scene& s, const std::string& target) {
             if (c.id == id) who = c.name.empty() ? "カメラ" : c.name;
         }
         for (const Material& m : s.materials) {
-            if (m.id == id) who = m.name.empty() ? "質感" : m.name;
+            if (m.id != id) continue;
+            who = m.name.empty() ? "質感" : m.name;
+            // 右の設定の質感の項目と同じ名前 (M1-3)
+            if (name == "base_color") what = "基本色";
+            if (name == "emission") what = "発光色";
         }
         for (const Object& o : s.objects) {
             if (o.id != id) continue;
@@ -3405,45 +3437,185 @@ void unshare_material_button(Object& o, int slot) {
     ImGui::PopID();
 }
 
-void draw_shape_material_section(Object& o) {
-    static const std::vector<SelectChoice> materials = material_choices();
-    const Material* m = find_material(g.eval, o.materials.front);
-    const int current = m && m->preset ? static_cast<int>(*m->preset) : -1;
-    const char* preview = "(独自)";
-    for (const SelectChoice& c : materials) {
-        if (c.value == current) preview = c.label.c_str();
+//---------------------------------------------------------------------
+//	質感の窓 (M1-3): サムネイル・プレビュー・ドラッグ＆ドロップ (docs/m1-material-design.md 6 章)
+//---------------------------------------------------------------------
+void material_color_row(Material& m, const char* label, const char* help);  // 下で定義
+
+// 一覧に出すプリセット (文字の質感と同じ並び)
+const std::vector<SelectChoice>& preset_choices() {
+    static const std::vector<SelectChoice> presets = material_choices();
+    return presets;
+}
+const char* preset_label(int value) {
+    for (const SelectChoice& c : preset_choices()) {
+        if (c.value == value) return c.label.c_str();
     }
-    ui::prop_row("質感", "色・つや・金属などの組み合わせ。文字の質感と同じ一覧です");
+    return "プリセット";
+}
+// プリセットの値の質感 (サムネイル・プレビュー用。シーンには入れない)
+Material preset_preview_material(int value) {
+    Material m = make_preset_material("_preset", static_cast<text3d::MaterialPreset>(value), 1.0f, Vec3{1.0f, 1.0f, 1.0f});
+    m.name = preset_label(value);
+    return m;
+}
+
+// プレビューの文字の書体 (ダイアログの文字と同じ。無ければ既定)
+std::string preview_font() { return g.has_look ? g.look.text.font : std::string(); }
+
+// 質感のサムネイル (球。描けていなければ 0。size: px)。small: 枠の行の小さな絵 (一覧の絵と大きさが違うので別に持つ)
+ImTextureID material_thumb(const Material& m, float size, bool small = false) {
+    const int n = std::max(static_cast<int>(std::lround(size)), 1);
+    return g.thumbs.get((small ? "s:" : "m:") + m.id, make_material_preview_scene(g.eval, m, PreviewShape::Sphere), n);
+}
+ImTextureID preset_thumb(int value, float size) {
+    const int n = std::max(static_cast<int>(std::lround(size)), 1);
+    return g.thumbs.get("p:" + std::to_string(value),
+                        make_material_preview_scene(g.eval, preset_preview_material(value), PreviewShape::Sphere), n);
+}
+
+// 質感を選んで右の設定に出す (下の区画は質感のタブにして、その質感の見える列へ)
+void select_material(const std::string& id) {
+    g.sel = Selection::Material;
+    g.sel_material = id;
+    g.sel_preset = -1;
+}
+void open_material(const std::string& id) {
+    g.bottom_materials = true;
+    if (g.material_list == MaterialList::Presets ||
+        (g.material_list == MaterialList::Unused && material_users(id) > 0)) {
+        g.material_list = MaterialList::Scene;
+    }
+    select_material(id);
+}
+
+// 運んでいる質感 (「m:<id>」か「p:<番号>」)
+struct MaterialDrag {
+    std::string id;
+    std::optional<text3d::MaterialPreset> preset;
+    std::string name;  // 運んでいる物の名前
+};
+std::optional<MaterialDrag> parse_material_drag(const std::string& payload) {
+    if (payload.size() < 3 || payload[1] != ':') return std::nullopt;
+    MaterialDrag d;
+    if (payload[0] == 'm') {
+        d.id = payload.substr(2);
+        const Material* m = find_material(g.eval, d.id);
+        if (!m) return std::nullopt;
+        d.name = m->name;
+        return d;
+    }
+    if (payload[0] == 'p') {
+        const int v = std::atoi(payload.c_str() + 2);
+        if (v < 0 || v >= text3d::kMaterialPresetCount) return std::nullopt;
+        d.preset = static_cast<text3d::MaterialPreset>(v);
+        d.name = preset_label(v);
+        return d;
+    }
+    return std::nullopt;
+}
+
+// 枠の名前 (前面・ベベル…・縁取りN・モデルは「質感N」)
+std::string slot_name(const Object& o, int slot) {
+    if (slot >= kSlotModel) return "質感" + std::to_string(slot - kSlotModel + 1);
+    if (slot >= kSlotBorder) return "縁取り" + std::to_string(slot - kSlotBorder + 1);
+    return material_slot_label(o, slot);
+}
+
+// 落とした質感を枠に割り当てる (元のシーンで。プリセットならその新しい質感を作る。Undo 1 回で戻る)
+void drop_material_later(const std::string& object_id, std::vector<int> slots, const MaterialDrag& drag) {
+    later([object_id, slots = std::move(slots), drag] {
+        for (Object& x : g.scene.objects) {
+            if (x.id != object_id) continue;
+            // 選択は変えない (続けてほかのプリセット・面へ落とせるように)。作った質感は一覧の「シーン」に出る
+            if (drop_material(g.scene, x, slots, drag.id, drag.preset, drag.name).empty()) return;
+            structure_changed();
+            return;
+        }
+    });
+}
+
+// 直前の部品 (質感の枠の行) を、質感を落とす先にする
+void slot_drop_target(const Object& o, int slot) {
+    std::string payload;
+    const ui::DropPeek peek = ui::drop_peek(kMaterialPayload, &payload);
+    if (!peek.hovering) return;
+    const std::optional<MaterialDrag> drag = parse_material_drag(payload);
+    if (!drag) return;
+    const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+    ImGui::GetWindowDrawList()->AddRect(mn, mx, ui::color::accent, ui::px(ui::kRadiusFrame), 0, ui::px(ui::kLineBold));
+    g.drop_hint = slot_name(o, slot) + "に割り当て" + (drag->preset ? " (新しい質感)" : "");
+    if (peek.dropped) drop_material_later(o.id, {slot}, *drag);
+}
+
+// 運んでいる質感の吹き出し: 名前と、落とす先 (視点・枠の行が同じフレームの前に書いた説明)
+std::string drag_label(const std::string& name) { return g.drop_hint.empty() ? name : name + "\n" + g.drop_hint; }
+
+// 質感の枠の 1 行: サムネイル (押すと一覧でその質感を選ぶ) + 質感の名前の一覧 (シーンの質感・プリセットから作る・同じ)。
+// 一覧の質感を落としても割り当てる。same: 空のときの名前 (「前面と同じ」など。前面は null)
+void slot_material_row(Object& o, int slot, const char* label, const char* help, const char* same) {
+    const std::string* id = material_slot(o, slot);
+    if (!id) return;
+    const Material* m = id->empty() ? nullptr : find_material(g.eval, *id);
+    const std::string current = m ? m->id : std::string();
+    const char* preview = m ? (m->name.empty() ? "(名前なし)" : m->name.c_str()) : (same ? same : "(既定)");
+    ui::prop_row(label, help);
+    ImGui::PushID(label);
+    if (ui::image_button("##thumb", m ? material_thumb(*m, ImGui::GetFrameHeight(), true) : ImTextureID{},
+                         m ? "下の質感の一覧でこの質感を選び、右の設定に項目を出します" : nullptr) &&
+        m) {
+        open_material(current);
+    }
+    slot_drop_target(o, slot);
+    ImGui::SameLine(0.0f, ui::px(ui::space::xs));
     if (ui::begin_combo("##material", preview)) {
-        for (const SelectChoice& c : materials) {
-            if (ui::menu_item(c.label.c_str(), nullptr, c.value == current) && c.value != current) {
-                // カラーメタルにしたときは今の色を引き継ぐ (白い金属に色を掛けるので base_color = 色)
-                const Vec3 color = m ? m->base_color : Vec3{1.0f, 1.0f, 1.0f};
-                set_shape_material(g.eval, o, static_cast<text3d::MaterialPreset>(c.value), color);
-                track(true);
+        if (same && ui::menu_item(same, nullptr, !m) && m) {
+            set_slot_material(g.eval, o, slot, std::nullopt, {});
+            track(true);
+        }
+        std::string pick;
+        for (const Material& x : g.eval.materials) {
+            if (is_reserved_material(x.id)) continue;
+            ImGui::PushID(x.id.c_str());
+            if (ui::menu_item(x.name.empty() ? "(名前なし)" : x.name.c_str(), nullptr, x.id == current) && x.id != current) {
+                pick = x.id;
             }
+            ImGui::PopID();
+        }
+        if (!pick.empty()) {
+            assign_slot_material(g.eval, o, slot, pick);
+            track(true);
+        }
+        if (ui::begin_submenu("プリセットから作る")) {
+            for (const SelectChoice& c : preset_choices()) {
+                if (ui::command(c.label.c_str(), nullptr,
+                                "この枠だけの質感なら値をプリセットにし、ほかと共有していればプリセットの新しい質感を作ります")) {
+                    // カラーメタルにしたときは今の色を引き継ぐ (白い金属に色を掛けるので base_color = 色)
+                    const Vec3 color = m ? m->base_color : Vec3{1.0f, 1.0f, 1.0f};
+                    set_slot_material(g.eval, o, slot, static_cast<text3d::MaterialPreset>(c.value), color);
+                    track(true);
+                }
+            }
+            ui::end_submenu();
         }
         ui::end_combo();
     }
-    m = find_material(g.eval, o.materials.front);  // set_shape_material で作り直したかもしれない
-    if (m && m->preset == text3d::MaterialPreset::ColorMetal) {
-        Material* mm = nullptr;
-        for (Material& x : g.eval.materials) {
-            if (x.id == m->id) mm = &x;
-        }
-        const std::string target = mm->id + ".base_color";
-        key_row("色", "金属の色", target);
-        ImGui::PushID("color");
-        float rgb[3] = {text3d::linear_to_srgb(mm->base_color.x), text3d::linear_to_srgb(mm->base_color.y),
-                        text3d::linear_to_srgb(mm->base_color.z)};
-        const float reset[3] = {1.0f, 1.0f, 1.0f};
-        const ui::Edit e = ui::color_edit("##v", rgb, reset);
-        if (e.changed) mm->base_color = text3d::srgb_to_linear(Vec3{rgb[0], rgb[1], rgb[2]});
-        ImGui::PopID();
-        end_key_row();
-        track(e);
+    slot_drop_target(o, slot);
+    ImGui::PopID();
+    const std::string* after = material_slot(o, slot);  // 作り直したかもしれない
+    Material* mm = nullptr;
+    for (Material& x : g.eval.materials) {
+        if (after && !after->empty() && x.id == *after) mm = &x;
     }
-    unshare_material_button(o, kSlotFront);
+    if (mm && mm->preset == text3d::MaterialPreset::ColorMetal) {
+        const std::string color_label = std::string(label) + "の色";
+        material_color_row(*mm, color_label.c_str(), "金属の色");
+    }
+    unshare_material_button(o, slot);
+}
+
+void draw_shape_material_section(Object& o) {
+    slot_material_row(o, kSlotFront, "質感", "全部の面の質感。下の質感の一覧からドラッグしても割り当てられます", nullptr);
 }
 
 // ワールドの点を、オブジェクトの位置と同じ座標 (親があれば親の座標) にする
@@ -3796,6 +3968,17 @@ void draw_model_material_sections(Object& o, const BuiltShape* shape) {
             continue;
         }
         ImGui::PushID(static_cast<int>(i));
+        // 一覧の質感に付け替える (M1-3)。付け替え・プリセットで質感の並びが変わるので、下の項目は探し直す
+        slot_material_row(o, kSlotModel + static_cast<int>(i), "質感",
+                          "この質感の枠に付ける質感。下の質感の一覧からドラッグしても割り当てられます", nullptr);
+        mat = nullptr;
+        for (Material& x : g.eval.materials) {
+            if (x.id == o.model.materials[i]) mat = &x;
+        }
+        if (!mat) {
+            ImGui::PopID();
+            continue;
+        }
         text_row("名前", "質感の名前 (ファイルの質感の名前・SVG は色)", &mat->name);
         int current = mat->preset ? static_cast<int>(*mat->preset) : -1;
         if (select_row("種類", "ファイルの値のままか、文字と同じ一覧の質感に替えます", &current, presets)) {
@@ -3823,7 +4006,6 @@ void draw_model_material_sections(Object& o, const BuiltShape* shape) {
                     0.5f, mat->id + ".roughness");
         }
         ImGui::PopID();
-        unshare_material_button(o, kSlotModel + static_cast<int>(i));
     }
     if (o.model.materials.size() > 1 || file) {
         if (ui::button("質感を読み直し", "質感をすべてファイルの値に戻します (名前・色・つや)。ファイルの質感の数が変わったときも合わせます")) {
@@ -3932,45 +4114,6 @@ void draw_extrude_border_section(Object& o) {
 }
 
 // 面・縁取りの質感 1 つ。same: 「前面と同じ」などの名前 (null なら選べない = 前面)
-void slot_material_row(Object& o, int slot, const char* label, const char* help, const char* same) {
-    static const std::vector<SelectChoice> presets = material_choices();
-    const std::string* id = material_slot(o, slot);
-    if (!id) return;
-    const Material* m = id->empty() ? nullptr : find_material(g.eval, *id);
-    const int current = m ? (m->preset ? static_cast<int>(*m->preset) : -2) : -1;  // -1: 同じ、-2: 独自
-    const char* preview = m ? "(独自)" : (same ? same : "");
-    for (const SelectChoice& c : presets) {
-        if (c.value == current) preview = c.label.c_str();
-    }
-    ui::prop_row(label, help);
-    ImGui::PushID(label);
-    if (ui::begin_combo("##material", preview)) {
-        if (same && ui::menu_item(same, nullptr, current == -1) && current != -1) {
-            set_slot_material(g.eval, o, slot, std::nullopt, {});
-            track(true);
-        }
-        for (const SelectChoice& c : presets) {
-            if (ui::menu_item(c.label.c_str(), nullptr, c.value == current) && c.value != current) {
-                const Vec3 color = m ? m->base_color : Vec3{1.0f, 1.0f, 1.0f};  // カラーメタルは今の色を引き継ぐ
-                set_slot_material(g.eval, o, slot, static_cast<text3d::MaterialPreset>(c.value), color);
-                track(true);
-            }
-        }
-        ui::end_combo();
-    }
-    ImGui::PopID();
-    const std::string* after = material_slot(o, slot);  // 作り直したかもしれない
-    Material* mm = nullptr;
-    for (Material& x : g.eval.materials) {
-        if (after && !after->empty() && x.id == *after) mm = &x;
-    }
-    if (mm && mm->preset == text3d::MaterialPreset::ColorMetal) {
-        const std::string color_label = std::string(label) + "の色";
-        material_color_row(*mm, color_label.c_str(), "金属の色");
-    }
-    unshare_material_button(o, slot);
-}
-
 void draw_extrude_material_section(Object& o) {
     slot_material_row(o, kSlotFront, "前面", "手前の面の質感。ほかの面の「前面と同じ」もこれ", nullptr);
     slot_material_row(o, kSlotBevel, "ベベル", "角を削った面の質感", "前面と同じ");
@@ -4447,6 +4590,436 @@ void draw_align_section(std::size_t count) {
     ui::end_disabled();
 }
 
+//---------------------------------------------------------------------
+//	質感の窓 (M1-3): 右の設定の質感の項目
+//---------------------------------------------------------------------
+Material* eval_material(std::string_view id) {
+    for (Material& m : g.eval.materials) {
+        if (m.id == id) return &m;
+    }
+    return nullptr;
+}
+
+// プレビュー (右の設定の上。質感が変わったときだけ描き直す)。形は 球 / 箱 / 文字
+void draw_material_preview(const Material& m) {
+    const float size = std::floor(std::min(ImGui::GetContentRegionAvail().x, ui::px(ui::kPreviewSize)));
+    const float x = ImGui::GetCursorPosX() + std::floor((ImGui::GetContentRegionAvail().x - size) * 0.5f);
+    ImGui::SetCursorPosX(x);
+    const ImTextureID tex =
+        g.thumbs.get("preview", make_material_preview_scene(g.eval, m, g.preview_shape, preview_font()),
+                     std::max(static_cast<int>(size), 1));
+    ui::image(tex, size);
+    // 形はエディタの表示の設定 (シーンに入れない・元に戻すの履歴に積まない)
+    static const char* const kShapes[kPreviewShapeCount] = {"球", "箱", "文字"};
+    ui::prop_row("プレビュー", "プレビューの形 (エディタの表示だけ。シーンには入りません)");
+    int shape = static_cast<int>(g.preview_shape);
+    if (ui::combo("##preview_shape", &shape, kShapes, kPreviewShapeCount)) g.preview_shape = static_cast<PreviewShape>(shape);
+}
+
+// 色の行 (sRGB で見せる。キーを打てる)。target のキー
+void material_rgb_row(const char* label, const char* help, Vec3* v, Vec3 reset, const std::string& target) {
+    key_row(label, help, target);
+    ImGui::PushID(label);
+    float rgb[3] = {text3d::linear_to_srgb(v->x), text3d::linear_to_srgb(v->y), text3d::linear_to_srgb(v->z)};
+    const float r[3] = {text3d::linear_to_srgb(reset.x), text3d::linear_to_srgb(reset.y), text3d::linear_to_srgb(reset.z)};
+    const ui::Edit e = ui::color_edit("##v", rgb, r);
+    if (e.changed) *v = text3d::srgb_to_linear(Vec3{rgb[0], rgb[1], rgb[2]});
+    ImGui::PopID();
+    end_key_row();
+    track(e);
+}
+
+void draw_material_inspector() {
+    Material* m = eval_material(g.sel_material);
+    if (!m) {
+        ui::note("質感がありません (削除されたか、元に戻しました)。下の質感の一覧から選んでください");
+        return;
+    }
+    const int users = material_users(m->id);
+    char uses[64];
+    if (users > 0) {
+        std::snprintf(uses, sizeof(uses), "使用中 %d か所", users);
+    } else {
+        std::snprintf(uses, sizeof(uses), "未使用");
+    }
+    ui::title("質感", m->name.c_str(), uses);
+    draw_material_preview(*m);
+    const Material def;  // 初めの値 (右クリックで戻す値)
+    const std::string& id = m->id;
+    if (ui::section("基本")) {
+        text_row("名前", "一覧・枠に出る名前", &m->name);
+        {
+            // プリセットの値にする (id・名前・キーはそのまま)
+            const int current = m->preset ? static_cast<int>(*m->preset) : -1;
+            const char* preview = m->preset ? preset_label(current) : "(独自)";
+            ui::prop_row("プリセット", "選ぶと全部の値をそのプリセットの値にします (名前・キーはそのまま)");
+            if (ui::begin_combo("##preset", preview)) {
+                for (const SelectChoice& c : preset_choices()) {
+                    if (ui::menu_item(c.label.c_str(), nullptr, c.value == current)) {
+                        apply_preset_values(*m, static_cast<text3d::MaterialPreset>(c.value));
+                        track(true);
+                    }
+                }
+                ui::end_combo();
+            }
+        }
+        material_rgb_row("基本色", "金属では映り込みの色、金属でなければ下地の色", &m->base_color, def.base_color, id + ".base_color");
+        {
+            const float before = m->opacity;
+            if (num_key("不透明度",
+                        "下げると後ろが透けます。透明の扱いが「不透明」のときに下げると「半透明」に切り替えます",
+                        &m->opacity, percent(0.5f, 0.0f, 100.0f), 1.0f, id + ".opacity")) {
+                follow_opacity(*m, before);
+            }
+        }
+        num_key("金属感", "0% = プラスチックなど、100% = 金属", &m->metallic, percent(0.5f, 0.0f, 100.0f), def.metallic,
+                id + ".metallic");
+        num_key("粗さ", "0% = 鏡のようにくっきり映る、100% = つや消し", &m->roughness, percent(0.5f, 0.0f, 100.0f),
+                def.roughness, id + ".roughness");
+    }
+    if (ui::section("PBR")) {
+        num_key("スペキュラー", "金属でない面の映り込みの強さ。100% = 屈折率どおり、0% = 映り込みなし", &m->specular,
+                percent(0.5f, 0.0f, 100.0f), def.specular, id + ".specular");
+        num_key("屈折率", "金属でない面の映り込みの強さと、透過したときの曲がり方 (水 1.33・ガラス 1.5・ダイヤ 2.42)", &m->ior,
+                {0.005f, 1.0f, 3.0f, "%.3f"}, def.ior, id + ".ior");
+        // 法線マップ・AO の画像に掛ける値 (テクスチャは M1-5。値は保存するが今は描画に効かない)
+        ui::begin_disabled(true);
+        num_key("法線の強さ", "法線マップの画像の凹凸の強さ。テクスチャ (今後追加) の法線マップを使うときに効きます",
+                &m->normal_scale, percent(0.5f, 0.0f, 400.0f), def.normal_scale, id + ".normal_scale");
+        num_key("AO", "AO の画像で陰らせる強さ。テクスチャ (今後追加) の AO を使うときに効きます", &m->occlusion,
+                percent(0.5f, 0.0f, 100.0f), def.occlusion, id + ".occlusion");
+        ui::end_disabled();
+    }
+    if (ui::section("透過")) {
+        num_key("透過", "下地の色の代わりに光が中を通ります (ガラス・クリスタル)。金属感が 0% のときに効きます", &m->transmission,
+                percent(0.5f, 0.0f, 100.0f), def.transmission, id + ".transmission");
+        num_key("屈折", "透過した光の曲がり方。0% = 曲がらずまっすぐ透ける、100% = 屈折率どおり", &m->refraction,
+                percent(0.5f, 0.0f, 100.0f), def.refraction, id + ".refraction");
+        num_key("分散", "透過した光の虹色のにじみ (赤と青で屈折率をこの値だけずらす)", &m->dispersion,
+                {0.001f, 0.0f, 0.3f, "%.3f"}, def.dispersion, id + ".dispersion");
+        num_key("透けて見える割合", "透過した面の後ろにある物が見える割合 (クリスタル・ダイヤ)", &m->see_through,
+                percent(0.5f, 0.0f, 100.0f), def.see_through, id + ".see_through");
+        ui::begin_disabled(true);
+        num_key("厚み", "色を吸収する深さ (厚い所ほど基本色が濃くなる)。透過の整理 (今後追加) で描きます", &m->thickness,
+                {0.5f, 0.0f, 10000.0f, "%.1f", "px"}, def.thickness, id + ".thickness");
+        ui::end_disabled();
+    }
+    if (ui::section("発光")) {
+        material_rgb_row("発光色", "自分で光る色。黒なら光りません", &m->emission, def.emission, id + ".emission");
+        num_key("発光の強さ", "発光色に掛ける倍率。1 を超えるとブルームでにじみます", &m->emission_strength,
+                {0.01f, 0.0f, 100.0f, "%.2f"}, def.emission_strength, id + ".emission_strength");
+    }
+    if (ui::section("その他")) {
+        static const char* const kAlphaModes[kAlphaModeCount] = {"不透明", "切り抜き", "半透明"};
+        combo_enum("透明の扱い",
+                   "不透明 = 不透明度を使わない、切り抜き = 不透明度がしきい値より低い所を描かない、半透明 = 不透明度だけ透ける",
+                   &m->alpha_mode, kAlphaModes, kAlphaModeCount);
+        ui::begin_disabled(m->alpha_mode != AlphaMode::Mask);
+        num("切り抜きのしきい値", "透明の扱いが「切り抜き」のとき、不透明度がこれより低い所を描きません", &m->alpha_cutoff,
+            percent(0.5f, 0.0f, 100.0f), def.alpha_cutoff);
+        ui::end_disabled();
+        check("両面", "オンなら面を裏からも描きます (オフ = 裏面カリング。裏から見ると消える)", &m->double_sided);
+        num("虹色", "映り込みの色を薄い膜の干渉の色 (シャボン玉・油膜) にします", &m->iridescence, percent(0.5f, 0.0f, 100.0f),
+            def.iridescence);
+        ui::begin_disabled(m->iridescence <= 0.0f);
+        num("膜の厚さ", "虹色の膜の厚さ。厚さと見る角度で色が変わります", &m->film_thickness, {1.0f, 100.0f, 1200.0f, "%.0f", "nm"},
+            def.film_thickness);
+        ui::end_disabled();
+    }
+}
+
+// プリセットを選んだときの右の設定 (値は変えられない。シーンに足すと変えられる)
+void add_preset_material_later(int value) {
+    later([value] {
+        const std::string id = add_material(g.scene, preset_label(value), static_cast<text3d::MaterialPreset>(value));
+        g.material_list = MaterialList::Scene;
+        select_material(id);
+        structure_changed();
+    });
+}
+
+void draw_preset_inspector() {
+    if (g.sel_preset < 0 || g.sel_preset >= text3d::kMaterialPresetCount) {
+        ui::note("下の質感の一覧から選んでください");
+        return;
+    }
+    ui::title("プリセット", preset_label(g.sel_preset));
+    draw_material_preview(preset_preview_material(g.sel_preset));
+    ui::note("プリセットの値は変えられません。視点の立体へドラッグするか「シーンに追加」で、このプリセットの新しい質感を作ります");
+    if (ui::button("シーンに追加", "このプリセットの質感をシーンの質感の一覧に足して選びます")) add_preset_material_later(g.sel_preset);
+}
+
+//---------------------------------------------------------------------
+//	質感の窓 (M1-3): 下の区画の「質感」タブ (サムネイルの格子)
+//---------------------------------------------------------------------
+const char* const kMaterialPanelHelp =
+    "クリック: 選ぶ (右の設定に項目が出ます)\n"
+    "ダブルクリック・F2: 名前を変更\n"
+    "視点の立体へドラッグ: 離した所の面 (前面・ベベル・側面・縁取りなど) に割り当て\n"
+    "Shift を押しながら離す: そのオブジェクトの全部の面に割り当て\n"
+    "右の設定の質感の行へドラッグ: その枠に割り当て\n"
+    "プリセットを落とす: そのプリセットの新しい質感を作って割り当て\n"
+    "シーンの列でドラッグ: 並び替え\n"
+    "Delete: 削除 / Ctrl+D: 複製 / Ctrl+C・Ctrl+V: コピー・ペースト";
+
+void new_material_later() {
+    later([] {
+        const std::string id = add_material(g.scene, "質感");
+        g.material_list = MaterialList::Scene;
+        select_material(id);
+        structure_changed();
+    });
+}
+void duplicate_material_later(const std::string& id) {
+    later([id] {
+        const std::string copy = duplicate_material(g.scene, id);
+        if (copy.empty()) return;
+        if (g.material_list == MaterialList::Unused) g.material_list = MaterialList::Scene;  // 複製は未使用でも見える列へ
+        select_material(copy);
+        structure_changed();
+    });
+}
+void delete_material_later(const std::string& id) {
+    later([id] {
+        if (!delete_material(g.scene, id)) return;
+        if (g.sel == Selection::Material && g.sel_material == id) g.sel_material.clear();
+        invalidate_labels();
+        structure_changed();
+    });
+}
+void copy_material(const std::string& id) {
+    const std::string ids[] = {id};
+    ImGui::SetClipboardText(copy_materials(g.scene, ids).c_str());
+}
+void paste_material_later() {
+    const char* clip = ImGui::GetClipboardText();
+    std::string text = clip ? clip : "";
+    later([text = std::move(text)] {
+        const std::vector<std::string> added = paste_materials(g.scene, text);
+        if (added.empty()) {
+            g.status = L"貼り付けられる質感がありません";
+            return;
+        }
+        g.material_list = MaterialList::Scene;
+        select_material(added.back());
+        structure_changed();
+    });
+}
+void remove_unused_later() {
+    later([] {
+        if (remove_unused_materials(g.scene) == 0) return;
+        if (g.sel == Selection::Material && !find_material(g.scene, g.sel_material)) g.sel_material.clear();
+        invalidate_labels();
+        structure_changed();
+    });
+}
+void rename_material_later(const std::string& id, std::string name) {
+    later([id, name = std::move(name)] {
+        const Material* m = find_material(g.scene, id);
+        if (!m || m->name == name) return;
+        rename_material(g.scene, id, name);
+        invalidate_labels();
+        structure_changed();
+    });
+}
+void move_material_later(const std::string& id, const std::string& before) {
+    later([id, before] {
+        int to = -1;
+        for (std::size_t i = 0; i < g.scene.materials.size(); ++i) {
+            if (g.scene.materials[i].id == before) to = static_cast<int>(i);
+        }
+        if (to < 0 || id == before) return;
+        move_material(g.scene, id, to);
+        structure_changed();
+    });
+}
+void start_rename(const Material& m) {
+    g.renaming_material = m.id;
+    g.rename_text = m.name;
+}
+
+// 格子の 1 マス (シーンの質感)。index: 並び替えの先 (シーンの列だけ)
+void material_cell(const Material& m, float size, bool reorder) {
+    ImGui::PushID(m.id.c_str());
+    const bool selected = g.sel == Selection::Material && g.sel_material == m.id;
+    const int users = material_users(m.id);
+    char sub[16] = "";
+    if (users > 0) std::snprintf(sub, sizeof(sub), "%d", users);
+    const float pad = ui::px(ui::space::xs);
+    const ImTextureID tex = material_thumb(m, size - pad * 2.0f);
+    const bool renaming = g.renaming_material == m.id;
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    if (ui::thumbnail_cell("##cell", tex, size, renaming ? "" : (m.name.empty() ? "(名前なし)" : m.name.c_str()), sub, selected)) {
+        select_material(m.id);
+    }
+    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) start_rename(m);
+    ui::drag_source(kMaterialPayload, "m:" + m.id, drag_label(m.name).c_str());
+    if (reorder) {
+        std::string payload;
+        if (ui::drop_target(kMaterialPayload, &payload) && payload.rfind("m:", 0) == 0) move_material_later(payload.substr(2), m.id);
+    }
+    if (ui::begin_item_menu("##menu")) {
+        select_material(m.id);
+        if (ui::command("名前を変更", "F2")) start_rename(m);
+        if (ui::command("複製", "Ctrl+D")) duplicate_material_later(m.id);
+        if (ui::command("コピー", "Ctrl+C")) copy_material(m.id);
+        if (ui::command("ペースト", "Ctrl+V")) paste_material_later();
+        ImGui::Separator();
+        if (ui::command("削除", "Delete", users > 0 ? "使っている枠は既定の質感 (前面と同じ など) に戻ります" : nullptr)) {
+            delete_material_later(m.id);
+        }
+        ui::end_menu();
+    }
+    if (renaming) {
+        // 名前の所に入力欄を重ねる
+        const ImVec2 cursor = ImGui::GetCursorScreenPos();
+        ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + size));
+        const ui::Edit e = ui::rename_input("##rename", &g.rename_text, size);
+        if (e.finished) {
+            rename_material_later(m.id, g.rename_text);
+            g.renaming_material.clear();
+        }
+        ImGui::SetCursorScreenPos(cursor);
+    }
+    ImGui::PopID();
+}
+
+// プリセットの 1 マス
+void preset_cell(const SelectChoice& c, float size) {
+    ImGui::PushID(c.value);
+    const bool selected = g.sel == Selection::Preset && g.sel_preset == c.value;
+    const float pad = ui::px(ui::space::xs);
+    if (ui::thumbnail_cell("##cell", preset_thumb(c.value, size - pad * 2.0f), size, c.label.c_str(), nullptr, selected)) {
+        g.sel = Selection::Preset;
+        g.sel_preset = c.value;
+    }
+    ui::drag_source(kMaterialPayload, "p:" + std::to_string(c.value), drag_label(c.label).c_str());
+    if (ui::begin_item_menu("##menu")) {
+        if (ui::command("シーンに追加", nullptr, "このプリセットの質感をシーンの質感の一覧に足します")) add_preset_material_later(c.value);
+        ui::end_menu();
+    }
+    ImGui::PopID();
+}
+
+void draw_material_panel() {
+    const Material* selm = g.sel == Selection::Material ? find_material(g.eval, g.sel_material) : nullptr;
+    const std::vector<std::string> unused = unused_materials(g.eval);
+    // 上の列: 操作
+    if (ui::button("新規", "新しい質感 (白い金属) を一覧に足します")) new_material_later();
+    ImGui::SameLine();
+    ui::begin_disabled(!selm);
+    if (ui::button("複製", "選んだ質感を値とキーごと複製します (Ctrl+D)") && selm) duplicate_material_later(selm->id);
+    ImGui::SameLine();
+    if (ui::button("削除", "選んだ質感を削除します。使っている枠は既定の質感 (前面と同じ など) に戻ります (Delete)") && selm) {
+        delete_material_later(selm->id);
+    }
+    ImGui::SameLine();
+    if (ui::button("コピー", "選んだ質感をクリップボードへ (別の 3Dシーンにも貼れます。Ctrl+C)") && selm) copy_material(selm->id);
+    ui::end_disabled();
+    ImGui::SameLine();
+    if (ui::button("ペースト", "クリップボードの質感を新しい質感として足します (Ctrl+V)")) paste_material_later();
+    ImGui::SameLine();
+    {
+        char help[128];
+        std::snprintf(help, sizeof(help), "どこからも使われていない質感をすべて削除します (%zu 個)", unused.size());
+        ui::begin_disabled(unused.empty());
+        if (ui::button("未使用を削除", help)) remove_unused_later();
+        ui::end_disabled();
+    }
+    ImGui::SameLine(0.0f, ui::px(ui::space::l));
+    ui::note_inline("大きさ");
+    ui::help("サムネイルの大きさ (エディタの表示だけ)");
+    ImGui::SameLine();
+    if (g.thumb_size <= 0.0f) g.thumb_size = ui::kThumbSize;
+    ui::drag_number_width("##thumb_size", &g.thumb_size, {0.5f, ui::kThumbMin, ui::kThumbMax, "%.0f", "px"}, ui::kThumbSize,
+                          ImGui::GetFontSize() * ui::kThumbSizeFieldEm);
+    ui::help_mark(kMaterialPanelHelp);
+
+    // 左の細い列: シーン / プリセット / 未使用
+    std::size_t scene_count = 0;
+    for (const Material& m : g.eval.materials) scene_count += is_reserved_material(m.id) ? 0 : 1;
+    ImGui::BeginChild("##material_lists", ImVec2(ui::px(ui::kMaterialListWidth), 0.0f), ImGuiChildFlags_Borders);
+    const auto list_row = [](const char* label, std::size_t n, MaterialList which, const char* help) {
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "%s  %zu###%s", label, n, label);
+        if (ui::list_item(buf, g.material_list == which)) g.material_list = which;
+        ui::help(help);
+    };
+    list_row("シーン", scene_count, MaterialList::Scene, "このシーンの質感");
+    list_row("プリセット", preset_choices().size(), MaterialList::Presets, "用意してある質感 (落とすと新しい質感を作って割り当て)");
+    list_row("未使用", unused.size(), MaterialList::Unused, "シーンの質感のうち、どこからも使われていないもの");
+    ImGui::EndChild();
+    ImGui::SameLine();
+
+    // 格子 (低くて 1 行しか入らないときは横に流す)
+    const float size = std::floor(ui::px(std::clamp(g.thumb_size, ui::kThumbMin, ui::kThumbMax)));
+    const ImVec2 cell = ui::thumbnail_cell_size(size);
+    const float gap = ui::px(ui::space::s);
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const bool flow_x = avail.y < cell.y * 2.0f + gap * 3.0f;
+    ImGui::BeginChild("##material_grid", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None,
+                      flow_x ? ImGuiWindowFlags_HorizontalScrollbar : ImGuiWindowFlags_None);
+    g.materials_focused = ImGui::IsWindowFocused();
+    const int columns =
+        flow_x ? std::numeric_limits<int>::max() : std::max(1, static_cast<int>((ImGui::GetContentRegionAvail().x + gap) / (cell.x + gap)));
+    int n = 0;
+    const auto next_cell = [&] {
+        if (n % columns != 0) ImGui::SameLine(0.0f, gap);
+        ++n;
+    };
+    switch (g.material_list) {
+        case MaterialList::Scene:
+            for (const Material& m : g.eval.materials) {
+                if (is_reserved_material(m.id)) continue;
+                next_cell();
+                material_cell(m, size, true);
+            }
+            if (n == 0) ui::note("質感はまだありません。「新規」か、プリセットを視点の立体へドラッグすると作れます");
+            break;
+        case MaterialList::Presets:
+            for (const SelectChoice& c : preset_choices()) {
+                next_cell();
+                preset_cell(c, size);
+            }
+            break;
+        case MaterialList::Unused:
+            for (const std::string& id : unused) {
+                if (const Material* m = find_material(g.eval, id)) {
+                    next_cell();
+                    material_cell(*m, size, false);
+                }
+            }
+            if (n == 0) ui::note("未使用の質感はありません");
+            break;
+    }
+    // 何も無い所の右クリック
+    if (ui::begin_area_menu("##material_area")) {
+        if (ui::command("新規")) new_material_later();
+        if (ui::command("ペースト", "Ctrl+V")) paste_material_later();
+        if (ui::command("未使用を削除", nullptr, nullptr, !unused.empty())) remove_unused_later();
+        ui::end_menu();
+    }
+    // キー (一覧にキーボードが向いていて、名前を打っていないとき)
+    if (g.materials_focused && g.renaming_material.empty() && !ImGui::GetIO().WantTextInput) {
+        if (selm) {
+            if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) delete_material_later(selm->id);
+            if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_D)) duplicate_material_later(selm->id);
+            if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_C)) copy_material(selm->id);
+            if (ImGui::IsKeyPressed(ImGuiKey_F2, false)) start_rename(*selm);
+        }
+        if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_V)) paste_material_later();
+    }
+    ImGui::EndChild();
+}
+
+// 下の区画のタブ (タイムライン / 質感)。同じ行に続けて区画の中身の 1 行目を置く
+void draw_bottom_tabs() {
+    if (ui::tab("タイムライン", !g.bottom_materials, "キーとイージング")) g.bottom_materials = false;
+    ImGui::SameLine(0.0f, 0.0f);
+    if (ui::tab("質感", g.bottom_materials, "質感の一覧 (サムネイルを視点の立体へドラッグで割り当て)")) g.bottom_materials = true;
+    ImGui::SameLine(0.0f, ui::px(ui::space::l));
+}
+
 void draw_inspector() {
     if (g.sel == Selection::Object || g.sel == Selection::Text) {
         const std::size_t n = picked_ids().size();
@@ -4479,6 +5052,12 @@ void draw_inspector() {
             return;
         case Selection::Settings:
             draw_settings_inspector();
+            return;
+        case Selection::Material:
+            draw_material_inspector();
+            return;
+        case Selection::Preset:
+            draw_preset_inspector();
             return;
         case Selection::None:
             break;
@@ -4630,6 +5209,17 @@ void pick_in_view(float x, float y, ImVec2 size) {
     if (!id.empty()) click_select(id, false);
 }
 
+// オブジェクトを囲む立体の枠 (形の外接直方体の 12 本の辺。グループは中身全体)
+void draw_object_box(ImDrawList* dl, ImVec2 pos, ImVec2 size, const FrameCamera& cam, const Object& o, float width) {
+    const Body body = body_of(g.shown, o);
+    if (same_vec3(body.bounds.min, body.bounds.max)) return;
+    const auto edges = bounds_edges(body.world, body.bounds, cam, size.x, size.y);
+    for (const ScreenEdge& e : edges) {
+        if (!e.visible) continue;
+        dl->AddLine(ImVec2(pos.x + e.a.x, pos.y + e.a.y), ImVec2(pos.x + e.b.x, pos.y + e.b.y), ui::color::accent, width);
+    }
+}
+
 // 選んでいるオブジェクトを囲む立体の枠 (形の外接直方体の 12 本の辺)。最後に選んだものは太く
 void draw_selection_box(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
     if (!g.worker) return;
@@ -4640,16 +5230,56 @@ void draw_selection_box(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
     for (const std::string& id : ids) {
         const Object* o = find_object(g.shown, id);
         if (!o || !is_visible(g.shown, *o)) continue;
-        const Body body = body_of(g.shown, *o);  // グループは中身全体を囲む
-        if (same_vec3(body.bounds.min, body.bounds.max)) continue;
-        const auto edges = bounds_edges(body.world, body.bounds, cam, size.x, size.y);
-        const float w = ui::px(id == ids.back() && ids.size() > 1 ? ui::kLineBold : ui::kLine);
-        for (const ScreenEdge& e : edges) {
-            if (!e.visible) continue;
-            dl->AddLine(ImVec2(pos.x + e.a.x, pos.y + e.a.y), ImVec2(pos.x + e.b.x, pos.y + e.b.y), ui::color::accent, w);
-        }
+        draw_object_box(dl, pos, size, cam, *o, ui::px(id == ids.back() && ids.size() > 1 ? ui::kLineBold : ui::kLine));
     }
     dl->PopClipRect();
+}
+
+// 視点へ質感を落とす (M1-3): 離した所の面の枠に割り当てる。Shift を押していればそのオブジェクトの全部の枠。
+// ドラッグ中は当たるオブジェクトを太い枠で囲み、運んでいる吹き出しにどこへ入るかを出す
+void handle_material_drop(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
+    std::string payload;
+    const ui::DropPeek peek = ui::drop_peek(kMaterialPayload, &payload);
+    if (!peek.hovering || !g.worker) return;
+    const std::optional<MaterialDrag> drag = parse_material_drag(payload);
+    if (!drag) return;
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const FrameCamera cam = view_camera(size);
+    std::vector<std::shared_ptr<const BuiltShape>> keep;  // 調べ終わるまで形を持っておく
+    const std::optional<SurfaceHit> hit =
+        pick_surface(g.shown, cam, size.x, size.y, mouse.x - pos.x, mouse.y - pos.y, [&](const Object& o) -> const text3d::TextMesh* {
+            std::shared_ptr<const BuiltShape> shape = g.worker->shape(o.id);
+            if (!shape || !shape->mesh) return nullptr;
+            keep.push_back(shape);
+            return shape->mesh.get();
+        });
+    if (!hit) {
+        g.drop_hint = "立体の上で離すと、その面に割り当てます";
+        return;
+    }
+    const Object* o = find_object(g.shown, hit->id);
+    if (!o) return;
+    if (!accepts_materials(*o)) {
+        g.drop_hint = o->id == kTextObjectId ? "3Dテキストの質感は本体のダイアログで変えます" : "このオブジェクトには割り当てられません";
+        return;
+    }
+    if (o->locked) {
+        g.drop_hint = "ロックしているので変えられません";
+        return;
+    }
+    const bool all = ImGui::GetIO().KeyShift;
+    const std::vector<int> slots = all ? material_slots_of(*o) : std::vector<int>{material_slot_at(*o, hit->face, hit->material)};
+    if (slots.empty() || slots.front() < 0) {
+        g.drop_hint = "この面には割り当てられません";
+        return;
+    }
+    dl->PushClipRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), true);
+    draw_object_box(dl, pos, size, cam, *o, ui::px(ui::kLineBold));
+    dl->PopClipRect();
+    const std::string who = o->name.empty() ? std::string("オブジェクト") : o->name;
+    g.drop_hint = who + " の" + (all ? std::string("全部の面") : slot_name(*o, slots.front())) + "に割り当て" +
+                  (drag->preset ? " (新しい質感)" : "") + (all ? "" : "\nShift: 全部の面");
+    if (peek.dropped) drop_material_later(o->id, slots, *drag);
 }
 
 // 吸着・整列・選んだものの枠で使う形の外接直方体とワールド行列。グループは中身全体 (見えるもの)、
@@ -5226,6 +5856,7 @@ void draw_view() {
     ImGui::InvisibleButton("view", size,
                            ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight |
                                ImGuiButtonFlags_MouseButtonMiddle);
+    handle_material_drop(dl, pos, size);
     const float gizmo_len = ui::px(ui::kGizmoLength);
     const GizmoTarget target = gizmo_target();
     GizmoFrame gizmo;
@@ -6717,7 +7348,13 @@ void draw_ui() {
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() - style.ItemSpacing.y);
     ImGui::BeginChild("timeline", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    draw_timeline();
+    // 下の区画はタイムラインと質感の一覧をタブで切り替える (M1-3)
+    draw_bottom_tabs();
+    if (g.bottom_materials) {
+        draw_material_panel();
+    } else {
+        draw_timeline();
+    }
     ImGui::EndChild();
     ImGui::EndDisabled();
 
@@ -6761,6 +7398,12 @@ void frame() {
     if (!ensure_imgui()) return;
     ensure_back_buffer();
     if (!g.back_rtv) return;
+
+    // 質感のサムネイル・プレビュー (前のフレームで頼まれた分。M1-3)。このフレームの画面で新しい絵を使う
+    if (g.has_doc && g.thumbs.render_pending(g.device.Get(), g.glyphs.get(), kThumbBudgetMs)) {
+        g.extra_frames = std::max(g.extra_frames, 1);
+    }
+    g.drop_hint.clear();
 
     g.in_frame = true;
     ImGui_ImplDX11_NewFrame();
@@ -6821,7 +7464,7 @@ void frame() {
     if (!g.deferred.empty() || g.pending_commit || g.live_push) PostMessageW(g.hwnd, WM_APP_DEFERRED, 0, 0);
     if (g.extra_frames > 0) --g.extra_frames;
     const bool keep = interacting || g.playing || ImGui::GetIO().WantTextInput || g.extra_frames > 0 || g.wheel_pending ||
-                      (g.worker && !g.worker->idle());
+                      (g.worker && !g.worker->idle()) || (g.has_doc && g.thumbs.pending());
     if (keep) {
         SetTimer(g.hwnd, kFrameTimer, kFrameTimerMs, nullptr);
     } else {
@@ -7007,6 +7650,7 @@ void editor_shutdown() {
     }
     if (g.has_doc && g.object) SceneStore::instance().release(g.object);
     g.renderer.reset();
+    g.thumbs.reset();
     g.view_srv.Reset();
     g.view_tex.Reset();
     g.back_rtv.Reset();

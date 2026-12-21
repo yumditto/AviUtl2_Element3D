@@ -4,8 +4,10 @@
 #include <map>
 #include <set>
 
+#include "scene3d/model.hpp"
 #include "scene3d/object_edit.hpp"
 #include "scene3d/scene_io.hpp"
+#include "text3d/extrude.hpp"
 
 namespace scene3d {
 
@@ -181,6 +183,105 @@ std::string make_slot_material_unique(Scene& scene, Object& object, int slot) {
     if (copy.empty()) return {};
     *ref = copy;
     return copy;
+}
+
+bool accepts_materials(const Object& o) {
+    switch (o.type) {
+        case ObjectType::Shape:
+        case ObjectType::Extrude:
+        case ObjectType::Revolve:
+        case ObjectType::Sweep:
+            return true;
+        case ObjectType::Model:
+            return !o.model.materials.empty();
+        default:
+            return false;  // ダイアログの文字 (Text)・ライト・グループ
+    }
+}
+
+std::vector<int> material_slots_of(const Object& o) {
+    std::vector<int> out;
+    if (!accepts_materials(o)) return out;
+    switch (o.type) {
+        case ObjectType::Shape:
+            out = {kSlotFront};
+            break;
+        case ObjectType::Revolve:
+        case ObjectType::Sweep:
+            out = {kSlotFront, kSlotBack, kSlotSide};
+            break;
+        case ObjectType::Extrude:
+            out = {kSlotFront, kSlotBevel, kSlotSide, kSlotBack};
+            for (std::size_t i = 0; i < o.borders.size(); ++i) out.push_back(kSlotBorder + static_cast<int>(i));
+            break;
+        case ObjectType::Model:
+            for (std::size_t i = 0; i < o.model.materials.size(); ++i) out.push_back(kSlotModel + static_cast<int>(i));
+            break;
+        default:
+            break;
+    }
+    return out;
+}
+
+int material_slot_at(const Object& o, text3d::FaceId face, std::uint32_t glyph_material) {
+    if (!accepts_materials(o)) return -1;
+    switch (o.type) {
+        case ObjectType::Shape:
+            return kSlotFront;  // 図形は全部の面が前面の質感
+        case ObjectType::Revolve:
+        case ObjectType::Sweep:
+            // 表 = Front、裏 = Back、切り口 = Side (revolve.cpp・sweep.cpp)
+            if (face.group == text3d::FaceGroup::Back) return kSlotBack;
+            if (face.group == text3d::FaceGroup::Side) return kSlotSide;
+            return kSlotFront;
+        case ObjectType::Extrude: {
+            if (face.layer > 0) {
+                const std::size_t border = face.layer - 1u;
+                return border < o.borders.size() ? kSlotBorder + static_cast<int>(border) : -1;
+            }
+            switch (face.group) {
+                case text3d::FaceGroup::Front: return kSlotFront;
+                case text3d::FaceGroup::FrontBevel:
+                case text3d::FaceGroup::BackBevel: return kSlotBevel;
+                case text3d::FaceGroup::Side: return kSlotSide;
+                case text3d::FaceGroup::Back: return kSlotBack;
+            }
+            return kSlotFront;
+        }
+        case ObjectType::Model: {
+            // 塊の質感の番号 (glTF・OBJ)、無ければ面の枠 (SVG。model_material_face)
+            const int index = glyph_material != text3d::kNoGlyphMaterial ? static_cast<int>(glyph_material)
+                                                                        : model_material_index(face);
+            return index >= 0 && index < static_cast<int>(o.model.materials.size()) ? kSlotModel + index : -1;
+        }
+        default:
+            return -1;
+    }
+}
+
+std::string drop_material(Scene& scene, Object& object, std::span<const int> slots, std::string_view id_view,
+                          std::optional<text3d::MaterialPreset> preset, std::string name) {
+    if (!accepts_materials(object)) return {};
+    // 割り当てられる枠があるか先に見る (無いのにプリセットの質感だけ作らない)
+    std::vector<int> usable;
+    for (const int slot : slots) {
+        if (material_slot(object, slot)) usable.push_back(slot);
+    }
+    if (usable.empty()) return {};
+    std::string id(id_view);
+    if (preset) {
+        id = add_material(scene, std::move(name), *preset);
+    } else if (id.empty() || index_of_material(scene, id) >= scene.materials.size()) {
+        return {};
+    }
+    for (const int slot : usable) assign_slot_material(scene, object, slot, id);
+    return id;
+}
+
+bool follow_opacity(Material& m, float before) {
+    if (m.alpha_mode != AlphaMode::Opaque || !(before >= 1.0f) || !(m.opacity < 1.0f)) return false;
+    m.alpha_mode = AlphaMode::Blend;
+    return true;
 }
 
 }  // namespace scene3d

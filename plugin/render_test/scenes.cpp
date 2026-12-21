@@ -9,6 +9,7 @@
 #include "scene3d/animation.hpp"
 #include "scene3d/hierarchy.hpp"
 #include "scene3d/light.hpp"
+#include "scene3d/material_preview.hpp"
 #include "scene3d/model.hpp"
 #include "scene3d/object_edit.hpp"
 #include "scene3d/text_look.hpp"
@@ -811,6 +812,16 @@ TestScene border_back() {
     return make("border_back", "縁取りの背面のベベル: 後ろから見た星 (前面だけ / 前後)・斜めのハート (前後)", frame_of(s, 0.0, nullptr));
 }
 
+// 17. 質感の窓のプレビュー (M1-3): 右の設定のプレビューの「文字」の形 (Aa・ベベル付き) が収まって描ける。
+// サムネイルの球・箱も同じシーンの作り方 (make_material_preview_scene)。絵は正方形なので横は余る
+TestScene material_preview() {
+    Scene src = make_default_stage(base_settings());
+    Material m = make_preset_material("m1", MaterialPreset::Gold, 1.0f, {1.0f, 1.0f, 1.0f});
+    m.name = "金";
+    const Scene s = make_material_preview_scene(src, m, PreviewShape::Text, "Arial");
+    return make("material_preview", "質感のプレビュー: 文字 (Aa・ベベル) の形が真ん中に収まる", s);
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -831,6 +842,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(sweep_round());
     v.push_back(materials_basic(assets_dir));
     v.push_back(border_back());
+    v.push_back(material_preview());
     return v;
 }
 

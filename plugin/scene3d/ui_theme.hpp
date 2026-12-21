@@ -117,6 +117,14 @@ constexpr float kPathGridGap = 40.0f;        // パスの窓のグリッドの�
 constexpr float kPathFillAlpha = 40.0f;      // パスの窓の形の塗り (アクセントの濃さ 0〜255)
 constexpr float kPathCutAlpha = 150.0f;      // 回転体の断面の窓で、使わない軸の左を暗くする濃さ (0〜255。S6-3)
 constexpr float kPathOriginMark = 5.0f;      // スイープの断面の窓の原点 (レールの上の点) の印の半径 (S6-4)
+// 質感の窓 (M1-3)
+constexpr float kThumbSize = 96.0f;           // 質感の一覧のサムネイル (初めの大きさ)
+constexpr float kThumbMin = 64.0f;            // サムネイルの大きさの範囲
+constexpr float kThumbMax = 160.0f;
+constexpr float kThumbPlaceholder = 0.38f;    // 描いている途中の灰色の丸の半径 (画像の大きさに対する割合)
+constexpr float kThumbSizeFieldEm = 5.0f;     // 「サムネイルの大きさ」の欄の幅 (文字の高さの何倍か)
+constexpr float kMaterialListWidth = 96.0f;   // 質感の一覧の左の細い列 (シーン / プリセット / 未使用)
+constexpr float kPreviewSize = 200.0f;        // 右の設定の質感のプレビューの最大の大きさ
 
 //---------------------------------------------------------------------
 //	高 DPI

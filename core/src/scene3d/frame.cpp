@@ -197,8 +197,9 @@ bool bounds_may_hit(const text3d::Mat4& m, const text3d::Bounds& b, float width,
 
 // 三角形の並びで点に当たる一番手前の距離 (視点の奥行き w)。当たらなければ best のまま
 // indices が空でなければ、tris は共有する頂点の並びで三角形は indices の 3 つずつ (読み込んだモデル)
+// face: 当たった三角形の 1 つめの頂点の面の種類 (best を縮めたときだけ書く)
 void hit_triangles(const text3d::Mat4& m, const text3d::TriangleList& tris, const std::vector<std::uint32_t>& indices,
-                   float width, float height, float x, float y, float& best) {
+                   float width, float height, float x, float y, float& best, text3d::FaceId* face = nullptr) {
     const bool indexed = !indices.empty();
     const std::size_t count = indexed ? indices.size() : tris.size();
     for (std::size_t i = 0; i + 2 < count; i += 3) {
@@ -226,7 +227,10 @@ void hit_triangles(const text3d::Mat4& m, const text3d::TriangleList& tris, cons
         // 奥行きは 1/w を画面上で線形に補間する (透視で正しい補間)
         const float inv_w = u / a.w + v / b.w + t / c.w;
         if (inv_w <= 0.0f) continue;
-        best = std::min(best, 1.0f / inv_w);
+        if (1.0f / inv_w < best) {
+            best = 1.0f / inv_w;
+            if (face) *face = tris[k[0]].face;
+        }
     }
 }
 
@@ -283,9 +287,9 @@ std::vector<std::size_t> draw_order(const std::vector<FrameObject>& objects, con
     return order;
 }
 
-std::string pick_object(const Scene& scene, const FrameCamera& camera, float width, float height, float x, float y,
-                        const std::function<const text3d::TextMesh*(const Object&)>& mesh_of) {
-    std::string hit;
+std::optional<SurfaceHit> pick_surface(const Scene& scene, const FrameCamera& camera, float width, float height, float x,
+                                       float y, const std::function<const text3d::TextMesh*(const Object&)>& mesh_of) {
+    std::optional<SurfaceHit> hit;
     float nearest = std::numeric_limits<float>::infinity();
     const SceneIds ids(scene);
     for (const FrameObject& fo : frame_objects(scene)) {
@@ -296,6 +300,8 @@ std::string pick_object(const Scene& scene, const FrameCamera& camera, float wid
         const std::vector<DeformOp> ops = resolve_deforms(draw_deforms(scene, *fo.object, &ids), mesh->bounds);
         if (!bounds_may_hit(m, deformed_bounds(ops, mesh->bounds), width, height, x, y)) continue;
         float best = nearest;
+        text3d::FaceId face;
+        std::uint32_t material = text3d::kNoGlyphMaterial;
         text3d::TriangleList moved;
         const auto deformed = [&](const text3d::TriangleList& list) -> const text3d::TriangleList& {
             if (ops.empty()) return list;
@@ -305,16 +311,24 @@ std::string pick_object(const Scene& scene, const FrameCamera& camera, float wid
         };
         for (const auto* list : {&mesh->glyphs, &mesh->borders}) {
             for (const text3d::ExtrudedGlyph& g : *list) {
-                hit_triangles(m, deformed(g.walls), g.indices, width, height, x, y, best);
-                hit_triangles(m, deformed(g.caps), {}, width, height, x, y, best);
+                const float before = best;
+                hit_triangles(m, deformed(g.walls), g.indices, width, height, x, y, best, &face);
+                hit_triangles(m, deformed(g.caps), {}, width, height, x, y, best, &face);
+                if (best < before) material = g.material;
             }
         }
         if (best < nearest) {
             nearest = best;
-            hit = fo.object->id;
+            hit = SurfaceHit{fo.object->id, face, material, best};
         }
     }
     return hit;
+}
+
+std::string pick_object(const Scene& scene, const FrameCamera& camera, float width, float height, float x, float y,
+                        const std::function<const text3d::TextMesh*(const Object&)>& mesh_of) {
+    const std::optional<SurfaceHit> hit = pick_surface(scene, camera, width, height, x, y, mesh_of);
+    return hit ? hit->id : std::string();
 }
 
 std::vector<FrameObject> frame_objects(const Scene& scene) {

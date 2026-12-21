@@ -150,6 +150,35 @@ bool begin_item_menu(const char* id);
 bool command(const char* label, const char* shortcut = nullptr, const char* help = nullptr, bool enabled = true);
 
 //---------------------------------------------------------------------
+//	質感の窓 (M1-3): 区画のタブ・サムネイルの格子・画像
+//---------------------------------------------------------------------
+// 区画のタブ (下の区画の「タイムライン」「質感」)。選んでいるものは文字を明るくしてアクセント色の下線。押されたら true
+bool tab(const char* label, bool active, const char* help = nullptr);
+// 画像を正方形 size px で描く (サムネイル・プレビュー)。tex が 0 なら描いている途中として灰色の丸
+void image(ImTextureID tex, float size);
+// 格子の 1 マス: 画像の下に名前、名前の右に sub を薄く (使用中の数)。selected はアクセント色の枠。押されたら true。
+// 直後に drag_source・drop_target・begin_item_menu を置ける (直前の部品はマス全体)
+bool thumbnail_cell(const char* id, ImTextureID tex, float size, const char* name, const char* sub, bool selected);
+// 格子の 1 マスの大きさ (画像 size px の下に名前の行)
+ImVec2 thumbnail_cell_size(float size);
+// 画像の小さなボタン (質感の枠の行の左のサムネイル。高さは入力欄と同じ)。押されたら true
+bool image_button(const char* id, ImTextureID tex, const char* help = nullptr);
+// 名前を変える欄 (出した初めのフレームで入力を始める)。Enter・ほかをクリックで finished。
+// Esc なら元の文字に戻して finished (changed は false)
+Edit rename_input(const char* id, std::string* s, float width);
+// type の物をドラッグして直前の部品の上にある間、中身を返す (落とす前から。落とす先を明るく見せるため)。
+// dropped: その上で離した
+struct DropPeek {
+    bool hovering = false;
+    bool dropped = false;
+};
+DropPeek drop_peek(const char* type, std::string* payload);
+// 右の設定の一番上の、種類と名前 (何を設定しているか。種類は薄く、名前は見出しの書体)。sub は名前の右に薄く
+void title(const char* kind, const char* name, const char* sub = nullptr);
+// 行の外 (道具の並び) の数値。幅を決めて置く
+Edit drag_number_width(const char* id, float* v, const Num& n, float reset, float width);
+
+//---------------------------------------------------------------------
 //	まとまり・ボタン・文
 //---------------------------------------------------------------------
 // 折りたためる見出し (太字)。よく使うものは開いて、細かい設定は「詳細」として閉じておく
