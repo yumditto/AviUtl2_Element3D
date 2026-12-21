@@ -74,7 +74,10 @@ void fill_extrude_params(const Object& object, float depth, text3d::BevelQuality
             // 縁のベベルの段数は精度から自動 (階段は 2 段)。3Dtext と同じ
             int segments = text3d::auto_bevel_segments(border.bevel_profile, bevel, bevel, bevel_quality, 2);
             if (draft) segments = std::min(segments, kDraftMaxBevelSegments);
-            layer.bevel = {text3d::BevelSides::Front, border.bevel_profile, bevel, bevel,
+            // 向きは文字のベベルの向きに合わせる (前後なら縁の背面も削る。M2-8)
+            const text3d::BevelSides sides =
+                object.bevel.sides == text3d::BevelSides::Both ? text3d::BevelSides::Both : text3d::BevelSides::Front;
+            layer.bevel = {sides, border.bevel_profile, bevel, bevel,
                            std::clamp(segments, 1, text3d::kMaxBevelSegments),
                            object.bevel.notch == text3d::BevelNotch::Sharp ? text3d::BevelNotch::Sharp
                                                                            : text3d::BevelNotch::Round};

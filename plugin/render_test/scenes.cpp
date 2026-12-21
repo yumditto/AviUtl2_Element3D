@@ -780,6 +780,37 @@ TestScene materials_basic(const std::string& assets_dir) {
                 frame_of(s, 0.0, nullptr));
 }
 
+// 16. 縁取りの背面のベベル (M2-8): ベベルが前後なら縁取りも背面を削る。後ろから見た星・ハートと、前面だけの比べ
+TestScene border_back() {
+    Scene s = make_default_stage(base_settings());
+    const auto add = [&](ProfileKind kind, Vec3 position, Vec3 rotation, text3d::BevelSides sides) -> Object& {
+        Object& o = object(s, add_extrude(s, kind));
+        o.transform.position = position;
+        o.transform.rotation = rotation;
+        o.extrude.size = {240.0f, 240.0f, 40.0f};
+        o.bevel.sides = sides;
+        o.bevel.width = 6.0f;
+        o.bevel.depth = 6.0f;
+        for (const float w : {12.0f, 10.0f}) {
+            Border b;
+            b.width = w;
+            b.bevel = 4.0f;
+            o.borders.push_back(b);
+        }
+        set_slot_material(s, o, kSlotFront, MaterialPreset::Gold, {1.0f, 1.0f, 1.0f});
+        set_slot_material(s, o, kSlotBorder, MaterialPreset::Silver, {1.0f, 1.0f, 1.0f});
+        set_slot_material(s, o, kSlotBorder + 1, MaterialPreset::Copper, {1.0f, 1.0f, 1.0f});
+        return o;
+    };
+    // 上: 後ろから見る (左 = 前面だけ、右 = 前後。右だけ縁取りの背面の角が削れる)
+    add(ProfileKind::Star, {-300.0f, -150.0f, 0.0f}, {-20.0f, 160.0f, 0.0f}, text3d::BevelSides::Front);
+    add(ProfileKind::Star, {300.0f, -150.0f, 0.0f}, {-20.0f, 160.0f, 0.0f}, text3d::BevelSides::Both);
+    // 下: 斜め横から見るハート (前後)
+    add(ProfileKind::Heart, {-300.0f, 180.0f, 0.0f}, {20.0f, 115.0f, 0.0f}, text3d::BevelSides::Both);
+    add(ProfileKind::Heart, {300.0f, 180.0f, 0.0f}, {20.0f, -65.0f, 0.0f}, text3d::BevelSides::Both);
+    return make("border_back", "縁取りの背面のベベル: 後ろから見た星 (前面だけ / 前後)・斜めのハート (前後)", frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -799,6 +830,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(booleans());
     v.push_back(sweep_round());
     v.push_back(materials_basic(assets_dir));
+    v.push_back(border_back());
     return v;
 }
 
