@@ -8,6 +8,7 @@
 #include <fstream>
 #include <map>
 #include <random>
+#include <set>
 
 #include "../test_helpers.hpp"
 #include "scene3d/animation.hpp"
@@ -18,6 +19,7 @@
 #include "scene3d/scene_io.hpp"
 #include "scene3d/shape.hpp"
 #include "scene3d/shape_worker.hpp"
+#include "text3d/material_draw.hpp"
 
 using namespace scene3d;
 using text3d::TriangleList;
@@ -749,4 +751,60 @@ TEST_CASE("モデル: 法線の壊れた頂点がある塊は、三角形ごと�
     CHECK(m.glyphs[0].indices.empty());
     CHECK(m.glyphs[0].walls.size() == 3);
     for (const auto& v : m.glyphs[0].walls) CHECK(std::abs(v.normal.z) == doctest::Approx(1.0f));
+}
+
+TEST_CASE("モデル: 質感の数に上限は無い (M1-2。37 個目以降も自分の質感で描く)") {
+    // 質感 40 個 (三角形 1 枚ずつ)
+    std::string mtl, obj = "mtllib many.mtl\n";
+    constexpr int kCount = 40;
+    for (int i = 0; i < kCount; ++i) {
+        mtl += "newmtl m" + std::to_string(i) + "\nKd " + std::to_string(static_cast<float>(i) / kCount) + " 0 0\n";
+        const float x = static_cast<float>(i) * 2.0f;
+        obj += "v " + std::to_string(x) + " 0 0\nv " + std::to_string(x + 1.0f) + " 0 0\nv " + std::to_string(x) + " 1 0\n";
+        obj += "usemtl m" + std::to_string(i) + "\nf " + std::to_string(i * 3 + 1) + " " + std::to_string(i * 3 + 2) + " " +
+               std::to_string(i * 3 + 3) + "\n";
+    }
+    TempDir tmp;
+    tmp.write("many.mtl", mtl);
+    const std::string path = tmp.write("many.obj", obj);
+    const ModelFile file = load_model_file(path);
+    REQUIRE(file.ok());
+    REQUIRE(file.materials.size() == kCount);
+    Scene scene;
+    const std::string id = add_model(scene, make_asset_path(path, ""), file);
+    const Object* o = find_object(scene, id);
+    REQUIRE(o);
+    REQUIRE(o->model.materials.size() == kCount);
+
+    // 形の塊に質感の番号 (上限なし)。頂点の面は 36 個目まで
+    const text3d::TextMesh mesh = build_model_mesh(file, *o);
+    std::set<std::uint32_t> seen;
+    for (const auto& g : mesh.glyphs) {
+        seen.insert(g.material);
+        if (g.material >= static_cast<std::uint32_t>(kMaxModelMaterials)) {
+            for (const auto& v : g.walls) CHECK(model_material_index(v.face) == kMaxModelMaterials - 1);
+        }
+    }
+    CHECK(seen.size() == kCount);
+    CHECK(*seen.rbegin() == kCount - 1);
+    const std::vector<text3d::MaterialRange> ranges = text3d::material_ranges(mesh, true);
+    CHECK(ranges.size() == kCount);
+
+    // 描く値: ファイルの順に全部 (37 個目以降も自分の色)。枠 (36 個目まで) と同じ値
+    const std::vector<text3d::PbrMaterial> all = model_materials(scene, *o);
+    REQUIRE(all.size() == kCount);
+    CHECK(all[39].base_color.x == doctest::Approx(39.0f / kCount).epsilon(0.01));
+    CHECK(all[38].base_color.x != doctest::Approx(all[35].base_color.x));
+    const text3d::MeshMaterials mm = object_materials(scene, *o);
+    CHECK(mm.borders[7].back.base_color.x == doctest::Approx(all[35].base_color.x));
+    const std::vector<FrameObject> fos = frame_objects(scene);
+    REQUIRE(fos.size() == 1);
+    CHECK(fos[0].model_materials.size() == kCount);
+
+    // 保存して読み直しても 40 個 (前は 36 個で切っていた)
+    Scene back;
+    REQUIRE(parse_scene(write_scene(scene), back).ok);
+    const Object* ob = find_object(back, id);
+    REQUIRE(ob);
+    CHECK(ob->model.materials.size() == kCount);
 }

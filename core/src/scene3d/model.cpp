@@ -464,6 +464,7 @@ void build_parts(const ModelFile& file, const Object& object, text3d::TextMesh& 
         const ModelPart& p = *blk.part;
         const int slot = static_cast<int>(std::min<std::uint32_t>(p.material, kMaxModelMaterials - 1));
         const text3d::FaceId face = model_material_face(slot);
+        out[bi].material = p.material;  // 質感の番号 (上限なし。描くときに質感ごとの範囲にする)
         const bool two_sided =
             mp.double_sided || (p.material < file.materials.size() && file.materials[p.material].double_sided);
         const std::size_t n = p.positions.size();
@@ -665,9 +666,7 @@ std::string material_name(const ModelFile& model, std::size_t i, const std::stri
     return object_name + " " + std::to_string(i + 1);
 }
 
-std::size_t material_count(const ModelFile& model) {
-    return std::clamp<std::size_t>(model.materials.size(), 1, kMaxModelMaterials);
-}
+std::size_t material_count(const ModelFile& model) { return std::max<std::size_t>(model.materials.size(), 1); }
 
 Material file_material(const ModelFile& model, std::size_t i) {
     return i < model.materials.size() ? material_from_model(model.materials[i]) : material_from_model(ModelMaterial{});

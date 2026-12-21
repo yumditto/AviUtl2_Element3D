@@ -32,7 +32,7 @@ text3d::Bounds vertex_bounds(const text3d::win::GpuVertices& vs) {
     return b;
 }
 
-// 頂点の作り置きの上限 (頂点の数の合計)。GpuVertex は 68 バイトなので、およそ 100MB (GPU 側も同じだけ)。
+// 頂点の作り置きの上限 (頂点の数の合計)。GpuVertex は 60 バイトなので、およそ 90MB (GPU 側も同じだけ)。
 // 長い文字列 (9 文字・縁 1 本・精度 最高) で 30 万頂点ほど
 constexpr std::size_t kMaxCachedVertices = 1'500'000;
 }  // namespace
@@ -187,8 +187,9 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         GpuMesh& gm = it->second;
         if (inserted) {
             const auto t0 = std::chrono::steady_clock::now();
-            // つなげた写しを作らずに (大きなモデルで速い)。読み込んだモデルは頂点を共有したまま (番号で描く。S4-8)
-            gm.vertices = text3d::win::to_gpu_vertices(*shape->mesh, gm.indices);
+            // つなげた写しを作らずに (大きなモデルで速い)。読み込んだモデルは頂点を共有したまま (番号で描く。S4-8)。
+            // 読み込んだモデルは質感ごとの範囲も (M1-2)
+            gm.vertices = text3d::win::to_gpu_vertices(*shape->mesh, gm.indices, gm.ranges);
             report.convert_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             ++report.meshes_converted;
         }
@@ -196,6 +197,10 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         DrawItem item;
         item.vertices = &gm.vertices;
         item.indices = &gm.indices;
+        if (!gm.ranges.empty() && !fo.model_materials.empty()) {
+            item.ranges = &gm.ranges;
+            item.range_materials = &fo.model_materials;  // objects は render が終わるまで残る
+        }
         item.version = shape->version;
         item.cache_key = &gm;
         text3d::Bounds local = shape->mesh->bounds;  // 影の範囲を決める外接直方体 (形の座標。fo.world で変える)
@@ -220,6 +225,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
             am.last_used = tick;
             item.vertices = &am.vertices;
             item.indices = nullptr;  // 文字アニメの頂点は 3 頂点ずつ
+            item.ranges = nullptr;
             item.version = am.version;
             item.cache_key = &am;
             item.translucent = &am.translucent;
@@ -252,7 +258,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         item.world = fo.world;
         item.materials = &fo.materials;  // objects は render が終わるまで残る
         item.text_effects = fo.object->type == ObjectType::Text;
-        item.blend = has_see_through(fo.materials);
+        item.blend = has_translucent(fo);  // 透けて見える割合か半透明 (M1-2) の質感
         // ライトの影 (S4-6)。影だけのものは自分を描かず、受けた影だけを出す
         item.receive_shadows = fo.object->shadow.receive;
         item.shadow_only = fo.object->shadow.only;

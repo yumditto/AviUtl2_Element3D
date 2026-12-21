@@ -63,10 +63,16 @@ bool is_visible(const Scene& scene, const Object& object, const SceneIds* ids = 
 // 空の id は「前面と同じ」、前面も空 / 見つからなければ既定の質感 (金)
 text3d::MeshMaterials object_materials(const Scene& scene, const Object& object, const SceneIds* ids = nullptr);
 
+// モデルのファイルの質感の順の描く値 (M1-2。数の上限なし)。無い番号・空の id は 1 つ目、それも無ければ既定の質感 (金)。
+// object_materials のモデルの枠 (36 個目まで) と同じ値
+std::vector<text3d::PbrMaterial> model_materials(const Scene& scene, const Object& object, const SceneIds* ids = nullptr);
+
 struct FrameObject {
     const Object* object = nullptr;  // scene の中を指す
     text3d::Mat4 world;  // 形の座標 → ワールド (world_matrix に、モデルの見た目の大きさ model_draw_scale を掛けたもの)
     text3d::MeshMaterials materials;
+    // モデルの質感 (ファイルの順。model_materials)。モデル以外は空。形の塊の質感の番号 (ExtrudedGlyph::material) で指す
+    std::vector<text3d::PbrMaterial> model_materials;
 };
 
 // 描く文字オブジェクト (見えるものだけ、シーンの順)
@@ -74,8 +80,12 @@ std::vector<FrameObject> frame_objects(const Scene& scene);
 
 // 後ろが透けて見える質感 (クリスタル・ダイヤなど、出力のαが 1 未満になる面) を使っているか
 bool has_see_through(const text3d::MeshMaterials& materials);
+// 後ろが透ける質感 (透けて見える割合か、半透明で不透明度 < 1。text3d::is_translucent) を使っているか。
+// 不透明なものの後に奥から重ねて描く (draw_order)。モデルはファイルの全部の質感を見る
+bool has_translucent(const text3d::MeshMaterials& materials);
+bool has_translucent(const FrameObject& object);
 
-// 描く順 (objects の番号)。不透明なものを先にシーンの順で、透けるものを後に奥から (視点からの奥行き = 形の中心の w が
+// 描く順 (objects の番号)。不透明なものを先にシーンの順で、透けるもの (has_translucent) を後に奥から (視点からの奥行き = 形の中心の w が
 // 大きい順) に並べる。透けるものは手前のものほど後に描き、後ろのものに重ねる (同じ奥行きならシーンの順)。
 // centers: 各オブジェクトの形の中心 (オブジェクトの座標。形がまだ無ければ原点)
 std::vector<std::size_t> draw_order(const std::vector<FrameObject>& objects, const std::vector<text3d::Vec3>& centers,

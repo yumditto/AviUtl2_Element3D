@@ -69,8 +69,9 @@ struct Transform {
     Vec3 pivot{0.0f, 0.0f, 0.0f};
 };
 
-// 透明の扱い (M1-1。描くのは M1-2 から)。不透明 / 切り抜き (opacity が alpha_cutoff 未満の所を描かない) / 半透明
-enum class AlphaMode : std::uint8_t { Opaque, Mask, Blend };
+// 透明の扱い (M1-1。M1-2 から描く)。不透明 / 切り抜き (opacity が alpha_cutoff 未満の所を描かない) / 半透明。
+// 描く値 (text3d::PbrMaterial) と同じ型
+using AlphaMode = text3d::AlphaMode;
 inline constexpr int kAlphaModeCount = 3;
 
 // 素材としての質感 (版 5。docs/m1-material-design.md 4.1)。値はすべてここに持つ (preset は作ったときのプリセットの表示用)。
@@ -620,7 +621,8 @@ const Material* find_material(const Scene& scene, std::string_view id, const Sce
 // 使うカメラ (active_camera、無ければ先頭)。カメラが 1 台も無ければ null
 const Camera* active_camera(const Scene& scene);
 
-// 質感の描く値 (版 5: preset は見ず、持っている値を写す。今の描画が使う項目だけ。発光は発光の強さを掛ける)
+// 質感の描く値 (版 5: preset は見ず、持っている値を写す。今の描画が使う項目だけ。発光は発光の強さを掛ける)。
+// M1-2 から 不透明度・スペキュラー・屈折の強さ・透明の扱い・両面も写す (厚み・AO・法線の強さは M1-5/M1-6)
 text3d::PbrMaterial resolve_material(const Material& m);
 // プリセットの全部の値を質感へ写す (id・名前はそのまま、preset = p)。版 4 以前の読み替えとプリセットの適用で使う
 void apply_preset_values(Material& m, text3d::MaterialPreset p);

@@ -121,12 +121,12 @@ text3d::MeshMaterials object_materials(const Scene& scene, const Object& object,
     const FaceMaterialIds& mat = object.materials;
     text3d::MeshMaterials out;
     if (object.type == ObjectType::Model) {
-        // モデル: 質感の番号ごとに枠を 1 つ使う (model_material_face)。無い番号は 1 つ目、それも無ければ既定の質感
-        const std::vector<std::string>& mids = object.model.materials;
-        const text3d::PbrMaterial first = material_or(scene, mids.empty() ? std::string() : mids.front(), fallback, table);
+        // モデル: 質感の番号ごとに枠を 1 つ使う (model_material_face)。無い番号は 1 つ目、それも無ければ既定の質感。
+        // 37 個目以降は質感ごとの範囲で描く (model_materials)
+        const std::vector<text3d::PbrMaterial> all = model_materials(scene, object, table);
         for (int i = 0; i < kMaxModelMaterials; ++i) {
             const std::size_t at = static_cast<std::size_t>(i);
-            const text3d::PbrMaterial m = at < mids.size() ? material_or(scene, mids[at], first, table) : first;
+            const text3d::PbrMaterial& m = at < all.size() ? all[at] : all.front();
             const text3d::FaceId f = model_material_face(i);
             text3d::FaceMaterials& fm = f.layer == 0 ? out.text : out.borders[f.layer - 1u];
             switch (i % 4) {
@@ -149,6 +149,18 @@ text3d::MeshMaterials object_materials(const Scene& scene, const Object& object,
         const std::string& id = i < object.borders.size() ? object.borders[i].material : std::string();
         out.borders[i] = text3d::uniform_face_materials(material_or(scene, id, front, table));
     }
+    return out;
+}
+
+std::vector<text3d::PbrMaterial> model_materials(const Scene& scene, const Object& object, const SceneIds* table) {
+    std::vector<text3d::PbrMaterial> out;
+    if (object.type != ObjectType::Model) return out;
+    const text3d::PbrMaterial fallback = text3d::preset_material(text3d::MaterialPreset::Gold);
+    const std::vector<std::string>& mids = object.model.materials;
+    const text3d::PbrMaterial first = material_or(scene, mids.empty() ? std::string() : mids.front(), fallback, table);
+    out.reserve(std::max<std::size_t>(mids.size(), 1));
+    for (const std::string& id : mids) out.push_back(material_or(scene, id, first, table));
+    if (out.empty()) out.push_back(first);
     return out;
 }
 
@@ -232,13 +244,33 @@ bool has_see_through(const text3d::MeshMaterials& materials) {
     return false;
 }
 
+bool has_translucent(const text3d::MeshMaterials& materials) {
+    const auto face = [](const text3d::FaceMaterials& f) {
+        return text3d::is_translucent(f.front) || text3d::is_translucent(f.bevel) || text3d::is_translucent(f.side) ||
+               text3d::is_translucent(f.back);
+    };
+    if (face(materials.text)) return true;
+    for (const text3d::FaceMaterials& b : materials.borders) {
+        if (face(b)) return true;
+    }
+    return false;
+}
+
+bool has_translucent(const FrameObject& object) {
+    if (has_translucent(object.materials)) return true;
+    for (const text3d::PbrMaterial& m : object.model_materials) {
+        if (text3d::is_translucent(m)) return true;
+    }
+    return false;
+}
+
 std::vector<std::size_t> draw_order(const std::vector<FrameObject>& objects, const std::vector<text3d::Vec3>& centers,
                                     const FrameCamera& camera) {
     std::vector<std::size_t> order;
     std::vector<std::pair<float, std::size_t>> see;
     order.reserve(objects.size());
     for (std::size_t i = 0; i < objects.size(); ++i) {
-        if (!has_see_through(objects[i].materials)) {
+        if (!has_translucent(objects[i])) {
             order.push_back(i);
             continue;
         }
@@ -298,7 +330,7 @@ std::vector<FrameObject> frame_objects(const Scene& scene) {
                 for (int c = 0; c < 3; ++c) world.m[r][c] *= s;
             }
         }
-        out.push_back({&o, world, object_materials(scene, o, &ids)});
+        out.push_back({&o, world, object_materials(scene, o, &ids), model_materials(scene, o, &ids)});
     }
     return out;
 }

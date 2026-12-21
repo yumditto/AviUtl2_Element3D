@@ -13,6 +13,8 @@ struct Material {
     float roughness;    float3 emission;  // 発光 (リニア HDR。core の PbrMaterial::emission)
     // クリスタル (core の PbrMaterial::transmission / ior / dispersion / see_through)
     float transmission; float ior;     float dispersion; float see_through;
+    // M1-2: 出力のαの倍率 (core の material_alpha。不透明 1、半透明は不透明度)・スペキュラー (非金属の F0 の倍率)・屈折の強さ
+    float opacity;      float specular; float refraction; float mat_pad;
 };
 
 // 傷や模様 (core の SurfacePattern)。type 0 ならなし。scale は文字の座標の px、angle は度
@@ -96,6 +98,12 @@ struct ShadowSlice {
 cbuffer Shadows : register(b1) {
     ShadowSlice shadow_slices[48];  // core の 影を落とすライト 8 個 × 6 面
     float4 shadow_info;             // x: 縦横 (px)、y: 1 / 縦横
+};
+
+// 範囲ごとの質感 (M1-2。読み込んだモデルの 37 個目以降の質感)。range_use 0 なら頂点の面の枠 (materials[]) の値
+cbuffer Range : register(b2) {
+    Material range_mat;
+    uint range_use;  uint3 range_pad;
 };
 
 Texture2D<float4> env_map : register(t0);
@@ -278,6 +286,9 @@ float dielectric_f0(float ior) {
     return r * r;
 }
 
+// 質感の非金属の F0 (core の dielectric_specular_f0。スペキュラーを掛けて 1 まで)
+float dielectric_specular_f0(Material m) { return min(dielectric_f0(m.ior) * m.specular, 1.0); }
+
 // 表面から中へ屈折する向き (core の refract_into)。V は表面から視点へ
 float3 refract_into(float3 V, float3 N, float eta) {
     float cos_i = dot(N, V);
@@ -291,18 +302,19 @@ float2 transmission_terms(Material m, float3 N, float3 V) {
     float trans = saturate(m.transmission) * (1.0 - saturate(m.metallic));
     if (trans <= 0.0) return float2(0.0, 1.0);
     float ior = clamp(m.ior, 1.0, 4.0);
-    float f0 = dielectric_f0(ior);
+    float f0 = dielectric_specular_f0(m);
     float fresnel = f0 + (1.0 - f0) * pow(1.0 - saturate(dot(N, V)), 5.0);
-    float bend = length(refract_into(V, N, 1.0 / ior) + V);
+    float bend = length(refract_into(V, N, 1.0 / ior) + V) * m.refraction;
     float b = saturate((bend - CRYSTAL_BEND_START) / (CRYSTAL_BEND_FULL - CRYSTAL_BEND_START));
     float see = saturate(m.see_through) * (1.0 - b * b * (3.0 - 2.0 * b));
     float passed = trans * (1.0 - fresnel);  // pass は HLSL の予約語
     return float2(passed * (1.0 - see), 1.0 - passed * see);
 }
 
-float3 crystal_through(float3 V, float3 N, float ior, float rough) {
+// refraction: 屈折の強さ (0 = まっすぐ透ける。core の shade_surface と同じ)
+float3 crystal_through(float3 V, float3 N, float ior, float rough, float refraction) {
     float3 t0 = refract_into(V, N, 1.0 / max(ior, 1.0));
-    float3 t = normalize(-V + (t0 + V) * REFRACTION_BOOST);
+    float3 t = normalize(-V + (t0 + V) * (REFRACTION_BOOST * refraction));
     return sample_env(t, rough);
 }
 
@@ -784,6 +796,7 @@ float4 psmain(VSOut i) : SV_Target {
     uint slot = mesh_material_slot(i.face);
     uint lid = letter_material_id(i.face, i.letter);
     Material m = materials[slot];  // 構造体は ? : で選べない (fxc X3020)
+    if (range_use != 0u) m = range_mat;  // 範囲ごとの質感 (37 個目以降のモデルの質感)
     if (lid != 0u) m = letter_mats[(lid - 1u) * 4u + (slot & 3u)];
     float3 N = normalize(i.nrm);
     // 多色グラデーション (動かす前の位置で決める)。文字ごとの質感の文字は「グラデーションも掛ける」ときだけ
@@ -822,7 +835,7 @@ float4 psmain(VSOut i) : SV_Target {
     float metal = saturate(m.metallic);
     float n_dot_v = max(dot(N, V), 1e-4);
     float3 R = reflect(-V, N);
-    float d0 = dielectric_f0(m.ior);
+    float d0 = dielectric_specular_f0(m);
     float3 f0 = lerp(float3(d0, d0, d0), m.base_color, metal);
     if (iri > 0.0) f0 = lerp(f0, thin_film_reflectance(n_dot_v, film, f0), iri);  // core の iridescent_f0
 
@@ -866,13 +879,14 @@ float4 psmain(VSOut i) : SV_Target {
     if (tt.x > 0.0) {
         float ior = clamp(m.ior, 1.0, 4.0);
         float disp = clamp(m.dispersion, 0.0, 0.5);
-        float3 seen = float3(crystal_through(V, N, ior - disp, rough).r, crystal_through(V, N, ior, rough).g,
-                             crystal_through(V, N, ior + disp, rough).b);
+        float refr = m.refraction;
+        float3 seen = float3(crystal_through(V, N, ior - disp, rough, refr).r, crystal_through(V, N, ior, rough, refr).g,
+                             crystal_through(V, N, ior + disp, rough, refr).b);
         color += seen * m.base_color * tt.x;
     }
     color *= groove_occ;  // 側面の溝の奥 (光だけ暗くする)
     color += m.emission;  // 発光
     color += shine_light(i.opos, slot);  // シャイン
-    // 乗算済み: 透けて見える分は色を足していないので、αだけ下げる
-    return float4(color * exposure, tt.y) * alpha;
+    // 乗算済み: 透けて見える分は色を足していないので、αだけ下げる。半透明の質感は不透明度を色とαに掛ける (M1-2)
+    return float4(color * exposure, tt.y) * (alpha * m.opacity);
 }

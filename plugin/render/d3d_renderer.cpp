@@ -33,7 +33,7 @@ constexpr DXGI_FORMAT kColorFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 constexpr DXGI_FORMAT kDepthFormat = DXGI_FORMAT_D32_FLOAT;
 constexpr UINT kMaxSize = static_cast<UINT>(kMaxTextureSize);
 
-// HLSL の cbuffer Scene と同じ並び (16 バイト境界)
+// HLSL の struct Material と同じ並び (16 バイト境界)
 struct GpuMaterial {
     float base[3];
     float metallic;
@@ -43,8 +43,20 @@ struct GpuMaterial {
     float ior;
     float dispersion;
     float see_through;
+    float opacity;  // 出力のαの倍率 (material_alpha。不透明 1、半透明は不透明度)
+    float specular;
+    float refraction;
+    float pad;
 };
-static_assert(sizeof(GpuMaterial) == 48);
+static_assert(sizeof(GpuMaterial) == 64);
+
+// scene.hlsl の cbuffer Range (b2): 範囲ごとの質感 (M1-2。37 個目以降のモデルの質感)。use 0 なら頂点の面の枠の値
+struct RangeConstants {
+    GpuMaterial material;
+    std::uint32_t use;
+    std::uint32_t pad[3];
+};
+static_assert(sizeof(RangeConstants) == 80);
 
 // HLSL の struct Pattern と同じ並び (core の SurfacePattern)
 struct GpuPattern {
@@ -213,8 +225,8 @@ static_assert(kMeshMaterialSlots == 36, "scene.hlsl の materials[] の数と合
 static_assert(kMaxSurfacePatterns == 4, "scene.hlsl の patterns[] の数と合わせる");
 static_assert(kMaxGradientStops == 8, "scene.hlsl の grad_stops[] の数と合わせる");
 static_assert(kMaxSceneLights == 32, "scene.hlsl の lights[] の数と合わせる");
-static_assert(sizeof(SceneConstants) == 176 + 96 * kMaxSceneLights + 48 * kMeshMaterialSlots + 48 + 32 * kMaxSurfacePatterns + 16 * kMaxGradientStops + 48 + 32 + 32 + (16 * 3 + 48) * (kEffectBorderLayers + 1) +
-              16 * kMaxGradientStops * kEffectBorderLayers + 48 * kEffectBorderLayers + 48 * 4 * kMaxLetterMaterials + 16 +
+static_assert(sizeof(SceneConstants) == 176 + 96 * kMaxSceneLights + 64 * kMeshMaterialSlots + 48 + 32 * kMaxSurfacePatterns + 16 * kMaxGradientStops + 48 + 32 + 32 + (16 * 3 + 64) * (kEffectBorderLayers + 1) +
+              16 * kMaxGradientStops * kEffectBorderLayers + 48 * kEffectBorderLayers + 64 * 4 * kMaxLetterMaterials + 16 +
               4 * (kMaxLetterMaterialLetters / 8) + 80 * kMaxMeshDeforms + 16);
 static_assert(kEffectBorderLayers == 4, "scene.hlsl の bgrad_*・groove_range の数と合わせる");
 static_assert(kMaxLetterMaterials == 3 && kMaxLetterMaterialLetters == 1024, "scene.hlsl の letter_* の数と合わせる");
@@ -246,8 +258,18 @@ GpuLight to_gpu(const SceneLight& l) {
 }
 
 GpuMaterial to_gpu(const PbrMaterial& m) {
-    return {{m.base_color.x, m.base_color.y, m.base_color.z}, m.metallic, m.roughness,
-            {m.emission.x, m.emission.y, m.emission.z}, m.transmission, m.ior, m.dispersion, m.see_through};
+    return {{m.base_color.x, m.base_color.y, m.base_color.z},
+            m.metallic,
+            m.roughness,
+            {m.emission.x, m.emission.y, m.emission.z},
+            m.transmission,
+            m.ior,
+            m.dispersion,
+            m.see_through,
+            material_alpha(m),
+            std::isfinite(m.specular) ? std::max(m.specular, 0.0f) : 1.0f,
+            std::isfinite(m.refraction) ? std::clamp(m.refraction, 0.0f, 1.0f) : 1.0f,
+            0.0f};
 }
 
 // 既定の環境マップの大きさ: 幅 1024 (鏡の映り込み用) から 6 段 (粗さ 0, 0.2, …, 1.0)
@@ -377,7 +399,7 @@ struct StateSnapshot {
     D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
     ComPtr<ID3D11Buffer> vb0;
     UINT vb0_stride = 0, vb0_offset = 0;
-    ComPtr<ID3D11Buffer> vs_cb0, ps_cb0, ps_cb1;
+    ComPtr<ID3D11Buffer> vs_cb0, ps_cb0, ps_cb1, ps_cb2;
     ComPtr<ID3D11ShaderResourceView> ps_srv0, ps_srv1, ps_srv2, ps_srv3;  // t0 = 環境マップ・HDR、t1 = ブルーム、t2 = グリント、t3 = 本体が使っていれば戻す
     ComPtr<ID3D11SamplerState> ps_sampler0, ps_sampler1, ps_sampler2;
     ComPtr<ID3D11RasterizerState> rs;
@@ -402,6 +424,7 @@ struct StateSnapshot {
         ctx->VSGetConstantBuffers(0, 1, &vs_cb0);
         ctx->PSGetConstantBuffers(0, 1, &ps_cb0);
         ctx->PSGetConstantBuffers(1, 1, &ps_cb1);
+        ctx->PSGetConstantBuffers(2, 1, &ps_cb2);
         ctx->PSGetShaderResources(0, 1, &ps_srv0);
         ctx->PSGetShaderResources(1, 1, &ps_srv1);
         ctx->PSGetShaderResources(2, 1, &ps_srv2);
@@ -435,6 +458,7 @@ struct StateSnapshot {
         add(vs_cb0 == o.vs_cb0, L"VS_CB0");
         add(ps_cb0 == o.ps_cb0, L"PS_CB0");
         add(ps_cb1 == o.ps_cb1, L"PS_CB1");
+        add(ps_cb2 == o.ps_cb2, L"PS_CB2");
         add(ps_srv0 == o.ps_srv0, L"PS_SRV0");
         add(ps_srv1 == o.ps_srv1, L"PS_SRV1");
         add(ps_srv2 == o.ps_srv2, L"PS_SRV2");
@@ -488,8 +512,8 @@ public:
         ctx_->IASetIndexBuffer(ib_.Get(), ib_format_, ib_offset_);
         ID3D11Buffer* cb = snap_.vs_cb0.Get();
         ctx_->VSSetConstantBuffers(0, 1, &cb);
-        ID3D11Buffer* ps_cbs[2] = {snap_.ps_cb0.Get(), snap_.ps_cb1.Get()};
-        ctx_->PSSetConstantBuffers(0, 2, ps_cbs);
+        ID3D11Buffer* ps_cbs[3] = {snap_.ps_cb0.Get(), snap_.ps_cb1.Get(), snap_.ps_cb2.Get()};
+        ctx_->PSSetConstantBuffers(0, 3, ps_cbs);
         ID3D11ShaderResourceView* srvs[4] = {snap_.ps_srv0.Get(), snap_.ps_srv1.Get(), snap_.ps_srv2.Get(), snap_.ps_srv3.Get()};
         ctx_->PSSetShaderResources(0, 4, srvs);
         ID3D11SamplerState* smp[3] = {snap_.ps_sampler0.Get(), snap_.ps_sampler1.Get(), snap_.ps_sampler2.Get()};
@@ -634,6 +658,17 @@ GpuVertices to_gpu_vertices(const TextMesh& mesh, std::vector<std::uint32_t>& in
     return out;
 }
 
+GpuVertices to_gpu_vertices(const TextMesh& mesh, std::vector<std::uint32_t>& indices, std::vector<MaterialRange>& ranges) {
+    GpuVertices out = to_gpu_vertices(mesh, indices);
+    ranges = material_ranges(mesh, !indices.empty());
+    // 位置の数え方が直した結果と合わなければ使わない (頂点の面の枠で描く)
+    const std::uint64_t total = indices.empty() ? out.size() : indices.size();
+    std::uint64_t sum = 0;
+    for (const MaterialRange& r : ranges) sum = std::max<std::uint64_t>(sum, std::uint64_t{r.first} + r.count);
+    if (sum != total) ranges.clear();
+    return out;
+}
+
 GpuVertices to_gpu_vertices(const AnimatedTextMesh& mesh, std::vector<TranslucentRange>& ranges) {
     GpuVertices out = to_gpu_vertices(mesh.triangles);
     ranges.clear();
@@ -774,6 +809,8 @@ bool Renderer::ensure_device(ID3D11Device* device, RenderReport& report) {
     cb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     cb.ByteWidth = sizeof(SceneConstants);
     hr = device->CreateBuffer(&cb, nullptr, &scene_cb_);
+    cb.ByteWidth = sizeof(RangeConstants);
+    if (SUCCEEDED(hr)) hr = device->CreateBuffer(&cb, nullptr, &range_cb_);
     cb.ByteWidth = sizeof(PostConstants);
     if (SUCCEEDED(hr)) hr = device->CreateBuffer(&cb, nullptr, &post_cb_);
     cb.ByteWidth = sizeof(GlowConstants);
@@ -979,13 +1016,17 @@ bool Renderer::ensure_targets(UINT width, UINT height, int msaa, RenderReport& r
     return true;
 }
 
-const Renderer::MeshBuffer* Renderer::vertex_buffer(const DrawItem& item, RenderReport& report) {
+Renderer::MeshBuffer* Renderer::vertex_buffer(const DrawItem& item, RenderReport& report) {
     MeshBuffer& mb = meshes_[item.cache_key];
     if (mb.vb && mb.version == item.version) return &mb;
     mb.vb.Reset();
     mb.ib.Reset();
     mb.count = 0;
     mb.index_count = 0;
+    mb.slot_ready = false;
+    mb.slot_limit = 0;
+    mb.slot_ib.Reset();
+    mb.slot_present = 0;
     mb.version = item.version;
     if (item.vertices->empty()) return nullptr;
 
@@ -1021,12 +1062,106 @@ const Renderer::MeshBuffer* Renderer::vertex_buffer(const DrawItem& item, Render
     return &mb;
 }
 
-UINT Renderer::draw_mesh(ID3D11DeviceContext* ctx, const MeshBuffer& mb, UINT count_limit) {
+bool Renderer::ensure_slot_order(const DrawItem& item, MeshBuffer& mb, UINT limit) {
+    if (mb.slot_ready && mb.slot_limit == limit) return mb.slot_ib != nullptr;
+    mb.slot_ready = true;
+    mb.slot_limit = limit;
+    mb.slot_ib.Reset();
+    mb.slot_present = 0;
+    // 三角形ごとの枠 (1 つめの頂点の面の種類。三角形の中は同じ)
+    const bool indexed = item.indices && !item.indices->empty() && mb.ib;
+    const std::size_t tris = limit / 3;
+    const auto vertex_of = [&](std::size_t element) -> std::uint32_t {
+        return indexed ? (*item.indices)[element] : static_cast<std::uint32_t>(element);
+    };
+    std::vector<std::uint8_t> slots(tris);
+    for (std::size_t t = 0; t < tris; ++t) {
+        const std::uint32_t v = vertex_of(t * 3);
+        if (v >= item.vertices->size()) continue;
+        const std::uint32_t face = (*item.vertices)[v].face;
+        FaceId f;
+        f.group = static_cast<FaceGroup>(face & 0xffu);
+        f.layer = static_cast<std::uint8_t>((face >> 16) & 0xffu);
+        slots[t] = static_cast<std::uint8_t>(mesh_material_slot(f));
+    }
+    const SlotSort sort = sort_triangles_by_slot(slots);
+    std::vector<std::uint32_t> ib(tris * 3);
+    for (std::size_t k = 0; k < tris; ++k) {
+        const std::size_t t = sort.order[k];
+        for (std::size_t c = 0; c < 3; ++c) ib[k * 3 + c] = vertex_of(t * 3 + c);
+    }
+    if (ib.empty()) return false;
+    D3D11_BUFFER_DESC bd{};
+    bd.Usage = D3D11_USAGE_IMMUTABLE;
+    bd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+    bd.ByteWidth = static_cast<UINT>(ib.size() * sizeof(std::uint32_t));
+    D3D11_SUBRESOURCE_DATA init{};
+    init.pSysMem = ib.data();
+    if (FAILED(device_->CreateBuffer(&bd, &init, &mb.slot_ib))) {
+        mb.slot_ib.Reset();
+        return false;
+    }
+    mb.slot_start = sort.start;
+    mb.slot_present = sort.present;
+    return true;
+}
+
+Renderer::ItemPlan Renderer::plan_item(const DrawItem& item, MeshBuffer& mb, const FrameParams& params) {
+    ItemPlan plan;
+    const UINT total = mb.ib ? mb.index_count : mb.count;
+    // 半透明の文字 (文字アニメ) は 3 頂点ずつの並びのときだけ。その前までを範囲ごとに描く
+    const bool has_translucent = !mb.ib && item.translucent && !item.translucent->empty();
+    plan.limit = has_translucent ? std::min(total, item.translucent->front().first) : total;
+    const MeshMaterials& mats = item.materials ? *item.materials : params.materials;
+    const SlotStates states = slot_states(mats);
+    for (const SegmentState& st : states) plan.letters_cull = plan.letters_cull && st.cull;
+    std::vector<DrawSegment> segs;
+    if (item.ranges && !item.ranges->empty() && item.range_materials && !item.range_materials->empty()) {
+        // 塊に質感の番号を持つ形 (読み込んだモデル): 塊の並びのまま質感ごとに
+        segs = plan_range_segments(*item.ranges, *item.range_materials, kMeshMaterialSlots, plan.limit, states.front());
+    } else if (slot_states_uniform(states) || plan.limit == 0) {
+        segs.push_back({0, plan.limit, kSlotMaterial, states.front(), false});  // 今までどおり 1 回で
+    } else {
+        const SlotSort* sort = nullptr;
+        SlotSort view;
+        if (ensure_slot_order(item, mb, plan.limit)) {
+            view.start = mb.slot_start;
+            view.present = mb.slot_present;
+            sort = &view;
+        }
+        if (sort) {
+            segs = plan_slot_segments(states, plan.limit, sort);
+        } else {
+            segs.push_back({0, plan.limit, kSlotMaterial, states.front(), false});  // 作れなければ 1 回で (前面の描き方)
+        }
+    }
+    for (const DrawSegment& seg : segs) plan.any_hidden = plan.any_hidden || seg.state.pass == DrawPass::Hidden;
+    plan.segments = order_segments(std::move(segs));
+    return plan;
+}
+
+void Renderer::draw_segment(ID3D11DeviceContext* ctx, const MeshBuffer& mb, const DrawSegment& seg) {
+    if (seg.sorted) {
+        ctx->IASetIndexBuffer(mb.slot_ib.Get(), DXGI_FORMAT_R32_UINT, 0);
+        ctx->DrawIndexed(seg.count, seg.first, 0);
+        ctx->IASetIndexBuffer(mb.ib.Get(), DXGI_FORMAT_R32_UINT, 0);
+    } else if (mb.ib) {
+        ctx->DrawIndexed(seg.count, seg.first, 0);
+    } else {
+        ctx->Draw(seg.count, seg.first);
+    }
+}
+
+void Renderer::bind_mesh(ID3D11DeviceContext* ctx, const MeshBuffer& mb) {
     ID3D11Buffer* vb = mb.vb.Get();
     const UINT stride = sizeof(GpuVertex), offset = 0;
     ctx->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
+    if (mb.ib) ctx->IASetIndexBuffer(mb.ib.Get(), DXGI_FORMAT_R32_UINT, 0);
+}
+
+UINT Renderer::draw_mesh(ID3D11DeviceContext* ctx, const MeshBuffer& mb, UINT count_limit) {
+    bind_mesh(ctx, mb);
     if (mb.ib) {
-        ctx->IASetIndexBuffer(mb.ib.Get(), DXGI_FORMAT_R32_UINT, 0);
         const UINT n = std::min(count_limit, mb.index_count);
         if (n > 0) ctx->DrawIndexed(n, 0, 0);
         return n;
@@ -1541,8 +1676,9 @@ bool Renderer::ensure_shadow_maps(int resolution, int count, RenderReport& repor
 }
 
 // 1.5 ライトの影: スライスごとに、そのスライスに写る「影を落とす物」の奥行きだけを描く
-void Renderer::draw_shadow_maps(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items, const FrameParams& params,
-                                RenderReport& report) {
+void Renderer::draw_shadow_maps(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items,
+                                const std::vector<MeshBuffer*>& buffers, const std::vector<ItemPlan>& plans,
+                                const FrameParams& params, RenderReport& report) {
     ID3D11ShaderResourceView* no_srv = nullptr;
     ctx->PSSetShaderResources(1, 1, &no_srv);  // 前のフレームで読んでいたものを外す (書き込む前に)
     const D3D11_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(shadow_res_), static_cast<float>(shadow_res_), 0.0f, 1.0f};
@@ -1564,10 +1700,12 @@ void Renderer::draw_shadow_maps(ID3D11DeviceContext* ctx, const std::vector<Draw
         ctx->OMSetRenderTargets(1, &no_rtv, shadow_dsv_[static_cast<std::size_t>(si)].Get());
         ctx->ClearDepthStencilView(shadow_dsv_[static_cast<std::size_t>(si)].Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
         ++report.shadow_slices;
-        for (const DrawItem& item : items) {
-            if (!item.vertices || ((item.shadow_slices >> si) & 1u) == 0) continue;
-            const MeshBuffer* mb = vertex_buffer(item, report);
-            if (!mb) continue;
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            const DrawItem& item = items[i];
+            const MeshBuffer* mb = buffers[i];
+            if (!mb || ((item.shadow_slices >> si) & 1u) == 0) continue;
+            const ItemPlan& plan = plans[i];
+            if (plan.any_hidden && plan.segments.empty() && plan.limit == (mb->ib ? mb->index_count : mb->count)) continue;
             D3D11_MAPPED_SUBRESOURCE mapped{};
             if (FAILED(ctx->Map(shadow_pass_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) continue;
             ShadowPassConstants sc{};
@@ -1575,8 +1713,22 @@ void Renderer::draw_shadow_maps(ID3D11DeviceContext* ctx, const std::vector<Draw
             put_deforms(item, sc.deforms, sc.deform_count, sc.deform_eps);
             std::memcpy(mapped.pData, &sc, sizeof(sc));
             ctx->Unmap(shadow_pass_cb_.Get(), 0);
-            const UINT n = draw_mesh(ctx, *mb, std::numeric_limits<UINT>::max());  // 半透明の文字も影を落とす (薄くはしない)
-            report.shadow_triangles += n / 3;
+            if (!plan.any_hidden) {
+                const UINT n = draw_mesh(ctx, *mb, std::numeric_limits<UINT>::max());  // 半透明の文字も影を落とす (薄くはしない)
+                report.shadow_triangles += n / 3;
+                continue;
+            }
+            // 切り抜きで見えない範囲 (M1-2) は影も落とさない
+            bind_mesh(ctx, *mb);
+            for (const DrawSegment& seg : plan.segments) {
+                draw_segment(ctx, *mb, seg);
+                report.shadow_triangles += seg.count / 3;
+            }
+            const UINT total = mb->ib ? mb->index_count : mb->count;
+            if (plan.limit < total) {  // 半透明の文字
+                ctx->Draw(total - plan.limit, plan.limit);
+                report.shadow_triangles += (total - plan.limit) / 3;
+            }
         }
     }
     ID3D11RenderTargetView* no_rtv = nullptr;
@@ -1602,6 +1754,15 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         ctx->End(q_begin_.Get());
     }
 
+    // 0. 頂点バッファと、質感ごとの描く範囲 (M1-2。影と色の両方で使う)
+    std::vector<MeshBuffer*> buffers(items.size(), nullptr);
+    std::vector<ItemPlan> plans(items.size());
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        if (!items[i].vertices) continue;
+        buffers[i] = vertex_buffer(items[i], report);
+        if (buffers[i]) plans[i] = plan_item(items[i], *buffers[i], params);
+    }
+
     // 1. ライトの影のスライス (S4-6)。影を受ける物があり、影を落とすライトがあるときだけ
     const int slice_count = std::min(static_cast<int>(params.shadow_slices.size()), kMaxShadowSlices);
     const bool shadows = slice_count > 0 && std::any_of(items.begin(), items.end(), [](const DrawItem& it) {
@@ -1610,7 +1771,7 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
     if (shadows) {
         const int res = std::clamp(params.shadow_resolution, 256, 4096);
         if (!ensure_shadow_maps(res, slice_count, report)) return false;
-        draw_shadow_maps(ctx, items, params, report);
+        draw_shadow_maps(ctx, items, buffers, plans, params, report);
     }
     {
         D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -1655,6 +1816,23 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
     ctx->PSSetConstantBuffers(0, 1, &cb);
     ID3D11Buffer* shadows_cb = shadows_cb_.Get();
     ctx->PSSetConstantBuffers(1, 1, &shadows_cb);
+    // 範囲ごとの質感 (b2)。初めは使わない (頂点の面の枠の値)
+    bool range_active = true;
+    const auto set_range = [&](const PbrMaterial* m) {
+        if (!m && !range_active) return;
+        D3D11_MAPPED_SUBRESOURCE rm{};
+        if (FAILED(ctx->Map(range_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &rm))) return;
+        RangeConstants rc{};
+        if (m) rc.material = to_gpu(*m);
+        rc.use = m ? 1u : 0u;
+        std::memcpy(rm.pData, &rc, sizeof(rc));
+        ctx->Unmap(range_cb_.Get(), 0);
+        range_active = m != nullptr;
+    };
+    set_range(nullptr);
+    ID3D11Buffer* range_cb = range_cb_.Get();
+    ctx->PSSetConstantBuffers(2, 1, &range_cb);
+    ID3D11RasterizerState* rs_default = params.culling ? rs_cull_.Get() : rs_nocull_.Get();
     ID3D11ShaderResourceView* scene_srvs[2] = {env_srv_.Get(), shadows ? shadow_srv_.Get() : nullptr};
     ctx->PSSetShaderResources(0, 2, scene_srvs);
     ID3D11SamplerState* scene_smp[3] = {env_sampler_.Get(), shadow_cmp_.Get(), point_clamp_.Get()};
@@ -1814,10 +1992,11 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
     }
     auto item_c = std::make_unique<SceneConstants>();
 
-    for (const DrawItem& item : items) {
-        if (!item.vertices) continue;
-        const MeshBuffer* mb = vertex_buffer(item, report);
+    for (std::size_t item_index = 0; item_index < items.size(); ++item_index) {
+        const DrawItem& item = items[item_index];
+        const MeshBuffer* mb = buffers[item_index];
         if (!mb) continue;
+        const ItemPlan& plan = plans[item_index];
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (FAILED(ctx->Map(scene_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) continue;
         SceneConstants& c = *item_c;
@@ -1842,13 +2021,25 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         const UINT count = static_cast<UINT>(item.vertices->size());
         // 半透明の範囲は 3 頂点ずつの並びのときだけ (番号で描く形は持たない)
         const bool has_translucent = !mb->ib && item.translucent && !item.translucent->empty();
-        const UINT opaque_limit = has_translucent ? std::min(count, item.translucent->front().first)
-                                                  : std::numeric_limits<UINT>::max();
-        if (item.blend) ctx->OMSetBlendState(blend_premultiplied_.Get(), nullptr, 0xffffffff);
-        const UINT opaque = draw_mesh(ctx, *mb, opaque_limit);
-        if (item.blend) ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
-        report.triangles += opaque / 3;
-        if (has_translucent) report.triangles += draw_translucent(ctx, item, count, params);
+        // 質感ごとの範囲 (M1-2): 不透明 → 半透明の順。描き方がみな同じなら今までどおり全体を 1 回
+        bind_mesh(ctx, *mb);
+        for (const DrawSegment& seg : plan.segments) {
+            const bool own = seg.material != kSlotMaterial && item.range_materials &&
+                             seg.material < item.range_materials->size();
+            set_range(own ? &(*item.range_materials)[seg.material] : nullptr);
+            ctx->RSSetState(seg.state.cull ? rs_default : rs_nocull_.Get());
+            const bool blend = item.blend || seg.state.pass == DrawPass::Blend;
+            ctx->OMSetBlendState(blend ? blend_premultiplied_.Get() : nullptr, nullptr, 0xffffffff);
+            draw_segment(ctx, *mb, seg);
+            report.triangles += seg.count / 3;
+        }
+        ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+        set_range(nullptr);
+        if (has_translucent) {
+            ctx->RSSetState(plan.letters_cull ? rs_default : rs_nocull_.Get());
+            report.triangles += draw_translucent(ctx, item, count, params);
+        }
+        ctx->RSSetState(rs_default);
     }
 
     // 影のスライスを外す (次のフレームで書き込むため)
