@@ -420,3 +420,124 @@ TEST_CASE("スイープ: シーンデータに書いて読み戻せる・キー�
     CHECK(d->sweep.rail.size() == 1);
     CHECK(d->sweep.twist == 45.0f);
 }
+
+TEST_CASE("スイープ: 断面「円」は半径の円のパスと同じ形・描いた断面は使わない (M2-7)") {
+    const ProfilePath rail = {line({{0.0f, 0.0f}, {120.0f, 40.0f}, {240.0f, 0.0f}})};
+    SweepParams circle = params({rect(-5.0f, -5.0f, 5.0f, 5.0f)}, rail);  // 描いた断面 (四角) は使わない
+    circle.section_kind = SweepSectionKind::Circle;
+    circle.radius = 30.0f;
+    const text3d::TextMesh a = build_sweep_mesh(circle, 0.1f);
+    const text3d::TextMesh b = build_sweep_mesh(params(sweep_circle_section(30.0f), rail), 0.1f);
+    REQUIRE_FALSE(a.empty());
+    CHECK(a.triangle_count == b.triangle_count);
+    CHECK(a.bounds.max.z == doctest::Approx(30.0f).epsilon(1e-3));
+    CHECK(a.bounds.min.z == doctest::Approx(-30.0f).epsilon(1e-3));
+    // 初めの断面は半径 24 の円
+    const ProfilePath def = default_sweep_section();
+    const ProfilePath c24 = sweep_circle_section(24.0f);
+    REQUIRE(def.size() == c24.size());
+    CHECK(def[0].points.size() == c24[0].points.size());
+    CHECK(def[0].points[1].p.x == c24[0].points[1].p.x);
+}
+
+TEST_CASE("スイープ: 端を丸めるとカプセル (半球の頭・閉じた立体・切り口なし・外向きの法線) (M2-7)") {
+    SweepParams p = params({}, {line({{0.0f, 0.0f}, {200.0f, 0.0f}})});
+    p.section_kind = SweepSectionKind::Circle;
+    p.radius = 20.0f;
+    p.round_ends = true;
+    const text3d::TextMesh m = build_sweep_mesh(p, 0.1f);
+    const TriangleList t = tris(m);
+    REQUIRE_FALSE(t.empty());
+    text3d::test::check_triangle_winding(t);
+    CHECK(text3d::test::is_closed_manifold(t));
+    CHECK(count_group(t, text3d::FaceGroup::Side) == 0u);  // 平らな切り口は無い
+    CHECK(m.bounds.min.x == doctest::Approx(-20.0f).epsilon(1e-3));
+    CHECK(m.bounds.max.x == doctest::Approx(220.0f).epsilon(1e-3));
+    // 体積: 円柱 + 球 (折れ線にした分だけ少し小さい)
+    const double r = 20.0, expect = kPi * r * r * 200.0 + 4.0 / 3.0 * kPi * r * r * r;
+    CHECK(volume(t) == doctest::Approx(expect).epsilon(0.01));
+    for (const MeshVertex& v : t) {
+        CHECK(text3d::length(v.normal) == doctest::Approx(1.0f).epsilon(1e-3));
+        // 軸 (x 軸の 0〜200) の一番近い点から外を向く。頭は球の面の上 (半径 20)
+        const Vec3 axis{std::clamp(v.pos.x, 0.0f, 200.0f), 0.0f, 0.0f};
+        const Vec3 out = v.pos - axis;
+        CHECK(text3d::length(out) == doctest::Approx(20.0f).epsilon(0.01));
+        CHECK(text3d::dot(text3d::normalize(out), v.normal) > 0.99f);
+    }
+    // 範囲で切った所も丸める。ねじり・終わりの大きさがあっても閉じた立体
+    p.start = 20.0f;
+    p.end = 70.0f;
+    p.twist = 90.0f;
+    p.scale = 50.0f;
+    const TriangleList t2 = tris(build_sweep_mesh(p, 0.1f));
+    CHECK(text3d::test::is_closed_manifold(t2));
+    CHECK(count_group(t2, text3d::FaceGroup::Side) == 0u);
+}
+
+TEST_CASE("スイープ: 端を丸めるのは穴の無い閉じた断面だけ (穴・閉じた輪のレール・帯はそのまま) (M2-7)") {
+    const ProfilePath rail = {line({{0.0f, 0.0f}, {200.0f, 0.0f}})};
+    // 描いた閉じた断面 (四角): 四角を縮めた頭 (閉じた立体)
+    SweepParams sq = params({rect(-10.0f, -10.0f, 10.0f, 10.0f)}, rail);
+    sq.round_ends = true;
+    const TriangleList ts = tris(build_sweep_mesh(sq, 0.1f));
+    CHECK(text3d::test::is_closed_manifold(ts));
+    CHECK(count_group(ts, text3d::FaceGroup::Side) == 0u);
+    // 穴のある断面: 平らな切り口のまま
+    SweepParams ring = params({rect(-20.0f, -20.0f, 20.0f, 20.0f), rect(-10.0f, -10.0f, 10.0f, 10.0f)}, rail);
+    const text3d::TextMesh flat = build_sweep_mesh(ring, 0.1f);
+    ring.round_ends = true;
+    const text3d::TextMesh same = build_sweep_mesh(ring, 0.1f);
+    CHECK(same.triangle_count == flat.triangle_count);
+    CHECK(count_group(tris(same), text3d::FaceGroup::Side) > 0u);
+    // 閉じた輪のレールを一周: 端が無いので変わらない
+    SweepParams loop = params(sweep_circle_section(10.0f), {rect(-100.0f, -100.0f, 100.0f, 100.0f)});
+    const std::size_t n0 = build_sweep_mesh(loop, 0.1f).triangle_count;
+    loop.round_ends = true;
+    CHECK(build_sweep_mesh(loop, 0.1f).triangle_count == n0);
+    // 開いた断面 (帯): 変わらない
+    SweepParams band = params({line({{-30.0f, 0.0f}, {30.0f, 0.0f}})}, rail);
+    const std::size_t b0 = build_sweep_mesh(band, 0.1f).triangle_count;
+    band.round_ends = true;
+    CHECK(build_sweep_mesh(band, 0.1f).triangle_count == b0);
+}
+
+TEST_CASE("スイープ: 断面「円」・半径・端を丸めるの鍵・シーンデータ・キー (M2-7)") {
+    Scene scene;
+    const std::string id = add_sweep(scene);
+    Object& o = scene.objects.back();
+    CHECK(o.sweep.section_kind == SweepSectionKind::Path);
+    CHECK_FALSE(o.sweep.round_ends);
+    const std::string k0 = final_shape_key(o);
+    // 使わないときは書かない (前のデータと同じ)
+    std::string text = write_scene(scene);
+    CHECK(text.find("section_kind") == std::string::npos);
+    CHECK(text.find("round_ends") == std::string::npos);
+    o.sweep.radius = 50.0f;  // 描いた断面のときは半径は形に関係ない
+    CHECK(final_shape_key(o) == k0);
+    o.sweep.section_kind = SweepSectionKind::Circle;
+    const std::string k1 = final_shape_key(o);
+    CHECK(k1 != k0);
+    o.sweep.section[0].points[0].p.x += 5.0f;  // 円のときは描いた断面は形に関係ない
+    CHECK(final_shape_key(o) == k1);
+    o.sweep.radius = 40.0f;
+    CHECK(final_shape_key(o) != k1);
+    const std::string k2 = final_shape_key(o);
+    o.sweep.round_ends = true;
+    CHECK(final_shape_key(o) != k2);
+
+    text = write_scene(scene);
+    Scene back;
+    REQUIRE(parse_scene(text, back).ok);
+    const Object& r = back.objects.at(0);
+    CHECK(r.sweep.section_kind == SweepSectionKind::Circle);
+    CHECK(r.sweep.radius == 40.0f);
+    CHECK(r.sweep.round_ends);
+    CHECK(final_shape_key(r) == final_shape_key(o));
+
+    // 半径にキーを打てる (形を作り直す)
+    const PropertyInfo info = property_info(back, id + ".sweep.radius");
+    CHECK(info.dims == 1);
+    CHECK(info.affects_shape);
+    const std::vector<std::string> props = list_properties(back);
+    CHECK(std::find(props.begin(), props.end(), id + ".sweep.radius") != props.end());
+}

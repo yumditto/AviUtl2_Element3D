@@ -652,6 +652,50 @@ TestScene booleans() {
                 frame_of(s, 0.0, &look));
 }
 
+// 14. スイープの断面「円」と端を丸める (M2-7): 円の断面の S 字 (端は半球)・平らな切り口との比べ・
+//     範囲で切って先細りにした管の丸い頭・四角の断面の丸い頭
+TestScene sweep_round() {
+    Scene s = make_default_stage(base_settings());
+    const auto add = [&](Vec3 position, Vec3 rotation, MaterialPreset preset) -> Object& {
+        Object& o = object(s, add_sweep(s));
+        o.transform.position = position;
+        o.transform.rotation = rotation;
+        set_slot_material(s, o, kSlotFront, preset, {1.0f, 1.0f, 1.0f});
+        return o;
+    };
+    // 上の左: 円の断面 (半径 30) の S 字・端を丸める (カプセルの形)。上の右: 同じで平らな切り口 (クロム)
+    Object& rope = add({-300.0f, -170.0f, 0.0f}, {-25.0f, 0.0f, 0.0f}, MaterialPreset::Gold);
+    rope.sweep.section_kind = SweepSectionKind::Circle;
+    rope.sweep.radius = 30.0f;
+    rope.sweep.round_ends = true;
+    rope.transform.scale = {0.8f, 0.8f, 0.8f};
+    Object& cut = add({300.0f, -170.0f, 0.0f}, {-25.0f, 0.0f, 0.0f}, MaterialPreset::Gold);
+    cut.sweep.section_kind = SweepSectionKind::Circle;
+    cut.sweep.radius = 30.0f;
+    cut.transform.scale = {0.8f, 0.8f, 0.8f};
+    set_slot_material(s, cut, kSlotSide, MaterialPreset::Chrome, {1.0f, 1.0f, 1.0f});
+    // 下の左: 範囲で切って (15〜80%) 先細り (終わり 40%) にした管の丸い頭。斜め横から
+    Object& taper = add({-300.0f, 190.0f, 0.0f}, {-20.0f, 40.0f, 0.0f}, MaterialPreset::RedMetal);
+    taper.sweep.section_kind = SweepSectionKind::Circle;
+    taper.sweep.radius = 36.0f;
+    taper.sweep.start = 15.0f;
+    taper.sweep.end = 80.0f;
+    taper.sweep.scale = 40.0f;
+    taper.sweep.round_ends = true;
+    // 下の右: 四角の断面 (描いたパス) の丸い頭 (断面を縮めながら閉じる)
+    Object& bar = add({300.0f, 190.0f, 0.0f}, {-30.0f, -35.0f, 0.0f}, MaterialPreset::PinkGold);
+    PathContour sq;
+    sq.points = {pt(-28.0f, -28.0f), pt(28.0f, -28.0f), pt(28.0f, 28.0f), pt(-28.0f, 28.0f)};
+    bar.sweep.section = {sq};
+    PathContour straight;
+    straight.closed = false;
+    straight.points = {pt(-170.0f, 0.0f), pt(170.0f, 0.0f)};
+    bar.sweep.rail = {straight};
+    bar.sweep.round_ends = true;
+    return make("sweep_round", "スイープの断面「円」と端を丸める: 半球の頭の S 字・平らな切り口・先細りの丸い頭・四角の断面の丸い頭",
+                frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -669,6 +713,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(sweeps());
     v.push_back(deforms());
     v.push_back(booleans());
+    v.push_back(sweep_round());
     return v;
 }
 
