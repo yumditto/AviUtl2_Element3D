@@ -24,6 +24,8 @@ struct ExtrudeParams {
 
 // 1 文字分の押し出し結果。各頂点の face に面の種類 (前面/ベベル/側面/背面) が入る。
 // 色は付けない (白のまま)。描く直前に apply_face_colors() で付ける
+inline constexpr std::uint32_t kNoGlyphMaterial = 0xffffffffu;
+
 struct ExtrudedGlyph {
     TriangleList walls;  // 側面とベベル (視点によって奥行きの順が変わる面)
     TriangleList caps;   // 前面と背面 (平面)
@@ -33,6 +35,9 @@ struct ExtrudedGlyph {
     // 頂点を共有する形 (S4-8。読み込んだモデルだけ): 空でなければ walls は共有する頂点の並びで、三角形はこの番号 3 つずつ
     // (caps は空)。大きなモデルで頂点の数とメモリを約 1/3 にする。三角形を順に見るときは triangle_count・append_triangles で
     std::vector<std::uint32_t> indices;
+    // この塊の三角形の質感の番号 (3Dシーンの M1-2 で追加。読み込んだモデルのファイルの質感の順)。kNoGlyphMaterial なら
+    // 頂点の面の種類 (FaceId) で決める。描くときは質感ごとの範囲 (to_gpu_vertices の MaterialRange) にする
+    std::uint32_t material = kNoGlyphMaterial;
 
     bool empty() const { return walls.empty() && caps.empty(); }
 };

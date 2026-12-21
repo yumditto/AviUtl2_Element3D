@@ -13,6 +13,7 @@ add_library(text3d_core STATIC
   src/letter_material.cpp
   src/lighting.cpp
   src/material.cpp
+  src/material_draw.cpp
   src/math.cpp
   src/mesh.cpp
   src/outline.cpp

@@ -396,10 +396,7 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         mr.read("double_sided", m.double_sided);
         mr.read("depth", m.depth);
         if (const json::Value* ms = mr.get("materials")) {
-            for (const json::Value& id : ms->as_array()) {
-                if (static_cast<int>(m.materials.size()) >= kMaxModelMaterials) break;
-                m.materials.push_back(id.is_string() ? id.as_string() : std::string());
-            }
+            for (const json::Value& id : ms->as_array()) m.materials.push_back(id.is_string() ? id.as_string() : std::string());
         }
     }
     if (const json::Value* lv = r.get("light")) {

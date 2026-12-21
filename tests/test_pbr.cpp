@@ -245,3 +245,83 @@ TEST_CASE("クリスタル: 屈折率からの F0・屈折・透けて見える�
     CHECK(surface_coverage(preset_material(MaterialPreset::Gold), n, {0, 0, -1}) == 1.0f);
     CHECK(surface_coverage(preset_material(MaterialPreset::WhitePlastic), n, {0, 0, -1}) == 1.0f);
 }
+
+TEST_CASE("M1-2 質感: スペキュラーは非金属の F0 の倍率 (金属は変わらない)") {
+    PbrMaterial plastic = preset_material(MaterialPreset::WhitePlastic);
+    CHECK(dielectric_specular_f0(plastic) == doctest::Approx(0.04f));
+    plastic.specular = 0.5f;
+    CHECK(specular_f0(plastic).x == doctest::Approx(0.02f));
+    plastic.specular = 0.0f;
+    CHECK(specular_f0(plastic).x == doctest::Approx(0.0f));
+    plastic.specular = 100.0f;  // 1 で止める
+    CHECK(dielectric_specular_f0(plastic) == doctest::Approx(1.0f));
+    PbrMaterial gold = preset_material(MaterialPreset::Gold);
+    const Vec3 f0 = specular_f0(gold);
+    gold.specular = 0.2f;
+    CHECK(specular_f0(gold).x == doctest::Approx(f0.x));
+    // 映り込みが弱くなる (拡散の無い黒いプラスチックで比べる)
+    const EnvMips mips = prefilter_environment(make_studio_environment(64), 4, 16);
+    const LightingParams p;
+    PbrMaterial black = preset_material(MaterialPreset::BlackPlastic);
+    const Vec3 a = shade_surface(black, {0, 0, -1}, {0, 0, -1}, mips, p);
+    black.specular = 0.25f;
+    const Vec3 b = shade_surface(black, {0, 0, -1}, {0, 0, -1}, mips, p);
+    CHECK(luminance(b) < luminance(a));
+}
+
+TEST_CASE("M1-2 質感: 透明の扱い (不透明は不透明度を使わない・切り抜き・半透明)") {
+    PbrMaterial m = preset_material(MaterialPreset::WhitePlastic);
+    m.opacity = 0.3f;
+    CHECK(material_alpha(m) == 1.0f);  // 不透明 (glTF の OPAQUE と同じ)
+    CHECK_FALSE(is_translucent(m));
+    m.alpha_mode = AlphaMode::Mask;
+    CHECK(material_alpha(m) == 0.0f);  // 0.3 < しきい値 0.5
+    m.alpha_cutoff = 0.25f;
+    CHECK(material_alpha(m) == 1.0f);
+    CHECK_FALSE(is_translucent(m));
+    m.alpha_mode = AlphaMode::Blend;
+    CHECK(material_alpha(m) == doctest::Approx(0.3f));
+    CHECK(is_translucent(m));
+    m.opacity = 1.0f;
+    CHECK_FALSE(is_translucent(m));  // 半透明でも不透明度 1 なら不透明として描く
+    // 乗算済み: 色もαも不透明度倍
+    const EnvMips mips = prefilter_environment(make_studio_environment(64), 4, 16);
+    const LightingParams p;
+    const Vec3 n{0, 0, -1};
+    const Vec3 full = shade_surface(m, n, {0, 0, -1}, mips, p);
+    m.opacity = 0.5f;
+    const Vec3 half = shade_surface(m, n, {0, 0, -1}, mips, p);
+    CHECK(half.x == doctest::Approx(full.x * 0.5f));
+    CHECK(surface_coverage(m, n, {0, 0, -1}) == doctest::Approx(0.5f));
+    // 既定 (版 4 までの質感) は変わらない
+    const PbrMaterial gold = preset_material(MaterialPreset::Gold);
+    CHECK(gold.alpha_mode == AlphaMode::Opaque);
+    CHECK(gold.opacity == 1.0f);
+    CHECK(gold.specular == 1.0f);
+    CHECK(gold.refraction == 1.0f);
+    CHECK_FALSE(gold.double_sided);
+}
+
+TEST_CASE("M1-2 質感: 屈折の強さ 0 はまっすぐ透ける (斜めの面でも透けて見える)") {
+    PbrMaterial crystal = preset_material(MaterialPreset::Crystal);
+    const Vec3 tilted = normalize(Vec3{2, 0, -1});
+    const TransmissionTerms bent = transmission_terms(crystal, tilted, {0, 0, -1});
+    crystal.refraction = 0.0f;
+    const TransmissionTerms straight = transmission_terms(crystal, tilted, {0, 0, -1});
+    CHECK(straight.coverage < bent.coverage);
+    // 屈折の強さ 1 は今までと同じ
+    crystal.refraction = 1.0f;
+    CHECK(transmission_terms(crystal, tilted, {0, 0, -1}).coverage == bent.coverage);
+    // 映り込む環境は曲がらない向き (一様でない環境で、正面と同じ景色になるかで見る)
+    const EnvMips mips = prefilter_environment(make_studio_environment(64), 4, 16);
+    LightingParams p;
+    p.key_light = 0.0f;
+    PbrMaterial a = preset_material(MaterialPreset::Crystal);
+    a.see_through = 0.0f;
+    a.dispersion = 0.0f;
+    PbrMaterial b = a;
+    b.refraction = 0.0f;
+    const Vec3 ca = shade_surface(a, tilted, {0, 0, -1}, mips, p);
+    const Vec3 cb = shade_surface(b, tilted, {0, 0, -1}, mips, p);
+    CHECK(std::abs(luminance(ca) - luminance(cb)) > 1e-4f);
+}

@@ -158,10 +158,6 @@ ModelFile parse_svg(std::string_view text) {
     if (text.find("<text") != std::string_view::npos) add_note(file, "SVG の文字 (text) は読みません。アウトライン化してから保存してください");
     if (gradient) add_note(file, "グラデーションは平均の色 1 つで読みます");
     if (dashed) add_note(file, "破線は実線で読みます");
-    if (file.materials.size() > static_cast<std::size_t>(kMaxModelMaterials)) {
-        add_note(file, "色が " + std::to_string(kMaxModelMaterials) + " 個より多いので、それより後の色は " +
-                           std::to_string(kMaxModelMaterials) + " 個目の質感で描きます");
-    }
     if (file.svg.empty()) file.error = "塗りか線のある図形がありません";
     if (file.materials.empty()) file.materials.push_back({});
     return file;
@@ -275,12 +271,11 @@ void build_svg_mesh(const ModelFile& file, const Object& object, bool draft, flo
         if (!cover.empty()) regions[k] = Difference(own, cover, FillRule::NonZero, kClipperPrecision);
         cover = cover.empty() ? own : Union(cover, own, FillRule::NonZero, kClipperPrecision);
     }
-    // 色 (質感の枠) ごとにまとめる
-    std::map<int, PathsD> by_slot;
+    // 色 (質感) ごとにまとめる
+    std::map<std::uint32_t, PathsD> by_slot;
     for (std::size_t i = 0; i < n; ++i) {
         if (regions[i].empty()) continue;
-        const int slot = static_cast<int>(std::min<std::uint32_t>(file.svg[i].material, kMaxModelMaterials - 1));
-        PathsD& dst = by_slot[slot];
+        PathsD& dst = by_slot[file.svg[i].material];
         dst.insert(dst.end(), regions[i].begin(), regions[i].end());
     }
 
@@ -314,7 +309,8 @@ void build_svg_mesh(const ModelFile& file, const Object& object, bool draft, flo
         const text3d::FlatShape shape = text3d::tessellate(outline);
         if (shape.empty()) continue;
         text3d::ExtrudedGlyph g = text3d::extrude(shape, ep);
-        const text3d::FaceId face = model_material_face(slot);
+        g.material = slot;  // 質感の番号 (上限なし)。頂点の面は 36 個目まで
+        const text3d::FaceId face = model_material_face(static_cast<int>(std::min<std::uint32_t>(slot, kMaxModelMaterials - 1)));
         for (text3d::TriangleList* list : {&g.walls, &g.caps}) {
             for (text3d::MeshVertex& v : *list) v.face = face;
         }

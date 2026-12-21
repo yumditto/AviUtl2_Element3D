@@ -6,8 +6,9 @@
 //   (x 軸まわりの 180 度の回転。左右は反転しない)。頂点の順はシーンの規約 (表から見て時計回り) にそろえる。
 // - glTF のノードの親子・変形は 1 つの形に焼き込む (読み込み後に一覧でばらばらにはしない)。
 //   スキン・モーフ・アニメーション・Draco などの圧縮は読まない (静止した形だけ。読まなかったものは notes に書く)。
-// - 質感はファイルの順に並べ、エディタがシーンの質感 (一覧) に読み替える (add_model)。描画の質感の枠は
-//   文字 + 縁取り 8 本 × 4 面 = 36 なので、37 個目以降の質感は 36 個目と同じにする。
+// - 質感はファイルの順に並べ、エディタがシーンの質感 (一覧) に読み替える (add_model)。数の上限は無い (M1-2)。
+//   形の塊 (ExtrudedGlyph) に質感の番号を付け、描くときは質感ごとの範囲で描く。頂点の面の種類 (model_material_face) は
+//   36 個目まで (それより後は 36 個目の面。くり抜き・合体に入れたときは塊が 1 つになるので、37 個目以降は 36 個目で描く)。
 // - SVG は塗り・線を色ごとの平らな形にし、文字と同じ部品で押し出す (奥行き・ベベル)。後から描く図形が上に来るよう、
 //   重なった所は前に描いた図形から切り取る (同じ奥行きの面が重なってちらつかないように)。
 // - テクスチャ (画像) はまだ描かない。glTF・OBJ の画像の名前と UV は読んで持っておく (後の段で使う)。
@@ -31,9 +32,10 @@ enum class ModelFormat : std::uint8_t { Unknown, Gltf, Obj, Svg };
 ModelFormat model_format_of(std::string_view path);
 const char* model_format_label(ModelFormat format);
 
-// 描画の質感の枠の数 (text3d::MeshMaterials の文字 + 縁取り 8 本 × 前面・ベベル・側面・背面)
+// 頂点の面の種類で表せる質感の数 (text3d::MeshMaterials の文字 + 縁取り 8 本 × 前面・ベベル・側面・背面)。
+// M1-2 からは質感の数の上限ではない (それより後の質感は塊の番号 ExtrudedGlyph::material で描く)
 inline constexpr int kMaxModelMaterials = (text3d::kMaxBorderLayers + 1) * 4;
-// モデルの質感の番号 (0〜35) → 頂点の面の番号 (layer = 番号 / 4、面 = 番号 % 4 の前面・ベベル・側面・背面)
+// モデルの質感の番号 (0〜35。それより後は 35) → 頂点の面の番号 (layer = 番号 / 4、面 = 番号 % 4 の前面・ベベル・側面・背面)
 text3d::FaceId model_material_face(int index);
 // 面の番号 → 質感の番号 (model_material_face の逆)
 int model_material_index(text3d::FaceId face);
@@ -133,7 +135,7 @@ float model_draw_scale(const Object& object);
 text3d::Bounds model_draw_bounds(const Object& object, const text3d::Bounds& mesh_bounds);
 
 // モデルの形を作る (オブジェクトの model の値で両面・SVG の大きさ・奥行き・ベベルを決める)。
-// 質感の番号は頂点の面 (model_material_face) に入れる。draft: SVG を粗い形で作る (ドラッグ中)
+// 質感の番号は塊 (ExtrudedGlyph::material) と頂点の面 (model_material_face。36 個目まで) に入れる。draft: SVG を粗い形で作る (ドラッグ中)
 text3d::TextMesh build_model_mesh(const ModelFile& file, const Object& object, bool draft = false);
 // ファイルが無い・読めないときの代わりの箱 (大きさを合わせるなら「大きさ」、でなければ 200 の立方体。
 // model_draw_scale を掛けたときにこの大きさになる)

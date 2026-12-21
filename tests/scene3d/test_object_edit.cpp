@@ -235,3 +235,37 @@ TEST_CASE("描く順: 不透明なものが先、透けるもの (クリスタ�
     CHECK(order2[2] == 1);
     CHECK(order2[3] == 2);
 }
+
+TEST_CASE("描く順: 半透明 (不透明度 < 1) の質感も透けるものとして後に奥から (M1-2)") {
+    Scene s = make_default_stage(Settings{});
+    add_shape(s, BasicShapeKind::Box);  // 0: 半透明 (手前)
+    add_shape(s, BasicShapeKind::Box);  // 1: 金
+    s.objects[0].transform.position = {0.0f, 0.0f, -200.0f};
+    Material* m = nullptr;
+    for (Material& x : s.materials) {
+        if (x.id == s.objects[0].materials.front) m = &x;
+    }
+    REQUIRE(m);
+    m->opacity = 0.5f;
+    // 不透明のままなら不透明度は使わない
+    CHECK_FALSE(has_translucent(frame_objects(s)[0]));
+    m->alpha_mode = AlphaMode::Blend;
+    const std::vector<FrameObject> objects = frame_objects(s);
+    CHECK(has_translucent(objects[0]));
+    CHECK_FALSE(has_see_through(objects[0].materials));  // クリスタルの透けて見える割合とは別
+    CHECK(objects[0].materials.text.front.alpha_mode == text3d::AlphaMode::Blend);
+    CHECK(objects[0].materials.text.front.opacity == doctest::Approx(0.5f));
+    const FrameCamera cam = make_frame_camera(active_camera(s), 960.0f, 540.0f, 540.0f);
+    const std::vector<std::size_t> order = draw_order(objects, std::vector<text3d::Vec3>(2), cam);
+    CHECK(order == std::vector<std::size_t>{1, 0});
+    // 描く値は新しい項目を写す (スペキュラー・屈折の強さ・両面・しきい値)
+    m->specular = 0.3f;
+    m->refraction = 0.2f;
+    m->double_sided = true;
+    m->alpha_cutoff = 0.7f;
+    const text3d::PbrMaterial p = resolve_material(*m);
+    CHECK(p.specular == doctest::Approx(0.3f));
+    CHECK(p.refraction == doctest::Approx(0.2f));
+    CHECK(p.double_sided);
+    CHECK(p.alpha_cutoff == doctest::Approx(0.7f));
+}

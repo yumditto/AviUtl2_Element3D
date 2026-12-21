@@ -13,6 +13,10 @@
 
 namespace text3d {
 
+// 透明の扱い (3Dシーンの M1-2 で追加)。不透明 / 切り抜き (opacity が alpha_cutoff 未満なら描かない) / 半透明 (opacity で混ぜる)。
+// glTF の alphaMode と同じ意味 (不透明では opacity を使わない)
+enum class AlphaMode : std::uint8_t { Opaque, Mask, Blend };
+
 struct PbrMaterial {
     Vec3 base_color{1.0f, 1.0f, 1.0f};  // 金属では反射の色、非金属では拡散色 (リニア)
     float metallic = 1.0f;              // 0 = 非金属 (プラスチックなど), 1 = 金属
@@ -28,6 +32,13 @@ struct PbrMaterial {
     // ---- 虹色の映り込み (薄膜干渉。表面に薄い透明な膜があるときの、見る角度で変わる色) ----
     float iridescence = 0.0f;       // 0 = なし, 1 = 映り込みの色を膜の色にする
     float film_thickness = 400.0f;  // 膜の厚さ (nm)。厚さと見る角度で色が決まる
+    // ---- 3Dシーンの質感 (M1-2 で追加。既定値なら 3Dtext と同じ見た目) ----
+    float opacity = 1.0f;     // 不透明度 (0〜1)。alpha_mode が Blend なら色とαに掛け、Mask なら alpha_cutoff と比べる
+    float specular = 1.0f;    // スペキュラー: 非金属の F0 の倍率 (KHR_materials_specular。1 = 屈折率どおり)
+    float refraction = 1.0f;  // 屈折の強さ (0〜1。0 = 曲がらずまっすぐ透ける、1 = 屈折率どおり)
+    AlphaMode alpha_mode = AlphaMode::Opaque;
+    float alpha_cutoff = 0.5f;  // 切り抜きのしきい値
+    bool double_sided = false;  // 両面 (裏面カリングなし。裏から見た面は法線を返して照らす)
 };
 
 // 薄膜干渉の反射の色 (cos_i = 法線と視線の cos)。膜 (屈折率 kFilmIor) の表と、下の面 (振幅反射率 kFilmBaseAmplitude) で
@@ -40,17 +51,23 @@ Vec3 thin_film_reflectance(float cos_i, float thickness_nm, Vec3 base_f0);
 // m.iridescence に応じて F0 を膜の色へ近づける (shade_surface が使う)
 Vec3 iridescent_f0(const PbrMaterial& m, float n_dot_v);
 
-// 正面から見たときの反射率 F0。非金属は屈折率から (1.5 で 4%)、金属は base_color
+// 正面から見たときの反射率 F0。非金属は屈折率から (1.5 で 4%) にスペキュラーを掛けたもの、金属は base_color
 Vec3 specular_f0(const PbrMaterial& m);
 // 屈折率 ior の非金属の F0
 float dielectric_f0(float ior);
+// 質感の非金属の F0 = dielectric_f0(ior) × specular (1 まで)
+float dielectric_specular_f0(const PbrMaterial& m);
+// 透明の扱いで決まる出力のαの倍率 (不透明 1、切り抜き 0 か 1、半透明 opacity)。shade_surface・surface_coverage が掛ける
+float material_alpha(const PbrMaterial& m);
+// 後ろが透けて見える質感 (クリスタルなどの透けて見える割合、または半透明で opacity < 1)。不透明なものの後に奥から描く
+bool is_translucent(const PbrMaterial& m);
 // 拡散の色。金属と、透ける (transmission) 分は拡散しないので 0
 Vec3 diffuse_color(const PbrMaterial& m);
 // 表面から中へ屈折する向き (v は表面から視点へ、n は外向き。どちらも単位ベクトル)。
 // eta = 1 / 屈折率。全反射は外から入るときには起きない
 Vec3 refract_into(Vec3 v, Vec3 n, float eta);
 // クリスタルの、中を通る光の分け方。n・v は単位ベクトル (n は視点側へ向けたもの)
-//   bend: 屈折で曲がる大きさ (中へ屈折した向きと視線の差の長さ)。大きく曲がる面 (ベベルなど) ほど
+//   bend: 屈折で曲がる大きさ (中へ屈折した向きと視線の差の長さ × 屈折の強さ)。大きく曲がる面 (ベベルなど) ほど
 //         後ろの映像はまっすぐ見えないので、透けて見える割合を減らす
 //         (bend が kCrystalBendStart〜kCrystalBendFull で 1 → 0 へ滑らかに)
 //   env_weight: 屈折した向きの環境を足す重み、coverage: 出力のα (覆う割合。透けない材質は 1)
@@ -61,7 +78,10 @@ struct TransmissionTerms {
 inline constexpr float kCrystalBendStart = 0.12f;
 inline constexpr float kCrystalBendFull = 0.35f;
 TransmissionTerms transmission_terms(const PbrMaterial& m, Vec3 n, Vec3 v);
-inline float surface_coverage(const PbrMaterial& m, Vec3 n, Vec3 v) { return transmission_terms(m, n, v).coverage; }
+// 出力のα (透けて見える分と透明の扱い material_alpha の両方)
+inline float surface_coverage(const PbrMaterial& m, Vec3 n, Vec3 v) {
+    return transmission_terms(m, n, v).coverage * material_alpha(m);
+}
 
 // 質感のプリセット。値は代表的な実測値 (金属の F0) をもとにした目安
 enum class MaterialPreset : std::uint8_t {

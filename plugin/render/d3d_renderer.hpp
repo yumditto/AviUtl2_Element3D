@@ -30,6 +30,7 @@
 #include "text3d/surface_pattern.hpp"
 #include "text3d/gradient.hpp"
 #include "text3d/letter_material.hpp"
+#include "text3d/material_draw.hpp"
 #include "text3d/iridescence.hpp"
 #include "text3d/text_glow.hpp"
 #include "text3d/ambient_occlusion.hpp"
@@ -81,6 +82,9 @@ GpuVertices to_gpu_vertices(const TextMesh& mesh);
 // 頂点を共有する形 (読み込んだモデル、ExtrudedGlyph::indices) があれば、頂点は共有したまま直し、indices に三角形の番号
 // (3 つずつ) を入れる (S4-8。大きなモデルで頂点のメモリが約 1/3)。無ければ indices は空で、上と同じ 3 頂点ずつの並び
 GpuVertices to_gpu_vertices(const TextMesh& mesh, std::vector<std::uint32_t>& indices);
+// 上と同じに直し、塊に質感の番号がある形 (読み込んだモデル) は質感の範囲 (core の material_ranges。番号があれば番号の位置) も返す。
+// 無ければ ranges は空 (頂点の面の枠で質感を決める)
+GpuVertices to_gpu_vertices(const TextMesh& mesh, std::vector<std::uint32_t>& indices, std::vector<MaterialRange>& ranges);
 
 // シェーダのコンパイルを裏のスレッドで始める (プロセスで 1 回。起動時に呼ぶと最初の描画で待たない)
 void warm_up_shaders();
@@ -121,9 +125,14 @@ struct DrawItem {
     const std::vector<TranslucentRange>* translucent = nullptr;
     // このメッシュの質感。null なら FrameParams::materials (3Dシーンで追加: オブジェクトごとに質感が違うため)
     const MeshMaterials* materials = nullptr;
+    // 質感の範囲 (M1-2。読み込んだモデル: to_gpu_vertices が返したもの。vertices と同じ version)。null か空なら頂点の面の枠
+    // (materials) で質感を決める。範囲の質感の値は range_materials[MaterialRange::material] (36 個目までは materials の枠と同じ値)
+    const std::vector<MaterialRange>* ranges = nullptr;
+    const std::vector<PbrMaterial>* range_materials = nullptr;
     // 文字の質感の効果 (FrameParams のシャイン・模様・グラデーションなど) を当てるか。基本図形は false (S4-2)
     bool text_effects = true;
-    // 後ろに重ねて描く (乗算済みαで混ぜる)。後ろが透けて見える質感のもの。不透明なものの後に奥から並べること (S4-2)
+    // 後ろに重ねて描く (乗算済みαで混ぜる)。後ろが透けて見える質感のもの。不透明なものの後に奥から並べること (S4-2)。
+    // 半透明 (AlphaMode::Blend) の質感の範囲は、これに関わらず不透明の範囲の後に乗算済みαで重ねる (M1-2)
     bool blend = false;
     // ライトの影 (S4-6)。shadow_slices: 影を落とすスライスのビット (FrameParams::shadow_slices の番号。0 なら影を落とさない)。
     // receive_shadows: 影を受ける。shadow_only: 自分は見えず、受けた影の濃さだけをαで出す (影だけの床)
@@ -281,14 +290,33 @@ private:
         UINT count = 0;
         Microsoft::WRL::ComPtr<ID3D11Buffer> ib;  // 三角形の番号 (DrawItem::indices があるときだけ)
         UINT index_count = 0;
+        // 三角形を面の枠の順に並べた番号 (M1-2。枠ごとに描き方が違うときだけ作る。先頭から slot_limit 要素まで)
+        bool slot_ready = false;
+        UINT slot_limit = 0;
+        Microsoft::WRL::ComPtr<ID3D11Buffer> slot_ib;
+        std::array<std::uint32_t, kMeshMaterialSlots + 1> slot_start{};
+        std::uint64_t slot_present = 0;
+    };
+    // 1 つの DrawItem の描く範囲 (M1-2)。limit: 不透明に描く要素の数 (半透明の文字の前まで)
+    struct ItemPlan {
+        std::vector<DrawSegment> segments;  // 描く順 (見えない範囲は無い)
+        bool any_hidden = false;            // 見えない範囲があった (影も範囲ごとに描く)
+        bool letters_cull = true;           // 半透明の文字を裏面カリングで描く (両面の質感があれば false)
+        UINT limit = 0;
     };
 
     bool ensure_device(ID3D11Device* device, RenderReport& report);
     bool ensure_targets(UINT width, UINT height, int msaa, RenderReport& report);
     // 頂点バッファ (と番号のバッファ) を用意する。作れなければ null
-    const MeshBuffer* vertex_buffer(const DrawItem& item, RenderReport& report);
+    MeshBuffer* vertex_buffer(const DrawItem& item, RenderReport& report);
+    void bind_mesh(ID3D11DeviceContext* ctx, const MeshBuffer& mb);
     // 用意したバッファを入力に置いて描く (番号があれば DrawIndexed)。描いた頂点 (番号) の数
     UINT draw_mesh(ID3D11DeviceContext* ctx, const MeshBuffer& mb, UINT count_limit);
+    // 描く範囲を決める (面の枠の描き方が違えば、枠の順の番号を作る)
+    ItemPlan plan_item(const DrawItem& item, MeshBuffer& mb, const FrameParams& params);
+    bool ensure_slot_order(const DrawItem& item, MeshBuffer& mb, UINT limit);
+    // 範囲 1 つを描く (入力のバッファは置いてあること)。sorted なら枠の順の番号で
+    void draw_segment(ID3D11DeviceContext* ctx, const MeshBuffer& mb, const DrawSegment& seg);
     bool ensure_environment(const EnvMips& env, RenderReport& report);
     struct BloomLevel {
         Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;
@@ -361,8 +389,9 @@ private:
     bool draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, const std::vector<DrawItem>& items,
                     const FrameParams& params, RenderReport& report);
     bool ensure_shadow_maps(int resolution, int count, RenderReport& report);
-    void draw_shadow_maps(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items, const FrameParams& params,
-                          RenderReport& report);
+    void draw_shadow_maps(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items,
+                          const std::vector<MeshBuffer*>& buffers, const std::vector<ItemPlan>& plans,
+                          const FrameParams& params, RenderReport& report);
 
     Microsoft::WRL::ComPtr<ID3D11Device> device_;
     Microsoft::WRL::ComPtr<ID3DDeviceContextState> state_;  // Swap 用の自前の状態
@@ -372,6 +401,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11VertexShader> post_vs_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> post_ps_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> scene_cb_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> range_cb_;  // b2: 範囲ごとの質感 (M1-2)
     Microsoft::WRL::ComPtr<ID3D11Buffer> post_cb_;
     Microsoft::WRL::ComPtr<ID3D11RasterizerState> rs_cull_;
     Microsoft::WRL::ComPtr<ID3D11RasterizerState> rs_nocull_;

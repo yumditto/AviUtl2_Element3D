@@ -188,6 +188,13 @@ text3d::PbrMaterial resolve_material(const Material& m) {
     p.see_through = m.see_through;
     p.iridescence = m.iridescence;
     p.film_thickness = m.film_thickness;
+    // M1-2: 透明の扱い・両面・スペキュラー・屈折の強さ
+    p.opacity = m.opacity;
+    p.specular = m.specular;
+    p.refraction = m.refraction;
+    p.alpha_mode = m.alpha_mode;
+    p.alpha_cutoff = m.alpha_cutoff;
+    p.double_sided = m.double_sided;
     return p;
 }
 

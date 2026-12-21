@@ -66,10 +66,12 @@ Vec3 shade_surface(const PbrMaterial& m, Vec3 n_in, Vec3 v_in, const EnvMips& en
         const float disp = std::isfinite(m.dispersion) ? std::clamp(m.dispersion, 0.0f, 0.5f) : 0.0f;
         // 透けて見える分は環境を足さず、出力のαを下げて後ろの映像を見せる (transmission_terms)
         const float w = transmission_terms(m, n, v).env_weight;
+        // 屈折の強さ (0 = まっすぐ透ける)
+        const float bend = kRefractionBoost * (std::isfinite(m.refraction) ? std::clamp(m.refraction, 0.0f, 1.0f) : 1.0f);
         auto through = [&](float channel_ior) {
             // 曲がりを kRefractionBoost 倍に強調する (面ごとに違う所の景色が映り、角がきらめいて見える)
             const Vec3 t0 = refract_into(v, n, 1.0f / std::max(channel_ior, 1.0f));
-            const Vec3 t = normalize(-v + (t0 + v) * kRefractionBoost);
+            const Vec3 t = normalize(-v + (t0 + v) * bend);
             return env.sample(rotate_environment_direction(t, p.env_rotation_deg), rough) * p.env_intensity;
         };
         Vec3 seen;
@@ -82,7 +84,8 @@ Vec3 shade_surface(const PbrMaterial& m, Vec3 n_in, Vec3 v_in, const EnvMips& en
     }
     // 発光 (光を受けなくても見える明るさ)
     color = color + m.emission;
-    return color * p.exposure;
+    // 透明の扱い (半透明は乗算済みαなので色にも掛ける。αは surface_coverage)
+    return color * (p.exposure * material_alpha(m));
 }
 
 }  // namespace text3d

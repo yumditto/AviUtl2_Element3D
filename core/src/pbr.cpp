@@ -21,9 +21,28 @@ float dielectric_f0(float ior) {
     return r * r;
 }
 
+float dielectric_specular_f0(const PbrMaterial& m) {
+    const float s = std::isfinite(m.specular) ? std::max(m.specular, 0.0f) : 1.0f;
+    return std::min(dielectric_f0(m.ior) * s, 1.0f);
+}
+
 Vec3 specular_f0(const PbrMaterial& m) {
-    const float d = dielectric_f0(m.ior);
+    const float d = dielectric_specular_f0(m);
     return lerp(Vec3{d, d, d}, m.base_color, clamp01(m.metallic));
+}
+
+float material_alpha(const PbrMaterial& m) {
+    const float o = std::isfinite(m.opacity) ? clamp01(m.opacity) : 1.0f;
+    switch (m.alpha_mode) {
+        case AlphaMode::Mask: return o >= (std::isfinite(m.alpha_cutoff) ? m.alpha_cutoff : 0.5f) ? 1.0f : 0.0f;
+        case AlphaMode::Blend: return o;
+        default: return 1.0f;
+    }
+}
+
+bool is_translucent(const PbrMaterial& m) {
+    if (m.transmission > 0.0f && m.see_through > 0.0f && m.metallic < 1.0f) return true;
+    return m.alpha_mode == AlphaMode::Blend && material_alpha(m) < 1.0f;
 }
 
 Vec3 thin_film_reflectance(float cos_i, float thickness_nm, Vec3 base_f0) {
@@ -73,11 +92,12 @@ TransmissionTerms transmission_terms(const PbrMaterial& m, Vec3 n, Vec3 v) {
     const float trans = clamp01(m.transmission) * (1.0f - clamp01(m.metallic));
     if (trans <= 0.0f) return out;
     const float ior = std::isfinite(m.ior) ? std::clamp(m.ior, 1.0f, 4.0f) : 1.5f;
-    const float f0 = dielectric_f0(ior);
+    const float f0 = dielectric_specular_f0(m);
     const float n_dot_v = std::clamp(dot(n, v), 0.0f, 1.0f);
     const float fresnel = f0 + (1.0f - f0) * std::pow(1.0f - n_dot_v, 5.0f);
     const Vec3 t = refract_into(v, n, 1.0f / ior);
-    const float bend = length(t + v);
+    const float refraction = std::isfinite(m.refraction) ? clamp01(m.refraction) : 1.0f;
+    const float bend = length(t + v) * refraction;
     const float b = clamp01((bend - kCrystalBendStart) / (kCrystalBendFull - kCrystalBendStart));
     const float see = clamp01(m.see_through) * (1.0f - b * b * (3.0f - 2.0f * b));
     const float pass = trans * (1.0f - fresnel);

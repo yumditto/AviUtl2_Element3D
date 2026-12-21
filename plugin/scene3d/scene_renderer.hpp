@@ -56,6 +56,7 @@ private:
     struct GpuMesh {
         text3d::win::GpuVertices vertices;
         std::vector<std::uint32_t> indices;  // 頂点を共有する形 (読み込んだモデル) の三角形の番号。空なら 3 頂点ずつ
+        std::vector<text3d::MaterialRange> ranges;  // 質感の範囲 (読み込んだモデル。M1-2)。空なら頂点の面の枠で質感を決める
         std::uint64_t last_used = 0;
     };
     void evict(std::uint64_t keep_tick);
