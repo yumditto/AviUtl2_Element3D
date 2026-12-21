@@ -1,8 +1,10 @@
 #pragma once
 // 3Dシーン core: エディタの一覧の操作 (図形を足す・複製・コピー・貼り付け・消す) (S4-2)
 //
-// 図形は自分専用の質感を 1 つ持つ (足す・複製・貼り付けのときに質感も作る)。一覧で質感を変えても、ほかの図形は変わらない。
+// 図形を足すと金の質感を 1 つ作って付ける。複製は質感を共有する (M1-1。別にするのは枠の「単独にする」、material_edit.hpp)。
+// 質感は自動では消さない (使われなくなった質感は一覧の「未使用」に残る)。
 // コピーはシーンデータと同じ JSON (1 行) で、オブジェクト・その質感・そのキーだけを入れる (別の 3Dシーンにも貼れる)。
+// 貼り付けは質感も新しい id で作る (別のシーンから貼っても同じに見えるように)。
 #include <optional>
 #include <span>
 #include <string>
@@ -38,26 +40,32 @@ std::string add_sweep(Scene& scene);
 // 押し出しの質感の枠 (S6-1): 0 = 前面、1 = ベベル、2 = 側面、3 = 背面、4 + i = 縁取り i。
 // 空の id は「前面と同じ」(背面は側面と同じ。frame.cpp の object_materials)
 inline constexpr int kSlotFront = 0, kSlotBevel = 1, kSlotSide = 2, kSlotBack = 3, kSlotBorder = 4;
-// 回転体 (S6-3)・スイープ (S6-4) は 0 = 表、2 = 切り口、3 = 裏 (空ならどちらも表と同じ)
+// 回転体 (S6-3)・スイープ (S6-4) は 0 = 表、2 = 切り口、3 = 裏 (空ならどちらも表と同じ)。
+// モデル (M1-1) は kSlotModel + i = ファイルの i 番目の質感
+inline constexpr int kSlotModel = 64;
+static_assert(kSlotBorder + text3d::kMaxBorderLayers <= kSlotModel);
 std::string* material_slot(Object& object, int slot);
 // 枠の名前 (前面・ベベル・側面・背面 / 回転体・スイープは 表・切り口・裏)。縁取りは空
 const char* material_slot_label(const Object& object, int slot);
-// 枠の質感を変える。preset が無ければ「前面と同じ」に戻す (その枠だけが使っていた質感は消す。前面はいつも持つ)。
-// 枠に自分の質感が無ければ作る (名前は「オブジェクトの名前 + 枠の名前」)。色はカラーメタルのときだけ使う (リニア)
+// 枠の質感をプリセットにする。preset が無ければ「前面と同じ」に戻す (前の質感は消さない。前面は戻さない)。
+// 枠の質感をこの枠だけが使っていればその質感の値を変え、ほかの枠・物と共有していれば (または無ければ)、
+// そのプリセットの新しい質感を作ってこの枠に付ける (名前は「オブジェクトの名前 + 枠の名前」。ほかの物の見た目は変えない)。
+// 色はカラーメタルのときだけ使う (リニア)
 void set_slot_material(Scene& scene, Object& object, int slot, std::optional<text3d::MaterialPreset> preset, Vec3 color);
 
 // ダイアログの文字 (_text) をシーンに追加する (先頭に)。もうあれば何もしない (false)
 bool add_dialog_text(Scene& scene);
 
-// 図形・押し出し・回転体・スイープの前面 (表) の質感 (そのオブジェクト専用。無ければ作る)。それ以外は null
+// 図形・押し出し・回転体・スイープの前面 (表) の質感 (無ければ作る。複製した物と共有していることがある)。それ以外は null
 Material* shape_material(Scene& scene, Object& object);
-// 図形の質感の種類を変える (色はカラーメタルのときだけ使う。sRGB ではなくリニア)
+// 図形の質感の種類を変える (色はカラーメタルのときだけ使う。sRGB ではなくリニア)。set_slot_material の前面と同じ
 void set_shape_material(Scene& scene, Object& object, text3d::MaterialPreset preset, Vec3 color);
 
-// オブジェクトを複製して元のすぐ後ろに置く (質感とキーも。子孫 (グループの中身) も一緒に)。ダイアログの文字 (_text) は複製できない (空を返す)
+// オブジェクトを複製して元のすぐ後ろに置く (キーも。子孫 (グループの中身) も一緒に)。質感は元と共有する (M1-1)。
+// ダイアログの文字 (_text) は複製できない (空を返す)
 std::string duplicate_object(Scene& scene, std::string_view id);
 
-// オブジェクトを消す (キー・コントロールの結び付けも)。使う物が無くなった質感 (とそのキー) も消す。
+// オブジェクトを消す (キー・コントロールの結び付けも)。質感は消さない (使う物が無くなれば一覧の「未使用」に残る。M1-1)。
 // ダイアログの文字 (_text) も消せる (描かなくなる。add_dialog_text で戻せる)
 bool delete_object(Scene& scene, std::string_view id);
 

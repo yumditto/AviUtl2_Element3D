@@ -160,6 +160,18 @@ struct Material {
 - `text3d::PbrMaterial` に `opacity` `specular` `refraction` `thickness` `emission_strength` などを足し、`resolve_material` が全部写す。`shade_surface` (core) と `scene.hlsl` を同じ式に保つ。
 - オブジェクトの質感は「縁・面の枠 (36) → 質感の番号」と「質感の番号 → 描く値・テクスチャ」の 2 つの表で返す (モデルの 36 の制限を外す)。
 
+### 4.4 M1-1 で実装したこと・決めたこと (12/21)
+
+- `Material` は 4.1 の項目のうち **テクスチャ (`TextureSlot`・`projection`) 以外** を持つ。テクスチャと投影は M1-4・M1-5 で足す (項目を足すだけなので版は 5 のまま)。
+- 描画は今の項目だけ (`resolve_material` が base_color・metallic・roughness・emission・transmission・ior・dispersion・see_through・iridescence・film_thickness を写す)。`emission_strength` は今も発光に掛ける (既定 1 なので見た目は同じ)。ほかの新しい項目 (opacity・specular・alpha_mode・double_sided など) は M1-2 で描く。
+- `apply_preset_values` (core) がプリセットの全部の値を写す。版 4 以前の読み替え・`make_preset_material`・既定のシーンがこれを使う。プリセットに無い項目は既定値に戻す。
+- 一覧の操作は `core/include/scene3d/material_edit.hpp`: 使用数 (`material_use_counts`。1 回でシーン全体を数える)・未使用・作成・複製・削除・未使用を削除・名前・並び替え・コピー＆ペースト・枠への割り当て・共有を解除 (`make_slot_material_unique`)。
+- **自動で消す動きをやめた**: オブジェクトの削除・枠を「前面と同じ」に戻す・モデルの質感を読み直して減ったとき、質感は消さずに未使用で残す。M1-3 の一覧の「未使用を削除」まで、未使用の質感はシーンデータに残る。
+- **複製は質感を共有** (キーも増やさない)。**コピー＆ペーストは今までどおり質感を新しい id で作る** (別のシーンから貼っても同じに見えるように)。
+- 枠でプリセットを選んだとき: その枠だけが使っている質感なら値を変え、共有していれば新しい質感を作ってその枠に付ける (ほかの物を変えない。選び直すたびに未使用が増えないように 4.2 を少し変えた)。
+- 「単独にする」のボタンの名前は UI_GUIDE 5 章 (ボタンは体言止め) に合わせて **「共有を解除」**。共有している枠 (2 か所以上) の下にだけ出す (図形・押し出し・回転体・スイープの枠、モデルの質感)。元のシーンで複製するので、値とキーを写して Undo で戻る。
+- モデルの質感も枠で指せる: `material_slot` の `kSlotModel + i` = ファイルの i 番目の質感。
+
 ---
 
 ## 5. 描画の設計

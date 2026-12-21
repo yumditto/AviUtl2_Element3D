@@ -40,6 +40,7 @@
 #include "scene3d/light.hpp"
 #include "scene3d/model.hpp"
 #include "scene3d/number_input.hpp"
+#include "scene3d/material_edit.hpp"
 #include "scene3d/object_edit.hpp"
 #include "text3d/tessellate.hpp"
 #include "scene3d/scene_io.hpp"
@@ -3369,6 +3370,38 @@ void draw_shape_section(Object& o) {
     ui::end_disabled();
 }
 
+// 質感を指している枠の数 (1 フレームに 1 回だけ数える。M1-1)
+int material_users(const std::string& id) {
+    static int frame = -1;
+    static std::unordered_map<std::string, int> counts;
+    if (frame != ImGui::GetFrameCount()) {
+        frame = ImGui::GetFrameCount();
+        counts = material_use_counts(g.eval);
+    }
+    const auto it = counts.find(id);
+    return it == counts.end() ? 0 : it->second;
+}
+
+// 枠の質感をほかの枠・物と共有しているときの「共有を解除」(M1-1。複製した物は質感を共有する)。
+// 押したら元のシーンで質感を複製して (値とキー) この枠だけを付け替える
+void unshare_material_button(Object& o, int slot) {
+    const std::string* id = material_slot(o, slot);
+    if (!id || id->empty() || is_reserved_material(*id)) return;
+    const int users = material_users(*id);
+    if (users < 2) return;
+    char help[256];
+    std::snprintf(help, sizeof(help), "この質感は %d か所で共有しています。この枠だけ質感を複製して付け替えます (キーも写します)", users);
+    ImGui::PushID(slot);
+    if (ui::button("共有を解除", help)) {
+        later([oid = o.id, slot] {
+            for (Object& x : g.scene.objects) {
+                if (x.id == oid && !make_slot_material_unique(g.scene, x, slot).empty()) structure_changed();
+            }
+        });
+    }
+    ImGui::PopID();
+}
+
 void draw_shape_material_section(Object& o) {
     static const std::vector<SelectChoice> materials = material_choices();
     const Material* m = find_material(g.eval, o.materials.front);
@@ -3407,6 +3440,7 @@ void draw_shape_material_section(Object& o) {
         end_key_row();
         track(e);
     }
+    unshare_material_button(o, kSlotFront);
 }
 
 // ワールドの点を、オブジェクトの位置と同じ座標 (親があれば親の座標) にする
@@ -3786,6 +3820,7 @@ void draw_model_material_sections(Object& o, const BuiltShape* shape) {
                     0.5f, mat->id + ".roughness");
         }
         ImGui::PopID();
+        unshare_material_button(o, kSlotModel + static_cast<int>(i));
     }
     if (o.model.materials.size() > 1 || file) {
         if (ui::button("質感を読み直し", "質感をすべてファイルの値に戻します (名前・色・つや)。ファイルの質感の数が変わったときも合わせます")) {
@@ -3930,6 +3965,7 @@ void slot_material_row(Object& o, int slot, const char* label, const char* help,
         const std::string color_label = std::string(label) + "の色";
         material_color_row(*mm, color_label.c_str(), "金属の色");
     }
+    unshare_material_button(o, slot);
 }
 
 void draw_extrude_material_section(Object& o) {

@@ -13,6 +13,7 @@
 #include "scene3d/animation.hpp"
 #include "scene3d/frame.hpp"
 #include "scene3d/model.hpp"
+#include "scene3d/material_edit.hpp"
 #include "scene3d/object_edit.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/shape.hpp"
@@ -576,7 +577,7 @@ TEST_CASE("モデル: 質感の一覧への読み替え・読み直し・描く�
     CHECK(mm.text.bevel.metallic == doctest::Approx(1.0f));
     CHECK(mm.borders[0].front.base_color.x == doctest::Approx(0.8f));  // 無い番号は 1 つ目
 
-    // 変えた値を読み直しで戻す。ファイルの質感が減ったら余りを外して消す
+    // 変えた値を読み直しで戻す。ファイルの質感が減ったら余りを外す (質感は消さず未使用に残す。M1-1)
     for (Material& m : scene.materials) {
         if (m.id == o->model.materials[0]) m.base_color = {0, 1, 0};
     }
@@ -585,7 +586,8 @@ TEST_CASE("モデル: 質感の一覧への読み替え・読み直し・描く�
     reload_model_materials(scene, *o, one);
     REQUIRE(o->model.materials.size() == 1);
     CHECK(find_material(scene, o->model.materials[0])->name == "既定");
-    CHECK_FALSE(find_material(scene, second));
+    CHECK(find_material(scene, second));
+    CHECK(unused_materials(scene) == std::vector<std::string>{second});
     reload_model_materials(scene, *o, file);
     REQUIRE(o->model.materials.size() == 2);
     CHECK(find_material(scene, o->model.materials[0])->base_color.x == doctest::Approx(0.8f));
@@ -611,17 +613,28 @@ TEST_CASE("モデル: 質感の一覧への読み替え・読み直し・描く�
     CHECK(ob->bevel.width == doctest::Approx(2.0f));
     CHECK(validate(back).empty());
 
-    // 複製は質感も別に作る。消すと使わなくなった質感も消える
-    const std::string first = o->model.materials[0];
+    // 複製は質感を共有する (M1-1)。消しても質感は消えない
+    const std::vector<std::string> mats = o->model.materials;
+    const std::size_t n = scene.materials.size();
     const std::string copy = duplicate_object(scene, id);
     REQUIRE_FALSE(copy.empty());
     const Object* c = find_object(scene, copy);
     REQUIRE(c);
-    REQUIRE(c->model.materials.size() == 2);
-    CHECK(c->model.materials[0] != first);
-    const std::size_t n = scene.materials.size();
+    CHECK(c->model.materials == mats);
+    CHECK(scene.materials.size() == n);
+    // モデルの枠も「単独にする」で別にできる
+    Object* cm = nullptr;
+    for (Object& x : scene.objects) {
+        if (x.id == copy) cm = &x;
+    }
+    const std::string own = make_slot_material_unique(scene, *cm, kSlotModel + 1);
+    REQUIRE_FALSE(own.empty());
+    CHECK(cm->model.materials[0] == mats[0]);
+    CHECK(cm->model.materials[1] == own);
+    CHECK(scene.materials.size() == n + 1);
     CHECK(delete_object(scene, copy));
-    CHECK(scene.materials.size() == n - 2);
+    CHECK(scene.materials.size() == n + 1);
+    CHECK(unused_materials(scene) == std::vector<std::string>{second, own});
 }
 
 TEST_CASE("モデル: SVG の奥行き・ベベルはキーを打てる") {

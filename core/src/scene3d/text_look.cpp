@@ -33,9 +33,8 @@ Material make_preset_material(std::string id, text3d::MaterialPreset preset, flo
     Material m;
     m.id = std::move(id);
     m.name = m.id;
-    m.preset = p;
+    apply_preset_values(m, p);  // 透過・屈折率なども (版 5 は値をすべて質感に持つ)
     m.base_color = base.base_color;
-    m.metallic = base.metallic;
     m.roughness = std::clamp(base.roughness * std::max(finite_or(roughness_scale, 1.0f), 0.0f), 0.0f, 1.0f);
     m.emission = base.emission + emission;
     return m;

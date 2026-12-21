@@ -5,6 +5,7 @@
 #include <set>
 
 #include "scene3d/hierarchy.hpp"
+#include "scene3d/material_edit.hpp"
 #include "scene3d/revolve.hpp"
 #include "scene3d/sweep.hpp"
 #include "scene3d/scene_io.hpp"
@@ -177,45 +178,39 @@ std::string* material_slot(Object& object, int slot) {
         case kSlotBack: return &object.materials.back;
         default: break;
     }
+    if (slot >= kSlotModel) {
+        const int i = slot - kSlotModel;
+        if (i >= static_cast<int>(object.model.materials.size())) return nullptr;
+        return &object.model.materials[static_cast<std::size_t>(i)];
+    }
     const int border = slot - kSlotBorder;
     if (border < 0 || border >= static_cast<int>(object.borders.size())) return nullptr;
     return &object.borders[static_cast<std::size_t>(border)].material;
 }
 
 void set_slot_material(Scene& scene, Object& object, int slot, std::optional<text3d::MaterialPreset> preset, Vec3 color) {
-    if (slot == kSlotFront) {
-        if (preset) set_shape_material(scene, object, *preset, color);
-        return;
-    }
     std::string* id = material_slot(object, slot);
     if (!id) return;
     if (!preset) {
-        const std::string old = *id;
-        id->clear();
-        // ほかが使っていなければ消す (そのキーも)
-        const bool used = old.empty() || std::any_of(scene.objects.begin(), scene.objects.end(), [&](const Object& o) {
-            const std::vector<std::string> r = material_refs(o);
-            return std::find(r.begin(), r.end(), old) != r.end();
-        });
-        if (!used && old.rfind("_", 0) != 0) {
-            std::erase_if(scene.materials, [&](const Material& m) { return m.id == old; });
-            std::erase_if(scene.animation, [&](const Track& t) { return owner_of(t.target) == old; });
-            for (Control& c : scene.controls) {
-                std::erase_if(c.bindings, [&](const ControlBinding& b) { return owner_of(b.target) == old; });
-            }
-        }
+        if (slot != kSlotFront) id->clear();  // 前の質感は消さない (一覧の「未使用」に残る)
         return;
     }
     const Vec3 tint = *preset == text3d::MaterialPreset::ColorMetal ? color : Vec3{1.0f, 1.0f, 1.0f};
-    if (Material* m = find_material_mut(scene, *id)) {
-        Material n = make_preset_material(m->id, *preset, 1.0f, tint);
-        n.name = m->name;
-        *m = std::move(n);
-        return;
+    // この枠だけが使っている質感なら値を変える (共有していればほかの物を変えないよう新しく作る)
+    if (Material* m = find_material_mut(scene, *id); m && !is_reserved_material(m->id)) {
+        const auto counts = material_use_counts(scene);
+        if (const auto it = counts.find(m->id); it != counts.end() && it->second <= 1) {
+            Material n = make_preset_material(m->id, *preset, 1.0f, tint);
+            n.name = m->name;
+            *m = std::move(n);
+            return;
+        }
     }
     Material m = make_preset_material(make_unique_id(scene, "m"), *preset, 1.0f, tint);
     m.name = object.name + " " +
-             (slot < kSlotBorder ? std::string(material_slot_label(object, slot)) : "縁取り" + std::to_string(slot - kSlotBorder + 1));
+             (slot >= kSlotModel    ? std::to_string(slot - kSlotModel + 1)
+              : slot < kSlotBorder ? std::string(material_slot_label(object, slot))
+                                   : "縁取り" + std::to_string(slot - kSlotBorder + 1));
     *id = m.id;
     scene.materials.push_back(std::move(m));
 }
@@ -243,35 +238,13 @@ Material* shape_material(Scene& scene, Object& object) {
 }
 
 void set_shape_material(Scene& scene, Object& object, text3d::MaterialPreset preset, Vec3 color) {
-    Material* m = shape_material(scene, object);
-    if (!m) return;
-    const Vec3 tint = preset == text3d::MaterialPreset::ColorMetal ? color : Vec3{1.0f, 1.0f, 1.0f};
-    Material n = make_preset_material(m->id, preset, 1.0f, tint);
-    n.name = m->name;
-    *m = std::move(n);
+    if (!shape_material(scene, object)) return;
+    set_slot_material(scene, object, kSlotFront, preset, color);
 }
 
-bool delete_object(Scene& scene, std::string_view id_view) {
-    const std::string id(id_view);
-    const Object* o = find_object(scene, id);
-    if (!o) return false;
-    const std::vector<std::string> refs = material_refs(*o);
-    if (!remove_object(scene, id)) return false;
-    // ほかのオブジェクトが使っていない質感だけ消す (ダイアログの文字の質感は _text が指していなくても残す)
-    for (const std::string& mid : refs) {
-        if (mid.rfind("_", 0) == 0) continue;
-        const bool used = std::any_of(scene.objects.begin(), scene.objects.end(), [&](const Object& other) {
-            const std::vector<std::string> r = material_refs(other);
-            return std::find(r.begin(), r.end(), mid) != r.end();
-        });
-        if (used) continue;
-        std::erase_if(scene.materials, [&](const Material& m) { return m.id == mid; });
-        std::erase_if(scene.animation, [&](const Track& t) { return owner_of(t.target) == mid; });
-        for (Control& c : scene.controls) {
-            std::erase_if(c.bindings, [&](const ControlBinding& b) { return owner_of(b.target) == mid; });
-        }
-    }
-    return true;
+bool delete_object(Scene& scene, std::string_view id) {
+    // 質感は消さない (M1-1。使う物が無くなった質感は一覧の「未使用」に残り、「未使用を削除」で消す)
+    return remove_object(scene, std::string(id));
 }
 
 std::string copy_objects(const Scene& scene, std::span<const std::string> ids) {
@@ -300,18 +273,21 @@ std::string copy_objects(const Scene& scene, std::span<const std::string> ids) {
     return write_scene_compact(clip);
 }
 
-std::vector<std::string> paste_objects(Scene& scene, std::string_view text) {
+namespace {
+
+// 貼り付けの中身。share_materials なら、貼り付け先に同じ id の質感があればそれを使う (複製。質感もキーも写さない)
+std::vector<std::string> paste_objects_impl(Scene& scene, std::string_view text, bool share_materials) {
     Scene clip;
     if (!parse_scene(text, clip).ok) return {};
     std::map<std::string, std::string> materials;  // コピー元の id → 新しい id
     std::map<std::string, std::string> objects;
+    std::set<std::string> referenced;  // オブジェクトから指されている質感
+    for (const Object& o : clip.objects) {
+        for (const std::string& r : material_refs(o)) referenced.insert(r);
+    }
     for (const Material& m : clip.materials) {
-        // オブジェクトから指されている質感だけ
-        const bool used = std::any_of(clip.objects.begin(), clip.objects.end(), [&](const Object& o) {
-            const std::vector<std::string> refs = material_refs(o);
-            return std::find(refs.begin(), refs.end(), m.id) != refs.end();
-        });
-        if (!used) continue;
+        if (!referenced.count(m.id)) continue;
+        if (share_materials && find_material(scene, m.id)) continue;  // そのまま同じ質感を指す
         Material copy = m;
         copy.id = make_unique_id(scene, "m");
         materials[m.id] = copy.id;
@@ -349,6 +325,10 @@ std::vector<std::string> paste_objects(Scene& scene, std::string_view text) {
     return added;
 }
 
+}  // namespace
+
+std::vector<std::string> paste_objects(Scene& scene, std::string_view text) { return paste_objects_impl(scene, text, false); }
+
 std::string duplicate_object(Scene& scene, std::string_view id_view) {
     const std::string id(id_view);  // scene.objects が動くと id_view の指す先 (元の id) が消えることがある
     const Object* src = find_object(scene, id);
@@ -360,7 +340,7 @@ std::string duplicate_object(Scene& scene, std::string_view id_view) {
     std::vector<std::string> ids = with_descendants(scene, root);
     std::erase(ids, std::string(kTextObjectId));  // ダイアログの文字は 1 つだけ (コピーに入らない)
     const std::size_t root_at = static_cast<std::size_t>(std::find(ids.begin(), ids.end(), id) - ids.begin());
-    const std::vector<std::string> added = paste_objects(scene, copy_objects(scene, ids));
+    const std::vector<std::string> added = paste_objects_impl(scene, copy_objects(scene, ids), true);  // 質感は共有
     if (root_at >= added.size()) return {};
     const std::string copy_id = added[root_at];
     // 元のすぐ後ろへ。親は元と同じ

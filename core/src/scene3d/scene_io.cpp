@@ -54,6 +54,7 @@ constexpr std::array<std::string_view, 2> kBevelNotchNames = {"round", "sharp"};
 static_assert(kBevelNotchNames.size() == static_cast<std::size_t>(text3d::BevelNotch::Count));
 static_assert(kEnvNames.size() == static_cast<std::size_t>(text3d::kEnvPresetCount));
 static_assert(kMaterialPresetNames.size() == static_cast<std::size_t>(text3d::kMaterialPresetCount));
+constexpr std::array<std::string_view, kAlphaModeCount> kAlphaModeNames = {"opaque", "mask", "blend"};
 
 template <std::size_t N>
 std::optional<int> index_of(const std::array<std::string_view, N>& names, std::string_view name) {
@@ -244,7 +245,9 @@ Transform read_transform(const json::Value& v, const std::string& path, std::vec
     return t;
 }
 
-Material read_material(const json::Value& v, const std::string& path, std::vector<std::string>& w) {
+// 質感。版 5 は全部の値を書く (preset は表示用のラベル)。版 4 以前は preset の全部の値 (透過・屈折率・分散・
+// 透けて見える割合・虹色も) から始めて、書かれた基本の 4 つで上書きする (版 4 の resolve_material と同じ値になる)
+Material read_material(const json::Value& v, const std::string& path, std::vector<std::string>& w, int from_version) {
     Material m;
     Reader r(v, path, w);
     r.read("id", m.id);
@@ -252,13 +255,12 @@ Material read_material(const json::Value& v, const std::string& path, std::vecto
     if (const json::Value* p = r.get("preset")) {
         const std::optional<int> i = index_of(kMaterialPresetNames, p->as_string());
         if (i) {
-            m.preset = static_cast<text3d::MaterialPreset>(*i);
-            // プリセットの値から始め、書かれた値で上書きする
-            const text3d::PbrMaterial base = text3d::preset_material(*m.preset);
-            m.base_color = base.base_color;
-            m.metallic = base.metallic;
-            m.roughness = base.roughness;
-            m.emission = base.emission;
+            const auto preset = static_cast<text3d::MaterialPreset>(*i);
+            if (from_version < 5) {
+                apply_preset_values(m, preset);
+            } else {
+                m.preset = preset;
+            }
         } else if (!p->is_null()) {
             r.warn(r.at("preset") + " の「" + p->as_string() + "」は知らないプリセットです");
         }
@@ -267,6 +269,24 @@ Material read_material(const json::Value& v, const std::string& path, std::vecto
     r.read("metallic", m.metallic);
     r.read("roughness", m.roughness);
     r.read("emission", m.emission);
+    if (from_version >= 5) {
+        r.read("opacity", m.opacity);
+        r.read("specular", m.specular);
+        r.read("ior", m.ior);
+        r.read("occlusion", m.occlusion);
+        r.read("normal_scale", m.normal_scale);
+        r.read("transmission", m.transmission);
+        r.read("refraction", m.refraction);
+        r.read("dispersion", m.dispersion);
+        r.read("thickness", m.thickness);
+        r.read("see_through", m.see_through);
+        r.read("iridescence", m.iridescence);
+        r.read("film_thickness", m.film_thickness);
+        r.read("emission_strength", m.emission_strength);
+        r.read_enum("alpha_mode", kAlphaModeNames, m.alpha_mode);
+        r.read("alpha_cutoff", m.alpha_cutoff);
+        r.read("double_sided", m.double_sided);
+    }
     return m;
 }
 
@@ -857,7 +877,7 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
             sr.read("fps", s.settings.fps);
             sr.read("duration", s.settings.duration);
         }
-        each(r, "materials", [&](const json::Value& v, const std::string& p) { s.materials.push_back(read_material(v, p, w)); });
+        each(r, "materials", [&](const json::Value& v, const std::string& p) { s.materials.push_back(read_material(v, p, w, from_version)); });
         each(r, "objects", [&](const json::Value& v, const std::string& p) { s.objects.push_back(read_object(v, p, w)); });
         each(r, "cameras", [&](const json::Value& v, const std::string& p) { s.cameras.push_back(read_camera(v, p, w)); });
         r.read("active_camera", s.active_camera);
@@ -946,6 +966,27 @@ json::Value scene_to_json(const Scene& s) {
         v.set("metallic", m.metallic);
         v.set("roughness", m.roughness);
         v.set("emission", vec3(m.emission));
+        // ほかの項目 (版 5) は既定値と違うときだけ書く (シーンデータを短く)
+        const Material d;
+        const auto num = [&](const char* key, float value, float def) {
+            if (value != def) v.set(key, value);
+        };
+        num("opacity", m.opacity, d.opacity);
+        num("specular", m.specular, d.specular);
+        num("ior", m.ior, d.ior);
+        num("occlusion", m.occlusion, d.occlusion);
+        num("normal_scale", m.normal_scale, d.normal_scale);
+        num("transmission", m.transmission, d.transmission);
+        num("refraction", m.refraction, d.refraction);
+        num("dispersion", m.dispersion, d.dispersion);
+        num("thickness", m.thickness, d.thickness);
+        num("see_through", m.see_through, d.see_through);
+        num("iridescence", m.iridescence, d.iridescence);
+        num("film_thickness", m.film_thickness, d.film_thickness);
+        num("emission_strength", m.emission_strength, d.emission_strength);
+        if (m.alpha_mode != d.alpha_mode) v.set("alpha_mode", name_of(kAlphaModeNames, m.alpha_mode));
+        num("alpha_cutoff", m.alpha_cutoff, d.alpha_cutoff);
+        if (m.double_sided) v.set("double_sided", true);
         materials.push(std::move(v));
     }
     json::Value& objects = root.set("objects", json::Array{});

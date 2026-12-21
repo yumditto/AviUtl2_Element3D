@@ -6,6 +6,7 @@
 #include "../test_helpers.hpp"
 #include "shape_string_maker.hpp"
 #include "scene3d/animation.hpp"
+#include "scene3d/material_edit.hpp"
 #include "scene3d/object_edit.hpp"
 #include "scene3d/profile.hpp"
 #include "scene3d/scene_io.hpp"
@@ -287,7 +288,7 @@ TEST_CASE("押し出し: シーンデータに書いて読み戻せる・キー�
     CHECK(std::find(props.begin(), props.end(), id + ".borders.0.width") != props.end());
 }
 
-TEST_CASE("押し出し: 面ごとの質感は「前面と同じ」に戻すと、その枠だけの質感を消す") {
+TEST_CASE("押し出し: 面ごとの質感は「前面と同じ」に戻すと枠が空になる (質感は未使用に残る。M1-1)") {
     Scene scene;
     const std::string id = add_extrude(scene, ProfileKind::Star);
     Object& o = scene.objects.back();
@@ -302,13 +303,15 @@ TEST_CASE("押し出し: 面ごとの質感は「前面と同じ」に戻すと�
     scene.animation.push_back({side + ".roughness", {Key(0.0, {0.1f}), Key(1.0, {0.9f})}});
     set_slot_material(scene, o, kSlotSide, std::nullopt, {});
     CHECK(o.materials.side.empty());
-    CHECK_FALSE(find_material(scene, side));
-    CHECK(scene.animation.empty());
+    CHECK(find_material(scene, side));
+    CHECK(scene.animation.size() == 1);
+    CHECK(unused_materials(scene) == std::vector<std::string>{side});
     // 前面は「前面と同じ」にできない
     set_slot_material(scene, o, kSlotFront, std::nullopt, {});
     CHECK_FALSE(o.materials.front.empty());
-    // 複製すると質感も別に作る
+    // 複製すると質感は共有する (M1-1)
+    const std::string front = o.materials.front;
     const std::string copy = duplicate_object(scene, id);
     REQUIRE_FALSE(copy.empty());
-    CHECK(find_object(scene, copy)->materials.front != o.materials.front);
+    CHECK(find_object(scene, copy)->materials.front == front);
 }
