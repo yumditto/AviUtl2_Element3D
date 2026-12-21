@@ -111,4 +111,29 @@ std::string add_camera(Scene& scene, const Camera& world, bool make_active) {
     return id;
 }
 
+std::array<text3d::Vec3, 4> camera_frame_corners(const Camera& camera, float aspect) {
+    text3d::Camera cam;
+    cam.eye = camera.position;
+    cam.target = camera.target;
+    cam.roll_deg = std::isfinite(camera.roll) ? camera.roll : 0.0f;
+    float distance = text3d::length(cam.target - cam.eye);
+    // make_frame_camera と同じく、視点と注視点が同じなら少し手前に引く
+    if (distance < 1e-3f) {
+        cam.eye = cam.target + text3d::Vec3{0.0f, 0.0f, -1.0f};
+        distance = 1.0f;
+    }
+    // view_matrix の行 = 視点の右・下・前 (傾きを含む)
+    const text3d::Mat4 v = text3d::view_matrix(cam);
+    const text3d::Vec3 right{v.m[0][0], v.m[0][1], v.m[0][2]};
+    const text3d::Vec3 down{v.m[1][0], v.m[1][1], v.m[1][2]};
+    const text3d::Vec3 forward{v.m[2][0], v.m[2][1], v.m[2][2]};
+    const float fov = std::clamp(std::isfinite(camera.fov) ? camera.fov : 40.0f, 1.0f, 170.0f);
+    const float half_h = distance * std::tan(fov * 0.5f * 3.14159265358979f / 180.0f);
+    const float half_w = half_h * (std::isfinite(aspect) && aspect > 0.0f ? aspect : 1.0f);
+    const text3d::Vec3 center = cam.eye + forward * distance;
+    const text3d::Vec3 r = right * half_w;
+    const text3d::Vec3 d = down * half_h;
+    return {center - r - d, center + r - d, center + r + d, center - r + d};
+}
+
 }  // namespace scene3d

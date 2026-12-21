@@ -6,6 +6,7 @@
 // 描画カメラ (本体に出すカメラ) は Scene::active_camera のカメラ (無ければ一覧の先頭のカメラ)。
 // 描く・視点に使うときは、親をたどったワールドの値 (Camera) にする。
 // エディットカメラ (エディタの作業用の視点) はシーンに入れず、エディタが Camera の形で持つ。
+#include <array>
 #include <optional>
 #include <string>
 
@@ -30,6 +31,10 @@ void override_active_camera(Scene& scene, const Camera& world);
 // カメラを足す (ワールドの値 world の場所・向き・画角。名前は「カメラ」+ 番号)。親なし。
 // make_active なら描画カメラにする。足したオブジェクトの id を返す
 std::string add_camera(Scene& scene, const Camera& world, bool make_active);
+
+// カメラの枠 (エディタの視点に出す四角すい。12/22): 注視点の面で写る範囲の四角の 4 隅 (ワールド)。
+// 並びは画面の 左上・右上・右下・左下。aspect は 幅 / 高さ。傾きも含む。視点と注視点が同じなら 1 手前の面
+std::array<text3d::Vec3, 4> camera_frame_corners(const Camera& camera, float aspect);
 
 // 点をワールド ↔ オブジェクトの位置と同じ座標 (親の座標) に直す
 text3d::Vec3 world_to_parent(const Scene& scene, const Object& object, text3d::Vec3 world);
