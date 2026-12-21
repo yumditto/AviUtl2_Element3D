@@ -224,6 +224,7 @@ struct Editor {
     // 選んでいるオブジェクト (Ctrl / Shift + クリックで複数。ダイアログの文字は _text)。最後に選んだもの = sel
     std::vector<std::string> picked;
     std::unordered_set<std::string> collapsed;  // 一覧で閉じている親 (このセッションの間だけ覚える)
+    std::unordered_set<std::string> timeline_closed;  // タイムラインで閉じている持ち主の行 (M2-4。このセッションの間だけ)
     bool outliner_focused = false;  // 一覧にキーボードが向いている (Delete で消す)
     bool view_focused = false;      // 視点にキーボードが向いている
     BasicShapeKind tool_shape = BasicShapeKind::Box;  // 一覧の上の図形のアイコンで追加する図形 (右クリックで選ぶ)
@@ -3296,9 +3297,14 @@ std::string deform_value_label(DeformType type, const std::string& field) {
     return field;
 }
 
-std::string property_label(const Scene& s, const std::string& target) {
+// 値の名前を「持ち主」(オブジェクト・環境・効果など) と「値」に分ける
+void property_label_parts(const Scene& s, const std::string& target, std::string& who_out, std::string& what_out) {
     const std::size_t dot = target.find('.');
-    if (dot == std::string::npos) return target;
+    if (dot == std::string::npos) {
+        who_out.clear();
+        what_out = target;
+        return;
+    }
     const std::string id = target.substr(0, dot);
     const std::string name = target.substr(dot + 1);
     struct Name {
@@ -3376,13 +3382,42 @@ std::string property_label(const Scene& s, const std::string& target) {
             if (name == "wiggle_scale" && a.kind == TextAnimKind::Scatter) what = "拡大率のばらつき";
         }
     }
-    return who + ": " + what;
+    who_out = std::move(who);
+    what_out = std::move(what);
+}
+
+std::string property_label(const Scene& s, const std::string& target) {
+    std::string who, what;
+    property_label_parts(s, target, who, what);
+    return who.empty() ? what : who + ": " + what;
 }
 
 // タイムライン・コントロールの一覧に出す名前 (変わったときだけ作る。UI_GUIDE 6 章)
 const std::string& cached_label(const std::string& target) {
     auto it = g.label_cache.find(target);
     if (it == g.label_cache.end()) it = g.label_cache.emplace(target, property_label(g.scene, target)).first;
+    return it->second;
+}
+// タイムラインの行の名前: 値だけ (持ち主の行の下に出すので持ち主は付けない。M2-4)
+const std::string& cached_value_label(const std::string& target) {
+    const std::string key = "\x01" + target;
+    auto it = g.label_cache.find(key);
+    if (it == g.label_cache.end()) {
+        std::string who, what;
+        property_label_parts(g.scene, target, who, what);
+        it = g.label_cache.emplace(key, std::move(what)).first;
+    }
+    return it->second;
+}
+// タイムラインの持ち主の行の名前 (オブジェクト・環境・効果・質感・文字アニメ)
+const std::string& cached_owner_label(const std::string& id) {
+    const std::string key = "\x02" + id;
+    auto it = g.label_cache.find(key);
+    if (it == g.label_cache.end()) {
+        std::string who, what;
+        property_label_parts(g.scene, id + ".", who, what);
+        it = g.label_cache.emplace(key, std::move(who)).first;
+    }
     return it->second;
 }
 // コントロールで動かせる値の一覧
@@ -6265,6 +6300,75 @@ void draw_key_panel() {
     }
 }
 
+// タイムラインの持ち主の行 (M2-4): 一覧のオブジェクト (一覧と同じ並び・字下げ)、文字アニメ (3Dテキストの下)、
+// そのほかキーのある持ち主 (質感・環境・効果)。tracks: その持ち主のキーの行 (g.scene.animation の番号)
+struct TimelineGroup {
+    std::string id;
+    int depth = 0;
+    bool object = false;
+    std::vector<std::size_t> tracks;
+};
+
+std::vector<TimelineGroup> timeline_groups() {
+    std::unordered_map<std::string, std::vector<std::size_t>> by_owner;
+    std::vector<std::string> order;  // キーのある持ち主 (出てきた順)
+    for (std::size_t i = 0; i < g.scene.animation.size(); ++i) {
+        const std::string& t = g.scene.animation[i].target;
+        std::string owner = t.substr(0, t.find('.'));
+        auto [it, added] = by_owner.try_emplace(owner);
+        if (added) order.push_back(std::move(owner));
+        it->second.push_back(i);
+    }
+    std::vector<TimelineGroup> out;
+    std::unordered_set<std::string> placed;
+    const auto take = [&](const std::string& id, int depth, bool object) {
+        TimelineGroup gr;
+        gr.id = id;
+        gr.depth = depth;
+        gr.object = object;
+        if (const auto it = by_owner.find(id); it != by_owner.end()) gr.tracks = it->second;
+        placed.insert(id);
+        out.push_back(std::move(gr));
+    };
+    for (const TreeRow& row : tree_rows(g.scene)) {
+        const Object& o = g.scene.objects[row.index];
+        take(o.id, row.depth, true);
+        if (o.id != kTextObjectId) continue;
+        for (const TextAnimator& a : g.scene.text_animators) {
+            if (by_owner.count(a.id)) take(a.id, row.depth + 1, false);
+        }
+    }
+    for (const std::string& id : order) {
+        if (!placed.count(id)) take(id, 0, false);
+    }
+    return out;
+}
+
+// 持ち主の行を押したとき: 一覧・右の設定でそれを選ぶ
+Selection timeline_group_selection(const std::string& id) {
+    if (id == "environment") return Selection::Environment;
+    if (id == "effects") return Selection::Effects;
+    for (const TextAnimator& a : g.scene.text_animators) {
+        if (a.id == id) return Selection::TextAnim;
+    }
+    return Selection::None;
+}
+bool timeline_group_selected(const std::string& id) {
+    const Selection s = timeline_group_selection(id);
+    return s != Selection::None && g.sel == s;
+}
+void select_timeline_group(const TimelineGroup& gr) {
+    if (gr.object) {
+        select_object(gr.id);
+        return;
+    }
+    const Selection s = timeline_group_selection(gr.id);
+    if (s == Selection::None) return;
+    g.sel = s;
+    g.sel_id.clear();
+    g.picked.clear();
+}
+
 void draw_timeline() {
     const ImGuiStyle& style = ImGui::GetStyle();
     const double fps = edit_fps();
@@ -6356,16 +6460,17 @@ void draw_timeline() {
         ui::note("キーはまだありません。右の設定の ◇ を押すと、今の時間にキーを打てます。");
     }
     bool changed_keys = false;
-    for (std::size_t ti = 0; ti < g.scene.animation.size() && !changed_keys; ++ti) {
+    // 値 1 つの行 (キーの ◆。indent: 名前の字下げ px)
+    const auto track_row = [&](std::size_t ti, float indent) {
         Track& tr = g.scene.animation[ti];
         ImGui::PushID(static_cast<int>(ti));
         const ImVec2 row = ImGui::GetCursorScreenPos();
         const bool selected_row = tr.target == g.key_target;
         rdl->AddRectFilled(ImVec2(area_x0, row.y), ImVec2(area_x0 + area_w, row.y + row_h),
                            selected_row ? ui::color::frame : ui::color::bg);
-        const std::string& label = cached_label(tr.target);
+        const std::string& label = cached_value_label(tr.target);
         rdl->PushClipRect(row, ImVec2(area_x0 - ui::px(ui::space::xs), row.y + row_h), true);
-        rdl->AddText(ImVec2(row.x + ui::px(ui::space::xs), row.y + (row_h - ImGui::GetFontSize()) * 0.5f),
+        rdl->AddText(ImVec2(row.x + indent + ui::px(ui::space::xs), row.y + (row_h - ImGui::GetFontSize()) * 0.5f),
                      selected_row ? ui::color::text : ui::color::text_weak, label.c_str());
         rdl->PopClipRect();
         // キーとキーの間に線 (動いている区間)
@@ -6425,6 +6530,69 @@ void draw_timeline() {
             if (changed_keys) break;
         }
         ImGui::SetCursorScreenPos(ImVec2(row.x, row.y + row_h + ui::px(ui::space::xs)));
+        ImGui::PopID();
+    };
+    // 持ち主の行 (M2-4。AE のレイヤーのように、開くと値ごとのキーの行が出る。閉じているときはキーの時間をまとめて出す)
+    const float indent_w = ui::icon_width();
+    const std::vector<TimelineGroup> groups = timeline_groups();
+    for (const TimelineGroup& gr : groups) {
+        if (changed_keys) break;
+        ImGui::PushID(gr.id.c_str());
+        const ImVec2 row = ImGui::GetCursorScreenPos();
+        const bool has = !gr.tracks.empty();
+        const bool open = has && g.timeline_closed.count(gr.id) == 0;
+        const bool picked = gr.object ? is_picked(gr.id) : timeline_group_selected(gr.id);
+        const float indent = indent_w * static_cast<float>(gr.depth);
+        if (picked) rdl->AddRectFilled(row, ImVec2(area_x0 - ui::px(ui::space::xs), row.y + row_h), ui::color::frame);
+        rdl->AddRectFilled(ImVec2(area_x0, row.y), ImVec2(area_x0 + area_w, row.y + row_h), ui::color::bg);
+        // 開く・閉じる三角と名前 (名前を押すと一覧・右の設定でそれを選ぶ)
+        ImGui::SetCursorScreenPos(ImVec2(row.x + indent, row.y + (row_h - ImGui::GetTextLineHeight()) * 0.5f));
+        if (ui::tree_toggle("##open", open, has)) {
+            if (open) {
+                g.timeline_closed.insert(gr.id);
+            } else {
+                g.timeline_closed.erase(gr.id);
+            }
+        }
+        const ImVec2 name_at = ImGui::GetCursorScreenPos();
+        const float name_w = std::max(area_x0 - ui::px(ui::space::xs) - name_at.x, 1.0f);
+        ImGui::SetCursorScreenPos(ImVec2(name_at.x, row.y));
+        if (ImGui::InvisibleButton("##name", ImVec2(name_w, row_h))) select_timeline_group(gr);
+        ui::help(has ? "押すと選びます。左の三角で値ごとのキーの行を開く・閉じる" : "押すと選びます (キーはまだありません)");
+        const std::string& name = cached_owner_label(gr.id);
+        rdl->PushClipRect(ImVec2(name_at.x, row.y), ImVec2(area_x0 - ui::px(ui::space::xs), row.y + row_h), true);
+        rdl->AddText(ImVec2(name_at.x, row.y + (row_h - ImGui::GetFontSize()) * 0.5f),
+                     picked || ImGui::IsItemHovered() ? ui::color::text : ui::color::text_weak, name.c_str());
+        rdl->PopClipRect();
+        if (has && !open) {
+            // 閉じている: 値のキーの時間をまとめた ◆ (押すとその時間へ)
+            std::vector<double> times;
+            for (const std::size_t ti : gr.tracks) {
+                for (const Key& k : g.scene.animation[ti].keys) times.push_back(k.t);
+            }
+            std::sort(times.begin(), times.end());
+            double last = -1.0e30;
+            int n = 0;
+            for (const double t : times) {
+                if (t - last <= key_tolerance()) continue;
+                last = t;
+                const ImVec2 c(x_of(t), row.y + row_h * 0.5f);
+                ImGui::SetCursorScreenPos(ImVec2(c.x - row_h * 0.4f, row.y));
+                ImGui::PushID(n++);
+                if (ImGui::InvisibleButton("##sum", ImVec2(row_h * 0.8f, row_h))) set_time(t);
+                ui::draw_diamond(rdl, c, ui::px(ui::kTimelineKeyRadius) * 0.8f,
+                                 ImGui::IsItemHovered() ? ui::color::text : ui::color::text_weak, true);
+                ImGui::SetItemTooltip("%.2f 秒 (押すとこの時間へ。開くとキーを動かせます)", t);
+                ImGui::PopID();
+            }
+        }
+        ImGui::SetCursorScreenPos(ImVec2(row.x, row.y + row_h + ui::px(ui::space::xs)));
+        if (open) {
+            for (const std::size_t ti : gr.tracks) {
+                track_row(ti, indent + indent_w * 2.0f);
+                if (changed_keys) break;
+            }
+        }
         ImGui::PopID();
     }
     ImGui::Dummy(ImVec2(1.0f, 1.0f));
