@@ -16,6 +16,7 @@
 #include <deque>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -3463,10 +3464,10 @@ Material preset_preview_material(int value) {
 // プレビューの文字の書体 (ダイアログの文字と同じ。無ければ既定)
 std::string preview_font() { return g.has_look ? g.look.text.font : std::string(); }
 
-// 質感のサムネイル (球。描けていなければ 0。size: px)。small: 枠の行の小さな絵 (一覧の絵と大きさが違うので別に持つ)
-ImTextureID material_thumb(const Material& m, float size, bool small = false) {
+// 質感のサムネイル (球。描けていなければ 0。size: px)。in_row: 枠の行の小さな絵 (一覧の絵と大きさが違うので別に持つ)
+ImTextureID material_thumb(const Material& m, float size, bool in_row = false) {
     const int n = std::max(static_cast<int>(std::lround(size)), 1);
-    return g.thumbs.get((small ? "s:" : "m:") + m.id, make_material_preview_scene(g.eval, m, PreviewShape::Sphere), n);
+    return g.thumbs.get((in_row ? "s:" : "m:") + m.id, make_material_preview_scene(g.eval, m, PreviewShape::Sphere), n);
 }
 ImTextureID preset_thumb(int value, float size) {
     const int n = std::max(static_cast<int>(std::lround(size)), 1);
