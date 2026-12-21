@@ -147,6 +147,10 @@ struct Editor {
     std::string key_target;
     int key_index = -1;
     bool key_dragging = false;
+    // 範囲のバーの真ん中のドラッグ (12/22。ずらす): 動かすオブジェクト・つかんだ所 (始めからの秒)・動かしたか
+    std::vector<std::string> slide_ids;
+    double slide_grab = 0.0;
+    bool slide_moved = false;
     bool curve_open = false;  // 「イージングの曲線」の窓
     int curve_drag = -1;      // 曲線の窓でドラッグ中の点 (curve_point_pos の番号)
     std::string curve_anim;   // 曲線の窓で編集している文字アニメの id (空ならタイムラインで選んだキー)
@@ -1795,6 +1799,8 @@ std::vector<std::string> picked_unlocked(bool* locked = nullptr) {
     return ids;
 }
 
+void slide_picked_to_now(bool start);
+
 // 出す範囲 (M2-5): 選んだオブジェクトの始め (start) / 終わりを今の時間に (AE の Alt+[ / Alt+])
 void trim_picked(bool start) {
     const double t = snap_time(g.time);
@@ -2048,6 +2054,14 @@ void timeline_object_menu(const Object& o) {
     if (ui::command("終わりを今の時間に", "Alt+]", free.empty() ? locked_why : "今の時間の前まで出します (後ろを切る。終わりのキーもついていく)",
                     !free.empty())) {
         trim_picked(false);
+    }
+    if (ui::command("始めを今の時間へずらす", "[",
+                    free.empty() ? locked_why : "範囲とキーをまとめて動かし、始めを今の時間にします (長さは同じ)", !free.empty())) {
+        slide_picked_to_now(true);
+    }
+    if (ui::command("終わりを今の時間へずらす", "]",
+                    free.empty() ? locked_why : "範囲とキーをまとめて動かし、終わりを今の時間にします (長さは同じ)", !free.empty())) {
+        slide_picked_to_now(false);
     }
     if (ui::command("今の時間で分割", "Ctrl+Shift+D",
                     free.empty() ? locked_why : "今の時間で前と後ろの 2 つに分けます (名前・キーは同じ。3Dテキストは分けません)",
@@ -6515,8 +6529,36 @@ void timeline_range_bar(Object& o, ImVec2 row, float row_h, float area_x0, float
         ImGui::SetCursorScreenPos(ImVec2(bx0, row.y + row_h * 0.2f));
         ImGui::InvisibleButton("##bar", ImVec2(bx1 - bx0, row_h * 0.6f),
                                ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_AllowOverlap);
-        ImGui::SetItemTooltip("押して選ぶ・右クリックでカットなどのメニュー");
-        if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) select_object(id);
+        ImGui::SetItemTooltip("押して選ぶ・ドラッグで範囲とキーをまとめてずらす・右クリックでカットなどのメニュー");
+        // 押したら選ぶ (選んでいるものの上なら、ドラッグで選んでいるもの全部をずらせるよう、離すまで選び直さない)
+        if (ImGui::IsItemActivated()) {
+            if (!is_picked(id)) select_object(id);
+            g.slide_ids = is_picked(id) && !is_locked(g.eval, o) ? picked_unlocked() : std::vector<std::string>{};
+            g.slide_grab = t_of(ImGui::GetIO().MousePos.x) - static_cast<double>(o.time_in);
+            g.slide_moved = false;
+        }
+        // ドラッグ: 範囲とキーをまとめてずらす (12/22。AE のレイヤーを動かす。フレームに合わせる)
+        if (ImGui::IsItemActive() && !g.slide_ids.empty() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, ui::px(ui::kDragThreshold))) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+            if (const Object* so = find_object(g.scene, id)) {
+                const double want = std::max(snap_time(t_of(ImGui::GetIO().MousePos.x) - g.slide_grab), 0.0);
+                const double delta = want - static_cast<double>(so->time_in);
+                if (std::abs(delta) > 1e-9 && slide_objects(g.scene, g.slide_ids, delta) != 0.0) {
+                    g.slide_moved = true;
+                    g.view_dirty = true;
+                    g.request_shapes = true;
+                }
+            }
+        }
+        if (ImGui::IsItemDeactivated()) {
+            if (g.slide_moved) {
+                g.pending_commit = true;
+            } else if (ImGui::IsItemHovered()) {
+                select_object(id);  // 押して離しただけ: それだけを選ぶ
+            }
+            g.slide_ids.clear();
+            g.slide_moved = false;
+        }
         if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
             if (!is_picked(id)) select_object(id);
             ui::open_menu("##bar_menu");
@@ -6571,6 +6613,28 @@ void timeline_range_bar(Object& o, ImVec2 row, float row_h, float area_x0, float
         if (ImGui::IsItemActivated()) grabbed = end == 0 ? o.time_in : o.time_out;
         if (ImGui::IsItemDeactivated() && grabbed != (end == 0 ? o.time_in : o.time_out)) g.pending_commit = true;
     }
+}
+
+// 選んだオブジェクトの始め (start) / 終わりが今の時間に来るよう、範囲とキーをまとめてずらす (12/22。AE の [ / ])
+void slide_picked_to_now(bool start) {
+    std::vector<std::string> ids = topmost(g.scene, picked_unlocked());
+    std::erase(ids, std::string(kTextObjectId));
+    if (ids.empty()) return;
+    const double t = snap_time(g.time);
+    later([ids, t, start] {
+        const Object* first = find_object(g.scene, ids.front());
+        if (!first) return;
+        if (!start && first->time_out < 0.0f) {
+            g.status = L"終わりの無いオブジェクトは ] でずらせません (Alt+] で終わりを決めてから)";
+            return;
+        }
+        const double from = start ? static_cast<double>(first->time_in) : static_cast<double>(first->time_out);
+        if (slide_objects(g.scene, ids, t - from) == 0.0) {
+            if (std::abs(t - from) > 1e-9) g.status = L"始めは 0 秒より前にできません";
+            return;
+        }
+        structure_changed();
+    });
 }
 
 void draw_timeline() {
@@ -7980,6 +8044,9 @@ void draw_ui() {
         if (g.outliner_focused || g.view_focused || g.timeline_focused) {
             if (ImGui::IsKeyChordPressed(ImGuiMod_Alt | ImGuiKey_LeftBracket)) trim_picked(true);
             if (ImGui::IsKeyChordPressed(ImGuiMod_Alt | ImGuiKey_RightBracket)) trim_picked(false);
+            // ずらす (12/22): [ / ] で始め / 終わりを今の時間へ (AE と同じ。範囲とキーをまとめて動かす)
+            if (ImGui::IsKeyChordPressed(ImGuiKey_LeftBracket)) slide_picked_to_now(true);
+            if (ImGui::IsKeyChordPressed(ImGuiKey_RightBracket)) slide_picked_to_now(false);
         }
         if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Y) ||
             ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z)) {
