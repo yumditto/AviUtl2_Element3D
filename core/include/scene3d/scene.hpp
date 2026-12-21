@@ -43,7 +43,10 @@ using text3d::Vec3;
 //           ダイアログの文字 (_text) の並び・親子をシーンデータに持つ・エディタで足した文字を残す
 // 3 (S4-2): ダイアログの文字は _text の項目があるときだけ描く
 // 4 (S4-5): ライトはオブジェクト (type "light") にする。版 3 以前の lights[] は読み込み時にオブジェクトへ直す
-inline constexpr int kSceneFormat = 4;
+// 5 (M1-1): 質感は全部の値を書く (preset は作ったときのプリセットの表示用で、値はプリセットから取らない)。
+//           版 4 以前は preset の全部の値 (透過・屈折率など) から始めて書かれた値で上書きし、版 5 の値に直す
+// (6 はカメラのオブジェクト化 (M2-1) が使う)
+inline constexpr int kSceneFormat = 5;
 
 // ダイアログの文字の id (いつも同じ)。シーンデータにはこの id の項目に並び・親子・表示だけを持ち、
 // 文字そのもの (文字列・形・質感) はダイアログから毎回作る (compose_text_scene)
@@ -66,16 +69,41 @@ struct Transform {
     Vec3 pivot{0.0f, 0.0f, 0.0f};
 };
 
-// 素材としての質感。preset があればその値から始め、書かれた値で上書きする。
-// 今は基本の 4 つだけ持つ (クリスタル・虹色などは S3 で足す)
+// 透明の扱い (M1-1。描くのは M1-2 から)。不透明 / 切り抜き (opacity が alpha_cutoff 未満の所を描かない) / 半透明
+enum class AlphaMode : std::uint8_t { Opaque, Mask, Blend };
+inline constexpr int kAlphaModeCount = 3;
+
+// 素材としての質感 (版 5。docs/m1-material-design.md 4.1)。値はすべてここに持つ (preset は作ったときのプリセットの表示用)。
+// 新しい項目は M1-1 ではデータだけで、描くのは M1-2 から (emission_strength は今も発光に掛ける)。テクスチャは M1-5
 struct Material {
     std::string id;
     std::string name;
-    std::optional<text3d::MaterialPreset> preset;
+    std::optional<text3d::MaterialPreset> preset;  // どのプリセットから作ったか (表示用。値は下にすべて書く)
+    // 基本
     Vec3 base_color{1.0f, 1.0f, 1.0f};  // リニア
+    float opacity = 1.0f;               // 不透明度 (Opacity = Alpha。0〜1)
     float metallic = 1.0f;
     float roughness = 0.25f;
-    Vec3 emission{0.0f, 0.0f, 0.0f};
+    // PBR
+    float specular = 1.0f;      // スペキュラー: 非金属の F0 の倍率 (KHR_materials_specular。1 = 屈折率どおり)
+    float ior = 1.5f;           // 屈折率
+    float occlusion = 1.0f;     // AO の強さ (AO の画像があるとき。M1-5)
+    float normal_scale = 1.0f;  // 法線の強さ (法線マップがあるとき。M1-5)
+    // 透過・屈折 (今のクリスタルの項目を残す)
+    float transmission = 0.0f;  // 透過
+    float refraction = 1.0f;    // 屈折の強さ (0 = 曲がらずまっすぐ透ける、1 = 屈折率どおり)
+    float dispersion = 0.0f;    // 分散
+    float thickness = 0.0f;     // 厚み (KHR_materials_volume。色を吸収する深さ)
+    float see_through = 0.0f;   // 透けて見える割合
+    float iridescence = 0.0f;   // 虹色 (薄膜干渉)
+    float film_thickness = 400.0f;  // 膜の厚さ (nm)
+    // 発光
+    Vec3 emission{0.0f, 0.0f, 0.0f};  // 発光色 (リニア。版 4 の emission と同じ意味・同じキー)
+    float emission_strength = 1.0f;   // 発光の強さ (発光色に掛ける)
+    // その他
+    AlphaMode alpha_mode = AlphaMode::Opaque;
+    float alpha_cutoff = 0.5f;  // 切り抜きのしきい値
+    bool double_sided = false;  // 両面 (true = 裏面カリングなし)
 };
 
 // Shape = 基本図形 (S4-2、basic_shape.hpp)、Light = ライト (S4-5、light.hpp)、Model = 読み込んだモデル (S4-7、model.hpp)、
@@ -592,8 +620,10 @@ const Material* find_material(const Scene& scene, std::string_view id, const Sce
 // 使うカメラ (active_camera、無ければ先頭)。カメラが 1 台も無ければ null
 const Camera* active_camera(const Scene& scene);
 
-// 質感の実際の値 (preset から始めて上書き)
+// 質感の描く値 (版 5: preset は見ず、持っている値を写す。今の描画が使う項目だけ。発光は発光の強さを掛ける)
 text3d::PbrMaterial resolve_material(const Material& m);
+// プリセットの全部の値を質感へ写す (id・名前はそのまま、preset = p)。版 4 以前の読み替えとプリセットの適用で使う
+void apply_preset_values(Material& m, text3d::MaterialPreset p);
 
 // 最小構成のシーン: 文字 1 つ (「3D」、金)・カメラ 1 台・スタジオの環境。大きさ等は settings に合わせる
 Scene make_default_scene(const Settings& settings);

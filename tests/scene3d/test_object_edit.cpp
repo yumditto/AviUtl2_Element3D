@@ -1,10 +1,12 @@
 #include <doctest.h>
 
+#include <algorithm>
 #include <map>
 #include <memory>
 
 #include "scene3d/frame.hpp"
 #include "scene3d/keyframe_edit.hpp"
+#include "scene3d/material_edit.hpp"
 #include "scene3d/object_edit.hpp"
 #include "scene3d/scene_io.hpp"
 
@@ -34,7 +36,7 @@ TEST_CASE("一覧: 図形を足すと専用の質感が付き、質感を変え�
     CHECK(validate(s).empty());
 }
 
-TEST_CASE("一覧: 複製は元のすぐ後ろに、質感とキーも別に作る") {
+TEST_CASE("一覧: 複製は元のすぐ後ろに、キーも写す。質感は共有し、単独にすると別になる (M1-1)") {
     Scene s = make_default_stage(Settings{});
     const std::string a = add_shape(s, BasicShapeKind::Box);
     const std::string b = add_shape(s, BasicShapeKind::Cone);
@@ -54,10 +56,30 @@ TEST_CASE("一覧: 複製は元のすぐ後ろに、質感とキーも別に作�
     CHECK(oc.name == "立方体 のコピー");
     CHECK(oc.locked);
     CHECK(oc.transform.position.y == doctest::Approx(20.0f));
-    CHECK(oc.materials.front != ma);
-    REQUIRE(find_material(s, oc.materials.front));
+    const std::size_t materials = s.materials.size();
+    CHECK(oc.materials.front == ma);  // 共有 (質感もキーも増やさない)
+    CHECK(s.materials.size() == materials);
     CHECK(find_track(s, c + ".position") != nullptr);
-    CHECK(find_track(s, oc.materials.front + ".roughness") != nullptr);
+    CHECK(std::count_if(s.animation.begin(), s.animation.end(), [&](const Track& t) { return t.target == ma + ".roughness"; }) == 1);
+    CHECK(material_use_counts(s).at(ma) == 2);
+    CHECK(validate(s).empty());
+    // 共有している質感の枠をプリセットにすると、ほかの物を変えないよう新しく作る
+    set_shape_material(s, s.objects[1], text3d::MaterialPreset::Silver, {});
+    CHECK(s.objects[1].materials.front != ma);
+    CHECK(find_material(s, ma)->preset == text3d::MaterialPreset::Gold);
+    CHECK(find_material(s, s.objects[1].materials.front)->preset == text3d::MaterialPreset::Silver);
+    // 単独にする: 値とキーを写した新しい質感に付け替える (元は変えない)
+    s.objects[1].materials.front = ma;
+    const std::string own = make_slot_material_unique(s, s.objects[1], kSlotFront);
+    REQUIRE_FALSE(own.empty());
+    CHECK(own != ma);
+    CHECK(s.objects[0].materials.front == ma);
+    CHECK(s.objects[1].materials.front == own);
+    CHECK(find_material(s, own)->name == find_material(s, ma)->name + " のコピー");
+    CHECK(find_track(s, own + ".roughness") != nullptr);
+    CHECK(find_track(s, ma + ".roughness") != nullptr);
+    CHECK(material_use_counts(s).at(ma) == 1);
+    CHECK(make_slot_material_unique(s, s.objects[1], kSlotBevel).empty());  // 空の枠は何もしない
     CHECK(validate(s).empty());
     // ダイアログの文字は複製できない
     Object text;
@@ -111,7 +133,7 @@ TEST_CASE("一覧: ロックはシーンデータに書いて読み戻せる (�
     CHECK(back.objects[0].locked);
 }
 
-TEST_CASE("一覧: 消すと、使う物の無くなった質感とそのキーも消える (共有している質感は残す)") {
+TEST_CASE("一覧: 消しても質感は消えず未使用に残る (M1-1)。未使用を削除で消える") {
     Scene s = make_default_stage(Settings{});
     const std::string a = add_shape(s, BasicShapeKind::Box);
     const std::string b = add_shape(s, BasicShapeKind::Sphere);
@@ -124,10 +146,11 @@ TEST_CASE("一覧: 消すと、使う物の無くなった質感とそのキー�
     CHECK(delete_object(s, a));
     REQUIRE(s.objects.size() == 1);
     CHECK(s.objects[0].parent.empty());  // 子は親なしに
-    CHECK(find_material(s, ma) == nullptr);
+    CHECK(find_material(s, ma) != nullptr);
     CHECK(find_material(s, mb) != nullptr);
-    CHECK(s.materials.size() == materials - 1);
-    CHECK(s.animation.empty());
+    CHECK(s.materials.size() == materials);
+    CHECK(s.animation.size() == 1);  // オブジェクトのキーは消え、質感のキーは残る
+    CHECK(unused_materials(s) == std::vector<std::string>{ma});
     CHECK_FALSE(delete_object(s, a));  // もう無い
 
     // ほかの図形も使っている質感は残す
@@ -137,9 +160,15 @@ TEST_CASE("一覧: 消すと、使う物の無くなった質感とそのキー�
         if (o.id == c) oc = &o;
     }
     REQUIRE(oc);
+    const std::string mc = oc->materials.front;
     oc->materials.front = mb;
     CHECK(delete_object(s, b));
     CHECK(find_material(s, mb) != nullptr);
+    CHECK(unused_materials(s) == std::vector<std::string>{ma, mc});
+    CHECK(remove_unused_materials(s) == 2);
+    CHECK(find_material(s, ma) == nullptr);
+    CHECK(find_material(s, mc) == nullptr);
+    CHECK(s.animation.empty());  // 消した質感のキーも消える
     CHECK(validate(s).empty());
 
     // ダイアログの文字も消せる (3Dテキストで足し直せる)

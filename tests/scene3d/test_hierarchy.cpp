@@ -7,6 +7,7 @@
 #include "scene3d/animation.hpp"
 #include "scene3d/frame.hpp"
 #include "scene3d/hierarchy.hpp"
+#include "scene3d/material_edit.hpp"
 #include "scene3d/object_edit.hpp"
 #include "scene3d/scene_io.hpp"
 
@@ -245,7 +246,9 @@ TEST_CASE("グループ: 消すと中身も消え、消さない子は残った�
     CHECK(all.size() == 2);
     CHECK(delete_keep_children(s, all, 0.0) == 2);
     CHECK(s.objects.empty());
-    CHECK(s.materials.empty());
+    // 質感は消さず未使用として残る (M1-1)
+    CHECK_FALSE(s.materials.empty());
+    CHECK(unused_materials(s).size() == s.materials.size());
 }
 
 TEST_CASE("グループ: 複製は中身も一緒に、親は複製の中でつなぎ直す") {

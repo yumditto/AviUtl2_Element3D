@@ -719,19 +719,8 @@ void reload_model_materials(Scene& scene, Object& object, const ModelFile& model
         }
         scene.materials.push_back(std::move(m));
     }
-    if (ids.size() <= n) return;
-    const std::vector<std::string> extra(ids.begin() + static_cast<std::ptrdiff_t>(n), ids.end());
-    ids.resize(n);
-    // 外した質感は、ほかが使っていなければ消す (そのキーも)
-    for (const std::string& mid : extra) {
-        const bool used = std::any_of(scene.objects.begin(), scene.objects.end(), [&](const Object& other) {
-            const std::vector<std::string> r = object_material_refs(other);
-            return std::find(r.begin(), r.end(), mid) != r.end();
-        });
-        if (used || mid.rfind("_", 0) == 0) continue;
-        std::erase_if(scene.materials, [&](const Material& m) { return m.id == mid; });
-        std::erase_if(scene.animation, [&](const Track& t) { return t.target.substr(0, t.target.find('.')) == mid; });
-    }
+    // ファイルの質感より多い枠は外す (外した質感は消さない。ほかに使う物が無ければ一覧の「未使用」に残る。M1-1)
+    if (ids.size() > n) ids.resize(n);
 }
 
 }  // namespace scene3d

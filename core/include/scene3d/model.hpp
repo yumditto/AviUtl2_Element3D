@@ -144,7 +144,7 @@ std::string model_shape_key(const Object& object, const std::optional<FileStamp>
 // 読み込んだモデルを足す (ファイルの質感をシーンの質感にして指す)。足したオブジェクトの id
 std::string add_model(Scene& scene, const AssetPath& file, const ModelFile& model);
 // ファイルの質感を読み直す: 番号ごとに今の質感の値をファイルの値に戻し、足りなければ作り、余った質感は外す
-// (ほかが使っていなければ消す)。ファイルを選び直したときにも使う
+// (外した質感は消さず一覧の「未使用」に残す。M1-1)。ファイルを選び直したときにも使う
 void reload_model_materials(Scene& scene, Object& object, const ModelFile& model);
 // ファイルの質感 1 つをシーンの質感にした値 (id・名前は呼ぶ側)
 Material material_from_model(const ModelMaterial& m);

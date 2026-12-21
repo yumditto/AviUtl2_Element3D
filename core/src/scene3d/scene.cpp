@@ -177,12 +177,45 @@ const Camera* active_camera(const Scene& scene) {
 }
 
 text3d::PbrMaterial resolve_material(const Material& m) {
-    text3d::PbrMaterial p = m.preset ? text3d::preset_material(*m.preset) : text3d::PbrMaterial{};
+    text3d::PbrMaterial p;
     p.base_color = m.base_color;
     p.metallic = m.metallic;
     p.roughness = m.roughness;
-    p.emission = m.emission;
+    p.emission = m.emission * m.emission_strength;
+    p.transmission = m.transmission;
+    p.ior = m.ior;
+    p.dispersion = m.dispersion;
+    p.see_through = m.see_through;
+    p.iridescence = m.iridescence;
+    p.film_thickness = m.film_thickness;
     return p;
+}
+
+void apply_preset_values(Material& m, text3d::MaterialPreset preset) {
+    const text3d::PbrMaterial p = text3d::preset_material(preset);
+    m.preset = preset;
+    m.base_color = p.base_color;
+    m.metallic = p.metallic;
+    m.roughness = p.roughness;
+    m.emission = p.emission;
+    m.transmission = p.transmission;
+    m.ior = p.ior;
+    m.dispersion = p.dispersion;
+    m.see_through = p.see_through;
+    m.iridescence = p.iridescence;
+    m.film_thickness = p.film_thickness;
+    // プリセットに無い項目 (版 5 で足した項目) は既定値に戻す
+    const Material d;
+    m.opacity = d.opacity;
+    m.specular = d.specular;
+    m.occlusion = d.occlusion;
+    m.normal_scale = d.normal_scale;
+    m.refraction = d.refraction;
+    m.thickness = d.thickness;
+    m.emission_strength = d.emission_strength;
+    m.alpha_mode = d.alpha_mode;
+    m.alpha_cutoff = d.alpha_cutoff;
+    m.double_sided = d.double_sided;
 }
 
 Scene make_default_scene(const Settings& settings) {
@@ -191,12 +224,7 @@ Scene make_default_scene(const Settings& settings) {
     Material gold;
     gold.id = "m1";
     gold.name = "金";
-    gold.preset = text3d::MaterialPreset::Gold;
-    const text3d::PbrMaterial g = text3d::preset_material(text3d::MaterialPreset::Gold);
-    gold.base_color = g.base_color;
-    gold.metallic = g.metallic;
-    gold.roughness = g.roughness;
-    gold.emission = g.emission;
+    apply_preset_values(gold, text3d::MaterialPreset::Gold);
     s.materials.push_back(gold);
 
     Object text;

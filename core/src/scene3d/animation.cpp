@@ -141,6 +141,18 @@ PropertyRef material_property(Material& m, std::string_view name) {
     if (name == "emission") return vec3_ref(m.emission);
     if (name == "metallic") return scalar_ref(m.metallic);
     if (name == "roughness") return scalar_ref(m.roughness);
+    // 版 5 (M1-1) で足した項目
+    if (name == "opacity") return scalar_ref(m.opacity);
+    if (name == "specular") return scalar_ref(m.specular);
+    if (name == "ior") return scalar_ref(m.ior);
+    if (name == "transmission") return scalar_ref(m.transmission);
+    if (name == "refraction") return scalar_ref(m.refraction);
+    if (name == "dispersion") return scalar_ref(m.dispersion);
+    if (name == "thickness") return scalar_ref(m.thickness);
+    if (name == "see_through") return scalar_ref(m.see_through);
+    if (name == "emission_strength") return scalar_ref(m.emission_strength);
+    if (name == "normal_scale") return scalar_ref(m.normal_scale);
+    if (name == "occlusion") return scalar_ref(m.occlusion);
     return {};
 }
 
@@ -245,7 +257,10 @@ std::vector<std::string> list_properties(const Scene& scene) {
     add("effects", {"exposure", "bloom.intensity", "bloom.threshold", "bloom.scatter", "glint.intensity",
                     "glint.threshold", "glint.angle", "glint.length", "glint.spacing", "ao.strength", "ao.radius"});
     for (const Camera& c : scene.cameras) add(c.id, {"position", "target", "fov", "roll", "focus", "aperture", "focus_range", "focus_falloff"});
-    for (const Material& m : scene.materials) add(m.id, {"base_color", "emission", "metallic", "roughness"});
+    for (const Material& m : scene.materials) {
+        add(m.id, {"base_color", "emission", "metallic", "roughness", "opacity", "specular", "ior", "transmission", "refraction",
+                   "dispersion", "thickness", "see_through", "emission_strength", "normal_scale", "occlusion"});
+    }
     for (const TextAnimator& a : scene.text_animators) {
         if (a.kind == TextAnimKind::Arc) {
             add(a.id, {"bend", "bend_direction", "arc_rotate", "pivot"});
