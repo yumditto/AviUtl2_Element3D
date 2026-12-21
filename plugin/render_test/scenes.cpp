@@ -708,10 +708,10 @@ TestScene materials_basic(const std::string& assets_dir) {
         throw std::runtime_error("見た目のテスト: 質感が無い: " + id);
     };
     // 上の段: 不透明度 0.4 の箱の奥に金の球
-    shape(s, BasicShapeKind::Sphere, {-520.0f, -180.0f, 150.0f}, MaterialPreset::Gold).shape.size = {140.0f, 140.0f, 140.0f};
-    Object& glass_box = shape(s, BasicShapeKind::Box, {-520.0f, -180.0f, -60.0f}, MaterialPreset::WhitePlastic);
+    shape(s, BasicShapeKind::Sphere, {-450.0f, -180.0f, 150.0f}, MaterialPreset::Gold).shape.size = {130.0f, 130.0f, 130.0f};
+    Object& glass_box = shape(s, BasicShapeKind::Box, {-480.0f, -180.0f, -60.0f}, MaterialPreset::WhitePlastic);
     glass_box.transform.rotation = {-20.0f, 30.0f, 0.0f};
-    glass_box.shape.size = {150.0f, 150.0f, 150.0f};
+    glass_box.shape.size = {110.0f, 110.0f, 110.0f};
     Material& glass = mat(glass_box.materials.front);
     glass.alpha_mode = AlphaMode::Blend;
     glass.opacity = 0.4f;
@@ -738,8 +738,8 @@ TestScene materials_basic(const std::string& assets_dir) {
     // 下の段: 側面だけ半透明の星の押し出し (前面は金・ベベルは赤)
     Object& star = object(s, add_extrude(s, ProfileKind::Star));
     star.transform.position = {-460.0f, 190.0f, 0.0f};
-    star.transform.rotation = {-20.0f, 35.0f, 0.0f};
-    star.extrude.size = {240.0f, 240.0f, 80.0f};
+    star.transform.rotation = {-15.0f, 25.0f, 0.0f};
+    star.extrude.size = {220.0f, 220.0f, 70.0f};
     star.bevel.width = 8.0f;
     star.bevel.depth = 8.0f;
     set_slot_material(s, star, kSlotFront, MaterialPreset::Gold, {1.0f, 1.0f, 1.0f});
@@ -772,7 +772,7 @@ TestScene materials_basic(const std::string& assets_dir) {
     floor.shape.size = {2600.0f, 1600.0f, 0.0f};
     floor.transform.rotation = {90.0f, 0.0f, 0.0f};
     floor.shadow.only = true;
-    light(s, LightType::Directional, {-300.0f, -800.0f, -400.0f}, {0.0f, 150.0f, 100.0f});
+    light(s, LightType::Directional, {-300.0f, -800.0f, -400.0f}, {0.0f, 150.0f, 100.0f}).light.intensity = 0.6f;
     light(s, LightType::Ambient, {0.0f, -400.0f, 0.0f}, {}).light.intensity = 0.3f;
     return make("materials_basic",
                 "質感の描き分け: 半透明・両面 (開いた箱の内側)・切り抜き (見えず影も無い)・スペキュラー 1/0・側面だけ半透明・"
