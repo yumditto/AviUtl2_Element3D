@@ -48,6 +48,7 @@ scene3d_configure_target(text3d_core)
 # 名前空間 scene3d::、ヘッダは include/scene3d/。text3d_core と同じく Windows 非依存
 add_library(scene3d_core STATIC
   src/scene3d/animation.cpp
+  src/scene3d/camera_object.cpp
   src/scene3d/frame.cpp
   src/scene3d/history.cpp
   src/scene3d/host_camera.cpp

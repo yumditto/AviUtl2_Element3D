@@ -21,8 +21,13 @@ PropertyRef make_ref(bool affects_shape, std::initializer_list<float*> component
 PropertyRef vec3_ref(Vec3& v) { return make_ref(false, {&v.x, &v.y, &v.z}); }
 PropertyRef scalar_ref(float& f, bool affects_shape = false) { return make_ref(affects_shape, {&f}); }
 
+PropertyRef camera_property(CameraProps& c, std::string_view name);
+
 PropertyRef object_property(Object& o, std::string_view name) {
     if (name == "position") return vec3_ref(o.transform.position);
+    if (o.type == ObjectType::Camera) {
+        if (PropertyRef r = camera_property(o.camera, name)) return r;
+    }
     if (name == "rotation") return vec3_ref(o.transform.rotation);
     if (name == "scale") return vec3_ref(o.transform.scale);
     if (name == "pivot") return vec3_ref(o.transform.pivot);
@@ -124,8 +129,8 @@ PropertyRef object_property(Object& o, std::string_view name) {
     return {};
 }
 
-PropertyRef camera_property(Camera& c, std::string_view name) {
-    if (name == "position") return vec3_ref(c.position);
+// カメラのオブジェクトの値 (M2-1。名前は版 5 までの cameras[] と同じなので、キー・コントロールはそのまま)
+PropertyRef camera_property(CameraProps& c, std::string_view name) {
     if (name == "target") return vec3_ref(c.target);
     if (name == "fov") return scalar_ref(c.fov);
     if (name == "roll") return scalar_ref(c.roll);
@@ -212,9 +217,8 @@ PropertyRef find_property(Scene& scene, std::string_view target, const SceneIds*
     }
     if (id == "effects") return effects_property(scene.effects, name);
     if (ids) {
-        // 表で探す (順に調べるときと同じく オブジェクト → カメラ → 質感 → 文字アニメ の順)
+        // 表で探す (順に調べるときと同じく オブジェクト → 質感 → 文字アニメ の順)
         if (const std::size_t i = ids->object(id); i < scene.objects.size()) return object_property(scene.objects[i], name);
-        if (const std::size_t i = ids->camera(id); i < scene.cameras.size()) return camera_property(scene.cameras[i], name);
         if (const std::size_t i = ids->material(id); i < scene.materials.size()) {
             return material_property(scene.materials[i], name);
         }
@@ -225,9 +229,6 @@ PropertyRef find_property(Scene& scene, std::string_view target, const SceneIds*
     }
     for (Object& o : scene.objects) {
         if (o.id == id) return object_property(o, name);
-    }
-    for (Camera& c : scene.cameras) {
-        if (c.id == id) return camera_property(c, name);
     }
     for (Material& m : scene.materials) {
         if (m.id == id) return material_property(m, name);
@@ -256,7 +257,6 @@ std::vector<std::string> list_properties(const Scene& scene) {
     add("environment", {"intensity", "rotation"});
     add("effects", {"exposure", "bloom.intensity", "bloom.threshold", "bloom.scatter", "glint.intensity",
                     "glint.threshold", "glint.angle", "glint.length", "glint.spacing", "ao.strength", "ao.radius"});
-    for (const Camera& c : scene.cameras) add(c.id, {"position", "target", "fov", "roll", "focus", "aperture", "focus_range", "focus_falloff"});
     for (const Material& m : scene.materials) {
         add(m.id, {"base_color", "emission", "metallic", "roughness", "opacity", "specular", "ior", "transmission", "refraction",
                    "dispersion", "thickness", "see_through", "emission_strength", "normal_scale", "occlusion"});
@@ -291,6 +291,11 @@ std::vector<std::string> list_properties(const Scene& scene) {
         add(a.id, {"position", "rotation", "scale", "opacity", "pivot"});
     }
     for (const Object& o : scene.objects) {
+        if (o.type == ObjectType::Camera) {
+            // カメラは回転・拡大率を使わない (いつも注視点を向く)
+            add(o.id, {"position", "target", "fov", "roll", "focus", "aperture", "focus_range", "focus_falloff"});
+            continue;
+        }
         add(o.id, {"position", "rotation", "scale", "pivot"});
         for (const Deformer& d : o.deforms) {
             const std::string p = "deform." + d.id + ".";

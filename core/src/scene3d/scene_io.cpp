@@ -19,8 +19,8 @@ namespace {
 //	enum の名前 (シーンファイルに書く名前。並びは enum と同じ)
 //---------------------------------------------------------------------
 constexpr std::array<std::string_view, kBooleanOpCount> kBooleanOpNames = {"subtract", "union", "intersect"};
-constexpr std::array<std::string_view, 8> kObjectTypeNames = {"empty", "text", "shape", "light", "model", "extrude", "revolve",
-                                                               "sweep"};
+constexpr std::array<std::string_view, 9> kObjectTypeNames = {"empty", "text", "shape", "light", "model", "extrude", "revolve",
+                                                               "sweep", "camera"};
 constexpr std::array<std::string_view, kSweepSectionKindCount> kSweepSectionNames = {"path", "circle"};
 constexpr std::array<std::string_view, kProfileKindCount> kProfileKindNames = {"rectangle", "ellipse", "polygon", "star", "heart",
                                                                                      "path"};
@@ -399,6 +399,18 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
             for (const json::Value& id : ms->as_array()) m.materials.push_back(id.is_string() ? id.as_string() : std::string());
         }
     }
+    if (const json::Value* cv = r.get("camera")) {
+        // カメラ (M2-1)。場所はオブジェクトの位置
+        Reader cr(*cv, r.at("camera"), w);
+        CameraProps& c = o.camera;
+        cr.read("target", c.target);
+        cr.read("fov", c.fov);
+        cr.read("roll", c.roll);
+        cr.read("focus", c.focus);
+        cr.read("aperture", c.aperture);
+        cr.read("focus_range", c.focus_range);
+        cr.read("focus_falloff", c.focus_falloff);
+    }
     if (const json::Value* lv = r.get("light")) {
         Reader lr(*lv, r.at("light"), w);
         LightProps& l = o.light;
@@ -471,6 +483,21 @@ Camera read_camera(const json::Value& v, const std::string& path, std::vector<st
     r.read("focus_range", c.focus_range);
     r.read("focus_falloff", c.focus_falloff);
     return c;
+}
+
+// 版 5 以前のカメラ (cameras[] の 1 つ) をオブジェクトにする (M2-1)。id・名前はそのまま (キーの行き先も同じ名前)
+Object camera_object_from(const Camera& c) {
+    Object o = default_camera_object(c.id);
+    o.name = c.name;
+    o.transform.position = c.position;
+    o.camera.target = c.target;
+    o.camera.fov = c.fov;
+    o.camera.roll = c.roll;
+    o.camera.focus = c.focus;
+    o.camera.aperture = c.aperture;
+    o.camera.focus_range = c.focus_range;
+    o.camera.focus_falloff = c.focus_falloff;
+    return o;
 }
 
 // 版 3 以前のライト (lights[] の 1 つ)。読み込み後に migrate_lights でオブジェクトにする
@@ -732,7 +759,6 @@ std::uint32_t smallest_free_serial(const Scene& s) {
     const auto see = [&](const std::string& id) { m = std::max(m, id_serial(id)); };
     for (const auto& x : s.materials) see(x.id);
     for (const auto& x : s.objects) see(x.id);
-    for (const auto& x : s.cameras) see(x.id);
     for (const auto& x : s.controls) see(x.id);
     for (const auto& x : s.text_animators) see(x.id);
     return m + 1;
@@ -880,7 +906,10 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
         }
         each(r, "materials", [&](const json::Value& v, const std::string& p) { s.materials.push_back(read_material(v, p, w, from_version)); });
         each(r, "objects", [&](const json::Value& v, const std::string& p) { s.objects.push_back(read_object(v, p, w)); });
-        each(r, "cameras", [&](const json::Value& v, const std::string& p) { s.cameras.push_back(read_camera(v, p, w)); });
+        // 版 5 以前のカメラ (版 6 からはオブジェクト。M2-1)。一覧の後ろに足す
+        each(r, "cameras", [&](const json::Value& v, const std::string& p) {
+            s.objects.push_back(camera_object_from(read_camera(v, p, w)));
+        });
         r.read("active_camera", s.active_camera);
         // 版 3 以前のライト (版 4 からはオブジェクト)
         each(r, "lights", [&](const json::Value& v, const std::string& p) { legacy_lights.push_back(read_legacy_light(v, p, w)); });
@@ -1161,6 +1190,17 @@ json::Value scene_to_json(const Scene& s) {
             b.set("quality", name_of(kBevelQualityNames, o.bevel.quality));
             b.set("notch", name_of(kBevelNotchNames, o.bevel.notch));
             v.set("bevel", std::move(b));
+        } else if (o.type == ObjectType::Camera) {
+            const CameraProps& c = o.camera;
+            json::Value cv;
+            cv.set("target", vec3(c.target));
+            cv.set("fov", c.fov);
+            if (c.roll != 0.0f) cv.set("roll", c.roll);
+            cv.set("focus", c.focus);
+            cv.set("aperture", c.aperture);
+            cv.set("focus_range", c.focus_range);
+            cv.set("focus_falloff", c.focus_falloff);
+            v.set("camera", std::move(cv));
         } else if (o.type == ObjectType::Light) {
             const LightProps& l = o.light;
             json::Value lv;
@@ -1194,21 +1234,6 @@ json::Value scene_to_json(const Scene& s) {
             v.set("light", std::move(lv));
         }
         objects.push(std::move(v));
-    }
-    json::Value& cameras = root.set("cameras", json::Array{});
-    for (const Camera& c : s.cameras) {
-        json::Value v;
-        v.set("id", c.id);
-        v.set("name", c.name);
-        v.set("position", vec3(c.position));
-        v.set("target", vec3(c.target));
-        v.set("fov", c.fov);
-        if (c.roll != 0.0f) v.set("roll", c.roll);
-        v.set("focus", c.focus);
-        v.set("aperture", c.aperture);
-        v.set("focus_range", c.focus_range);
-        v.set("focus_falloff", c.focus_falloff);
-        cameras.push(std::move(v));
     }
     root.set("active_camera", s.active_camera);
     {

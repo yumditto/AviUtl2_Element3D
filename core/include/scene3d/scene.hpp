@@ -45,8 +45,9 @@ using text3d::Vec3;
 // 4 (S4-5): ライトはオブジェクト (type "light") にする。版 3 以前の lights[] は読み込み時にオブジェクトへ直す
 // 5 (M1-1): 質感は全部の値を書く (preset は作ったときのプリセットの表示用で、値はプリセットから取らない)。
 //           版 4 以前は preset の全部の値 (透過・屈折率など) から始めて書かれた値で上書きし、版 5 の値に直す
-// (6 はカメラのオブジェクト化 (M2-1) が使う)
-inline constexpr int kSceneFormat = 5;
+// 6 (M2-1): カメラはオブジェクト (type "camera") にする。版 5 以前の cameras[] は読み込み時にオブジェクトへ直す
+//           (id・キー・コントロールの行き先はそのまま)
+inline constexpr int kSceneFormat = 6;
 
 // ダイアログの文字の id (いつも同じ)。シーンデータにはこの id の項目に並び・親子・表示だけを持ち、
 // 文字そのもの (文字列・形・質感) はダイアログから毎回作る (compose_text_scene)
@@ -109,7 +110,7 @@ struct Material {
 
 // Shape = 基本図形 (S4-2、basic_shape.hpp)、Light = ライト (S4-5、light.hpp)、Model = 読み込んだモデル (S4-7、model.hpp)、
 // Extrude = 2D の形の押し出し (S6-1、profile.hpp)、Revolve = 回転体 (S6-3、revolve.hpp)、Sweep = スイープ (S6-4、sweep.hpp)
-enum class ObjectType { Empty, Text, Shape, Light, Model, Extrude, Revolve, Sweep };
+enum class ObjectType { Empty, Text, Shape, Light, Model, Extrude, Revolve, Sweep, Camera };
 
 // ライトの種類 (S4-5)。ポイント = 1 点から全方向、ディレクショナル = 平行な光 (向きだけ)、スポット = 円錐、
 // エリア = 面 (長方形・円) から前へ、環境光 = どこにも同じだけ当たる光 (影の部分の底上げ)
@@ -297,6 +298,18 @@ struct TextEffects {
     TextAnimation anim;                  // 文字アニメ (文字ごとに動かす)
 };
 
+// カメラの値 (type == Camera のオブジェクト。M2-1)。位置はオブジェクトの位置
+struct CameraProps {
+    Vec3 target{0.0f, 0.0f, 0.0f};  // 注視点 (位置と同じ座標)
+    float fov = 40.0f;              // 縦の画角 (度)
+    float roll = 0.0f;              // 傾き (度)。視線まわりに回す。正で画面の絵が時計回りに回る
+    // 被写界深度 (text3d の DofParams の値)
+    float focus = 0.0f;            // ピントの距離 (視点から)。0 以下なら注視点までの距離
+    float aperture = 0.0f;         // ぼけの強さ: 一番ぼけた所のぼけの半径 (出力の px、〜200)。0 なら被写界深度なし
+    float focus_range = 20.0f;     // ピントが合っている奥行きの幅。この中はぼけない
+    float focus_falloff = 200.0f;  // ピントの範囲の端から、ぼけきるまでの奥行き。0 なら範囲の外はすぐぼける
+};
+
 struct Object {
     std::string id;
     std::string name;
@@ -324,6 +337,9 @@ struct Object {
     RevolveProps revolve;
     // type == Sweep のときだけ使う (S6-4)
     SweepProps sweep;
+    // type == Camera のときだけ使う (M2-1)。場所はオブジェクトの位置 (transform.position)、注視点は位置と同じ座標
+    // (親があれば親の座標)。回転・拡大率は使わない (いつも注視点を向く)
+    CameraProps camera;
     // ライトの影 (ライトでないもの。S4-6)
     ShadowFlags shadow;
     // 変形 (形のあるもの。S6-5、deform.hpp)。上から順に掛ける (kMaxDeformers まで)。ダイアログの文字もシーンデータに持つ
@@ -335,6 +351,8 @@ struct Object {
     BooleanOp boolean_op = BooleanOp::Subtract;
 };
 
+// ワールドの値にしたカメラ (描く・視点に使う)。シーンのカメラはオブジェクト (type == Camera。M2-1) で、
+// active_camera() がそれをワールドの値にして返す。エディットカメラ (エディタの作業用の視点) もこの形
 struct Camera {
     std::string id;
     std::string name;
@@ -569,8 +587,8 @@ struct Scene {
     Settings settings;
     std::vector<Material> materials;
     std::vector<Object> objects;
-    std::vector<Camera> cameras;
-    std::string active_camera;  // カメラの id。空なら先頭のカメラ
+    // カメラは objects の中 (type == Camera。M2-1。版 5 までは cameras[] だった)。
+    std::string active_camera;  // 描画カメラ (本体に出すカメラ) のオブジェクトの id。空・無ければ先頭のカメラ
     // ライトは objects の中 (type == Light。S4-5)。1 つも無ければ既定のキーライトで照らす (light.hpp)
     Environment environment;
     Effects effects;
@@ -593,7 +611,6 @@ std::optional<Ease> ease_from_name(std::string_view name);
 // id で探す。無ければ null
 const Material* find_material(const Scene& scene, std::string_view id);
 const Object* find_object(const Scene& scene, std::string_view id);
-const Camera* find_camera(const Scene& scene, std::string_view id);
 
 // id → 並びの番号の表 (S4-8)。1 フレームの処理で何度も id から探すとき、毎回全部を調べる (オブジェクトの数の 2 乗) のを避ける。
 // 作った scene の id を指すので、scene の要素を足す・消す・id を変えたら作り直すこと。
@@ -604,7 +621,6 @@ public:
     static constexpr std::size_t npos = static_cast<std::size_t>(-1);
     std::size_t object(std::string_view id) const { return at(objects_, id); }
     std::size_t material(std::string_view id) const { return at(materials_, id); }
-    std::size_t camera(std::string_view id) const { return at(cameras_, id); }
     std::size_t text_animator(std::string_view id) const { return at(animators_, id); }
 
 private:
@@ -613,19 +629,24 @@ private:
         const auto it = m.find(id);
         return it == m.end() ? npos : it->second;
     }
-    Map objects_, materials_, cameras_, animators_;
+    Map objects_, materials_, animators_;
 };
 // 表で探す (ids が null なら find_* と同じく順に調べる)
 const Object* find_object(const Scene& scene, std::string_view id, const SceneIds* ids);
 const Material* find_material(const Scene& scene, std::string_view id, const SceneIds* ids);
-// 使うカメラ (active_camera、無ければ先頭)。カメラが 1 台も無ければ null
-const Camera* active_camera(const Scene& scene);
+// 描画カメラのオブジェクト (active_camera、無ければ一覧の先頭のカメラ)。カメラが 1 台も無ければ null。
+// ワールドの値 (親をたどった場所) は frame.hpp の active_camera
+const Object* active_camera_object(const Scene& scene);
+Object* active_camera_object(Scene& scene);
 
 // 質感の描く値 (版 5: preset は見ず、持っている値を写す。今の描画が使う項目だけ。発光は発光の強さを掛ける)。
 // M1-2 から 不透明度・スペキュラー・屈折の強さ・透明の扱い・両面も写す (厚み・AO・法線の強さは M1-5/M1-6)
 text3d::PbrMaterial resolve_material(const Material& m);
 // プリセットの全部の値を質感へ写す (id・名前はそのまま、preset = p)。版 4 以前の読み替えとプリセットの適用で使う
 void apply_preset_values(Material& m, text3d::MaterialPreset p);
+
+// 初めのカメラのオブジェクト (名前「カメラ」、z = -1000 から原点を見る。画角 40)
+Object default_camera_object(std::string id);
 
 // 最小構成のシーン: 文字 1 つ (「3D」、金)・カメラ 1 台・スタジオの環境。大きさ等は settings に合わせる
 Scene make_default_scene(const Settings& settings);

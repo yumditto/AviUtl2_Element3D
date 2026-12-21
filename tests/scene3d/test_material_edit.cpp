@@ -77,9 +77,9 @@ TEST_CASE("質感 (版 5): 版 4 以前はプリセットの全部の値から�
     CHECK(s.materials[0].ior == crystal.ior);
     CHECK(s.materials[0].see_through == crystal.see_through);
 
-    // 版 5 で書き、読み戻しても同じ値
+    // 今の版 (版 5 以降) で書き、読み戻しても同じ値
     const std::string text = write_scene_compact(s);
-    CHECK(text.find("\"format\":5") != std::string::npos);
+    CHECK(text.find("\"format\":" + std::to_string(kSceneFormat)) != std::string::npos);
     CHECK(text.find("\"transmission\"") != std::string::npos);
     Scene back;
     const LoadResult r2 = parse_scene(text, back);

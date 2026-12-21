@@ -15,6 +15,16 @@ Scene stage() {
 }
 }  // namespace
 
+// 最初のカメラのオブジェクト (M2-1)
+template <typename S>
+auto& camera0(S& s) {
+    for (auto& o : s.objects) {
+        if (o.type == ObjectType::Camera) return o;
+    }
+    return s.objects.front();
+}
+Object camera0(Scene&& s) { return camera0(s); }
+
 TEST_CASE("キー編集: 動かせるプロパティの一覧はどれも find_property で引ける") {
     Scene s = stage();
     Object l;
@@ -33,7 +43,7 @@ TEST_CASE("キー編集: 動かせるプロパティの一覧はどれも find_p
 
 TEST_CASE("キー編集: キーを置く・置き換える・消す") {
     Scene s = stage();
-    const std::string cam = s.cameras.front().id + ".fov";
+    const std::string cam = camera0(s).id + ".fov";
     const float a[] = {40.0f};
     const float b[] = {20.0f};
     CHECK(set_key(s, cam, 1.0, a, kTol) == 0);
@@ -53,7 +63,7 @@ TEST_CASE("キー編集: キーを置く・置き換える・消す") {
     CHECK(remove_key(s, cam, 0));
     CHECK(remove_key(s, cam, 0));
     CHECK_FALSE(find_track(s, cam));
-    CHECK(s.cameras.front().fov == 30.0f);
+    CHECK(camera0(s).camera.fov == 30.0f);
 }
 
 TEST_CASE("キー編集: 新しいキーのイージングは前のキーと同じ") {
@@ -95,33 +105,33 @@ TEST_CASE("キー編集: 前・次のキー") {
 
 TEST_CASE("キー編集: 画面の編集を取り込む") {
     Scene base = stage();
-    const std::string cam = base.cameras.front().id;
+    const std::string cam = camera0(base).id;
     // fov は 0 秒 20 → 2 秒 60 で動く
     const float f0[] = {20.0f}, f1[] = {60.0f};
     set_key(base, cam + ".fov", 0.0, f0, kTol);
     set_key(base, cam + ".fov", 2.0, f1, kTol);
     const double time = 1.0;
     const Scene before = evaluate(base, time);
-    CHECK(before.cameras.front().fov == doctest::Approx(40.0f));
+    CHECK(camera0(before).camera.fov == doctest::Approx(40.0f));
 
     SUBCASE("アニメしている値を変えると、その時間にキーが足される") {
         Scene after = before;
-        after.cameras.front().fov = 50.0f;
+        camera0(after).camera.fov = 50.0f;
         const Scene r = apply_edit(base, before, after, time, kTol);
         REQUIRE(find_track(r, cam + ".fov"));
         CHECK(find_track(r, cam + ".fov")->keys.size() == 3);
-        CHECK(evaluate(r, time).cameras.front().fov == doctest::Approx(50.0f));
-        CHECK(r.cameras.front().fov == base.cameras.front().fov);  // 元の値はそのまま
+        CHECK(camera0(evaluate(r, time)).camera.fov == doctest::Approx(50.0f));
+        CHECK(camera0(r).camera.fov == camera0(base).camera.fov);  // 元の値はそのまま
     }
     SUBCASE("アニメしていない値は元の値が変わり、アニメの値は元のまま") {
         Scene after = before;
-        after.cameras.front().position.x = 123.0f;
-        after.cameras.front().name = "新しい名前";
+        camera0(after).transform.position.x = 123.0f;
+        camera0(after).name = "新しい名前";
         const Scene r = apply_edit(base, before, after, time, kTol);
-        CHECK(r.cameras.front().position.x == 123.0f);
-        CHECK(r.cameras.front().name == "新しい名前");
+        CHECK(camera0(r).transform.position.x == 123.0f);
+        CHECK(camera0(r).name == "新しい名前");
         CHECK(find_track(r, cam + ".fov")->keys.size() == 2);
-        CHECK(r.cameras.front().fov == base.cameras.front().fov);
+        CHECK(camera0(r).camera.fov == camera0(base).camera.fov);
     }
     SUBCASE("コントロールに結び付いた成分は画面の値を取り込まない") {
         Control c;
@@ -139,7 +149,7 @@ TEST_CASE("キー編集: 画面の編集を取り込む") {
     }
     SUBCASE("カメラを消すと、そのトラックも消える") {
         Scene after = before;
-        after.cameras.clear();
+        std::erase_if(after.objects, [](const Object& o) { return o.type == ObjectType::Camera; });
         const Scene r = apply_edit(base, before, after, time, kTol);
         CHECK(r.animation.empty());
     }

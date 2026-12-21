@@ -4,6 +4,7 @@
 #include <map>
 #include <random>
 
+#include "camera_helpers.hpp"
 #include "scene3d/animation.hpp"
 #include "scene3d/frame.hpp"
 #include "scene3d/hierarchy.hpp"
@@ -41,7 +42,7 @@ text3d::Mat4 world_of(const Scene& s, std::string_view id) {
 
 // 親 a (回転・拡大・ピボットあり) と、別の親 b、子 c の入ったシーン
 Scene three(std::string* a, std::string* b, std::string* c) {
-    Scene s = make_default_stage(Settings{});
+    Scene s = test::stage_without_camera();
     *a = add_shape(s, BasicShapeKind::Box);
     *b = add_shape(s, BasicShapeKind::Sphere);
     *c = add_shape(s, BasicShapeKind::Cone);

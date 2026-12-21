@@ -25,6 +25,8 @@ struct SceneRenderInput {
     const void* owner = nullptr;
     // 書き込み先の大きさは target のまま。出力 (シーンの設定) の高さと比べて写り方を合わせる
     RenderQuality quality;
+    // 写すカメラ (ワールドの値)。null ならシーンの描画カメラ (エディタのエディットカメラで見るときに渡す。M2-1)
+    const Camera* camera = nullptr;
     std::function<std::shared_ptr<const BuiltShape>(const Object&)> shape_of;
     text3d::win::StateGuard guard = text3d::win::StateGuard::Swap;
     bool measure_gpu = false;

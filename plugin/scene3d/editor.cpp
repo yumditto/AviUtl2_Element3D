@@ -198,6 +198,10 @@ struct Editor {
     bool lens_keep_size = true;  // 画角を変えても注視点の面の大きさを保つ (レンズ。視点を前後に動かす)
     bool view_menu_object = false;  // 視点の右クリックのメニュー: オブジェクトの上で開いた (M2-2。一覧の行と同じメニュー)
     bool view_host_camera = false;  // 視点を本体のカメラにする (本体のカメラ制御と連携しているとき)
+    // 視点のカメラ (M2-1)。エディットカメラ = 作業用の視点 (このセッションの間だけ。シーンに保存せず、元に戻すの外)。
+    // view_render なら描画カメラ (一覧のカメラで本体に出すもの) で見る (マウスで動かすと描画カメラの値が変わる)
+    Camera edit_cam;
+    bool view_render = false;
     std::chrono::steady_clock::time_point last_live{};
     bool interacting = false;
 
@@ -291,13 +295,6 @@ void request_frame() {
 // フレームを描き終えてから行う (WM_APP_DEFERRED)
 void later(std::function<void()> fn) { g.deferred.push_back(std::move(fn)); }
 
-// 画面で編集するカメラ (その瞬間のシーンの)
-Camera* edit_camera() {
-    for (Camera& c : g.eval.cameras) {
-        if (c.id == g.eval.active_camera) return &c;
-    }
-    return g.eval.cameras.empty() ? nullptr : &g.eval.cameras.front();
-}
 
 //---------------------------------------------------------------------
 //	時間
@@ -505,6 +502,16 @@ void refresh_look() {
 // 描くシーン: シーン (文字以外) + ダイアログの文字。まだ本体が描いていなければ文字なし
 bool showing_host_camera() { return g.view_host_camera && g.has_host_time && g.host_time.host_camera.valid; }
 
+// 視点を描画カメラで見ている (本体のカメラで見ているときも。本体のカメラは描画カメラを置き換えるため)
+bool viewing_render_camera() { return g.view_render || showing_host_camera(); }
+
+// 視点で見るカメラ (ワールドの値)。scene: 描くなら g.shown、編集なら g.eval。
+// 描画カメラで見ていてカメラが 1 台も無ければ、本体と同じ正面 1000 の既定のカメラ
+Camera view_cam_in(const Scene& scene) {
+    if (!viewing_render_camera()) return g.edit_cam;
+    return active_camera(scene).value_or(Camera{});
+}
+
 // ダイアログの文字アニメ・自動のシャインを、エディタの時間に合わせ直した見た目。
 // 本体が知らせた見た目は本体のカーソルの時間で進み具合が決まっているので、エディタ内の再生では
 // エディタの時間 → オブジェクトの時間に直して決め直す (時間の指定が直接指定なら直せないのでそのまま)
@@ -539,19 +546,10 @@ void update_shown() {
         std::erase_if(g.shown.objects, [](const Object& o) { return o.id == kTextObjectId; });
     }
     if (showing_host_camera()) {
-        // 本体が最後に描いたときのカメラで見る (本体のカーソルの時間のカメラ)
-        if (g.shown.cameras.empty()) {
-            Camera c;
-            c.id = "host";
-            g.shown.cameras.push_back(c);
-            g.shown.active_camera = c.id;
-        }
-        Camera* active = nullptr;
-        for (Camera& c : g.shown.cameras) {
-            if (c.id == g.shown.active_camera) active = &c;
-        }
-        if (!active) active = &g.shown.cameras.front();
-        apply_linked_camera(g.host_time.host_camera, *active);
+        // 本体が最後に描いたときのカメラで見る (本体のカーソルの時間のカメラ。描画カメラを置き換える)
+        Camera c = active_camera(g.shown).value_or(Camera{});
+        apply_linked_camera(g.host_time.host_camera, c);
+        override_active_camera(g.shown, c);
     }
 }
 
@@ -835,6 +833,17 @@ Scene scene_of_data(const std::string& data) {
     return s;
 }
 
+// エディットカメラを描画カメラの場所・向き・画角にする (被写界深度は使わない。名前・id は持たない)
+void reset_edit_camera() {
+    const Scene at = evaluate(g.scene, g.time, host_controls());
+    Camera c = active_camera(at).value_or(Camera{});
+    c.id.clear();
+    c.name.clear();
+    c.aperture = 0.0f;
+    g.edit_cam = c;
+    g.view_dirty = true;
+}
+
 // オブジェクトのシーンを開く (data = そのオブジェクトの「シーンデータ」)
 void open_document(OBJECT_HANDLE object, const std::string& data) {
     invalidate_labels();
@@ -858,6 +867,8 @@ void open_document(OBJECT_HANDLE object, const std::string& data) {
     g.committed = g.scene;
     g.loaded_data = data;
     g.text_pivot_host = text_slot_pivot(g.scene);
+    reset_edit_camera();
+    g.view_render = false;
     sync_text_enabled();
     select_first();
     g.has_look = false;
@@ -1307,6 +1318,8 @@ void render_view() {
     in.owner = &g;
     in.quality = g.shown.render.preview;
     in.quality.ssaa = 1;  // エディタは表示の大きさで描くので、高品質の縮小はしない
+    const Camera view = view_cam_in(g.shown);
+    in.camera = &view;
     in.guard = text3d::win::StateGuard::Manual;  // 自前のデバイスなので軽い方で
     in.shape_of = [](const Object& o) { return g.worker ? g.worker->shape(o.id) : nullptr; };
     SceneRenderReport report;
@@ -1615,6 +1628,17 @@ void add_sweep_later() {
 void add_light_later(LightType type) {
     later([type] {
         select_object(add_light(g.scene, type));
+        structure_changed();
+    });
+}
+
+// カメラを足す (M2-1): 今の視点のカメラの場所・向き・画角で。足したカメラを描画カメラにする
+void add_camera_later() {
+    later([] {
+        Camera world = view_cam_in(g.eval);
+        world.id.clear();
+        world.name.clear();
+        select_object(add_camera(g.scene, world, true));
         structure_changed();
     });
 }
@@ -2057,6 +2081,7 @@ const char* const kSweepAddHelp = "描いた断面 (パス) を、描いたレ�
 const char* const kModelAddHelp = "glTF (.gltf / .glb)・OBJ・SVG を読み込みます。SVG は押し出して立体にします";
 const char* const kBooleanAddHelp =
     "空のくり抜き・合体のグループ。一覧で中へドラッグした形を、一番上の形から順に引く・足す・重ねて 1 つの形にします";
+const char* const kCameraAddHelp = "今の視点の場所・向き・画角でカメラを置き、本体に出すカメラ (描画カメラ) にします";
 const char* const kTextAddHelp = "本体のダイアログの文字を 3D で置きます (1 つだけ)";
 const char* const kTextAddedHelp = "3Dテキストはもう追加しています (ダイアログの文字は 1 つだけ)";
 
@@ -2084,6 +2109,7 @@ void add_object_menu() {
         }
         ui::end_submenu();
     }
+    if (ui::command("カメラ", nullptr, kCameraAddHelp)) add_camera_later();
     if (ui::command("回転体", nullptr, kRevolveAddHelp)) add_revolve_later();
     if (ui::command("スイープ", nullptr, kSweepAddHelp)) add_sweep_later();
     const bool has_text = find_object(g.scene, kTextObjectId) != nullptr;
@@ -2163,6 +2189,9 @@ void draw_add_tools() {
         }
         ui::end_menu();
     }
+    if (ui::tool_icon("##add_camera", ui::ToolIcon::Camera, "カメラを追加 (今の視点から。描画カメラになります)", true, true) == 1) {
+        add_camera_later();
+    }
     const bool has_text = find_object(g.scene, kTextObjectId) != nullptr;
     if (ui::tool_icon("##add_text", ui::ToolIcon::Text, has_text ? kTextAddedHelp : "3Dテキストを追加", !has_text, true) == 1) {
         add_text_later();
@@ -2191,7 +2220,7 @@ void draw_outliner() {
         if (ui::drop_space("##drop_top", kDragObjects, "ここに置くと一番上へ", &dropped)) set_parent_later(split_ids(dropped), "");
     }
     if (ui::section("シーン")) {
-        scene_row("カメラ", Selection::Camera);
+        scene_row("視点", Selection::Camera);
         scene_row("ライティング", Selection::Lighting);
         scene_row("環境", Selection::Environment);
         scene_row("効果", Selection::Effects);
@@ -2609,63 +2638,97 @@ void draw_host_camera_section() {
     }
 }
 
+// エディットカメラの値 (シーンの外。描き直すだけで、確定・元に戻すの履歴には積まない)
+bool edit_cam_num(const char* label, const char* help, float* v, const ui::Num& n, float reset) {
+    ui::prop_row(label, help);
+    ImGui::PushID(label);
+    const ui::Edit e = ui::drag_number("##v", v, n, reset);
+    ImGui::PopID();
+    if (e.changed) g.view_dirty = true;
+    return e.changed;
+}
+bool edit_cam_vec3(const char* label, const char* help, Vec3* v, const ui::Num& n, Vec3 reset) {
+    ui::prop_row(label, help);
+    ImGui::PushID(label);
+    float a[3] = {v->x, v->y, v->z};
+    const float r[3] = {reset.x, reset.y, reset.z};
+    const ui::Edit e = ui::drag_vec3("##v", a, n, r);
+    if (e.changed) {
+        *v = {a[0], a[1], a[2]};
+        g.view_dirty = true;
+    }
+    ImGui::PopID();
+    return e.changed;
+}
+
+const char* fov_help() {
+    return g.lens_keep_size
+               ? "縦に写る範囲の角度。大きくすると広角 (遠近が強い)。注視点の大きさは保ちます (カメラ位置が前後に動きます)"
+               : "縦に写る範囲の角度。大きくすると広角。カメラ位置はそのままなので、絵が小さくなります";
+}
+
+// 描画カメラを id のカメラにする (シーンの値。元に戻すの履歴に積む)
+void set_render_camera(const std::string& id) {
+    if (g.eval.active_camera == id) return;
+    g.eval.active_camera = id;
+    track(true);
+}
+
+// 一覧の「視点」: 視点のカメラ (エディットカメラ・描画カメラ)、本体のカメラ制御、マウスの操作 (M2-1)
 void draw_camera_inspector() {
-    Camera* c = edit_camera();
-    if (!c) {
-        ui::note("シーンにカメラがありません");
-        if (ui::button("カメラを追加")) {
-            Camera cam;
-            cam.id = make_unique_id(g.eval, "c");
-            cam.name = "カメラ";
-            g.eval.cameras.push_back(cam);
-            g.eval.active_camera = cam.id;
-            track(true);
-        }
-        return;
-    }
     static const Camera kDef;
-    const std::string id = c->id;
-    if (ui::section("カメラ")) {
-        text_row("名前", nullptr, &c->name);
-        vec3_key("位置", "カメラの場所", &c->position, {1.0f, 0.0f, 0.0f, "%.1f"}, kDef.position, id + ".position");
-        vec3_key("注視点", "カメラが見ている点。カメラはいつもここを向きます", &c->target, {1.0f, 0.0f, 0.0f, "%.1f"},
-                 kDef.target, id + ".target");
-        const float fov_before = c->fov;
-        if (num_key("画角",
-                    g.lens_keep_size ? "縦に写る範囲の角度。大きくすると広角 (遠近が強い)。注視点の大きさは保ちます (カメラ位置が前後に動きます)"
-                                     : "縦に写る範囲の角度。大きくすると広角。カメラ位置はそのままなので、絵が小さくなります",
-                    &c->fov, {0.1f, 1.0f, 170.0f, "%.1f", "°"}, kDef.fov, id + ".fov") &&
-            g.lens_keep_size) {
-            // レンズ: 注視点の大きさを保って、遠近の強さだけ変える (広げると近づいて遠近が強くなる)
-            c->position = dolly_zoom_eye(c->position, c->target, fov_before, c->fov);
+    const bool render_view = viewing_render_camera();
+    ui::note(showing_host_camera() ? "視点: 本体のカメラ (「本体のカメラ制御」で切り替えます)"
+             : render_view         ? "視点: 描画カメラ (視点の右クリックのメニューで切り替えます)"
+                                   : "視点: エディットカメラ (視点の右クリックのメニューで切り替えます)");
+    if (ui::section("エディットカメラ")) {
+        ui::note("作業用の視点です。シーンには保存せず、本体にも出ません (本体には描画カメラで出ます)");
+        Camera& c = g.edit_cam;
+        edit_cam_vec3("位置", "エディットカメラの場所", &c.position, {1.0f, 0.0f, 0.0f, "%.1f"}, kDef.position);
+        edit_cam_vec3("注視点", "エディットカメラが見ている点。カメラはいつもここを向きます", &c.target,
+                      {1.0f, 0.0f, 0.0f, "%.1f"}, kDef.target);
+        const float fov_before = c.fov;
+        if (edit_cam_num("画角", fov_help(), &c.fov, {0.1f, 1.0f, 170.0f, "%.1f", "°"}, kDef.fov) && g.lens_keep_size) {
+            c.position = dolly_zoom_eye(c.position, c.target, fov_before, c.fov);
         }
-        num_key("傾き", "視線のまわりに回します。正で絵が時計回りに回ります", &c->roll, {0.1f, -180.0f, 180.0f, "%.1f", "°"},
-                kDef.roll, id + ".roll");
+        edit_cam_num("傾き", "視線のまわりに回します。正で絵が時計回りに回ります", &c.roll, {0.1f, -180.0f, 180.0f, "%.1f", "°"},
+                     kDef.roll);
         if (ui::button("正面へ", "位置・注視点・画角・傾きを初めの値に戻します")) {
-            c->target = kDef.target;
-            c->position = kDef.position;
-            c->fov = kDef.fov;
-            c->roll = kDef.roll;
-            track(true);
+            c.position = kDef.position;
+            c.target = kDef.target;
+            c.fov = kDef.fov;
+            c.roll = kDef.roll;
+            g.view_dirty = true;
         }
+        if (ui::button("描画カメラに合わせる", "エディットカメラを描画カメラと同じ場所・向き・画角にします")) reset_edit_camera();
+        if (ui::button("カメラを追加", kCameraAddHelp)) add_camera_later();
     }
-    if (ui::section("被写界深度")) {
-        num_key("ぼけの強さ", "一番ぼけた所のぼけの半径 (出力の px)。0 ならぼかしません", &c->aperture,
-                {0.1f, 0.0f, text3d::kDofMaxBlur, "%.1f", "px"}, kDef.aperture, id + ".aperture");
-        const bool off = c->aperture <= 0.0f;
-        if (off) ui::note("ぼけの強さが 0 なので、下の値は使われません");
-        ui::begin_disabled(off);
-        num_key("ピントの距離", "カメラからピントが合う所までの距離。0 なら注視点に合わせます", &c->focus,
-                {1.0f, 0.0f, 100000.0f, "%.0f"}, kDef.focus, id + ".focus");
-        num_key("ピントの幅", "ピントが合っている奥行きの幅。この中はぼけません", &c->focus_range,
-                {0.5f, 0.0f, 100000.0f, "%.0f"}, kDef.focus_range, id + ".focus_range");
-        num_key("ぼけきるまで", "ピントの幅の端から、一番ぼけるまでの奥行き。0 なら幅の外はすぐぼけます", &c->focus_falloff,
-                {1.0f, 0.0f, 100000.0f, "%.0f"}, kDef.focus_falloff, id + ".focus_falloff");
-        if (ui::button("ピントを注視点へ")) {
-            c->focus = 0.0f;
-            track(true);
+    if (ui::section("描画カメラ")) {
+        // 一覧のカメラから選ぶ (本体に出すカメラ)
+        std::vector<const Object*> cams;
+        for (const Object& o : g.eval.objects) {
+            if (o.type == ObjectType::Camera) cams.push_back(&o);
         }
-        ui::end_disabled();
+        if (cams.empty()) {
+            ui::note("カメラがありません (本体には正面の既定のカメラで出ます)");
+            if (ui::button("カメラを追加##render", kCameraAddHelp)) add_camera_later();
+        } else {
+            const Object* active = active_camera_object(g.eval);
+            std::vector<const char*> names;
+            int cur = 0;
+            for (std::size_t i = 0; i < cams.size(); ++i) {
+                names.push_back(cams[i]->name.c_str());
+                if (cams[i] == active) cur = static_cast<int>(i);
+            }
+            ui::prop_row("カメラ", "本体に出すカメラ (一覧のカメラ)。カメラの設定で「描画カメラにする」を押しても変えられます");
+            if (ui::combo("##render_camera", &cur, names.data(), static_cast<int>(names.size())).changed) {
+                set_render_camera(cams[static_cast<std::size_t>(cur)]->id);
+            }
+            if (ui::button("カメラの設定", "一覧で描画カメラを選びます (位置・画角・被写界深度など)")) {
+                const std::string id = cams[static_cast<std::size_t>(cur)]->id;
+                later([id] { select_object(id); });
+            }
+        }
     }
     if (ui::section("本体のカメラ制御", false)) draw_host_camera_section();
     if (ui::section("詳細", false)) {
@@ -2677,6 +2740,79 @@ void draw_camera_inspector() {
         if (ui::combo("##wheel", &wheel, kWheelNames, 2).changed) g.wheel_lens = wheel == 1;
         ui::note("視点の上で: 右ドラッグ = 回り込み / 中ドラッグか Shift + 右ドラッグ = 平行移動 / ホイール = 上で選んだ動き (Ctrl で逆)");
     }
+}
+
+// カメラのオブジェクト (M2-1): 位置・注視点 (回転・拡大率は使わない。いつも注視点を向く)
+void draw_camera_place_section(Object& o) {
+    static const Camera kDef;
+    const std::string& id = o.id;
+    vec3_key("位置", "カメラの場所 (親の座標。親が無ければ X 右・Y 下・Z 奥)", &o.transform.position,
+             {1.0f, 0.0f, 0.0f, "%.1f"}, kDef.position, id + ".position");
+    vec3_key("注視点", "カメラが見ている点 (位置と同じ座標)。カメラはいつもここを向きます", &o.camera.target,
+             {1.0f, 0.0f, 0.0f, "%.1f"}, kDef.target, id + ".target");
+    if (ui::button("正面へ", "位置・注視点・画角・傾きを初めの値に戻します")) {
+        o.transform.position = kDef.position;
+        o.camera.target = kDef.target;
+        o.camera.fov = kDef.fov;
+        o.camera.roll = kDef.roll;
+        track(true);
+    }
+    if (ui::button("エディットカメラから", "このカメラを、今のエディットカメラの場所・向き・画角にします (被写界深度はそのまま)")) {
+        Camera w = world_camera(g.eval, o);
+        w.position = g.edit_cam.position;
+        w.target = g.edit_cam.target;
+        w.fov = g.edit_cam.fov;
+        w.roll = g.edit_cam.roll;
+        set_world_camera(g.eval, o, w);
+        track(true);
+    }
+}
+
+// カメラのオブジェクト: 画角・傾きと、描画カメラの指定
+void draw_camera_lens_section(Object& o) {
+    static const Camera kDef;
+    const std::string& id = o.id;
+    CameraProps& c = o.camera;
+    const float fov_before = c.fov;
+    if (num_key("画角", fov_help(), &c.fov, {0.1f, 1.0f, 170.0f, "%.1f", "°"}, kDef.fov, id + ".fov") && g.lens_keep_size) {
+        // レンズ: 注視点の大きさを保って、遠近の強さだけ変える (広げると近づいて遠近が強くなる)
+        o.transform.position = dolly_zoom_eye(o.transform.position, c.target, fov_before, c.fov);
+    }
+    num_key("傾き", "視線のまわりに回します。正で絵が時計回りに回ります", &c.roll, {0.1f, -180.0f, 180.0f, "%.1f", "°"},
+            kDef.roll, id + ".roll");
+    const Object* active = active_camera_object(g.eval);
+    if (active && active->id == o.id) {
+        ui::note("描画カメラです (本体にはこのカメラで出ます)");
+    } else if (ui::button("描画カメラに指定", "本体にこのカメラで出します")) {
+        set_render_camera(o.id);
+    }
+}
+
+// カメラのオブジェクト: 被写界深度
+void draw_camera_dof_section(Object& o) {
+    static const Camera kDef;
+    const std::string& id = o.id;
+    CameraProps& c = o.camera;
+    num_key("ぼけの強さ", "一番ぼけた所のぼけの半径 (出力の px)。0 ならぼかしません", &c.aperture,
+            {0.1f, 0.0f, text3d::kDofMaxBlur, "%.1f", "px"}, kDef.aperture, id + ".aperture");
+    const bool off = c.aperture <= 0.0f;
+    if (off) {
+        ui::note("ぼけの強さが 0 なので、下の値は使われません");
+    } else if (!viewing_render_camera()) {
+        ui::note("視点では、描画カメラで見ているときだけぼけます");
+    }
+    ui::begin_disabled(off);
+    num_key("ピントの距離", "カメラからピントが合う所までの距離。0 なら注視点に合わせます", &c.focus,
+            {1.0f, 0.0f, 100000.0f, "%.0f"}, kDef.focus, id + ".focus");
+    num_key("ピントの幅", "ピントが合っている奥行きの幅。この中はぼけません", &c.focus_range,
+            {0.5f, 0.0f, 100000.0f, "%.0f"}, kDef.focus_range, id + ".focus_range");
+    num_key("ぼけきるまで", "ピントの幅の端から、一番ぼけるまでの奥行き。0 なら幅の外はすぐぼけます", &c.focus_falloff,
+            {1.0f, 0.0f, 100000.0f, "%.0f"}, kDef.focus_falloff, id + ".focus_falloff");
+    if (ui::button("ピントを注視点へ")) {
+        c.focus = 0.0f;
+        track(true);
+    }
+    ui::end_disabled();
 }
 
 // ライティング: 露出と、シーンのライトのまとめ (ライトそのものは一覧のオブジェクトで設定する。S4-5)
@@ -3173,7 +3309,7 @@ std::string property_label(const Scene& s, const std::string& target) {
         {"position", "位置"}, {"target", "注視点"}, {"fov", "画角"}, {"roll", "傾き"}, {"focus", "ピントの距離"}, {"aperture", "ぼけの強さ"},
         {"color", "色"}, {"direction", "向き"}, {"intensity", "強さ"}, {"cone", "広がり"}, {"rotation", "回転"},
         {"light.color", "色"}, {"light.intensity", "強さ"}, {"light.cone", "コーン角"}, {"light.feather", "フェザー"},
-        {"light.width", "幅"}, {"light.height", "高さ"}, {"light.radius", "半径"}, {"light.falloff_distance", "減衰の距離"},
+        {"light.target", "注視点"}, {"light.width", "幅"}, {"light.height", "高さ"}, {"light.radius", "半径"}, {"light.falloff_distance", "減衰の距離"},
         {"light.shadow_darkness", "影の暗さ"}, {"light.shadow_diffusion", "影の拡散"},
         {"scale", "拡大率"}, {"base_color", "色"}, {"emission", "発光"}, {"metallic", "金属感"},
         {"roughness", "粗さ"}, {"exposure", "露出"}, {"bloom.intensity", "ブルームの強さ"},
@@ -3209,9 +3345,6 @@ std::string property_label(const Scene& s, const std::string& target) {
     } else if (id == "effects") {
         who = "効果";
     } else {
-        for (const Camera& c : s.cameras) {
-            if (c.id == id) who = c.name.empty() ? "カメラ" : c.name;
-        }
         for (const Material& m : s.materials) {
             if (m.id != id) continue;
             who = m.name.empty() ? "質感" : m.name;
@@ -3687,9 +3820,10 @@ void draw_light_place_section(Object& o) {
         const Object* e = find_object(g.eval, o.id);
         const Vec3 fwd = light_forward(e ? e->transform.rotation : o.transform.rotation);
         float dist = 1000.0f;
-        if (const Camera* cam = active_camera(g.eval)) {
+        {
+            const Camera cam = view_cam_in(g.eval);
             const text3d::Mat4 w = world_matrix(g.eval, e ? *e : o);
-            const float d = text3d::length(cam->target - Vec3{w.m[0][3], w.m[1][3], w.m[2][3]});
+            const float d = text3d::length(cam.target - Vec3{w.m[0][3], w.m[1][3], w.m[2][3]});
             if (d > 1.0f) dist = d;
         }
         o.light.target = o.transform.position + fwd * dist;
@@ -3701,15 +3835,14 @@ void draw_light_place_section(Object& o) {
              &o.light.target, {1.0f, 0.0f, 0.0f, "%.1f"}, Vec3{0.0f, 0.0f, 0.0f}, id + ".light.target");
     ui::end_disabled();
     if (ui::button("カメラの注視点へ", !aims    ? kNoAim
-                                      : aiming ? "注視点をカメラの注視点に合わせます"
-                                               : "カメラの注視点を照らす向きにします (回転を変えます)")) {
-        if (const Camera* cam = active_camera(g.eval)) {
-            if (aiming) {
-                o.light.target = point_in_parent(o, cam->target);
-                track(true);
-            } else {
-                aim_light_at(o, cam->target);
-            }
+                                      : aiming ? "注視点を視点のカメラの注視点に合わせます"
+                                               : "視点のカメラの注視点を照らす向きにします (回転を変えます)")) {
+        const Camera cam = view_cam_in(g.eval);
+        if (aiming) {
+            o.light.target = point_in_parent(o, cam.target);
+            track(true);
+        } else {
+            aim_light_at(o, cam.target);
         }
     }
     ui::end_disabled();
@@ -4429,6 +4562,13 @@ void draw_object_inspector() {
         ui::end_disabled();
         return;
     }
+    if (o->type == ObjectType::Camera) {
+        if (ui::section("位置・注視点")) draw_camera_place_section(*o);
+        if (ui::section("カメラ")) draw_camera_lens_section(*o);
+        if (ui::section("被写界深度")) draw_camera_dof_section(*o);
+        ui::end_disabled();
+        return;
+    }
     if (ui::section("位置・回転・大きさ")) {
         const std::string& id = o->id;
         vec3_key("位置", "ピボットの置き場所 (親の座標。親が無ければ X 右・Y 下・Z 奥)", &o->transform.position,
@@ -5072,10 +5212,11 @@ void draw_inspector() {
 // 視点のカメラ (描く大きさ size。render_view と同じ写り方)
 FrameCamera view_camera(ImVec2 size) {
     const float scene_h = static_cast<float>(std::max(g.scene.settings.height, 1));
-    return make_frame_camera(active_camera(g.shown), size.x, size.y, scene_h, size.y / scene_h);
+    const Camera c = view_cam_in(g.shown);
+    return make_frame_camera(&c, size.x, size.y, scene_h, size.y / scene_h);
 }
 
-// 視点のライトの印 (形の無いライトを視点で見て選ぶため。S4-5)
+// 視点のライト・カメラの印 (形の無いライト・カメラを視点で見て選ぶため。S4-5・M2-1)
 struct LightMark {
     std::string id;
     LightType type = LightType::Point;
@@ -5085,9 +5226,11 @@ struct LightMark {
     std::vector<ImVec2> outline;  // エリアの面の縁 (閉じた線)
     bool target = false;        // 注視点を向けている (M2-3。選んでいるときだけ注視点の印と線を出す)
     ImVec2 target_at;           // 注視点の場所
+    bool camera = false;        // カメラ (M2-1。aim = 見ている向きの線)
+    bool active = false;        // 描画カメラ (印を塗る)
 };
 
-// 見えるライトの印 (視点の後ろのものは出さない)
+// 見えるライト・カメラの印 (視点の後ろのものは出さない。描画カメラで見ているとき、そのカメラは視点そのものなので出ない)
 std::vector<LightMark> light_marks(ImVec2 size) {
     std::vector<LightMark> out;
     const FrameCamera cam = view_camera(size);
@@ -5096,7 +5239,26 @@ std::vector<LightMark> light_marks(ImVec2 size) {
         at = ImVec2(sp.x, sp.y);
         return sp.visible;
     };
+    const Object* active_cam = active_camera_object(g.shown);
     for (const Object& o : g.shown.objects) {
+        if (o.type == ObjectType::Camera && is_visible(g.shown, o)) {
+            if (viewing_render_camera() && &o == active_cam) continue;
+            const Camera c = world_camera(g.shown, o);
+            LightMark m;
+            m.id = o.id;
+            m.camera = true;
+            m.active = &o == active_cam;
+            if (!project(c.position, m.at)) continue;
+            const Vec3 d = c.target - c.position;
+            const float len = text3d::length(d);
+            if (len > 1e-3f) {
+                const float k = text3d::length(c.position - cam.eye) * ui::px(ui::kLightAim) / std::max(cam.focal_px, 1.0f);
+                m.aim = project(c.position + d * (k / len), m.aim_to);
+            }
+            m.target = project(c.target, m.target_at);
+            out.push_back(std::move(m));
+            continue;
+        }
         if (o.type != ObjectType::Light || !is_visible(g.shown, o)) continue;
         const text3d::Mat4 w = world_matrix(g.shown, o);
         const Vec3 pos{w.m[0][3], w.m[1][3], w.m[2][3]};
@@ -5178,6 +5340,11 @@ void draw_light_marks(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
             dl->AddLine(ImVec2(t.x, t.y - c), ImVec2(t.x, t.y + c), col, line * 2.0f);
         }
         // 輪郭を背景の色で縁取って、明るい所でも見えるように
+        if (m.camera) {
+            ui::camera_glyph(dl, at(m.at), r + line, ui::color::bg, line * 3.0f, m.active);
+            ui::camera_glyph(dl, at(m.at), r, col, line, m.active);
+            continue;
+        }
         ui::light_glyph(dl, at(m.at), r + line, ui::color::bg, line * 3.0f, m.type == LightType::Directional);
         ui::light_glyph(dl, at(m.at), r, col, line, m.type == LightType::Directional);
     }
@@ -5185,9 +5352,9 @@ void draw_light_marks(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
 
 // 視点の点 (視点の左上から px) に写っているオブジェクトを選ぶ。何も無い所なら選択はそのまま
 // 視点の点 (視点の左上から px) に写っている、選ぶオブジェクト (グループの中身は一番外のグループ。deeper なら 1 つ中へ)。
-// ライトは印の近く。何も無ければ空
+// ライト・カメラは印の近く。何も無ければ空
 std::string view_target_at(float x, float y, ImVec2 size, bool deeper) {
-    // ライトの印を先に (形が無いので、印の近くをクリックして選ぶ)
+    // ライト・カメラの印を先に (形が無いので、印の近くをクリックして選ぶ)
     if (std::string light = pick_light_mark(x, y, size); !light.empty()) return light;
     if (!g.worker) return {};
     std::vector<std::shared_ptr<const BuiltShape>> keep;  // 調べ終わるまで形を持っておく
@@ -5450,7 +5617,7 @@ Transform snap_move(const Scene& scene, const Object& o, Transform t, ImVec2 siz
         return std::any_of(g.picked.begin(), g.picked.end(), [&](const std::string& p) { return is_ancestor(g.shown, p, x.id); });
     };
     for (const Object& x : g.shown.objects) {
-        if (is_group(x) || x.type == ObjectType::Light || moving(x) || !is_visible(g.shown, x)) continue;
+        if (is_group(x) || x.type == ObjectType::Light || x.type == ObjectType::Camera || moving(x) || !is_visible(g.shown, x)) continue;
         others.push_back(body_of(g.shown, x));
     }
     const GizmoFrame& f = g.gizmo_drag.frame;
@@ -5538,6 +5705,9 @@ void handle_gizmo(ImVec2 size, const GizmoFrame& frame, const GizmoTarget& targe
         if (light && g.gizmo_mode == GizmoMode::Scale) why = L"ライトは拡大縮小しません (エリアライトの大きさは右の設定の幅・高さで変えます)";
         if (light && g.gizmo_mode == GizmoMode::Rotate && light_aims(target.object->light)) {
             why = L"注視点を向けているライトは回せません (右の設定の注視点で向きを変えます)";
+        }
+        if (target.object->type == ObjectType::Camera && g.gizmo_mode != GizmoMode::Move) {
+            why = L"カメラは回したり拡大縮小したりしません (向きは注視点、写る範囲は画角で変えます)";
         }
         if (why) {
             g.status = why;
@@ -5729,7 +5899,29 @@ void draw_view_tools() {
 }
 
 // 視点の右クリックのメニュー (一覧の行・何も無い所と同じ中身。M2-2)
+// 視点のカメラの切り替え (視点の右クリックのメニューだけに置く。M2-1)
+void view_camera_items() {
+    const bool host = showing_host_camera();
+    const bool has_cam = active_camera_object(g.eval) != nullptr;
+    constexpr const char* kHost = "本体のカメラで見ています (「視点」の「本体のカメラ制御」で外せます)";
+    if (ui::command_check("エディットカメラ", !g.view_render && !host,
+                          host ? kHost : "作業用の視点で見ます (マウスで動かしてもシーンは変わりません)", !host)) {
+        g.view_render = false;
+        g.view_dirty = true;
+    }
+    if (ui::command_check("描画カメラ", g.view_render && !host,
+                          host       ? kHost
+                          : has_cam ? "本体に出すカメラで見ます (マウスで動かすと描画カメラが動きます)"
+                                    : "カメラがありません (オブジェクトを追加 → カメラ)",
+                          !host && has_cam)) {
+        g.view_render = true;
+        g.view_dirty = true;
+    }
+    ui::menu_separator();
+}
+
 void view_menu() {
+    view_camera_items();
     if (g.view_menu_object) {
         object_menu();
         return;
@@ -5761,8 +5953,6 @@ void handle_view_mouse(ImVec2 size) {
         view_menu();
         ui::end_menu();
     }
-    Camera* cam = edit_camera();
-    if (!cam) return;
     if (showing_host_camera()) {
         // 本体のカメラで見ている間は、エディタのカメラを動かさない
         if (ImGui::IsItemHovered() && ((ImGui::IsMouseDragging(ImGuiMouseButton_Right) && ImGui::IsItemActive()) || io.MouseWheel != 0.0f)) {
@@ -5770,6 +5960,24 @@ void handle_view_mouse(ImVec2 size) {
         }
         return;
     }
+    // 描画カメラで見ているときは、描画カメラ (一覧のカメラ) を動かす (キーがあれば今の時間のキーへ)
+    Object* render_cam = g.view_render ? active_camera_object(g.eval) : nullptr;
+    if (g.view_render) {
+        const bool moving = ImGui::IsItemHovered() &&
+                            ((ImGui::IsItemActive() && (ImGui::IsMouseDragging(ImGuiMouseButton_Right) ||
+                                                        ImGui::IsMouseDragging(ImGuiMouseButton_Middle))) ||
+                             io.MouseWheel != 0.0f);
+        if (!render_cam || is_locked(g.eval, *render_cam)) {
+            if (moving) {
+                g.status = render_cam ? L"描画カメラがロック中なので動かせません"
+                                      : L"描画カメラがありません (右クリックのメニューでエディットカメラに戻すか、カメラを追加してください)";
+            }
+            return;
+        }
+    }
+    Camera c = view_cam_in(g.eval);
+    Camera* cam = &c;
+    bool moved = false;
     const float scene_h = static_cast<float>(std::max(g.scene.settings.height, 1));
     // 視点の 1px が、注視点の距離で何単位か (出力の焦点距離 × 表示の倍率)
     const float focal_view = text3d::focal_px_from_fov_y(scene_h, std::clamp(cam->fov, 1.0f, 170.0f)) * (size.y / scene_h);
@@ -5788,8 +5996,7 @@ void handle_view_mouse(ImVec2 size) {
                 a.yaw_deg += dx * 0.3f;
                 a.pitch_deg = std::clamp(a.pitch_deg + dy * 0.3f, -89.0f, 89.0f);
                 cam->position = text3d::orbit_eye(cam->target, a.yaw_deg, a.pitch_deg, a.distance);
-                g.view_drag_changed = true;
-                g.edited = true;
+                moved = true;
             }
         } else {
             // 平行移動 (絵がマウスに付いてくる向き)
@@ -5797,10 +6004,9 @@ void handle_view_mouse(ImVec2 size) {
             const Vec3 shift = (b.right * dx + b.down * dy) * (-dist / focal_view);
             cam->position = cam->position + shift;
             cam->target = cam->target + shift;
-            g.view_drag_changed = true;
-            g.edited = true;
+            moved = true;
         }
-        g.view_dirty = true;
+        if (moved && render_cam) g.view_drag_changed = true;
     }
     if (ImGui::IsItemDeactivated() && g.view_drag_changed) {
         g.view_drag_changed = false;
@@ -5820,10 +6026,19 @@ void handle_view_mouse(ImVec2 size) {
             const float cur = text3d::length(d);
             if (cur > 0.0f) cam->position = cam->target + d * (len / cur);
         }
-        g.view_dirty = true;
+        moved = true;
+        if (render_cam) {
+            g.wheel_pending = true;
+            g.wheel_deadline = std::chrono::steady_clock::now() + kWheelCommitDelay;
+        }
+    }
+    if (!moved) return;
+    g.view_dirty = true;
+    if (render_cam) {
+        set_world_camera(g.eval, *render_cam, c);
         g.edited = true;
-        g.wheel_pending = true;
-        g.wheel_deadline = std::chrono::steady_clock::now() + kWheelCommitDelay;
+    } else {
+        g.edit_cam = c;  // エディットカメラ: シーンの外 (保存しない・元に戻すに積まない)
     }
 }
 

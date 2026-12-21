@@ -1,11 +1,11 @@
-# シーンファイルの形式 (format 5)
+# シーンファイルの形式 (format 6)
 
 3Dエディタで作ったシーンの JSON (UTF-8)。メディアオブジェクト「3Dシーン」の見えない項目「シーンデータ」に 1 行で入れる
 (12/09 からファイルにはしない。書き出し・読み込みを付けるときの拡張子は仮に `.t3dscene`)。
 読み書きは `core/include/scene3d/scene_io.hpp`、データは `scene.hpp`、キーフレームの計算は `animation.hpp`。
 
 ## 決まり
-- 先頭の `format` で版を管理する。今は `5` (版 4 でライトをオブジェクトにした。docs/s4-lights.md。版 5 で質感は全部の値を書くようにした。docs/m1-material-design.md)。版 6 はカメラのオブジェクト化 (M2-1) が使う。無い・新しすぎる版は読まない。古い版は読み込み時に新しい版へ直す
+- 先頭の `format` で版を管理する。今は `6` (版 4 でライトをオブジェクトにした。docs/s4-lights.md。版 5 で質感は全部の値を書くようにした。docs/m1-material-design.md。版 6 でカメラをオブジェクトにした。M2-1、docs/camera-link.md)。無い・新しすぎる版は読まない。古い版は読み込み時に新しい版へ直す
   (版 1 → 2 で何を直すかは docs/s4-scene.md)。
 - 書かれていない項目は既定値。知らない項目・型が違う値は **警告して読み飛ばす** (壊れたファイルでも開けるように)。
 - 中身 (質感・オブジェクト・カメラ・ライト・コントロール・文字アニメ) にはすべて重ならない `id` を振る。
@@ -21,8 +21,9 @@
 | `next_id` | 次に使う id の番号 (無ければ今ある一番大きい番号 + 1) |
 | `settings` | `width` `height` `fps` `duration` (秒) |
 | `materials[]` | `id` `name` `preset` (`gold` `silver` `copper` `chrome` `redMetal` `blueMetal` `greenMetal` `colorMetal` `pinkGold` `whitePlastic` `blackPlastic` `crystal` `diamond`。作ったときのプリセットの表示用) `base_color` `metallic` `roughness` `emission` (発光色) と、既定値と違うときだけ `opacity` (1) `specular` (1) `ior` (1.5) `occlusion` (1) `normal_scale` (1) `transmission` (0) `refraction` (1) `dispersion` (0) `thickness` (0) `see_through` (0) `iridescence` (0) `film_thickness` (400) `emission_strength` (1) `alpha_mode` (`opaque` / `mask` / `blend`) `alpha_cutoff` (0.5) `double_sided` (false) (版 5、M1-1。括弧は既定値)。**版 5 は値をプリセットから取らない**。版 4 以前は `preset` の全部の値 (透過・屈折率・分散・透けて見える割合・虹色も) から始めて、書かれた基本の 4 つで上書きし、版 5 の値に直す。使われていない質感も残す (一覧の「未使用」) |
-| `objects[]` | `id` `name` `type` (`empty` / `text` / `shape` / `light` / `model` / `extrude` / `revolve` / `sweep`) `parent` `visible` `transform` {`position` `rotation` `scale` `pivot` (S4-3、0 なら書かない。docs/s4-gizmo.md)}。文字は `text` {`string`（制御文字 `<s>` `<p>` を含んでよい。docs/s5-text.md S5-5） `font` `size` `depth` `letter_spacing` `line_spacing` `align`} `bevel` {`profile` `width` `depth` `segments` `sides` `quality` `notch` (`round` くびれを円弧 / `sharp` 角)} `borders[]` {`width` `material`} `materials` {`front` `bevel` `side` `back`}。図形 (S4-2、docs/s4-shapes.md) は `shape` {`kind` (`box` `sphere` `cylinder` `cone` `plane` `torus`) `size` `segments` `rings` `roundness` `round_segments` `size_link` (大きさのリンク。オンのときだけ true。形には効かない。M2-11)} と `materials` {`front`}。ライト (S4-5、docs/s4-lights.md) は `light` {`type` (`directional` `point` `spot` `area` `ambient`) `color` (sRGB) `intensity`、スポットは `cone` (度) `feather` (%)、エリアは `area_shape` (`rectangle` `disc`) `width` `height`、ポイント・スポット・エリアは `falloff` (`none` `smooth` `inverseSquare`) `radius` `falloff_distance`、環境光のほかは `shadow` {`cast` `darkness` (%) `diffusion` (px)} (S4-6、docs/s4-shadows.md。無ければ影なし)、注視点を向けるときは `aim`: true と `target` (位置と同じ座標。M2-3、docs/s4-lights.md。どちらもオンか値があるときだけ書く)}。場所は `transform.position`、照らす向きは `transform.rotation` (回転 0 で +Z)。ライトでないもの (`_text` も) は既定と違うときだけ `shadow` {`cast` `receive` `only`} (S4-6)。読み込んだモデル (S4-7、docs/s4-models.md) は `model` {`file` {`path` `abs`} `fit` `size` `units` `double_sided` (true のときだけ) `depth` `materials` [質感の id (ファイルの質感の順。SVG は色の順)]} と `bevel` (SVG の押し出し。文字と同じ書き方)。押し出し (S6-1・S6-2、docs/s6-extrude.md・docs/s6-path.md) は `extrude` {`kind` (`rectangle` `ellipse` `polygon` `star` `heart` `path`) `size` `sides` `inner` `corner` `frame` `path` (パスのときだけ: [{`points`: [[x, y, 入るハンドル x, y, 出るハンドル x, y, なめらかなら 1], …]}, …]。ハンドルは点からの差)} と、文字と同じ `bevel` `borders` `border_join` `materials`。回転体 (S6-3、docs/s6-revolve.md) は `revolve` {`path` (押し出しのパスと同じ書き方。開いた輪郭は `closed`: false) `angle` (度) `segments`} と `materials` {`front` (表) `side` (切り口) `back` (裏)}。スイープ (S6-4、docs/s6-sweep.md) は `sweep` {`section` `rail` (どちらもパスと同じ書き方) `start` `end` (%) `twist` (度) `scale` (%)、断面「円」のときだけ `section_kind`: `circle` と `radius` (px)、端を丸めるときだけ `round_ends`: true (M2-7)} と、回転体と同じ `materials`。形のあるもの (`_text` も) は変形があるときだけ `deforms[]` {`id` (オブジェクトの中で一意。`d1` など) `type` (`bend` `twist` `taper` `wave`) `axis` (`x` `y` `z`) `enabled` (オフのときだけ false) `amount` (曲げ・ねじり 度 / 先細り % / 波打ち px) `direction` (曲げ・波打ち、度) `base` (%) `wavelength` (px) `phase` (度) (この 2 つは波打ち)} (S6-5、docs/s6-deform.md。上から順に掛ける・4 つまで)。くり抜き・合体 (S6-6、docs/s6-boolean.md): グループ (`empty`) は `boolean`: true のとき中の形 (直接の子) を組み合わせる。中の形は「引く」でないときだけ `boolean_op` (`union` 足す / `intersect` 重なり。既定 `subtract` 引く)。一覧 (並び) の 1 つめが元 |
-| `cameras[]` / `active_camera` | `id` `name` `position` `target` `fov` (縦・度) `roll` (傾き・度。0 なら書かない) `focus` (ピントの距離。0 以下なら注視点) `aperture` (ぼけの強さ = 一番ぼけた所の半径、出力の px) `focus_range` `focus_falloff`。`active_camera` が空なら先頭 |
+| `objects[]` | `id` `name` `type` (`empty` / `text` / `shape` / `light` / `model` / `extrude` / `revolve` / `sweep` / `camera`) `parent` `visible` `transform` {`position` `rotation` `scale` `pivot` (S4-3、0 なら書かない。docs/s4-gizmo.md)}。文字は `text` {`string`（制御文字 `<s>` `<p>` を含んでよい。docs/s5-text.md S5-5） `font` `size` `depth` `letter_spacing` `line_spacing` `align`} `bevel` {`profile` `width` `depth` `segments` `sides` `quality` `notch` (`round` くびれを円弧 / `sharp` 角)} `borders[]` {`width` `material`} `materials` {`front` `bevel` `side` `back`}。図形 (S4-2、docs/s4-shapes.md) は `shape` {`kind` (`box` `sphere` `cylinder` `cone` `plane` `torus`) `size` `segments` `rings` `roundness` `round_segments` `size_link` (大きさのリンク。オンのときだけ true。形には効かない。M2-11)} と `materials` {`front`}。ライト (S4-5、docs/s4-lights.md) は `light` {`type` (`directional` `point` `spot` `area` `ambient`) `color` (sRGB) `intensity`、スポットは `cone` (度) `feather` (%)、エリアは `area_shape` (`rectangle` `disc`) `width` `height`、ポイント・スポット・エリアは `falloff` (`none` `smooth` `inverseSquare`) `radius` `falloff_distance`、環境光のほかは `shadow` {`cast` `darkness` (%) `diffusion` (px)} (S4-6、docs/s4-shadows.md。無ければ影なし)、注視点を向けるときは `aim`: true と `target` (位置と同じ座標。M2-3、docs/s4-lights.md。どちらもオンか値があるときだけ書く)}。場所は `transform.position`、照らす向きは `transform.rotation` (回転 0 で +Z)。ライトでないもの (`_text` も) は既定と違うときだけ `shadow` {`cast` `receive` `only`} (S4-6)。読み込んだモデル (S4-7、docs/s4-models.md) は `model` {`file` {`path` `abs`} `fit` `size` `units` `double_sided` (true のときだけ) `depth` `materials` [質感の id (ファイルの質感の順。SVG は色の順)]} と `bevel` (SVG の押し出し。文字と同じ書き方)。押し出し (S6-1・S6-2、docs/s6-extrude.md・docs/s6-path.md) は `extrude` {`kind` (`rectangle` `ellipse` `polygon` `star` `heart` `path`) `size` `sides` `inner` `corner` `frame` `path` (パスのときだけ: [{`points`: [[x, y, 入るハンドル x, y, 出るハンドル x, y, なめらかなら 1], …]}, …]。ハンドルは点からの差)} と、文字と同じ `bevel` `borders` `border_join` `materials`。回転体 (S6-3、docs/s6-revolve.md) は `revolve` {`path` (押し出しのパスと同じ書き方。開いた輪郭は `closed`: false) `angle` (度) `segments`} と `materials` {`front` (表) `side` (切り口) `back` (裏)}。スイープ (S6-4、docs/s6-sweep.md) は `sweep` {`section` `rail` (どちらもパスと同じ書き方) `start` `end` (%) `twist` (度) `scale` (%)、断面「円」のときだけ `section_kind`: `circle` と `radius` (px)、端を丸めるときだけ `round_ends`: true (M2-7)} と、回転体と同じ `materials`。カメラ (版 6。M2-1) は `camera` {`target` (注視点。位置と同じ座標 = 親があれば親の座標) `fov` (縦・度) `roll` (傾き・度。0 なら書かない) `focus` (ピントの距離。0 以下なら注視点) `aperture` (ぼけの強さ = 一番ぼけた所の半径、出力の px) `focus_range` `focus_falloff`}。場所は `transform.position`。回転・拡大率は使わない (いつも注視点を向く)。形のあるもの (`_text` も) は変形があるときだけ `deforms[]` {`id` (オブジェクトの中で一意。`d1` など) `type` (`bend` `twist` `taper` `wave`) `axis` (`x` `y` `z`) `enabled` (オフのときだけ false) `amount` (曲げ・ねじり 度 / 先細り % / 波打ち px) `direction` (曲げ・波打ち、度) `base` (%) `wavelength` (px) `phase` (度) (この 2 つは波打ち)} (S6-5、docs/s6-deform.md。上から順に掛ける・4 つまで)。くり抜き・合体 (S6-6、docs/s6-boolean.md): グループ (`empty`) は `boolean`: true のとき中の形 (直接の子) を組み合わせる。中の形は「引く」でないときだけ `boolean_op` (`union` 足す / `intersect` 重なり。既定 `subtract` 引く)。一覧 (並び) の 1 つめが元 |
+| `active_camera` | 描画カメラ (本体に出すカメラ) のオブジェクトの id。空・見つからなければ一覧の先頭のカメラ。カメラが 1 つも無ければ正面 1000 の既定のカメラで描く |
+| `cameras[]` | 版 5 以前だけ。`id` `name` `position` `target` `fov` `roll` `focus` `aperture` `focus_range` `focus_falloff`。読み込み時に `camera` のオブジェクト (id・名前・キー・コントロールはそのまま) にして一覧の最後に足す (M2-1) |
 | `lights[]` | 版 3 以前だけ。`id` `name` `type` (`directional` `point` `spot`) `color` `intensity` `position` `direction` `cone`。読み込み時に `light` のオブジェクトへ直す (docs/s4-lights.md) |
 | `environment` | `preset` (`studio` `warm` `neon` `sky` `dark`) `file` {`path` (プロジェクトのフォルダからの相対、できなければ絶対) `abs` (選んだときの絶対パス、`path` と同じなら書かない)}。版 1 の文字列も読む `intensity` `rotation` |
 | `effects` | `exposure` `bloom` {`intensity` `threshold` `scatter`} `glint` {`intensity` `threshold` `rays` `angle` `length` `spacing`} `ao` (すき間の陰り) {`strength` 0〜1 `radius`}。`shadow` (効果の影) は 12/13 に削除 (古いデータにあっても黙って捨てる) |
@@ -35,7 +36,7 @@
 - オブジェクト: `position` `rotation` `scale`、文字は `text.size` `text.depth` `text.letter_spacing` `text.line_spacing`
   `bevel.width` `bevel.depth` `borders.<番号>.width` (この 7 つは形を作り直すので「重い」)、図形は `shape.size` `shape.roundness`、モデルは `model.depth` `bevel.width` `bevel.depth` (SVG の押し出し。形を作り直すので「重い」)
 - 変形 (S6-5): `deform.<変形の id>.amount` `deform.<id>.base`、曲げ・波打ちは `deform.<id>.direction`、波打ちは `deform.<id>.wavelength` `deform.<id>.phase` (形を作り直さない)
-- カメラ: `position` `target` `fov` `roll` `focus` `aperture` `focus_range` `focus_falloff`
+- カメラ (オブジェクト。M2-1): `position` `target` `fov` `roll` `focus` `aperture` `focus_range` `focus_falloff` (版 5 以前のカメラのキーと同じ名前)
 - ライト (オブジェクト): `position` `rotation` と `light.color` `light.intensity` `light.cone` `light.feather` `light.width` `light.height`
   `light.radius` `light.falloff_distance` `light.shadow_darkness` `light.shadow_diffusion` `light.target` (M2-3) (版 3 以前の `color` `intensity` `cone` `direction` は読み込み時に直す)
 - 質感: `base_color` `emission` `metallic` `roughness`、版 5 から `opacity` `specular` `ior` `transmission` `refraction` `dispersion` `thickness` `see_through` `emission_strength` `normal_scale` `occlusion`
@@ -61,7 +62,7 @@
 ## 例
 ```json
 {
-  "format": 5,
+  "format": 6,
   "next_id": 2,
   "settings": { "width": 1920, "height": 1080, "fps": 60, "duration": 5 },
   "materials": [ { "id": "m1", "name": "金", "preset": "gold", "base_color": [1, 0.766, 0.336], "metallic": 1, "roughness": 0.25, "emission": [0, 0, 0] } ],
@@ -70,9 +71,10 @@
       "text": { "string": "大当り", "font": "源ノ角ゴシック Heavy", "size": 200, "depth": 40 },
       "bevel": { "profile": "round", "width": 6, "depth": 6 },
       "borders": [ { "width": 12, "material": "m1" } ],
-      "materials": { "front": "m1" } }
+      "materials": { "front": "m1" } },
+    { "id": "c1", "name": "カメラ", "type": "camera", "transform": { "position": [0, 0, -1000] },
+      "camera": { "target": [0, 0, 0], "fov": 40 } }
   ],
-  "cameras": [ { "id": "c1", "position": [0, 0, -1000], "target": [0, 0, 0], "fov": 40 } ],
   "active_camera": "c1",
   "animation": [
     { "target": "c1.position",

@@ -773,6 +773,9 @@ int tool_icon(const char* id, ToolIcon icon, const char* help_text, bool enabled
             dl->AddEllipse(ImVec2(c.x + r * 0.75f, c.y - r * 0.5f), ImVec2(w * 0.55f, w), col, 0.0f, 0, line);
             break;
         }
+        case ToolIcon::Camera:
+            camera_glyph(dl, c, r, col, line, false);
+            break;
         case ToolIcon::Text: {
             const char* t = "T";
             push_heading_font();
@@ -796,6 +799,21 @@ void light_glyph(ImDrawList* dl, ImVec2 c, float r, ImU32 col, float line, bool 
         const float a = static_cast<float>(i) * 0.7853982f;
         const float x = std::cos(a), y = std::sin(a);
         dl->AddLine(ImVec2(c.x + x * r * 0.65f, c.y + y * r * 0.65f), ImVec2(c.x + x * r, c.y + y * r), col, line);
+    }
+}
+
+void camera_glyph(ImDrawList* dl, ImVec2 c, float r, ImU32 col, float line, bool filled) {
+    // 箱 (左 3/4) と、右へ開くレンズ (台形)
+    const float h = r * 0.55f;
+    const ImVec2 a(c.x - r, c.y - h), b(c.x + r * 0.3f, c.y + h);
+    const ImVec2 lens[4] = {ImVec2(b.x, c.y - h * 0.35f), ImVec2(c.x + r, c.y - h * 0.8f), ImVec2(c.x + r, c.y + h * 0.8f),
+                            ImVec2(b.x, c.y + h * 0.35f)};
+    if (filled) {
+        dl->AddRectFilled(a, b, col, r * 0.12f);
+        dl->AddConvexPolyFilled(lens, 4, col);
+    } else {
+        dl->AddRect(a, b, col, r * 0.12f, 0, line);
+        dl->AddPolyline(lens, 4, col, ImDrawFlags_Closed, line);
     }
 }
 
@@ -956,6 +974,14 @@ Edit drag_number_width(const char* id, float* v, const Num& n, float reset, floa
     draw_unit(n.unit);
     return e;
 }
+
+bool command_check(const char* label, bool checked, const char* help_text, bool enabled) {
+    const bool pressed = ImGui::MenuItem(label, nullptr, checked, enabled);
+    help(help_text);
+    return pressed;
+}
+
+void menu_separator() { ImGui::Separator(); }
 
 bool section(const char* title, bool default_open) {
     // まとまりの間は 16 (部品の間の 8 + 8)

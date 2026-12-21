@@ -61,10 +61,13 @@ Object& model(Scene& s, const std::string& assets_dir, const std::string& file, 
     return o;
 }
 
+// 描画カメラ (M2-1 からは一覧のカメラのオブジェクト)
+CameraProps& render_camera(Scene& s) { return active_camera_object(s)->camera; }
+
 void set_camera(Scene& s, Vec3 position, Vec3 target) {
-    Camera& c = s.cameras.front();
-    c.position = position;
-    c.target = target;
+    Object& c = *active_camera_object(s);
+    c.transform.position = position;
+    c.camera.target = target;
 }
 
 // ダイアログの文字の既定 (フォントはどの Windows にもある Arial)
@@ -224,7 +227,7 @@ TestScene models(const std::string& assets_dir) {
 TestScene camera_fx() {
     Scene s = make_default_stage(base_settings());
     set_camera(s, {0.0f, -300.0f, -1100.0f}, {0.0f, 50.0f, 0.0f});
-    Camera& cam = s.cameras.front();
+    CameraProps& cam = render_camera(s);
     cam.aperture = 14.0f;
     cam.focus_range = 40.0f;
     cam.focus_falloff = 300.0f;
