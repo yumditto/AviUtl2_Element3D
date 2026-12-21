@@ -57,6 +57,7 @@ add_library(scene3d_core STATIC
   src/scene3d/json.cpp
   src/scene3d/object_edit.cpp
   src/scene3d/material_edit.cpp
+  src/scene3d/material_preview.cpp
   src/scene3d/gizmo.cpp
   src/scene3d/hierarchy.cpp
   src/scene3d/arrange.cpp

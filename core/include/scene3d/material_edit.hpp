@@ -65,4 +65,21 @@ bool assign_slot_material(Scene& scene, Object& object, int slot, std::string_vi
 // 新しい id (枠が空・質感が無ければ空)
 std::string make_slot_material_unique(Scene& scene, Object& object, int slot);
 
+// ---- 質感の窓 (M1-3。docs/m1-material-design.md 6 章) ----
+
+// 一覧の質感を割り当てられる物か (形のあるオブジェクト。ダイアログの文字は質感をダイアログの項目から毎回作るので除く)
+bool accepts_materials(const Object& o);
+// オブジェクトの質感の枠を全部 (Shift を押しながら落としたとき)。文字・押し出し: 前面・ベベル・側面・背面・縁取り、
+// 図形: 前面、回転体・スイープ: 表・裏・切り口、モデル: kSlotModel + i。割り当てられない物は空
+std::vector<int> material_slots_of(const Object& o);
+// 視点で当たった面 (pick_surface の face・material) の枠。割り当てられなければ -1
+int material_slot_at(const Object& o, text3d::FaceId face, std::uint32_t glyph_material);
+// 一覧から落とした質感を枠へ割り当てる。preset があればそのプリセットの新しい質感 (名前 name) を作って割り当てる
+// (id は見ない)。無ければ一覧の質感 id を割り当てる。前の質感は消さない。割り当てた質感の id (できなければ空)
+std::string drop_material(Scene& scene, Object& object, std::span<const int> slots, std::string_view id,
+                          std::optional<text3d::MaterialPreset> preset = std::nullopt, std::string name = {});
+// 不透明度を下げたら半透明にする (M1-2 の仮定。不透明では不透明度を使わないため): 透明の扱いが不透明で、
+// 不透明度が before (変える前) の 1 以上から 1 未満になったら半透明にする。変えたら true
+bool follow_opacity(Material& m, float before);
+
 }  // namespace scene3d

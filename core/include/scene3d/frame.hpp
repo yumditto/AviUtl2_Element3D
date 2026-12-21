@@ -3,7 +3,9 @@
 //
 // カメラの行列・オブジェクトの位置 (親をたどる)・面ごとの質感。D3D11 には依存しないので、
 // メディアオブジェクトとエディタの両方がこれを使い、同じ写り方にする。
+#include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -97,5 +99,17 @@ std::vector<std::size_t> draw_order(const std::vector<FrameObject>& objects, con
 // 当てる。当たらなければ空
 std::string pick_object(const Scene& scene, const FrameCamera& camera, float width, float height, float x, float y,
                         const std::function<const text3d::TextMesh*(const Object&)>& mesh_of);
+
+// 視点の点に写っている一番手前の面 (M1-3。質感のドラッグ＆ドロップで、離した所の枠を決める)
+struct SurfaceHit {
+    std::string id;         // オブジェクトの id
+    text3d::FaceId face;    // 当たった三角形の面の種類 (縁・面)
+    // 当たった塊の質感の番号 (ExtrudedGlyph::material。読み込んだモデル)。kNoGlyphMaterial なら face で決まる
+    std::uint32_t material = 0xffffffffu;
+    float depth = 0.0f;     // 視点の奥行き (w)
+};
+// pick_object と同じ当て方で、当たった面も返す。当たらなければ空
+std::optional<SurfaceHit> pick_surface(const Scene& scene, const FrameCamera& camera, float width, float height, float x,
+                                       float y, const std::function<const text3d::TextMesh*(const Object&)>& mesh_of);
 
 }  // namespace scene3d
