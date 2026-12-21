@@ -44,6 +44,10 @@ constexpr ImU32 axis_z = hex(0x5B8FD9);
 // 視点のカメラの枠の下の面 (文字の色・選んだらアクセントを薄く。12/22)
 constexpr ImU32 camera_frame_fill = hex(0xE6E6E6, 56);
 constexpr ImU32 camera_frame_fill_picked = hex(0x4C9AFF, 80);
+// 視点のグリッド (12/22。文字の色を薄く。軸の線は軸の色を薄く。端ほどさらに薄くする)
+constexpr ImU32 grid = hex(0xE6E6E6, 28);
+constexpr ImU32 grid_major = hex(0xE6E6E6, 60);
+constexpr std::uint32_t grid_axis_alpha = 150;
 }  // namespace color
 
 //---------------------------------------------------------------------
