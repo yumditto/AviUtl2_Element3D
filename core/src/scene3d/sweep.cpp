@@ -226,10 +226,13 @@ text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance) {
     const float twist_rad = finite_or(params.twist, 0.0f) * kPi / 180.0f;
     const float scale_end = std::clamp(finite_or(params.scale, 100.0f), 0.0f, 10000.0f) * 0.01f;
 
-    // 断面: 閉じた輪郭 (領域) と開いた輪郭 (線)
+    // 断面: 閉じた輪郭 (領域) と開いた輪郭 (線)。円 (M2-7) なら半径の円
+    const ProfilePath circle =
+        params.section_kind == SweepSectionKind::Circle ? sweep_circle_section(params.radius) : ProfilePath{};
+    const ProfilePath& section = params.section_kind == SweepSectionKind::Circle ? circle : params.section;
     std::vector<Strip> strips;
     PathsD closed_in;
-    for (const PathContour& c : params.section) {
+    for (const PathContour& c : section) {
         Contour flat = flatten_path_contour(c, tol);
         if (flat.size() < 2) continue;
         if (c.closed) {
@@ -268,18 +271,27 @@ text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance) {
         std::vector<Row> rows;
         section::Segments segs;
         bool two_sided = false;
+        float radius = 0.0f;  // この輪郭の原点から一番遠い点
     };
     std::vector<StripRows> sections;
     float radius = 0.0f;  // 断面の原点から一番遠い点
+    std::size_t closed_count = 0, dome = 0;  // 閉じた輪郭の数と、最後の閉じた輪郭 (端を丸めるときに使う)
     for (const Strip& s : strips) {
         StripRows sr;
         section::strip_rows(s, kSweepSmoothAngle, false, 0.0f, sr.rows, sr.segs);
         if (sr.segs.empty()) continue;
         sr.two_sided = s.two_sided;
-        for (const Row& r : sr.rows) radius = std::max(radius, text3d::length(r.p));
+        for (const Row& r : sr.rows) sr.radius = std::max(sr.radius, text3d::length(r.p));
+        radius = std::max(radius, sr.radius);
+        if (s.closed) {
+            ++closed_count;
+            dome = sections.size();
+        }
         sections.push_back(std::move(sr));
     }
     if (sections.empty()) return mesh;
+    // 端を丸める: 断面が閉じた輪郭 1 つ (穴なし) のときだけ (M2-7)
+    const bool round_ends = params.round_ends && closed_count == 1 && sections[dome].radius > 1e-4f;
 
     // レールの細かさ: 曲がる所の外側は断面の大きさの分だけ大きくずれるので、細かくする
     // (半径 ρ の曲がりの弦のずれは外側 ρ + R で (1 + R/ρ) 倍。ρ = 10px を目安に)
@@ -382,8 +394,50 @@ text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance) {
             }
         }
 
-        // 切り口のふた (閉じた断面で、輪がつながっていないとき)
-        if (!run.wrap && !region.empty()) {
+        // 端を丸める (M2-7): 断面を cos φ に縮めながら、進む向き t へ 半径 × sin φ だけ出す (φ = 0〜90 度)。
+        // 円の断面なら半球。法線は (断面の法線 × 半径 × cos φ, t × sin φ × (断面の法線・断面の点)) (面の 2 つの接線に垂直)
+        const auto add_dome = [&](const Ring& r, Vec2 t) {
+            const StripRows& sr = sections[dome];
+            const std::size_t nrows = sr.rows.size();
+            const float big = sr.radius * r.k;
+            if (!(big > 1e-4f)) return;
+            const float step = 2.0f * std::acos(std::clamp(1.0f - tol / big, -1.0f, 1.0f));
+            const int m = std::clamp(static_cast<int>(std::ceil(0.5f * kPi / std::max(step, 1e-3f))), 3, 64);
+            const Vec3 t3{t.x, t.y, 0.0f};
+            base.face.group = text3d::FaceGroup::Front;
+            const std::size_t first = verts.size();
+            for (int j = 0; j <= m; ++j) {
+                const float phi = 0.5f * kPi * static_cast<float>(j) / static_cast<float>(m);
+                // 両端はちょうどの値 (切り口の輪と同じ位置・頭の先が 1 点に集まるように)
+                const float c = j == 0 ? 1.0f : j == m ? 0.0f : std::cos(phi);
+                const float s = j == 0 ? 0.0f : j == m ? 1.0f : std::sin(phi);
+                for (const Row& row : sr.rows) {
+                    MeshVertex v = base;
+                    v.pos = place(r, row.p * c) + t3 * (big * s);
+                    const Vec2 n2 = rotate(row.n, r.c, r.s);
+                    const Vec3 side{r.n.x * n2.x, r.n.y * n2.x, n2.y};
+                    const Vec3 n3 = side * (big * c) + t3 * (s * text3d::dot(row.n, row.p) * r.k);
+                    v.normal = text3d::length(n3) > 1e-6f ? text3d::normalize(n3) : t3;
+                    verts.push_back(v);
+                }
+            }
+            const auto at = [&](int ring, std::uint32_t row) {
+                return static_cast<std::uint32_t>(first + static_cast<std::size_t>(ring) * nrows + row);
+            };
+            for (const auto& [ra, rb] : sr.segs) {
+                for (int j = 0; j < m; ++j) {
+                    add_triangle(idx, verts, at(j, ra), at(j + 1, ra), at(j + 1, rb));
+                    add_triangle(idx, verts, at(j, ra), at(j + 1, rb), at(j, rb));
+                }
+            }
+        };
+        if (!run.wrap && round_ends) {
+            add_dome(rings.front(), rings.front().t * -1.0f);
+            add_dome(rings.back(), rings.back().t);
+        }
+
+        // 切り口のふた (閉じた断面で、輪がつながっていないとき。端を丸めるときは無し)
+        if (!run.wrap && !region.empty() && !round_ends) {
             MeshVertex cap = base;
             cap.face.group = text3d::FaceGroup::Side;
             for (int end = 0; end < 2; ++end) {
@@ -435,6 +489,12 @@ void append_sweep_key(std::string& key, const SweepParams& p) {
     std::snprintf(buf, sizeof(buf), "W%.9g|%.9g|%.9g|%.9g|", static_cast<double>(p.start), static_cast<double>(p.end),
                   static_cast<double>(p.twist), static_cast<double>(p.scale));
     key += buf;
+    if (p.section_kind == SweepSectionKind::Circle || p.round_ends) {
+        // 円・端の丸め (M2-7)。どちらも使わないときは前と同じ鍵 (作り置きを捨てない)
+        std::snprintf(buf, sizeof(buf), "C%d|%.9g|%d|", static_cast<int>(p.section_kind), static_cast<double>(p.radius),
+                      p.round_ends ? 1 : 0);
+        key += buf;
+    }
     const auto add = [&key](const void* data, std::size_t size) { key.append(static_cast<const char*>(data), size); };
     for (const ProfilePath* path : {&p.section, &p.rail}) {
         for (const PathContour& c : *path) {
@@ -449,9 +509,11 @@ void append_sweep_key(std::string& key, const SweepParams& p) {
     }
 }
 
-ProfilePath default_sweep_section() {
+ProfilePath default_sweep_section() { return sweep_circle_section(24.0f); }
+
+ProfilePath sweep_circle_section(float radius) {
     // 円 (4 点のベジェ。ハンドルの長さ = 半径 × 0.5523)
-    constexpr float r = 24.0f, h = r * 0.5523f;
+    const float r = std::isfinite(radius) ? std::clamp(radius, 0.01f, 100000.0f) : 24.0f, h = r * 0.5523f;
     PathContour c;
     c.points = {
         {{0.0f, -r}, {-h, 0.0f}, {h, 0.0f}, true},

@@ -40,6 +40,10 @@ struct PathContour {
     bool closed = true;
 };
 using ProfilePath = std::vector<PathContour>;
+
+// スイープ (S6-4) の断面の種類 (M2-7)。Path = 描いたパス、Circle = 半径の円 (パスを描かずに管を作る)
+enum class SweepSectionKind { Path, Circle };
+inline constexpr int kSweepSectionKindCount = 2;
 inline constexpr int kMaxPathContours = 256;
 inline constexpr int kMaxPathPoints = 4096;  // 輪郭 1 つの点の数
 
