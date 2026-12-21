@@ -32,6 +32,12 @@ Vec3 light_forward(Vec3 rotation_deg);
 // 照らす向き dir になる回転 (Z = 0)。light_forward(rotation_toward(d)) == normalize(d)
 Vec3 rotation_toward(Vec3 dir);
 
+// 注視点を向けるライト (M2-3): 向きのあるライト (ディレクショナル・スポット・エリア) で aim がオン
+bool light_aims(const LightProps& light);
+// 注視点を向けるライトの回転を、位置から注視点への向きにする (evaluate の最後に毎回呼ぶ。キーで動かしても常に向く)。
+// 位置と注視点が同じ所なら回転はそのまま
+void aim_lights(Scene& scene);
+
 // ワールドの値にしたライト
 struct ShadeLight {
     LightType type = LightType::Directional;

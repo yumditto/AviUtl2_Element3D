@@ -392,6 +392,8 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         lr.read_enum("falloff", kFalloffNames, l.falloff);
         lr.read("radius", l.radius);
         lr.read("falloff_distance", l.falloff_distance);
+        lr.read("aim", l.aim);
+        lr.read("target", l.target);
         if (const json::Value* sv = lr.get("shadow")) {
             Reader sr(*sv, lr.at("shadow"), w);
             sr.read("cast", l.casts_shadows);
@@ -1131,6 +1133,9 @@ json::Value scene_to_json(const Scene& s) {
                 lv.set("radius", l.radius);
                 lv.set("falloff_distance", l.falloff_distance);
             }
+            // 注視点 (M2-3): 使うか、値があるときだけ書く (前の版と同じ文字のまま)
+            if (l.aim) lv.set("aim", true);
+            if (l.aim || l.target.x != 0.0f || l.target.y != 0.0f || l.target.z != 0.0f) lv.set("target", vec3(l.target));
             if (l.type != LightType::Ambient) {
                 json::Value sv;
                 sv.set("cast", l.casts_shadows);

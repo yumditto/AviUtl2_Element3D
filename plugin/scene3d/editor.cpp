@@ -3409,6 +3409,23 @@ void draw_shape_material_section(Object& o) {
     }
 }
 
+// ワールドの点を、オブジェクトの位置と同じ座標 (親があれば親の座標) にする
+Vec3 point_in_parent(const Object& o, Vec3 world) {
+    const Object* parent = o.parent.empty() ? nullptr : find_object(g.eval, o.parent);
+    if (!parent) return world;
+    const text3d::Mat4 pw = world_matrix(g.eval, *parent);
+    // pw の 3x3 (回転・拡大率) で解く (クラメルの公式)
+    const float a = pw.m[0][0], b = pw.m[0][1], c = pw.m[0][2];
+    const float d = pw.m[1][0], e = pw.m[1][1], f = pw.m[1][2];
+    const float h = pw.m[2][0], i = pw.m[2][1], j = pw.m[2][2];
+    const float det = a * (e * j - f * i) - b * (d * j - f * h) + c * (d * i - e * h);
+    if (std::fabs(det) < 1e-12f) return world;
+    const Vec3 v = world - Vec3{pw.m[0][3], pw.m[1][3], pw.m[2][3]};
+    return {(v.x * (e * j - f * i) - b * (v.y * j - f * v.z) + c * (v.y * i - e * v.z)) / det,
+            (a * (v.y * j - f * v.z) - v.x * (d * j - f * h) + c * (d * v.z - v.y * h)) / det,
+            (a * (e * v.z - v.y * i) - b * (d * v.z - v.y * h) + v.x * (d * i - e * h)) / det};
+}
+
 // ライトを、ワールドの点 target へ向ける (親があれば親の座標の回転にする)
 void aim_light_at(Object& o, Vec3 target) {
     const text3d::Mat4 w = world_matrix(g.eval, o);
@@ -3442,12 +3459,48 @@ void draw_light_place_section(Object& o) {
                            : "視点に出る印の場所です (照らし方には関係しません)",
              &o.transform.position, {1.0f, 0.0f, 0.0f, "%.1f"}, Vec3{0.0f, 0.0f, 0.0f}, id + ".position");
     const bool aims = light_has_direction(t);
-    ui::begin_disabled(!aims);
-    vec3_key("回転", aims ? "照らす向き。回転 0 で奥 (+Z) へ照らします (X → Y → Z の順に回す角度)"
-                          : "ポイントライト・環境光は向きが関係しません",
+    const bool aiming = aims && o.light.aim;
+    constexpr const char* kNoAim = "ポイントライト・環境光は向きが関係しません";
+    ui::begin_disabled(!aims || aiming);
+    vec3_key("回転",
+             !aims     ? kNoAim
+             : aiming ? "注視点を向けている間は使いません (向きは位置と注視点で決まります)"
+                      : "照らす向き。回転 0 で奥 (+Z) へ照らします (X → Y → Z の順に回す角度)",
              &o.transform.rotation, {0.5f, 0.0f, 0.0f, "%.1f", "°"}, Vec3{0.0f, 0.0f, 0.0f}, id + ".rotation");
-    if (ui::button("注視点へ向ける", aims ? "カメラの注視点を照らす向きにします" : "ポイントライト・環境光は向きが関係しません")) {
-        if (const Camera* cam = active_camera(g.eval)) aim_light_at(o, cam->target);
+    ui::end_disabled();
+    ui::begin_disabled(!aims);
+    if (check("注視点を向ける",
+              aims ? "オンにすると、位置や注視点をキーで動かしても、いつも注視点を照らし続けます (回転は使いません)" : kNoAim,
+              &o.light.aim) &&
+        o.light.aim) {
+        // オンにした時は今の向きのまま (注視点を今照らしている方向の先に置く。距離はカメラの注視点まで)
+        const Object* e = find_object(g.eval, o.id);
+        const Vec3 fwd = light_forward(e ? e->transform.rotation : o.transform.rotation);
+        float dist = 1000.0f;
+        if (const Camera* cam = active_camera(g.eval)) {
+            const text3d::Mat4 w = world_matrix(g.eval, e ? *e : o);
+            const float d = text3d::length(cam->target - Vec3{w.m[0][3], w.m[1][3], w.m[2][3]});
+            if (d > 1.0f) dist = d;
+        }
+        o.light.target = o.transform.position + fwd * dist;
+    }
+    ui::begin_disabled(!aiming);
+    vec3_key("注視点",
+             aiming ? "照らす先の点 (位置と同じ座標。親があれば親の座標)。キーで動かすとライトも向きを変えます"
+                    : "「注視点を向ける」がオンのときに使います",
+             &o.light.target, {1.0f, 0.0f, 0.0f, "%.1f"}, Vec3{0.0f, 0.0f, 0.0f}, id + ".light.target");
+    ui::end_disabled();
+    if (ui::button("カメラの注視点へ", !aims    ? kNoAim
+                                      : aiming ? "注視点をカメラの注視点に合わせます"
+                                               : "カメラの注視点を照らす向きにします (回転を変えます)")) {
+        if (const Camera* cam = active_camera(g.eval)) {
+            if (aiming) {
+                o.light.target = point_in_parent(o, cam->target);
+                track(true);
+            } else {
+                aim_light_at(o, cam->target);
+            }
+        }
     }
     ui::end_disabled();
 }
@@ -4398,6 +4451,8 @@ struct LightMark {
     bool aim = false;           // 照らす向きの線を出す
     ImVec2 aim_to;              // 向きの線の先
     std::vector<ImVec2> outline;  // エリアの面の縁 (閉じた線)
+    bool target = false;        // 注視点を向けている (M2-3。選んでいるときだけ注視点の印と線を出す)
+    ImVec2 target_at;           // 注視点の場所
 };
 
 // 見えるライトの印 (視点の後ろのものは出さない)
@@ -4422,6 +4477,11 @@ std::vector<LightMark> light_marks(ImVec2 size) {
             // 画面でいつも同じくらいの長さに見えるよう、視点からの距離に合わせる
             const float k = text3d::length(pos - cam.eye) * ui::px(ui::kLightAim) / std::max(cam.focal_px, 1.0f);
             m.aim = project(pos + axis(2) * k, m.aim_to);
+        }
+        if (light_aims(o.light)) {
+            const text3d::Mat4 pw = parent_world(g.shown, o);
+            const text3d::Vec4 t = pw * text3d::Vec4{o.light.target.x, o.light.target.y, o.light.target.z, 1.0f};
+            m.target = project(Vec3{t.x, t.y, t.z}, m.target_at);
         }
         if (m.type == LightType::Area) {
             const Vec3 r = axis(0) * (o.light.width * 0.5f);
@@ -4477,6 +4537,14 @@ void draw_light_marks(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
             }
         }
         if (m.aim) dl->AddLine(at(m.at), at(m.aim_to), col, line);
+        if (m.target && is_picked(m.id)) {
+            // 注視点: 印から注視点への線と、注視点の十字
+            const float c = ui::px(ui::kLightMark) * 0.6f;
+            const ImVec2 t = at(m.target_at);
+            dl->AddLine(at(m.at), t, ui::color::text_weak, line);
+            dl->AddLine(ImVec2(t.x - c, t.y), ImVec2(t.x + c, t.y), col, line * 2.0f);
+            dl->AddLine(ImVec2(t.x, t.y - c), ImVec2(t.x, t.y + c), col, line * 2.0f);
+        }
         // 輪郭を背景の色で縁取って、明るい所でも見えるように
         ui::light_glyph(dl, at(m.at), r + line, ui::color::bg, line * 3.0f, m.type == LightType::Directional);
         ui::light_glyph(dl, at(m.at), r, col, line, m.type == LightType::Directional);
@@ -4781,6 +4849,9 @@ void handle_gizmo(ImVec2 size, const GizmoFrame& frame, const GizmoTarget& targe
         const bool light = target.object->type == ObjectType::Light;
         const wchar_t* why = target.text ? text_gizmo_blocked(*target.object, g.gizmo_mode) : nullptr;
         if (light && g.gizmo_mode == GizmoMode::Scale) why = L"ライトは拡大縮小しません (エリアライトの大きさは右の設定の幅・高さで変えます)";
+        if (light && g.gizmo_mode == GizmoMode::Rotate && light_aims(target.object->light)) {
+            why = L"注視点を向けているライトは回せません (右の設定の注視点で向きを変えます)";
+        }
         if (why) {
             g.status = why;
         } else {

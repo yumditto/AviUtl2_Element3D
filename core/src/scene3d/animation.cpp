@@ -4,6 +4,8 @@
 #include <cmath>
 #include <numbers>
 
+#include "scene3d/light.hpp"
+
 namespace scene3d {
 
 namespace {
@@ -70,6 +72,7 @@ PropertyRef object_property(Object& o, std::string_view name) {
         if (name == "light.falloff_distance") return scalar_ref(l.falloff_distance);
         if (name == "light.shadow_darkness") return scalar_ref(l.shadow_darkness);
         if (name == "light.shadow_diffusion") return scalar_ref(l.shadow_diffusion);
+        if (name == "light.target") return vec3_ref(l.target);
         return {};
     }
     if (o.type == ObjectType::Revolve) {
@@ -289,7 +292,8 @@ std::vector<std::string> list_properties(const Scene& scene) {
         if (o.type == ObjectType::Sweep) add(o.id, {"sweep.start", "sweep.end", "sweep.twist", "sweep.scale"});
         if (o.type == ObjectType::Light) {
             add(o.id, {"light.color", "light.intensity", "light.cone", "light.feather", "light.width", "light.height",
-                       "light.radius", "light.falloff_distance", "light.shadow_darkness", "light.shadow_diffusion"});
+                       "light.radius", "light.falloff_distance", "light.shadow_darkness", "light.shadow_diffusion",
+                       "light.target"});
         }
         if (o.type == ObjectType::Extrude) {
             add(o.id, {"extrude.size", "extrude.inner", "extrude.corner", "extrude.frame", "bevel.width", "bevel.depth"});
@@ -567,6 +571,7 @@ Scene evaluate_into(Scene scene, const Scene& base, double time, std::span<const
             write_component(ref, bind.index, bind.offset + bind.scale * v, report);
         }
     }
+    aim_lights(scene);  // 注視点を向けるライトは、動いた位置・注視点から向きを決める (M2-3)
     if (report_out) *report_out = report;
     return scene;
 }

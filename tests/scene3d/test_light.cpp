@@ -7,6 +7,7 @@
 #include "scene3d/animation.hpp"
 #include "scene3d/light.hpp"
 #include "scene3d/object_edit.hpp"
+#include "scene3d/scene_io.hpp"
 #include "text3d/environment.hpp"
 #include "text3d/lighting.hpp"
 
@@ -228,4 +229,53 @@ TEST_CASE("ライト: 複製すると値もそのまま (id は l の通し番�
     CHECK(c->light.cone == 33.0f);
     CHECK(c->light.color.y == doctest::Approx(0.4f));
     CHECK(resolve_lights(s).lights.size() == 2);
+}
+
+TEST_CASE("ライト: 注視点を向けるとき、キーで動かしても常に注視点へ照らす (M2-3)") {
+    Scene s;
+    const std::string id = add_light(s, LightType::Spot);
+    Object* o = nullptr;
+    for (Object& x : s.objects) {
+        if (x.id == id) o = &x;
+    }
+    REQUIRE(o);
+    o->transform.position = {0.0f, -500.0f, -600.0f};
+    o->transform.rotation = {10.0f, 20.0f, 0.0f};  // オンなら使わない
+    o->light.target = {300.0f, 0.0f, 0.0f};
+    // オフ: 回転のまま
+    CHECK(evaluate(s, 0.0).objects[0].transform.rotation.y == doctest::Approx(20.0f));
+    o->light.aim = true;
+    // 位置にキー: どの時間も位置から注視点へ照らす
+    s.animation.push_back(Track{id + ".position", {Key{0.0, {0.0f, -500.0f, -600.0f}, Ease::Linear, {}, {}},
+                                                   Key{1.0, {-400.0f, -200.0f, -300.0f}, Ease::Linear, {}, {}}}});
+    for (const double t : {0.0, 0.5, 1.0}) {
+        const Scene e = evaluate(s, t);
+        const Object& l = e.objects[0];
+        check_vec(light_forward(l.transform.rotation), text3d::normalize(l.light.target - l.transform.position), 1e-3f);
+    }
+    // 注視点にもキーを打てる
+    CHECK(property_info(s, id + ".light.target").dims == 3);
+    s.animation.push_back(Track{id + ".light.target", {Key{0.0, {300.0f, 0.0f, 0.0f}, Ease::Linear, {}, {}},
+                                                       Key{1.0, {-300.0f, 0.0f, 0.0f}, Ease::Linear, {}, {}}}});
+    const Scene e = evaluate_frame(s, 1.0);
+    check_vec(light_forward(e.objects[0].transform.rotation),
+              text3d::normalize(Vec3{-300.0f, 0.0f, 0.0f} - Vec3{-400.0f, -200.0f, -300.0f}), 1e-3f);
+    // ポイントライトは向きが無いので回転を変えない
+    o->light.type = LightType::Point;
+    CHECK(evaluate(s, 0.0).objects[0].transform.rotation.y == doctest::Approx(20.0f));
+}
+
+TEST_CASE("ライト: 注視点はオンか値があるときだけ書き、読み戻せる (M2-3)") {
+    Scene s;
+    const std::string id = add_light(s, LightType::Spot);
+    const std::string plain = write_scene(s);
+    CHECK(plain.find("\"aim\"") == std::string::npos);
+    CHECK(plain.find("\"target\"") == std::string::npos);
+    s.objects[0].light.aim = true;
+    s.objects[0].light.target = {1.0f, 2.0f, 3.0f};
+    Scene back;
+    REQUIRE(parse_scene(write_scene(s), back).ok);
+    CHECK(back.objects[0].light.aim);
+    check_vec(back.objects[0].light.target, {1.0f, 2.0f, 3.0f});
+    CHECK(write_scene(back) == write_scene(s));
 }
