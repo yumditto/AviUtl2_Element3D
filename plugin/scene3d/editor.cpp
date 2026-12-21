@@ -5649,6 +5649,15 @@ void draw_curve_editor() {
     } else {
         ui::note_inline("%s のキー", cached_label(g.key_target).c_str());
     }
+    // 操作の説明はヘルプマーク (?) にまとめる (12/21 ゆむさん)
+    ui::help_mark(k.ease == Ease::Bezier
+                      ? "・点をドラッグ: 形を変える\n・ダブルクリック: 中継点を追加\n・中継点を右クリック: ハンドル分離・削除\n"
+                        "・Ctrl + ホイール: 拡大縮小\n・中ドラッグ: 移動\n・Shift: 縦か横だけ\n・Alt: グリッドに合わせる"
+                  : k.ease == Ease::Elastic
+                      ? "・つまみの左右: 揺れの速さ\n・つまみの上下: 揺れの減り方 (下ほど長く揺れる)\n・横線: 最初の山の高さ\n"
+                        "・Ctrl + ホイール: 拡大縮小\n・中ドラッグ: 移動\n・Shift: 縦か横だけ\n・Alt: グリッドに合わせる"
+                      : "・1 回目の谷をドラッグ: 左へ寄せるほど跳ねる回数が増え、下げるほど高く跳ねる\n"
+                        "・Ctrl + ホイール: 拡大縮小\n・中ドラッグ: 移動\n・Shift: 縦か横だけ\n・Alt: グリッドに合わせる");
     // 種類 (ベジェ曲線・Elastic・Bounce) と反転
     for (const Ease e : {Ease::Bezier, Ease::Elastic, Ease::Bounce}) {
         if (ui::radio(ease_label(e), k.ease == e) && k.ease != e) {
@@ -5689,19 +5698,16 @@ void draw_curve_editor() {
             k.bezier = {0.25f, 0.1f, 0.25f, 1.0f};
             changed = true;
         }
-        ui::note("点をドラッグ / ダブルクリックで中継点を足す / 中継点を右クリックでハンドル分離・削除");
     } else if (k.ease == Ease::Elastic) {
         if (ui::button("リセット")) {
             k.elastic = ElasticShape{};
             changed = true;
         }
-        ui::note("つまみ: 左右 = 揺れの速さ、上下 = 揺れの減り方 (下ほど長く揺れる)。横線: 最初の山の高さ");
     } else {
         if (ui::button("リセット")) {
             k.bounce = BounceShape{};
             changed = true;
         }
-        ui::note("1 回目の谷をドラッグ: 左へ寄せるほど跳ねる回数が増え、下げるほど高く跳ねる");
     }
 
     // 反転したときは点も 180 度回して描く
@@ -5732,7 +5738,6 @@ void draw_curve_editor() {
         ImGui::SameLine();
         if (ui::small_button("全体を表示")) g.curve_zoomed = false;
     }
-    ui::note("Ctrl + ホイール: 拡大縮小 / 中ドラッグ: 移動 / Shift: 縦か横だけ / Alt: グリッドに合わせる");
 
     // グラフ: 横 = 時間、縦 = 進み具合
     const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -6033,6 +6038,21 @@ void draw_path_editor() {
         ui::help("レールに沿わせる形 (原点がレールの上の点、上が手前)");
         if (part != g.path_part) open_path_editor(o->id, part);
     }
+    // 操作の説明はヘルプマーク (?) にまとめる (12/21 ゆむさん)
+    {
+        std::string about;
+        if (revolve) about += "・縦の線 (X = 0) が回転の軸。軸の左は使いません\n";
+        if (rail) about += "・正面から見た線。断面はこの線に沿って、描いた向き (最初の点から) に進みます\n";
+        if (sweep && !rail) about += "・原点 (十字) がレールの上の点。右 = レールの進む向きの右、上 = 手前\n";
+        about += g.path_pen ? (open_ok ? "・クリック: 点を追加\n・ドラッグ: ハンドルを引き出す\n・端の点をクリック: そこから足す\n"
+                                         "・最初の点をクリック: 閉じる\n・Esc: 選択へ\n"
+                                       : "・クリック: 点を追加\n・ドラッグ: ハンドルを引き出す\n・点をクリック: その点の次へ足す\n"
+                                         "・Esc: 選択へ\n")
+                            : "・ドラッグ: 点・ハンドルを動かす\n・線をダブルクリック: 点を追加\n・点をダブルクリック: なめらか⇄角\n"
+                              "・右クリック: メニュー\n・Delete: 点を削除\n・点を選ぶと位置を数値で変えられます\n";
+        about += "・Ctrl + ホイール: 拡大縮小\n・中ドラッグ: 移動\n・Shift: 縦か横だけ\n・Alt: グリッドに合わせる";
+        ui::help_mark(about.c_str());
+    }
     ui::begin_disabled(locked);
     // 道具: 選択 / ペン、輪郭を追加、全体を表示
     if (ui::radio("選択", !g.path_pen)) g.path_pen = false;
@@ -6072,18 +6092,7 @@ void draw_path_editor() {
                 changed_now();
             }
         }
-    } else {
-        ui::note("点を選ぶと位置を数値で変えられます");
     }
-    if (revolve) ui::note("縦の線 (X = 0) が回転の軸。軸の左は使いません");
-    if (rail) ui::note("正面から見た線。断面はこの線に沿って、描いた向き (最初の点から) に進みます");
-    if (sweep && !rail) ui::note("原点 (十字) がレールの上の点。右 = レールの進む向きの右、上 = 手前");
-    ui::note(g.path_pen ? (open_ok ? "クリック: 点を追加 / ドラッグ: ハンドルを引き出す / 端の点をクリック: そこから足す / "
-                                     "最初の点をクリック: 閉じる / Esc: 選択へ"
-                                   : "クリック: 点を追加 / ドラッグ: ハンドルを引き出す / 点をクリック: その点の次へ足す / Esc: 選択へ")
-                        : "ドラッグ: 点・ハンドルを動かす / 線をダブルクリック: 点を追加 / 点をダブルクリック: なめらか⇄角 / "
-                          "右クリック: メニュー / Delete: 点を削除");
-    ui::note("Ctrl + ホイール: 拡大縮小 / 中ドラッグ: 移動 / Shift: 縦か横だけ / Alt: グリッドに合わせる");
 
     // 描く所
     const ImVec2 avail = ImGui::GetContentRegionAvail();
