@@ -1,5 +1,6 @@
 #include "scenes.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <span>
@@ -1145,8 +1146,7 @@ TestScene materials_textures() {
     light(s, LightType::Directional, {-300.0f, -800.0f, -500.0f}, {0.0f, 150.0f, 100.0f});
     light(s, LightType::Ambient, {0.0f, -400.0f, 0.0f}, {}).light.intensity = 0.3f;
     set_camera(s, {0.0f, -250.0f, -1150.0f}, {0.0f, 0.0f, 0.0f});
-    // 文字: 0.5 秒目は 2 文字目がフェードの途中 (半透明の文字も面ごとに画像を読む)。
-    // フェード中の文字は一覧の順に描くので、床が透けて見えるように最後に足す
+    // 文字: 0.5 秒目は 2 文字目がフェードの途中 (半透明の文字も面ごとに画像を読む)
     add_dialog_text(s);
     TextAnimator type = make_text_animator(TextAnimKind::Typewriter, "textanim1");
     type.start = 0.0f;
@@ -1169,6 +1169,9 @@ TestScene materials_textures() {
     Object& text = object(shown, kTextObjectId);
     text.materials.bevel = text.materials.side = text.materials.front;
     text.materials.front = face.id;
+    // フェード中の文字は一覧の順に描くので、床が透けて見えるように一覧の最後へ移す
+    const auto at = std::find_if(shown.objects.begin(), shown.objects.end(), [](const Object& o) { return o.id == kTextObjectId; });
+    std::rotate(at, at + 1, shown.objects.end());
     return make("materials_textures",
                 "質感の画像: 基本色・法線 (OpenGL / DirectX)・金属感 / 粗さ / AO・三面投影・切り抜きと影・不透明度・HDR の発光・"
                 "鏡の繰り返し・フェード中の文字・無いファイル",
