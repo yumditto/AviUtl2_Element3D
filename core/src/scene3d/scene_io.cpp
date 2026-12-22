@@ -8,6 +8,7 @@
 
 #include "scene3d/animation.hpp"
 #include "scene3d/hierarchy.hpp"
+#include "scene3d/kerning.hpp"
 #include "scene3d/light.hpp"
 #include "scene3d/model.hpp"
 
@@ -469,6 +470,27 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         }
         o.deforms.push_back(std::move(d));
     });
+    // 文字ごとのカーニング (M2-10)。id が無い・重なるものには新しい id、同じ番号の 2 つめは読み飛ばす
+    if (const json::Value* kv = r.get("kerning")) {
+        Reader kr(*kv, r.at("kerning"), w);
+        kr.read("text", o.kerning.text);
+        each(kr, "letters", [&](const json::Value& lv, const std::string& lp) {
+            Reader lr(lv, lp, w);
+            LetterKern l;
+            lr.read("id", l.id);
+            lr.read("index", l.index);
+            lr.read("x", l.x);
+            lr.read("y", l.y);
+            if (l.index < 0 || find_kern(o.kerning, l.index)) {
+                lr.warn(lp + ": 文字の番号が負か、同じ番号が 2 つあります (読み飛ばします)");
+                return;
+            }
+            const bool taken = std::any_of(o.kerning.letters.begin(), o.kerning.letters.end(),
+                                           [&](const LetterKern& x) { return x.id == l.id; });
+            if (l.id.empty() || taken) l.id = next_kern_id(o.kerning.letters);
+            o.kerning.letters.push_back(std::move(l));
+        });
+    }
     return o;
 }
 
@@ -1066,6 +1088,22 @@ json::Value scene_to_json(const Scene& s) {
                 }
                 v.set("deforms", std::move(list));
             }
+        }
+        if (o.type == ObjectType::Text && !o.kerning.empty()) {
+            // 文字ごとのカーニング (M2-10。ダイアログの文字も)
+            json::Value kv;
+            kv.set("text", o.kerning.text);
+            json::Array list;
+            for (const LetterKern& l : o.kerning.letters) {
+                json::Value lv;
+                lv.set("id", l.id);
+                lv.set("index", l.index);
+                lv.set("x", l.x);
+                lv.set("y", l.y);
+                list.push_back(std::move(lv));
+            }
+            kv.set("letters", std::move(list));
+            v.set("kerning", std::move(kv));
         }
         if (o.id == kTextObjectId) {
             // ダイアログの文字: 並び・名前・親・表示とピボットだけ (位置や文字はダイアログのもの)

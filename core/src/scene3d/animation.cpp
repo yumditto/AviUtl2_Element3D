@@ -109,6 +109,14 @@ PropertyRef object_property(Object& o, std::string_view name) {
         if (name == "text.depth") return scalar_ref(o.text.depth, true);
         if (name == "text.letter_spacing") return scalar_ref(o.text.letter_spacing, true);
         if (name == "text.line_spacing") return scalar_ref(o.text.line_spacing, true);
+        // 文字ごとのカーニング (M2-10): kern.<id> = (横, 縦)。形を作り直す
+        if (constexpr std::string_view kKern = "kern."; name.substr(0, kKern.size()) == kKern) {
+            const std::string_view kid = name.substr(kKern.size());
+            for (LetterKern& l : o.kerning.letters) {
+                if (l.id == kid) return make_ref(true, {&l.x, &l.y});
+            }
+            return {};
+        }
     }
     if (name == "bevel.width") return scalar_ref(o.bevel.width, true);
     if (name == "bevel.depth") return scalar_ref(o.bevel.depth, true);
@@ -320,6 +328,7 @@ std::vector<std::string> list_properties(const Scene& scene) {
             add(o.id, {"extrude.size", "extrude.inner", "extrude.corner", "extrude.frame", "bevel.width", "bevel.depth"});
         } else if (o.type == ObjectType::Text) {
             add(o.id, {"text.size", "text.depth", "text.letter_spacing", "text.line_spacing", "bevel.width", "bevel.depth"});
+            for (const LetterKern& l : o.kerning.letters) out.push_back(o.id + ".kern." + l.id);
         } else {
             continue;
         }

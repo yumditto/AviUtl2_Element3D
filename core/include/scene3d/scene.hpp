@@ -223,6 +223,21 @@ struct TextShape {
     text3d::Align align = text3d::Align::Center;
 };
 
+// 文字ごとのカーニング (M2-10。kerning.hpp)。x はこの文字から行の終わりまでをずらし (AE のカーニング)、
+// y はこの文字だけを上下にずらす (ベースラインシフト)。単位 px、y は下が +
+struct LetterKern {
+    std::string id;  // オブジェクトの中で一意 ("k1"〜。使い回さない)。キーの target は <オブジェクト>.kern.<id>
+    int index = 0;   // 制御文字を除いた文字列での位置
+    float x = 0.0f;
+    float y = 0.0f;
+};
+struct Kerning {
+    // 番号を付けたときの文字列 (制御文字を除く、UTF-8)。今の文字列と違えば、変わった所より後ろの番号をずらして合わせる
+    std::string text;
+    std::vector<LetterKern> letters;
+    bool empty() const { return letters.empty(); }
+};
+
 struct Bevel {
     text3d::BevelProfile profile = text3d::BevelProfile::Round;
     text3d::BevelSides sides = text3d::BevelSides::Front;
@@ -323,6 +338,7 @@ struct Object {
     Transform transform;
     // type == Text のときだけ使う
     TextShape text;
+    Kerning kerning;  // 文字ごとのカーニング (M2-10)。ダイアログの文字もシーンデータに持つ
     Bevel bevel;
     std::vector<Border> borders;  // 内側から順
     text3d::BorderJoin border_join = text3d::BorderJoin::Round;
