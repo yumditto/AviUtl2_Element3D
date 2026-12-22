@@ -1,7 +1,8 @@
 #pragma once
 // 画像ファイルを読む共通部品 (環境マップ env_loader と、質感のテクスチャ texture_cache が使う)
 //
-// .hdr・.exr・.tga は core (parse_radiance_hdr・parse_exr・parse_tga)、ほか (PNG・JPG・BMP・TIFF・GIF) は WIC で読む
+// .hdr・.exr・.tga は core (parse_radiance_hdr・parse_exr・parse_tga)、ほか (PNG・JPG・BMP・TIFF・GIF) は WIC で読む。
+// "builtin:..." は内蔵の画像 (text3d/builtin_image.hpp。ファイルを読まずに計算で作る)
 #include <cstdint>
 #include <string>
 #include <variant>

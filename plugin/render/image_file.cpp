@@ -6,8 +6,11 @@
 
 #include <algorithm>
 #include <cwctype>
+#include <optional>
+#include <string>
 #include <utility>
 
+#include "text3d/builtin_image.hpp"
 #include "text3d/image_decode.hpp"
 
 namespace text3d::win {
@@ -126,9 +129,23 @@ std::wstring widen(const std::string& s) {
     return w;
 }
 
+// 内蔵の画像 (ファイルではなく計算で作る。M1-8)。名前は ASCII
+std::optional<BuiltinImage> builtin_of(const std::wstring& path) {
+    std::string name;
+    for (const wchar_t c : path) {
+        if (c >= 0x80) return std::nullopt;
+        name += static_cast<char>(c);
+    }
+    return find_builtin_image(name);
+}
+
 }  // namespace
 
 bool stamp_of(const std::wstring& path, FileStamp& out) {
+    if (builtin_of(path)) {
+        out = FileStamp{path, 0, 0};
+        return true;
+    }
     WIN32_FILE_ATTRIBUTE_DATA fa{};
     if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa)) return false;
     if (fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return false;
@@ -139,6 +156,10 @@ bool stamp_of(const std::wstring& path, FileStamp& out) {
 }
 
 bool read_image_file(const std::wstring& path, const ImageReadOptions& options, ImageData& out, std::wstring& error) {
+    if (const auto image = builtin_of(path)) {
+        out = make_builtin_image(*image);
+        return true;
+    }
     const size_t dot = path.find_last_of(L'.');
     std::wstring ext = dot == std::wstring::npos ? std::wstring() : path.substr(dot);
     for (wchar_t& c : ext) c = static_cast<wchar_t>(std::towlower(c));

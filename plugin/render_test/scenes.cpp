@@ -1513,6 +1513,48 @@ TestScene model_meshes(const std::string& assets_dir) {
                 frame_of(s, 0.0, nullptr));
 }
 
+// 33. 内蔵のプリセット (M1-8 で足した 8 つ)。上の段 = アルミ・プラスチック・ゴム・セラミック・発光 (ブルーム付き) の球。
+//     下の段 = 木目の箱と星の押し出し・コンクリートの箱と円環 (画像は計算で作る。どの面でも模様の大きさがそろう)・
+//     ガラスの球 (後ろの棒が曲がって見える)
+TestScene materials_presets() {
+    Scene s = make_default_stage(base_settings());
+    s.effects.bloom.intensity = 0.4f;
+    const auto add = [&s](BasicShapeKind kind, Vec3 position, MaterialPreset preset, Vec3 size) -> Object& {
+        Object& o = shape(s, kind, position, preset);
+        o.shape.size = size;
+        return o;
+    };
+    const Vec3 ball{190.0f, 190.0f, 190.0f};
+    float x = -480.0f;
+    for (const MaterialPreset p : {MaterialPreset::Aluminum, MaterialPreset::Plastic, MaterialPreset::Rubber, MaterialPreset::Ceramic,
+                                   MaterialPreset::Emissive}) {
+        add(BasicShapeKind::Sphere, {x, -160.0f, 0.0f}, p, ball);
+        x += 240.0f;
+    }
+    const Vec3 tilt{-22.0f, 32.0f, 0.0f};
+    for (const bool wood : {true, false}) {
+        Object& box = add(BasicShapeKind::Box, {wood ? -450.0f : -20.0f, 130.0f, 0.0f}, wood ? MaterialPreset::Wood : MaterialPreset::Concrete,
+                          {160.0f, 160.0f, 160.0f});
+        box.shape.roundness = 8.0f;
+        box.transform.rotation = tilt;
+    }
+    Object& star = object(s, add_extrude(s, ProfileKind::Star));
+    star.transform.position = {-235.0f, 130.0f, 0.0f};
+    star.transform.rotation = {-12.0f, 24.0f, 0.0f};
+    star.extrude.size = {220.0f, 220.0f, 60.0f};
+    star.bevel.width = 14.0f;
+    star.bevel.depth = 14.0f;
+    set_slot_material(s, star, kSlotFront, MaterialPreset::Wood, {1.0f, 1.0f, 1.0f});
+    add(BasicShapeKind::Torus, {215.0f, 130.0f, 0.0f}, MaterialPreset::Concrete, {200.0f, 200.0f, 72.0f}).transform.rotation = {-35.0f, 15.0f, 0.0f};
+    for (int i = 0; i < 3; ++i) {
+        add(BasicShapeKind::Box, {410.0f + 70.0f * static_cast<float>(i), 130.0f, 160.0f}, MaterialPreset::Gold, {24.0f, 300.0f, 24.0f});
+    }
+    add(BasicShapeKind::Sphere, {480.0f, 130.0f, 0.0f}, MaterialPreset::Glass, ball);
+    return make("materials_presets",
+                "内蔵のプリセット (M1-8): アルミ・プラスチック・ゴム・セラミック・発光の球、木目の箱と星・コンクリートの箱と円環・ガラスの球",
+                frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -1549,6 +1591,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(glass_refraction());
     v.push_back(small_mirrors());
     v.push_back(model_meshes(assets_dir));
+    v.push_back(materials_presets());
     return v;
 }
 

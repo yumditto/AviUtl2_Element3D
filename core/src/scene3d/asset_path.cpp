@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "text3d/builtin_image.hpp"
+
 namespace scene3d {
 
 namespace {
@@ -127,6 +129,7 @@ AssetPath make_asset_path(std::string_view absolute, std::string_view project_fi
 }
 
 std::vector<std::string> asset_candidates(const AssetPath& asset, std::string_view project_file) {
+    if (text3d::is_builtin_image_path(asset.path)) return {asset.path};  // 内蔵の画像 (ファイルではない)
     std::vector<std::string> out;
     const auto add = [&](std::string p) {
         if (p.empty()) return;
@@ -147,6 +150,7 @@ std::vector<std::string> asset_candidates(const AssetPath& asset, std::string_vi
 }
 
 std::string asset_file_name(const AssetPath& asset) {
+    if (const auto image = text3d::find_builtin_image(asset.path)) return std::string(text3d::builtin_image_label(*image));
     const std::string& p = asset.path.empty() ? asset.absolute : asset.path;
     const std::size_t pos = p.find_last_of("\\/");
     return pos == std::string::npos ? p : p.substr(pos + 1);

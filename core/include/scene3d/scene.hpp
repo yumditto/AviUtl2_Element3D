@@ -135,8 +135,8 @@ struct Material {
     AlphaMode alpha_mode = AlphaMode::Opaque;
     float alpha_cutoff = 0.5f;  // 切り抜きのしきい値
     bool double_sided = false;  // 両面 (true = 裏面カリングなし)
-    UvProjection projection = UvProjection::Uv;  // 投影 (画像の貼り方)。形に合わせて選ぶものなので、プリセットでは変えない
-    std::array<TextureSlot, kTextureKindCount> textures{};  // 画像 (TextureKind の順。M1-5)。プリセットでは変えない
+    UvProjection projection = UvProjection::Uv;  // 投影 (画像の貼り方)
+    std::array<TextureSlot, kTextureKindCount> textures{};  // 画像 (TextureKind の順。M1-5)
     TextureSlot& texture(TextureKind k) { return textures[static_cast<std::size_t>(k)]; }
     const TextureSlot& texture(TextureKind k) const { return textures[static_cast<std::size_t>(k)]; }
 };
@@ -729,7 +729,9 @@ text3d::PbrMaterial resolve_material(const Material& m);
 bool has_textures(const Material& m);
 // 画像ごとの描く値 (M1-5。on = 使っている)。法線の強さは normal_scale、AO の強さは occlusion を写す
 text3d::TextureMaps resolve_texture_maps(const Material& m);
-// プリセットの全部の値を質感へ写す (id・名前はそのまま、preset = p)。版 4 以前の読み替えとプリセットの適用で使う
+// プリセットの全部の値を質感へ写す (id・名前はそのまま、preset = p)。版 4 以前の読み替えとプリセットの適用で使う (material_preset.cpp)。
+// 画像と投影は、ユーザーが選んだものを残す。ただし画像のあるプリセット (木目・コンクリート。M1-8) は使うスロットを内蔵の画像に
+// 入れ替えて三面投影にし、ほかのプリセットへ変えたときにその画像を外す
 void apply_preset_values(Material& m, text3d::MaterialPreset p);
 
 // 初めのカメラのオブジェクト (名前「カメラ」、z = -1000 から原点を見る。画角 40)

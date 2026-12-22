@@ -177,6 +177,36 @@ PbrMaterial preset_material(MaterialPreset preset) {
             return {{1.000f, 1.000f, 1.000f}, 0.0f, 0.01f, {}, 1.0f, 2.42f, 0.05f, 0.7f};
         case MaterialPreset::ColorMetal:
             return {{1.000f, 1.000f, 1.000f}, 1.0f, 0.20f};
+        case MaterialPreset::Aluminum:
+            return {{0.913f, 0.922f, 0.924f}, 1.0f, 0.38f};
+        case MaterialPreset::Glass: {
+            // 板ガラスの、わずかに緑がかった色。厚みで後ろの物を曲げて見せる
+            PbrMaterial m{{0.900f, 0.975f, 0.950f}, 0.0f, 0.02f, {}, 1.0f, 1.5f, 0.0f, 0.95f};
+            m.thickness = 40.0f;
+            return m;
+        }
+        case MaterialPreset::Plastic:
+            return {{0.700f, 0.030f, 0.035f}, 0.0f, 0.28f};
+        case MaterialPreset::Rubber: {
+            PbrMaterial m{{0.022f, 0.022f, 0.024f}, 0.0f, 0.80f};
+            m.specular = 0.6f;
+            return m;
+        }
+        case MaterialPreset::Ceramic: {
+            // うわぐすりの、くっきりした映り込み
+            PbrMaterial m{{0.830f, 0.815f, 0.770f}, 0.0f, 0.06f};
+            m.ior = 1.6f;
+            return m;
+        }
+        case MaterialPreset::Wood:
+        case MaterialPreset::Concrete:
+            // 色と粗さは画像の値 (画像に掛けるので白・1)
+            return {{1.000f, 1.000f, 1.000f}, 0.0f, 1.0f};
+        case MaterialPreset::Emissive: {
+            PbrMaterial m{{0.010f, 0.010f, 0.010f}, 0.0f, 0.40f};
+            m.emission = {0.04f, 0.90f, 4.00f};
+            return m;
+        }
         case MaterialPreset::Count:
             break;
     }

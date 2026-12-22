@@ -195,8 +195,8 @@ TEST_CASE("質感 (版 5): プリセットの質感は全部の値を持ち、�
         CHECK(a.preset == p);
         CHECK(a.opacity == 1.0f);  // プリセットに無い項目は既定値に戻す
         CHECK_FALSE(a.double_sided);
-        CHECK(a.projection == UvProjection::Planar);  // 投影は形に合わせて選ぶものなので残す
-        a.projection = UvProjection::Uv;
+        // 投影は形に合わせて選ぶものなので残す (画像のあるプリセットは三面投影にする。M1-8)
+        CHECK(a.projection == (has_textures(a) ? UvProjection::Box : UvProjection::Planar));
         check_same(resolve_material(a), text3d::preset_material(p));
     }
 }

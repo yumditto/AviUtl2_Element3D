@@ -218,9 +218,9 @@ void set_slot_material(Scene& scene, Object& object, int slot, std::optional<tex
     if (Material* m = find_material_mut(scene, *id); m && !is_reserved_material(m->id)) {
         const auto counts = material_use_counts(scene);
         if (const auto it = counts.find(m->id); it != counts.end() && it->second <= 1) {
-            Material n = make_preset_material(m->id, *preset, 1.0f, tint);
-            n.name = m->name;
-            *m = std::move(n);
+            // 名前・ユーザーの選んだ画像・投影はそのまま (右の設定の「プリセット」と同じ)
+            apply_preset_values(*m, *preset);
+            m->base_color = text3d::tinted(resolve_material(*m), tint).base_color;
             return;
         }
     }

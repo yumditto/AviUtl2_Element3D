@@ -1,0 +1,118 @@
+#include "scene3d/material_preset.hpp"
+
+#include <array>
+
+#include "text3d/builtin_image.hpp"
+
+namespace scene3d {
+
+namespace {
+
+using text3d::BuiltinImage;
+using text3d::MaterialPreset;
+
+constexpr std::array kListed = {
+    // 金属
+    MaterialPreset::Gold, MaterialPreset::Silver, MaterialPreset::Copper, MaterialPreset::Chrome, MaterialPreset::Aluminum,
+    MaterialPreset::ColorMetal, MaterialPreset::PinkGold,
+    // 金属でない物
+    MaterialPreset::WhitePlastic, MaterialPreset::BlackPlastic, MaterialPreset::Plastic, MaterialPreset::Rubber,
+    MaterialPreset::Ceramic, MaterialPreset::Wood, MaterialPreset::Concrete,
+    // 透明
+    MaterialPreset::Glass, MaterialPreset::Crystal, MaterialPreset::Diamond,
+    // 光る物
+    MaterialPreset::Emissive};
+
+// 発光の強さ (発光色 × 強さ = preset_material の発光。色は 1 までに収め、明るさは強さで変えられるように)
+constexpr float kEmissiveStrength = 4.0f;
+
+void set_builtin_images(Material& m, BuiltinImage color, BuiltinImage roughness, BuiltinImage normal) {
+    const auto put = [&m](TextureKind kind, BuiltinImage image) {
+        m.texture(kind) = TextureSlot{};
+        m.texture(kind).file.path = text3d::builtin_image_path(image);
+    };
+    put(TextureKind::BaseColor, color);
+    put(TextureKind::Roughness, roughness);
+    put(TextureKind::Normal, normal);
+    // 立体のどの面でも模様の大きさがそろい、UV の無いモデルにも貼れるように
+    m.projection = UvProjection::Box;
+}
+
+// 前のプリセットが入れた画像を外す
+void clear_builtin_images(Material& m) {
+    bool cleared = false;
+    for (TextureSlot& t : m.textures) {
+        if (!text3d::is_builtin_image_path(t.file.path)) continue;
+        t = TextureSlot{};
+        cleared = true;
+    }
+    if (cleared && !has_textures(m)) m.projection = Material{}.projection;
+}
+
+}  // namespace
+
+std::string_view preset_label(MaterialPreset preset) {
+    switch (preset) {
+        case MaterialPreset::Gold: return "金";
+        case MaterialPreset::Silver: return "銀";
+        case MaterialPreset::Copper: return "銅";
+        case MaterialPreset::Chrome: return "クローム";
+        case MaterialPreset::RedMetal: return "赤メタル";
+        case MaterialPreset::BlueMetal: return "青メタル";
+        case MaterialPreset::GreenMetal: return "緑メタル";
+        case MaterialPreset::PinkGold: return "ピンクゴールド";
+        case MaterialPreset::WhitePlastic: return "白 (非金属)";
+        case MaterialPreset::BlackPlastic: return "黒 (非金属)";
+        case MaterialPreset::Crystal: return "クリスタル";
+        case MaterialPreset::Diamond: return "ダイヤ";
+        case MaterialPreset::ColorMetal: return "カラーメタル";
+        case MaterialPreset::Aluminum: return "アルミ";
+        case MaterialPreset::Glass: return "ガラス";
+        case MaterialPreset::Plastic: return "プラスチック";
+        case MaterialPreset::Rubber: return "ゴム";
+        case MaterialPreset::Ceramic: return "セラミック";
+        case MaterialPreset::Wood: return "木目";
+        case MaterialPreset::Concrete: return "コンクリート";
+        case MaterialPreset::Emissive: return "発光";
+        case MaterialPreset::Count: break;
+    }
+    return "プリセット";
+}
+
+std::span<const MaterialPreset> listed_presets() { return kListed; }
+
+void apply_preset_values(Material& m, MaterialPreset preset) {
+    const text3d::PbrMaterial p = text3d::preset_material(preset);
+    m.preset = preset;
+    m.base_color = p.base_color;
+    m.opacity = p.opacity;
+    m.metallic = p.metallic;
+    m.roughness = p.roughness;
+    m.specular = p.specular;
+    m.ior = p.ior;
+    m.transmission = p.transmission;
+    m.refraction = p.refraction;
+    m.dispersion = p.dispersion;
+    m.thickness = p.thickness;
+    m.see_through = p.see_through;
+    m.iridescence = p.iridescence;
+    m.film_thickness = p.film_thickness;
+    m.emission_strength = preset == MaterialPreset::Emissive ? kEmissiveStrength : 1.0f;
+    m.emission = p.emission * (1.0f / m.emission_strength);
+    m.alpha_mode = p.alpha_mode;
+    m.alpha_cutoff = p.alpha_cutoff;
+    m.double_sided = p.double_sided;
+    // 描く値 (PbrMaterial) に無い項目は既定値に戻す
+    const Material d;
+    m.occlusion = d.occlusion;
+    m.normal_scale = d.normal_scale;
+    // 画像 (M1-8)
+    clear_builtin_images(m);
+    if (preset == MaterialPreset::Wood) {
+        set_builtin_images(m, BuiltinImage::WoodColor, BuiltinImage::WoodRoughness, BuiltinImage::WoodNormal);
+    } else if (preset == MaterialPreset::Concrete) {
+        set_builtin_images(m, BuiltinImage::ConcreteColor, BuiltinImage::ConcreteRoughness, BuiltinImage::ConcreteNormal);
+    }
+}
+
+}  // namespace scene3d

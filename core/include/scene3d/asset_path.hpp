@@ -32,10 +32,10 @@ std::string relative_path(std::string_view from_dir, std::string_view target);
 // 選んだファイル (絶対パス) を、プロジェクトファイル (空ならまだ保存していない) から見たパスにする
 AssetPath make_asset_path(std::string_view absolute, std::string_view project_file);
 
-// ファイルを探す順: プロジェクトからの相対 → path が絶対ならそれ → 予備の絶対パス (重なりは除く)
+// ファイルを探す順 (内蔵の画像 "builtin:..." ならそれだけ。text3d/builtin_image.hpp): プロジェクトからの相対 → path が絶対ならそれ → 予備の絶対パス (重なりは除く)
 std::vector<std::string> asset_candidates(const AssetPath& asset, std::string_view project_file);
 
-// 画面に出す名前 (ファイル名だけ)
+// 画面に出す名前 (ファイル名だけ。内蔵の画像なら「木目 (内蔵)」など)
 std::string asset_file_name(const AssetPath& asset);
 
 }  // namespace scene3d

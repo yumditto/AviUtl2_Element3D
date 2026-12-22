@@ -999,7 +999,6 @@ std::string select_item_value(const wchar_t* item, int value, const char* curren
     return std::to_string(value);
 }
 
-std::vector<SelectChoice> material_choices() { return choices(material_list); }
 std::vector<SelectChoice> bevel_profile_choices() { return choices(bevel_profile_list); }
 
 int bevel_profile_dialog_value(text3d::BevelProfile profile) {
