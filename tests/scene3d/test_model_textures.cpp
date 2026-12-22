@@ -4,9 +4,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
-#include <random>
 #include <string>
 #include <vector>
 
@@ -15,31 +12,12 @@
 #include "scene3d/model_image.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/user_preset.hpp"
+#include "temp_dir.hpp"
 
 using namespace scene3d;
+using scene3d::test::TempDir;
 
 namespace {
-
-namespace fs = std::filesystem;
-
-struct TempDir {
-    fs::path dir;
-    TempDir() {
-        std::random_device rd;
-        dir = fs::temp_directory_path() / ("scene3d_model_tex_" + std::to_string(rd()) + std::to_string(rd()));
-        fs::create_directories(dir);
-    }
-    ~TempDir() {
-        std::error_code ec;
-        fs::remove_all(dir, ec);
-    }
-    std::string write(const std::string& name, std::string_view data) const {
-        const fs::path p = dir / name;
-        std::ofstream out(p, std::ios::binary);
-        out.write(data.data(), static_cast<std::streamsize>(data.size()));
-        return p.string();
-    }
-};
 
 // 三角形 1 枚 (位置 36 バイト・UV 0 = 全部 0・UV 1 = (0,0) (1,0) (0,1)、各 24 バイト)
 std::string triangle_bin() {
@@ -298,7 +276,7 @@ TEST_CASE("埋め込みの画像: GLB・.bin・データ URI から中身を取�
     }
     std::vector<std::uint8_t> out;
     std::string error;
-    CHECK_FALSE(read_gltf_image((tmp.dir / "none.glb").string(), 0, out, error));
+    CHECK_FALSE(read_gltf_image(tmp.write("none.glb", "") + "x", 0, out, error));
     CHECK_FALSE(read_gltf_image(tmp.write("broken.glb", glb("{", "")), 0, out, error));
 }
 
