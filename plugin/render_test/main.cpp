@@ -352,6 +352,19 @@ int run() {
                 break;
             }
             if (!report.env_error.empty()) r.note += "環境: " + narrow(report.env_error) + " ";
+            // 質感の画像 (M1-5)。わざと無いファイルにしたもの (missing.png) 以外の失敗を出す
+            for (const auto& e : report.texture_errors) {
+                const scene3d::Material* m = scene3d::find_material(t.scene, e.material);
+                if (pass_no == 0 && !(m && m->texture(e.kind).file.path == "missing.png")) {
+                    r.note += "画像: " + narrow(e.reason) + " ";
+                }
+            }
+            if (pass_no == 0 && report.render.textures > 0) {
+                char buf[96];
+                std::snprintf(buf, sizeof(buf), "画像 %d (読み込み %d、%.0f ms) ", report.render.textures,
+                              report.render.texture_stats.decoded, report.render.texture_stats.load_ms);
+                r.note += buf;
+            }
             std::string error;
             if (t.view_grid && !scene3d::render_test::overlay_view_grid(device.Get(), context.Get(), target.Get(), renderer,
                                                                         t.scene, error)) {

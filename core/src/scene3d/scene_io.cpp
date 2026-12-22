@@ -58,6 +58,8 @@ static_assert(kEnvNames.size() == static_cast<std::size_t>(text3d::kEnvPresetCou
 static_assert(kMaterialPresetNames.size() == static_cast<std::size_t>(text3d::kMaterialPresetCount));
 constexpr std::array<std::string_view, kAlphaModeCount> kAlphaModeNames = {"opaque", "mask", "blend"};
 constexpr std::array<std::string_view, text3d::kUvProjectionCount> kUvProjectionNames = {"uv", "planar", "box"};
+constexpr std::array<std::string_view, text3d::kTextureWrapCount> kTextureWrapNames = {"repeat", "mirror", "clamp"};
+constexpr std::array<std::string_view, 4> kChannelNames = {"r", "g", "b", "a"};
 
 template <std::size_t N>
 std::optional<int> index_of(const std::array<std::string_view, N>& names, std::string_view name) {
@@ -126,6 +128,17 @@ public:
         double d = out;
         read(key, d);
         if (d >= -2147483648.0 && d <= 2147483647.0) out = static_cast<int>(std::lround(d));
+    }
+    void read(std::string_view key, float& x, float& y) {
+        if (const json::Value* v = get(key)) {
+            const json::Array& a = v->as_array();
+            if (a.size() == 2 && a[0].is_number() && a[1].is_number()) {
+                x = to_float(a[0].as_number());
+                y = to_float(a[1].as_number());
+            } else {
+                type_warning(key, "数 2 つの配列");
+            }
+        }
     }
     void read(std::string_view key, Vec3& out) {
         if (const json::Value* v = get(key)) {
@@ -248,6 +261,45 @@ Transform read_transform(const json::Value& v, const std::string& path, std::vec
     return t;
 }
 
+AssetPath read_asset_path(const json::Value& v, const std::string& path, std::vector<std::string>& w);
+json::Value asset_path_json(const AssetPath& a);
+
+// 質感の画像 1 枚 (M1-5)
+TextureSlot read_texture(const json::Value& v, const std::string& path, std::vector<std::string>& w) {
+    TextureSlot t;
+    Reader r(v, path, w);
+    if (const json::Value* f = r.get("file")) t.file = read_asset_path(*f, r.at("file"), w);
+    r.read("enabled", t.enabled);
+    r.read("strength", t.strength);
+    r.read("scale", t.scale_x, t.scale_y);
+    r.read("offset", t.offset_x, t.offset_y);
+    r.read("rotation", t.rotation);
+    r.read_enum("wrap", kTextureWrapNames, t.wrap);
+    r.read_enum("channel", kChannelNames, t.channel);
+    r.read("invert", t.invert);
+    return t;
+}
+
+json::Value texture_json(const TextureSlot& t) {
+    // ファイルのほかは既定値と違うときだけ書く (質感の項目と同じ)
+    const TextureSlot d;
+    json::Value v;
+    v.set("file", asset_path_json(t.file));
+    if (!t.enabled) v.set("enabled", false);
+    if (t.strength != d.strength) v.set("strength", t.strength);
+    if (t.scale_x != d.scale_x || t.scale_y != d.scale_y) {
+        v.set("scale", json::Array{json::Value(t.scale_x), json::Value(t.scale_y)});
+    }
+    if (t.offset_x != d.offset_x || t.offset_y != d.offset_y) {
+        v.set("offset", json::Array{json::Value(t.offset_x), json::Value(t.offset_y)});
+    }
+    if (t.rotation != d.rotation) v.set("rotation", t.rotation);
+    if (t.wrap != d.wrap) v.set("wrap", name_of(kTextureWrapNames, t.wrap));
+    if (t.channel != d.channel) v.set("channel", name_of(kChannelNames, t.channel));
+    if (t.invert) v.set("invert", true);
+    return v;
+}
+
 // 質感。版 5 は全部の値を書く (preset は表示用のラベル)。版 4 以前は preset の全部の値 (透過・屈折率・分散・
 // 透けて見える割合・虹色も) から始めて、書かれた基本の 4 つで上書きする (版 4 の resolve_material と同じ値になる)
 Material read_material(const json::Value& v, const std::string& path, std::vector<std::string>& w, int from_version) {
@@ -290,12 +342,16 @@ Material read_material(const json::Value& v, const std::string& path, std::vecto
         r.read("alpha_cutoff", m.alpha_cutoff);
         r.read("double_sided", m.double_sided);
         r.read_enum("projection", kUvProjectionNames, m.projection);
+        if (const json::Value* t = r.get("textures")) {
+            Reader tr(*t, r.at("textures"), w);
+            for (std::size_t i = 0; i < m.textures.size(); ++i) {
+                const std::string_view key = texture_key(static_cast<TextureKind>(i));
+                if (const json::Value* one = tr.get(key)) m.textures[i] = read_texture(*one, tr.at(key), w);
+            }
+        }
     }
     return m;
 }
-
-AssetPath read_asset_path(const json::Value& v, const std::string& path, std::vector<std::string>& w);
-json::Value asset_path_json(const AssetPath& a);
 
 Object read_object(const json::Value& v, const std::string& path, std::vector<std::string>& w) {
     Object o;
@@ -1047,6 +1103,13 @@ json::Value scene_to_json(const Scene& s) {
         num("alpha_cutoff", m.alpha_cutoff, d.alpha_cutoff);
         if (m.double_sided) v.set("double_sided", true);
         if (m.projection != d.projection) v.set("projection", name_of(kUvProjectionNames, m.projection));
+        // 画像 (M1-5): 既定のままのスロットは書かない (画像を外しても、変えた設定は残す)
+        json::Value textures;
+        for (std::size_t i = 0; i < m.textures.size(); ++i) {
+            if (m.textures[i] == TextureSlot{}) continue;
+            textures.set(std::string(texture_key(static_cast<TextureKind>(i))), texture_json(m.textures[i]));
+        }
+        if (textures.is_object()) v.set("textures", std::move(textures));
         materials.push(std::move(v));
     }
     json::Value& objects = root.set("objects", json::Array{});

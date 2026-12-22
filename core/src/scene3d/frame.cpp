@@ -17,7 +17,11 @@ text3d::PbrMaterial material_or(const Scene& scene, const std::string& id, const
                                 const SceneIds* ids) {
     if (id.empty()) return fallback;
     const Material* m = find_material(scene, id, ids);
-    return m ? resolve_material(*m) : fallback;
+    if (!m) return fallback;
+    text3d::PbrMaterial p = resolve_material(*m);
+    // 画像の組の番号 = 質感の並びの番号 + 1 (描く側は scene.materials の順に画像を渡す。M1-5)
+    if (has_textures(*m)) p.textures = static_cast<std::uint32_t>(m - scene.materials.data()) + 1;
+    return p;
 }
 
 }  // namespace

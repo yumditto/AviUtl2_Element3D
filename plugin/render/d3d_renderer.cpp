@@ -154,9 +154,35 @@ struct ShadowPassConstants {
     GpuDeform deforms[kMaxMeshDeforms];
     std::uint32_t deform_count;
     float deform_eps;
-    float pad[2];
+    // 平面・三面投影の範囲 (切り抜きの影。M1-5)
+    float proj_inv_planar;
+    float proj_inv_box;
+    float proj_center[3];
+    float pad;
 };
-static_assert(sizeof(ShadowPassConstants) == 64 + 80 * kMaxMeshDeforms + 16);
+static_assert(sizeof(ShadowPassConstants) == 64 + 80 * kMaxMeshDeforms + 32);
+
+// texture_maps.hlsl の cbuffer Textures (b3。M1-5)
+struct GpuTexSlot {
+    float u[3];
+    float strength;
+    float v[3];
+    std::uint32_t mode;
+};
+struct TexturesConstants {
+    GpuTexSlot slots[kTextureKindCount];
+    std::uint32_t bits;
+    std::uint32_t alpha_mode;
+    float opacity;
+    float cutoff;
+    std::uint32_t projection;
+    std::uint32_t pad[3];
+};
+static_assert(sizeof(TexturesConstants) == 32 * kTextureKindCount + 32);
+static_assert(kTextureKindCount == 8, "texture_maps.hlsl の tex_slots[] の数と合わせる");
+constexpr UINT kTexSrvFirst = 4;      // t4〜
+constexpr UINT kTexSamplerFirst = 3;  // s3〜
+constexpr UINT kTexSlots = static_cast<UINT>(kTextureKindCount);
 
 struct SceneConstants {
     float world_view_proj[16];
@@ -312,9 +338,9 @@ std::wstring to_wide(const char* s, size_t n) {
 }
 
 bool compile(const char* src, size_t len, const char* entry, const char* target, ComPtr<ID3DBlob>& out,
-             std::wstring& error, const D3D_SHADER_MACRO* defines = nullptr) {
+             std::wstring& error, const D3D_SHADER_MACRO* defines = nullptr, ID3DInclude* include = nullptr) {
     ComPtr<ID3DBlob> err;
-    const HRESULT hr = D3DCompile(src, len, "text3d_bspike", defines, nullptr, entry, target,
+    const HRESULT hr = D3DCompile(src, len, "text3d_bspike", defines, include, entry, target,
                                   D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &out, &err);
     if (FAILED(hr)) {
         error = hr_text(L"シェーダのコンパイルに失敗", hr);
@@ -377,7 +403,50 @@ void compile_all(ShaderBlobs& b) {
     b.compile_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
+// 質感の画像 (M1-5) を読むシェーダ。画像のある質感を描くときだけ待つ
+struct TextureBlobs {
+    ComPtr<ID3DBlob> scene_ps, shadow_vs, shadow_ps;
+    std::wstring error;
+};
+
+// #include "texture_maps.hlsl" を、埋め込んだ文字列から読む
+class ShaderInclude final : public ID3DInclude {
+public:
+    HRESULT STDMETHODCALLTYPE Open(D3D_INCLUDE_TYPE, LPCSTR name, LPCVOID, LPCVOID* data, UINT* bytes) override {
+        if (std::strcmp(name, "texture_maps.hlsl") != 0) return E_FAIL;
+        *data = shaders::k_texture_maps;
+        *bytes = static_cast<UINT>(sizeof(shaders::k_texture_maps) - 1);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Close(LPCVOID) override { return S_OK; }
+};
+
+void compile_textured(TextureBlobs& b) {
+    const D3D_SHADER_MACRO defines[] = {{"TEXTURES", "1"}, {nullptr, nullptr}};
+    ShaderInclude include;
+    if (compile(shaders::k_scene, sizeof(shaders::k_scene) - 1, "psmain", "ps_5_0", b.scene_ps, b.error, defines, &include) &&
+        compile(shaders::k_shadow, sizeof(shaders::k_shadow) - 1, "vsshadowmask", "vs_5_0", b.shadow_vs, b.error, defines,
+                &include)) {
+        compile(shaders::k_shadow, sizeof(shaders::k_shadow) - 1, "psshadowmask", "ps_5_0", b.shadow_ps, b.error, defines,
+                &include);
+    }
+}
+
 std::mutex g_blob_mutex;
+std::shared_future<std::shared_ptr<const TextureBlobs>> g_texture_blobs;
+
+std::shared_future<std::shared_ptr<const TextureBlobs>> texture_blobs_future() {
+    const std::lock_guard lock(g_blob_mutex);
+    if (!g_texture_blobs.valid()) {
+        g_texture_blobs = std::async(std::launch::async, [] {
+                              auto b = std::make_shared<TextureBlobs>();
+                              compile_textured(*b);
+                              return std::shared_ptr<const TextureBlobs>(std::move(b));
+                          }).share();
+    }
+    return g_texture_blobs;
+}
+
 std::shared_future<std::shared_ptr<const ShaderBlobs>> g_blobs;
 
 std::shared_future<std::shared_ptr<const ShaderBlobs>> shader_blobs_future() {
@@ -406,6 +475,10 @@ struct StateSnapshot {
     ComPtr<ID3D11Buffer> vs_cb0, ps_cb0, ps_cb1, ps_cb2;
     ComPtr<ID3D11ShaderResourceView> ps_srv0, ps_srv1, ps_srv2, ps_srv3;  // t0 = 環境マップ・HDR、t1 = ブルーム、t2 = グリント、t3 = 本体が使っていれば戻す
     ComPtr<ID3D11SamplerState> ps_sampler0, ps_sampler1, ps_sampler2;
+    // 質感の画像 (M1-5): b3・t4〜t11・s3〜s10
+    ComPtr<ID3D11Buffer> ps_cb3;
+    ComPtr<ID3D11ShaderResourceView> tex_srvs[kTexSlots];
+    ComPtr<ID3D11SamplerState> tex_samplers[kTexSlots];
     ComPtr<ID3D11RasterizerState> rs;
     UINT viewport_count = 0;
     D3D11_VIEWPORT viewport0{};
@@ -436,6 +509,11 @@ struct StateSnapshot {
         ctx->PSGetSamplers(0, 1, &ps_sampler0);
         ctx->PSGetSamplers(1, 1, &ps_sampler1);
         ctx->PSGetSamplers(2, 1, &ps_sampler2);
+        ctx->PSGetConstantBuffers(3, 1, &ps_cb3);
+        for (UINT i = 0; i < kTexSlots; ++i) {
+            ctx->PSGetShaderResources(kTexSrvFirst + i, 1, &tex_srvs[i]);
+            ctx->PSGetSamplers(kTexSamplerFirst + i, 1, &tex_samplers[i]);
+        }
         ctx->RSGetState(&rs);
         viewport_count = 1;
         ctx->RSGetViewports(&viewport_count, &viewport0);
@@ -470,6 +548,9 @@ struct StateSnapshot {
         add(ps_sampler0 == o.ps_sampler0, L"PS_Sampler0");
         add(ps_sampler1 == o.ps_sampler1, L"PS_Sampler1");
         add(ps_sampler2 == o.ps_sampler2, L"PS_Sampler2");
+        add(ps_cb3 == o.ps_cb3, L"PS_CB3");
+        add(std::equal(std::begin(tex_srvs), std::end(tex_srvs), std::begin(o.tex_srvs)), L"PS_SRV4-11");
+        add(std::equal(std::begin(tex_samplers), std::end(tex_samplers), std::begin(o.tex_samplers)), L"PS_Sampler3-10");
         add(rs == o.rs, L"Rasterizer");
         add(viewport_count == o.viewport_count && viewport0.TopLeftX == o.viewport0.TopLeftX &&
                 viewport0.TopLeftY == o.viewport0.TopLeftY && viewport0.Width == o.viewport0.Width &&
@@ -516,12 +597,18 @@ public:
         ctx_->IASetIndexBuffer(ib_.Get(), ib_format_, ib_offset_);
         ID3D11Buffer* cb = snap_.vs_cb0.Get();
         ctx_->VSSetConstantBuffers(0, 1, &cb);
-        ID3D11Buffer* ps_cbs[3] = {snap_.ps_cb0.Get(), snap_.ps_cb1.Get(), snap_.ps_cb2.Get()};
-        ctx_->PSSetConstantBuffers(0, 3, ps_cbs);
+        ID3D11Buffer* ps_cbs[4] = {snap_.ps_cb0.Get(), snap_.ps_cb1.Get(), snap_.ps_cb2.Get(), snap_.ps_cb3.Get()};
+        ctx_->PSSetConstantBuffers(0, 4, ps_cbs);
         ID3D11ShaderResourceView* srvs[4] = {snap_.ps_srv0.Get(), snap_.ps_srv1.Get(), snap_.ps_srv2.Get(), snap_.ps_srv3.Get()};
         ctx_->PSSetShaderResources(0, 4, srvs);
         ID3D11SamplerState* smp[3] = {snap_.ps_sampler0.Get(), snap_.ps_sampler1.Get(), snap_.ps_sampler2.Get()};
         ctx_->PSSetSamplers(0, 3, smp);
+        for (UINT i = 0; i < kTexSlots; ++i) {
+            ID3D11ShaderResourceView* srv = snap_.tex_srvs[i].Get();
+            ID3D11SamplerState* sampler = snap_.tex_samplers[i].Get();
+            ctx_->PSSetShaderResources(kTexSrvFirst + i, 1, &srv);
+            ctx_->PSSetSamplers(kTexSamplerFirst + i, 1, &sampler);
+        }
         ctx_->RSSetState(snap_.rs.Get());
         ctx_->RSSetViewports(viewport_count_, viewports_);
         ctx_->RSSetScissorRects(scissor_count_, scissors_);
@@ -722,7 +809,10 @@ void Renderer::reset() { *this = Renderer{}; }
 
 void Renderer::forget(const void* cache_key) { meshes_.erase(cache_key); }
 
-void warm_up_shaders() { shader_blobs_future(); }
+void warm_up_shaders() {
+    shader_blobs_future();
+    texture_blobs_future();
+}
 
 bool Renderer::ensure_device(ID3D11Device* device, RenderReport& report) {
     if (device_.Get() == device && scene_ps_) return true;
@@ -828,6 +918,8 @@ bool Renderer::ensure_device(ID3D11Device* device, RenderReport& report) {
     if (SUCCEEDED(hr)) hr = device->CreateBuffer(&cb, nullptr, &shadow_pass_cb_);
     cb.ByteWidth = sizeof(ShadowsConstants);
     if (SUCCEEDED(hr)) hr = device->CreateBuffer(&cb, nullptr, &shadows_cb_);
+    cb.ByteWidth = sizeof(TexturesConstants);
+    if (SUCCEEDED(hr)) hr = device->CreateBuffer(&cb, nullptr, &textures_cb_);
 
     D3D11_RASTERIZER_DESC rs{};
     rs.FillMode = D3D11_FILL_SOLID;
@@ -919,6 +1011,16 @@ bool Renderer::ensure_device(ID3D11Device* device, RenderReport& report) {
     sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
     sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
     if (SUCCEEDED(hr)) hr = device->CreateSamplerState(&sd, &point_clamp_);
+    // 質感の画像 (M1-5): 貼り方ごと。斜めから見た面もぼけにくいように異方性フィルタ
+    sd.Filter = D3D11_FILTER_ANISOTROPIC;
+    sd.MaxAnisotropy = 8;
+    sd.MaxLOD = D3D11_FLOAT32_MAX;
+    constexpr D3D11_TEXTURE_ADDRESS_MODE kWraps[kTextureWrapCount] = {
+        D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE_ADDRESS_MIRROR, D3D11_TEXTURE_ADDRESS_CLAMP};  // TextureWrap の順
+    for (std::size_t i = 0; i < texture_samplers_.size(); ++i) {
+        sd.AddressU = sd.AddressV = kWraps[i];
+        if (SUCCEEDED(hr)) hr = device->CreateSamplerState(&sd, &texture_samplers_[i]);
+    }
 
     D3D11_QUERY_DESC q{};
     q.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;
@@ -1032,6 +1134,9 @@ Renderer::MeshBuffer* Renderer::vertex_buffer(const DrawItem& item, RenderReport
     mb.slot_limit = 0;
     mb.slot_ib.Reset();
     mb.slot_present = 0;
+    mb.letters_ready = false;
+    mb.letters_ib.Reset();
+    mb.letters_start.clear();
     mb.version = item.version;
     if (item.vertices->empty()) return nullptr;
 
@@ -1067,6 +1172,24 @@ Renderer::MeshBuffer* Renderer::vertex_buffer(const DrawItem& item, RenderReport
     return &mb;
 }
 
+// 頂点の面の種類 (pack_face) → 面の枠
+static std::uint8_t slot_of_face(std::uint32_t face) {
+    FaceId f;
+    f.group = static_cast<FaceGroup>(face & 0xffu);
+    f.layer = static_cast<std::uint8_t>((face >> 16) & 0xffu);
+    return static_cast<std::uint8_t>(mesh_material_slot(f));
+}
+
+static HRESULT create_index_buffer(ID3D11Device* device, const std::vector<std::uint32_t>& ib, ComPtr<ID3D11Buffer>& out) {
+    D3D11_BUFFER_DESC bd{};
+    bd.Usage = D3D11_USAGE_IMMUTABLE;
+    bd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+    bd.ByteWidth = static_cast<UINT>(ib.size() * sizeof(std::uint32_t));
+    D3D11_SUBRESOURCE_DATA init{};
+    init.pSysMem = ib.data();
+    return device->CreateBuffer(&bd, &init, &out);
+}
+
 bool Renderer::ensure_slot_order(const DrawItem& item, MeshBuffer& mb, UINT limit) {
     if (mb.slot_ready && mb.slot_limit == limit) return mb.slot_ib != nullptr;
     mb.slot_ready = true;
@@ -1083,11 +1206,7 @@ bool Renderer::ensure_slot_order(const DrawItem& item, MeshBuffer& mb, UINT limi
     for (std::size_t t = 0; t < tris; ++t) {
         const std::uint32_t v = vertex_of(t * 3);
         if (v >= item.vertices->size()) continue;
-        const std::uint32_t face = (*item.vertices)[v].face;
-        FaceId f;
-        f.group = static_cast<FaceGroup>(face & 0xffu);
-        f.layer = static_cast<std::uint8_t>((face >> 16) & 0xffu);
-        slots[t] = static_cast<std::uint8_t>(mesh_material_slot(f));
+        slots[t] = slot_of_face((*item.vertices)[v].face);
     }
     const SlotSort sort = sort_triangles_by_slot(slots);
     std::vector<std::uint32_t> ib(tris * 3);
@@ -1096,19 +1215,51 @@ bool Renderer::ensure_slot_order(const DrawItem& item, MeshBuffer& mb, UINT limi
         for (std::size_t c = 0; c < 3; ++c) ib[k * 3 + c] = vertex_of(t * 3 + c);
     }
     if (ib.empty()) return false;
-    D3D11_BUFFER_DESC bd{};
-    bd.Usage = D3D11_USAGE_IMMUTABLE;
-    bd.BindFlags = D3D11_BIND_INDEX_BUFFER;
-    bd.ByteWidth = static_cast<UINT>(ib.size() * sizeof(std::uint32_t));
-    D3D11_SUBRESOURCE_DATA init{};
-    init.pSysMem = ib.data();
-    if (FAILED(device_->CreateBuffer(&bd, &init, &mb.slot_ib))) {
+    if (FAILED(create_index_buffer(device_.Get(), ib, mb.slot_ib))) {
         mb.slot_ib.Reset();
         return false;
     }
     mb.slot_start = sort.start;
     mb.slot_present = sort.present;
     return true;
+}
+
+bool Renderer::ensure_letters_order(const DrawItem& item, MeshBuffer& mb) {
+    if (mb.letters_ready) return mb.letters_ib != nullptr;
+    mb.letters_ready = true;
+    std::vector<std::uint32_t> ib;
+    std::vector<std::uint8_t> slots;
+    for (const TranslucentRange& r : *item.translucent) {
+        auto& start = mb.letters_start.emplace_back();
+        const auto base = static_cast<std::uint32_t>(ib.size());
+        start.fill(base);
+        if (std::size_t{r.first} + r.count > item.vertices->size()) continue;
+        const std::size_t tris = r.count / 3;
+        slots.resize(tris);
+        for (std::size_t t = 0; t < tris; ++t) slots[t] = slot_of_face((*item.vertices)[r.first + t * 3].face);
+        const SlotSort sort = sort_triangles_by_slot(slots);
+        for (const std::uint32_t t : sort.order) {
+            for (std::uint32_t c = 0; c < 3; ++c) ib.push_back(r.first + t * 3 + c);
+        }
+        for (std::size_t s = 0; s < start.size(); ++s) start[s] = base + sort.start[s] * 3;
+    }
+    return !ib.empty() && SUCCEEDED(create_index_buffer(device_.Get(), ib, mb.letters_ib));
+}
+
+void Renderer::for_letter_groups(const MeshBuffer& mb, const ItemPlan& plan, std::size_t letter,
+                                 const std::function<void(UINT, UINT, const SegmentState&)>& fn) {
+    const auto& start = mb.letters_start[letter];
+    const SegmentState* group = nullptr;  // まとめている枠の描き方
+    std::uint32_t first = 0;
+    for (std::size_t i = 0; i < plan.states.size(); ++i) {
+        if (start[i] == start[i + 1]) continue;  // 使っていない枠
+        const SegmentState& st = plan.states[i];
+        if (group && group->textures == st.textures && group->clip == st.clip) continue;
+        if (group) fn(first, start[i] - first, *group);
+        group = &st;
+        first = start[i];
+    }
+    if (group) fn(first, start.back() - first, *group);
 }
 
 Renderer::ItemPlan Renderer::plan_item(const DrawItem& item, MeshBuffer& mb, const FrameParams& params) {
@@ -1119,7 +1270,14 @@ Renderer::ItemPlan Renderer::plan_item(const DrawItem& item, MeshBuffer& mb, con
     plan.limit = has_translucent ? std::min(total, item.translucent->front().first) : total;
     const MeshMaterials& mats = item.materials ? *item.materials : params.materials;
     const SlotStates states = slot_states(mats);
+    plan.states = states;
     for (const SegmentState& st : states) plan.letters_cull = plan.letters_cull && st.cull;
+    if (has_translucent && std::any_of(states.begin(), states.end(), [](const SegmentState& s) { return s.textures != 0; })) {
+        plan.letters_by_slot = ensure_letters_order(item, mb);
+        if (plan.letters_by_slot) {
+            for (const SegmentState& st : states) plan.any_clip = plan.any_clip || st.clip;
+        }
+    }
     std::vector<DrawSegment> segs;
     if (item.ranges && !item.ranges->empty() && item.range_materials && !item.range_materials->empty()) {
         // 塊に質感の番号を持つ形 (読み込んだモデル): 塊の並びのまま質感ごとに
@@ -1140,7 +1298,10 @@ Renderer::ItemPlan Renderer::plan_item(const DrawItem& item, MeshBuffer& mb, con
             segs.push_back({0, plan.limit, kSlotMaterial, states.front(), false});  // 作れなければ 1 回で (前面の描き方)
         }
     }
-    for (const DrawSegment& seg : segs) plan.any_hidden = plan.any_hidden || seg.state.pass == DrawPass::Hidden;
+    for (const DrawSegment& seg : segs) {
+        plan.any_hidden = plan.any_hidden || seg.state.pass == DrawPass::Hidden;
+        plan.any_clip = plan.any_clip || seg.state.clip;
+    }
     plan.segments = order_segments(std::move(segs));
     return plan;
 }
@@ -1599,37 +1760,155 @@ ID3D11ShaderResourceView* Renderer::run_glint(ID3D11DeviceContext* ctx, const Fr
     return accum.srv.Get();
 }
 
-std::size_t Renderer::draw_translucent(ID3D11DeviceContext* ctx, const DrawItem& item, UINT vertex_count,
+bool Renderer::ensure_texture_shaders(RenderReport& report) {
+    if (scene_tex_ps_ && shadow_mask_vs_ && shadow_mask_ps_) return true;
+    const std::shared_ptr<const TextureBlobs> b = texture_blobs_future().get();
+    if (!b->error.empty()) {
+        report.error = b->error;
+        return false;
+    }
+    HRESULT hr = device_->CreatePixelShader(b->scene_ps->GetBufferPointer(), b->scene_ps->GetBufferSize(), nullptr, &scene_tex_ps_);
+    if (SUCCEEDED(hr))
+        hr = device_->CreateVertexShader(b->shadow_vs->GetBufferPointer(), b->shadow_vs->GetBufferSize(), nullptr, &shadow_mask_vs_);
+    if (SUCCEEDED(hr))
+        hr = device_->CreatePixelShader(b->shadow_ps->GetBufferPointer(), b->shadow_ps->GetBufferSize(), nullptr, &shadow_mask_ps_);
+    if (FAILED(hr)) {
+        report.error = hr_text(L"画像を読むシェーダの作成に失敗", hr);
+        return false;
+    }
+    return true;
+}
+
+bool Renderer::prepare_textures(const std::vector<ItemPlan>& plans, const FrameParams& params, RenderReport& report) {
+    texture_sets_.clear();
+    bound_textures_ = 0;
+    // 描く範囲が使う組
+    std::vector<std::uint32_t> sets;
+    const auto use = [&](std::uint32_t set) {
+        if (set != 0 && set <= params.textures.size() && std::find(sets.begin(), sets.end(), set) == sets.end()) sets.push_back(set);
+    };
+    for (const ItemPlan& plan : plans) {
+        for (const DrawSegment& seg : plan.segments) use(seg.state.textures);
+        if (plan.letters_by_slot) {
+            for (const SegmentState& st : plan.states) use(st.textures);
+        }
+    }
+    if (sets.empty() && !texture_cache_) return true;
+    if (!texture_cache_) texture_cache_ = TextureCache::for_device(device_.Get());
+
+    std::vector<TextureRequest> requests;
+    std::vector<std::pair<std::uint32_t, std::size_t>> where;  // (組, スロット)
+    for (const std::uint32_t set : sets) {
+        const MaterialTextures& m = params.textures[set - 1];
+        for (std::size_t k = 0; k < m.maps.size(); ++k) {
+            if (!m.maps[k].on) continue;
+            requests.push_back({m.files[k], texture_is_color(static_cast<TextureKind>(k))});
+            where.emplace_back(set, k);
+        }
+    }
+    // 使う画像が無くても呼ぶ (使わなくなった画像を捨てるため)
+    std::vector<TextureResult> results = texture_cache_->get(requests, report.texture_stats);
+    for (std::size_t i = 0; i < results.size(); ++i) {
+        const auto [set, k] = where[i];
+        if (!results[i].srv) {
+            report.texture_errors.push_back({set - 1, static_cast<TextureKind>(k), std::move(results[i].error)});
+            continue;
+        }
+        BoundTextures& b = texture_sets_[set];
+        b.srvs[k] = std::move(results[i].srv);
+        b.bits |= 1u << k;
+        ++report.textures;
+    }
+    return texture_sets_.empty() || ensure_texture_shaders(report);
+}
+
+bool Renderer::bind_textures(ID3D11DeviceContext* ctx, std::uint32_t set, const FrameParams& params) {
+    if (set == 0) return false;
+    if (set == bound_textures_) return true;
+    const auto it = texture_sets_.find(set);
+    if (it == texture_sets_.end()) return false;  // 1 枚も読めなかった
+    const MaterialTextures& m = params.textures[set - 1];
+    TexturesConstants c{};
+    ID3D11ShaderResourceView* srvs[kTexSlots] = {};
+    ID3D11SamplerState* samplers[kTexSlots] = {};
+    for (std::size_t k = 0; k < m.maps.size(); ++k) {
+        const TextureMap& map = m.maps[k];
+        GpuTexSlot& g = c.slots[k];
+        g.u[0] = map.uv.u0;
+        g.u[1] = map.uv.u1;
+        g.u[2] = map.uv.u2;
+        g.v[0] = map.uv.v0;
+        g.v[1] = map.uv.v1;
+        g.v[2] = map.uv.v2;
+        g.strength = map.strength;
+        g.mode = (static_cast<std::uint32_t>(map.channel) & 3u) | (map.invert ? 4u : 0u);
+        srvs[k] = it->second.srvs[k].Get();
+        samplers[k] = texture_samplers_[std::min<std::size_t>(static_cast<std::size_t>(map.wrap), texture_samplers_.size() - 1)].Get();
+    }
+    c.bits = it->second.bits;
+    c.alpha_mode = static_cast<std::uint32_t>(m.alpha_mode);
+    c.opacity = m.opacity;
+    c.cutoff = m.alpha_cutoff;
+    c.projection = static_cast<std::uint32_t>(m.projection);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(ctx->Map(textures_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
+    std::memcpy(mapped.pData, &c, sizeof(c));
+    ctx->Unmap(textures_cb_.Get(), 0);
+    ID3D11Buffer* cb = textures_cb_.Get();
+    ctx->PSSetConstantBuffers(3, 1, &cb);
+    ctx->PSSetShaderResources(kTexSrvFirst, kTexSlots, srvs);
+    ctx->PSSetSamplers(kTexSamplerFirst, kTexSlots, samplers);
+    bound_textures_ = set;
+    return true;
+}
+
+std::size_t Renderer::draw_translucent(ID3D11DeviceContext* ctx, const DrawItem& item, const MeshBuffer& mb, const ItemPlan& plan,
                                        const FrameParams& params) {
     // 奥から順に並べる (視点からの距離 = クリップ座標の w)
     const Mat4 wvp = params.view_proj * item.world;
-    std::vector<std::pair<float, const TranslucentRange*>> order;
+    std::vector<std::pair<float, std::size_t>> order;
     order.reserve(item.translucent->size());
-    for (const TranslucentRange& r : *item.translucent) {
-        if (r.count == 0 || r.first + r.count > vertex_count) continue;
+    for (std::size_t i = 0; i < item.translucent->size(); ++i) {
+        const TranslucentRange& r = (*item.translucent)[i];
+        if (r.count == 0 || r.first + r.count > mb.count) continue;
         const Vec4 c = wvp * Vec4{r.center.x, r.center.y, r.center.z, 1.0f};
-        order.emplace_back(c.w, &r);
+        order.emplace_back(c.w, i);
     }
     std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
 
     // 文字ごとに: 1) 深度だけ書く 2) 一番手前の面 (深度が同じ所) だけ色を重ねる。
     // 文字の奥の面や重なったベベルが透けて二重に見えないよう、文字全体を 1 枚の板のように薄くする
+    const bool by_slot = plan.letters_by_slot && params.view_mode == 0;
+    if (by_slot) ctx->IASetIndexBuffer(mb.letters_ib.Get(), DXGI_FORMAT_R32_UINT, 0);
     std::size_t triangles = 0;
-    for (const auto& [depth, r] : order) {
+    for (const auto& [depth, index] : order) {
         (void)depth;
+        const TranslucentRange& r = (*item.translucent)[index];
+        // 画像で切り抜く面は、深度も切り抜いて書く
+        const auto draw = [&](bool color) {
+            if (!by_slot) {
+                ctx->PSSetShader(color ? scene_ps_.Get() : nullptr, nullptr, 0);
+                ctx->Draw(r.count, r.first);
+                return;
+            }
+            for_letter_groups(mb, plan, index, [&](UINT first, UINT count, const SegmentState& state) {
+                const bool textured = (color || state.clip) && bind_textures(ctx, state.textures, params);
+                ctx->PSSetShader(textured ? scene_tex_ps_.Get() : color ? scene_ps_.Get() : nullptr, nullptr, 0);
+                ctx->DrawIndexed(count, first, 0);
+            });
+        };
         ctx->OMSetBlendState(blend_no_color_.Get(), nullptr, 0xffffffff);
         ctx->OMSetDepthStencilState(ds_test_.Get(), 0);
-        ctx->PSSetShader(nullptr, nullptr, 0);
-        ctx->Draw(r->count, r->first);
+        draw(false);
         ctx->OMSetBlendState(blend_premultiplied_.Get(), nullptr, 0xffffffff);
         ctx->OMSetDepthStencilState(ds_equal_.Get(), 0);
-        ctx->PSSetShader(scene_ps_.Get(), nullptr, 0);
-        ctx->Draw(r->count, r->first);
-        triangles += r->count / 3;
+        draw(true);
+        triangles += r.count / 3;
     }
     // 次の DrawItem のために不透明の状態へ戻す
     ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
     ctx->OMSetDepthStencilState(ds_test_.Get(), 0);
+    ctx->PSSetShader(scene_ps_.Get(), nullptr, 0);
     return triangles;
 }
 
@@ -1716,24 +1995,48 @@ void Renderer::draw_shadow_maps(ID3D11DeviceContext* ctx, const std::vector<Draw
             ShadowPassConstants sc{};
             copy_matrix(sc.slice_world_view_proj, slice.view_proj * item.world);
             put_deforms(item, sc.deforms, sc.deform_count, sc.deform_eps);
+            sc.proj_inv_planar = item.projection.inv_planar;
+            sc.proj_inv_box = item.projection.inv_box;
+            sc.proj_center[0] = item.projection.center.x;
+            sc.proj_center[1] = item.projection.center.y;
+            sc.proj_center[2] = item.projection.center.z;
             std::memcpy(mapped.pData, &sc, sizeof(sc));
             ctx->Unmap(shadow_pass_cb_.Get(), 0);
-            if (!plan.any_hidden) {
+            if (!plan.any_hidden && !plan.any_clip) {
                 const UINT n = draw_mesh(ctx, *mb, std::numeric_limits<UINT>::max());  // 半透明の文字も影を落とす (薄くはしない)
                 report.shadow_triangles += n / 3;
                 continue;
             }
-            // 切り抜きで見えない範囲 (M1-2) は影も落とさない
+            // 切り抜きで見えない範囲 (M1-2) は影も落とさない。画像で切り抜く範囲 (M1-5) は画像を読んで影も切り抜く
+            const auto set_mask = [&](const SegmentState& state) {
+                const bool mask = state.clip && bind_textures(ctx, state.textures, params);
+                ctx->VSSetShader(mask ? shadow_mask_vs_.Get() : shadow_vs_.Get(), nullptr, 0);
+                ctx->PSSetShader(mask ? shadow_mask_ps_.Get() : nullptr, nullptr, 0);
+            };
+            ctx->PSSetConstantBuffers(0, 1, &cb);
             bind_mesh(ctx, *mb);
             for (const DrawSegment& seg : plan.segments) {
+                set_mask(seg.state);
                 draw_segment(ctx, *mb, seg);
                 report.shadow_triangles += seg.count / 3;
             }
             const UINT total = mb->ib ? mb->index_count : mb->count;
             if (plan.limit < total) {  // 半透明の文字
-                ctx->Draw(total - plan.limit, plan.limit);
+                if (plan.letters_by_slot) {
+                    ctx->IASetIndexBuffer(mb->letters_ib.Get(), DXGI_FORMAT_R32_UINT, 0);
+                    for (std::size_t k = 0; k < mb->letters_start.size(); ++k) {
+                        for_letter_groups(*mb, plan, k, [&](UINT first, UINT n, const SegmentState& state) {
+                            set_mask(state);
+                            ctx->DrawIndexed(n, first, 0);
+                        });
+                    }
+                } else {
+                    set_mask(SegmentState{});
+                    ctx->Draw(total - plan.limit, plan.limit);
+                }
                 report.shadow_triangles += (total - plan.limit) / 3;
             }
+            set_mask(SegmentState{});
         }
     }
     ID3D11RenderTargetView* no_rtv = nullptr;
@@ -1767,6 +2070,7 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         buffers[i] = vertex_buffer(items[i], report);
         if (buffers[i]) plans[i] = plan_item(items[i], *buffers[i], params);
     }
+    if (!prepare_textures(plans, params, report)) return false;  // 質感の画像 (M1-5)
 
     // 1. ライトの影のスライス (S4-6)。影を受ける物があり、影を落とすライトがあるときだけ
     const int slice_count = std::min(static_cast<int>(params.shadow_slices.size()), kMaxShadowSlices);
@@ -1833,6 +2137,13 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         std::memcpy(rm.pData, &rc, sizeof(rc));
         ctx->Unmap(range_cb_.Get(), 0);
         range_active = m != nullptr;
+    };
+    // 画像のある質感 (M1-5) だけ、画像を読む版のシェーダで描く
+    bool textured_ps = false;
+    const auto set_textured = [&](bool on) {
+        if (on == textured_ps) return;
+        ctx->PSSetShader(on ? scene_tex_ps_.Get() : scene_ps_.Get(), nullptr, 0);
+        textured_ps = on;
     };
     set_range(nullptr);
     ID3D11Buffer* range_cb = range_cb_.Get();
@@ -2028,7 +2339,6 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         std::memcpy(mapped.pData, &c, sizeof(c));
         ctx->Unmap(scene_cb_.Get(), 0);
 
-        const UINT count = static_cast<UINT>(item.vertices->size());
         // 半透明の範囲は 3 頂点ずつの並びのときだけ (番号で描く形は持たない)
         const bool has_translucent = !mb->ib && item.translucent && !item.translucent->empty();
         // 質感ごとの範囲 (M1-2): 不透明 → 半透明の順。描き方がみな同じなら今までどおり全体を 1 回
@@ -2040,19 +2350,27 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
             ctx->RSSetState(seg.state.cull ? rs_default : rs_nocull_.Get());
             const bool blend = item.blend || seg.state.pass == DrawPass::Blend;
             ctx->OMSetBlendState(blend ? blend_premultiplied_.Get() : nullptr, nullptr, 0xffffffff);
+            set_textured(params.view_mode == 0 && bind_textures(ctx, seg.state.textures, params));
             draw_segment(ctx, *mb, seg);
             report.triangles += seg.count / 3;
         }
         ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
         set_range(nullptr);
+        set_textured(false);
         if (has_translucent) {
             ctx->RSSetState(plan.letters_cull ? rs_default : rs_nocull_.Get());
-            report.triangles += draw_translucent(ctx, item, count, params);
+            report.triangles += draw_translucent(ctx, item, *mb, plan, params);
         }
         ctx->RSSetState(rs_default);
     }
 
-    // 影のスライスを外す (次のフレームで書き込むため)
+    // 影のスライスを外す (次のフレームで書き込むため)。質感の画像も外す (使わなくなったら捨てられるように)
+    if (bound_textures_ != 0) {
+        ID3D11ShaderResourceView* none[kTexSlots] = {};
+        ctx->PSSetShaderResources(kTexSrvFirst, kTexSlots, none);
+        bound_textures_ = 0;
+    }
+    texture_sets_.clear();
     {
         ID3D11ShaderResourceView* no_shadow = nullptr;
         ctx->PSSetShaderResources(1, 1, &no_shadow);

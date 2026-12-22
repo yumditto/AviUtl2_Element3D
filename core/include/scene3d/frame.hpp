@@ -86,6 +86,7 @@ bool is_visible(const Scene& scene, const Object& object, const SceneIds* ids = 
 
 // オブジェクトの面ごと・縁ごとの質感 (FaceMaterialIds と Border::material から)。
 // 空の id は「前面と同じ」、前面も空 / 見つからなければ既定の質感 (金)
+// 画像のある質感は PbrMaterial::textures = Scene::materials の番号 + 1 (M1-5)
 text3d::MeshMaterials object_materials(const Scene& scene, const Object& object, const SceneIds* ids = nullptr);
 
 // モデルのファイルの質感の順の描く値 (M1-2。数の上限なし)。無い番号・空の id は 1 つ目、それも無ければ既定の質感 (金)。

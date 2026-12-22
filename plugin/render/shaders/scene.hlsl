@@ -8,6 +8,9 @@
 // ライトの影 (shadow_visibility) は core の scene3d::shadow_visibility (core/src/scene3d/shadow.cpp) を写したもの。
 // 環境マップは core の prefilter_environment() で作った正距円筒図法の HDR 画像で、
 // ミップレベル i が粗さ i / env_max_level に対応する (core/include/text3d/environment.hpp)。
+//
+// TEXTURES を定義すると、質感の画像 (M1-5) を読む版になる。画像の無い質感は定義しない版で描く
+// (見た目も速さも前と同じ。切り抜きの clip があると GPU が奥の画素を先に捨てられないので分ける)。
 struct Material {
     float3 base_color;  float metallic;
     float roughness;    float3 emission;  // 発光 (リニア HDR。core の PbrMaterial::emission)
@@ -114,6 +117,10 @@ SamplerState env_sampler : register(s0);  // 線形補間、U は折り返し、
 Texture2DArray<float> shadow_map : register(t1);
 SamplerComparisonState shadow_cmp : register(s1);  // 比べて 2×2 を線形補間 (LESS_EQUAL、端で止める)
 SamplerState shadow_point : register(s2);          // 遮る物を探す (Gather、端で止める)
+
+#ifdef TEXTURES
+#include "texture_maps.hlsl"
+#endif
 
 struct VSIn {
     float3 pos  : POSITION;
@@ -832,6 +839,38 @@ float4 psmain(VSOut i) : SV_Target {
     if (range_use != 0u) m = range_mat;  // 範囲ごとの質感 (37 個目以降のモデルの質感)
     if (lid != 0u) m = letter_mats[(lid - 1u) * 4u + (slot & 3u)];
     float3 N = normalize(i.nrm);
+#ifdef TEXTURES
+    // 質感の画像 (core の apply_texture_maps)。文字ごとの質感・溝の底 (別の質感) には掛けない
+    TexCoord tc = texture_coord(m.projection, i.uv, i.rest - proj_center, proj_inv_planar, proj_inv_box);
+    bool own = lid == 0u && !((i.face & 0xffu) == 2u && ((i.face >> 8) & 0xffu) == 1u);
+    float occlusion = 1.0;
+    if (own) {
+        float ta = 1.0;
+        [branch] if (tex_on(0u)) {
+            float4 t = lerp(float4(1, 1, 1, 1), TEX_SAMPLE(0, tc), tex_slots[0].strength);
+            m.base_color *= t.rgb;
+            ta = t.a;
+        }
+        [branch] if (tex_on(1u)) m.metallic *= texture_scalar(1u, TEX_SAMPLE(1, tc));
+        [branch] if (tex_on(2u)) m.roughness *= texture_scalar(2u, TEX_SAMPLE(2, tc));
+        [branch] if (tex_on(3u)) {
+            float4 t = lerp(float4(1, 1, 1, 1), TEX_SAMPLE(3, tc), tex_slots[3].strength);
+            m.metallic *= t.b;
+            m.roughness *= t.g;
+        }
+        [branch] if (tex_on(5u)) occlusion = saturate(texture_scalar(5u, TEX_SAMPLE(5, tc)));
+        [branch] if (tex_on(6u)) m.emission *= lerp(float3(1, 1, 1), TEX_SAMPLE(6, tc).rgb, tex_slots[6].strength);
+        if (tex_alpha_mode != 0u) {
+            ta = texture_opacity(tc, ta);
+            if (tex_alpha_mode == 1u) {
+                clip(tex_opacity * ta - tex_cutoff);  // 切り抜き
+            } else {
+                clip(ta - 1.0 / 512.0);  // 全部透ける画素は深度も書かない (後ろの面が消えないように)
+                m.opacity *= ta;
+            }
+        }
+    }
+#endif
     // 多色グラデーション (動かす前の位置で決める)。文字ごとの質感の文字は「グラデーションも掛ける」ときだけ
     if (lid == 0u || ((letter_flags.x >> (lid - 1u)) & 1u) != 0u) apply_gradient(slot, i.rest, i.gbox, m);
     // 側面の部品の印 (core の kSideSegment*): 0 ふつうの側面、1 段の帯 (底の質感)、2 下げた帯の壁、3 縁取りの溝の壁
@@ -846,6 +885,9 @@ float4 psmain(VSOut i) : SV_Target {
         float inlay = 0.0;
         if (grooved) groove_occ = apply_side_groove(slot, i.rest.z, on, inlay);
         if (inlay > 0.5) groove_inlay(slot, m);  // 底まで切った溝の底
+#ifdef TEXTURES
+        own = own && inlay <= 0.5;
+#endif
         apply_patterns(slot, i.rest, on, m);
         N = normalize(mul((float3x3)world, on));
     }
@@ -858,6 +900,11 @@ float4 psmain(VSOut i) : SV_Target {
     }
     float3 V = normalize(eye_pos - i.wpos);
     if (dot(N, V) < 0.0) N = -N;  // 裏面カリングを切ったとき用 (両面)
+#ifdef TEXTURES
+    float3 face_n = N;  // 画像で傾ける前の法線 (影を調べる・裏側の面を照らさない)
+    float3 bumped = mapped_normal(N, i.wpos, tc);
+    if (own) N = bumped;
+#endif
     float alpha = face_alpha(i.face);
 
     if (view_mode == 1) return float4(N * 0.5 + 0.5, 1.0) * alpha;          // 法線 (検証用)
@@ -881,6 +928,9 @@ float4 psmain(VSOut i) : SV_Target {
     float e = max(env_brdf_approx(float3(1, 1, 1), rough, n_dot_v).x, 1e-3);
     float3 comp = 1.0 + f0 * (1.0 / e - 1.0);
     float3 color = sample_env(R, rough) * brdf * comp;
+#ifdef TEXTURES
+    color *= occlusion;  // AO は周りから来る光だけを減らす
+#endif
 
     // ライト: GGX ハイライト + 拡散 (core の shade_surface と同じ)
     float3 direct = float3(0, 0, 0);
@@ -894,7 +944,12 @@ float4 psmain(VSOut i) : SV_Target {
         float spec_scale;
         float3 rad = sample_light(lights[li], i.wpos, N, V, rough, Ld, Ls, spec_scale);
         if (max(rad.r, max(rad.g, rad.b)) <= 0.0) continue;
+#ifdef TEXTURES
+        float k = light_shadow(lights[li], i.wpos, face_n, noise);
+        if (tex_on(4u)) k *= saturate(dot(face_n, Ld) * 10.0);  // 法線マップで傾いても、光に背を向けた面は照らさない
+#else
         float k = light_shadow(lights[li], i.wpos, N, noise);  // ライトの影 (S4-6)。暗さを掛けた届く割合
+#endif
         if (matte) {
             float wgt = dot(rad, float3(0.2126, 0.7152, 0.0722)) * saturate(dot(N, Ld));
             total += wgt;
@@ -910,7 +965,11 @@ float4 psmain(VSOut i) : SV_Target {
 
     // 拡散 (非金属のみ)。周囲の光は一番ぼかしたレベルで近似する
     float3 diff = m.base_color * ((1.0 - metal) * (1.0 - saturate(m.transmission)));
+#ifdef TEXTURES
+    color += diff * ((sample_env(N, 1.0) + ambient) * occlusion + direct);
+#else
     color += diff * (sample_env(N, 1.0) + ambient + direct);
+#endif
     // クリスタル: 屈折した向きの環境 (赤・緑・青で屈折率をずらす)。透けて見える分はαを下げる
     float2 tt = transmission_terms(m, N, V);
     if (tt.x > 0.0) {

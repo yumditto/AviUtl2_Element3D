@@ -27,6 +27,9 @@ Vec3 shade_surface(const PbrMaterial& m, Vec3 n_in, Vec3 v_in, const EnvMips& en
     const float e = std::max(env_brdf_approx({1, 1, 1}, rough, n_dot_v).x, 1e-3f);
     const Vec3 comp = Vec3{1, 1, 1} + f0 * (1.0f / e - 1.0f);
     Vec3 color{env_spec.x * brdf.x * comp.x, env_spec.y * brdf.y * comp.y, env_spec.z * brdf.z * comp.z};
+    // AO (テクスチャ。M1-5): 周りから来る光だけを減らす。ライトの光は影で決まる
+    const float occlusion = std::clamp(m.occlusion, 0.0f, 1.0f);
+    color = color * occlusion;
 
     // GGX ハイライト (遮蔽項は 1/4 で近似)。l: 表面から光へ向かう向き (長さ 1)
     const auto highlight = [&](Vec3 l, Vec3 radiance) {
@@ -55,7 +58,7 @@ Vec3 shade_surface(const PbrMaterial& m, Vec3 n_in, Vec3 v_in, const EnvMips& en
     const Vec3 diff = diffuse_color(m);
     if (diff.x > 0.0f || diff.y > 0.0f || diff.z > 0.0f) {
         const Vec3 ambient = env.sample(rotate_environment_direction(n, p.env_rotation_deg), 1.0f) * p.env_intensity;
-        const Vec3 light = ambient + p.ambient + direct;
+        const Vec3 light = (ambient + p.ambient) * occlusion + direct;
         color = color + Vec3{diff.x * light.x, diff.y * light.y, diff.z * light.z};
     }
     // クリスタル: 中へ屈折した向きの環境 (奥に見える景色) を、反射しなかった分だけ通す。

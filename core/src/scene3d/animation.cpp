@@ -168,6 +168,22 @@ PropertyRef material_property(Material& m, std::string_view name) {
     if (name == "emission_strength") return scalar_ref(m.emission_strength);
     if (name == "normal_scale") return scalar_ref(m.normal_scale);
     if (name == "occlusion") return scalar_ref(m.occlusion);
+    // 画像 (M1-5): tex.<スロット>.offset など。流れる模様は offset にキーを打つ
+    if (constexpr std::string_view kTex = "tex."; name.substr(0, kTex.size()) == kTex) {
+        const std::string_view rest = name.substr(kTex.size());
+        const std::size_t dot = rest.find('.');
+        if (dot == std::string_view::npos) return {};
+        const std::string_view prop = rest.substr(dot + 1);
+        for (std::size_t i = 0; i < m.textures.size(); ++i) {
+            if (texture_key(static_cast<TextureKind>(i)) != rest.substr(0, dot)) continue;
+            TextureSlot& t = m.textures[i];
+            if (prop == "offset") return make_ref(false, {&t.offset_x, &t.offset_y});
+            if (prop == "scale") return make_ref(false, {&t.scale_x, &t.scale_y});
+            if (prop == "rotation") return scalar_ref(t.rotation);
+            if (prop == "strength") return scalar_ref(t.strength);
+            return {};
+        }
+    }
     return {};
 }
 
@@ -270,6 +286,14 @@ std::vector<std::string> list_properties(const Scene& scene) {
     for (const Material& m : scene.materials) {
         add(m.id, {"base_color", "emission", "metallic", "roughness", "opacity", "specular", "ior", "transmission", "refraction",
                    "dispersion", "thickness", "see_through", "emission_strength", "normal_scale", "occlusion"});
+        for (std::size_t i = 0; i < m.textures.size(); ++i) {
+            if (m.textures[i].file.empty()) continue;
+            const auto kind = static_cast<TextureKind>(i);
+            const std::string p = "tex." + std::string(texture_key(kind)) + ".";
+            add(m.id, {p + "offset", p + "scale", p + "rotation"});
+            // 法線・AO の強さは質感の項目 (normal_scale・occlusion)
+            if (kind != TextureKind::Normal && kind != TextureKind::Occlusion) add(m.id, {p + "strength"});
+        }
     }
     for (const TextAnimator& a : scene.text_animators) {
         if (a.kind == TextAnimKind::Arc) {

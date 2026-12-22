@@ -219,7 +219,64 @@ text3d::PbrMaterial resolve_material(const Material& m) {
     p.alpha_cutoff = m.alpha_cutoff;
     p.double_sided = m.double_sided;
     p.projection = m.projection;
+    // 不透明度が画素ごとに変わるか (基本色の画像のαも不透明度に掛ける)
+    p.alpha_image = m.alpha_mode != AlphaMode::Opaque &&
+                    (m.texture(TextureKind::Opacity).active() || m.texture(TextureKind::BaseColor).active());
     return p;
+}
+
+std::string_view texture_key(TextureKind kind) {
+    switch (kind) {
+        case TextureKind::BaseColor: return "base_color";
+        case TextureKind::Metallic: return "metallic";
+        case TextureKind::Roughness: return "roughness";
+        case TextureKind::MetallicRoughness: return "metallic_roughness";
+        case TextureKind::Normal: return "normal";
+        case TextureKind::Occlusion: return "occlusion";
+        case TextureKind::Emission: return "emission";
+        case TextureKind::Opacity: return "opacity";
+    }
+    return {};
+}
+
+std::string_view texture_label(TextureKind kind) {
+    switch (kind) {
+        case TextureKind::BaseColor: return "基本色";
+        case TextureKind::Metallic: return "金属感";
+        case TextureKind::Roughness: return "粗さ";
+        case TextureKind::MetallicRoughness: return "金属感・粗さ";
+        case TextureKind::Normal: return "法線";
+        case TextureKind::Occlusion: return "AO";
+        case TextureKind::Emission: return "発光";
+        case TextureKind::Opacity: return "不透明度";
+    }
+    return {};
+}
+
+bool has_textures(const Material& m) {
+    return std::any_of(m.textures.begin(), m.textures.end(), [](const TextureSlot& t) { return t.active(); });
+}
+
+text3d::TextureMaps resolve_texture_maps(const Material& m) {
+    text3d::TextureMaps out{};
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        const TextureSlot& t = m.textures[i];
+        text3d::TextureMap& map = out[i];
+        map.on = t.active();
+        if (!map.on) continue;
+        map.uv = text3d::texture_uv_matrix({{t.scale_x, t.scale_y}, {t.offset_x, t.offset_y}, t.rotation});
+        const auto kind = static_cast<TextureKind>(i);
+        if (kind == TextureKind::Normal) {
+            map.strength = std::isfinite(m.normal_scale) ? m.normal_scale : 1.0f;
+        } else {
+            const float s = kind == TextureKind::Occlusion ? m.occlusion : t.strength;
+            map.strength = std::isfinite(s) ? std::clamp(s, 0.0f, 1.0f) : 1.0f;
+        }
+        map.channel = std::clamp(t.channel, 0, 3);
+        map.invert = t.invert;
+        map.wrap = t.wrap;
+    }
+    return out;
 }
 
 void apply_preset_values(Material& m, text3d::MaterialPreset preset) {

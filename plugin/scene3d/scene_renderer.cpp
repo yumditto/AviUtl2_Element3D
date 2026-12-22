@@ -81,6 +81,17 @@ const text3d::EnvMips* SceneRenderer::environment(const Scene& scene, const std:
     return &text3d::win::preset_environment(static_cast<text3d::EnvPreset>(preset));
 }
 
+std::wstring SceneRenderReport::texture_error_text(const Scene& scene) const {
+    std::wstring line;
+    for (const TextureError& e : texture_errors) {
+        const Material* m = find_material(scene, e.material);
+        if (!line.empty()) line += L" / ";
+        line += from_utf8((m && !m->name.empty() ? m->name : e.material) + "・" + std::string(texture_label(e.kind)) + ": ") + e.reason;
+        if (m) line += L" (" + from_utf8(m->texture(e.kind).file.path) + L")";
+    }
+    return line;
+}
+
 bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& input, SceneRenderReport& report) {
     if (!target || !input.scene) {
         report.render.error = L"描く先かシーンがありません";
@@ -112,6 +123,26 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     p.environment = environment(scene, project_file(), report.env_error);
     p.env_intensity = std::max(scene.environment.intensity, 0.0f);
     p.env_rotation_deg = scene.environment.rotation;
+    // 質感の画像 (M1-5): シーンの質感の順 (frame.cpp が PbrMaterial::textures に番号 + 1 を入れる)。読むのは描く物が使う分だけ
+    if (std::any_of(scene.materials.begin(), scene.materials.end(), [](const Material& m) { return has_textures(m); })) {
+        const std::string project = project_file();
+        p.textures.resize(scene.materials.size());
+        for (std::size_t i = 0; i < scene.materials.size(); ++i) {
+            const Material& m = scene.materials[i];
+            if (!has_textures(m)) continue;
+            text3d::win::MaterialTextures& t = p.textures[i];
+            const text3d::PbrMaterial v = resolve_material(m);
+            t.maps = resolve_texture_maps(m);
+            t.alpha_mode = v.alpha_mode;
+            t.opacity = v.opacity;
+            t.alpha_cutoff = v.alpha_cutoff;
+            t.projection = v.projection;
+            for (std::size_t k = 0; k < m.textures.size(); ++k) {
+                if (!t.maps[k].on) continue;
+                for (const std::string& c : asset_candidates(m.textures[k].file, project)) t.files[k].push_back(from_utf8(c));
+            }
+        }
+    }
     // ライト (S4-5): 見えるライト (最大 8)。ライトが無ければ既定のキーライト
     const LightRig rig = resolve_lights(scene);
     for (const ShadeLight& l : rig.lights) {
@@ -360,7 +391,11 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         break;
     }
     report.prepare_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_prepare).count();
-    return renderer_.render(target, items, p, report.render);
+    const bool ok = renderer_.render(target, items, p, report.render);
+    for (const text3d::win::RenderReport::TextureError& e : report.render.texture_errors) {
+        report.texture_errors.push_back({scene.materials[e.set].id, e.kind, e.reason});
+    }
+    return ok;
 }
 
 void SceneRenderer::reset() {

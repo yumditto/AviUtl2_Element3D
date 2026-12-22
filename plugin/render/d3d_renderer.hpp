@@ -13,6 +13,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <type_traits>
@@ -36,6 +37,8 @@
 #include "text3d/ambient_occlusion.hpp"
 #include "text3d/depth_of_field.hpp"
 #include "text3d/text_animator.hpp"
+#include "text3d/texture_map.hpp"
+#include "texture_cache.hpp"
 
 namespace text3d::win {
 
@@ -112,6 +115,17 @@ struct MeshDeform {
     Vec3 axis, u, v, center;
     float lo = 0.0f, hi = 0.0f, base = 0.0f, length = 1.0f;
     float amount = 0.0f, freq = 0.0f, phase = 0.0f;
+};
+
+// 質感 1 つの画像 (M1-5)。maps[i].on のスロットの画像を files[i] から探す (前から順に。色かデータかは TextureKind で決まる)
+struct MaterialTextures {
+    TextureMaps maps{};
+    // 切り抜き・半透明のとき、画像の不透明度をどう使うか (質感の値)
+    AlphaMode alpha_mode = AlphaMode::Opaque;
+    float opacity = 1.0f;
+    float alpha_cutoff = 0.5f;
+    UvProjection projection = UvProjection::Uv;
+    std::array<std::vector<std::wstring>, kTextureKindCount> files;
 };
 
 struct DrawItem {
@@ -237,6 +251,8 @@ struct FrameParams {
     std::array<SideGrooveParams, kEffectBorderLayers + 1> side_grooves{};
     std::array<SideGrooveInlay, kEffectBorderLayers + 1> groove_inlays{};
     std::array<Vec2, kMaxBorderLayers + 1> side_z{};
+    // 質感の画像 (M1-5)。PbrMaterial::textures = ここの番号 + 1。描く物が使う質感の分だけ読む
+    std::vector<MaterialTextures> textures;
     TextGlowParams text_glow;       // 文字本体の発光。strength 0 ならなし。点滅 (text_glow_pulse) は掛けてから渡す
     StateGuard guard = StateGuard::Swap;
     bool measure_gpu = false;  // GPU の完了を待って時間を測る (重くなる)
@@ -263,6 +279,16 @@ struct RenderReport {
     double env_upload_ms = -1.0;      // 今回環境マップを GPU へ送った場合だけ (既定の環境を作る時間を含む)
     int shadow_slices = 0;            // 描いた影のスライスの数 (S4-6)
     std::size_t shadow_triangles = 0; // 影のスライスに描いた三角形の数
+    // 質感の画像 (M1-5)
+    int textures = 0;                 // 使った画像の数 (スロットの数)
+    TextureStats texture_stats;       // 今回読んだ・送った数と時間
+    // 読めなかった画像: FrameParams::textures の番号・スロット・理由
+    struct TextureError {
+        std::size_t set = 0;
+        TextureKind kind = TextureKind::BaseColor;
+        std::wstring reason;
+    };
+    std::vector<TextureError> texture_errors;
 };
 
 // 既定のスタジオ環境 (= preset_environment(EnvPreset::Studio))。
@@ -309,12 +335,19 @@ private:
         Microsoft::WRL::ComPtr<ID3D11Buffer> slot_ib;
         std::array<std::uint32_t, kMeshMaterialSlots + 1> slot_start{};
         std::uint64_t slot_present = 0;
+        // 半透明の文字の三角形を、文字ごとに面の枠の順に並べた番号 (M1-5。画像の組が枠ごとに違うときだけ作る)
+        bool letters_ready = false;
+        Microsoft::WRL::ComPtr<ID3D11Buffer> letters_ib;
+        std::vector<std::array<std::uint32_t, kMeshMaterialSlots + 1>> letters_start;  // DrawItem::translucent の順。番号の位置
     };
     // 1 つの DrawItem の描く範囲 (M1-2)。limit: 不透明に描く要素の数 (半透明の文字の前まで)
     struct ItemPlan {
         std::vector<DrawSegment> segments;  // 描く順 (見えない範囲は無い)
         bool any_hidden = false;            // 見えない範囲があった (影も範囲ごとに描く)
         bool letters_cull = true;           // 半透明の文字を裏面カリングで描く (両面の質感があれば false)
+        bool any_clip = false;              // 画像で切り抜く範囲があった (影も範囲ごとに描く。M1-5)
+        bool letters_by_slot = false;       // 半透明の文字に画像がある (面の枠ごとに描く)
+        SlotStates states{};                // 面の枠ごとの描き方
         UINT limit = 0;
     };
 
@@ -397,8 +430,17 @@ private:
     void run_ao(ID3D11DeviceContext* ctx, const FrameParams& params, RenderReport& report);
     bool ensure_dof(UINT small_w, UINT small_h, RenderReport& report);
     void run_dof(ID3D11DeviceContext* ctx, const FrameParams& params, RenderReport& report);
-    std::size_t draw_translucent(ID3D11DeviceContext* ctx, const DrawItem& item, UINT vertex_count,
+    std::size_t draw_translucent(ID3D11DeviceContext* ctx, const DrawItem& item, const MeshBuffer& mb, const ItemPlan& plan,
                                  const FrameParams& params);
+    bool ensure_letters_order(const DrawItem& item, MeshBuffer& mb);
+    // 半透明の文字 1 つ (translucent の番号) を、画像の組が同じ面の枠ごとに分ける。fn(最初の番号, 数, 描き方)
+    static void for_letter_groups(const MeshBuffer& mb, const ItemPlan& plan, std::size_t letter,
+                                  const std::function<void(UINT, UINT, const SegmentState&)>& fn);
+    // 質感の画像 (M1-5)。描く範囲が使う組の画像を読んで texture_sets_ に入れる
+    bool prepare_textures(const std::vector<ItemPlan>& plans, const FrameParams& params, RenderReport& report);
+    bool ensure_texture_shaders(RenderReport& report);
+    // 組 set (PbrMaterial::textures) の画像・サンプラー・cbuffer (b3) を置く。画像が 1 枚も無ければ false
+    bool bind_textures(ID3D11DeviceContext* ctx, std::uint32_t set, const FrameParams& params);
     bool draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, const std::vector<DrawItem>& items,
                     const FrameParams& params, RenderReport& report);
     bool ensure_shadow_maps(int resolution, int count, RenderReport& report);
@@ -496,6 +538,20 @@ private:
     // 持ち主 (DrawItem::cache_key) → バッファ。物ごとに探すので表にする (並びを順に探すと物の数の 2 乗。S4-8)
     std::unordered_map<const void*, MeshBuffer> meshes_;
     std::wstring device_summary_;
+
+    // 質感の画像 (M1-5)
+    struct BoundTextures {
+        std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, kTextureKindCount> srvs;
+        std::uint32_t bits = 0;  // 読めたスロット
+    };
+    std::shared_ptr<TextureCache> texture_cache_;
+    std::unordered_map<std::uint32_t, BoundTextures> texture_sets_;  // 組の番号 → 今のフレームの画像
+    std::uint32_t bound_textures_ = 0;                               // 今置いてある組 (0 = なし)
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> scene_tex_ps_;         // scene.hlsl の TEXTURES の版
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> shadow_mask_vs_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> shadow_mask_ps_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> textures_cb_;
+    std::array<Microsoft::WRL::ComPtr<ID3D11SamplerState>, kTextureWrapCount> texture_samplers_;
 };
 
 }  // namespace text3d::win

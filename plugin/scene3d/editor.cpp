@@ -3565,6 +3565,15 @@ void property_label_parts(const Scene& s, const std::string& target, std::string
             // 右の設定の質感の項目と同じ名前 (M1-3)
             if (name == "base_color") what = "基本色";
             if (name == "emission") what = "発光色";
+            // 画像 (M1-5): tex.<スロット>.<名前> → 「基本色の画像のずらし」
+            for (int k = 0; k < kTextureKindCount; ++k) {
+                const auto kind = static_cast<TextureKind>(k);
+                const std::string prefix = "tex." + std::string(texture_key(kind)) + ".";
+                if (name.rfind(prefix, 0) != 0) continue;
+                const std::string field = name.substr(prefix.size());
+                what = std::string(texture_label(kind)) + "の画像の" +
+                       (field == "offset" ? "ずらし" : field == "scale" ? "拡大率" : field == "rotation" ? "回転" : "強さ");
+            }
         }
         for (const Object& o : s.objects) {
             if (o.id != id) continue;
