@@ -74,6 +74,8 @@ struct Transform {
 // 描く値 (text3d::PbrMaterial) と同じ型
 using AlphaMode = text3d::AlphaMode;
 inline constexpr int kAlphaModeCount = 3;
+// 画像の貼り方 (M1-4)。UV / 平面 / 三面投影
+using UvProjection = text3d::UvProjection;
 
 // 素材としての質感 (版 5。docs/m1-material-design.md 4.1)。値はすべてここに持つ (preset は作ったときのプリセットの表示用)。
 // 新しい項目は M1-1 ではデータだけで、描くのは M1-2 から (emission_strength は今も発光に掛ける)。テクスチャは M1-5
@@ -106,6 +108,7 @@ struct Material {
     AlphaMode alpha_mode = AlphaMode::Opaque;
     float alpha_cutoff = 0.5f;  // 切り抜きのしきい値
     bool double_sided = false;  // 両面 (true = 裏面カリングなし)
+    UvProjection projection = UvProjection::Uv;  // 投影 (画像の貼り方)。形に合わせて選ぶものなので、プリセットでは変えない
 };
 
 // Shape = 基本図形 (S4-2、basic_shape.hpp)、Light = ライト (S4-5、light.hpp)、Model = 読み込んだモデル (S4-7、model.hpp)、

@@ -144,6 +144,7 @@ struct DrawItem {
     std::array<MeshDeform, kMaxMeshDeforms> deforms{};
     int deform_count = 0;
     float deform_eps = 1.0f;
+    ProjectionFrame projection;  // 平面・三面投影の範囲 (M1-4。形の座標)
 };
 
 // ライト 1 つ (core の scene3d::ShadeLight と同じ値。plugin/render は scene3d に依存しないので写す)。

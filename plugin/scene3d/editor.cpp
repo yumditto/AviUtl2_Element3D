@@ -5205,6 +5205,11 @@ void draw_material_inspector() {
             percent(0.5f, 0.0f, 100.0f), def.alpha_cutoff);
         ui::end_disabled();
         check("両面", "オンなら面を裏からも描きます (オフ = 裏面カリング。裏から見ると消える)", &m->double_sided);
+        static const char* const kProjections[text3d::kUvProjectionCount] = {"UV", "平面", "三面投影"};
+        combo_enum("投影",
+                   "画像の貼り方。UV = 形ごとの貼り方、平面 = 正面から 1 枚、三面投影 = 前後・左右・上下から (UV の無いモデル向き)。"
+                   "視点の右クリックの「UV チェッカー」で見えます。画像 (テクスチャ) は今後追加",
+                   &m->projection, kProjections, text3d::kUvProjectionCount);
         num("虹色", "映り込みの色を薄い膜の干渉の色 (シャボン玉・油膜) にします", &m->iridescence, percent(0.5f, 0.0f, 100.0f),
             def.iridescence);
         ui::begin_disabled(m->iridescence <= 0.0f);

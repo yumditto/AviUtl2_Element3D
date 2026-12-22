@@ -31,6 +31,7 @@ add_executable(text3d_core_tests
   test_text_animator.cpp
   test_text_glow.cpp
   test_text_mesh.cpp
+  test_uv_projection.cpp
 )
 target_link_libraries(text3d_core_tests PRIVATE text3d::core text3d_doctest)
 scene3d_configure_target(text3d_core_tests)
