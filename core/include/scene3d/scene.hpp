@@ -436,6 +436,7 @@ struct Camera {
 struct Environment {
     text3d::EnvPreset preset = text3d::EnvPreset::Studio;
     AssetPath file;
+    int resolution = 1024;  // 画像の横の細かさ (1024 / 2048 / 4096。M1-5b)。用意された景色は 1024
     float intensity = 1.0f;
     float rotation = 0.0f;  // 度
 };

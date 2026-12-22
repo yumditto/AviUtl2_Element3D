@@ -371,6 +371,17 @@ TEST_CASE("シーン: 1 行に詰めて書いても読み戻せる") {
     CHECK(write_scene(back) == write_scene(s));
 }
 
+TEST_CASE("シーン: 環境の解像度は 1024 でなければ書き、1024・2048・4096 にそろえる") {
+    Scene s = make_default_stage(Settings{});
+    CHECK(write_scene(s).find("resolution") == std::string::npos);
+    for (const auto& [value, expected] : {std::pair{4096, 4096}, {2048, 2048}, {3000, 2048}, {100000, 4096}, {-5, 1024}}) {
+        s.environment.resolution = value;
+        Scene back;
+        REQUIRE(parse_scene(write_scene(s), back).ok);
+        CHECK(back.environment.resolution == expected);
+    }
+}
+
 TEST_CASE("シーン: カメラの傾きは 0 でなければ書き、読み戻せる") {
     Scene s = make_default_scene(Settings{});
     REQUIRE(active_camera_object(s));

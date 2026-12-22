@@ -8,6 +8,7 @@
 #include <cstdint>
 
 #include "image_shrink.hpp"
+#include "text3d/parallel.hpp"
 
 namespace text3d {
 
@@ -476,7 +477,8 @@ EnvMips prefilter_environment(const EnvImage& src, int levels, int samples) {
         img.width = src.width >> level;
         img.height = std::max(1, src.height >> level);
         img.texels.resize(static_cast<size_t>(img.width) * static_cast<size_t>(img.height));
-        for (int y = 0; y < img.height; ++y) {
+        parallel_for(static_cast<size_t>(img.height), [&](size_t row) {  // 行ごとに独立
+            const int y = static_cast<int>(row);
             for (int x = 0; x < img.width; ++x) {
                 const Vec3 n = equirect_to_direction((static_cast<float>(x) + 0.5f) / static_cast<float>(img.width),
                                                      (static_cast<float>(y) + 0.5f) / static_cast<float>(img.height));
@@ -497,7 +499,7 @@ EnvMips prefilter_environment(const EnvImage& src, int levels, int samples) {
                 img.texels[static_cast<size_t>(y) * static_cast<size_t>(img.width) + static_cast<size_t>(x)] =
                     weight > 0.0f ? sum * (1.0f / weight) : Vec3{};
             }
-        }
+        });
         out.levels.push_back(std::move(img));
     }
     return out;

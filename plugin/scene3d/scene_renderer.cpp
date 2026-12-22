@@ -66,7 +66,7 @@ const text3d::EnvMips* SceneRenderer::environment(const Scene& scene, const std:
         std::wstring why;
         for (const std::string& candidate : asset_candidates(e.file, project_file)) {
             const std::wstring path = from_utf8(candidate);
-            const text3d::win::EnvFileResult r = text3d::win::load_environment_file(path);
+            const text3d::win::EnvFileResult r = text3d::win::load_environment_file(path, e.resolution);
             if (r.env) {
                 env_ = r.env;
                 return env_.get();

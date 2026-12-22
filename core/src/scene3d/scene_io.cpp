@@ -1002,6 +1002,9 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
             Reader er(*e, "environment", w);
             er.read_enum("preset", kEnvNames, s.environment.preset);
             if (const json::Value* f = er.get("file")) s.environment.file = read_asset_path(*f, er.at("file"), w);
+            er.read("resolution", s.environment.resolution);
+            // 1024・2048・4096 の近い方 (小さい方) にそろえる
+            s.environment.resolution = s.environment.resolution >= 4096 ? 4096 : s.environment.resolution >= 2048 ? 2048 : 1024;
             er.read("intensity", s.environment.intensity);
             er.read("rotation", s.environment.rotation);
         }
@@ -1356,6 +1359,7 @@ json::Value scene_to_json(const Scene& s) {
         json::Value e;
         e.set("preset", name_of(kEnvNames, s.environment.preset));
         if (!s.environment.file.empty()) e.set("file", asset_path_json(s.environment.file));
+        if (s.environment.resolution != Environment{}.resolution) e.set("resolution", s.environment.resolution);
         e.set("intensity", s.environment.intensity);
         e.set("rotation", s.environment.rotation);
         root.set("environment", std::move(e));
