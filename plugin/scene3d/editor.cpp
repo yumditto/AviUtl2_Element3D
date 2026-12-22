@@ -5403,6 +5403,9 @@ struct LightMark {
     ImVec2 target_at;           // 注視点の場所
     bool camera = false;        // カメラ (M2-1。aim = 見ている向きの線)
     bool active = false;        // 描画カメラ (印を塗る)
+    // カメラの枠 (12/22。エディットカメラで見ているとき): 注視点の面で写る範囲の 4 隅 (左上・右上・右下・左下)。
+    // 印から 4 隅への線と四角で四角すいを描き、下の面を塗って上下を分かるようにする。隅が視点の後ろなら空
+    std::vector<ImVec2> frame;
 };
 
 // 見えるライト・カメラの印 (視点の後ろのものは出さない。描画カメラで見ているとき、そのカメラは視点そのものなので出ない)
@@ -5431,6 +5434,18 @@ std::vector<LightMark> light_marks(ImVec2 size) {
                 m.aim = project(c.position + d * (k / len), m.aim_to);
             }
             m.target = project(c.target, m.target_at);
+            if (!viewing_render_camera()) {
+                const float aspect = static_cast<float>(std::max(g.shown.settings.width, 1)) /
+                                     static_cast<float>(std::max(g.shown.settings.height, 1));
+                for (const Vec3& p : camera_frame_corners(c, aspect)) {
+                    ImVec2 at;
+                    if (!project(p, at)) {
+                        m.frame.clear();
+                        break;
+                    }
+                    m.frame.push_back(at);
+                }
+            }
             out.push_back(std::move(m));
             continue;
         }
@@ -5505,7 +5520,16 @@ void draw_light_marks(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
                 dl->AddLine(at(m.outline[i]), at(m.outline[(i + 1) % m.outline.size()]), col, line);
             }
         }
-        if (m.aim) dl->AddLine(at(m.at), at(m.aim_to), col, line);
+        if (m.frame.size() == 4) {
+            // カメラの枠: 下の面 (印・右下・左下) を薄く塗り、印から 4 隅への線と注視点の面の四角
+            dl->AddTriangleFilled(at(m.at), at(m.frame[2]), at(m.frame[3]),
+                                  is_picked(m.id) ? ui::color::camera_frame_fill_picked : ui::color::camera_frame_fill);
+            for (std::size_t i = 0; i < 4; ++i) {
+                dl->AddLine(at(m.at), at(m.frame[i]), col, line);
+                dl->AddLine(at(m.frame[i]), at(m.frame[(i + 1) % 4]), col, line);
+            }
+        }
+        if (m.aim && m.frame.empty()) dl->AddLine(at(m.at), at(m.aim_to), col, line);
         if (m.target && is_picked(m.id)) {
             // 注視点: 印から注視点への線と、注視点の十字
             const float c = ui::px(ui::kLightMark) * 0.6f;

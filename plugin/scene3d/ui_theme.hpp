@@ -41,6 +41,9 @@ constexpr ImU32 shade = hex(0x000000, 128);  // 窓の後ろを暗くする
 constexpr ImU32 axis_x = hex(0xD9625B);
 constexpr ImU32 axis_y = hex(0x82B85C);
 constexpr ImU32 axis_z = hex(0x5B8FD9);
+// 視点のカメラの枠の下の面 (文字の色・選んだらアクセントを薄く。12/22)
+constexpr ImU32 camera_frame_fill = hex(0xE6E6E6, 56);
+constexpr ImU32 camera_frame_fill_picked = hex(0x4C9AFF, 80);
 }  // namespace color
 
 //---------------------------------------------------------------------
