@@ -977,9 +977,9 @@ TestScene helix() {
     spring.transform.scale = {0.8f, 0.8f, 0.8f};
     set_slot_material(s, spring, kSlotFront, MaterialPreset::Gold, {1.0f, 1.0f, 1.0f});
     Object& cone = object(s, add_helix(s));
-    cone.transform.position = {0.0f, 0.0f, 0.0f};
+    cone.transform.position = {0.0f, -70.0f, 0.0f};
     cone.transform.rotation = {-70.0f, 0.0f, 0.0f};
-    cone.transform.scale = {0.9f, 0.9f, 0.9f};
+    cone.transform.scale = {0.8f, 0.8f, 0.8f};
     cone.sweep.turns = 2.5f;
     cone.sweep.depth = 120.0f;
     cone.sweep.scale = 30.0f;
@@ -987,8 +987,8 @@ TestScene helix() {
     set_slot_material(s, cone, kSlotFront, MaterialPreset::Silver, {1.0f, 1.0f, 1.0f});
     Object& flow = object(s, add_sweep(s));
     flow.transform.position = {420.0f, 0.0f, 0.0f};
-    flow.transform.rotation = {0.0f, -35.0f, 0.0f};
-    flow.transform.scale = {0.6f, 0.6f, 0.6f};
+    flow.transform.rotation = {-25.0f, 50.0f, 0.0f};
+    flow.transform.scale = {0.5f, 0.5f, 0.5f};
     flow.sweep.section_kind = SweepSectionKind::Circle;
     flow.sweep.radius = 30.0f;
     flow.sweep.depth = 400.0f;
