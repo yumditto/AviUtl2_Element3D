@@ -967,6 +967,36 @@ TestScene uv_checker() {
     return t;
 }
 
+// 24. 螺旋 (12/22。スイープの奥行き・巻き数): 左 = 追加メニューの「螺旋」(円のレール 4 周・1 周で奥へ 80) を斜めから。
+//     真ん中 = 2.5 周で終わりの大きさ 30% (細くなる螺旋)・端を丸める。右 = 開いた S 字のレールを奥へ 400 (奥へ流れる管)
+TestScene helix() {
+    Scene s = make_default_stage(base_settings());
+    Object& spring = object(s, add_helix(s));
+    spring.transform.position = {-420.0f, 0.0f, 0.0f};
+    spring.transform.rotation = {-15.0f, 60.0f, 0.0f};
+    spring.transform.scale = {0.8f, 0.8f, 0.8f};
+    set_slot_material(s, spring, kSlotFront, MaterialPreset::Gold, {1.0f, 1.0f, 1.0f});
+    Object& cone = object(s, add_helix(s));
+    cone.transform.position = {0.0f, 0.0f, 0.0f};
+    cone.transform.rotation = {-70.0f, 0.0f, 0.0f};
+    cone.transform.scale = {0.9f, 0.9f, 0.9f};
+    cone.sweep.turns = 2.5f;
+    cone.sweep.depth = 120.0f;
+    cone.sweep.scale = 30.0f;
+    cone.sweep.round_ends = true;
+    set_slot_material(s, cone, kSlotFront, MaterialPreset::Silver, {1.0f, 1.0f, 1.0f});
+    Object& flow = object(s, add_sweep(s));
+    flow.transform.position = {420.0f, 0.0f, 0.0f};
+    flow.transform.rotation = {0.0f, -35.0f, 0.0f};
+    flow.transform.scale = {0.6f, 0.6f, 0.6f};
+    flow.sweep.section_kind = SweepSectionKind::Circle;
+    flow.sweep.radius = 30.0f;
+    flow.sweep.depth = 400.0f;
+    flow.sweep.round_ends = true;
+    set_slot_material(s, flow, kSlotFront, MaterialPreset::RedMetal, {1.0f, 1.0f, 1.0f});
+    return make("helix", "螺旋: バネ (4 周)・細くなる螺旋 (2.5 周・端を丸める)・奥へ流れる S 字", frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -993,6 +1023,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(kerning());
     v.push_back(view_grid());
     v.push_back(uv_checker());
+    v.push_back(helix());
     return v;
 }
 

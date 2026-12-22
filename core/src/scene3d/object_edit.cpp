@@ -154,6 +154,18 @@ std::string add_sweep(Scene& scene) {
     return added.id;
 }
 
+std::string add_helix(Scene& scene) {
+    const std::string id = add_sweep(scene);
+    Object& o = scene.objects.back();
+    o.name = "螺旋";
+    o.sweep.section_kind = SweepSectionKind::Circle;
+    o.sweep.radius = 16.0f;
+    o.sweep.rail = sweep_circle_section(160.0f);  // 円の輪 (閉じた 4 点のベジェ)
+    o.sweep.turns = 4.0f;
+    o.sweep.depth = 80.0f;
+    return id;
+}
+
 const char* material_slot_label(const Object& object, int slot) {
     if (object.type == ObjectType::Revolve || object.type == ObjectType::Sweep) {
         switch (slot) {

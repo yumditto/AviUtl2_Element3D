@@ -93,6 +93,8 @@ PropertyRef object_property(Object& o, std::string_view name) {
         if (name == "sweep.twist") return scalar_ref(w.twist, true);
         if (name == "sweep.scale") return scalar_ref(w.scale, true);
         if (name == "sweep.radius") return scalar_ref(w.radius, true);  // 円の断面の半径 (M2-7)
+        if (name == "sweep.depth") return scalar_ref(w.depth, true);    // 奥行き (12/22 螺旋)
+        if (name == "sweep.turns") return scalar_ref(w.turns, true);    // 巻き数
         return {};
     }
     if (o.type == ObjectType::Extrude) {
@@ -318,7 +320,9 @@ std::vector<std::string> list_properties(const Scene& scene) {
         if (o.type == ObjectType::Shape) add(o.id, {"shape.size", "shape.roundness"});
         if (o.type == ObjectType::Model) add(o.id, {"model.depth", "bevel.width", "bevel.depth"});
         if (o.type == ObjectType::Revolve) add(o.id, {"revolve.angle"});
-        if (o.type == ObjectType::Sweep) add(o.id, {"sweep.start", "sweep.end", "sweep.twist", "sweep.scale", "sweep.radius"});
+        if (o.type == ObjectType::Sweep) {
+            add(o.id, {"sweep.start", "sweep.end", "sweep.twist", "sweep.scale", "sweep.radius", "sweep.depth", "sweep.turns"});
+        }
         if (o.type == ObjectType::Light) {
             add(o.id, {"light.color", "light.intensity", "light.cone", "light.feather", "light.width", "light.height",
                        "light.radius", "light.falloff_distance", "light.shadow_darkness", "light.shadow_diffusion",

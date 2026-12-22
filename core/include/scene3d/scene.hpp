@@ -211,6 +211,10 @@ struct SweepProps {
     SweepSectionKind section_kind = SweepSectionKind::Path;
     float radius = 24.0f;
     bool round_ends = false;  // 端を丸める (レールの端の切り口を、断面を縮めながら閉じた丸い頭にする。円なら半球)
+    // 奥行き (Z) と巻き数 (12/22 螺旋)。depth: レールを 1 周 (開いた線は端から端まで) 進む間に奥 (+z) へ進む量 (px)。
+    // turns: 閉じたレールを何周するか (1〜。開いた線では使わない)。円のレール + 巻き数 + 奥行き = 螺旋 (バネ)
+    float depth = 0.0f;
+    float turns = 1.0f;
 };
 
 struct TextShape {

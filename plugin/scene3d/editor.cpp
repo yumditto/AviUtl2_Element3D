@@ -1682,6 +1682,13 @@ void add_sweep_later() {
     });
 }
 
+void add_helix_later() {
+    later([] {
+        select_object(add_helix(g.scene));
+        structure_changed();
+    });
+}
+
 void add_light_later(LightType type) {
     later([type] {
         select_object(add_light(g.scene, type));
@@ -2233,6 +2240,7 @@ const char* const kExtrudeHelp[kProfileKindCount] = {"長方形の板。角の�
                                                       "ハートの板", "自分で描いた形の板 (パスの窓で点とハンドルを描く)"};
 const char* const kRevolveAddHelp = "描いた断面 (パス) を縦の軸のまわりに回した形 (つぼ・グラス・こま・リングなど)";
 const char* const kSweepAddHelp = "描いた断面 (パス) を、描いたレール (正面の線) に沿わせた形 (管・リボン・線・枠など)";
+const char* const kHelixAddHelp = "円のレールを何周も回りながら奥へ進む管 (バネの形)。スイープの「巻き数」「奥行き」で作ります";
 const char* const kModelAddHelp = "glTF (.gltf / .glb)・OBJ・SVG を読み込みます。SVG は押し出して立体にします";
 const char* const kBooleanAddHelp =
     "空のくり抜き・合体のグループ。一覧で中へドラッグした形を、一番上の形から順に引く・足す・重ねて 1 つの形にします";
@@ -2267,6 +2275,7 @@ void add_object_menu() {
     if (ui::command("カメラ", nullptr, kCameraAddHelp)) add_camera_later();
     if (ui::command("回転体", nullptr, kRevolveAddHelp)) add_revolve_later();
     if (ui::command("スイープ", nullptr, kSweepAddHelp)) add_sweep_later();
+    if (ui::command("螺旋", nullptr, kHelixAddHelp)) add_helix_later();
     const bool has_text = find_object(g.scene, kTextObjectId) != nullptr;
     if (ui::command("3Dテキスト", nullptr, has_text ? kTextAddedHelp : kTextAddHelp, !has_text)) add_text_later();
     if (ui::command("モデル...", nullptr, kModelAddHelp)) add_model_later();
@@ -3532,7 +3541,7 @@ void property_label_parts(const Scene& s, const std::string& target, std::string
         {"wave_length", "波長"}, {"scatter_opacity", "不透明度のばらつき"}, {"range_start", "始まり"},
         {"range_end", "終わり"}, {"range_offset", "オフセット"}, {"type_speed", "速さ"},
         {"sweep.start", "始め"}, {"sweep.end", "終わり"}, {"sweep.twist", "ねじり"}, {"sweep.scale", "終わりの大きさ"},
-        {"sweep.radius", "半径"},
+        {"sweep.radius", "半径"}, {"sweep.depth", "奥行き"}, {"sweep.turns", "巻き数"},
         // 質感 (版 5)
         {"specular", "スペキュラー"}, {"ior", "屈折率"}, {"transmission", "透過"}, {"refraction", "屈折"},
         {"dispersion", "分散"}, {"thickness", "厚み"}, {"see_through", "透けて見える割合"},
@@ -4565,6 +4574,12 @@ void draw_sweep_shape_section(Object& o) {
             id + ".sweep.twist");
     num_key("終わりの大きさ", "レールの終わりの断面の大きさ。始めは 100% で、その間は長さに比例して変わります", &w.scale,
             {0.5f, 0.0f, 10000.0f, "%.1f", "%"}, 100.0f, id + ".sweep.scale");
+    // 奥行き・巻き数 (12/22 螺旋)
+    num_key("奥行き",
+            "レールを 1 周 (開いた線は端から端まで) 進む間に奥へ進む量。0 なら正面の平面のまま。円のレールと巻き数で螺旋になります",
+            &w.depth, {1.0f, -1000000.0f, 1000000.0f, "%.1f", "px"}, 0.0f, id + ".sweep.depth");
+    num_key("巻き数", "閉じたレール (輪) を何周するか (1〜100。半端な数なら途中で終わる)。開いた線では使いません", &w.turns,
+            {0.01f, 1.0f, kMaxSweepTurns, "%.2f", "周"}, 1.0f, id + ".sweep.turns");
     const std::shared_ptr<const BuiltShape> shape = g.worker ? g.worker->shape(id) : nullptr;
     if (shape && !shape->error.empty()) ui::warn(shape->error.c_str());
 }

@@ -388,6 +388,8 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         sr.read_enum("section_kind", kSweepSectionNames, sp.section_kind);
         sr.read("radius", sp.radius);
         sr.read("round_ends", sp.round_ends);
+        sr.read("depth", sp.depth);
+        sr.read("turns", sp.turns);
     }
     if (const json::Value* mv = r.get("model")) {
         Reader mr(*mv, r.at("model"), w);
@@ -1194,6 +1196,9 @@ json::Value scene_to_json(const Scene& s) {
                 sv.set("radius", sp.radius);
             }
             if (sp.round_ends) sv.set("round_ends", true);
+            // 奥行き・巻き数 (12/22 螺旋)。初めの値でなければ書く
+            if (sp.depth != 0.0f) sv.set("depth", sp.depth);
+            if (sp.turns != 1.0f) sv.set("turns", sp.turns);
             v.set("sweep", std::move(sv));
             json::Value m;
             m.set("front", o.materials.front);

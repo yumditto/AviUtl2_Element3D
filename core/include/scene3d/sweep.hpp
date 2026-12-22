@@ -26,6 +26,7 @@ inline constexpr float kMaxSweepMiter = 4.0f;      // 鋭い角で断面を広�
 inline constexpr float kSweepTwistStep = 4.0f;     // ねじるときの 1 区間の角度の上限 (度)
 inline constexpr float kMinSweepTwistStep = 1.0f;  // 同じく下限 (度。細い断面でも細かくしすぎない)
 inline constexpr float kMinSweepRadius = 0.1f;     // 円の断面の半径の下限 (px)
+inline constexpr float kMaxSweepTurns = 100.0f;    // 巻き数の上限 (12/22 螺旋)
 
 struct SweepParams {
     ProfilePath section;
@@ -37,6 +38,8 @@ struct SweepParams {
     SweepSectionKind section_kind = SweepSectionKind::Path;  // Circle なら section を使わず半径 radius の円 (M2-7)
     float radius = 24.0f;    // px
     bool round_ends = false;  // 端を丸める (M2-7)
+    float depth = 0.0f;  // レール 1 周 (開いた線は全体) で奥へ進む量 (px。12/22 螺旋)
+    float turns = 1.0f;  // 閉じたレールを何周するか (開いた線では使わない)
 };
 
 // スイープの形。tolerance: 曲線を折れ線にするときの最大のずれ (px)。
