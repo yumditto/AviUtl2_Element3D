@@ -406,6 +406,7 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         Reader cr(*cv, r.at("camera"), w);
         CameraProps& c = o.camera;
         cr.read("target", c.target);
+        cr.read("aim", c.aim);
         cr.read("fov", c.fov);
         cr.read("roll", c.roll);
         cr.read("focus", c.focus);
@@ -1199,6 +1200,7 @@ json::Value scene_to_json(const Scene& s) {
             const CameraProps& c = o.camera;
             json::Value cv;
             cv.set("target", vec3(c.target));
+            if (!c.aim) cv.set("aim", false);
             cv.set("fov", c.fov);
             if (c.roll != 0.0f) cv.set("roll", c.roll);
             cv.set("focus", c.focus);

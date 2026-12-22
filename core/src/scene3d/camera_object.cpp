@@ -6,6 +6,7 @@
 
 #include "scene3d/frame.hpp"
 #include "scene3d/hierarchy.hpp"
+#include "scene3d/light.hpp"
 
 namespace scene3d {
 
@@ -39,12 +40,22 @@ text3d::Vec3 world_to_parent(const Scene& scene, const Object& object, text3d::V
             static_cast<float>((a * (e * z - y * i) - b * (d * z - y * h) + x * (d * i - e * h)) / det)};
 }
 
+text3d::Vec3 camera_look_point(const Object& camera) {
+    const CameraProps& p = camera.camera;
+    if (p.aim) return p.target;
+    // 回転の向きの先、注視点と同じ距離 (距離はピントの距離が 0 のときに使う)
+    const text3d::Vec3 pos = camera.transform.position;
+    const float d = text3d::length(p.target - pos);
+    const float dist = std::isfinite(d) && d > 1e-3f ? d : 1000.0f;
+    return pos + light_forward(camera.transform.rotation) * dist;
+}
+
 Camera world_camera(const Scene& scene, const Object& camera) {
     Camera c;
     c.id = camera.id;
     c.name = camera.name;
     c.position = parent_to_world(scene, camera, camera.transform.position);
-    c.target = parent_to_world(scene, camera, camera.camera.target);
+    c.target = parent_to_world(scene, camera, camera_look_point(camera));
     const CameraProps& p = camera.camera;
     c.fov = p.fov;
     c.roll = p.roll;
@@ -65,6 +76,11 @@ void set_world_camera(const Scene& scene, Object& camera, const Camera& world) {
     camera.transform.position = world_to_parent(scene, camera, world.position);
     CameraProps& p = camera.camera;
     p.target = world_to_parent(scene, camera, world.target);
+    if (!p.aim) {
+        // 注視点を向かないカメラは回転で向ける (注視点は距離のために一緒に置く)
+        const text3d::Vec3 dir = p.target - camera.transform.position;
+        if (text3d::length(dir) > 1e-3f) camera.transform.rotation = rotation_toward(dir);
+    }
     p.fov = world.fov;
     p.roll = world.roll;
     p.focus = world.focus;

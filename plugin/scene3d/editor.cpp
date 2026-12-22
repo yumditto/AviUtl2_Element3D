@@ -2846,16 +2846,46 @@ void draw_camera_inspector() {
     }
 }
 
-// カメラのオブジェクト (M2-1): 位置・注視点 (回転・拡大率は使わない。いつも注視点を向く)
+// カメラのオブジェクト (M2-1): 位置・向き (拡大率は使わない)。
+// 「注視点を向ける」がオンなら注視点を向き、オフなら回転で向く (M2-1c。ライトと同じ形)
 void draw_camera_place_section(Object& o) {
     static const Camera kDef;
     const std::string& id = o.id;
     vec3_key("位置", "カメラの場所 (親の座標。親が無ければ X 右・Y 下・Z 奥)", &o.transform.position,
              {1.0f, 0.0f, 0.0f, "%.1f"}, kDef.position, id + ".position");
-    vec3_key("注視点", "カメラが見ている点 (位置と同じ座標)。カメラはいつもここを向きます", &o.camera.target,
-             {1.0f, 0.0f, 0.0f, "%.1f"}, kDef.target, id + ".target");
-    if (ui::button("正面へ", "位置・注視点・画角・傾きを初めの値に戻します")) {
+    const bool aiming = o.camera.aim;
+    ui::begin_disabled(aiming);
+    vec3_key("回転",
+             aiming ? "注視点を向けている間は使いません (向きは位置と注視点で決まります)"
+                    : "カメラの向き。回転 0 で奥 (+Z) を見ます (X → Y → Z の順に回す角度。視線まわりは傾きで回します)",
+             &o.transform.rotation, {0.5f, 0.0f, 0.0f, "%.1f", "°"}, Vec3{0.0f, 0.0f, 0.0f}, id + ".rotation");
+    ui::end_disabled();
+    if (check("注視点を向ける",
+              "オンにすると、位置や注視点をキーで動かしても、いつも注視点を向きます。オフにすると回転で向きます "
+              "(切り替えた時は今の向きのまま)",
+              &o.camera.aim)) {
+        // 切り替えた時は今の向きのまま (今の時間の値で、回転か注視点を合わせる)
+        const Object* e = find_object(g.eval, o.id);
+        const Object& now = e ? *e : o;
+        const Vec3 pos = now.transform.position;
+        if (o.camera.aim) {
+            Object off = now;
+            off.camera.aim = false;
+            o.camera.target = camera_look_point(off);
+        } else {
+            const Vec3 dir = now.camera.target - pos;
+            if (text3d::length(dir) > 1e-3f) o.transform.rotation = rotation_toward(dir);
+        }
+    }
+    ui::begin_disabled(!aiming);
+    vec3_key("注視点",
+             aiming ? "カメラが見ている点 (位置と同じ座標)。キーで動かすとカメラも向きを変えます"
+                    : "「注視点を向ける」がオンのときに使います (オフの間も、ピントの距離が 0 のときの距離に使います)",
+             &o.camera.target, {1.0f, 0.0f, 0.0f, "%.1f"}, kDef.target, id + ".target");
+    ui::end_disabled();
+    if (ui::button("正面へ", "位置・向き・画角・傾きを初めの値に戻します")) {
         o.transform.position = kDef.position;
+        o.transform.rotation = Vec3{0.0f, 0.0f, 0.0f};
         o.camera.target = kDef.target;
         o.camera.fov = kDef.fov;
         o.camera.roll = kDef.roll;
@@ -4738,7 +4768,7 @@ void draw_object_inspector() {
         return;
     }
     if (o->type == ObjectType::Camera) {
-        if (ui::section("位置・注視点")) draw_camera_place_section(*o);
+        if (ui::section("位置・向き")) draw_camera_place_section(*o);
         if (ui::section("カメラ")) draw_camera_lens_section(*o);
         if (ui::section("被写界深度")) draw_camera_dof_section(*o);
         ui::end_disabled();
@@ -5433,7 +5463,7 @@ std::vector<LightMark> light_marks(ImVec2 size) {
                 const float k = text3d::length(c.position - cam.eye) * ui::px(ui::kLightAim) / std::max(cam.focal_px, 1.0f);
                 m.aim = project(c.position + d * (k / len), m.aim_to);
             }
-            m.target = project(c.target, m.target_at);
+            if (o.camera.aim) m.target = project(c.target, m.target_at);  // オフなら注視点の印は出さない
             if (!viewing_render_camera()) {
                 const float aspect = static_cast<float>(std::max(g.shown.settings.width, 1)) /
                                      static_cast<float>(std::max(g.shown.settings.height, 1));
@@ -5907,8 +5937,11 @@ void handle_gizmo(ImVec2 size, const GizmoFrame& frame, const GizmoTarget& targe
         if (light && g.gizmo_mode == GizmoMode::Rotate && light_aims(target.object->light)) {
             why = L"注視点を向けているライトは回せません (右の設定の注視点で向きを変えます)";
         }
-        if (target.object->type == ObjectType::Camera && g.gizmo_mode != GizmoMode::Move) {
-            why = L"カメラは回したり拡大縮小したりしません (向きは注視点、写る範囲は画角で変えます)";
+        if (target.object->type == ObjectType::Camera && g.gizmo_mode == GizmoMode::Scale) {
+            why = L"カメラは拡大縮小しません (写る範囲は画角で変えます)";
+        }
+        if (target.object->type == ObjectType::Camera && g.gizmo_mode == GizmoMode::Rotate && target.object->camera.aim) {
+            why = L"注視点を向けているカメラは回せません (注視点で向きを変えるか、「注視点を向ける」をオフにします)";
         }
         if (why) {
             g.status = why;
