@@ -168,3 +168,57 @@ TEST_CASE("端のキー: 端と同じ時間のキーが端についていく・�
     CHECK(track_of(s, a + ".position")->keys[0].v[0] == doctest::Approx(100.0f));
     CHECK(track_of(s, a + ".position")->keys[1].t == doctest::Approx(1.0));
 }
+
+TEST_CASE("分割の端のキー: 両方の端に今の時間のキー・範囲の外のキーは消す・動きは変わらない (直線・ベジェ・反転) (12/22)") {
+    for (const int kind : {0, 1, 2}) {
+        CAPTURE(kind);
+        Scene s = test::stage_without_camera();
+        const std::string a = add_shape(s, BasicShapeKind::Box);
+        obj(s, a).time_out = 4.0f;
+        Key k0(0.0, {0.0f, 0.0f, 0.0f});
+        if (kind >= 1) {
+            k0.ease = Ease::Bezier;
+            k0.bezier = {0.7f, 0.0f, 0.2f, 1.3f};
+            k0.reverse = kind == 2;
+        }
+        s.animation.push_back(Track{a + ".position", {k0, Key(2.0, {100.0f, -50.0f, 0.0f}), Key(3.0, {40.0f, 0.0f, 0.0f})}});
+        const Track before = *track_of(s, a + ".position");
+        const std::string b = split_object(s, a, 0.7);
+        REQUIRE_FALSE(b.empty());
+        const Track& fa = *track_of(s, a + ".position");
+        const Track& fb = *track_of(s, b + ".position");
+        // 前: 0 と 0.7、後ろ: 0.7・2・3
+        REQUIRE(fa.keys.size() == 2);
+        CHECK(fa.keys.back().t == doctest::Approx(0.7));
+        REQUIRE(fb.keys.size() == 3);
+        CHECK(fb.keys.front().t == doctest::Approx(0.7));
+        // 動きは分ける前と同じ (前は 0〜0.7、後ろは 0.7〜)
+        std::vector<float> want, got;
+        for (double t = 0.0; t <= 3.5; t += 0.05) {
+            REQUIRE(sample_track(before, t, want));
+            REQUIRE(sample_track(t < 0.7 ? fa : fb, t, got));
+            for (std::size_t i = 0; i < 3; ++i) CHECK(got[i] == doctest::Approx(want[i]).epsilon(1e-3).scale(100.0));
+        }
+    }
+}
+
+TEST_CASE("分割の端のキー: キーの無い値には足さない・質感のキーは分けない・最後のキーの後でも値が続く (12/22)") {
+    Scene s = test::stage_without_camera();
+    const std::string a = add_shape(s, BasicShapeKind::Box);
+    const std::string m = obj(s, a).materials.front;
+    s.animation.push_back(Track{a + ".rotation", {Key(0.0, {0.0f, 0.0f, 0.0f}), Key(1.0, {0.0f, 90.0f, 0.0f})}});
+    s.animation.push_back(Track{m + ".metallic", {Key(0.0, {0.0f}), Key(3.0, {1.0f})}});
+    const std::string b = split_object(s, a, 2.0);
+    REQUIRE_FALSE(b.empty());
+    CHECK_FALSE(find_track(s, a + ".position"));
+    CHECK_FALSE(find_track(s, b + ".position"));
+    // 前: 0・1・2 (2 は 90 のまま)、後ろ: 2 だけ
+    const Track& fa = *track_of(s, a + ".rotation");
+    const Track& fb = *track_of(s, b + ".rotation");
+    REQUIRE(fa.keys.size() == 3);
+    CHECK(fa.keys[2].v[1] == doctest::Approx(90.0f));
+    REQUIRE(fb.keys.size() == 1);
+    CHECK(fb.keys[0].t == doctest::Approx(2.0));
+    CHECK(fb.keys[0].v[1] == doctest::Approx(90.0f));
+    CHECK(track_of(s, m + ".metallic")->keys.size() == 2);
+}

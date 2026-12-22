@@ -356,6 +356,74 @@ std::string duplicate_object(Scene& scene, std::string_view id_view) {
     return copy_id;
 }
 
+namespace {
+
+// 分割の時間 time にキーを足す (12/22): 値はその時間の値。time を含む区間のイージングは、ベジェ (中継点なし) なら
+// 形を保って 2 つに分け、直線・止める はそのまま。ほかのイージングは前の区間と同じ形を後ろにも使う (動きが少し変わる)
+void insert_split_key(Track& tr, double time, double tolerance) {
+    if (tr.keys.empty() || find_key(tr, time, tolerance) >= 0) return;
+    std::vector<float> v;
+    if (!sample_track(tr, time, v)) return;
+    std::size_t next = 0;
+    while (next < tr.keys.size() && tr.keys[next].t < time) ++next;
+    Key added;
+    added.t = time;
+    added.v = v;
+    if (next == 0 || next == tr.keys.size()) {
+        // 最初のキーより前・最後のキーより後: 値は変わらない区間なので、直線のキー
+        tr.keys.insert(tr.keys.begin() + static_cast<std::ptrdiff_t>(next), std::move(added));
+        return;
+    }
+    Key& k0 = tr.keys[next - 1];
+    const Key& k1 = tr.keys[next];
+    static_cast<EaseCurve&>(added) = static_cast<const EaseCurve&>(k0);
+    if (k0.ease == Ease::Bezier && k0.curve.empty() && k1.t > k0.t) {
+        // 反転は点を 180 度回したベジェと同じ
+        float x1 = k0.bezier[0], y1 = k0.bezier[1], x2 = k0.bezier[2], y2 = k0.bezier[3];
+        if (k0.reverse) {
+            const float rx1 = 1.0f - x2, ry1 = 1.0f - y2, rx2 = 1.0f - x1, ry2 = 1.0f - y1;
+            x1 = rx1, y1 = ry1, x2 = rx2, y2 = ry2;
+        }
+        const double u = (time - k0.t) / (k1.t - k0.t);
+        const auto bez = [](double a, double b, double s) {
+            const double m = 1.0 - s;
+            return 3.0 * m * m * s * a + 3.0 * m * s * s * b + s * s * s;
+        };
+        // x(s) = u の s (x は単調なので二分法)
+        double lo = 0.0, hi = 1.0;
+        for (int i = 0; i < 60; ++i) {
+            const double mid = (lo + hi) * 0.5;
+            (bez(x1, x2, mid) < u ? lo : hi) = mid;
+        }
+        const double sp = (lo + hi) * 0.5;
+        // de Casteljau で s の所で 2 つに
+        const auto lerp = [](double a, double b, double t) { return a + (b - a) * t; };
+        const double ax = lerp(0.0, x1, sp), ay = lerp(0.0, y1, sp);
+        const double bx = lerp(x1, x2, sp), by = lerp(y1, y2, sp);
+        const double cx = lerp(x2, 1.0, sp), cy = lerp(y2, 1.0, sp);
+        const double dx = lerp(ax, bx, sp), dy = lerp(ay, by, sp);
+        const double ex = lerp(bx, cx, sp), ey = lerp(by, cy, sp);
+        const double fx = lerp(dx, ex, sp), fy = lerp(dy, ey, sp);  // 分ける点 (= (u, その時の進み具合))
+        if (fx > 1e-6 && fx < 1.0 - 1e-6 && std::abs(fy) > 1e-6 && std::abs(1.0 - fy) > 1e-6) {
+            k0.reverse = false;
+            k0.bezier = {static_cast<float>(ax / fx), static_cast<float>(ay / fy), static_cast<float>(dx / fx),
+                         static_cast<float>(dy / fy)};
+            added.reverse = false;
+            added.bezier = {static_cast<float>((ex - fx) / (1.0 - fx)), static_cast<float>((ey - fy) / (1.0 - fy)),
+                            static_cast<float>((cx - fx) / (1.0 - fx)), static_cast<float>((cy - fy) / (1.0 - fy))};
+        }
+    }
+    tr.keys.insert(tr.keys.begin() + static_cast<std::ptrdiff_t>(next), std::move(added));
+}
+
+bool owned_by(const std::string& target, const std::vector<std::string>& ids) {
+    return std::any_of(ids.begin(), ids.end(), [&](const std::string& id) {
+        return target.size() > id.size() && target.compare(0, id.size(), id) == 0 && target[id.size()] == '.';
+    });
+}
+
+}  // namespace
+
 std::string split_object(Scene& scene, std::string_view id_view, double time) {
     const std::string id(id_view);
     const Object* src = find_object(scene, id);
@@ -366,8 +434,21 @@ std::string split_object(Scene& scene, std::string_view id_view, double time) {
     if (!(time > in + kEps) || (has_out && !(time < static_cast<double>(src->time_out) - kEps))) return {};
     const std::string name = src->name;
     const float out = src->time_out;
+    // 分けた両方の端にキーを置く (12/22 ゆむさん): 動いている値 (キーのあるトラック) に今の時間のキーを足してから複製し、
+    // 前は今の時間より後ろ、後ろのコピーは今の時間より前のキーを消す (端の長さを変えると端のキーがついていく)
+    const std::vector<std::string> one{id};
+    const std::vector<std::string> front_ids = with_descendants(scene, one);
+    for (Track& tr : scene.animation) {
+        if (owned_by(tr.target, front_ids)) insert_split_key(tr, time, kEps);
+    }
     const std::string copy = duplicate_object(scene, id);  // src は動くので、ここからは id で探す
     if (copy.empty()) return {};
+    const std::vector<std::string> copy_one{copy};
+    const std::vector<std::string> back_ids = with_descendants(scene, copy_one);
+    for (Track& tr : scene.animation) {
+        if (owned_by(tr.target, front_ids)) std::erase_if(tr.keys, [&](const Key& k) { return k.t > time + kEps; });
+        if (owned_by(tr.target, back_ids)) std::erase_if(tr.keys, [&](const Key& k) { return k.t < time - kEps; });
+    }
     const auto find = [&scene](const std::string& x) -> Object* {
         for (Object& o : scene.objects) {
             if (o.id == x) return &o;
