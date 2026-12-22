@@ -5631,6 +5631,8 @@ GizmoTarget gizmo_target_of(const std::string& id) {
     }
     const Object* o = eval_object(id);
     if (!o || is_locked(g.eval, *o) || !is_visible(g.eval, *o)) return {};
+    // 描画カメラで見ているときの、そのカメラ自身: 視点そのものなのでギズモは出さない (再生中に点滅していた)
+    if (o->type == ObjectType::Camera && viewing_render_camera() && o == active_camera_object(g.eval)) return {};
     return {&g.eval, o, false};
 }
 

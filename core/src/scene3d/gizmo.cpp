@@ -205,7 +205,9 @@ GizmoFrame make_gizmo(const Scene& scene, const Object& object, GizmoMode mode, 
     const Mat4 world = world_matrix(scene, object);
     g.origin_world = point_of(world, object.transform.pivot);
     const Projected o = project(camera.view_proj, g.origin_world, width, height);
-    if (!o.visible) return g;
+    // 視点のすぐ近く (近くの面より手前) も出さない: 描画カメラで見ているときのそのカメラ自身のように、
+    // 視点とほぼ同じ所の原点は、少し動くだけで画面のどこにでも写ってしまう (再生中の点滅の元)
+    if (!o.visible || o.w < camera.near_z) return g;
     g.visible = true;
     g.origin = o.p;
     // 画面で size_px に見える長さ: 長さ × 焦点距離 / 奥行き = px
