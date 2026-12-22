@@ -292,8 +292,8 @@ std::vector<std::string> list_properties(const Scene& scene) {
     }
     for (const Object& o : scene.objects) {
         if (o.type == ObjectType::Camera) {
-            // カメラは回転・拡大率を使わない (いつも注視点を向く)
-            add(o.id, {"position", "target", "fov", "roll", "focus", "aperture", "focus_range", "focus_falloff"});
+            // カメラは拡大率を使わない。回転は「注視点を向く」がオフのときの向き (M2-1c)
+            add(o.id, {"position", "target", "rotation", "fov", "roll", "focus", "aperture", "focus_range", "focus_falloff"});
             continue;
         }
         add(o.id, {"position", "rotation", "scale", "pivot"});

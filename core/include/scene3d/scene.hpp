@@ -301,6 +301,9 @@ struct TextEffects {
 // カメラの値 (type == Camera のオブジェクト。M2-1)。位置はオブジェクトの位置
 struct CameraProps {
     Vec3 target{0.0f, 0.0f, 0.0f};  // 注視点 (位置と同じ座標)
+    // 注視点を向く (M2-1c)。オフなら向きはオブジェクトの回転 (ライトと同じ: 回転 0 で奥 +Z を見る)。
+    // オフのときも注視点までの距離は使う (ピントの距離が 0 のときの距離)
+    bool aim = true;
     float fov = 40.0f;              // 縦の画角 (度)
     float roll = 0.0f;              // 傾き (度)。視線まわりに回す。正で画面の絵が時計回りに回る
     // 被写界深度 (text3d の DofParams の値)

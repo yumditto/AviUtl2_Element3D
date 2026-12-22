@@ -2,7 +2,8 @@
 // 3Dシーン core: カメラのオブジェクト (M2-1)
 //
 // カメラはライトと同じく一覧のオブジェクト (ObjectType::Camera)。場所はオブジェクトの位置、見る所は注視点
-// (CameraProps::target。位置と同じ座標 = 親があれば親の座標)。回転・拡大率は使わず、いつも注視点を向く。
+// (CameraProps::target。位置と同じ座標 = 親があれば親の座標)。拡大率は使わない。「注視点を向く」(CameraProps::aim)
+// がオンなら注視点を向き、オフなら回転で向く (M2-1c。ライトと同じく回転 0 で奥 +Z)。
 // 描画カメラ (本体に出すカメラ) は Scene::active_camera のカメラ (無ければ一覧の先頭のカメラ)。
 // 描く・視点に使うときは、親をたどったワールドの値 (Camera) にする。
 // エディットカメラ (エディタの作業用の視点) はシーンに入れず、エディタが Camera の形で持つ。
@@ -17,6 +18,8 @@ namespace scene3d {
 // カメラのオブジェクトをワールドの値にする (位置・注視点は親をたどる。傾き・画角・ピントはそのまま)。
 // 親の回転は視線の向きにだけ効く (傾きは足さない)
 Camera world_camera(const Scene& scene, const Object& camera);
+// カメラが見ている点 (親の座標)。「注視点を向く」がオンなら注視点、オフなら回転の向きの先 (注視点と同じ距離)
+text3d::Vec3 camera_look_point(const Object& camera);
 
 // 描画カメラのワールドの値。カメラが 1 台も無ければ nullopt (描くときは正面 1000 の既定のカメラ)
 std::optional<Camera> active_camera(const Scene& scene);

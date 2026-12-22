@@ -9,6 +9,7 @@
 #include "scene3d/animation.hpp"
 #include "scene3d/camera_object.hpp"
 #include "scene3d/hierarchy.hpp"
+#include "scene3d/keyframe_edit.hpp"
 #include "scene3d/light.hpp"
 #include "scene3d/material_preview.hpp"
 #include "scene3d/model.hpp"
@@ -852,6 +853,27 @@ TestScene cuts() {
     return make("cuts", "カット: 範囲の外の箱は出ない・範囲の中の球・分割した後ろの円柱・範囲でカメラを切り替える", frame_of(s, 0.75, nullptr));
 }
 
+// 19. 注視点を向けないカメラ (M2-1c): 「注視点を向ける」をオフにして、回転のキーで向きを変える。
+//     0.5 秒の絵 (回転は 0 秒 (0, 0, 0) → 1 秒 (-20, 50, 0) の間)。右下 (Y は下が正) を向くので、箱・球・円柱は画面の上・左寄りに写る
+TestScene camera_free() {
+    Scene s = make_default_stage(base_settings());
+    Object& box = shape(s, BasicShapeKind::Box, {-300.0f, 0.0f, 0.0f}, MaterialPreset::RedMetal);
+    box.shape.size = {160.0f, 160.0f, 160.0f};
+    Object& ball = shape(s, BasicShapeKind::Sphere, {0.0f, 0.0f, 0.0f}, MaterialPreset::Gold);
+    ball.shape.size = {200.0f, 200.0f, 200.0f};
+    Object& pole = shape(s, BasicShapeKind::Cylinder, {300.0f, -100.0f, 0.0f}, MaterialPreset::Silver);
+    pole.shape.size = {120.0f, 400.0f, 120.0f};
+    set_camera(s, {-200.0f, 0.0f, -900.0f}, {0.0f, 0.0f, 0.0f});
+    Object& cam = *active_camera_object(s);
+    cam.camera.aim = false;
+    const std::string target = cam.id + ".rotation";
+    const float r0[3] = {0.0f, 0.0f, 0.0f};
+    const float r1[3] = {-20.0f, 50.0f, 0.0f};
+    set_key(s, target, 0.0, r0, 1e-6);
+    set_key(s, target, 1.0, r1, 1e-6);
+    return make("camera_free", "注視点を向けないカメラ: 回転のキーで向きを変える (0.5 秒。右下を向き、物は上・左寄り)", frame_of(s, 0.5, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -874,6 +896,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(border_back());
     v.push_back(material_preview());
     v.push_back(cuts());
+    v.push_back(camera_free());
     return v;
 }
 
