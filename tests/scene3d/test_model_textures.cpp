@@ -7,11 +7,13 @@
 #include <string>
 #include <vector>
 
+#include "scene3d/boolean.hpp"
 #include "scene3d/material_edit.hpp"
 #include "scene3d/model.hpp"
 #include "scene3d/model_image.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/user_preset.hpp"
+#include "text3d/material_draw.hpp"
 #include "text3d/pbr.hpp"
 #include "temp_dir.hpp"
 
@@ -343,6 +345,68 @@ TEST_CASE("glTF の拡張: 照らさない質感 (unlit) は基本色で光る�
     CHECK(m.base_color.x == 0.0f);
     CHECK(m.specular == 0.0f);
     CHECK((m.alpha_mode == AlphaMode::Mask));
+}
+
+TEST_CASE("glTF の両面: 三角形を足さずに裏からも描く範囲にし、くり抜き・合体では閉じた立体になる") {
+    TempDir tmp;
+    // 四面体 (外から見て反時計回り)。同じ形を片面の質感と両面の質感で
+    const float v[] = {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1};
+    const std::uint16_t idx[] = {0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3};
+    tmp.write("t.bin", std::string(reinterpret_cast<const char*>(v), sizeof(v)) + std::string(reinterpret_cast<const char*>(idx), sizeof(idx)));
+    const std::string json = R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],"nodes":[{"mesh":0},{"mesh":1,"translation":[3,0,0]}],
+"meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1,"material":0}]},{"primitives":[{"attributes":{"POSITION":0},"indices":1,"material":1}]}],
+"materials":[{"name":"one"},{"name":"two","doubleSided":true}],"buffers":[{"byteLength":72,"uri":"t.bin"}],
+"bufferViews":[{"buffer":0,"byteLength":48},{"buffer":0,"byteOffset":48,"byteLength":24}],
+"accessors":[{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3","min":[0,0,0],"max":[1,1,1]},{"bufferView":1,"componentType":5123,"count":12,"type":"SCALAR"}]})";
+    const ModelFile f = load_model_file(tmp.write("t.gltf", json));
+    REQUIRE(f.ok());
+    Object o;
+    o.type = ObjectType::Model;
+    const text3d::TextMesh m = build_model_mesh(f, o);
+    CHECK(m.triangle_count == 8);
+    const auto ranges = text3d::material_ranges(m, false);
+    REQUIRE(ranges.size() == 2);
+    CHECK_FALSE(ranges[0].double_sided);
+    CHECK(ranges[1].double_sided);
+    // 質感は両面でなくても、両面の範囲は裏面カリングなし (プリセットに替えても裏が消えない)
+    const std::vector<text3d::PbrMaterial> mats(2);
+    const auto segments = text3d::plan_range_segments(ranges, mats, text3d::kMeshMaterialSlots, 24, {});
+    REQUIRE(segments.size() == 2);
+    CHECK(segments[0].state.cull);
+    CHECK_FALSE(segments[1].state.cull);
+    // 半透明で混ぜるときは表 → 裏の 2 回。質感が両面なら、今までどおり 1 回
+    CHECK_FALSE(segments[0].state.front_first);
+    CHECK(segments[1].state.front_first);
+    std::vector<text3d::PbrMaterial> both(2);
+    both[1].double_sided = true;
+    const auto same = text3d::plan_range_segments(ranges, both, text3d::kMeshMaterialSlots, 24, {});
+    REQUIRE(same.size() == 2);
+    CHECK_FALSE(same[1].state.cull);
+    CHECK_FALSE(same[1].state.front_first);
+    // 隣り合う両面の範囲: 不透明なら 1 回にまとめ、混ぜて描くなら範囲ごとに分ける
+    auto pair = ranges;
+    pair[0].double_sided = true;
+    const auto plan = [&](const std::vector<text3d::PbrMaterial>& materials) {
+        return text3d::plan_range_segments(pair, materials, text3d::kMeshMaterialSlots, 24, {});
+    };
+    CHECK(text3d::order_segments(plan(mats)).size() == 1);
+    CHECK(text3d::order_segments(plan(mats), true).size() == 2);
+    std::vector<text3d::PbrMaterial> clear(2);
+    for (text3d::PbrMaterial& c : clear) {
+        c.alpha_mode = text3d::AlphaMode::Blend;
+        c.opacity = 0.5f;
+    }
+    CHECK(text3d::order_segments(plan(clear)).size() == 2);
+    // くり抜き・合体: 閉じた形はどちらも立体になり、開いた両面の面 (四面体の 1 面を抜いたもの) はそこだけ使わない
+    CHECK(is_closed_solid(m));
+    for (const std::size_t open : {std::size_t{0}, std::size_t{1}}) {
+        CAPTURE(open);
+        text3d::TextMesh cut = m;
+        cut.glyphs[open].indices.clear();
+        cut.glyphs[open].caps.clear();
+        cut.glyphs[open].walls.resize(3);
+        CHECK(is_closed_solid(cut) == (open == 1));
+    }
 }
 
 TEST_CASE("埋め込みの画像: GLB・.bin・データ URI から中身を取り出す") {

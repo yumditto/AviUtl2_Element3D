@@ -38,6 +38,8 @@ struct ExtrudedGlyph {
     // この塊の三角形の質感の番号 (3Dシーンの M1-2 で追加。読み込んだモデルのファイルの質感の順)。kNoGlyphMaterial なら
     // 頂点の面の種類 (FaceId) で決める。描くときは質感ごとの範囲 (to_gpu_vertices の MaterialRange) にする
     std::uint32_t material = kNoGlyphMaterial;
+    // 裏からも描く (裏面カリングなし。3Dシーンの M1-9 で追加。読み込んだモデルの両面)。質感の両面とは別に、形が決めるもの
+    bool double_sided = false;
 
     bool empty() const { return walls.empty() && caps.empty(); }
 };

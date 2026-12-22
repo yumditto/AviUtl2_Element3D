@@ -50,6 +50,7 @@ namespace {
 struct FlatMesh {
     std::vector<MeshVertex> tris;
     std::vector<std::size_t> starts;  // 塊の始めの三角形の番号 (最後に三角形の数)
+    std::vector<bool> double_sided;   // 塊ごとの ExtrudedGlyph::double_sided
 };
 
 FlatMesh flatten(const TextMesh& mesh) {
@@ -57,6 +58,7 @@ FlatMesh flatten(const TextMesh& mesh) {
     auto add = [&](const text3d::ExtrudedGlyph& g) {
         if (g.empty()) return;
         f.starts.push_back(f.tris.size() / 3);
+        f.double_sided.push_back(g.double_sided);
         text3d::append_triangles(g, f.tris);
     };
     for (const auto& g : mesh.glyphs) add(g);
@@ -330,7 +332,10 @@ BooleanSolid make_solid_of(const TextMesh& mesh) {
     for (std::size_t i = 0; i < pieces; ++i) {
         const std::uint32_t id = manifold::Manifold::ReserveIDs(1);
         manifold::Manifold m = make_solid(o.flat, o.flat.starts[i], o.flat.starts[i + 1], id);
-        if (m.Status() != manifold::Manifold::Error::NoError) return o;  // 閉じていない
+        if (m.Status() != manifold::Manifold::Error::NoError) {
+            if (o.flat.double_sided[i]) continue;  // 両面の布・薄い板: 厚みが無いので立体に入れない (ほかの塊は使う)
+            return o;                              // 閉じていない
+        }
         if (m.IsEmpty()) continue;
         o.ids.push_back(id);
         solids.push_back(std::move(m));

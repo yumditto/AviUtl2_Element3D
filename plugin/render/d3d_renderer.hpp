@@ -474,6 +474,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Buffer> post_cb_;
     Microsoft::WRL::ComPtr<ID3D11RasterizerState> rs_cull_;
     Microsoft::WRL::ComPtr<ID3D11RasterizerState> rs_nocull_;
+    Microsoft::WRL::ComPtr<ID3D11RasterizerState> rs_back_;  // 裏の面だけ (SegmentState::front_first の 2 回目)
     Microsoft::WRL::ComPtr<ID3D11RasterizerState> rs_post_;
     Microsoft::WRL::ComPtr<ID3D11DepthStencilState> ds_test_;
     Microsoft::WRL::ComPtr<ID3D11DepthStencilState> ds_off_;

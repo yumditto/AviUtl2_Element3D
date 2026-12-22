@@ -64,10 +64,11 @@ std::vector<MaterialRange> material_ranges(const TextMesh& mesh, bool indexed) {
         const std::size_t n = indexed ? (g.indices.empty() ? g.walls.size() : g.indices.size() / 3 * 3) + g.caps.size()
                                       : triangle_count(g) * 3;
         if (n == 0) return;
-        if (!out.empty() && out.back().material == g.material && out.back().first + out.back().count == at) {
+        if (!out.empty() && out.back().material == g.material && out.back().double_sided == g.double_sided &&
+            out.back().first + out.back().count == at) {
             out.back().count += static_cast<std::uint32_t>(n);
         } else {
-            out.push_back({static_cast<std::uint32_t>(at), static_cast<std::uint32_t>(n), g.material});
+            out.push_back({static_cast<std::uint32_t>(at), static_cast<std::uint32_t>(n), g.material, g.double_sided});
         }
         at += n;
     };
@@ -132,12 +133,16 @@ std::vector<DrawSegment> plan_range_segments(std::span<const MaterialRange> rang
             seg.state = draw_state(materials[r.material]);
             if (r.material >= slot_materials) seg.material = r.material;
         }
+        if (r.double_sided && seg.state.cull) {
+            seg.state.cull = false;
+            seg.state.front_first = true;
+        }
         out.push_back(seg);
     }
     return out;
 }
 
-std::vector<DrawSegment> order_segments(std::vector<DrawSegment> segments) {
+std::vector<DrawSegment> order_segments(std::vector<DrawSegment> segments, bool blend) {
     std::vector<DrawSegment> out;
     out.reserve(segments.size());
     const auto rank = [](const SegmentState& s) {
@@ -149,7 +154,8 @@ std::vector<DrawSegment> order_segments(std::vector<DrawSegment> segments) {
             if (rank(s.state) != order || s.count == 0) continue;
             if (!out.empty()) {
                 DrawSegment& last = out.back();
-                if (last.state == s.state && last.sorted == s.sorted && last.material == s.material &&
+                const bool own_order = s.state.front_first && (blend || s.state.pass == DrawPass::Blend);
+                if (!own_order && last.state == s.state && last.sorted == s.sorted && last.material == s.material &&
                     last.first + last.count == s.first) {
                     last.count += s.count;
                     continue;

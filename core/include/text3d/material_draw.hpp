@@ -32,6 +32,9 @@ struct SegmentState {
     bool clip = false;
     // 後ろの物を屈折させて見せる (M1-6。refracts_scene)。そこまでに描いた絵の写しを読むので、物の中で最後の不透明として描く
     bool refract = false;
+    // 裏からも描く形 (MaterialRange::double_sided)。混ぜて描くとき (半透明・透けて見えるガラス) は、表の面 → 裏の面の順に 2 回で描く
+    // (1 回だと、表の面の奥にある裏の面が、三角形の並びしだいで透けたり隠れたりする)。cull は false
+    bool front_first = false;
     std::uint32_t textures = 0;
     bool operator==(const SegmentState&) const = default;
 };
@@ -50,6 +53,7 @@ struct MaterialRange {
     std::uint32_t first = 0;
     std::uint32_t count = 0;
     std::uint32_t material = kNoGlyphMaterial;  // 質感の番号 (kNoGlyphMaterial なら頂点の面の枠で決める)
+    bool double_sided = false;  // 質感に関係なく裏からも描く (ExtrudedGlyph::double_sided)
 };
 // 形の塊 (文字 → 縁取り) の質感の範囲。どの塊も質感の番号を持たなければ空。隣り合う同じ質感はまとめる。
 // indexed: 番号で描く (d3d_renderer の to_gpu_vertices(mesh, indices) で番号ができる形)。位置の数え方は to_gpu_vertices と同じ
@@ -85,6 +89,7 @@ std::vector<DrawSegment> plan_slot_segments(const SlotStates& states, std::uint3
 std::vector<DrawSegment> plan_range_segments(std::span<const MaterialRange> ranges, std::span<const PbrMaterial> materials,
                                              std::uint32_t slot_materials, std::uint32_t limit, SegmentState fallback);
 // 描く順に並べる: 見えないものを外し、不透明 → 屈折 (SegmentState::refract) → 半透明 (それぞれ元の順)。隣り合い、描き方・質感・並べ替えが同じものはまとめる
-std::vector<DrawSegment> order_segments(std::vector<DrawSegment> segments);
+// blend: 物ごと混ぜて描く (DrawItem::blend)。混ぜて描く front_first の範囲は、範囲ごとに表 → 裏と描くのでまとめない
+std::vector<DrawSegment> order_segments(std::vector<DrawSegment> segments, bool blend = false);
 
 }  // namespace text3d
