@@ -1626,6 +1626,23 @@ TestScene model_mtl(const std::string& assets_dir) {
                 frame_of(s, 0.0, nullptr));
 }
 
+// 37. glTF の KHR_materials_* の値 (M1-9)。khr_materials.glb。後ろに金・青・赤の棒。
+//     上 = 薄い透過 (曲がらない)・厚みと減衰の色・同じものを半分の大きさで作ってノードで 2 倍 (左と同じに見える)・すりガラス・分散。
+//     下 = 虹色の膜・スペキュラー 0・屈折率 2.5 (映り込みが強い)・発光の強さ 3・照らさない画像 (unlit)
+TestScene model_khr(const std::string& assets_dir) {
+    Scene s = make_default_stage(base_settings());
+    Object& o = model(s, assets_dir, "khr_materials.glb", {0.0f, 0.0f, 0.0f});
+    o.model.size = 1160.0f;
+    const MaterialPreset colors[] = {MaterialPreset::Gold, MaterialPreset::BlueMetal, MaterialPreset::RedMetal};
+    for (int i = 0; i < 3; ++i) {
+        shape(s, BasicShapeKind::Box, {0.0f, -190.0f + 60.0f * static_cast<float>(i), 200.0f}, colors[i]).shape.size = {1200.0f, 20.0f, 20.0f};
+    }
+    light(s, LightType::Directional, {-300.0f, -800.0f, -700.0f}, {0.0f, 0.0f, 0.0f});
+    light(s, LightType::Ambient, {0.0f, -400.0f, 0.0f}, {}).light.intensity = 0.3f;
+    return make("model_khr", "glTF の拡張: 薄い透過・厚みと減衰・ノードの拡大・すりガラス・分散、虹色・スペキュラー・屈折率・発光の強さ・照らさない画像",
+                frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -1666,6 +1683,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(materials_hologram());
     v.push_back(model_textures(assets_dir));
     v.push_back(model_mtl(assets_dir));
+    v.push_back(model_khr(assets_dir));
     return v;
 }
 

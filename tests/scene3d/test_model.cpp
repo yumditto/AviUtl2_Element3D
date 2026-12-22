@@ -359,7 +359,8 @@ TEST_CASE("glTF: .gltf + .bin とデータ URI と GLB の 3 通りで同じ形�
         CHECK(f.materials[0].base_color.y == doctest::Approx(0.4f));
         CHECK(f.materials[0].metallic == doctest::Approx(0.3f));
         CHECK(f.materials[0].roughness == doctest::Approx(0.7f));
-        CHECK(f.materials[0].emission.x == doctest::Approx(2.0f));  // emissiveStrength
+        CHECK(f.materials[0].emission.x == doctest::Approx(1.0f));
+        CHECK(f.materials[0].emission_strength == doctest::Approx(2.0f));  // emissiveStrength
         Object o;
         o.type = ObjectType::Model;
         const text3d::TextMesh m = build_model_mesh(f, o);

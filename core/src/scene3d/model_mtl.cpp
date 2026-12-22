@@ -150,7 +150,8 @@ bool is_gray(Vec3 c) { return std::max({c.x, c.y, c.z}) - std::min({c.x, c.y, c.
 // 1 つの質感 (newmtl から次の newmtl まで) に書いてあったもの
 struct Mtl {
     std::optional<Vec3> kd, ke;
-    std::optional<float> ns, pr, pm, d, tr;
+    std::optional<Vec3> tf;
+    std::optional<float> ns, pr, pm, d, tr, ni, illum;
     std::array<MapLine, static_cast<std::size_t>(Map::Count)> maps;
     MapLine& map(Map m) { return maps[static_cast<std::size_t>(m)]; }
     bool has(Map m) const { return !maps[static_cast<std::size_t>(m)].file.empty(); }
@@ -179,6 +180,7 @@ public:
         }
         read_surface(in, out);
         read_normal(in, out);
+        read_transmission(in, out);
         read_opacity(in, out);
         return out;
     }
@@ -297,12 +299,25 @@ private:
         out.normal_scale = m->strength.value_or(1.0f);
     }
 
+    void read_transmission(Mtl& in, ModelMaterial& out) {
+        if (in.ni && *in.ni > 1.0f) out.ior = *in.ni;  // 1 は書き出しの既定 (そのままだと映り込みが無くなる)
+        // Tf (透過の色) は不透明でも 1 1 1 と書く道具があるので、PBR 拡張のある書き出し (Blender) のときだけ使う。
+        // d 0 + ガラスの illum (4・6・7・9) もガラス
+        const bool pbr = in.pr || in.pm || in.has(Map::Roughness) || in.has(Map::Metallic);
+        const bool glass = in.illum && (*in.illum == 4.0f || *in.illum == 6.0f || *in.illum == 7.0f || *in.illum == 9.0f);
+        if (pbr && in.tf) {
+            out.transmission = std::clamp((in.tf->x + in.tf->y + in.tf->z) / 3.0f, 0.0f, 1.0f);
+        } else if (glass && in.d && *in.d <= 0.0f) {
+            out.transmission = 1.0f;
+        }
+    }
+
     void read_opacity(Mtl& in, ModelMaterial& out) {
         const float d = in.d ? *in.d : in.tr ? 1.0f - *in.tr : 1.0f;  // Tr は向きが逆の道具があるので、d があれば d
         out.opacity = std::clamp(d, 0.0f, 1.0f);
         if (out.opacity <= 0.0f) {
             out.opacity = 1.0f;
-            if (!in.has(Map::Opacity) && notes_) {
+            if (!in.has(Map::Opacity) && out.transmission <= 0.0f && notes_) {
                 add_note(*notes_, "不透明度 0 の質感 (" + out.name + ") は、見えるように不透明で読みます");
             }
         }
@@ -403,6 +418,12 @@ void read_mtl(const std::string& model_path, const std::string& mtl_name, std::v
             number(cur.d);
         } else if (key == "tr") {
             number(cur.tr);
+        } else if (key == "tf") {
+            color(cur.tf);
+        } else if (key == "ni") {
+            number(cur.ni);
+        } else if (key == "illum") {
+            number(cur.illum);
         } else if (const std::optional<Map> m = map_of(key)) {
             cur.map(*m) = parse_map(s);
         } else if (key != "map_ka" && (key.starts_with("map_") || key == "refl" || key == "disp" || key == "decal")) {

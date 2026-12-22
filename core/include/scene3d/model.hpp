@@ -54,6 +54,17 @@ struct ModelMaterial {
     float alpha_cutoff = 0.5f;
     float normal_scale = 1.0f;
     float occlusion = 1.0f;
+    float emission_strength = 1.0f;   // 発光色に掛ける (KHR_materials_emissive_strength)
+    // 映り込み・透過 (glTF の KHR 拡張。M1-9)
+    float specular = 1.0f;            // 非金属の F0 の倍率
+    float ior = 1.5f;
+    float transmission = 0.0f;
+    float dispersion = 0.0f;          // 赤と青でずらす屈折率 (Material::dispersion と同じ)
+    float thickness = 0.0f;           // 厚み (ファイルの単位。0 = 薄い板)
+    Vec3 attenuation_color{1.0f, 1.0f, 1.0f};  // attenuation_distance (ファイルの単位) 進んだ光の色。距離が 0 なら染まらない
+    float attenuation_distance = 0.0f;
+    float iridescence = 0.0f;
+    float film_thickness = 400.0f;    // nm
     bool double_sided = false;        // 裏からも見える (glTF の doubleSided)
     // 画像 (M1-9)。file.path はモデルのフォルダからの相対 (ファイルに書いてあるとおり)。
     // 埋め込みなら file.path は空で、file.image が画像の番号
@@ -187,8 +198,8 @@ void reload_model_materials(Scene& scene, Object& object, const ModelFile& model
 // ファイルの質感の今の値。OBJ は MTL だけを読み直す (書き直した MTL を、形を読み直さずに使えるように。M1-9)。
 // 数と順は ModelFile::materials と同じ (名前で合わせる。MTL から消えた質感は前の値のまま、増えた質感は入れない)
 std::vector<ModelMaterial> current_model_materials(const ModelFile& model);
-// ファイルの i 番目の質感をシーンの質感にした値 (id・名前は呼ぶ側)。file はモデルのファイル (画像の場所の元。M1-9)。
-// UV の無い部品だけが使う質感は三面投影 (M1-4)。i が範囲外なら既定の質感
-Material model_file_material(const ModelFile& model, std::size_t i, const AssetPath& file);
+// ファイルの i 番目の質感をシーンの質感にした値 (id・名前は呼ぶ側)。props はモデルの値 (ファイル = 画像の場所の元、
+// 大きさ = ガラスの厚みを px に直す倍率。M1-9)。UV の無い部品だけが使う質感は三面投影 (M1-4)。i が範囲外なら既定の質感
+Material model_file_material(const ModelFile& model, std::size_t i, const ModelProps& props);
 
 }  // namespace scene3d
