@@ -87,7 +87,7 @@ std::wstring SceneRenderReport::texture_error_text(const Scene& scene) const {
         const Material* m = find_material(scene, e.material);
         if (!line.empty()) line += L" / ";
         line += from_utf8((m && !m->name.empty() ? m->name : e.material) + "・" + std::string(texture_label(e.kind)) + ": ") + e.reason;
-        if (m) line += L" (" + from_utf8(m->texture(e.kind).file.path) + L")";
+        if (m) line += L" (" + from_utf8(asset_shown_path(m->texture(e.kind).file)) + L")";
     }
     return line;
 }
@@ -139,7 +139,8 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
             t.projection = v.projection;
             for (std::size_t k = 0; k < m.textures.size(); ++k) {
                 if (!t.maps[k].on) continue;
-                for (const std::string& c : asset_candidates(m.textures[k].file, project)) t.files[k].push_back(from_utf8(c));
+                t.files[k].image = m.textures[k].file.image;
+                for (const std::string& c : asset_candidates(m.textures[k].file, project)) t.files[k].paths.push_back(from_utf8(c));
             }
         }
     }

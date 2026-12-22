@@ -10,6 +10,7 @@
 #include <string>
 #include <utility>
 
+#include "scene3d/model_image.hpp"
 #include "text3d/builtin_image.hpp"
 #include "text3d/image_decode.hpp"
 
@@ -52,8 +53,8 @@ void format_depth(IWICImagingFactory* factory, const WICPixelFormatGUID& format,
     bits = kind == WICPixelFormatNumericRepresentationIndexed ? 8 : total / channels;
 }
 
-// 呼び出し側のスレッドで COM が使えるようにしてから呼ぶ
-bool load_with_wic(const std::wstring& path, bool keep_16bit, ImageData& out, std::wstring& error) {
+// 呼び出し側のスレッドで COM が使えるようにしてから呼ぶ。memory があればファイルの代わりにその中身を読む (形式は中身で決まる)
+bool load_with_wic(const std::wstring& path, std::vector<std::uint8_t>* memory, bool keep_16bit, ImageData& out, std::wstring& error) {
     ComPtr<IWICImagingFactory> factory;
     HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
     if (FAILED(hr)) {
@@ -61,7 +62,14 @@ bool load_with_wic(const std::wstring& path, bool keep_16bit, ImageData& out, st
         return false;
     }
     ComPtr<IWICBitmapDecoder> decoder;
-    hr = factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder);
+    ComPtr<IWICStream> stream;
+    if (memory) {
+        hr = factory->CreateStream(&stream);
+        if (SUCCEEDED(hr)) hr = stream->InitializeFromMemory(memory->data(), static_cast<DWORD>(memory->size()));
+        if (SUCCEEDED(hr)) hr = factory->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder);
+    } else {
+        hr = factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder);
+    }
     ComPtr<IWICBitmapFrameDecode> frame;
     if (SUCCEEDED(hr)) hr = decoder->GetFrame(0, &frame);
     WICPixelFormatGUID source{};
@@ -129,6 +137,14 @@ std::wstring widen(const std::string& s) {
     return w;
 }
 
+std::string narrow(const std::wstring& w) {
+    if (w.empty()) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    std::string s(static_cast<size_t>(std::max(n, 0)), '\0');
+    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
+    return s;
+}
+
 // 内蔵の画像 (ファイルではなく計算で作る。M1-8)。名前は ASCII
 std::optional<BuiltinImage> builtin_of(const std::wstring& path) {
     std::string name;
@@ -159,6 +175,14 @@ bool read_image_file(const std::wstring& path, const ImageReadOptions& options, 
     if (const auto image = builtin_of(path)) {
         out = make_builtin_image(*image);
         return true;
+    }
+    std::vector<std::uint8_t> embedded;
+    if (options.image >= 0) {
+        std::string why;
+        if (!scene3d::read_gltf_image(narrow(path), options.image, embedded, why)) {
+            error = widen(why);
+            return false;
+        }
     }
     const size_t dot = path.find_last_of(L'.');
     std::wstring ext = dot == std::wstring::npos ? std::wstring() : path.substr(dot);
@@ -200,7 +224,7 @@ bool read_image_file(const std::wstring& path, const ImageReadOptions& options, 
     const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     bool ok = false;
     try {
-        ok = load_with_wic(path, options.keep_16bit, out, error);
+        ok = load_with_wic(path, options.image >= 0 ? &embedded : nullptr, options.keep_16bit, out, error);
     } catch (...) {
         if (SUCCEEDED(co)) CoUninitialize();
         throw;

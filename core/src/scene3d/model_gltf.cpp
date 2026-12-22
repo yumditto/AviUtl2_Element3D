@@ -54,56 +54,116 @@ void add_note(ModelFile& file, std::string note) {
     if (std::find(file.notes.begin(), file.notes.end(), note) == file.notes.end()) file.notes.push_back(std::move(note));
 }
 
-std::string texture_name(const cgltf_texture_view& view) {
-    if (!view.texture) return {};
-    const cgltf_image* image = view.texture->image ? view.texture->image : view.texture->basisu_image;
-    if (!image) return {};
-    if (image->uri && std::strncmp(image->uri, "data:", 5) != 0) return image->uri;
-    return "(埋め込み)";
+// 画像のある質感が使う UV の組 (TEXCOORD_n の n)。頂点の UV は 1 組だけなので、基本色 (無ければ最初に見つかった画像) の組にする
+int texcoord_of(const cgltf_texture_view& v) {
+    return v.has_transform && v.transform.has_texcoord ? v.transform.texcoord : v.texcoord;
 }
 
-ModelMaterial read_material(const cgltf_material& m, ModelFile& file) {
-    ModelMaterial out;
-    out.name = m.name ? m.name : "";
-    out.double_sided = m.double_sided != 0;
-    bool metal_texture = false;
-    if (m.has_pbr_metallic_roughness) {
-        const cgltf_pbr_metallic_roughness& p = m.pbr_metallic_roughness;
-        out.base_color = {p.base_color_factor[0], p.base_color_factor[1], p.base_color_factor[2]};
-        out.opacity = p.base_color_factor[3];
-        out.metallic = p.metallic_factor;
-        out.roughness = p.roughness_factor;
-        out.base_color_texture = texture_name(p.base_color_texture);
-        metal_texture = p.metallic_roughness_texture.texture != nullptr;
-    } else if (m.has_pbr_specular_glossiness) {
-        // 古い拡張 (KHR_materials_pbrSpecularGlossiness): 拡散の色・つや → 非金属
-        const cgltf_pbr_specular_glossiness& p = m.pbr_specular_glossiness;
-        out.base_color = {p.diffuse_factor[0], p.diffuse_factor[1], p.diffuse_factor[2]};
-        out.opacity = p.diffuse_factor[3];
-        out.metallic = 0.0f;
-        out.roughness = 1.0f - p.glossiness_factor;
-        out.base_color_texture = texture_name(p.diffuse_texture);
-    } else {
-        out.base_color = {1.0f, 1.0f, 1.0f};
-        out.metallic = 1.0f;  // glTF の既定 (質感の値が無いとき)
-        out.roughness = 1.0f;
+TextureWrap wrap_of(cgltf_wrap_mode m) {
+    switch (m) {
+        case cgltf_wrap_mode_clamp_to_edge: return TextureWrap::Clamp;
+        case cgltf_wrap_mode_mirrored_repeat: return TextureWrap::Mirror;
+        default: return TextureWrap::Repeat;
     }
-    if (metal_texture) {
-        // 金属・粗さの画像はまだ使わない。値は画像に掛ける数なので、画像無しでは全体が金属になりやすい。
-        // 多くのモデルは金属の所が一部だけなので、金属 0 で読む (エディタで変えられる)
-        out.metallic = 0.0f;
-        add_note(file, "金属・粗さの画像はまだ使わないので、その質感は金属 0 で読みます");
-    }
-    const float strength = m.has_emissive_strength ? m.emissive_strength.emissive_strength : 1.0f;
-    out.emission = Vec3{m.emissive_factor[0], m.emissive_factor[1], m.emissive_factor[2]} * strength;
-    if (m.emissive_texture.texture) {
-        // 発光の画像もまだ使わない。値は画像に掛ける数 (多くは 1) なので、画像無しでは全体が光ってしまう → 光らせない
-        out.emission = {};
-        add_note(file, "発光の画像はまだ使わないので、その質感は光らせずに読みます");
-    }
-    if (!out.base_color_texture.empty()) add_note(file, "テクスチャ (画像) はまだ描きません。質感の色で描きます");
-    return out;
 }
+
+// KHR_texture_transform → スロットの拡大率・回転・ずらし。
+// glTF は 画像 = 回転 × (拡大 × uv) + ずらし (左上が中心、uv を反時計回り = 画像を時計回り)、スロットは画像の中心のまわり
+// (texture_map.hpp) なので、同じ行列になるずらしに直す
+void set_transform(TextureSlot& slot, const cgltf_texture_transform& t) {
+    slot.scale_x = t.scale[0];
+    slot.scale_y = t.scale[1];
+    slot.rotation = t.rotation * 180.0f / 3.14159265358979f;
+    const text3d::UvMatrix m = text3d::texture_uv_matrix({{slot.scale_x, slot.scale_y}, {0.0f, 0.0f}, slot.rotation});
+    slot.offset_x = m.u2 - t.offset[0];
+    slot.offset_y = m.v2 - t.offset[1];
+    // 繰り返しなら 1 枚分ずらしても同じ (ずらしの値を小さく)
+    if (slot.wrap != TextureWrap::Repeat) return;
+    slot.offset_x -= std::round(slot.offset_x);
+    slot.offset_y -= std::round(slot.offset_y);
+}
+
+struct MaterialReader {
+    const cgltf_data* data;
+    ModelFile& file;
+    ModelMaterial out;
+    int uv_set = -1;  // まだ決まっていなければ -1
+
+    // 画像をスロットに入れる。使えない画像なら入れずに知らせて null
+    TextureSlot* put(TextureKind kind, const cgltf_texture_view& view) {
+        if (!view.texture) return nullptr;
+        const cgltf_image* image = view.texture->image ? view.texture->image : view.texture->webp_image;
+        if (!image) {
+            if (view.texture->basisu_image) add_note(file, "KTX2 (Basis Universal) の画像は読めません (PNG・JPG で書き出してください)");
+            return nullptr;
+        }
+        const int set = texcoord_of(view);
+        if (uv_set < 0) uv_set = set;
+        if (set != uv_set) {
+            add_note(file, "2 組目の UV を使う画像は読みません (" + std::string(texture_label(kind)) + ")");
+            return nullptr;
+        }
+        TextureSlot slot;
+        if (image->uri && std::strncmp(image->uri, "data:", 5) != 0) {
+            std::string name = image->uri;
+            name.resize(cgltf_decode_uri(name.data()));  // %20 など
+            slot.file.path = std::move(name);
+        } else if (image->uri || image->buffer_view) {
+            slot.file.image = static_cast<int>(cgltf_image_index(data, image));
+        } else {
+            return nullptr;
+        }
+        if (const cgltf_sampler* s = view.texture->sampler) {
+            slot.wrap = wrap_of(s->wrap_s);
+            if (s->wrap_s != s->wrap_t) add_note(file, "横と縦で違う貼り方の画像は、横の貼り方で描きます");
+        }
+        if (view.has_transform) set_transform(slot, view.transform);
+        out.texture(kind) = std::move(slot);
+        return &out.texture(kind);
+    }
+
+    void read(const cgltf_material& m) {
+        out.name = m.name ? m.name : "";
+        out.double_sided = m.double_sided != 0;
+        if (m.has_pbr_metallic_roughness) {
+            const cgltf_pbr_metallic_roughness& p = m.pbr_metallic_roughness;
+            out.base_color = {p.base_color_factor[0], p.base_color_factor[1], p.base_color_factor[2]};
+            out.opacity = p.base_color_factor[3];
+            out.metallic = p.metallic_factor;
+            out.roughness = p.roughness_factor;
+            put(TextureKind::BaseColor, p.base_color_texture);
+            put(TextureKind::MetallicRoughness, p.metallic_roughness_texture);
+        } else if (m.has_pbr_specular_glossiness) {
+            // 古い拡張 (KHR_materials_pbrSpecularGlossiness): 拡散の色・つや → 非金属
+            const cgltf_pbr_specular_glossiness& p = m.pbr_specular_glossiness;
+            out.base_color = {p.diffuse_factor[0], p.diffuse_factor[1], p.diffuse_factor[2]};
+            out.opacity = p.diffuse_factor[3];
+            out.metallic = 0.0f;
+            out.roughness = 1.0f - p.glossiness_factor;
+            put(TextureKind::BaseColor, p.diffuse_texture);
+            // つや = 画像のα × 値。粗さ = 1 - つや は、反転した画像を値の強さで掛けたもの
+            if (TextureSlot* t = put(TextureKind::Roughness, p.specular_glossiness_texture)) {
+                t->channel = 3;
+                t->invert = true;
+                t->strength = p.glossiness_factor;
+                out.roughness = 1.0f;
+            }
+        } else {
+            out.base_color = {1.0f, 1.0f, 1.0f};
+            out.metallic = 1.0f;  // glTF の既定 (質感の値が無いとき)
+            out.roughness = 1.0f;
+        }
+        if (put(TextureKind::Normal, m.normal_texture)) out.normal_scale = m.normal_texture.scale;
+        const float strength = m.has_emissive_strength ? m.emissive_strength.emissive_strength : 1.0f;
+        out.emission = Vec3{m.emissive_factor[0], m.emissive_factor[1], m.emissive_factor[2]} * strength;
+        put(TextureKind::Emission, m.emissive_texture);
+        if (put(TextureKind::Occlusion, m.occlusion_texture)) out.occlusion = m.occlusion_texture.scale;
+        out.alpha_cutoff = m.alpha_cutoff;
+        out.alpha_mode = m.alpha_mode == cgltf_alpha_mode_mask    ? AlphaMode::Mask
+                         : m.alpha_mode == cgltf_alpha_mode_blend ? AlphaMode::Blend
+                                                                  : AlphaMode::Opaque;
+    }
+};
 
 // 4x4 (列優先) で点・向きを写す
 Vec3 transform_point(const float* m, Vec3 p) {
@@ -160,6 +220,7 @@ const cgltf_accessor* find_attr(const cgltf_primitive& p, cgltf_attribute_type t
 struct Loader {
     cgltf_data* data = nullptr;
     ModelFile& file;
+    const std::vector<int>& uv_sets;  // [質感の番号] 使う UV の組 (TEXCOORD_n)
     std::vector<ModelPart> parts;  // [質感の番号]
     std::uint32_t default_material = 0xffffffffu;
     detail::MeshNames names;
@@ -177,6 +238,8 @@ struct Loader {
         }
         return default_material;
     }
+
+    int uv_sets_of(std::uint32_t material) const { return material < uv_sets.size() ? uv_sets[material] : 0; }
 
     // mesh: このノードのメッシュの番号 (まだ無ければ -1。描ける三角形があったときに付ける)
     void add_primitive(const cgltf_primitive& prim, const float* world, const cgltf_node& node, std::int64_t& mesh) {
@@ -198,7 +261,8 @@ struct Loader {
         }
         const std::size_t count = pos.size() / 3;
         const std::vector<float> nrm = unpack(find_attr(prim, cgltf_attribute_type_normal, 0), 3);
-        const std::vector<float> uv = unpack(find_attr(prim, cgltf_attribute_type_texcoord, 0), 2);
+        const std::uint32_t material = material_of(prim);
+        const std::vector<float> uv = unpack(find_attr(prim, cgltf_attribute_type_texcoord, uv_sets_of(material)), 2);
         const bool has_n = nrm.size() == count * 3;
         const bool has_uv = uv.size() == count * 2;
         std::vector<std::uint32_t> idx;
@@ -231,7 +295,7 @@ struct Loader {
         bool flipped = false;
         const Mat3c nm = normal_matrix(world, flipped);
         ModelPart part;
-        part.material = material_of(prim);
+        part.material = material;
         part.positions.resize(count);
         if (has_n) part.normals.resize(count);
         if (has_uv) part.uvs.resize(count);
@@ -267,13 +331,13 @@ struct Loader {
         }
         detail::begin_mesh_run(dst, static_cast<std::uint32_t>(mesh));
         const auto base = static_cast<std::uint32_t>(dst.positions.size());
-        const bool dst_uv = dst.uvs.size() == dst.positions.size();
         dst.positions.insert(dst.positions.end(), part.positions.begin(), part.positions.end());
         dst.normals.insert(dst.normals.end(), part.normals.begin(), part.normals.end());
-        if (dst_uv && part.uvs.size() == part.positions.size()) {
+        // UV の無いメッシュは 0 (同じ質感のほかのメッシュの UV は残す)。どれにも無ければ持たない
+        if (has_uv || !dst.uvs.empty()) {
+            dst.uvs.resize(base);
             dst.uvs.insert(dst.uvs.end(), part.uvs.begin(), part.uvs.end());
-        } else {
-            dst.uvs.clear();  // UV が無い部品と混ざったら UV は持たない
+            dst.uvs.resize(dst.positions.size());
         }
         for (const std::uint32_t i : part.indices) dst.indices.push_back(base + i);
     }
@@ -311,8 +375,14 @@ ModelFile parse_gltf(const void* bytes, std::size_t size, const std::string& pat
         cgltf_free(data);
         return file;
     }
-    for (cgltf_size i = 0; i < data->materials_count; ++i) file.materials.push_back(read_material(data->materials[i], file));
-    Loader loader{data, file, {}, 0xffffffffu, {}};
+    std::vector<int> uv_sets;
+    for (cgltf_size i = 0; i < data->materials_count; ++i) {
+        MaterialReader reader{data, file, {}, -1};
+        reader.read(data->materials[i]);
+        file.materials.push_back(std::move(reader.out));
+        uv_sets.push_back(std::max(reader.uv_set, 0));
+    }
+    Loader loader{data, file, uv_sets, {}, 0xffffffffu, {}};
     const cgltf_scene* scene = data->scene ? data->scene : (data->scenes_count > 0 ? &data->scenes[0] : nullptr);
     if (scene) {
         for (cgltf_size i = 0; i < scene->nodes_count; ++i) loader.visit(scene->nodes[i], 0);

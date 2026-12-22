@@ -847,6 +847,7 @@ AssetPath read_asset_path(const json::Value& v, const std::string& path, std::ve
     Reader r(v, path, w);
     r.read("path", a.path);
     r.read("abs", a.absolute);
+    r.read("image", a.image);
     if (a.absolute.empty() && is_absolute_path(a.path)) a.absolute = a.path;
     return a;
 }
@@ -855,6 +856,7 @@ json::Value asset_path_json(const AssetPath& a) {
     json::Value v;
     v.set("path", a.path);
     if (!a.absolute.empty() && a.absolute != a.path) v.set("abs", a.absolute);
+    if (a.image >= 0) v.set("image", a.image);
     return v;
 }
 

@@ -46,4 +46,6 @@ target_include_directories(scene3d_render
   PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 # d3dcompiler_47.dll は Windows 10 以降に標準で入っている。windowscodecs・ole32 は環境の画像 (WIC) 用
 target_link_libraries(scene3d_render PUBLIC aviutl2_sdk text3d::core d3d11 d3dcompiler dwrite windowscodecs ole32)
+# モデルに埋め込まれた画像の取り出し (M1-9。image_file.cpp)
+target_link_libraries(scene3d_render PRIVATE scene3d::core)
 scene3d_configure_target(scene3d_render)

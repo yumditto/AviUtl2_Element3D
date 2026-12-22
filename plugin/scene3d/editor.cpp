@@ -4742,7 +4742,7 @@ void draw_model_material_sections(Object& o, const BuiltShape* shape) {
         if (select_row("種類", "ファイルの値のままか、プリセットの質感に替えます", &current, presets)) {
             Material n;
             if (current < 0) {
-                n = file && i < file->materials.size() ? material_from_model(file->materials[i]) : material_from_model({});
+                n = model_file_material(file ? *file : ModelFile{}, i, o.model.file);
             } else {
                 const auto preset = static_cast<text3d::MaterialPreset>(current);
                 // カラーメタルは今の色を引き継ぐ (白い金属に色を掛ける)
@@ -4767,7 +4767,7 @@ void draw_model_material_sections(Object& o, const BuiltShape* shape) {
     }
     draw_model_added_slots(o, file);
     if (o.model.materials.size() > 1 || file) {
-        if (ui::button("質感を読み直し", "質感をすべてファイルの値に戻します (名前・色・つや)。ファイルの質感の数が変わったときも合わせます")) {
+        if (ui::button("質感を読み直し", "質感をすべてファイルの値と画像に戻します。ファイルの質感の数が変わったときも合わせます")) {
             later([id = o.id] {
                 for (Object& x : g.scene.objects) {
                     if (x.id != id) continue;
@@ -5533,6 +5533,7 @@ text3d::win::TextureResult slot_texture(const TextureSlot& t, TextureKind kind) 
     text3d::win::TextureRequest req;
     for (const std::string& c : asset_candidates(t.file, project_file())) req.paths.push_back(from_utf8(c));
     req.color = text3d::texture_is_color(kind);
+    req.image = t.file.image;
     text3d::win::TextureStats stats;
     std::vector<text3d::win::TextureResult> r = g.textures->get({&req, 1}, stats);
     if (const std::uint64_t rev = g.textures->revision(); rev != g.texture_revision) {
@@ -5584,7 +5585,7 @@ void draw_texture_slots(Material& m) {
             g.texture_open = open ? -1 : index;
         }
         ImGui::SameLine(0.0f, ui::px(ui::space::xs));
-        const std::string& path = t.file.path;
+        const std::string path = asset_shown_path(t.file);
         const std::string name = t.file.empty() ? "なし" : asset_file_name(t.file);
         if (ui::begin_combo("##file", name.c_str())) {
             if (ui::menu_item("画像を選択...")) choose_texture_later(m.id, kind);
@@ -5595,8 +5596,8 @@ void draw_texture_slots(Material& m) {
             // シーンで使っている画像 (ORM を AO にも入れる など)
             std::optional<AssetPath> pick;
             for (const AssetPath& a : scene_textures(g.eval)) {
-                ImGui::PushID(a.path.c_str());
-                const std::string shown = text3d::is_builtin_image_path(a.path) ? asset_file_name(a) : a.path;
+                const std::string shown = asset_shown_path(a);
+                ImGui::PushID(shown.c_str());
                 if (ui::menu_item(shown.c_str(), nullptr, a == t.file) && !(a == t.file)) pick = a;
                 ImGui::PopID();
             }
@@ -5612,12 +5613,12 @@ void draw_texture_slots(Material& m) {
         }
         if (open && !t.file.empty()) {
             const std::string key = m.id + ".tex." + std::string(texture_key(kind)) + ".";
-            const bool builtin = text3d::is_builtin_image_path(path);
-            ui::prop_row("ファイル", builtin ? "内蔵の画像です (ファイルは要りません)"
-                                             : "プロジェクトファイルからの相対で持ちます (保存前に選んだものは絶対パス)");
+            ui::prop_row("ファイル", text3d::is_builtin_image_path(t.file.path) ? "内蔵の画像です (ファイルは要りません)"
+                                     : t.file.image >= 0 ? "モデルのファイルに埋め込まれた画像です。別の画像にするときは、上の一覧の「画像を選択...」"
+                                                         : "プロジェクトファイルからの相対で持ちます (保存前に選んだものは絶対パス)");
             const std::string size =
                 image.width > 0 ? " (" + std::to_string(image.width) + "×" + std::to_string(image.height) + ")" : std::string();
-            ui::value_text(((builtin ? name : path) + size).c_str());
+            ui::value_text((path + size).c_str());
             check("有効", "オフにすると、画像を外さずに効かなくします", &t.enabled);
             if (kind != TextureKind::Normal && kind != TextureKind::Occlusion) {
                 num_key("強さ", "0% = 効かない、100% = 画像どおり", &t.strength, percent(0.5f, 0.0f, 100.0f), def.strength,

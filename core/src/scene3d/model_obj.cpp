@@ -124,7 +124,7 @@ void parse_mtl(std::string_view text, ModelFile& file, std::unordered_map<std::s
             // 最後の語がファイル名 (前に -o などの指定が付くことがある)
             std::string_view last;
             for (std::string_view w = next_word(s); !w.empty(); w = next_word(s)) last = w;
-            cur->base_color_texture = std::string(last);
+            cur->texture(TextureKind::BaseColor).file.path = std::string(last);
         }
     });
     finish();
@@ -496,9 +496,6 @@ ModelFile parse_obj(std::string_view text, const std::string& path) {
         if (pb.missing_normals) detail::make_normals(pb.part, kObjSmoothDeg);
         file.parts.push_back(std::move(pb.part));
     }
-    bool textures = false;
-    for (const ModelMaterial& m : file.materials) textures = textures || !m.base_color_texture.empty();
-    if (textures) add_note(file, "テクスチャ (画像) はまだ描きません。質感の色で描きます");
     if (file.materials.empty()) file.materials.push_back({});
     detail::finish_model(file);
     if (file.parts.empty()) file.error = "面がありません";

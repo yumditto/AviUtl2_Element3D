@@ -12,6 +12,7 @@ namespace scene3d {
 struct AssetPath {
     std::string path;      // プロジェクトファイルのフォルダからの相対 (相対にできなければ絶対)
     std::string absolute;  // 最後に選んだときの絶対パス (予備)
+    int image = -1;        // 0 以上なら、ファイル (glTF・GLB) に埋め込まれた画像の番号 (glTF の images の順。M1-9)
     bool empty() const { return path.empty() && absolute.empty(); }
     bool operator==(const AssetPath&) const = default;
 };
@@ -32,10 +33,15 @@ std::string relative_path(std::string_view from_dir, std::string_view target);
 // 選んだファイル (絶対パス) を、プロジェクトファイル (空ならまだ保存していない) から見たパスにする
 AssetPath make_asset_path(std::string_view absolute, std::string_view project_file);
 
+// file と同じフォルダから見た名前 name のファイル (モデルが使う画像など。M1-9)。name が絶対パスならそのまま
+AssetPath sibling_asset(const AssetPath& file, std::string_view name);
+
 // ファイルを探す順 (内蔵の画像 "builtin:..." ならそれだけ。text3d/builtin_image.hpp): プロジェクトからの相対 → path が絶対ならそれ → 予備の絶対パス (重なりは除く)
 std::vector<std::string> asset_candidates(const AssetPath& asset, std::string_view project_file);
 
-// 画面に出す名前 (ファイル名だけ。内蔵の画像なら「木目 (内蔵)」など)
+// 画面に出す名前 (ファイル名だけ。内蔵の画像なら「木目 (内蔵)」、埋め込みの画像なら「a.glb (画像 1)」など)
 std::string asset_file_name(const AssetPath& asset);
+// 画面に出すパス (プロジェクトからの相対。内蔵の画像なら名前、埋め込みの画像なら後ろに「(画像 1)」)
+std::string asset_shown_path(const AssetPath& asset);
 
 }  // namespace scene3d

@@ -59,7 +59,10 @@ std::string write_user_preset(Material material, std::string_view project_file,
             if (found.empty()) found = c;
         }
         // 絶対パスが分からないもの (保存していないプロジェクトの相対パス) はそのまま持つ
-        if (!found.empty()) t.file = make_asset_path(found, {});
+        if (found.empty()) continue;
+        const int image = t.file.image;
+        t.file = make_asset_path(found, {});
+        t.file.image = image;
     }
     material.id = "m1";
     Scene file;
@@ -78,7 +81,10 @@ std::optional<Material> read_user_preset(std::string_view text, std::string_view
 
 Material place_user_preset(Material material, std::string_view project_file) {
     for (TextureSlot& t : material.textures) {
-        if (is_absolute_path(t.file.path)) t.file = make_asset_path(t.file.path, project_file);
+        if (!is_absolute_path(t.file.path)) continue;
+        const int image = t.file.image;
+        t.file = make_asset_path(t.file.path, project_file);
+        t.file.image = image;
     }
     return material;
 }

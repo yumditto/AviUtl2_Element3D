@@ -1905,7 +1905,7 @@ bool Renderer::prepare_textures(const std::vector<ItemPlan>& plans, const FrameP
         const MaterialTextures& m = params.textures[set - 1];
         for (std::size_t k = 0; k < m.maps.size(); ++k) {
             if (!m.maps[k].on) continue;
-            requests.push_back({m.files[k], texture_is_color(static_cast<TextureKind>(k))});
+            requests.push_back({m.files[k].paths, texture_is_color(static_cast<TextureKind>(k)), m.files[k].image});
             where.emplace_back(set, k);
         }
     }
