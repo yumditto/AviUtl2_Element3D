@@ -162,6 +162,7 @@ struct Loader {
     ModelFile& file;
     std::vector<ModelPart> parts;  // [質感の番号]
     std::uint32_t default_material = 0xffffffffu;
+    detail::MeshNames names;
 
     std::uint32_t material_of(const cgltf_primitive& p) {
         if (p.material) return static_cast<std::uint32_t>(cgltf_material_index(data, p.material));
@@ -177,7 +178,8 @@ struct Loader {
         return default_material;
     }
 
-    void add_primitive(const cgltf_primitive& prim, const float* world) {
+    // mesh: このノードのメッシュの番号 (まだ無ければ -1。描ける三角形があったときに付ける)
+    void add_primitive(const cgltf_primitive& prim, const float* world, const cgltf_node& node, std::int64_t& mesh) {
         if (prim.has_draco_mesh_compression) {
             add_note(file, "Draco で圧縮したメッシュは読めません (圧縮せずに書き出してください)");
             return;
@@ -258,6 +260,12 @@ struct Loader {
         if (parts.size() <= part.material) parts.resize(part.material + 1);
         ModelPart& dst = parts[part.material];
         dst.material = part.material;
+        if (mesh < 0) {
+            // ノードの名前 (Blender などの一覧に出るオブジェクトの名前)、無ければメッシュの名前
+            const char* name = node.name && node.name[0] ? node.name : node.mesh->name;
+            mesh = names.add(file, name ? name : "");
+        }
+        detail::begin_mesh_run(dst, static_cast<std::uint32_t>(mesh));
         const auto base = static_cast<std::uint32_t>(dst.positions.size());
         const bool dst_uv = dst.uvs.size() == dst.positions.size();
         dst.positions.insert(dst.positions.end(), part.positions.begin(), part.positions.end());
@@ -276,7 +284,8 @@ struct Loader {
             float world[16];
             cgltf_node_transform_world(node, world);
             if (node->skin) add_note(file, "スキン (ボーン) は読みません (バインドの姿勢で読みます)");
-            for (cgltf_size i = 0; i < node->mesh->primitives_count; ++i) add_primitive(node->mesh->primitives[i], world);
+            std::int64_t mesh = -1;
+            for (cgltf_size i = 0; i < node->mesh->primitives_count; ++i) add_primitive(node->mesh->primitives[i], world, *node, mesh);
         }
         for (cgltf_size i = 0; i < node->children_count; ++i) visit(node->children[i], depth + 1);
     }
@@ -303,7 +312,7 @@ ModelFile parse_gltf(const void* bytes, std::size_t size, const std::string& pat
         return file;
     }
     for (cgltf_size i = 0; i < data->materials_count; ++i) file.materials.push_back(read_material(data->materials[i], file));
-    Loader loader{data, file, {}, 0xffffffffu};
+    Loader loader{data, file, {}, 0xffffffffu, {}};
     const cgltf_scene* scene = data->scene ? data->scene : (data->scenes_count > 0 ? &data->scenes[0] : nullptr);
     if (scene) {
         for (cgltf_size i = 0; i < scene->nodes_count; ++i) loader.visit(scene->nodes[i], 0);

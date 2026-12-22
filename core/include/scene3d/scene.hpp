@@ -193,6 +193,19 @@ struct ShadowFlags {
 };
 
 // 読み込んだモデルの値 (type == Model。S4-7)。形はファイル (glTF / OBJ / SVG) から作る
+// 追加した質感スロット (M1-7)。ファイルの質感のほかに、メッシュへ割り当てるための枠
+struct ModelSlot {
+    std::string id;        // オブジェクトの中で一意 ("s1" など)
+    std::string material;  // シーンの質感の id。空なら質感 1 と同じ
+    bool operator==(const ModelSlot&) const = default;
+};
+// メッシュの割り当て (M1-7): メッシュ mesh (ModelFile::meshes の名前) を、追加した質感スロット slot で描く。
+// 書いていないメッシュは、ファイルの質感の順のまま (ModelProps::materials)
+struct ModelMeshSlot {
+    std::string mesh;
+    std::string slot;
+    bool operator==(const ModelMeshSlot&) const = default;
+};
 struct ModelProps {
     AssetPath file;  // プロジェクトファイルからの相対 (S4-0 の外部パス)
     // 大きさを合わせる: 一番長い辺を size にし、形の中心を原点に置く (ファイルの単位に関係なく同じ大きさで出る)。
@@ -204,6 +217,10 @@ struct ModelProps {
     float depth = 40.0f;        // SVG の奥行き (ベベルは Object::bevel)
     // 質感: ファイルの質感の順 (SVG は色の順) → シーンの質感の id。空・無い id は既定の質感
     std::vector<std::string> materials;
+    // 追加した質感スロットと、それを使うメッシュ (M1-7)。質感の番号は materials の後ろに続ける (model_slot_material)
+    std::vector<ModelSlot> slots;
+    std::vector<ModelMeshSlot> meshes;
+    std::size_t slot_count() const { return materials.size() + slots.size(); }
 };
 
 // 押し出しの値 (type == Extrude。S6-1)。2D の形 (profile.hpp) を奥行きだけ押し出す。

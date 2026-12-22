@@ -28,6 +28,7 @@ void for_each_material_ref(O& o, F&& f) {
     f(o.materials.back);
     for (auto& b : o.borders) f(b.material);
     for (auto& id : o.model.materials) f(id);
+    for (auto& s : o.model.slots) f(s.material);
 }
 
 // ダイアログの文字の質感など、一覧の操作で消さない質感か (_ で始まる id)
@@ -90,5 +91,23 @@ void set_texture_file(Material& m, TextureKind kind, AssetPath file);
 int copy_texture_uv(Material& m, TextureKind from);
 // シーンの質感が使っている画像 (重なりなし、見つけた順)。スロットの一覧から選び直すため
 std::vector<AssetPath> scene_textures(const Scene& scene);
+
+// ---- モデルのメッシュと質感スロット (M1-7。4.12) ----
+
+// 質感スロットをモデルに足す (material = 付ける質感の id。空なら質感 1 と同じ)。足したスロットの id (モデルでなければ空)
+std::string add_model_slot(Object& object, std::string material = {});
+// 追加した質感スロットを消す。使っていたメッシュはファイルの質感に戻る。質感は消さない。無ければ false
+// (ファイルの質感のスロットは、ファイルの面が番号で指しているので消せない。割り当てを空にする)
+bool remove_model_slot(Object& object, std::string_view slot);
+// メッシュ (名前) を追加した質感スロットに割り当てる。slot が空ならファイルの質感に戻す。無いスロットなら false
+bool assign_mesh_slot(Object& object, std::span<const std::string> meshes, std::string_view slot);
+// メッシュに一覧の質感を割り当てる (何個でも一度に)。その質感の付いた追加スロットがあれば使い、
+// 選んだメッシュだけが使っているスロットがあればその質感を差し替え、どちらも無ければスロットを足す。
+// 使ったスロットの id (質感が無ければ空)
+std::string assign_mesh_material(Scene& scene, Object& object, std::span<const std::string> meshes, std::string_view material);
+// メッシュが使う追加スロットの id (ファイルの質感のままなら空)
+std::string_view mesh_slot(const Object& object, std::string_view mesh);
+// ファイルに無いメッシュの割り当てを消す (別のファイルを選んだとき)
+void prune_mesh_slots(Object& object, std::span<const std::string> file_meshes);
 
 }  // namespace scene3d

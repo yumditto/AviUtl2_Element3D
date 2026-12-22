@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 
 #include "scene3d/model.hpp"
 
@@ -19,6 +20,16 @@ std::string join_path(const std::string& path_of_file, std::string_view name);
 // 法線が無い部品に法線を作る。smooth_deg > 0: 面の向きの差がこの角度以下の隣の面と平均する (同じ位置の頂点どうし)。
 // 0: 面ごと (頂点を三角形ごとに分ける)
 void make_normals(ModelPart& part, float smooth_deg);
+// メッシュの名前を重なりなしで ModelFile::meshes に足す (同じ名前は「名前 (2)」。空なら「メッシュ」。M1-7)
+class MeshNames {
+public:
+    std::uint32_t add(ModelFile& file, std::string_view name);
+
+private:
+    std::unordered_map<std::string, int> used_;  // 名前 → 最後に付けた番号
+};
+// 部品の終わりに足す三角形のメッシュを mesh にする (前と同じなら何もしない。三角形を足す前に呼ぶ)
+void begin_mesh_run(ModelPart& part, std::uint32_t mesh);
 // 部品の三角形を数え、範囲を足す
 void finish_model(ModelFile& file);
 

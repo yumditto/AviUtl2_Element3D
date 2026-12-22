@@ -1483,6 +1483,36 @@ TestScene small_mirrors() {
                 frame_of(s, 0.0, &look));
 }
 
+// 32. メッシュごとの質感 (M1-7): 左 = ファイルのまま、中 = 腕は金・足は赤い金属・頭はクリスタル (後ろの棒が透ける)、
+//     右 = 胴 (ファイルの質感 2 つ) を 1 つの質感に・台は空のスロット (質感 1 と同じ)
+TestScene model_meshes(const std::string& assets_dir) {
+    Scene s = make_default_stage(base_settings());
+    const auto robot = [&](float x) -> std::string {
+        Object& o = model(s, assets_dir, "robot.obj", {x, -10.0f, 0.0f});
+        o.model.size = 480.0f;
+        o.transform.rotation = {-12.0f, 28.0f, 0.0f};
+        return o.id;
+    };
+    const auto assign = [&](const std::string& id, std::vector<std::string> meshes, MaterialPreset preset) {
+        const std::string m = add_material(s, "割り当て", preset);
+        if (assign_mesh_material(s, object(s, id), meshes, m).empty()) throw std::runtime_error("見た目のテスト: 割り当てられない");
+    };
+    robot(-430.0f);
+    const std::string middle = robot(0.0f);
+    assign(middle, {"Arm.L", "Arm.R"}, MaterialPreset::Gold);
+    assign(middle, {"Leg.L", "Leg.R"}, MaterialPreset::RedMetal);
+    assign(middle, {"Head"}, MaterialPreset::Crystal);
+    const std::string right = robot(430.0f);
+    assign(right, {"Body"}, MaterialPreset::BlueMetal);
+    Object& r = object(s, right);
+    const std::vector<std::string> base{"Base"};
+    assign_mesh_slot(r, base, add_model_slot(r));
+    Object& bar = shape(s, BasicShapeKind::Box, {0.0f, -190.0f, 160.0f}, MaterialPreset::PinkGold);
+    bar.shape.size = {1100.0f, 24.0f, 24.0f};
+    return make("model_meshes", "メッシュごとの質感: ファイルのまま・腕と足と頭に別々の質感・質感 2 つの胴を 1 つに (台は空のスロット)",
+                frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -1518,6 +1548,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(materials_glass());
     v.push_back(glass_refraction());
     v.push_back(small_mirrors());
+    v.push_back(model_meshes(assets_dir));
     return v;
 }
 

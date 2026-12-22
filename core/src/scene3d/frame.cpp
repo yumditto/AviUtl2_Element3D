@@ -228,6 +228,11 @@ std::vector<text3d::PbrMaterial> model_materials(const Scene& scene, const Objec
     const text3d::PbrMaterial first = material_or(scene, mids.empty() ? std::string() : mids.front(), fallback, table);
     out.reserve(std::max<std::size_t>(mids.size(), 1));
     for (const std::string& id : mids) out.push_back(material_or(scene, id, first, table));
+    // 追加した質感スロットはファイルの質感の後ろに続ける (M1-7。形の番号と同じ並び。plan_blocks)
+    if (uses_model_slots(object.model)) {
+        if (out.empty()) out.push_back(first);
+        for (const ModelSlot& s : object.model.slots) out.push_back(material_or(scene, s.material, first, table));
+    }
     if (out.empty()) out.push_back(first);
     return out;
 }

@@ -1,6 +1,7 @@
 #include "scene3d/material_edit.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <map>
 #include <set>
 
@@ -215,7 +216,7 @@ std::vector<int> material_slots_of(const Object& o) {
             for (std::size_t i = 0; i < o.borders.size(); ++i) out.push_back(kSlotBorder + static_cast<int>(i));
             break;
         case ObjectType::Model:
-            for (std::size_t i = 0; i < o.model.materials.size(); ++i) out.push_back(kSlotModel + static_cast<int>(i));
+            for (std::size_t i = 0; i < o.model.slot_count(); ++i) out.push_back(kSlotModel + static_cast<int>(i));
             break;
         default:
             break;
@@ -252,7 +253,7 @@ int material_slot_at(const Object& o, text3d::FaceId face, std::uint32_t glyph_m
             // 塊の質感の番号 (glTF・OBJ)、無ければ面の枠 (SVG。model_material_face)
             const int index = glyph_material != text3d::kNoGlyphMaterial ? static_cast<int>(glyph_material)
                                                                         : model_material_index(face);
-            return index >= 0 && index < static_cast<int>(o.model.materials.size()) ? kSlotModel + index : -1;
+            return index >= 0 && index < static_cast<int>(o.model.slot_count()) ? kSlotModel + index : -1;
         }
         default:
             return -1;
@@ -347,6 +348,82 @@ std::vector<AssetPath> scene_textures(const Scene& scene) {
         }
     }
     return out;
+}
+
+std::string add_model_slot(Object& object, std::string material) {
+    if (object.type != ObjectType::Model) return {};
+    // 番号は今あるもの (割り当てが指すものも) の最大 + 1。変形の id (next_deformer_id) と同じ
+    int top = 0;
+    const auto see = [&](std::string_view id) {
+        int n = 0;
+        if (id.size() < 2 || id.front() != 's') return;
+        const auto r = std::from_chars(id.data() + 1, id.data() + id.size(), n);
+        if (r.ec == std::errc{} && r.ptr == id.data() + id.size()) top = std::max(top, n);
+    };
+    for (const ModelSlot& s : object.model.slots) see(s.id);
+    for (const ModelMeshSlot& m : object.model.meshes) see(m.slot);
+    object.model.slots.push_back({"s" + std::to_string(top + 1), std::move(material)});
+    return object.model.slots.back().id;
+}
+
+bool remove_model_slot(Object& object, std::string_view slot_view) {
+    const std::string slot(slot_view);  // 消す相手の中を指していることがある
+    if (std::erase_if(object.model.slots, [&](const ModelSlot& s) { return s.id == slot; }) == 0) return false;
+    std::erase_if(object.model.meshes, [&](const ModelMeshSlot& m) { return m.slot == slot; });
+    return true;
+}
+
+bool assign_mesh_slot(Object& object, std::span<const std::string> meshes, std::string_view slot_view) {
+    if (object.type != ObjectType::Model) return false;
+    const std::string slot(slot_view);
+    if (!slot.empty() && model_slot_index(object.model, slot) < 0) return false;
+    const std::set<std::string, std::less<>> names(meshes.begin(), meshes.end());
+    std::erase_if(object.model.meshes, [&](const ModelMeshSlot& m) { return names.count(m.mesh) > 0; });
+    if (slot.empty()) return true;
+    for (const std::string& name : names) object.model.meshes.push_back({name, slot});
+    return true;
+}
+
+std::string assign_mesh_material(Scene& scene, Object& object, std::span<const std::string> meshes, std::string_view material) {
+    if (object.type != ObjectType::Model || meshes.empty() || material.empty()) return {};
+    if (index_of_material(scene, material) >= scene.materials.size()) return {};
+    ModelProps& mp = object.model;
+    std::string slot;
+    for (const ModelSlot& s : mp.slots) {
+        if (s.material == material) {
+            slot = s.id;
+            break;
+        }
+    }
+    if (slot.empty()) {
+        // 選んだメッシュがみな同じスロットで、ほかのメッシュが使っていなければ、そのスロットの質感を替える
+        const std::string current(mesh_slot(object, meshes.front()));
+        const std::set<std::string, std::less<>> names(meshes.begin(), meshes.end());
+        std::size_t inside = 0, outside = 0;  // そのスロットを使う、選んだメッシュ・選んでいないメッシュの数
+        for (const ModelMeshSlot& m : mp.meshes) {
+            if (m.slot == current) ++(names.count(m.mesh) ? inside : outside);
+        }
+        const bool own = !current.empty() && inside == names.size() && outside == 0;
+        if (own) {
+            mp.slots[static_cast<std::size_t>(model_slot_index(mp, current))].material = std::string(material);
+            return current;
+        }
+        slot = add_model_slot(object, std::string(material));
+    }
+    assign_mesh_slot(object, meshes, slot);
+    return slot;
+}
+
+std::string_view mesh_slot(const Object& object, std::string_view mesh) {
+    for (const ModelMeshSlot& m : object.model.meshes) {
+        if (m.mesh == mesh && model_slot_index(object.model, m.slot) >= 0) return m.slot;
+    }
+    return {};
+}
+
+void prune_mesh_slots(Object& object, std::span<const std::string> file_meshes) {
+    const std::set<std::string_view> names(file_meshes.begin(), file_meshes.end());
+    std::erase_if(object.model.meshes, [&](const ModelMeshSlot& m) { return !names.count(m.mesh); });
 }
 
 }  // namespace scene3d

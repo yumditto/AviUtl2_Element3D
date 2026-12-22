@@ -1,0 +1,8 @@
+newmtl paint
+Kd 0.75 0.75 0.78
+Pm 0
+Pr 0.45
+newmtl joint
+Kd 0.12 0.12 0.14
+Pm 0
+Pr 0.5

@@ -17,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -51,6 +52,13 @@ struct ModelMaterial {
     std::string base_color_texture;   // 色の画像 (ファイル名、埋め込みなら "(埋め込み)")。まだ描かない
 };
 
+// 部品の中で、同じメッシュの三角形が続く範囲の始まり (次の範囲の始まりか部品の終わりまで。M1-7)
+struct MeshRun {
+    std::uint32_t first = 0;  // 三角形の番号
+    std::uint32_t mesh = 0;   // ModelFile::meshes の番号
+    bool operator==(const MeshRun&) const = default;
+};
+
 // 1 つの質感の三角形の集まり。座標はシーンの向きに直したファイルの単位
 struct ModelPart {
     std::uint32_t material = 0;
@@ -58,6 +66,7 @@ struct ModelPart {
     std::vector<Vec3> normals;           // positions と同じ数 (ファイルに無ければ読み込み時に作る)
     std::vector<text3d::Vec2> uvs;       // positions と同じ数か空
     std::vector<std::uint32_t> indices;  // 3 つで 1 枚。頂点の順はシーンの規約
+    std::vector<MeshRun> runs;           // 三角形の順。空ならメッシュの区別なし
 };
 
 // SVG の図形 1 つ (塗りか線のどちらか)。座標は SVG の px (y 下)。点は 3 次ベジェ (始点 + 3 点ずつ)
@@ -84,6 +93,8 @@ struct ModelFile {
     std::vector<std::string> notes;  // 読まなかったもの・気を付けること (エディタに出す)
     std::vector<ModelMaterial> materials;
     std::vector<ModelPart> parts;    // glTF・OBJ
+    // メッシュの名前 (重なりなし。M1-7): glTF はメッシュを持つノード、OBJ は o (無ければ g)。SVG は空
+    std::vector<std::string> meshes;
     std::vector<SvgShape> svg;       // SVG (描く順)
     text3d::Bounds bounds;           // 形の範囲 (SVG は xy の範囲で z = 0。線の太さを含む)
     std::size_t triangle_count = 0;  // parts の三角形の数
@@ -137,6 +148,16 @@ text3d::Bounds model_draw_bounds(const Object& object, const text3d::Bounds& mes
 // モデルの形を作る (オブジェクトの model の値で両面・SVG の大きさ・奥行き・ベベルを決める)。
 // 質感の番号は塊 (ExtrudedGlyph::material) と頂点の面 (model_material_face。36 個目まで) に入れる。draft: SVG を粗い形で作る (ドラッグ中)
 text3d::TextMesh build_model_mesh(const ModelFile& file, const Object& object, bool draft = false);
+// ---- メッシュと質感スロット (M1-7) ----
+// 追加したスロットの番号 (ModelProps::slots の何番目か)。無ければ -1
+int model_slot_index(const ModelProps& model, std::string_view slot);
+// 追加したスロットを使うメッシュの割り当てがあるか (あるときだけ、描く質感の後ろに追加したスロットの質感を並べる)
+bool uses_model_slots(const ModelProps& model);
+// ファイルのメッシュごとの、追加したスロットの番号 (-1 = ファイルの質感のまま)。割り当てが無ければ空
+std::vector<int> model_mesh_slots(const ModelFile& file, const ModelProps& model);
+// メッシュ (番号。重なりなし) ごとの外接直方体 (形の座標。build_model_mesh の頂点と同じ)。無いメッシュは空。形全体を 1 回だけ見る
+std::vector<std::optional<text3d::Bounds>> model_mesh_bounds(const ModelFile& file, const Object& object,
+                                                             std::span<const std::uint32_t> meshes);
 // ファイルが無い・読めないときの代わりの箱 (大きさを合わせるなら「大きさ」、でなければ 200 の立方体。
 // model_draw_scale を掛けたときにこの大きさになる)
 text3d::TextMesh build_missing_model_mesh(const Object& object);

@@ -45,7 +45,7 @@ std::string add_helix(Scene& scene);
 // 空の id は「前面と同じ」(背面は側面と同じ。frame.cpp の object_materials)
 inline constexpr int kSlotFront = 0, kSlotBevel = 1, kSlotSide = 2, kSlotBack = 3, kSlotBorder = 4;
 // 回転体 (S6-3)・スイープ (S6-4) は 0 = 表、2 = 切り口、3 = 裏 (空ならどちらも表と同じ)。
-// モデル (M1-1) は kSlotModel + i = ファイルの i 番目の質感
+// モデル (M1-1) は kSlotModel + i = ファイルの i 番目の質感。その後ろに追加した質感スロット (M1-7) が続く
 inline constexpr int kSlotModel = 64;
 static_assert(kSlotBorder + text3d::kMaxBorderLayers <= kSlotModel);
 std::string* material_slot(Object& object, int slot);

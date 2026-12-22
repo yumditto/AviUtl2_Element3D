@@ -523,6 +523,45 @@ bool list_item(const char* label, bool selected, float right_space) {
     return ImGui::Selectable(label, selected, ImGuiSelectableFlags_AllowOverlap, ImVec2(w, 0.0f));
 }
 
+bool list_item_sub(const char* label, const char* sub, bool selected) {
+    const float w = std::max(ImGui::GetContentRegionAvail().x, px(kMinArea));
+    const bool pressed = ImGui::Selectable("##row", selected, ImGuiSelectableFlags_None, ImVec2(w, 0.0f));
+    const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+    const float y = mn.y + (mx.y - mn.y - ImGui::GetTextLineHeight()) * 0.5f;
+    const float gap = px(space::s);
+    // 右の文は行の半分まで
+    const float sub_w = sub && sub[0] ? std::min(ImGui::CalcTextSize(sub).x, (mx.x - mn.x) * 0.5f) : 0.0f;
+    const float name_end = mx.x - (sub_w > 0.0f ? sub_w + gap : 0.0f);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->PushClipRect(mn, ImVec2(name_end, mx.y), true);
+    dl->AddText(ImVec2(mn.x, y), color::text, label);
+    dl->PopClipRect();
+    if (sub_w > 0.0f) {
+        dl->PushClipRect(ImVec2(mx.x - sub_w, mn.y), mx, true);
+        dl->AddText(ImVec2(mx.x - sub_w, y), color::text_weak, sub);
+        dl->PopClipRect();
+    }
+    if (mn.x + ImGui::CalcTextSize(label).x > name_end) help(label);
+    return pressed;
+}
+
+void row_list(const char* id, int count, int max_rows, const std::function<void(int)>& row) {
+    const float h = ImGui::GetTextLineHeightWithSpacing() * static_cast<float>(std::clamp(count, 1, std::max(max_rows, 1))) +
+                    ImGui::GetStyle().WindowPadding.y * 2.0f;
+    if (ImGui::BeginChild(id, ImVec2(0.0f, h), ImGuiChildFlags_Borders)) {
+        ImGuiListClipper clipper;
+        clipper.Begin(count);
+        while (clipper.Step()) {
+            for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+                ImGui::PushID(i);
+                row(i);
+                ImGui::PopID();
+            }
+        }
+    }
+    ImGui::EndChild();
+}
+
 void begin_indent() { ImGui::Indent(); }
 void end_indent() { ImGui::Unindent(); }
 

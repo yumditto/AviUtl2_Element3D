@@ -5,6 +5,7 @@
 #include <cmath>
 #include <initializer_list>
 #include <optional>
+#include <set>
 
 #include "scene3d/animation.hpp"
 #include "scene3d/hierarchy.hpp"
@@ -461,6 +462,30 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         if (const json::Value* ms = mr.get("materials")) {
             for (const json::Value& id : ms->as_array()) m.materials.push_back(id.is_string() ? id.as_string() : std::string());
         }
+        // 追加した質感スロットとメッシュの割り当て (M1-7)
+        each(mr, "slots", [&](const json::Value& sv, const std::string& sp) {
+            Reader sr(sv, sp, w);
+            ModelSlot s;
+            sr.read("id", s.id);
+            sr.read("material", s.material);
+            if (s.id.empty() || model_slot_index(m, s.id) >= 0) {
+                sr.warn(sp + ": 質感スロットの id が無いか、重なっています (読み飛ばします)");
+                return;
+            }
+            m.slots.push_back(std::move(s));
+        });
+        std::set<std::string> seen;  // 同じメッシュの 2 つめは読み飛ばす
+        each(mr, "meshes", [&](const json::Value& hv, const std::string& hp) {
+            Reader hr(hv, hp, w);
+            ModelMeshSlot h;
+            hr.read("mesh", h.mesh);
+            hr.read("slot", h.slot);
+            if (model_slot_index(m, h.slot) < 0 || !seen.insert(h.mesh).second) {
+                hr.warn(hp + ": 質感スロットが無いか、メッシュが重なっています (読み飛ばします)");
+                return;
+            }
+            m.meshes.push_back(std::move(h));
+        });
     }
     if (const json::Value* cv = r.get("camera")) {
         // カメラ (M2-1)。場所はオブジェクトの位置
@@ -1298,6 +1323,24 @@ json::Value scene_to_json(const Scene& s) {
             mv.set("depth", m.depth);
             json::Value& ids = mv.set("materials", json::Array{});
             for (const std::string& id : m.materials) ids.push(id);
+            if (!m.slots.empty()) {
+                json::Value& slots = mv.set("slots", json::Array{});
+                for (const ModelSlot& slot : m.slots) {
+                    json::Value sv;
+                    sv.set("id", slot.id);
+                    if (!slot.material.empty()) sv.set("material", slot.material);
+                    slots.push(std::move(sv));
+                }
+            }
+            if (!m.meshes.empty()) {
+                json::Value& meshes = mv.set("meshes", json::Array{});
+                for (const ModelMeshSlot& h : m.meshes) {
+                    json::Value hv;
+                    hv.set("mesh", h.mesh);
+                    hv.set("slot", h.slot);
+                    meshes.push(std::move(hv));
+                }
+            }
             v.set("model", std::move(mv));
             json::Value b;  // SVG のベベル (文字と同じ書き方)
             b.set("profile", name_of(kBevelNames, o.bevel.profile));
