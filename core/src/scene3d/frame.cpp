@@ -70,6 +70,70 @@ CameraBasis camera_basis(text3d::Vec3 eye, text3d::Vec3 target) {
     return b;
 }
 
+float grid_spacing(float distance) {
+    const float d = std::isfinite(distance) ? std::max(distance, 1.0f) : 1000.0f;
+    return std::pow(10.0f, std::floor(std::log10(d * 0.5f)));
+}
+
+std::vector<GridLine> grid_lines(float center_x, float center_z, float spacing, int count) {
+    std::vector<GridLine> out;
+    if (!(spacing > 0.0f) || !std::isfinite(spacing) || count <= 0) return out;
+    const float major = spacing * 10.0f;
+    const float cx = std::isfinite(center_x) ? std::round(center_x / major) * major : 0.0f;
+    const float cz = std::isfinite(center_z) ? std::round(center_z / major) * major : 0.0f;
+    const float half = spacing * static_cast<float>(count);
+    out.reserve(static_cast<std::size_t>(count * 2 + 1) * 2);
+    for (int k = -count; k <= count; ++k) {
+        const float fade = 1.0f - static_cast<float>(std::abs(k)) / static_cast<float>(count + 1);
+        const bool is_major = k % 10 == 0;  // cx・cz は 10 セルの倍数なので、k が 10 の倍数の線が太い線
+        // x が一定の線 (Z の向き)
+        const float x = cx + spacing * static_cast<float>(k);
+        GridLine lx;
+        lx.a = {x, 0.0f, cz - half};
+        lx.b = {x, 0.0f, cz + half};
+        lx.axis = std::abs(x) < spacing * 1e-3f ? 2 : -1;
+        lx.major = is_major;
+        lx.fade = fade;
+        out.push_back(lx);
+        // z が一定の線 (X の向き)
+        const float z = cz + spacing * static_cast<float>(k);
+        GridLine lz;
+        lz.a = {cx - half, 0.0f, z};
+        lz.b = {cx + half, 0.0f, z};
+        lz.axis = std::abs(z) < spacing * 1e-3f ? 0 : -1;
+        lz.major = is_major;
+        lz.fade = fade;
+        out.push_back(lz);
+    }
+    return out;
+}
+
+bool project_segment(const text3d::Mat4& view_proj, text3d::Vec3 a, text3d::Vec3 b, float width, float height, float near,
+                     text3d::ScreenPoint& out_a, text3d::ScreenPoint& out_b) {
+    text3d::Vec4 ca = view_proj * text3d::Vec4{a.x, a.y, a.z, 1.0f};
+    text3d::Vec4 cb = view_proj * text3d::Vec4{b.x, b.y, b.z, 1.0f};
+    const float n = std::max(near, 1e-4f);
+    if (ca.w < n && cb.w < n) return false;
+    // 近くの面より後ろの端を、面の上まで縮める (w は視点からの奥行き)
+    const auto cut = [n](text3d::Vec4& back, const text3d::Vec4& front) {
+        const float t = (n - back.w) / (front.w - back.w);
+        back = {back.x + (front.x - back.x) * t, back.y + (front.y - back.y) * t, back.z + (front.z - back.z) * t, n};
+    };
+    if (ca.w < n) cut(ca, cb);
+    if (cb.w < n) cut(cb, ca);
+    const auto to_screen = [&](const text3d::Vec4& c) {
+        text3d::ScreenPoint p;
+        p.visible = true;
+        p.x = (c.x / c.w * 0.5f + 0.5f) * width;
+        p.y = (0.5f - c.y / c.w * 0.5f) * height;
+        p.depth = c.z / c.w;
+        return p;
+    };
+    out_a = to_screen(ca);
+    out_b = to_screen(cb);
+    return true;
+}
+
 OrbitAngles orbit_angles(text3d::Vec3 target, text3d::Vec3 eye) {
     constexpr float kDeg = 180.0f / 3.14159265358979f;
     const text3d::Vec3 d = eye - target;

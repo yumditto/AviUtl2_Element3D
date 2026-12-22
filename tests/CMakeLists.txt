@@ -67,6 +67,7 @@ add_executable(scene3d_core_tests
   scene3d/test_host_camera.cpp
   scene3d/test_camera_frame.cpp
   scene3d/test_camera_aim.cpp
+  scene3d/test_view_grid.cpp
   scene3d/test_scene_io.cpp
   scene3d/test_shape.cpp
   scene3d/test_shape_worker.cpp

@@ -255,6 +255,7 @@ struct Editor {
     SnapResult gizmo_hit;        // 吸い付いた所 (視点に印を出す)
     // スナップ・吸着 (エディタだけの設定。このセッションの間だけ覚える)
     bool snap_grid = false;     // スナップ (Ctrl で一時的に逆)
+    bool show_grid = true;      // 視点の床のグリッド (12/22。視点の右クリックでオン・オフ。エディタを開いている間だけ覚える)
     bool snap_objects = false;  // 吸着
     GizmoSnap snap_steps;       // 刻み
     // 整列
@@ -6151,6 +6152,9 @@ void view_camera_items() {
         g.view_render = true;
         g.view_dirty = true;
     }
+    if (ui::command_check("グリッド", g.show_grid, "床 (y = 0 の面) のグリッドと X・Z の軸を視点に重ねて出します (描画には出ません)")) {
+        g.show_grid = !g.show_grid;
+    }
     ui::menu_separator();
 }
 
@@ -6276,6 +6280,27 @@ void handle_view_mouse(ImVec2 size) {
     }
 }
 
+// 視点の床のグリッド (12/22): y = 0 の面の線を視点に重ねる (物の手前にも出る。描画には出ない)。
+// セルの幅は視点から注視点までの距離に合わせ、真ん中は注視点の下に寄せる。X・Z の軸は軸の色
+void draw_view_grid(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
+    if (!g.show_grid) return;
+    const FrameCamera cam = view_camera(size);
+    const float distance = text3d::length(cam.target - cam.eye);
+    const float line = ui::px(ui::kLine);
+    const auto faded = [](ImU32 col, float k) {
+        const auto a = static_cast<std::uint32_t>(static_cast<float>((col >> IM_COL32_A_SHIFT) & 0xFFu) * std::clamp(k, 0.0f, 1.0f));
+        return (col & ~IM_COL32_A_MASK) | (a << IM_COL32_A_SHIFT);
+    };
+    for (const GridLine& l : grid_lines(cam.target.x, cam.target.z, grid_spacing(distance), 20)) {
+        text3d::ScreenPoint a, b;
+        if (!project_segment(cam.view_proj, l.a, l.b, size.x, size.y, cam.near_z, a, b)) continue;
+        ImU32 col = l.major ? ui::color::grid_major : ui::color::grid;
+        if (l.axis == 0) col = (ui::color::axis_x & ~IM_COL32_A_MASK) | (ui::color::grid_axis_alpha << IM_COL32_A_SHIFT);
+        if (l.axis == 2) col = (ui::color::axis_z & ~IM_COL32_A_MASK) | (ui::color::grid_axis_alpha << IM_COL32_A_SHIFT);
+        dl->AddLine(ImVec2(pos.x + a.x, pos.y + a.y), ImVec2(pos.x + b.x, pos.y + b.y), faded(col, l.axis >= 0 ? 1.0f : l.fade), line);
+    }
+}
+
 void draw_view() {
     draw_view_tools();
     const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -6298,6 +6323,9 @@ void draw_view() {
         dl->AddImage(ImTextureRef(static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(g.view_srv.Get()))), pos,
                      ImVec2(pos.x + size.x, pos.y + size.y));
     }
+    dl->PushClipRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), true);
+    draw_view_grid(dl, pos, size);
+    dl->PopClipRect();
     draw_selection_box(dl, pos, size);
     dl->PushClipRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), true);
     draw_light_marks(dl, pos, size);

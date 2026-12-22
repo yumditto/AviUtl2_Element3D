@@ -49,6 +49,21 @@ struct CameraBasis {
 };
 CameraBasis camera_basis(text3d::Vec3 eye, text3d::Vec3 target);
 
+// 視点のグリッド (12/22): 床 (y = 0 の XZ 面) の線。エディタの視点に重ねて描く (描画には出ない)
+struct GridLine {
+    text3d::Vec3 a, b;
+    int axis = -1;       // 0: X 軸 (z = 0 の線)・2: Z 軸 (x = 0 の線)・-1: ほかの線
+    bool major = false;  // 10 本ごとの太い線
+    float fade = 1.0f;   // 端ほど薄く (1: 真ん中 〜 0: 端)
+};
+// 視点から注視点までの距離 distance に合うセルの幅 (10 の累乗。1000 なら 100)
+float grid_spacing(float distance);
+// (center_x, center_z) のまわりに、幅 spacing のセルを片側 count 本ずつ。center は 10 セルの倍数に寄せる (動かしても線が揺れない)
+std::vector<GridLine> grid_lines(float center_x, float center_z, float spacing, int count);
+// 3D の線分 a-b を画面 (幅 width・高さ height) に写す。視点の近くの面 (near) より後ろは切る。全部後ろなら false
+bool project_segment(const text3d::Mat4& view_proj, text3d::Vec3 a, text3d::Vec3 b, float width, float height, float near,
+                     text3d::ScreenPoint& out_a, text3d::ScreenPoint& out_b);
+
 // 注視点のまわりの角度 (text3d::orbit_eye の逆)。orbit_eye(target, yaw, pitch, distance) == eye
 struct OrbitAngles {
     float yaw_deg = 0.0f;
