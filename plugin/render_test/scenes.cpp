@@ -1048,7 +1048,6 @@ TestScene helix() {
 //     床は繰り返しの多い画像 (遠くは縮小版でぼける)
 TestScene materials_textures() {
     Scene s = make_default_stage(base_settings());
-    add_dialog_text(s);
     const auto mat = [&s](const Object& o) -> Material& {
         for (Material& m : s.materials) {
             if (m.id == o.materials.front) return m;
@@ -1136,15 +1135,19 @@ TestScene materials_textures() {
         Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 230.0f, 300.0f}, MaterialPreset::WhitePlastic);
         floor.shape.size = {2600.0f, 1400.0f, 0.0f};
         floor.transform.rotation = {90.0f, 0.0f, 0.0f};
-        TextureSlot& t = put(mat(floor), TextureKind::BaseColor, "tex_color.png");
+        Material& m = mat(floor);
+        m.base_color = {0.25f, 0.25f, 0.25f};
+        TextureSlot& t = put(m, TextureKind::BaseColor, "tex_color.png");
         t.scale_x = 13.0f;
         t.scale_y = 7.0f;
-        t.strength = 0.4f;
+        t.strength = 0.6f;
     }
     light(s, LightType::Directional, {-300.0f, -800.0f, -500.0f}, {0.0f, 150.0f, 100.0f});
     light(s, LightType::Ambient, {0.0f, -400.0f, 0.0f}, {}).light.intensity = 0.3f;
     set_camera(s, {0.0f, -250.0f, -1150.0f}, {0.0f, 0.0f, 0.0f});
-    // 文字: 0.5 秒目は 2 文字目がフェードの途中 (半透明の文字も面ごとに画像を読む)
+    // 文字: 0.5 秒目は 2 文字目がフェードの途中 (半透明の文字も面ごとに画像を読む)。
+    // フェード中の文字は一覧の順に描くので、床が透けて見えるように最後に足す
+    add_dialog_text(s);
     TextAnimator type = make_text_animator(TextAnimKind::Typewriter, "textanim1");
     type.start = 0.0f;
     type.type_speed = 3.0f;

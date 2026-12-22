@@ -388,6 +388,27 @@ int run() {
         }
         r.stable = identical(first, second);
 
+        // 質感の画像 (M1-5) の重さ: 同じシーンを画像あり / なしで描いた時間 (3 回の一番速いもの。WARP なので CPU の時間)
+        if (std::any_of(t.scene.materials.begin(), t.scene.materials.end(),
+                        [](const scene3d::Material& m) { return scene3d::has_textures(m); })) {
+            scene3d::Scene plain = t.scene;
+            for (scene3d::Material& m : plain.materials) m.textures = {};
+            double best[2] = {1e9, 1e9};
+            for (int k = 0; k < 6; ++k) {
+                in.scene = k % 2 == 0 ? &t.scene : &plain;
+                Image scratch;
+                std::string error;
+                scene3d::plugin::SceneRenderReport report;
+                const auto t0 = std::chrono::steady_clock::now();
+                if (!renderer.render(target.Get(), in, report) || !read_back(device.Get(), target.Get(), scratch, error)) break;
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                best[k % 2] = std::min(best[k % 2], ms);
+            }
+            char buf[96];
+            std::snprintf(buf, sizeof(buf), "画像あり %.0f ms / なし %.0f ms ", best[0], best[1]);
+            r.note += buf;
+        }
+
         std::wstring werror;
         const fs::path actual_path = opt.out / (scene3d::plugin::from_utf8(t.name) + L".png");
         if (!scene3d::render_test::write_png(actual_path.wstring(), first, werror)) {
