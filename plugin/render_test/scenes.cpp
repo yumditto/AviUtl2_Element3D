@@ -854,7 +854,7 @@ TestScene cuts() {
 }
 
 // 19. 注視点を向けないカメラ (M2-1c): 「注視点を向ける」をオフにして、回転のキーで向きを変える。
-//     0.5 秒の絵 (回転は 0 秒 (0, 0, 0) → 1 秒 (-20, 50, 0) の間)。左の箱・真ん中の球・右の円柱のうち右寄りを見上げる
+//     0.5 秒の絵 (回転は 0 秒 (0, 0, 0) → 1 秒 (-20, 50, 0) の間)。右下 (Y は下が正) を向くので、箱・球・円柱は画面の上・左寄りに写る
 TestScene camera_free() {
     Scene s = make_default_stage(base_settings());
     Object& box = shape(s, BasicShapeKind::Box, {-300.0f, 0.0f, 0.0f}, MaterialPreset::RedMetal);
@@ -871,7 +871,7 @@ TestScene camera_free() {
     const float r1[3] = {-20.0f, 50.0f, 0.0f};
     set_key(s, target, 0.0, r0, 1e-6);
     set_key(s, target, 1.0, r1, 1e-6);
-    return make("camera_free", "注視点を向けないカメラ: 回転のキーで向きを変える (0.5 秒。右上を見る)", frame_of(s, 0.5, nullptr));
+    return make("camera_free", "注視点を向けないカメラ: 回転のキーで向きを変える (0.5 秒。右下を向き、物は上・左寄り)", frame_of(s, 0.5, nullptr));
 }
 
 }  // namespace
