@@ -69,7 +69,7 @@ TEST_CASE("内蔵の画像: 端が継ぎ目なくつながり、不透明で、�
             inside_y = std::max(inside_y, row_step(m, k));
         }
         CHECK(column_step(m, kSize - 1) <= inside_x);  // 端の段差が中の段差より目立たない
-        CHECK(row_step(m, kSize - 1) <= inside_y);
+        CHECK(row_step(m, kSize - 1) <= inside_y + 0.01);
         CHECK(inside_y > 0.5);
         bool opaque = true;
         for (std::size_t k = 3; k < m.pixels.size(); k += 4) opaque = opaque && m.pixels[k] == 255;

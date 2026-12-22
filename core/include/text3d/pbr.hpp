@@ -47,6 +47,8 @@ struct PbrMaterial {
     bool alpha_image = false;    // 不透明度が画素ごとに変わる (基本色・不透明度の画像がある切り抜き・半透明)
     // ---- 透過 (M1-6) ----
     float thickness = 0.0f;  // 厚み (px)。中を通る光が基本色に染まる深さ (volume_absorption)。0 なら 3Dtext と同じ
+    // ---- フレネルの発光 (M1-8) ----
+    float emission_edge = 0.0f;  // 発光が見る角度で強くなる割合 (0 = どこも同じ、1 = 輪郭だけ光る。edge_emission)
 };
 
 // 薄膜干渉の反射の色 (cos_i = 法線と視線の cos)。膜 (屈折率 kFilmIor) の表と、下の面 (振幅反射率 kFilmBaseAmplitude) で
@@ -110,6 +112,11 @@ inline float surface_coverage(const PbrMaterial& m, Vec3 n, Vec3 v) {
     return transmission_terms(m, n, v).coverage * material_alpha(m);
 }
 
+// 発光に掛ける割合 (M1-8。ホログラムなど、輪郭だけが光る見た目)。n_dot_v = 法線と視線の cos。
+// 正面を向いた面ほど (1 - n_dot_v)^kEdgePower で暗くし、emission_edge で効き具合を決める
+inline constexpr float kEdgePower = 2.0f;
+float edge_emission(const PbrMaterial& m, float n_dot_v);
+
 // 質感のプリセット。値は代表的な実測値 (金属の F0) をもとにした目安
 enum class MaterialPreset : std::uint8_t {
     Gold = 0,
@@ -134,6 +141,7 @@ enum class MaterialPreset : std::uint8_t {
     Wood,
     Concrete,
     Emissive,     // 自分で光る (ネオン)
+    Hologram,     // ホログラム (半透明の走査線 + 輪郭の光)
     Count,
 };
 constexpr int kMaterialPresetCount = static_cast<int>(MaterialPreset::Count);

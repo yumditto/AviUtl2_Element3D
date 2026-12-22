@@ -75,6 +75,7 @@
 | pbr.hpp・pbr.cpp・lighting.cpp・scene.hlsl・d3d_renderer | 質感の厚み (M1-6): `PbrMaterial::thickness` (既定 0 なら 3Dtext と同じ) と `volume_absorption` を足し、`transmission_terms` が環境に掛ける色 (`env_color`) も返す |
 | refraction.hpp・refraction.cpp (新規)・pbr.hpp・pbr.cpp・lighting.cpp・material_draw・scene.hlsl・d3d_renderer | 後ろの物の屈折 (M1-6)。`transmission_terms` に「屈折した先に物がある割合」を足した (既定 0 なら前と同じ)。厚み 0 の質感は前と同じ描き方 |
 | builtin_image.hpp・builtin_image.cpp (新規)・pbr.hpp・pbr.cpp | 内蔵のプリセット (M1-8): `MaterialPreset` の後ろにアルミ〜発光を足した (前の番号は同じ)。木目・コンクリートの画像を計算で作る |
+| pbr.hpp・pbr.cpp・lighting.cpp・scene.hlsl・d3d_renderer | フレネルの発光 (M1-8): `PbrMaterial::emission_edge` (既定 0 なら 3Dtext と同じ) と `edge_emission` |
 | environment.hpp・environment.cpp・scene.hlsl・d3d_renderer | 小さな鏡面のちらつき対策 (M1-6 の後)。鏡の環境を 1 画素が映す範囲でならして読む (`EnvMips::mirror_mips`・`EnvFootprint`・`equirect_gradient`)。鏡の段は別のテクスチャ (t3・s11) にした。粗さ 0.2 未満の映り込みは 3Dtext と少し違う絵になる |
 | image_decode・image_shrink (新規)・environment.hpp・environment.cpp・image_mips・image_file・env_loader・texture_cache | EXR・TGA・16 ビットの画像 (M1-5b)。`parse_radiance_hdr` に縮めながら読む `shrink_width` を足した (既定の 0 なら 3Dtext と同じ) |
 | lighting.hpp・lighting.cpp・scene.hlsl・d3d_renderer | 複数ライト (S4-5)。`LightingParams::lights` (DirectLight: 拡散・ハイライトの向き・光・ハイライトの補正) と `ambient` を足した。GPU はキーライトの代わりにライトの配列 (`FrameParams::lights`、最大 8) と環境光。ライト 1 つの計算は core `scene3d::sample_light` を scene.hlsl に写したもの |

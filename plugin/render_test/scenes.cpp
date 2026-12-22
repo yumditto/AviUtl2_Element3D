@@ -1555,6 +1555,47 @@ TestScene materials_presets() {
                 frame_of(s, 0.0, nullptr));
 }
 
+// 34. ホログラム (M1-8): 半透明の走査線と輪郭の発光。上の段 = フレネル 0 / 50 / 100% の発光の球 (不透明) と、走査線をずらしたホログラムの球。
+//     下の段 = ホログラムの星の押し出し・箱・円環 (後ろの金の棒が透ける)
+TestScene materials_hologram() {
+    Scene s = make_default_stage(base_settings());
+    s.effects.bloom.intensity = 0.4f;
+    const auto mat = [&s](const Object& o) -> Material& {
+        for (Material& m : s.materials) {
+            if (m.id == o.materials.front) return m;
+        }
+        throw std::runtime_error("見た目のテスト: 質感が無い");
+    };
+    for (int i = 0; i < 4; ++i) {
+        const float x = -420.0f + 280.0f * static_cast<float>(i);
+        Object& o = shape(s, BasicShapeKind::Sphere, {x, -150.0f, 0.0f}, i < 3 ? MaterialPreset::Emissive : MaterialPreset::Hologram);
+        o.shape.size = {210.0f, 210.0f, 210.0f};
+        if (i < 3) {
+            mat(o).emission_edge = 0.5f * static_cast<float>(i);
+        } else {
+            mat(o).texture(TextureKind::Opacity).offset_y = 0.25f;
+            mat(o).emission = {1.0f, 0.15f, 0.6f};
+        }
+    }
+    shape(s, BasicShapeKind::Box, {0.0f, 150.0f, 180.0f}, MaterialPreset::Gold).shape.size = {1250.0f, 40.0f, 40.0f};
+    Object& star = object(s, add_extrude(s, ProfileKind::Star));
+    star.transform.position = {-380.0f, 150.0f, 0.0f};
+    star.transform.rotation = {-12.0f, 24.0f, 0.0f};
+    star.extrude.size = {280.0f, 280.0f, 70.0f};
+    star.bevel.width = 16.0f;
+    star.bevel.depth = 16.0f;
+    set_slot_material(s, star, kSlotFront, MaterialPreset::Hologram, {1.0f, 1.0f, 1.0f});
+    Object& box = shape(s, BasicShapeKind::Box, {0.0f, 150.0f, 0.0f}, MaterialPreset::Hologram);
+    box.shape.size = {180.0f, 180.0f, 180.0f};
+    box.shape.roundness = 8.0f;
+    box.transform.rotation = {-20.0f, 32.0f, 0.0f};
+    Object& ring = shape(s, BasicShapeKind::Torus, {380.0f, 150.0f, 0.0f}, MaterialPreset::Hologram);
+    ring.shape.size = {260.0f, 260.0f, 70.0f};
+    ring.transform.rotation = {-30.0f, 20.0f, 0.0f};
+    return make("materials_hologram", "ホログラム (M1-8): フレネル 0 / 50 / 100% の発光・走査線をずらした球・星・箱・円環 (後ろの棒が透ける)",
+                frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -1592,6 +1633,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(small_mirrors());
     v.push_back(model_meshes(assets_dir));
     v.push_back(materials_presets());
+    v.push_back(materials_hologram());
     return v;
 }
 

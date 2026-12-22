@@ -18,7 +18,7 @@ struct Material {
     float transmission; float ior;     float dispersion; float see_through;
     // M1-2: 出力のαの倍率 (core の material_alpha。不透明 1、半透明は不透明度)・スペキュラー (非金属の F0 の倍率)・屈折の強さ
     float opacity;      float specular; float refraction; uint projection;  // projection: 画像の貼り方 (0 UV, 1 平面, 2 三面投影。M1-4)
-    float thickness;    float3 mat_pad;  // 厚み (px。core の volume_absorption。M1-6)
+    float thickness;    float emission_edge; float2 mat_pad;  // 厚み (px。core の volume_absorption。M1-6)・フレネルの発光 (M1-8)
 };
 
 // 傷や模様 (core の SurfacePattern)。type 0 ならなし。scale は文字の座標の px、angle は度
@@ -1069,7 +1069,9 @@ float4 psmain(VSOut i) : SV_Target {
         color += seen * tt.rgb;
     }
     color *= groove_occ;  // 側面の溝の奥 (光だけ暗くする)
-    color += m.emission;  // 発光
+    // 発光 (core の edge_emission: 輪郭ほど強くする割合。0 ならどこも同じ)
+    float edge = 1.0 - saturate(n_dot_v);
+    color += m.emission * (1.0 + m.emission_edge * (edge * edge - 1.0));
     color += shine_light(i.opos, slot);  // シャイン
     // 乗算済み: 透けて見える分は色を足していないので、αだけ下げる。半透明の質感は不透明度を色とαに掛ける (M1-2)
     float shown = alpha * m.opacity;

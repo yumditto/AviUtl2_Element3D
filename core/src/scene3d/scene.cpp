@@ -216,6 +216,7 @@ text3d::PbrMaterial resolve_material(const Material& m) {
     p.specular = m.specular;
     p.refraction = m.refraction;
     p.thickness = m.thickness;  // M1-6
+    p.emission_edge = m.emission_edge;  // M1-8
     p.alpha_mode = m.alpha_mode;
     p.alpha_cutoff = m.alpha_cutoff;
     p.double_sided = m.double_sided;

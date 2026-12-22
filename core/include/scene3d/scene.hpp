@@ -131,6 +131,7 @@ struct Material {
     // 発光
     Vec3 emission{0.0f, 0.0f, 0.0f};  // 発光色 (リニア。版 4 の emission と同じ意味・同じキー)
     float emission_strength = 1.0f;   // 発光の強さ (発光色に掛ける)
+    float emission_edge = 0.0f;       // フレネル: 発光が輪郭ほど強くなる割合 (0 = どこも同じ、1 = 輪郭だけ。M1-8)
     // その他
     AlphaMode alpha_mode = AlphaMode::Opaque;
     float alpha_cutoff = 0.5f;  // 切り抜きのしきい値
