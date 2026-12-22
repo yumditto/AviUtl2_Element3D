@@ -109,7 +109,7 @@ text3d::Mat4 world_matrix(const Scene& scene, const Object& object, const SceneI
 bool is_visible(const Scene& scene, const Object& object, const SceneIds* ids) {
     const Object* cur = &object;
     for (int depth = 0; depth < kMaxParentDepth && cur; ++depth) {
-        if (!cur->visible) return false;
+        if (!cur->visible || !cur->in_range) return false;
         if (cur->parent.empty()) return true;
         cur = find_object(scene, cur->parent, ids);
     }

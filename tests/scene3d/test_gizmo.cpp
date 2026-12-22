@@ -271,3 +271,18 @@ TEST_CASE("ギズモ: 複数選んでいるときは、ほかのオブジェク�
     CHECK(o3.scale.x == doctest::Approx(3.0f));
     CHECK(o3.position.x == doctest::Approx(300.0f));
 }
+
+TEST_CASE("ギズモ: 視点のすぐ近く (近くの面より手前) の原点は出さない (再生中の点滅を防ぐ。12/22)") {
+    Scene s = one_box();
+    const FrameCamera cam = make_frame_camera(active_camera(s), kW, kH, kH);
+    Object& o = s.objects[0];
+    // 視点の 0.5 手前 (近くの面 1 より手前): 出さない
+    o.transform.position = {0.0f, 0.0f, -999.5f};
+    CHECK_FALSE(make_gizmo(s, o, GizmoMode::Move, cam, kW, kH, 80.0f).visible);
+    // 視点のほぼ真横で少しだけ前: 出さない
+    o.transform.position = {3.0f, 0.0f, -999.8f};
+    CHECK_FALSE(make_gizmo(s, o, GizmoMode::Rotate, cam, kW, kH, 80.0f).visible);
+    // 10 前なら出す
+    o.transform.position = {0.0f, 0.0f, -990.0f};
+    CHECK(make_gizmo(s, o, GizmoMode::Move, cam, kW, kH, 80.0f).visible);
+}

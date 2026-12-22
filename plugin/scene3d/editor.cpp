@@ -227,6 +227,7 @@ struct Editor {
     std::unordered_set<std::string> timeline_closed;  // タイムラインで閉じている持ち主の行 (M2-4。このセッションの間だけ)
     bool outliner_focused = false;  // 一覧にキーボードが向いている (Delete で消す)
     bool view_focused = false;      // 視点にキーボードが向いている
+    bool timeline_focused = false;  // タイムラインにキーボードが向いている (Alt+[ / ] を受ける)
     BasicShapeKind tool_shape = BasicShapeKind::Box;  // 一覧の上の図形のアイコンで追加する図形 (右クリックで選ぶ)
     LightType tool_light = LightType::Point;          // 一覧の上のライトのアイコンで追加するライト (右クリックで選ぶ)
     ProfileKind tool_profile = ProfileKind::Star;     // 一覧の上の押し出しのアイコンで追加する形 (右クリックで選ぶ)
@@ -1794,6 +1795,59 @@ std::vector<std::string> picked_unlocked(bool* locked = nullptr) {
     return ids;
 }
 
+// 出す範囲 (M2-5): 選んだオブジェクトの始め (start) / 終わりを今の時間に (AE の Alt+[ / Alt+])
+void trim_picked(bool start) {
+    const double t = snap_time(g.time);
+    bool changed = false, blocked = false;
+    for (const std::string& id : picked_unlocked()) {
+        Object* o = id == kTextObjectId ? nullptr : eval_object(id);  // 3Dテキストの範囲は本体のオブジェクトの長さ
+        if (!o) continue;
+        if (start) {
+            if (o->time_out >= 0.0f && t >= static_cast<double>(o->time_out) - 1e-6) {
+                blocked = true;
+                continue;
+            }
+            const std::vector<std::string> one{id};
+            move_edge_keys(g.scene, one, static_cast<double>(o->time_in), t, key_tolerance());  // 端のキーもついていく
+            o->time_in = static_cast<float>(t);
+        } else {
+            if (t <= static_cast<double>(o->time_in) + 1e-6) {
+                blocked = true;
+                continue;
+            }
+            if (o->time_out >= 0.0f) {
+                const std::vector<std::string> one{id};
+                move_edge_keys(g.scene, one, static_cast<double>(o->time_out), t, key_tolerance());
+            }
+            o->time_out = static_cast<float>(t);
+        }
+        changed = true;
+    }
+    if (changed) track(true);
+    if (blocked) g.status = L"始めは終わりより前、終わりは始めより後にだけ置けます";
+}
+
+// 選んだオブジェクトを今の時間で 2 つに分ける (AE の Ctrl+Shift+D)。ロック中・3Dテキストは分けない
+void split_later() {
+    std::vector<std::string> ids = topmost(g.scene, picked_unlocked());
+    std::erase(ids, std::string(kTextObjectId));
+    if (ids.empty()) return;
+    const double t = snap_time(g.time);
+    later([ids, t] {
+        std::vector<std::string> added;
+        for (const std::string& id : ids) {
+            std::string a = split_object(g.scene, id, t);
+            if (!a.empty()) added.push_back(std::move(a));
+        }
+        if (added.empty()) {
+            g.status = L"今の時間が出す範囲の中 (端を除く) にあるオブジェクトだけ分けられます";
+            return;
+        }
+        select_added(added);
+        structure_changed();
+    });
+}
+
 // ids (ドラッグで運んだもの・選んでいるもの) の親を parent にする。見た目の場所は変えない
 void set_parent_later(std::vector<std::string> ids, std::string parent) {
     later([ids = std::move(ids), parent = std::move(parent)] {
@@ -1977,6 +2031,41 @@ void object_menu() {
                     has_parent)) {
         set_parent_later(free, "");
     }
+    if (ui::command("削除", "Delete", free.empty() ? "ロック中は削除できません" : "グループは中身も削除します", !free.empty())) {
+        delete_later();
+    }
+}
+
+// タイムラインのオブジェクトの行 (範囲のバー) の右クリックのメニュー (12/22 ゆむさん: カットはタイムラインで操作する)。
+// カット (始め・終わりを今の時間に・分割)、専用の窓 (パス・断面・レール) を開く、削除
+void timeline_object_menu(const Object& o) {
+    const std::vector<std::string> free = picked_unlocked();
+    const char* locked_why = "ロック中は変更できません";
+    if (ui::command("始めを今の時間に", "Alt+[", free.empty() ? locked_why : "今の時間から出します (前を切る。始めのキーもついていく)",
+                    !free.empty())) {
+        trim_picked(true);
+    }
+    if (ui::command("終わりを今の時間に", "Alt+]", free.empty() ? locked_why : "今の時間の前まで出します (後ろを切る。終わりのキーもついていく)",
+                    !free.empty())) {
+        trim_picked(false);
+    }
+    if (ui::command("今の時間で分割", "Ctrl+Shift+D",
+                    free.empty() ? locked_why : "今の時間で前と後ろの 2 つに分けます (名前・キーは同じ。3Dテキストは分けません)",
+                    !free.empty())) {
+        split_later();
+    }
+    // 専用の窓 (パスの窓)
+    const bool path_extrude = o.type == ObjectType::Extrude && o.extrude.kind == ProfileKind::Path;
+    if (path_extrude || o.type == ObjectType::Revolve || o.type == ObjectType::Sweep) ui::menu_separator();
+    if (path_extrude && ui::command("パスを編集", nullptr, "パスの窓を開きます")) open_path_editor(o.id);
+    if (o.type == ObjectType::Revolve && ui::command("断面を編集", nullptr, "パスの窓を開きます")) open_path_editor(o.id);
+    if (o.type == ObjectType::Sweep) {
+        if (ui::command("レールを編集", nullptr, "パスの窓でレールを開きます")) open_path_editor(o.id, 0);
+        if (o.sweep.section_kind == SweepSectionKind::Path && ui::command("断面を編集", nullptr, "パスの窓で断面を開きます")) {
+            open_path_editor(o.id, 1);
+        }
+    }
+    ui::menu_separator();
     if (ui::command("削除", "Delete", free.empty() ? "ロック中は削除できません" : "グループは中身も削除します", !free.empty())) {
         delete_later();
     }
@@ -4562,6 +4651,40 @@ void draw_model_sections(Object& o) {
     draw_model_material_sections(o, shape.get());
 }
 
+// 出す範囲 (M2-5。AE のイン・アウト)。キーは打てない (タイムラインのバーの端でも変えられる)
+void draw_range_rows(Object& o) {
+    const float frame = static_cast<float>(1.0 / edit_fps());
+    float in = o.time_in;
+    const float in_max = o.time_out >= 0.0f ? std::max(o.time_out - frame, 0.0f) : 100000.0f;
+    const std::vector<std::string> one{o.id};
+    if (num("始め", "この時間から出します (AE のイン点)。Alt+[ で今の時間に。始めにあるキーもついていきます", &in,
+            {0.01f, 0.0f, in_max, "%.2f", "秒"}, 0.0f)) {
+        const float v = std::clamp(in, 0.0f, in_max);
+        move_edge_keys(g.scene, one, static_cast<double>(o.time_in), static_cast<double>(v), key_tolerance());
+        o.time_in = v;
+    }
+    bool has_out = o.time_out >= 0.0f;
+    ui::prop_row("終わり", "この時間の前まで出します (AE のアウト点)。オフなら最後まで。Alt+] で今の時間に。終わりにあるキーもついていきます");
+    ImGui::PushID("time_out");
+    const ui::Edit on = ui::check("##on", &has_out);
+    if (on.changed) {
+        o.time_out = has_out ? std::max(static_cast<float>(snap_time(g.time)), o.time_in + frame) : -1.0f;
+    }
+    track(on);
+    if (has_out) {
+        ImGui::SameLine();
+        float out = o.time_out;
+        const ui::Edit e = ui::drag_number("##v", &out, {0.01f, o.time_in + frame, 100000.0f, "%.2f", "秒"}, o.time_in + frame);
+        if (e.changed) {
+            const float v = std::max(out, o.time_in + frame);
+            move_edge_keys(g.scene, one, static_cast<double>(o.time_out), static_cast<double>(v), key_tolerance());
+            o.time_out = v;
+        }
+        track(e);
+    }
+    ImGui::PopID();
+}
+
 // 一覧で選んだオブジェクト (ダイアログの文字のほか)
 void draw_object_inspector() {
     Object* o = eval_object(g.sel_id);
@@ -4580,6 +4703,9 @@ void draw_object_inspector() {
         check("ロック", is_group(*o) ? "中身ごとエディタで変更できなくします (見た目は変わりません)"
                                      : "エディタで変更できなくします (見た目は変わりません)",
               &o->locked);
+        ui::begin_disabled(locked);
+        draw_range_rows(*o);
+        ui::end_disabled();
     }
     if (o->locked) {
         ui::note("ロック中 (「ロック」を外すと変更できます)");
@@ -5537,6 +5663,8 @@ GizmoTarget gizmo_target_of(const std::string& id) {
     }
     const Object* o = eval_object(id);
     if (!o || is_locked(g.eval, *o) || !is_visible(g.eval, *o)) return {};
+    // 描画カメラで見ているときの、そのカメラ自身: 視点そのものなのでギズモは出さない (再生中に点滅していた)
+    if (o->type == ObjectType::Camera && viewing_render_camera() && o == active_camera_object(g.eval)) return {};
     return {&g.eval, o, false};
 }
 
@@ -6369,6 +6497,82 @@ void select_timeline_group(const TimelineGroup& gr) {
     g.picked.clear();
 }
 
+// オブジェクトの行の出す範囲のバー (M2-5。AE のレイヤーのバー)。端をドラッグで始め・終わりを変える (フレームに合わせる)
+template <class XOf, class TOf>
+void timeline_range_bar(Object& o, ImVec2 row, float row_h, float area_x0, float area_w, bool picked, const XOf& x_of,
+                        const TOf& t_of) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const bool has_out = o.time_out >= 0.0f;
+    const float x0 = std::max(x_of(static_cast<double>(o.time_in)), area_x0);
+    const float x1 = has_out ? std::min(x_of(static_cast<double>(o.time_out)), area_x0 + area_w) : area_x0 + area_w;
+    dl->AddRectFilled(ImVec2(x0, row.y + row_h * 0.2f), ImVec2(std::max(x1, x0 + 1.0f), row.y + row_h * 0.8f),
+                      picked ? ui::color::frame_hover : ui::color::frame, ui::px(ui::kRadiusFrame));
+    const float hw = ui::px(ui::kTimelineRangeHandle);
+    // バー: 左クリックで選ぶ・右クリックでメニュー (12/22)。端の持ち手と、同じ行の閉じた ◆ に重なりを譲る
+    {
+        const std::string id = o.id;
+        const float bx0 = x0 + hw * 0.5f, bx1 = std::max(x1 - hw * 0.5f, bx0 + 1.0f);
+        ImGui::SetCursorScreenPos(ImVec2(bx0, row.y + row_h * 0.2f));
+        ImGui::InvisibleButton("##bar", ImVec2(bx1 - bx0, row_h * 0.6f),
+                               ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_AllowOverlap);
+        ImGui::SetItemTooltip("押して選ぶ・右クリックでカットなどのメニュー");
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) select_object(id);
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+            if (!is_picked(id)) select_object(id);
+            ui::open_menu("##bar_menu");
+        }
+        if (ui::begin_menu("##bar_menu")) {
+            if (const Object* mo = find_object(g.eval, id)) timeline_object_menu(*mo);
+            ui::end_menu();
+        }
+    }
+    if (is_locked(g.eval, o)) return;
+    const double frame = 1.0 / edit_fps();
+    for (int end = 0; end < 2; ++end) {
+        const float x = end == 0 ? x0 : x1;
+        ImGui::SetCursorScreenPos(ImVec2(x - hw * 0.5f, row.y));
+        ImGui::InvisibleButton(end == 0 ? "##in" : "##out", ImVec2(hw, row_h));
+        const bool hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
+        if (hot) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+            dl->AddLine(ImVec2(x, row.y + row_h * 0.1f), ImVec2(x, row.y + row_h * 0.9f), ui::color::accent, ui::px(ui::kLineBold));
+        }
+        ImGui::SetItemTooltip(end == 0 ? "始め %.2f 秒 (ドラッグで変える・Alt+[ で今の時間に。始めのキーもついていく)"
+                                       : (has_out ? "終わり %.2f 秒 (ドラッグで変える・Alt+] で今の時間に。終わりのキーもついていく)"
+                                                  : "終わりなし (ドラッグで終わりを決める・Alt+] で今の時間に)"),
+                              end == 0 ? static_cast<double>(o.time_in) : static_cast<double>(o.time_out));
+        if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f)) {
+            const double t = snap_time(t_of(ImGui::GetIO().MousePos.x));
+            if (end == 0) {
+                const double hi = has_out ? static_cast<double>(o.time_out) - frame : 1.0e9;
+                const float v = static_cast<float>(std::clamp(t, 0.0, std::max(hi, 0.0)));
+                if (v != o.time_in) {
+                    const std::vector<std::string> one{o.id};
+                    move_edge_keys(g.scene, one, static_cast<double>(o.time_in), static_cast<double>(v), key_tolerance());
+                    o.time_in = v;
+                    g.edited = true;
+                    g.view_dirty = true;
+                }
+            } else {
+                const float v = static_cast<float>(std::max(t, static_cast<double>(o.time_in) + frame));
+                if (v != o.time_out) {
+                    if (has_out) {
+                        const std::vector<std::string> one{o.id};
+                        move_edge_keys(g.scene, one, static_cast<double>(o.time_out), static_cast<double>(v), key_tolerance());
+                    }
+                    o.time_out = v;
+                    g.edited = true;
+                    g.view_dirty = true;
+                }
+            }
+        }
+        // 動かしたときだけ確定する (押しただけでは元に戻すの履歴に積まない)
+        static float grabbed = 0.0f;
+        if (ImGui::IsItemActivated()) grabbed = end == 0 ? o.time_in : o.time_out;
+        if (ImGui::IsItemDeactivated() && grabbed != (end == 0 ? o.time_in : o.time_out)) g.pending_commit = true;
+    }
+}
+
 void draw_timeline() {
     const ImGuiStyle& style = ImGui::GetStyle();
     const double fps = edit_fps();
@@ -6564,6 +6768,9 @@ void draw_timeline() {
         rdl->AddText(ImVec2(name_at.x, row.y + (row_h - ImGui::GetFontSize()) * 0.5f),
                      picked || ImGui::IsItemHovered() ? ui::color::text : ui::color::text_weak, name.c_str());
         rdl->PopClipRect();
+        if (gr.object && gr.id != kTextObjectId) {
+            if (Object* ro = eval_object(gr.id)) timeline_range_bar(*ro, row, row_h, area_x0, area_w, picked, x_of, t_of);
+        }
         if (has && !open) {
             // 閉じている: 値のキーの時間をまとめた ◆ (押すとその時間へ)
             std::vector<double> times;
@@ -7733,6 +7940,7 @@ void draw_ui() {
     ImGui::BeginChild("timeline", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     // 下の区画はタイムラインと質感の一覧をタブで切り替える (M1-3)
+    g.timeline_focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
     draw_bottom_tabs();
     if (g.bottom_materials) {
         draw_material_panel();
@@ -7755,6 +7963,7 @@ void draw_ui() {
         // 一覧の操作 (タイムラインではキーの操作なので、一覧・視点にキーボードが向いているときだけ)
         if (g.outliner_focused || g.view_focused) {
             if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_D)) duplicate_later();
+            if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_D)) split_later();
             if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_C)) copy_selection();
             if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_V)) paste_later();
             if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_A)) select_all();
@@ -7766,6 +7975,11 @@ void draw_ui() {
                 if (ImGui::IsKeyPressed(ImGuiKey_E, false)) g.gizmo_mode = GizmoMode::Rotate;
                 if (ImGui::IsKeyPressed(ImGuiKey_R, false)) g.gizmo_mode = GizmoMode::Scale;
             }
+        }
+        // 出す範囲 (M2-5): Alt+[ / Alt+] (AE と同じ。タイムラインからも)
+        if (g.outliner_focused || g.view_focused || g.timeline_focused) {
+            if (ImGui::IsKeyChordPressed(ImGuiMod_Alt | ImGuiKey_LeftBracket)) trim_picked(true);
+            if (ImGui::IsKeyChordPressed(ImGuiMod_Alt | ImGuiKey_RightBracket)) trim_picked(false);
         }
         if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Y) ||
             ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z)) {
@@ -7891,6 +8105,8 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
         case WM_SYSCOMMAND:
             // 曲線の窓で Alt (グリッドに合わせる) を使うので、本体のメニューを開かない
             if ((wparam & 0xFFF0) == SC_KEYMENU && (g.curve_hovered || g.path_hovered)) return 0;
+            // Alt+[ / Alt+] (出す範囲。M2-5) で本体のメニューを開かない・音を鳴らさない
+            if ((wparam & 0xFFF0) == SC_KEYMENU && (lparam == '[' || lparam == ']')) return 0;
             break;
         case WM_MOUSEMOVE:
         case WM_MOUSEWHEEL:

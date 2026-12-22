@@ -77,6 +77,7 @@ constexpr float kKeyMarkWidth = 20.0f;      // 名前の左のキーの印 (◇�
 constexpr float kKeyMarkRadius = 5.0f;      // キーの印の大きさ
 constexpr float kTimelineKeyRadius = 6.0f;  // タイムラインのキーの大きさ
 constexpr float kTimelineKeyRing = 8.0f;    // 選んだキーの外枠の大きさ
+constexpr float kTimelineRangeHandle = 8.0f;  // タイムラインの出す範囲のバーの端をつかむ幅 (M2-5)
 constexpr float kEaseComboEm = 11.0f;       // タイムラインの「動き方」の選択の幅 (文字の高さの何倍か)
 constexpr float kTooltipEm = 24.0f;         // 説明の吹き出しの折り返し幅 (文字の高さの何倍か)
 constexpr float kHelpMarkEm = 36.0f;        // 説明がこの幅 (文字の高さの何倍か) より長いと、名前の右にヘルプマーク (?) を出す
