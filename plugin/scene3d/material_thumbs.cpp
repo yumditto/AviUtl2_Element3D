@@ -94,6 +94,10 @@ bool MaterialThumbnails::render_pending(ID3D11Device* device, GlyphSourceFactory
     return drew;
 }
 
+void MaterialThumbnails::refresh() {
+    for (auto& [slot, e] : entries_) e.key.clear();
+}
+
 void MaterialThumbnails::reset() {
     entries_.clear();
     renderer_.reset();

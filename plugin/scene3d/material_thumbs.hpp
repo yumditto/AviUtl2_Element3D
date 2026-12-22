@@ -30,6 +30,8 @@ public:
     bool pending() const { return pending_ > 0; }
     // 全部捨てる (デバイスを作り直すとき・エディタを閉じるとき)
     void reset();
+    // 全部を描き直す (質感の画像のファイルが変わったとき。M1-5)。今の絵は描き終わるまで出しておく
+    void refresh();
 
 private:
     struct Entry {

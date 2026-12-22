@@ -284,4 +284,69 @@ bool follow_opacity(Material& m, float before) {
     return true;
 }
 
+void set_texture_file(Material& m, TextureKind kind, AssetPath file) {
+    TextureSlot& slot = m.texture(kind);
+    if (file.empty()) {
+        slot = TextureSlot{};
+        return;
+    }
+    const bool added = slot.file.empty();
+    slot.file = std::move(file);
+    slot.enabled = true;
+    if (!added) return;
+    switch (kind) {
+        case TextureKind::BaseColor:
+            m.base_color = {1.0f, 1.0f, 1.0f};
+            break;
+        case TextureKind::Metallic:
+            m.metallic = 1.0f;
+            break;
+        case TextureKind::Roughness:
+            m.roughness = 1.0f;
+            break;
+        case TextureKind::MetallicRoughness:
+            m.metallic = m.roughness = 1.0f;
+            break;
+        case TextureKind::Emission:
+            if (m.emission.x <= 0.0f && m.emission.y <= 0.0f && m.emission.z <= 0.0f) m.emission = {1.0f, 1.0f, 1.0f};
+            break;
+        case TextureKind::Opacity:
+            if (m.alpha_mode == AlphaMode::Opaque) {
+                m.alpha_mode = AlphaMode::Blend;
+                m.opacity = 1.0f;
+            }
+            break;
+        case TextureKind::Normal:
+        case TextureKind::Occlusion:
+            break;
+    }
+}
+
+int copy_texture_uv(Material& m, TextureKind from) {
+    const TextureSlot src = m.texture(from);
+    int n = 0;
+    for (std::size_t i = 0; i < m.textures.size(); ++i) {
+        TextureSlot& t = m.textures[i];
+        if (i == static_cast<std::size_t>(from) || t.file.empty()) continue;
+        t.scale_x = src.scale_x;
+        t.scale_y = src.scale_y;
+        t.offset_x = src.offset_x;
+        t.offset_y = src.offset_y;
+        t.rotation = src.rotation;
+        t.wrap = src.wrap;
+        ++n;
+    }
+    return n;
+}
+
+std::vector<AssetPath> scene_textures(const Scene& scene) {
+    std::vector<AssetPath> out;
+    for (const Material& m : scene.materials) {
+        for (const TextureSlot& t : m.textures) {
+            if (!t.file.empty() && std::find(out.begin(), out.end(), t.file) == out.end()) out.push_back(t.file);
+        }
+    }
+    return out;
+}
+
 }  // namespace scene3d

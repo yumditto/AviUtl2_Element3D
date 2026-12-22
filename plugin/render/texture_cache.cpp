@@ -1,6 +1,7 @@
 #include "texture_cache.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <exception>
 #include <future>
@@ -8,6 +9,7 @@
 
 #include "text3d/half.hpp"
 #include "text3d/parallel.hpp"
+#include "text3d/pbr.hpp"
 
 namespace text3d::win {
 
@@ -136,6 +138,33 @@ void trim_cpu(Clock::time_point now) {
     }
 }
 
+// 小さな絵 (画面に出す 8 ビットの値。sRGB の画像はそのまま、.hdr は 1 で切って sRGB に)
+void make_thumb(ID3D11Device* device, const DecodedTexture& d, TextureResult& out) {
+    const auto it = std::find_if(d.levels.begin(), d.levels.end(),
+                                 [](const DecodedLevel& lv) { return std::max(lv.width, lv.height) <= 128u; });
+    if (it == d.levels.end()) return;
+    std::vector<std::uint8_t> px = it->bytes;
+    if (d.half) {
+        px.resize(std::size_t{it->width} * it->height * 4);
+        const auto* src = reinterpret_cast<const std::uint16_t*>(it->bytes.data());
+        for (std::size_t i = 0; i < px.size(); ++i) {
+            const float v = std::clamp(half_to_float(src[i]), 0.0f, 1.0f);
+            px[i] = static_cast<std::uint8_t>(std::lround((i % 4 == 3 ? v : linear_to_srgb(v)) * 255.0f));
+        }
+    }
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = it->width;
+    td.Height = it->height;
+    td.MipLevels = td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    const D3D11_SUBRESOURCE_DATA init{px.data(), it->width * 4, 0};
+    ComPtr<ID3D11Texture2D> tex;
+    if (SUCCEEDED(device->CreateTexture2D(&td, &init, &tex))) device->CreateShaderResourceView(tex.Get(), nullptr, &out.thumb);
+}
+
 bool upload(ID3D11Device* device, const DecodedTexture& d, bool color, TextureResult& out) {
     std::vector<D3D11_SUBRESOURCE_DATA> init(d.levels.size());
     const UINT pixel = d.half ? 8u : 4u;
@@ -160,6 +189,9 @@ bool upload(ID3D11Device* device, const DecodedTexture& d, bool color, TextureRe
         out.error = L"GPU へ画像を送れません (メモリ不足など)";
         return false;
     }
+    out.width = td.Width;
+    out.height = td.Height;
+    make_thumb(device, d, out);
     return true;
 }
 
@@ -220,6 +252,7 @@ std::vector<TextureResult> TextureCache::get(std::span<const TextureRequest> req
     }
     if (!missing.empty()) {
         const std::vector<DecodedPtr> decoded = decode_all(missing, stats.decoded);
+        ++revision_;
         for (std::size_t k = 0; k < missing.size(); ++k) {
             Entry& e = *missing_entries[k];
             if (!decoded[k]->error.empty()) {

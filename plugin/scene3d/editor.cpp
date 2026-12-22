@@ -292,6 +292,11 @@ struct Editor {
     bool materials_focused = false;  // 質感の一覧にキーボードが向いている (Delete・Ctrl+C など)
     std::string drop_hint;           // 質感をドラッグ中、落とす先の説明 (視点・枠の行が書き、運んでいる吹き出しに出す)
     MaterialThumbnails thumbs;
+    // 質感の画像 (M1-5): スロットの小さな絵とエラー (視点の描画と同じ作り置き)
+    std::shared_ptr<text3d::win::TextureCache> textures;
+    std::uint64_t texture_revision = 0;
+    std::wstring texture_errors;  // 視点で最後に知らせた、読めない画像
+    int texture_open = -1;  // 設定を開いているスロット (TextureKind。-1 = なし)
 
     int extra_frames = 2;  // 入力の後に描く回数 (ImGui はホバーなどの反映に 1〜2 フレーム要る)
     bool in_frame = false;  // ImGui のフレームの途中
@@ -1347,6 +1352,11 @@ void render_view() {
     SceneRenderReport report;
     if (!g.renderer.render(g.view_tex.Get(), in, report)) {
         g.status = L"描画に失敗: " + report.render.error;
+    }
+    // 読めない質感の画像は、変わったときに 1 回だけ知らせる (詳しくは右の設定のスロット)
+    if (std::wstring bad = report.texture_error_text(g.shown); bad != g.texture_errors) {
+        g.texture_errors = std::move(bad);
+        if (!g.texture_errors.empty()) g.status = L"質感の画像を読めません: " + g.texture_errors;
     }
     g.view_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
@@ -5124,6 +5134,160 @@ void material_rgb_row(const char* label, const char* help, Vec3* v, Vec3 reset, 
     track(e);
 }
 
+// 2 つの数値 (キーを打てる)
+bool vec2_key(const char* label, const char* help, float* x, float* y, const ui::Num& n, float reset, const std::string& target) {
+    key_row(label, help, target);
+    ImGui::PushID(label);
+    float v[2] = {*x, *y};
+    const float r[2] = {reset, reset};
+    const ui::Edit e = ui::drag_float2("##v", v, n, r);
+    if (e.changed) {
+        *x = v[0];
+        *y = v[1];
+    }
+    end_key_row();
+    ImGui::PopID();
+    track(e);
+    return e.changed;
+}
+
+// 画像を選ぶ窓を開き、選んだらスロットに入れる (次のフレームの初めに)
+void choose_texture_later(const std::string& material, TextureKind kind) {
+    later([material, kind] {
+        std::wstring chosen;
+        if (!choose_open_path(g.hwnd, L"質感の画像",
+                              L"画像 (*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff;*.gif;*.hdr)\0"
+                              L"*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff;*.gif;*.hdr\0すべてのファイル (*.*)\0*.*\0",
+                              chosen)) {
+            return;
+        }
+        for (Material& m : g.scene.materials) {
+            if (m.id == material) set_texture_file(m, kind, make_asset_path(u8(chosen), project_file()));
+        }
+        g.texture_open = static_cast<int>(kind);
+        structure_changed();
+    });
+}
+
+// スロットの画像 (視点と同じデバイスの作り置きから)。ファイルが書き換わっていたら視点とサムネイルを描き直す
+text3d::win::TextureResult slot_texture(const TextureSlot& t, TextureKind kind) {
+    if (!g.device) return {};
+    if (!g.textures) g.textures = text3d::win::TextureCache::for_device(g.device.Get());
+    text3d::win::TextureRequest req;
+    for (const std::string& c : asset_candidates(t.file, project_file())) req.paths.push_back(from_utf8(c));
+    req.color = text3d::texture_is_color(kind);
+    text3d::win::TextureStats stats;
+    std::vector<text3d::win::TextureResult> r = g.textures->get({&req, 1}, stats);
+    if (const std::uint64_t rev = g.textures->revision(); rev != g.texture_revision) {
+        g.texture_revision = rev;
+        g.view_dirty = true;
+        g.thumbs.refresh();
+        g.extra_frames = std::max(g.extra_frames, 2);
+    }
+    return std::move(r.front());
+}
+
+struct TextureSlotInfo {
+    TextureKind kind;
+    const char* help;
+};
+constexpr TextureSlotInfo kTextureSlots[] = {
+    {TextureKind::BaseColor, "面の色の画像。基本色に掛けます。画像のαは、透明の扱いが切り抜き・半透明のとき不透明度に掛けます"},
+    {TextureKind::Metallic, "金属感の画像 (白 = 金属)。金属感に掛けます"},
+    {TextureKind::Roughness, "粗さの画像 (白 = つや消し)。粗さに掛けます"},
+    {TextureKind::MetallicRoughness, "金属感 (青) と粗さ (緑) を 1 枚にまとめた画像 (ORM・ARM・glTF)。赤の AO は、同じ画像を AO にも入れると使えます"},
+    {TextureKind::Normal, "細かい凹凸の画像 (法線マップ)。強さは PBR の「法線の強さ」"},
+    {TextureKind::Occlusion, "すき間の陰りの画像。周りから来る光だけを減らします。強さは PBR の「AO」"},
+    {TextureKind::Emission, "光る所の画像。発光色と発光の強さに掛けます"},
+    {TextureKind::Opacity, "不透明度の画像 (白 = 不透明)。不透明度に掛けます。透明の扱いが切り抜き・半透明のときに効きます"},
+};
+
+// テクスチャのスロット (M1-5): 1 行 = 小さな絵 (押すと設定を開く) + ファイルの名前 (画像を選ぶ・シーンの画像・解除)
+void draw_texture_slots(Material& m) {
+    static const char* const kWraps[text3d::kTextureWrapCount] = {"繰り返し", "鏡", "端で止める"};
+    static const char* const kChannels[] = {"赤", "緑", "青", "アルファ"};
+    const TextureSlot def;
+    for (const TextureSlotInfo& info : kTextureSlots) {
+        const TextureKind kind = info.kind;
+        const int index = static_cast<int>(kind);
+        TextureSlot& t = m.texture(kind);
+        const std::string label(texture_label(kind));
+        ImGui::PushID(index);
+        ui::prop_row(label.c_str(), info.help);
+        text3d::win::TextureResult image;
+        if (!t.file.empty()) image = slot_texture(t, kind);
+        const bool open = g.texture_open == index && !t.file.empty();
+        if (t.file.empty()) {
+            if (ui::add_image_button("##add", "画像を選択")) choose_texture_later(m.id, kind);
+        } else if (ui::image_button("##thumb",
+                                    static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(image.thumb.Get())),
+                                    open ? "この画像の設定を閉じる" : "この画像の設定を開く")) {
+            g.texture_open = open ? -1 : index;
+        }
+        ImGui::SameLine(0.0f, ui::px(ui::space::xs));
+        const std::string& path = t.file.path;
+        const std::size_t cut = path.find_last_of("/\\");
+        const std::string name = t.file.empty() ? "なし" : path.substr(cut == std::string::npos ? 0 : cut + 1);
+        if (ui::begin_combo("##file", name.c_str())) {
+            if (ui::menu_item("画像を選択...")) choose_texture_later(m.id, kind);
+            if (!t.file.empty() && ui::menu_item("画像を解除")) {
+                set_texture_file(m, kind, {});
+                track(true);
+            }
+            // シーンで使っている画像 (ORM を AO にも入れる など)
+            std::optional<AssetPath> pick;
+            for (const AssetPath& a : scene_textures(g.eval)) {
+                ImGui::PushID(a.path.c_str());
+                if (ui::menu_item(a.path.c_str(), nullptr, a == t.file) && !(a == t.file)) pick = a;
+                ImGui::PopID();
+            }
+            if (pick) {
+                set_texture_file(m, kind, *pick);
+                g.texture_open = index;
+                track(true);
+            }
+            ui::end_combo();
+        }
+        if (!t.file.empty() && !image.error.empty()) {
+            ui::error((u8(image.error) + " (この画像なしで描いています): " + path).c_str());
+        }
+        if (open && !t.file.empty()) {
+            const std::string key = m.id + ".tex." + std::string(texture_key(kind)) + ".";
+            ui::prop_row("ファイル", "プロジェクトファイルからの相対で持ちます (保存前に選んだものは絶対パス)");
+            ui::value_text((path + (image.width > 0 ? " (" + std::to_string(image.width) + "×" + std::to_string(image.height) + ")"
+                                                    : std::string()))
+                               .c_str());
+            check("有効", "オフにすると、画像を外さずに効かなくします", &t.enabled);
+            if (kind != TextureKind::Normal && kind != TextureKind::Occlusion) {
+                num_key("強さ", "0% = 効かない、100% = 画像どおり", &t.strength, percent(0.5f, 0.0f, 100.0f), def.strength,
+                        key + "strength");
+            }
+            vec2_key("拡大率", "UV の拡大率 (横・縦)。2 にすると画像が 2 枚ずつ並び、半分の大きさに見えます", &t.scale_x, &t.scale_y,
+                     {0.01f, -1000.0f, 1000.0f, "%.2f"}, 1.0f, key + "scale");
+            vec2_key("ずらし", "画像の位置 (横・縦)。100% で画像 1 枚分。キーを打つと模様が流れます", &t.offset_x, &t.offset_y,
+                     {0.5f, 0.0f, 0.0f, "%.1f", "%", 100.0f}, 0.0f, key + "offset");
+            num_key("回転", "画像の中心のまわりの回転。正で時計回り", &t.rotation, {0.5f, 0.0f, 0.0f, "%.1f", "°"}, def.rotation,
+                    key + "rotation");
+            combo_enum("貼り方", "画像の外側の描き方。鏡 = 1 枚ごとに裏返して並べる", &t.wrap, kWraps, text3d::kTextureWrapCount);
+            const bool data = kind == TextureKind::Metallic || kind == TextureKind::Roughness || kind == TextureKind::Occlusion ||
+                              kind == TextureKind::Opacity;
+            if (data) combo_enum("チャンネル", "画像のどの色の値を使うか。白黒の画像なら赤のまま", &t.channel, kChannels, 4);
+            if (kind == TextureKind::Normal) {
+                check("DirectX 式", "凹凸が逆に見えるときにオン (緑の向きを裏返す)。オフ = OpenGL 式", &t.invert);
+            } else if (kind == TextureKind::Roughness) {
+                check("反転", "光沢 (グロス・スムースネス) の画像を粗さとして使うときにオン", &t.invert);
+            } else if (data) {
+                check("反転", "白と黒を入れ替えます", &t.invert);
+            }
+            if (ui::button("UV をほかの画像にも適用", "この拡大率・ずらし・回転・貼り方を、この質感のほかの画像にも写します (キーは写しません)") &&
+                copy_texture_uv(m, kind) > 0) {
+                track(true);
+            }
+        }
+        ImGui::PopID();
+    }
+}
+
 void draw_material_inspector() {
     Material* m = eval_material(g.sel_material);
     if (!m) {
@@ -5177,11 +5341,13 @@ void draw_material_inspector() {
                 percent(0.5f, 0.0f, 100.0f), def.specular, id + ".specular");
         num_key("屈折率", "金属でない面の映り込みの強さと、透過したときの曲がり方 (水 1.33・ガラス 1.5・ダイヤ 2.42)", &m->ior,
                 {0.005f, 1.0f, 3.0f, "%.3f"}, def.ior, id + ".ior");
-        // 法線マップ・AO の画像に掛ける値 (テクスチャは M1-5。値は保存するが今は描画に効かない)
-        ui::begin_disabled(true);
-        num_key("法線の強さ", "法線マップの画像の凹凸の強さ。テクスチャ (今後追加) の法線マップを使うときに効きます",
+        // 法線マップ・AO の画像に掛ける値 (画像があるときだけ効く)
+        ui::begin_disabled(!m->texture(TextureKind::Normal).active());
+        num_key("法線の強さ", "法線の画像の凹凸の強さ。テクスチャの「法線」に画像を入れると効きます",
                 &m->normal_scale, percent(0.5f, 0.0f, 400.0f), def.normal_scale, id + ".normal_scale");
-        num_key("AO", "AO の画像で陰らせる強さ。テクスチャ (今後追加) の AO を使うときに効きます", &m->occlusion,
+        ui::end_disabled();
+        ui::begin_disabled(!m->texture(TextureKind::Occlusion).active());
+        num_key("AO", "AO の画像で陰らせる強さ。テクスチャの「AO」に画像を入れると効きます", &m->occlusion,
                 percent(0.5f, 0.0f, 100.0f), def.occlusion, id + ".occlusion");
         ui::end_disabled();
     }
@@ -5204,6 +5370,7 @@ void draw_material_inspector() {
         num_key("発光の強さ", "発光色に掛ける倍率。1 を超えるとブルームでにじみます", &m->emission_strength,
                 {0.01f, 0.0f, 100.0f, "%.2f"}, def.emission_strength, id + ".emission_strength");
     }
+    if (ui::section("テクスチャ")) draw_texture_slots(*m);
     if (ui::section("その他")) {
         static const char* const kAlphaModes[kAlphaModeCount] = {"不透明", "切り抜き", "半透明"};
         combo_enum("透明の扱い",
@@ -5217,7 +5384,7 @@ void draw_material_inspector() {
         static const char* const kProjections[text3d::kUvProjectionCount] = {"UV", "平面", "三面投影"};
         combo_enum("投影",
                    "画像の貼り方。UV = 形ごとの貼り方、平面 = 正面から 1 枚、三面投影 = 前後・左右・上下から (UV の無いモデル向き)。"
-                   "視点の右クリックの「UV チェッカー」で見えます。画像 (テクスチャ) は今後追加",
+                   "視点の右クリックの「UV チェッカー」で見えます",
                    &m->projection, kProjections, text3d::kUvProjectionCount);
         num("虹色", "映り込みの色を薄い膜の干渉の色 (シャボン玉・油膜) にします", &m->iridescence, percent(0.5f, 0.0f, 100.0f),
             def.iridescence);
@@ -8703,6 +8870,7 @@ void editor_shutdown() {
     if (g.has_doc && g.object) SceneStore::instance().release(g.object);
     g.renderer.reset();
     g.thumbs.reset();
+    g.textures.reset();
     g.view_srv.Reset();
     g.view_tex.Reset();
     g.back_rtv.Reset();

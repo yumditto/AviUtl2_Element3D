@@ -82,4 +82,13 @@ std::string drop_material(Scene& scene, Object& object, std::span<const int> slo
 // 不透明度が before (変える前) の 1 以上から 1 未満になったら半透明にする。変えたら true
 bool follow_opacity(Material& m, float before);
 
+// 質感のスロットに画像を入れる (M1-5)。画像の値は質感の値に掛けるので、空のスロットに入れたときは画像どおりに見えるよう、
+// 掛ける相手を初めの値にする: 基本色 = 白、金属感・粗さ = 1、発光 = 黒なら白、不透明度 = 1 (透明の扱いが不透明なら半透明に)。
+// 入れ替えでは変えない。file が空なら外す (値はそのまま)
+void set_texture_file(Material& m, TextureKind kind, AssetPath file);
+// スロット from の拡大率・ずらし・回転・貼り方を、画像のあるほかのスロットに写す。写した数
+int copy_texture_uv(Material& m, TextureKind from);
+// シーンの質感が使っている画像 (重なりなし、見つけた順)。スロットの一覧から選び直すため
+std::vector<AssetPath> scene_textures(const Scene& scene);
+
 }  // namespace scene3d
