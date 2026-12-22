@@ -143,3 +143,22 @@ TEST_CASE("スイープの奥行き・巻き数: 初めの値なら形の鍵・�
         CHECK(std::find(props.begin(), props.end(), id + name) != props.end());
     }
 }
+
+TEST_CASE("螺旋を足す: 円の断面・円のレール・4 周・閉じた立体") {
+    Scene scene;
+    const std::string id = add_helix(scene);
+    const Object& o = scene.objects.back();
+    CHECK(o.id == id);
+    CHECK(o.type == ObjectType::Sweep);
+    CHECK(o.name == "螺旋");
+    CHECK(o.sweep.section_kind == SweepSectionKind::Circle);
+    CHECK(o.sweep.turns == 4.0f);
+    CHECK(o.sweep.depth == 80.0f);
+    const SweepShapeRequest r = make_sweep_shape_request(o, ShapeQuality::Final);
+    const text3d::TextMesh m = build_sweep_mesh(r.params, r.curve_tolerance);
+    REQUIRE(m.glyphs.size() == 2);
+    CHECK(text3d::test::is_closed_manifold(text3d::concat_triangles(m)));
+    CHECK(m.bounds.min.z == doctest::Approx(-16.0f).epsilon(2e-2));
+    CHECK(m.bounds.max.z == doctest::Approx(4.0f * 80.0f + 16.0f).epsilon(2e-2));
+    CHECK(m.bounds.max.x == doctest::Approx(176.0f).epsilon(1e-2));
+}
