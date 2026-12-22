@@ -424,6 +424,45 @@ Vec3 EnvMips::sample(Vec3 dir, float roughness) const {
     return lerp(a, levels[static_cast<size_t>(l1)].sample_uv(uv.x, uv.y), t);
 }
 
+Vec2 equirect_gradient(Vec3 dir, Vec3 d) {
+    const float h = dir.x * dir.x + dir.z * dir.z;  // 水平の長さの 2 乗 (真上・真下で 0)
+    const float inv = 1.0f / std::sqrt(std::max(h, 1e-6f));
+    return {(dir.x * d.z - dir.z * d.x) * inv * std::min(inv, 4.0f) / (2.0f * kPi), d.y * inv / kPi};
+}
+
+Vec3 EnvMips::sample(Vec3 dir, float roughness, const EnvFootprint& footprint) const {
+    const float lv = level_for_roughness(roughness);
+    if (levels.empty() || lv >= 1.0f) return sample(dir, roughness);
+    const auto mirror = [this](float u, float v, float mip) {
+        mip = std::clamp(mip, 0.0f, static_cast<float>(mirror_mips.size()));
+        const auto at = [this](int i) -> const EnvImage& { return i == 0 ? levels[0] : mirror_mips[static_cast<size_t>(i) - 1]; };
+        const int m0 = static_cast<int>(mip);
+        const float t = mip - static_cast<float>(m0);
+        const Vec3 a = at(m0).sample_uv(u, v);
+        return t > 0.0f ? lerp(a, at(m0 + 1).sample_uv(u, v), t) : a;
+    };
+    // GPU の異方性フィルタと同じ考え方: 長い方に沿って何点か読み、短い方の幅で縮めた段を選ぶ
+    const Vec2 uv = direction_to_equirect(dir);
+    const Vec2 gx = equirect_gradient(dir, footprint.dx), gy = equirect_gradient(dir, footprint.dy);
+    const auto texels = [this](Vec2 g) {
+        return std::hypot(g.x * static_cast<float>(levels[0].width), g.y * static_cast<float>(levels[0].height));
+    };
+    const float lx = texels(gx), ly = texels(gy);
+    const Vec2 along = lx > ly ? gx : gy;
+    const float longer = std::max(lx, ly), shorter = std::min(lx, ly);
+    const int taps =
+        longer <= 1.0f ? 1 : static_cast<int>(std::clamp(std::ceil(longer / std::max(shorter, 1.0f)), 1.0f, static_cast<float>(kEnvAnisotropy)));
+    const float mip = std::log2(std::max(longer / static_cast<float>(taps), 1.0f));
+    Vec3 sum{};
+    for (int i = 0; i < taps; ++i) {
+        const float t = (static_cast<float>(i) + 0.5f) / static_cast<float>(taps) - 0.5f;
+        sum = sum + mirror(uv.x + along.x * t, uv.y + along.y * t, mip);
+    }
+    const Vec3 sharp = sum * (1.0f / static_cast<float>(taps));
+    if (levels.size() < 2 || lv <= 0.0f) return sharp;
+    return lerp(sharp, levels[1].sample_uv(uv.x, uv.y), lv);
+}
+
 EnvMips prefilter_environment(const EnvImage& src, int levels, int samples) {
     EnvMips out;
     if (src.empty()) return out;
@@ -502,6 +541,8 @@ EnvMips prefilter_environment(const EnvImage& src, int levels, int samples) {
         });
         out.levels.push_back(std::move(img));
     }
+    pyramid.erase(pyramid.begin());  // 元の大きさは levels[0]
+    out.mirror_mips = std::move(pyramid);
     return out;
 }
 

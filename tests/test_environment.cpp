@@ -176,3 +176,67 @@ TEST_CASE("8 ビット画像の明るい所を持ち上げる") {
     CHECK(img.texels[3].y == doctest::Approx(2.0f));  // 色の比は保つ
     CHECK(img.texels[3].z == 0.0f);
 }
+
+TEST_CASE("環境マップの座標の変化: 差分と合い、真上・真下では横の伸びを止める") {
+    for (const Vec3 raw : {Vec3{0.3f, 0.2f, -0.9f}, Vec3{-0.7f, -0.5f, 0.4f}, Vec3{0.8f, 0.6f, 0.1f}}) {
+        const Vec3 dir = normalize(raw);
+        for (const Vec3 step : {Vec3{0.004f, 0.0f, 0.001f}, Vec3{-0.001f, 0.003f, 0.002f}}) {
+            const Vec3 next = normalize(dir + step);
+            const Vec2 a = direction_to_equirect(dir), b = direction_to_equirect(next);
+            const Vec2 g = equirect_gradient(dir, next - dir);
+            CHECK(g.x == doctest::Approx(b.x - a.x).epsilon(0.02));
+            CHECK(g.y == doctest::Approx(b.y - a.y).epsilon(0.02));
+        }
+    }
+    const Vec2 pole = equirect_gradient({0.0f, -1.0f, 0.0f}, {0.01f, 0.0f, 0.0f});
+    CHECK(std::isfinite(pole.x));
+    CHECK(std::abs(equirect_gradient(normalize({0.0f, -1.0f, -0.01f}), {0.01f, 0.0f, 0.0f}).x) < 0.01f);
+}
+
+TEST_CASE("1 画素が映す範囲をならして読む: 範囲が 0 か、粗さが 1 段目より上なら前と同じ") {
+    const EnvMips env = prefilter_environment(make_studio_environment(128), 6, 16);
+    REQUIRE(env.mirror_mips.size() >= 4);
+    CHECK(env.mirror_mips[0].width == 64);
+    CHECK(env.mirror_mips[1].width == 32);
+    const EnvFootprint wide{{0.2f, 0.0f, 0.1f}, {0.0f, 0.1f, 0.0f}};
+    for (int i = 0; i < 40; ++i) {
+        const Vec3 dir = equirect_to_direction(static_cast<float>(i) * 0.137f, 0.02f + 0.024f * static_cast<float>(i));
+        for (const float rough : {0.0f, 0.05f, 0.19f, 0.2f, 0.5f, 1.0f}) {
+            CHECK(length(env.sample(dir, rough, {}) - env.sample(dir, rough)) < 1e-3f);
+            if (rough >= 0.2f) CHECK(length(env.sample(dir, rough, wide) - env.sample(dir, rough)) < 1e-6f);
+        }
+    }
+}
+
+TEST_CASE("小さな鏡の球のちらつき: 1 画素が映す範囲をならすと、細かく描いて縮めた絵に近づく") {
+    const EnvMips env = prefilter_environment(make_studio_environment(512), 6, 16);
+    const auto reflected = [](float x, float y, float radius) {  // 手前 (-z) から見た球の映り込みの向き
+        const float a = x / radius, b = y / radius;
+        const Vec3 n{a, b, -std::sqrt(std::max(0.0f, 1.0f - a * a - b * b))};
+        const Vec3 v{0.0f, 0.0f, -1.0f};
+        return n * (2.0f * dot(n, v)) - v;
+    };
+    const auto shown = [](Vec3 c) { return std::min(luminance_like(c), 1.0f); };
+    for (const float radius : {12.0f, 40.0f}) {
+        double before = 0.0, after = 0.0;
+        const int r = static_cast<int>(radius * 0.9f);
+        for (int y = -r; y <= r; ++y) {
+            for (int x = -r; x <= r; ++x) {
+                const float fx = static_cast<float>(x), fy = static_cast<float>(y);
+                if (std::hypot(fx, fy) > radius * 0.85f) continue;
+                const Vec3 dir = reflected(fx, fy, radius);
+                const EnvFootprint fp{reflected(fx + 1.0f, fy, radius) - dir, reflected(fx, fy + 1.0f, radius) - dir};
+                Vec3 truth{};
+                for (int j = 0; j < 64; ++j) {
+                    truth = truth + env.sample(reflected(fx + (static_cast<float>(j % 8) - 3.5f) / 8.0f,
+                                                         fy + (static_cast<float>(j / 8) - 3.5f) / 8.0f, radius), 0.0f);
+                }
+                const float t = shown(truth * (1.0f / 64.0f));
+                before += std::pow(shown(env.sample(dir, 0.0f)) - t, 2.0);
+                after += std::pow(shown(env.sample(dir, 0.0f, fp)) - t, 2.0);
+            }
+        }
+        INFO("半径 " << radius << " 前 " << std::sqrt(before) << " 後 " << std::sqrt(after));
+        CHECK(std::sqrt(after) < 0.7 * std::sqrt(before));
+    }
+}

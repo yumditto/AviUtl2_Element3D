@@ -1442,6 +1442,47 @@ TestScene glass_refraction() {
                 std::move(shown));
 }
 
+// 31. 小さな鏡面 (M1-6 の後のちらつき対策): 映り込みが 1 画素より細かくなる小さな球・細い管・輪・小さな金文字。
+//     点々 (モアレ) にならず、なめらかに縮んで見える
+TestScene small_mirrors() {
+    Scene s = make_default_stage(base_settings());
+    const auto ball = [&s](float x, float y, float size, float roughness, MaterialPreset preset) {
+        Object& o = shape(s, BasicShapeKind::Sphere, {x, y, 0.0f}, preset);
+        o.shape.size = {size, size, size};
+        for (Material& m : s.materials) {
+            if (m.id == o.materials.front) m.roughness = roughness;
+        }
+    };
+    const float sizes[6] = {20.0f, 30.0f, 45.0f, 65.0f, 90.0f, 120.0f};  // 画面で約 7〜44 画素
+    float x = -620.0f;
+    for (const float size : sizes) {
+        x += size * 0.5f;
+        ball(x, -260.0f, size, 0.0f, MaterialPreset::Chrome);   // 粗さ 0 の鏡
+        ball(x, -120.0f, size, 0.1f, MaterialPreset::Gold);     // 鏡の段と粗さ 1 段目の間
+        ball(x, 20.0f, size, 0.0f, MaterialPreset::Crystal);    // 屈折した環境
+        x += size * 0.5f + 20.0f;
+    }
+    for (int i = 0; i < 5; ++i) {
+        const float w = 5.0f + 6.0f * static_cast<float>(i);
+        Object& rod = shape(s, BasicShapeKind::Cylinder, {-60.0f + 60.0f * static_cast<float>(i), -120.0f, 0.0f}, MaterialPreset::Chrome);
+        rod.shape.size = {w, 400.0f, w};
+        rod.transform.rotation = {0.0f, 0.0f, 8.0f};
+    }
+    Object& ring = shape(s, BasicShapeKind::Torus, {440.0f, -120.0f, 0.0f}, MaterialPreset::Chrome);
+    ring.shape.size = {280.0f, 280.0f, 24.0f};
+    ring.transform.rotation = {60.0f, 20.0f, 0.0f};
+    add_dialog_text(s);
+    TextLook look = text_look("SMALL GOLD");
+    look.text.size = 80.0f;
+    look.text.depth = 16.0f;
+    look.bevel.width = 4.0f;
+    look.bevel.depth = 4.0f;
+    look.transform.position = {0.0f, 230.0f, 0.0f};
+    look.face_material = MaterialPreset::Gold;
+    return make("small_mirrors", "小さな鏡面: 映り込みが 1 画素より細かくなる球 (鏡・金・クリスタル)・細い管・輪・小さな金文字が、点々にならない",
+                frame_of(s, 0.0, &look));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -1476,6 +1517,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(environment_resolution());
     v.push_back(materials_glass());
     v.push_back(glass_refraction());
+    v.push_back(small_mirrors());
     return v;
 }
 
