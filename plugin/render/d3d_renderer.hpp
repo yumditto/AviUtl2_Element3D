@@ -480,6 +480,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Query> q_begin_;
     Microsoft::WRL::ComPtr<ID3D11Query> q_end_;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> env_sampler_;
+    Microsoft::WRL::ComPtr<ID3D11SamplerState> env_mirror_sampler_;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> linear_clamp_;  // ブルームと最後の変換
     Microsoft::WRL::ComPtr<ID3D11VertexShader> bloom_vs_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> bloom_prefilter_ps_;
@@ -518,10 +519,12 @@ private:
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> shadow_srv_;
     std::vector<Microsoft::WRL::ComPtr<ID3D11DepthStencilView>> shadow_dsv_;
 
-    // 環境マップ (R16G16B16A16_FLOAT、ミップ = 粗さ)
+    // 環境マップ (R16G16B16A16_FLOAT)。env_mirror_ = 粗さ 0 とその縮小版、env_ = 粗さ 1 段目から (ミップ = 粗さ)
     const EnvMips* env_source_ = nullptr;
     std::uint64_t env_id_ = 0;
     float env_max_level_ = 0.0f;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> env_mirror_tex_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> env_mirror_srv_;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> env_tex_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> env_srv_;
 

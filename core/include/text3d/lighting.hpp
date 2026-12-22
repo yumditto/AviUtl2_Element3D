@@ -33,7 +33,8 @@ struct LightingParams {
 // n: 法線 (外向き)、v: 表面から視点へ向かう向き。どちらも正規化しなくてよい。
 // 裏から見ている (dot(n, v) < 0) ときは法線を裏返す (両面描画用)。戻り値はリニアの HDR 値。
 // 透ける材質 (see_through) では、後ろが透ける分を含まない乗算済みの値。αは surface_coverage() で求める。
-// 半透明 (AlphaMode::Blend) は不透明度を掛けた乗算済みの値 (material_alpha)
+// 半透明 (AlphaMode::Blend) は不透明度を掛けた乗算済みの値 (material_alpha)。
+// 1 点だけの計算なので、隣の画素との差でならす所 (EnvMips::sample の footprint・画像の縮小版) は入らない
 Vec3 shade_surface(const PbrMaterial& m, Vec3 n, Vec3 v, const EnvMips& env, const LightingParams& p);
 
 }  // namespace text3d

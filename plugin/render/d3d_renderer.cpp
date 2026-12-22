@@ -186,6 +186,8 @@ static_assert(kTextureKindCount == 8, "texture_maps.hlsl の tex_slots[] の数�
 constexpr UINT kTexSrvFirst = 4;      // t4〜
 constexpr UINT kTexSamplerFirst = 3;  // s3〜
 constexpr UINT kTexSlots = static_cast<UINT>(kTextureKindCount);
+constexpr UINT kMirrorSampler = 11;     // s11 (鏡の環境。質感の画像の s3〜s10 の次)
+static_assert(kTexSamplerFirst + kTexSlots == kMirrorSampler);
 
 struct SceneConstants {
     float world_view_proj[16];
@@ -486,6 +488,7 @@ struct StateSnapshot {
     ComPtr<ID3D11Buffer> ps_cb3;
     ComPtr<ID3D11ShaderResourceView> tex_srvs[kTexSlots];
     ComPtr<ID3D11SamplerState> tex_samplers[kTexSlots];
+    ComPtr<ID3D11SamplerState> mirror_sampler;  // s11
     ComPtr<ID3D11RasterizerState> rs;
     UINT viewport_count = 0;
     D3D11_VIEWPORT viewport0{};
@@ -521,6 +524,7 @@ struct StateSnapshot {
             ctx->PSGetShaderResources(kTexSrvFirst + i, 1, &tex_srvs[i]);
             ctx->PSGetSamplers(kTexSamplerFirst + i, 1, &tex_samplers[i]);
         }
+        ctx->PSGetSamplers(kMirrorSampler, 1, &mirror_sampler);
         ctx->RSGetState(&rs);
         viewport_count = 1;
         ctx->RSGetViewports(&viewport_count, &viewport0);
@@ -558,6 +562,7 @@ struct StateSnapshot {
         add(ps_cb3 == o.ps_cb3, L"PS_CB3");
         add(std::equal(std::begin(tex_srvs), std::end(tex_srvs), std::begin(o.tex_srvs)), L"PS_SRV4-11");
         add(std::equal(std::begin(tex_samplers), std::end(tex_samplers), std::begin(o.tex_samplers)), L"PS_Sampler3-10");
+        add(mirror_sampler == o.mirror_sampler, L"PS_Sampler11");
         add(rs == o.rs, L"Rasterizer");
         add(viewport_count == o.viewport_count && viewport0.TopLeftX == o.viewport0.TopLeftX &&
                 viewport0.TopLeftY == o.viewport0.TopLeftY && viewport0.Width == o.viewport0.Width &&
@@ -616,6 +621,8 @@ public:
             ctx_->PSSetShaderResources(kTexSrvFirst + i, 1, &srv);
             ctx_->PSSetSamplers(kTexSamplerFirst + i, 1, &sampler);
         }
+        ID3D11SamplerState* mirror_sampler = snap_.mirror_sampler.Get();
+        ctx_->PSSetSamplers(kMirrorSampler, 1, &mirror_sampler);
         ctx_->RSSetState(snap_.rs.Get());
         ctx_->RSSetViewports(viewport_count_, viewports_);
         ctx_->RSSetScissorRects(scissor_count_, scissors_);
@@ -1008,6 +1015,12 @@ bool Renderer::ensure_device(ID3D11Device* device, RenderReport& report) {
     sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
     sd.MaxLOD = D3D11_FLOAT32_MAX;
     if (SUCCEEDED(hr)) hr = device->CreateSamplerState(&sd, &env_sampler_);
+    // 鏡の環境: 曲面の映り込みは細長くつぶれるので、長い方に沿ってならす (小さな鏡面のちらつき対策)
+    sd.Filter = D3D11_FILTER_ANISOTROPIC;
+    sd.MaxAnisotropy = static_cast<UINT>(kEnvAnisotropy);
+    if (SUCCEEDED(hr)) hr = device->CreateSamplerState(&sd, &env_mirror_sampler_);
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sd.MaxAnisotropy = 0;
     // ブルーム: 線形補間・端で止める (core の sample_bilinear と同じ)
     sd.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
     if (SUCCEEDED(hr)) hr = device->CreateSamplerState(&sd, &linear_clamp_);
@@ -1411,6 +1424,8 @@ UINT Renderer::draw_mesh(ID3D11DeviceContext* ctx, const MeshBuffer& mb, UINT co
 bool Renderer::ensure_environment(const EnvMips& env, RenderReport& report) {
     // 同じ番号なら送り直さない (番号は prefilter_environment が作るたびに変える。0 は番号なし → アドレスで見る)
     if (env_srv_ && (env.id != 0 ? env_id_ == env.id : env_source_ == &env)) return true;
+    env_mirror_tex_.Reset();
+    env_mirror_srv_.Reset();
     env_tex_.Reset();
     env_srv_.Reset();
     env_source_ = nullptr;
@@ -1420,47 +1435,62 @@ bool Renderer::ensure_environment(const EnvMips& env, RenderReport& report) {
         return false;
     }
     const auto t0 = std::chrono::steady_clock::now();
-    const EnvImage& base = env.levels.front();
-    // レベルの大きさが D3D のミップマップ (縦横半分ずつ) と合う段までを使う
-    UINT levels = 0;
-    for (const EnvImage& lv : env.levels) {
-        if (lv.width != std::max(1, base.width >> levels) || lv.height != std::max(1, base.height >> levels)) break;
-        ++levels;
-    }
-    std::vector<std::vector<std::uint16_t>> data(levels);
-    std::vector<D3D11_SUBRESOURCE_DATA> init(levels);
-    for (UINT i = 0; i < levels; ++i) {
-        const EnvImage& lv = env.levels[i];
-        data[i].resize(lv.texels.size() * 4);
-        for (size_t k = 0; k < lv.texels.size(); ++k) {
-            data[i][k * 4 + 0] = float_to_half(lv.texels[k].x);
-            data[i][k * 4 + 1] = float_to_half(lv.texels[k].y);
-            data[i][k * 4 + 2] = float_to_half(lv.texels[k].z);
-            data[i][k * 4 + 3] = float_to_half(1.0f);
+    // 縦横が半分ずつになっている段までを 1 枚のテクスチャのミップにする
+    const auto make_texture = [this](const std::vector<const EnvImage*>& images, ComPtr<ID3D11Texture2D>& tex,
+                                     ComPtr<ID3D11ShaderResourceView>& srv) {
+        const EnvImage& base = *images.front();
+        UINT levels = 0;
+        for (const EnvImage* lv : images) {
+            if (lv->width != std::max(1, base.width >> levels) || lv->height != std::max(1, base.height >> levels)) break;
+            ++levels;
         }
-        init[i].pSysMem = data[i].data();
-        init[i].SysMemPitch = static_cast<UINT>(lv.width) * 8u;
-    }
-    D3D11_TEXTURE2D_DESC td{};
-    td.Width = static_cast<UINT>(base.width);
-    td.Height = static_cast<UINT>(base.height);
-    td.MipLevels = levels;
-    td.ArraySize = 1;
-    td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    td.SampleDesc.Count = 1;
-    td.Usage = D3D11_USAGE_IMMUTABLE;
-    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    HRESULT hr = device_->CreateTexture2D(&td, init.data(), &env_tex_);
-    if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(env_tex_.Get(), nullptr, &env_srv_);
+        std::vector<std::vector<std::uint16_t>> data(levels);
+        std::vector<D3D11_SUBRESOURCE_DATA> init(levels);
+        for (UINT i = 0; i < levels; ++i) {
+            const EnvImage& lv = *images[i];
+            data[i].resize(lv.texels.size() * 4);
+            for (size_t k = 0; k < lv.texels.size(); ++k) {
+                data[i][k * 4 + 0] = float_to_half(lv.texels[k].x);
+                data[i][k * 4 + 1] = float_to_half(lv.texels[k].y);
+                data[i][k * 4 + 2] = float_to_half(lv.texels[k].z);
+                data[i][k * 4 + 3] = float_to_half(1.0f);
+            }
+            init[i].pSysMem = data[i].data();
+            init[i].SysMemPitch = static_cast<UINT>(lv.width) * 8u;
+        }
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = static_cast<UINT>(base.width);
+        td.Height = static_cast<UINT>(base.height);
+        td.MipLevels = levels;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_IMMUTABLE;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        const HRESULT hr = device_->CreateTexture2D(&td, init.data(), &tex);
+        return SUCCEEDED(hr) ? device_->CreateShaderResourceView(tex.Get(), nullptr, &srv) : hr;
+    };
+    // 鏡 (粗さ 0) はふつうの縮小版付き、粗さ 1 段目からは別のテクスチャ (同じ絵を 2 回持たない)。
+    // prefilter_environment は必ず 2 段以上作る
+    std::vector<const EnvImage*> mirror{&env.levels.front()}, rough;
+    for (const EnvImage& lv : env.mirror_mips) mirror.push_back(&lv);
+    for (size_t i = 1; i < env.levels.size(); ++i) rough.push_back(&env.levels[i]);
+    if (rough.empty()) rough.push_back(&env.levels.front());
+    HRESULT hr = make_texture(mirror, env_mirror_tex_, env_mirror_srv_);
+    if (SUCCEEDED(hr)) hr = make_texture(rough, env_tex_, env_srv_);
     if (FAILED(hr)) {
         report.error = hr_text(L"環境マップのテクスチャを作れません", hr);
+        env_mirror_tex_.Reset();
+        env_mirror_srv_.Reset();
         env_tex_.Reset();
         env_srv_.Reset();
         return false;
     }
+    D3D11_TEXTURE2D_DESC made{};
+    env_tex_->GetDesc(&made);
     env_source_ = &env;
     env_id_ = env.id;
-    env_max_level_ = static_cast<float>(levels - 1);
+    env_max_level_ = static_cast<float>(made.MipLevels);  // 粗さ 1 = env_map の最後の段 (鏡の段を 0 と数える)
     report.env_upload_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     return true;
 }
@@ -2243,11 +2273,13 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
     ID3D11Buffer* range_cb = range_cb_.Get();
     ctx->PSSetConstantBuffers(2, 1, &range_cb);
     ID3D11RasterizerState* rs_default = params.culling ? rs_cull_.Get() : rs_nocull_.Get();
-    ID3D11ShaderResourceView* scene_srvs[3] = {env_srv_.Get(), shadows ? shadow_srv_.Get() : nullptr,
-                                               refraction ? copy_srv_.Get() : nullptr};
-    ctx->PSSetShaderResources(0, 3, scene_srvs);
+    ID3D11ShaderResourceView* scene_srvs[4] = {env_srv_.Get(), shadows ? shadow_srv_.Get() : nullptr,
+                                               refraction ? copy_srv_.Get() : nullptr, env_mirror_srv_.Get()};
+    ctx->PSSetShaderResources(0, 4, scene_srvs);
     ID3D11SamplerState* scene_smp[3] = {env_sampler_.Get(), shadow_cmp_.Get(), point_clamp_.Get()};
     ctx->PSSetSamplers(0, 3, scene_smp);
+    ID3D11SamplerState* mirror_smp = env_mirror_sampler_.Get();
+    ctx->PSSetSamplers(kMirrorSampler, 1, &mirror_smp);
 
     // 1 フレームで同じ値 (カメラ・ライト・効果・文字の質感の効果) は先に 1 回だけ詰める (S4-8)。
     // 以前は物ごとに全部を詰め直していたので、物が多いと CPU の時間が物の数 × 約 7.6KB 分かかっていた。
@@ -2479,8 +2511,8 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
     }
     texture_sets_.clear();
     {
-        ID3D11ShaderResourceView* none[2] = {nullptr, nullptr};  // 屈折用の写しも
-        ctx->PSSetShaderResources(1, 2, none);
+        ID3D11ShaderResourceView* none[3] = {nullptr, nullptr, nullptr};  // 屈折用の写し・鏡の環境も
+        ctx->PSSetShaderResources(1, 3, none);
     }
 
     // 3. MSAA を解決

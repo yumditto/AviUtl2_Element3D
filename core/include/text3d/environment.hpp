@@ -72,14 +72,29 @@ EnvImage resample_equirect(const EnvImage& src, int width);
 // 縦横半分に縮める (2×2 の平均)
 EnvImage downsample(const EnvImage& src);
 
+// 1 画素が映す環境の範囲: 隣の画素での向きとの差 (右・下。シェーダの ddx / ddy)
+struct EnvFootprint {
+    Vec3 dx{0.0f, 0.0f, 0.0f};
+    Vec3 dy{0.0f, 0.0f, 0.0f};
+};
+// 向き dir が d だけ変わるときの、環境マップの座標 (u, v) の変化。真上・真下では横に限りなく伸びるので 4 倍で止める
+// (伸びたまま読むと、縦までぼけすぎる)
+Vec2 equirect_gradient(Vec3 dir, Vec3 d);
+inline constexpr int kEnvAnisotropy = 4;  // 細長い範囲を、長い方に沿って何点まで読むか (GPU の異方性フィルタの上限)
+
 struct EnvMips {
     std::vector<EnvImage> levels;  // [0] = 鏡 (粗さ 0) … [n-1] = 粗さ 1
+    // levels[0] を半分ずつ縮めたもの ([0] = 1/2、[1] = 1/4 …)。粗さとは別で、小さな鏡面のちらつきを抑えるために読む
+    std::vector<EnvImage> mirror_mips;
     std::uint64_t id = 0;          // 作るたびに違う番号 (GPU へ送り直すかの判定用。prefilter_environment が付ける)
 
     bool empty() const { return levels.empty(); }
     float level_for_roughness(float roughness) const;
     // 粗さに応じて 2 つのレベルを線形補間して読む (GPU の SampleLevel と同じ)
     Vec3 sample(Vec3 dir, float roughness) const;
+    // 上と同じで、鏡の段 (levels[0]) だけは、1 画素が映す範囲 (footprint) をならして読む (scene.hlsl の sample_env_footprint)。
+    // 粗さ 1 段目 (6 段なら 0.2) から上は十分ぼけているので、上の sample と同じ
+    Vec3 sample(Vec3 dir, float roughness, const EnvFootprint& footprint) const;
 };
 
 // levels: 作るレベル数 (2 以上。src の幅を 2^(levels-1) で割り切れる範囲に丸める)

@@ -7,7 +7,7 @@
 // ライト 1 つの届く光 (sample_light) は core の scene3d::sample_light (core/src/scene3d/light.cpp) を写したもの。
 // ライトの影 (shadow_visibility) は core の scene3d::shadow_visibility (core/src/scene3d/shadow.cpp) を写したもの。
 // 環境マップは core の prefilter_environment() で作った正距円筒図法の HDR 画像で、
-// ミップレベル i が粗さ i / env_max_level に対応する (core/include/text3d/environment.hpp)。
+// env_map のミップ i が粗さ (i + 1) / env_max_level に対応する。粗さ 0 は env_mirror (core/include/text3d/environment.hpp)。
 //
 // TEXTURES を定義すると、質感の画像 (M1-5) を読む版になる。画像の無い質感は定義しない版で描く
 // (見た目も速さも前と同じ。切り抜きの clip があると GPU が奥の画素を先に捨てられないので分ける)。
@@ -120,6 +120,8 @@ cbuffer Range : register(b2) {
 
 Texture2D<float4> env_map : register(t0);
 SamplerState env_sampler : register(s0);  // 線形補間、U は折り返し、V は端で止める
+Texture2D<float4> env_mirror : register(t3);     // 鏡 (粗さ 0) の環境。ミップはふつうの縮小 (core の EnvMips::mirror_mips)
+SamplerState mirror_sampler : register(s11);     // 異方性フィルタ (core の kEnvAnisotropy)、U は折り返し、V は端で止める
 Texture2DArray<float> shadow_map : register(t1);
 SamplerComparisonState shadow_cmp : register(s1);  // 比べて 2×2 を線形補間 (LESS_EQUAL、端で止める)
 SamplerState shadow_point : register(s2);          // 遮る物を探す (Gather、端で止める)
@@ -249,8 +251,29 @@ float2 env_uv(float3 d) {
     return float2(az / (2.0 * PI) + 0.5, acos(up) / PI);
 }
 
-float3 sample_env(float3 d, float rough) {
-    return env_map.SampleLevel(env_sampler, env_uv(rotate_env(d)), saturate(rough) * env_max_level).rgb * env_intensity;
+// 一番ぼかした環境 (拡散の周りの光)
+float3 sample_env_diffuse(float3 d) {
+    return env_map.SampleLevel(env_sampler, env_uv(rotate_env(d)), env_max_level - 1.0).rgb * env_intensity;
+}
+
+// 向き d が dd だけ変わるときの env_uv の変化 (core の equirect_gradient)
+float2 env_uv_gradient(float3 d, float3 dd) {
+    float inv = rsqrt(max(d.x * d.x + d.z * d.z, 1e-6));
+    return float2((d.x * dd.z - d.z * dd.x) * inv * min(inv, 4.0) / (2.0 * PI), dd.y * inv / PI);
+}
+
+// 映り込み・屈折用: 鏡の段は、1 画素が映す範囲 (dx・dy = 隣の画素との向きの差) をならして読む (小さな鏡面のちらつき対策。
+// core の EnvMips::sample の footprint 付き)。env_map は粗さ 1 段目からなので、段は 1 つずれる
+float3 sample_env_footprint(float3 d, float3 dx, float3 dy, float rough) {
+    d = normalize(rotate_env(d));
+    float2 uv = env_uv(d);
+    float lv = saturate(rough) * env_max_level;
+    float3 c = env_map.SampleLevel(env_sampler, uv, max(lv - 1.0, 0.0)).rgb;
+    [branch] if (lv < 1.0) {
+        float2 gx = env_uv_gradient(d, rotate_env(dx)), gy = env_uv_gradient(d, rotate_env(dy));
+        c = lerp(env_mirror.SampleGrad(mirror_sampler, uv, gx, gy).rgb, c, lv);
+    }
+    return c * env_intensity;
 }
 
 // Karis の環境 BRDF 近似 (core の env_brdf_approx と同じ)
@@ -361,8 +384,8 @@ float3 refracted_direction(float3 V, float3 N, float ior, float refraction) {
     return normalize(-V + (t0 + V) * (REFRACTION_BOOST * refraction));
 }
 
-float3 crystal_through(float3 V, float3 N, float ior, float rough, float refraction) {
-    return sample_env(refracted_direction(V, N, ior, refraction), rough);
+float3 crystal_through(float3 V, float3 N, float ior, float rough, float refraction, float3 dx, float3 dy) {
+    return sample_env_footprint(refracted_direction(V, N, ior, refraction), dx, dy, rough);
 }
 
 // 光が形を抜ける点 (core の refraction_exit) の画面の位置で、後ろの絵の写しを読む (M1-6)。lod: core の refraction_level。
@@ -975,7 +998,7 @@ float4 psmain(VSOut i) : SV_Target {
     float3 brdf = env_brdf_approx(f0, rough, n_dot_v);
     float e = max(env_brdf_approx(float3(1, 1, 1), rough, n_dot_v).x, 1e-3);
     float3 comp = 1.0 + f0 * (1.0 / e - 1.0);
-    float3 color = sample_env(R, rough) * brdf * comp;
+    float3 color = sample_env_footprint(R, ddx(R), ddy(R), rough) * brdf * comp;
 #ifdef TEXTURES
     color *= occlusion;  // AO は周りから来る光だけを減らす
 #endif
@@ -1014,9 +1037,9 @@ float4 psmain(VSOut i) : SV_Target {
     // 拡散 (非金属のみ)。周囲の光は一番ぼかしたレベルで近似する
     float3 diff = m.base_color * ((1.0 - metal) * (1.0 - saturate(m.transmission)));
 #ifdef TEXTURES
-    color += diff * ((sample_env(N, 1.0) + ambient) * occlusion + direct);
+    color += diff * ((sample_env_diffuse(N) + ambient) * occlusion + direct);
 #else
-    color += diff * (sample_env(N, 1.0) + ambient + direct);
+    color += diff * (sample_env_diffuse(N) + ambient + direct);
 #endif
     // クリスタル: 屈折した向きの環境 (赤・緑・青で屈折率をずらす)。透けて見える分はαを下げる
     // 厚みのある質感は、後ろに描いた物も曲げて見せる (写しは露出を掛けた後の色なので、最後に足す)
@@ -1031,14 +1054,18 @@ float4 psmain(VSOut i) : SV_Target {
         float4 bb = scene_behind(i.wpos, V, N, m, ior + disp, lod);
         behind = float4(br.r, bg.g, bb.b, saturate((br.a + bg.a + bb.a) / 3.0));
     }
+    // 屈折した向きの、隣の画素との差 (分散の 3 色で同じものを使う。微分は分岐の外で取る)
+    float3 through = refracted_direction(V, N, clamp(m.ior, 1.0, 4.0), m.refraction);
+    float3 tdx = ddx(through), tdy = ddy(through);
     float3 scene_color;
     float4 tt = transmission_terms(m, N, V, behind.a, scene_color);
     if (max(tt.r, max(tt.g, tt.b)) > 0.0) {
         float ior = clamp(m.ior, 1.0, 4.0);
         float disp = clamp(m.dispersion, 0.0, 0.5);
         float refr = m.refraction;
-        float3 seen = float3(crystal_through(V, N, ior - disp, rough, refr).r, crystal_through(V, N, ior, rough, refr).g,
-                             crystal_through(V, N, ior + disp, rough, refr).b);
+        float3 seen = float3(crystal_through(V, N, ior - disp, rough, refr, tdx, tdy).r,
+                             crystal_through(V, N, ior, rough, refr, tdx, tdy).g,
+                             crystal_through(V, N, ior + disp, rough, refr, tdx, tdy).b);
         color += seen * tt.rgb;
     }
     color *= groove_occ;  // 側面の溝の奥 (光だけ暗くする)
