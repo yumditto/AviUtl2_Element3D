@@ -119,6 +119,7 @@ struct VSIn {
     float3 rest : RESTPOS;      // 文字アニメで動かす前の位置
     float4 gbox : GLYPHBOX;     // 文字の外接矩形 (lo.xy, hi.xy)
     uint letter : LETTER;       // 文字列での位置 (文字ごとの質感)
+    float2 uv   : TEXCOORD;     // 画像の座標 (M1-4。u 右・v 下、0〜1 が 1 枚)
 };
 
 struct VSOut {
@@ -131,6 +132,7 @@ struct VSOut {
     float3 rest : RESTPOS;
     nointerpolation float4 gbox : GLYPHBOX;
     nointerpolation uint letter : LETTER;
+    float2 uv   : TEXCOORD;
 };
 
 float3 deform_point(float3 p) {
@@ -192,6 +194,7 @@ VSOut vsmain(VSIn i) {
     o.rest = i.rest;
     o.gbox = i.gbox;
     o.letter = i.letter;
+    o.uv = i.uv;
     return o;
 }
 
@@ -791,6 +794,19 @@ float3 ggx_highlight(float3 N, float3 V, float3 L, float3 f0, float rough) {
     return F * (D * 0.25 * n_dot_l);
 }
 
+// UV チェッカー (M1-4。view_mode 3): 画像 1 枚を 8×8 の市松にし、色で向きを出す (右ほど赤、下ほど緑、左上が青)。
+// 細かくて見えない所は平均の明るさにする (画素の幅 w で市松をならす)
+float3 uv_checker(float2 uv, float n_dot_v) {
+    float2 q = uv * 8.0;
+    float2 w = max(fwidth(q), 1e-4);
+    float2 tri = abs(frac((q - 0.5 * w) * 0.5) - 0.5) - abs(frac((q + 0.5 * w) * 0.5) - 0.5);
+    float2 s = 2.0 * tri / w;
+    float k = 0.5 - 0.5 * s.x * s.y;
+    float2 f = frac(uv);
+    float3 tint = float3(0.15 + 0.85 * f.x, 0.15 + 0.85 * f.y, 0.15 + 0.85 * (1.0 - f.x) * (1.0 - f.y));
+    return tint * lerp(0.35, 1.0, k) * (0.3 + 0.7 * n_dot_v);
+}
+
 // 乗算済みαで出す (半透明の文字は ONE, INV_SRC_ALPHA で重ねる。post.hlsl で割り戻す)
 float4 psmain(VSOut i) : SV_Target {
     uint slot = mesh_material_slot(i.face);
@@ -829,6 +845,7 @@ float4 psmain(VSOut i) : SV_Target {
 
     if (view_mode == 1) return float4(N * 0.5 + 0.5, 1.0) * alpha;          // 法線 (検証用)
     if (view_mode == 2) return float4(face_debug_color(i.face), 1.0) * alpha;  // 面の種類 (検証用)
+    if (view_mode == 3) return float4(uv_checker(i.uv, saturate(dot(N, V))), 1.0) * alpha;  // UV (エディタ・検証用)
     float noise = shadow_noise(i.pos.xy);
 
     float rough = saturate(m.roughness);

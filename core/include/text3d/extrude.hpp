@@ -70,6 +70,15 @@ ExtrudeZ extrude_z_range(const ExtrudeParams& params, bool has_bevel);
 // prepare_bevel() の結果を extrude() が使うか (段数が合い、空でない)
 bool bevel_usable(const BevelShape& bevel, const ExtrudeParams& params);
 
+// 押し出しの頂点の uv は、形全体の大きさが決まるまで途中の値を入れておく (3Dシーンの M1-4。文字ごとの作り置きは
+// 並べる位置を知らないため)。text_mesh.hpp の finish_extrude_uvs() が最後の値に直す:
+//   前面・背面・ベベル: 平面に開いたときの、頂点の xy からのずれ (px)。前面・背面は 0、ベベルは斜面の長さの分だけ外へ
+//   側面 (extrude_side_vertex): x = 輪郭に沿った長さ (外から見て右へ増える)、y = 輪郭の全長 (px)
+inline bool extrude_side_vertex(const MeshVertex& v) {
+    // 縁取りの段の上下の面 (append_cap で作り、面の種類だけ側面にしたもの) は z を向くので平面の方
+    return v.face.group == FaceGroup::Side && v.normal.z > -0.5f && v.normal.z < 0.5f;
+}
+
 // 平面のキャップを足す。front = true なら z の位置で -z を向く面、false なら +z を向く面。
 // 面の種類は Front / Back、色は白のまま
 void append_cap(TriangleList& out, const FlatShape& shape, float z, bool front, Vec2 offset = {});

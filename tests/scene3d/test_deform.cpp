@@ -2,7 +2,9 @@
 #include <doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <map>
 #include <vector>
 
 #include "scene3d/animation.hpp"
@@ -234,30 +236,29 @@ TEST_CASE("変形: 頂点を共有する形は共有したまま切り、すき�
     REQUIRE(!cut.glyphs[0].indices.empty());
     CHECK(cut.glyphs[0].indices.size() > mesh.glyphs[0].indices.size());
     CHECK(area(cut) == doctest::Approx(area(mesh)).epsilon(1e-4));
-    // すき間が無い: どの辺も、逆向きの辺がちょうど 1 回ある (管は閉じている)
-    const auto& idx = cut.glyphs[0].indices;
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> edges;
-    for (std::size_t i = 0; i + 2 < idx.size(); i += 3) {
-        for (std::size_t e = 0; e < 3; ++e) edges.emplace_back(idx[i + e], idx[i + (e + 1) % 3]);
-    }
-    std::sort(edges.begin(), edges.end());
-    std::size_t open = 0;
-    for (const auto& [a, b] : edges) {
-        if (!std::binary_search(edges.begin(), edges.end(), std::make_pair(b, a))) ++open;
-    }
-    std::size_t open_before = 0;
-    {
-        const auto& i0 = mesh.glyphs[0].indices;
-        std::vector<std::pair<std::uint32_t, std::uint32_t>> e0;
-        for (std::size_t i = 0; i + 2 < i0.size(); i += 3) {
-            for (std::size_t e = 0; e < 3; ++e) e0.emplace_back(i0[i + e], i0[i + (e + 1) % 3]);
+    // すき間が無い: どの辺も、逆向きの辺がある (管は閉じている)。UV の継ぎ目では同じ位置の頂点が 2 つある (M1-4) ので、
+    // 頂点の番号ではなく位置で (少しでもずれればすき間) 比べる
+    const auto open_edges = [](const text3d::ExtrudedGlyph& g) {
+        std::map<std::array<float, 3>, std::uint32_t> ids;
+        std::vector<std::uint32_t> at;
+        for (const MeshVertex& v : g.walls) {
+            const auto next = static_cast<std::uint32_t>(ids.size());
+            at.push_back(ids.try_emplace({v.pos.x, v.pos.y, v.pos.z}, next).first->second);
         }
-        std::sort(e0.begin(), e0.end());
-        for (const auto& [a, b] : e0) {
-            if (!std::binary_search(e0.begin(), e0.end(), std::make_pair(b, a))) ++open_before;
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> edges;
+        for (std::size_t i = 0; i + 2 < g.indices.size(); i += 3) {
+            for (std::size_t e = 0; e < 3; ++e) edges.emplace_back(at[g.indices[i + e]], at[g.indices[i + (e + 1) % 3]]);
         }
-    }
-    CHECK(open == open_before);  // 端 (ふたとの境目) の辺だけ
+        std::sort(edges.begin(), edges.end());
+        std::size_t open = 0;
+        for (const auto& [a, b] : edges) {
+            if (!std::binary_search(edges.begin(), edges.end(), std::make_pair(b, a))) ++open;
+        }
+        return open;
+    };
+    const std::size_t open_before = open_edges(mesh.glyphs[0]);
+    CHECK(open_before > 0);
+    CHECK(open_edges(cut.glyphs[0]) == open_before);  // 端 (ふたとの境目) の辺だけ
 }
 
 TEST_CASE("変形: 変形した外接直方体は変形した頂点を囲む") {

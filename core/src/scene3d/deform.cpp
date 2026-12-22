@@ -341,6 +341,7 @@ MeshVertex lerp_vertex(const MeshVertex& a, const MeshVertex& b, float s) {
     v.color.b = a.color.b + (b.color.b - a.color.b) * s;
     v.color.a = a.color.a + (b.color.a - a.color.a) * s;
     v.rest = a.rest + (b.rest - a.rest) * s;
+    v.uv = a.uv + (b.uv - a.uv) * s;
     return v;
 }
 

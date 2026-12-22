@@ -409,6 +409,7 @@ MeshVertex interpolate(const MeshVertex* s, const manifold::vec3& p, bool flip) 
     n = len > 1e-12f ? n * (1.0f / len) : s[0].normal;
     v.normal = flip ? -n : n;
     v.rest = s[0].rest * fa + s[1].rest * fb + s[2].rest * fc;
+    v.uv = s[0].uv * fa + s[1].uv * fb + s[2].uv * fc;
     v.color.r = s[0].color.r * fa + s[1].color.r * fb + s[2].color.r * fc;
     v.color.g = s[0].color.g * fa + s[1].color.g * fb + s[2].color.g * fc;
     v.color.b = s[0].color.b * fa + s[1].color.b * fb + s[2].color.b * fc;

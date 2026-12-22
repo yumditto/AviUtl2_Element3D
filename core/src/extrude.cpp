@@ -56,6 +56,11 @@ void append_side_walls(TriangleList& out, const Contour& raw, float smooth_angle
         if (length(vertex_normal[i]) == 0.0f) smooth[i] = false;  // 折り返し (180度) は平均できない
     }
 
+    // uv は途中の値 (extrude.hpp): 輪郭に沿った長さと全長。進む向きは外から見て左なので、全長から引いて右へ増やす
+    float total = 0.0f;
+    for (size_t i = 0; i < n; ++i) total += length(c[(i + 1) % n] - c[i]);
+    float along = 0.0f;
+
     const FaceId face{FaceGroup::Side, 0};
     const ColorRGBA col{};
     reserve_more(out, n * 6);
@@ -68,10 +73,16 @@ void append_side_walls(TriangleList& out, const Contour& raw, float smooth_angle
         const Vec3 nn1{n1.x, n1.y, 0.0f};
         const Vec2 p0 = c[i] + offset;
         const Vec2 p1 = c[j] + offset;
-        const MeshVertex v0f{to_vec3(p0, zf), nn0, col, face};
-        const MeshVertex v0b{to_vec3(p0, zb), nn0, col, face};
-        const MeshVertex v1f{to_vec3(p1, zf), nn1, col, face};
-        const MeshVertex v1b{to_vec3(p1, zb), nn1, col, face};
+        const float next = i + 1 < n ? along + length(c[j] - c[i]) : total;
+        MeshVertex v0f{to_vec3(p0, zf), nn0, col, face};
+        v0f.uv = {total - along, total};
+        MeshVertex v0b = v0f;
+        v0b.pos.z = zb;
+        MeshVertex v1f{to_vec3(p1, zf), nn1, col, face};
+        v1f.uv = {total - next, total};
+        MeshVertex v1b = v1f;
+        v1b.pos.z = zb;
+        along = next;
         // 外から見て時計回り (winding_normal が外向き法線の逆向き) になる順
         out.insert(out.end(), {v0f, v1b, v1f, v0f, v0b, v1b});
     }
@@ -106,6 +117,14 @@ void add_bevel(TriangleList& out, const BevelShape& bevel, const std::vector<Bev
                bool front, Vec2 offset) {
     const float sign = front ? -1.0f : 1.0f;  // 前面へ向かう z の向き
     const FaceGroup group = front ? FaceGroup::FrontBevel : FaceGroup::BackBevel;
+    // uv は途中の値 (extrude.hpp): 断面の点から前面の縁までの斜面の長さを、平面での幅より長い分だけ外へずらす
+    // (前面から続けて斜面を平らに開いた位置。急な斜面でも画像が伸びない)
+    std::vector<float> unroll(profile.size(), 0.0f);
+    for (size_t i = profile.size(); i-- > 1;) {
+        const float across = profile[i].inset - profile[i - 1].inset;
+        const float up = profile[i].rise - profile[i - 1].rise;
+        unroll[i - 1] = unroll[i] + std::sqrt(across * across + up * up) - across;
+    }
     const size_t tri_count = bevel.band.size() / 3;
     reserve_more(out, tri_count * 3);
     for (size_t t = 0; t < tri_count; ++t) {
@@ -113,13 +132,15 @@ void add_bevel(TriangleList& out, const BevelShape& bevel, const std::vector<Bev
         MeshVertex v[3];
         for (size_t k = 0; k < 3; ++k) {
             const BevelCorner& c = bevel.band[t * 3 + k];
-            const BevelProfilePoint& pp = profile[std::min<size_t>(c.level, profile.size() - 1)];
+            const size_t level = std::min<size_t>(c.level, profile.size() - 1);
+            const BevelProfilePoint& pp = profile[level];
             const Vec2 p = c.pos + offset;
             // 外向きが 0 の三角形は、1 つの段の上にある平らな三角形なので前面の向き
             const bool flat = c.outward.x == 0.0f && c.outward.y == 0.0f;
             const Vec3 normal = flat ? Vec3{0.0f, 0.0f, sign}
                                      : Vec3{c.outward.x * pp.normal_out, c.outward.y * pp.normal_out, sign * pp.normal_up};
             v[k] = {to_vec3(p, z_side + sign * pp.rise), normal, {}, face};
+            v[k].uv = c.outward * unroll[level];
         }
         // 帯の三角形は前面側から見て時計回り。背面側は左右が反転するので逆にする
         if (front) {

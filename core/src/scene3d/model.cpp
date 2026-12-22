@@ -274,6 +274,13 @@ namespace {
 
 float finite_or(float v, float fallback) { return std::isfinite(v) ? v : fallback; }
 
+// 部品の UV (無い・壊れていれば 0)。u 右・v 下 (glTF と同じ。OBJ は読むときに上下を直してある)
+text3d::Vec2 part_uv(const ModelPart& p, std::size_t i) {
+    if (i >= p.uvs.size()) return {};
+    const text3d::Vec2 uv = p.uvs[i];
+    return std::isfinite(uv.x) && std::isfinite(uv.y) ? uv : text3d::Vec2{};
+}
+
 bool finite3(Vec3 v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
 
 // 頂点の外接直方体・文字としての値 (動かす前の位置など) を付ける
@@ -400,6 +407,7 @@ bool build_indexed(const ModelPart& p, std::size_t first, std::size_t last, floa
         v.pos = p.positions[r] * scale + offset;
         v.normal = nrm * (1.0f / l);
         v.rest = v.pos;
+        v.uv = part_uv(p, r);
         if (i == 0) lo = hi = v.pos;
         lo = {std::min(lo.x, v.pos.x), std::min(lo.y, v.pos.y), std::min(lo.z, v.pos.z)};
         hi = {std::max(hi.x, v.pos.x), std::max(hi.y, v.pos.y), std::max(hi.z, v.pos.z)};
@@ -505,6 +513,7 @@ void build_parts(const ModelFile& file, const Object& object, text3d::TextMesh& 
                 nrm = (l > 0.0f && std::isfinite(l)) ? nrm * (1.0f / l) : w * (1.0f / wl);
                 v[k].normal = nrm;
                 v[k].rest = v[k].pos;
+                v[k].uv = part_uv(p, idx[k]);
                 if (!any) {
                     lo = hi = v[k].pos;
                     any = true;

@@ -310,11 +310,28 @@ void build_svg_mesh(const ModelFile& file, const Object& object, bool draft, flo
         if (shape.empty()) continue;
         text3d::ExtrudedGlyph g = text3d::extrude(shape, ep);
         g.material = slot;  // 質感の番号 (上限なし)。頂点の面は 36 個目まで
-        const text3d::FaceId face = model_material_face(static_cast<int>(std::min<std::uint32_t>(slot, kMaxModelMaterials - 1)));
+        if (!g.empty()) mesh.glyphs.push_back(std::move(g));
+    }
+    // UV は絵の全体を 0〜1 に (色ごとの塊に分かれていても 1 枚の画像がかかる)。面の種類を質感の番号に変える前に決める
+    bool any = false;
+    text3d::Bounds box{};
+    for (const text3d::ExtrudedGlyph& g : mesh.glyphs) {
+        for (const text3d::TriangleList* list : {&g.walls, &g.caps}) {
+            if (list->empty()) continue;
+            const text3d::Bounds b = text3d::compute_bounds(*list);
+            if (!any) box = b;
+            any = true;
+            box.min = {std::min(box.min.x, b.min.x), std::min(box.min.y, b.min.y), std::min(box.min.z, b.min.z)};
+            box.max = {std::max(box.max.x, b.max.x), std::max(box.max.y, b.max.y), std::max(box.max.z, b.max.z)};
+        }
+    }
+    for (text3d::ExtrudedGlyph& g : mesh.glyphs) {
+        const text3d::FaceId face =
+            model_material_face(static_cast<int>(std::min<std::uint32_t>(g.material, kMaxModelMaterials - 1)));
         for (text3d::TriangleList* list : {&g.walls, &g.caps}) {
+            text3d::finish_extrude_uvs(*list, box);
             for (text3d::MeshVertex& v : *list) v.face = face;
         }
-        if (!g.empty()) mesh.glyphs.push_back(std::move(g));
     }
 }
 

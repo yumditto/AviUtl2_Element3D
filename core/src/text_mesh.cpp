@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <unordered_map>
 
 #include "text3d/parallel.hpp"
@@ -187,7 +188,66 @@ TextMesh build_text_mesh(std::u32string_view text, GlyphSource& source, const Te
     }
     tc.glyphs = std::move(used);
     stamp_rest_positions(mesh);
+    finish_extrude_uvs(mesh);
     return mesh;
+}
+
+namespace {
+
+// 途中の uv → 最後の値の換算 (範囲ごと)
+struct UvFrame {
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    float inv_w = 1.0f, inv_h = 1.0f;
+    float inv_tile = 1.0f;  // 1 / 側面の画像 1 枚の大きさ
+};
+
+UvFrame uv_frame(const Bounds& box) {
+    constexpr float kMinSpan = 1e-3f;
+    const float w = std::max(box.max.x - box.min.x, kMinSpan), h = std::max(box.max.y - box.min.y, kMinSpan);
+    return {box.min.x, box.min.y, box.min.z, 1.0f / w, 1.0f / h, 1.0f / std::sqrt(w * h)};
+}
+
+void finish_uv(MeshVertex& v, const UvFrame& f) {
+    if (extrude_side_vertex(v)) {
+        const float total = v.uv.y;
+        const float turns = total * f.inv_tile;  // 一周に並ぶ画像の数
+        // 四捨五入 (std::round は遅い環境があるので整数で。頂点ごとに通る)
+        const auto repeats = static_cast<float>(static_cast<int>(std::min(turns, 1e6f) + 0.5f));
+        const float per_px = repeats >= 1.0f && total > 0.0f ? repeats / total : f.inv_tile;
+        v.uv = {v.uv.x * per_px, (v.pos.z - f.z) * f.inv_tile};
+    } else {
+        v.uv = {(v.pos.x + v.uv.x - f.x) * f.inv_w, (v.pos.y + v.uv.y - f.y) * f.inv_h};
+    }
+}
+
+}  // namespace
+
+void finish_extrude_uvs(TriangleList& tris, const Bounds& box) {
+    const UvFrame f = uv_frame(box);
+    for (MeshVertex& v : tris) finish_uv(v, f);
+}
+
+void finish_extrude_uvs(TextMesh& mesh) {
+    std::array<UvFrame, kMaxBorderLayers + 1> frames;
+    for (std::size_t i = 0; i < frames.size(); ++i) frames[i] = uv_frame(mesh.layer_bounds[i]);
+    std::vector<TriangleList*> lists;
+    std::size_t vertices = 0;
+    for (auto* glyphs : {&mesh.glyphs, &mesh.borders}) {
+        for (ExtrudedGlyph& g : *glyphs) {
+            lists.push_back(&g.walls);
+            lists.push_back(&g.caps);
+            vertices += g.walls.size() + g.caps.size();
+        }
+    }
+    const auto finish = [&](std::size_t i) {
+        for (MeshVertex& v : *lists[i]) finish_uv(v, frames[std::min<std::size_t>(v.face.layer, kMaxBorderLayers)]);
+    };
+    constexpr std::size_t kParallelVertices = std::size_t{1} << 16;  // 小さい形はスレッドに分ける方が遅い
+    if (vertices >= kParallelVertices) {
+        parallel_for(lists.size(), finish);
+    } else {
+        for (std::size_t i = 0; i < lists.size(); ++i) finish(i);
+    }
 }
 
 void stamp_rest_positions(TextMesh& mesh) {

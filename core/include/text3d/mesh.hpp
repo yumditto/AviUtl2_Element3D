@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "text3d/math.hpp"
+#include "text3d/outline.hpp"
 
 namespace text3d {
 
@@ -57,6 +58,10 @@ struct MeshVertex {
     // この頂点の文字の、入力の文字列での位置 (ExtrudedGlyph::text_index)。全文字でつながった縁取りは kNoLetter。
     // 文字ごとの質感 (letter_material.hpp) に使う
     std::uint32_t letter = 0xffffffffu;
+    // 画像 (テクスチャ) の座標 (3Dシーンの M1-4)。u 右・v 下、0〜1 が画像 1 枚。どの面も外から見て左右が裏返らない向き
+    // (板・背面・開いた面の裏側は、表から透かして見た向き)。押し出しの部品 (append_side_walls・extrude) が作る途中の値は
+    // text_mesh.hpp の finish_extrude_uvs() が最後の値に直す
+    Vec2 uv{};
 };
 inline constexpr std::uint32_t kNoLetter = 0xffffffffu;
 

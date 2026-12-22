@@ -180,6 +180,11 @@ text3d::TextMesh build_revolve_mesh(const RevolveParams& params, float tolerance
         sn[static_cast<std::size_t>(j)] = std::sin(t);
     }
     const float step = angle / static_cast<float>(cells);
+    // UV (M1-4): u = 一周で画像 1 枚 (外から見て右へ。角度・分割を変えても画像は動かない)、v = 断面の線に沿って 0〜1
+    std::vector<float> us(static_cast<std::size_t>(cells) + 1);
+    for (int j = 0; j <= cells; ++j) {
+        us[static_cast<std::size_t>(j)] = 1.0f - angle_deg / 360.0f * static_cast<float>(j) / static_cast<float>(cells);
+    }
     const bool flat_around = step > kRevolveSmoothAngle * kPi / 180.0f + 1e-5f;
 
     text3d::ExtrudedGlyph surface;
@@ -197,18 +202,21 @@ text3d::TextMesh build_revolve_mesh(const RevolveParams& params, float tolerance
             base.face.group = side == 0 ? text3d::FaceGroup::Front : text3d::FaceGroup::Back;
             const std::size_t first = verts.size();
             if (!flat_around) {
-                // なめらか: 行 × 角度の格子。頂点 = first + 行 * cols + 角度
+                // なめらか: 行 × 角度の格子。頂点 = first + 行 * (cells + 1) + 角度
+                // (一周するときの最後の角度は最初と同じ位置で、UV だけ違う)
                 for (const Row& r : rows) {
-                    for (int j = 0; j < cols; ++j) {
+                    for (int j = 0; j <= cells; ++j) {
+                        const std::size_t jj = static_cast<std::size_t>(j % cols);
                         MeshVertex v = base;
-                        v.pos = around(r.p, cs[static_cast<std::size_t>(j)], sn[static_cast<std::size_t>(j)]);
-                        v.normal = text3d::normalize(around(r.n, cs[static_cast<std::size_t>(j)], sn[static_cast<std::size_t>(j)])) * flip;
+                        v.pos = around(r.p, cs[jj], sn[jj]);
+                        v.normal = text3d::normalize(around(r.n, cs[jj], sn[jj])) * flip;
+                        v.uv = {us[static_cast<std::size_t>(j)], r.v};
                         verts.push_back(v);
                     }
                 }
                 const auto at = [&](std::uint32_t row, int j) {
-                    return static_cast<std::uint32_t>(first + static_cast<std::size_t>(row) * static_cast<std::size_t>(cols) +
-                                                      static_cast<std::size_t>(j % cols));
+                    return static_cast<std::uint32_t>(first + static_cast<std::size_t>(row) * us.size() +
+                                                      static_cast<std::size_t>(j));
                 };
                 for (const auto& [ra, rb] : segs) {
                     for (int j = 0; j < cells; ++j) {
@@ -230,6 +238,7 @@ text3d::TextMesh build_revolve_mesh(const RevolveParams& params, float tolerance
                             MeshVertex v = base;
                             v.pos = around(r.p, cs[jj], sn[jj]);
                             v.normal = nrm;
+                            v.uv = {us[static_cast<std::size_t>(j + k)], r.v};
                             verts.push_back(v);
                         }
                     }
@@ -252,6 +261,7 @@ text3d::TextMesh build_revolve_mesh(const RevolveParams& params, float tolerance
     // 切り口のふた (閉じた輪郭で、一周しないとき)
     text3d::ExtrudedGlyph caps;
     if (!full && !region.empty()) {
+        const section::CapFrame frame(region.cap_vertices);
         MeshVertex cap = base;
         cap.face.group = text3d::FaceGroup::Side;
         for (int end = 0; end < 2; ++end) {
@@ -262,7 +272,9 @@ text3d::TextMesh build_revolve_mesh(const RevolveParams& params, float tolerance
             for (std::size_t i = 0; i + 2 < region.cap_indices.size(); i += 3) {
                 MeshVertex t[3] = {cap, cap, cap};
                 for (int k = 0; k < 3; ++k) {
-                    t[k].pos = around(region.cap_vertices[region.cap_indices[i + static_cast<std::size_t>(k)]], cs[jj], sn[jj]);
+                    const Vec2 p = region.cap_vertices[region.cap_indices[i + static_cast<std::size_t>(k)]];
+                    t[k].pos = around(p, cs[jj], sn[jj]);
+                    t[k].uv = frame.uv(p, end == 0);
                 }
                 const Vec3 w = text3d::cross(t[1].pos - t[0].pos, t[2].pos - t[0].pos);
                 if (!(text3d::length(w) > 1e-6f)) continue;

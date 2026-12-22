@@ -50,6 +50,7 @@ struct GpuVertex {
     float rx, ry, rz;    // 文字アニメで動かす前の位置 (MeshVertex::rest)。模様・グラデーションに使う
     float glyph_box[4];  // 文字の外接矩形 (lo.x, lo.y, hi.x, hi.y)。グラデーションの「文字ごと」に使う
     std::uint32_t letter;  // 文字列での位置 (MeshVertex::letter)。文字ごとの質感に使う
+    float u, v;            // 画像の座標 (MeshVertex::uv。M1-4)
 };
 
 // 要素を 0 で埋めずに確保するアロケータ (大きなモデルの頂点は 1GB を超えることがあり、0 で埋めるだけで数百 ms かかる。
@@ -195,7 +196,7 @@ struct FrameParams {
     // ライトの影のスライス (最大 kMaxShadowSlices) と、その縦横 (px)。空なら影なし
     std::vector<SceneShadowSlice> shadow_slices;
     int shadow_resolution = 2048;
-    int view_mode = 0;  // 0 質感, 1 法線, 2 面の種類
+    int view_mode = 0;  // 0 質感, 1 法線, 2 面の種類, 3 UV チェッカー (M1-4)
     bool culling = true;
     bool tonemap = true;
     bool output_srgb = true;  // 出力を sRGB の曲線でエンコードする (本体の画像はガンマ済み・乗算済みα。docs/s4-color.md)

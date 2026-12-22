@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <span>
 #include <vector>
 
 #include "text3d/math.hpp"
@@ -12,6 +13,7 @@ namespace scene3d {
 
 using text3d::MeshVertex;
 using text3d::TriangleList;
+using text3d::Vec2;
 using text3d::Vec3;
 
 namespace {
@@ -24,6 +26,7 @@ float sane(float v, float fallback) { return std::isfinite(v) ? std::max(std::ab
 struct Point {
     Vec3 pos;
     Vec3 normal;
+    Vec2 uv;  // M1-4。u 右・v 下、面 1 つ (または一周) が 0〜1。外から見て左右が裏返らない向き
 };
 
 // 三角形を 1 枚足す。頂点の順は法線 (3 頂点の平均) から決める (表から見て時計回り = 文字と同じ規約)。
@@ -39,6 +42,7 @@ void add_triangle(TriangleList& out, const Point& a, const Point& b, const Point
         v.pos = q->pos;
         v.normal = q->normal;
         v.color = {1.0f, 1.0f, 1.0f, 1.0f};
+        v.uv = q->uv;
         out.push_back(v);
     }
 }
@@ -48,14 +52,29 @@ void add_quad(TriangleList& out, const Point& p00, const Point& p10, const Point
     add_triangle(out, p00, p11, p01);
 }
 
-// 格子 (rows × cols の点、行優先) を四角形でつなぐ。wrap なら列の最後と最初もつなぐ
-void add_grid(TriangleList& out, const std::vector<Point>& pts, int rows, int cols, bool wrap) {
+// 格子 (rows × cols の点、行優先) を四角形でつなぐ。wrap なら列の最後と最初もつなぐ。
+// turn: 列を一周したときの uv の進み (最後の列から最初の列へ戻る四角形で足す)。一周する格子は、四角形ごとに uv を
+// 0〜1 の始まりにそろえ (継ぎ目をまたぐ四角形だけ 1 を少し越える)、1 点に集まる辺 (極・円錐の先) は u を真ん中にする
+void add_grid(TriangleList& out, const std::vector<Point>& pts, int rows, int cols, bool wrap, Vec2 turn = {}) {
     const int cells = wrap ? cols : cols - 1;
+    const auto same = [](Vec3 a, Vec3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
     for (int i = 0; i + 1 < rows; ++i) {
         for (int j = 0; j < cells; ++j) {
             const int j1 = (j + 1) % cols;
-            add_quad(out, pts[static_cast<std::size_t>(i * cols + j)], pts[static_cast<std::size_t>(i * cols + j1)],
-                     pts[static_cast<std::size_t>((i + 1) * cols + j1)], pts[static_cast<std::size_t>((i + 1) * cols + j)]);
+            Point p[4] = {pts[static_cast<std::size_t>(i * cols + j)], pts[static_cast<std::size_t>(i * cols + j1)],
+                          pts[static_cast<std::size_t>((i + 1) * cols + j1)], pts[static_cast<std::size_t>((i + 1) * cols + j)]};
+            if (wrap) {
+                if (j1 == 0) {
+                    p[1].uv = p[1].uv + turn;
+                    p[2].uv = p[2].uv + turn;
+                }
+                const float u = std::floor(std::min({p[0].uv.x, p[1].uv.x, p[2].uv.x, p[3].uv.x}) + 1e-5f);
+                const float v = std::floor(std::min({p[0].uv.y, p[1].uv.y, p[2].uv.y, p[3].uv.y}) + 1e-5f);
+                for (Point& q : p) q.uv = q.uv - Vec2{u, v};
+                if (same(p[0].pos, p[1].pos)) p[0].uv.x = p[1].uv.x = (p[0].uv.x + p[1].uv.x) * 0.5f;
+                if (same(p[2].pos, p[3].pos)) p[2].uv.x = p[3].uv.x = (p[2].uv.x + p[3].uv.x) * 0.5f;
+            }
+            add_quad(out, p[0], p[1], p[2], p[3]);
         }
     }
 }
@@ -80,12 +99,19 @@ void build_box(const BasicShape& s, TriangleList& out) {
         c.front() = -hv[a];
         c.back() = hv[a];
     }
-    const auto place = [&](Vec3 q, Vec3 face_normal) {
-        if (r <= 0.0f) return Point{q, face_normal};
+    // 面ごとに 0〜1 (丸みの所も面の続き)。横の面は下が +y、上の面は手前 (-z) が下、下の面は奥 (+z) が下
+    const auto face_uv = [&](Vec3 q, int axis, float sign) {
+        const float x = 0.5f * q.x / h.x, y = 0.5f * q.y / h.y, z = 0.5f * q.z / h.z;
+        if (axis == 0) return Vec2{0.5f + sign * z, 0.5f + y};
+        if (axis == 1) return Vec2{0.5f + x, 0.5f + sign * z};
+        return Vec2{0.5f - sign * x, 0.5f + y};
+    };
+    const auto place = [&](Vec3 q, Vec3 face_normal, Vec2 uv) {
+        if (r <= 0.0f) return Point{q, face_normal, uv};
         const Vec3 inner{std::clamp(q.x, -(h.x - r), h.x - r), std::clamp(q.y, -(h.y - r), h.y - r),
                          std::clamp(q.z, -(h.z - r), h.z - r)};
         const Vec3 n = text3d::normalize(q - inner);
-        return Point{inner + n * r, n};
+        return Point{inner + n * r, n, uv};
     };
     for (int a = 0; a < 3; ++a) {
         const int ua = (a + 1) % 3;
@@ -103,7 +129,8 @@ void build_box(const BasicShape& s, TriangleList& out) {
                     q[va] = v;
                     float fn[3] = {0.0f, 0.0f, 0.0f};
                     fn[a] = sign;
-                    pts.push_back(place({q[0], q[1], q[2]}, {fn[0], fn[1], fn[2]}));
+                    const Vec3 at{q[0], q[1], q[2]};
+                    pts.push_back(place(at, {fn[0], fn[1], fn[2]}, face_uv(at, a, sign)));
                 }
             }
             add_grid(out, pts, static_cast<int>(vs.size()), static_cast<int>(us.size()), false);
@@ -111,7 +138,10 @@ void build_box(const BasicShape& s, TriangleList& out) {
     }
 }
 
-// 楕円体。上 (-y) の極から下の極へ
+// 縦の軸のまわりの角度 (列 j / seg) の u。手前 (-z) が 0.5、継ぎ目は奥
+float around_u(int j, int seg) { return static_cast<float>(j) / static_cast<float>(seg) - 0.25f; }
+
+// 楕円体。上 (-y) の極から下の極へ。uv は経度・緯度
 void build_sphere(const BasicShape& s, TriangleList& out) {
     const float ax = sane(s.size.x, 200.0f) * 0.5f, ay = sane(s.size.y, 200.0f) * 0.5f, az = sane(s.size.z, 200.0f) * 0.5f;
     const int seg = std::clamp(s.segments, kMinShapeSegments, kMaxShapeSegments);
@@ -126,10 +156,10 @@ void build_sphere(const BasicShape& s, TriangleList& out) {
             const float th = 2.0f * kPi * static_cast<float>(j) / static_cast<float>(seg);
             const Vec3 p{ax * sp * std::cos(th), -ay * cp, az * sp * std::sin(th)};
             const Vec3 n = text3d::normalize({p.x / (ax * ax), p.y / (ay * ay), p.z / (az * az)});
-            pts.push_back({p, n});
+            pts.push_back({p, n, {around_u(j, seg), static_cast<float>(i) / static_cast<float>(rings)}});
         }
     }
-    add_grid(out, pts, rings + 1, seg, true);
+    add_grid(out, pts, rings + 1, seg, true, {1.0f, 0.0f});
 }
 
 // 回す断面の点 (rho = 軸からの距離 (x の半径の単位)、y、断面での法線)
@@ -137,21 +167,36 @@ struct ProfilePoint {
     float rho, y, nr, ny;
 };
 
+// 回した面の uv。Side = 一周で u が 0〜1・断面に沿って v が 0〜1、Top / Bottom = 円を上・下から見た平面
+// (Top は手前 (-z)、Bottom は奥 (+z) が画像の下)
+enum class RevolveUv { Side, Top, Bottom };
+
 // 断面 (なめらかにつながる点の列) を y の軸のまわりに回す。z は az / ax 倍 (楕円)
-void revolve(const std::vector<ProfilePoint>& profile, float ax, float az, int seg, TriangleList& out) {
+void revolve(std::span<const ProfilePoint> profile, float ax, float az, int seg, RevolveUv kind, TriangleList& out) {
     const float kz = az / ax;
+    std::vector<float> along(profile.size(), 0.0f);
+    for (std::size_t i = 1; i < profile.size(); ++i) {
+        along[i] = along[i - 1] + std::hypot(profile[i].rho - profile[i - 1].rho, profile[i].y - profile[i - 1].y);
+    }
+    const float inv = along.back() > 0.0f ? 1.0f / along.back() : 0.0f;
     std::vector<Point> pts;
     pts.reserve(profile.size() * static_cast<std::size_t>(seg));
-    for (const ProfilePoint& pp : profile) {
+    for (std::size_t i = 0; i < profile.size(); ++i) {
+        const ProfilePoint& pp = profile[i];
         for (int j = 0; j < seg; ++j) {
             const float th = 2.0f * kPi * static_cast<float>(j) / static_cast<float>(seg);
             const float c = std::cos(th), s = std::sin(th);
             const Vec3 p{pp.rho * c, pp.y, pp.rho * kz * s};
             const Vec3 n = text3d::normalize({pp.nr * c, pp.ny, pp.nr * s / kz});
-            pts.push_back({p, n});
+            Vec2 uv{around_u(j, seg), along[i] * inv};
+            if (kind != RevolveUv::Side) {
+                const float z = 0.5f * p.z / az;
+                uv = {0.5f + 0.5f * p.x / ax, 0.5f + (kind == RevolveUv::Top ? -z : z)};
+            }
+            pts.push_back({p, n, uv});
         }
     }
-    add_grid(out, pts, static_cast<int>(profile.size()), seg, true);
+    add_grid(out, pts, static_cast<int>(profile.size()), seg, true, {kind == RevolveUv::Side ? 1.0f : 0.0f, 0.0f});
 }
 
 // 円弧 (中心 (cr, cy)、半径 r、法線の角度 g0 → g1。角度 0 = 上 (-y)、90 度 = 外)
@@ -169,9 +214,12 @@ void build_cylinder(const BasicShape& s, TriangleList& out) {
     const float r = std::clamp(std::isfinite(s.roundness) ? s.roundness : 0.0f, 0.0f, std::min(ax, hy));
     const int k = std::clamp(s.round_segments, 1, 32);
     if (r <= 0.0f) {
-        revolve({{0.0f, -hy, 0.0f, -1.0f}, {ax, -hy, 0.0f, -1.0f}}, ax, az, seg, out);  // 上のふた
-        revolve({{ax, -hy, 1.0f, 0.0f}, {ax, hy, 1.0f, 0.0f}}, ax, az, seg, out);      // 側面
-        revolve({{ax, hy, 0.0f, 1.0f}, {0.0f, hy, 0.0f, 1.0f}}, ax, az, seg, out);     // 下のふた
+        const ProfilePoint top[] = {{0.0f, -hy, 0.0f, -1.0f}, {ax, -hy, 0.0f, -1.0f}};
+        const ProfilePoint side[] = {{ax, -hy, 1.0f, 0.0f}, {ax, hy, 1.0f, 0.0f}};
+        const ProfilePoint bottom[] = {{ax, hy, 0.0f, 1.0f}, {0.0f, hy, 0.0f, 1.0f}};
+        revolve(top, ax, az, seg, RevolveUv::Top, out);
+        revolve(side, ax, az, seg, RevolveUv::Side, out);
+        revolve(bottom, ax, az, seg, RevolveUv::Bottom, out);
         return;
     }
     // 丸みがあれば、ふた → 縁の丸み → 側面 → 縁の丸み → ふた が法線のつながった 1 本の断面になる
@@ -179,7 +227,11 @@ void build_cylinder(const BasicShape& s, TriangleList& out) {
     add_arc(p, ax - r, -hy + r, r, 0.0f, kPi * 0.5f, k);
     add_arc(p, ax - r, hy - r, r, kPi * 0.5f, kPi, k);
     p.push_back({0.0f, hy, 0.0f, 1.0f});
-    revolve(p, ax, az, seg, out);
+    // uv はふた (最初と最後の区間) と、丸みを含めた側面に分ける
+    const std::span<const ProfilePoint> all(p);
+    revolve(all.first(2), ax, az, seg, RevolveUv::Top, out);
+    revolve(all.subspan(1, p.size() - 2), ax, az, seg, RevolveUv::Side, out);
+    revolve(all.last(2), ax, az, seg, RevolveUv::Bottom, out);
 }
 
 void build_cone(const BasicShape& s, TriangleList& out) {
@@ -194,8 +246,10 @@ void build_cone(const BasicShape& s, TriangleList& out) {
     const float r_max = std::min(2.0f * hy * ax / (len + ax), hy);
     const float r = std::clamp(std::isfinite(s.roundness) ? s.roundness : 0.0f, 0.0f, r_max);
     if (r <= 0.0f) {
-        revolve({{0.0f, -hy, snr, sny}, {ax, hy, snr, sny}}, ax, az, seg, out);     // 斜面
-        revolve({{ax, hy, 0.0f, 1.0f}, {0.0f, hy, 0.0f, 1.0f}}, ax, az, seg, out);  // 底
+        const ProfilePoint side[] = {{0.0f, -hy, snr, sny}, {ax, hy, snr, sny}};
+        const ProfilePoint bottom[] = {{ax, hy, 0.0f, 1.0f}, {0.0f, hy, 0.0f, 1.0f}};
+        revolve(side, ax, az, seg, RevolveUv::Side, out);
+        revolve(bottom, ax, az, seg, RevolveUv::Bottom, out);
         return;
     }
     const float cr = ax - r * (len + ax) / (2.0f * hy);
@@ -203,7 +257,9 @@ void build_cone(const BasicShape& s, TriangleList& out) {
     std::vector<ProfilePoint> p{{0.0f, -hy, snr, sny}};
     add_arc(p, cr, cy, r, gs, kPi, k);
     p.push_back({0.0f, hy, 0.0f, 1.0f});
-    revolve(p, ax, az, seg, out);
+    const std::span<const ProfilePoint> all(p);
+    revolve(all.first(p.size() - 1), ax, az, seg, RevolveUv::Side, out);  // 斜面と縁の丸み
+    revolve(all.last(2), ax, az, seg, RevolveUv::Bottom, out);
 }
 
 void build_plane(const BasicShape& s, TriangleList& out) {
@@ -211,10 +267,11 @@ void build_plane(const BasicShape& s, TriangleList& out) {
     const Vec3 c[4] = {{-hx, -hy, 0.0f}, {hx, -hy, 0.0f}, {hx, hy, 0.0f}, {-hx, hy, 0.0f}};
     for (const float nz : {-1.0f, 1.0f}) {
         const Vec3 n{0.0f, 0.0f, nz};
-        add_quad(out, {c[0], n}, {c[1], n}, {c[2], n}, {c[3], n});
+        add_quad(out, {c[0], n, {0.0f, 0.0f}}, {c[1], n, {1.0f, 0.0f}}, {c[2], n, {1.0f, 1.0f}}, {c[3], n, {0.0f, 1.0f}});
     }
 }
 
+// uv: u = 輪のまわり (上が 0.5、継ぎ目は下)、v = 太さのまわり (手前が 0.5、継ぎ目は奥。外側から内側へ増える)
 void build_torus(const BasicShape& s, TriangleList& out) {
     const float ax = sane(s.size.x, 200.0f) * 0.5f, ay = sane(s.size.y, 200.0f) * 0.5f;
     // 輪の太さの半径。外の大きさに収まるまで (穴が閉じきる手前まで)
@@ -232,16 +289,20 @@ void build_torus(const BasicShape& s, TriangleList& out) {
         for (int j = 0; j < rings; ++j) {
             const float ph = 2.0f * kPi * static_cast<float>(j) / static_cast<float>(rings);
             const Vec3 n = out_dir * std::cos(ph) + Vec3{0.0f, 0.0f, std::sin(ph)};
-            pts.push_back({center + n * t, n});
+            pts.push_back({center + n * t, n, {around_u(i, seg), 1.25f - static_cast<float>(j) / static_cast<float>(rings)}});
         }
     }
+    const Vec2 turn{0.0f, -1.0f};
     // 行 = まわり、列 = 太さのまわり。行も最後と最初をつなぐ
-    add_grid(out, pts, seg, rings, true);
+    add_grid(out, pts, seg, rings, true, turn);
     std::vector<Point> seam;
     seam.reserve(static_cast<std::size_t>(rings * 2));
     for (int j = 0; j < rings; ++j) seam.push_back(pts[static_cast<std::size_t>((seg - 1) * rings + j)]);
-    for (int j = 0; j < rings; ++j) seam.push_back(pts[static_cast<std::size_t>(j)]);
-    add_grid(out, seam, 2, rings, true);
+    for (int j = 0; j < rings; ++j) {
+        seam.push_back(pts[static_cast<std::size_t>(j)]);
+        seam.back().uv.x += 1.0f;
+    }
+    add_grid(out, seam, 2, rings, true, turn);
 }
 
 }  // namespace
