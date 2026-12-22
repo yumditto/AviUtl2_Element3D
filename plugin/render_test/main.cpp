@@ -403,6 +403,11 @@ int run() {
                 if (!renderer.render(target.Get(), in, report) || !read_back(device.Get(), target.Get(), scratch, error)) break;
                 const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
                 best[k % 2] = std::min(best[k % 2], ms);
+                if (k == 1) {  // 比べる用に、画像なしの絵も成果物に残す
+                    std::wstring ignored;
+                    scene3d::render_test::write_png((opt.out / (scene3d::plugin::from_utf8(t.name) + L".plain.png")).wstring(),
+                                                    scratch, ignored);
+                }
             }
             char buf[96];
             std::snprintf(buf, sizeof(buf), "画像あり %.0f ms / なし %.0f ms ", best[0], best[1]);
