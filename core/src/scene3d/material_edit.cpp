@@ -5,6 +5,7 @@
 #include <map>
 #include <set>
 
+#include "scene3d/hierarchy.hpp"
 #include "scene3d/model.hpp"
 #include "scene3d/object_edit.hpp"
 #include "scene3d/scene_io.hpp"
@@ -276,6 +277,33 @@ std::string drop_material(Scene& scene, Object& object, std::span<const int> slo
         return {};
     }
     for (const int slot : usable) assign_slot_material(scene, object, slot, id);
+    return id;
+}
+
+std::vector<std::string> material_targets(const Scene& scene, std::span<const std::string> ids) {
+    std::vector<std::string> out;
+    for (std::string& id : with_descendants(scene, ids)) {
+        const Object* o = find_object(scene, id);
+        if (o && accepts_materials(*o) && !is_locked(scene, *o)) out.push_back(std::move(id));
+    }
+    return out;
+}
+
+std::string assign_material_to_objects(Scene& scene, std::span<const std::string> ids, std::string_view id_view,
+                                       std::optional<text3d::MaterialPreset> preset, std::string name) {
+    const std::vector<std::string> found = material_targets(scene, ids);
+    const std::set<std::string, std::less<>> targets(found.begin(), found.end());
+    std::string id(id_view);
+    if (targets.empty()) return {};
+    if (preset) {
+        id = add_material(scene, std::move(name), *preset);
+    } else if (id.empty() || index_of_material(scene, id) >= scene.materials.size()) {
+        return {};
+    }
+    for (Object& o : scene.objects) {
+        if (!targets.count(o.id)) continue;
+        for (const int slot : material_slots_of(o)) assign_slot_material(scene, o, slot, id);
+    }
     return id;
 }
 

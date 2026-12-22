@@ -3,6 +3,7 @@
 //
 // カメラの行列・オブジェクトの位置 (親をたどる)・面ごとの質感。D3D11 には依存しないので、
 // メディアオブジェクトとエディタの両方がこれを使い、同じ写り方にする。
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -131,6 +132,8 @@ struct SurfaceHit {
     // 当たった塊の質感の番号 (ExtrudedGlyph::material。読み込んだモデル)。kNoGlyphMaterial なら face で決まる
     std::uint32_t material = 0xffffffffu;
     float depth = 0.0f;     // 視点の奥行き (w)
+    // 当たった三角形の頂点 (形の座標。変形の前)。モデルのどのメッシュかを探すため (model_mesh_at。M1-7)
+    std::array<text3d::Vec3, 3> triangle{};
 };
 // pick_object と同じ当て方で、当たった面も返す。当たらなければ空
 std::optional<SurfaceHit> pick_surface(const Scene& scene, const FrameCamera& camera, float width, float height, float x,
