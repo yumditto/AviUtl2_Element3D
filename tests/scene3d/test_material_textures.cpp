@@ -7,6 +7,7 @@
 #include "scene3d/material_edit.hpp"
 #include "scene3d/material_preview.hpp"
 #include "scene3d/object_edit.hpp"
+#include "scene3d/text_look.hpp"
 #include "scene3d/scene_io.hpp"
 
 using namespace scene3d;
@@ -157,4 +158,46 @@ TEST_CASE("質感の画像: 複製・コピー＆ペースト・プレビュー�
     material(s, id) = back;
     material(s, id).texture(TextureKind::BaseColor).offset_x = 0.1f;
     CHECK(material_preview_key(make_material_preview_scene(s, material(s, id), PreviewShape::Sphere)) != before);
+}
+
+TEST_CASE("質感の画像: 空のスロットに入れると画像どおりに見える値にし、入れ替えでは変えない") {
+    Material m = make_preset_material("m1", text3d::MaterialPreset::Gold, 1.0f, {1.0f, 1.0f, 1.0f});
+    AssetPath a, b;
+    a.path = "a.png";
+    b.path = "b.png";
+    set_texture_file(m, TextureKind::BaseColor, a);
+    CHECK(m.base_color.y == 1.0f);
+    m.base_color = {0.5f, 0.5f, 0.5f};
+    set_texture_file(m, TextureKind::BaseColor, b);  // 入れ替え
+    CHECK(m.texture(TextureKind::BaseColor).file.path == "b.png");
+    CHECK(m.base_color.y == 0.5f);
+    set_texture_file(m, TextureKind::MetallicRoughness, a);
+    CHECK(m.metallic == 1.0f);
+    CHECK(m.roughness == 1.0f);
+    set_texture_file(m, TextureKind::Emission, a);
+    CHECK(m.emission.x == 1.0f);
+    CHECK(m.alpha_mode == AlphaMode::Opaque);
+    set_texture_file(m, TextureKind::Opacity, a);
+    CHECK(m.alpha_mode == AlphaMode::Blend);
+    m.texture(TextureKind::Opacity).rotation = 30.0f;
+    set_texture_file(m, TextureKind::Opacity, {});  // 外す
+    CHECK(m.texture(TextureKind::Opacity) == TextureSlot{});
+}
+
+TEST_CASE("質感の画像: UV をほかの画像に写す・シーンの画像の一覧") {
+    std::string id;
+    Scene s = textured_scene(id);
+    Material& m = material(s, id);
+    CHECK(copy_texture_uv(m, TextureKind::BaseColor) == 1);
+    const TextureSlot& rough = m.texture(TextureKind::Roughness);
+    CHECK(rough.scale_x == 2.0f);
+    CHECK(rough.offset_y == 0.25f);
+    CHECK(rough.rotation == 45.0f);
+    CHECK(rough.wrap == TextureWrap::Mirror);
+    CHECK(rough.channel == 1);  // 画像ごとの項目は変えない
+    CHECK(m.texture(TextureKind::Normal) == TextureSlot{});  // 画像の無いスロットには写さない
+    m.texture(TextureKind::Occlusion).file = rough.file;
+    const auto files = scene_textures(s);
+    REQUIRE(files.size() == 2);
+    CHECK(files[1].path == "tex\\gloss.png");
 }

@@ -909,6 +909,22 @@ bool image_button(const char* id, ImTextureID tex, const char* help_text) {
     return pressed;
 }
 
+bool add_image_button(const char* id, const char* help_text) {
+    const float h = ImGui::GetFrameHeight();
+    const bool pressed = ImGui::InvisibleButton(id, ImVec2(h, h));
+    help(help_text);
+    const ImVec2 mn = ImGui::GetItemRectMin();
+    const bool hot = ImGui::IsItemHovered();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(mn, ImVec2(mn.x + h, mn.y + h), hot ? color::frame_hover : color::frame, px(kRadiusFrame));
+    const ImVec2 c(std::floor(mn.x + h * 0.5f), std::floor(mn.y + h * 0.5f));
+    const float r = h * 0.2f;
+    const ImU32 col = hot ? color::text : color::text_weak;
+    dl->AddLine(ImVec2(c.x - r, c.y), ImVec2(c.x + r, c.y), col, px(1.0f));
+    dl->AddLine(ImVec2(c.x, c.y - r), ImVec2(c.x, c.y + r), col, px(1.0f));
+    return pressed;
+}
+
 Edit rename_input(const char* id, std::string* s, float width) {
     const ImGuiID iid = ImGui::GetID(id);
     static ImGuiID focused = 0;  // 入力を始めた欄

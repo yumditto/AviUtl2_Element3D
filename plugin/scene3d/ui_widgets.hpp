@@ -171,6 +171,8 @@ bool thumbnail_cell(const char* id, ImTextureID tex, float size, const char* nam
 ImVec2 thumbnail_cell_size(float size);
 // 画像の小さなボタン (質感の枠の行の左のサムネイル。高さは入力欄と同じ)。押されたら true
 bool image_button(const char* id, ImTextureID tex, const char* help = nullptr);
+// 画像の無いスロットの小さなボタン (＋。押すと画像を選ぶ)。大きさは image_button と同じ
+bool add_image_button(const char* id, const char* help = nullptr);
 // 名前を変える欄 (出した初めのフレームで入力を始める)。Enter・ほかをクリックで finished。
 // Esc なら元の文字に戻して finished (changed は false)
 Edit rename_input(const char* id, std::string* s, float width);

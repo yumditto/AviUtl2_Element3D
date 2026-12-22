@@ -8,8 +8,10 @@
 #include <d3d11.h>
 #include <wrl/client.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -34,6 +36,9 @@ struct TextureRequest {
 struct TextureResult {
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;  // 読めなければ null
     std::wstring error;                                    // その理由
+    // エディタのスロットに出す小さな絵 (長い辺 128px まで。色はそのままの 8 ビット) と、元の大きさ
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> thumb;
+    UINT width = 0, height = 0;
 };
 struct TextureStats {
     int decoded = 0;       // 今回ファイルから読んだ数
@@ -49,6 +54,8 @@ public:
 
     // requests と同じ並びの結果。無いものは読む (何枚もあれば CPU のコアに分けて読む)。スレッド安全
     std::vector<TextureResult> get(std::span<const TextureRequest> requests, TextureStats& stats);
+    // 読み直すたびに増える番号 (ファイルが書き換わったのに気付いて描き直すため)
+    std::uint64_t revision() const { return revision_.load(); }
 
 private:
     using Clock = std::chrono::steady_clock;
@@ -68,6 +75,7 @@ private:
 
     Microsoft::WRL::ComPtr<ID3D11Device> device_;
     std::mutex mutex_;
+    std::atomic<std::uint64_t> revision_{0};
     std::map<std::pair<std::wstring, bool>, Entry> entries_;  // (パス, 色か) → テクスチャ
     std::unordered_map<std::wstring, Checked> checked_;
 };
