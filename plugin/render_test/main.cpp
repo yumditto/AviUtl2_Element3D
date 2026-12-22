@@ -366,6 +366,11 @@ int run() {
                               report.render.texture_stats.decoded, report.render.texture_stats.load_ms);
                 r.note += buf;
             }
+            if (pass_no == 1 && report.render.scene_copies > 0) {
+                char buf[96];
+                std::snprintf(buf, sizeof(buf), "屈折の写し %d 回 ", report.render.scene_copies);
+                r.note += buf;
+            }
             std::string error;
             if (t.view_grid && !scene3d::render_test::overlay_view_grid(device.Get(), context.Get(), target.Get(), renderer,
                                                                         t.scene, error)) {

@@ -56,7 +56,8 @@ static_assert(sizeof(GpuMaterial) == 80);
 struct RangeConstants {
     GpuMaterial material;
     std::uint32_t use;
-    std::uint32_t pad[3];
+    std::uint32_t refract;  // 1 = 後ろの絵の写しを読む (M1-6)
+    std::uint32_t pad[2];
 };
 static_assert(sizeof(RangeConstants) == 96);
 
@@ -252,6 +253,9 @@ struct SceneConstants {
     float proj_inv_box;
     float proj_center[3];
     float proj_pad;
+    // 後ろの物の屈折 (M1-6)
+    float view_proj[16];
+    float copy_info[4];  // 1 / 写しの大きさ、一番粗いミップの段、写しの幅
 };
 static_assert(kMeshMaterialSlots == 36, "scene.hlsl の materials[] の数と合わせる");
 static_assert(kMaxSurfacePatterns == 4, "scene.hlsl の patterns[] の数と合わせる");
@@ -259,7 +263,7 @@ static_assert(kMaxGradientStops == 8, "scene.hlsl の grad_stops[] の数と合�
 static_assert(kMaxSceneLights == 32, "scene.hlsl の lights[] の数と合わせる");
 static_assert(sizeof(SceneConstants) == 176 + 96 * kMaxSceneLights + sizeof(GpuMaterial) * kMeshMaterialSlots + 48 + 32 * kMaxSurfacePatterns + 16 * kMaxGradientStops + 48 + 32 + 32 + (16 * 3 + sizeof(GpuMaterial)) * (kEffectBorderLayers + 1) +
               16 * kMaxGradientStops * kEffectBorderLayers + 48 * kEffectBorderLayers + sizeof(GpuMaterial) * 4 * kMaxLetterMaterials + 16 +
-              4 * (kMaxLetterMaterialLetters / 8) + 80 * kMaxMeshDeforms + 32);
+              4 * (kMaxLetterMaterialLetters / 8) + 80 * kMaxMeshDeforms + 32 + 80);
 static_assert(kEffectBorderLayers == 4, "scene.hlsl の bgrad_*・groove_range の数と合わせる");
 static_assert(kMaxLetterMaterials == 3 && kMaxLetterMaterialLetters == 1024, "scene.hlsl の letter_* の数と合わせる");
 static_assert(offsetof(SceneConstants, letter_ids) % 16 == 0);
@@ -773,7 +777,15 @@ GpuVertices to_gpu_vertices(const AnimatedTextMesh& mesh, std::vector<Translucen
         const float a = std::clamp(g.opacity, 0.0f, 1.0f);
         const auto t = static_cast<std::uint32_t>(std::clamp(std::lround((1.0f - a) * 255.0f), 1L, 255L));
         for (std::size_t k = g.first; k < g.first + g.count; ++k) out[k].face = (out[k].face & 0x00ffffffu) | (t << 24);
-        ranges.push_back({static_cast<std::uint32_t>(g.first), static_cast<std::uint32_t>(g.count), g.center});
+        TranslucentRange r{static_cast<std::uint32_t>(g.first), static_cast<std::uint32_t>(g.count), g.center, {}};
+        const GpuVertex& v0 = out[g.first];
+        r.bounds = {{v0.px, v0.py, v0.pz}, {v0.px, v0.py, v0.pz}};
+        for (std::size_t k = g.first; k < g.first + g.count; ++k) {
+            const GpuVertex& v = out[k];
+            r.bounds.min = {std::min(r.bounds.min.x, v.px), std::min(r.bounds.min.y, v.py), std::min(r.bounds.min.z, v.pz)};
+            r.bounds.max = {std::max(r.bounds.max.x, v.px), std::max(r.bounds.max.y, v.py), std::max(r.bounds.max.z, v.pz)};
+        }
+        ranges.push_back(r);
     }
     return out;
 }
@@ -1075,6 +1087,8 @@ bool Renderer::ensure_targets(UINT width, UINT height, int msaa, RenderReport& r
     resolved_.Reset();
     resolved_rtv_.Reset();
     resolved_srv_.Reset();
+    copy_.Reset();
+    copy_srv_.Reset();
     width_ = height_ = 0;
     msaa_ = 0;
     report.resources_recreated = true;
@@ -1124,6 +1138,39 @@ bool Renderer::ensure_targets(UINT width, UINT height, int msaa, RenderReport& r
     height_ = height;
     msaa_ = samples;
     return true;
+}
+
+// 後ろの物の屈折 (M1-6): 描いている途中の絵の写し (全部のミップ付き)。使うフレームで初めて作る
+bool Renderer::ensure_scene_copy(RenderReport& report) {
+    if (copy_srv_) return true;
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = width_;
+    td.Height = height_;
+    td.MipLevels = 0;  // 1×1 まで
+    td.ArraySize = 1;
+    td.Format = kColorFormat;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+    HRESULT hr = device_->CreateTexture2D(&td, nullptr, &copy_);
+    if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(copy_.Get(), nullptr, &copy_srv_);
+    if (FAILED(hr)) {
+        copy_.Reset();
+        report.error = hr_text(L"屈折用の絵の写しの作成に失敗", hr);
+        return false;
+    }
+    return true;
+}
+
+void Renderer::copy_scene(ID3D11DeviceContext* ctx, RenderReport& report) {
+    if (msaa_ > 1) {
+        ctx->ResolveSubresource(copy_.Get(), 0, color_ms_.Get(), 0, kColorFormat);
+    } else {
+        ctx->CopySubresourceRegion(copy_.Get(), 0, 0, 0, 0, resolved_.Get(), 0, nullptr);
+    }
+    ctx->GenerateMips(copy_srv_.Get());
+    ++report.scene_copies;
 }
 
 Renderer::MeshBuffer* Renderer::vertex_buffer(const DrawItem& item, RenderReport& report) {
@@ -1274,7 +1321,28 @@ Renderer::ItemPlan Renderer::plan_item(const DrawItem& item, MeshBuffer& mb, con
     const MeshMaterials& mats = item.materials ? *item.materials : params.materials;
     const SlotStates states = slot_states(mats);
     plan.states = states;
-    for (const SegmentState& st : states) plan.letters_cull = plan.letters_cull && st.cull;
+    for (const SegmentState& st : states) {
+        plan.letters_cull = plan.letters_cull && st.cull;
+        plan.refract = plan.refract || st.refract;
+    }
+    if (item.ranges && item.range_materials) {
+        for (const PbrMaterial& m : *item.range_materials) plan.refract = plan.refract || refracts_scene(m);
+    }
+    if (item.shadow_only || params.view_mode != 0) plan.refract = false;  // 影だけ・検証用の絵は質感を描かない
+    if (plan.refract) {
+        // 屈折した先が届く距離 = 一番厚い質感の厚み
+        const auto reach = [&plan](const PbrMaterial& m) {
+            if (refracts_scene(m)) plan.refract_reach = std::max(plan.refract_reach, m.thickness);
+        };
+        const auto reach_faces = [&reach](const FaceMaterials& f) {
+            for (const PbrMaterial* m : {&f.front, &f.bevel, &f.side, &f.back}) reach(*m);
+        };
+        reach_faces(mats.text);
+        for (const FaceMaterials& f : mats.borders) reach_faces(f);
+        if (item.ranges && item.range_materials) {
+            for (const PbrMaterial& m : *item.range_materials) reach(m);
+        }
+    }
     if (has_translucent && std::any_of(states.begin(), states.end(), [](const SegmentState& s) { return s.textures != 0; })) {
         plan.letters_by_slot = ensure_letters_order(item, mb);
         if (plan.letters_by_slot) {
@@ -1865,8 +1933,19 @@ bool Renderer::bind_textures(ID3D11DeviceContext* ctx, std::uint32_t set, const 
     return true;
 }
 
+// 外接直方体を行列で動かした外接直方体
+static Bounds transformed(const Mat4& m, const Bounds& b) {
+    Bounds out{{1e30f, 1e30f, 1e30f}, {-1e30f, -1e30f, -1e30f}};
+    for (int i = 0; i < 8; ++i) {
+        const Vec4 p = m * Vec4{(i & 1) ? b.max.x : b.min.x, (i & 2) ? b.max.y : b.min.y, (i & 4) ? b.max.z : b.min.z, 1.0f};
+        out.min = {std::min(out.min.x, p.x), std::min(out.min.y, p.y), std::min(out.min.z, p.z)};
+        out.max = {std::max(out.max.x, p.x), std::max(out.max.y, p.y), std::max(out.max.z, p.z)};
+    }
+    return out;
+}
+
 std::size_t Renderer::draw_translucent(ID3D11DeviceContext* ctx, const DrawItem& item, const MeshBuffer& mb, const ItemPlan& plan,
-                                       const FrameParams& params) {
+                                       const FrameParams& params, SceneCopyTracker& copies, RenderReport& report) {
     // 奥から順に並べる (視点からの距離 = クリップ座標の w)
     const Mat4 wvp = params.view_proj * item.world;
     std::vector<std::pair<float, std::size_t>> order;
@@ -1900,10 +1979,16 @@ std::size_t Renderer::draw_translucent(ID3D11DeviceContext* ctx, const DrawItem&
                 ctx->DrawIndexed(count, first, 0);
             });
         };
+        // 後ろの物を屈折させる文字 (M1-6): 重なる物を描いた後なら写しを取り直す。混ぜた結果をシェーダが出すので上書きする
+        if (plan.refract) {
+            const Bounds world = item.deform_count > 0 ? item.bounds : transformed(item.world, r.bounds);
+            if (copies.needs_copy(screen_rect(params.view_proj, world, plan.refract_reach))) copy_scene(ctx, report);
+            copies.drawn(screen_rect(params.view_proj, world, 0.0f));
+        }
         ctx->OMSetBlendState(blend_no_color_.Get(), nullptr, 0xffffffff);
         ctx->OMSetDepthStencilState(ds_test_.Get(), 0);
         draw(false);
-        ctx->OMSetBlendState(blend_premultiplied_.Get(), nullptr, 0xffffffff);
+        ctx->OMSetBlendState(plan.refract ? nullptr : blend_premultiplied_.Get(), nullptr, 0xffffffff);
         ctx->OMSetDepthStencilState(ds_equal_.Get(), 0);
         draw(true);
         triangles += r.count / 3;
@@ -2074,6 +2159,10 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         if (buffers[i]) plans[i] = plan_item(items[i], *buffers[i], params);
     }
     if (!prepare_textures(plans, params, report)) return false;  // 質感の画像 (M1-5)
+    // 後ろの物を屈折させる質感 (M1-6) があるときだけ、描いている途中の絵の写しを使う
+    const bool refraction = std::any_of(plans.begin(), plans.end(), [](const ItemPlan& p) { return p.refract; });
+    if (refraction && !ensure_scene_copy(report)) return false;
+    SceneCopyTracker copies;
 
     // 1. ライトの影のスライス (S4-6)。影を受ける物があり、影を落とすライトがあるときだけ
     const int slice_count = std::min(static_cast<int>(params.shadow_slices.size()), kMaxShadowSlices);
@@ -2129,17 +2218,19 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
     ID3D11Buffer* shadows_cb = shadows_cb_.Get();
     ctx->PSSetConstantBuffers(1, 1, &shadows_cb);
     // 範囲ごとの質感 (b2)。初めは使わない (頂点の面の枠の値)
+    // refract: 後ろの絵の写しを読む (M1-6)
     bool range_active = true;
-    const auto set_range = [&](const PbrMaterial* m) {
-        if (!m && !range_active) return;
+    const auto set_range = [&](const PbrMaterial* m, bool refract) {
+        if (!m && !refract && !range_active) return;
         D3D11_MAPPED_SUBRESOURCE rm{};
         if (FAILED(ctx->Map(range_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &rm))) return;
         RangeConstants rc{};
         if (m) rc.material = to_gpu(*m);
         rc.use = m ? 1u : 0u;
+        rc.refract = refract ? 1u : 0u;
         std::memcpy(rm.pData, &rc, sizeof(rc));
         ctx->Unmap(range_cb_.Get(), 0);
-        range_active = m != nullptr;
+        range_active = m != nullptr || refract;
     };
     // 画像のある質感 (M1-5) だけ、画像を読む版のシェーダで描く
     bool textured_ps = false;
@@ -2148,12 +2239,13 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         ctx->PSSetShader(on ? scene_tex_ps_.Get() : scene_ps_.Get(), nullptr, 0);
         textured_ps = on;
     };
-    set_range(nullptr);
+    set_range(nullptr, false);
     ID3D11Buffer* range_cb = range_cb_.Get();
     ctx->PSSetConstantBuffers(2, 1, &range_cb);
     ID3D11RasterizerState* rs_default = params.culling ? rs_cull_.Get() : rs_nocull_.Get();
-    ID3D11ShaderResourceView* scene_srvs[2] = {env_srv_.Get(), shadows ? shadow_srv_.Get() : nullptr};
-    ctx->PSSetShaderResources(0, 2, scene_srvs);
+    ID3D11ShaderResourceView* scene_srvs[3] = {env_srv_.Get(), shadows ? shadow_srv_.Get() : nullptr,
+                                               refraction ? copy_srv_.Get() : nullptr};
+    ctx->PSSetShaderResources(0, 3, scene_srvs);
     ID3D11SamplerState* scene_smp[3] = {env_sampler_.Get(), shadow_cmp_.Get(), point_clamp_.Get()};
     ctx->PSSetSamplers(0, 3, scene_smp);
 
@@ -2171,6 +2263,11 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         c.env_intensity = params.env_intensity;
         c.view_mode = static_cast<std::uint32_t>(params.view_mode);
         c.env_max_level = env_max_level_;
+        copy_matrix(c.view_proj, params.view_proj);
+        c.copy_info[0] = 1.0f / static_cast<float>(width_);
+        c.copy_info[1] = 1.0f / static_cast<float>(height_);
+        c.copy_info[2] = std::floor(std::log2(static_cast<float>(std::max(width_, height_))));
+        c.copy_info[3] = static_cast<float>(width_);
         c.ambient[0] = params.ambient.x;
         c.ambient[1] = params.ambient.y;
         c.ambient[2] = params.ambient.z;
@@ -2349,20 +2446,27 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         for (const DrawSegment& seg : plan.segments) {
             const bool own = seg.material != kSlotMaterial && item.range_materials &&
                              seg.material < item.range_materials->size();
-            set_range(own ? &(*item.range_materials)[seg.material] : nullptr);
+            const bool refract = plan.refract && seg.state.refract;
+            if (refract && copies.needs_copy(screen_rect(params.view_proj, item.bounds, plan.refract_reach))) copy_scene(ctx, report);
+            set_range(own ? &(*item.range_materials)[seg.material] : nullptr, refract);
             ctx->RSSetState(seg.state.cull ? rs_default : rs_nocull_.Get());
-            const bool blend = item.blend || seg.state.pass == DrawPass::Blend;
+            const bool blend = !refract && (item.blend || seg.state.pass == DrawPass::Blend);  // 屈折は混ぜた結果をシェーダが出す
             ctx->OMSetBlendState(blend ? blend_premultiplied_.Get() : nullptr, nullptr, 0xffffffff);
             set_textured(params.view_mode == 0 && bind_textures(ctx, seg.state.textures, params));
             draw_segment(ctx, *mb, seg);
             report.triangles += seg.count / 3;
+            // 同じ物の屈折の範囲どうし (ガラスの前面と側面など) は、描く前の写しを共に読む
+            if (refraction && !refract) copies.drawn(screen_rect(params.view_proj, item.bounds, 0.0f));
         }
+        if (plan.refract) copies.drawn(screen_rect(params.view_proj, item.bounds, 0.0f));
         ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
-        set_range(nullptr);
+        set_range(nullptr, plan.refract && has_translucent);
         set_textured(false);
         if (has_translucent) {
             ctx->RSSetState(plan.letters_cull ? rs_default : rs_nocull_.Get());
-            report.triangles += draw_translucent(ctx, item, *mb, plan, params);
+            report.triangles += draw_translucent(ctx, item, *mb, plan, params, copies, report);
+            if (refraction) copies.drawn(screen_rect(params.view_proj, item.bounds, 0.0f));
+            set_range(nullptr, false);
         }
         ctx->RSSetState(rs_default);
     }
@@ -2375,8 +2479,8 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
     }
     texture_sets_.clear();
     {
-        ID3D11ShaderResourceView* no_shadow = nullptr;
-        ctx->PSSetShaderResources(1, 1, &no_shadow);
+        ID3D11ShaderResourceView* none[2] = {nullptr, nullptr};  // 屈折用の写しも
+        ctx->PSSetShaderResources(1, 2, none);
     }
 
     // 3. MSAA を解決

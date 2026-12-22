@@ -81,14 +81,24 @@ Vec3 refract_into(Vec3 v, Vec3 n, float eta);
 //         (bend が kCrystalBendStart〜kCrystalBendFull で 1 → 0 へ滑らかに)
 //   env_weight: 屈折した向きの環境を足す重み、coverage: 出力のα (覆う割合。透けない材質は 1)
 //   env_color: 屈折した向きの環境に掛ける色 (基本色と厚みの吸収を掛けた重み)。厚み 0 なら base_color × env_weight
+//   scene_color: 屈折した先に写るシーンの物の色 (乗算済み) に掛ける色。厚みのある質感だけ (refraction.hpp)
 struct TransmissionTerms {
     float env_weight = 0.0f;
     float coverage = 1.0f;
     Vec3 env_color{0.0f, 0.0f, 0.0f};
+    Vec3 scene_color{0.0f, 0.0f, 0.0f};
 };
 inline constexpr float kCrystalBendStart = 0.12f;
 inline constexpr float kCrystalBendFull = 0.35f;
-TransmissionTerms transmission_terms(const PbrMaterial& m, Vec3 n, Vec3 v);
+// scene_alpha: 屈折した先にシーンの物がある割合 (0 = 無い。後ろの映像か環境だけ)。物がある所は曲げて見せられるので、
+// 大きく曲がる面でも透けて見える割合を減らさない
+TransmissionTerms transmission_terms(const PbrMaterial& m, Vec3 n, Vec3 v, float scene_alpha = 0.0f);
+// 中へ屈折した向き (曲がりを kRefractionBoost 倍に強調し、屈折の強さを掛ける。単位ベクトル)
+inline constexpr float kRefractionBoost = 3.0f;
+Vec3 refracted_direction(const PbrMaterial& m, Vec3 n, Vec3 v, float channel_ior);
+// 厚みのある質感として扱う割合 (0 = 厚み 0、kVolumeFull px 以上で 1)。厚みを 0 からキーで動かしても見た目が飛ばないように
+inline constexpr float kVolumeFull = 20.0f;
+float volume_blend(const PbrMaterial& m);
 // 厚み (M1-6): 中を進む間に光が染まる割合 (Beer-Lambert の吸収)。基本色を (進む長さ ÷ kAbsorptionDistance) 乗したもの。
 // 進む長さ = 厚み ÷ 屈折した向きと面の角度の cos (斜めに見る所ほど長い)。厚み 0 なら 1 (吸収なし)。
 // 後ろの映像を透かす分 (出力のα) は色ごとに変えられないので、一番吸収される色の割合だけ透かし、

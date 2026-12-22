@@ -26,6 +26,7 @@
 #include "text3d/environment.hpp"
 #include "text3d/mesh.hpp"
 #include "text3d/pbr.hpp"
+#include "text3d/refraction.hpp"
 #include "text3d/shine.hpp"
 #include "text3d/side_groove.hpp"
 #include "text3d/surface_pattern.hpp"
@@ -98,6 +99,7 @@ struct TranslucentRange {
     std::uint32_t first = 0;
     std::uint32_t count = 0;
     Vec3 center;  // オブジェクト座標での文字の中心
+    Bounds bounds;  // オブジェクト座標での文字の範囲 (屈折で写しを取り直すか決める。M1-6)
 };
 
 // 文字アニメの結果 (不透明 → 半透明の順) を GPU の頂点にする。半透明の文字は face に透明度を入れ、範囲を ranges に返す
@@ -159,6 +161,7 @@ struct DrawItem {
     int deform_count = 0;
     float deform_eps = 1.0f;
     ProjectionFrame projection;  // 平面・三面投影の範囲 (M1-4。形の座標)
+    Bounds bounds;  // 動かした・変形した後の外接直方体 (ワールド)。後ろの物の屈折で写しを取り直すか決める (M1-6)
 };
 
 // ライト 1 つ (core の scene3d::ShadeLight と同じ値。plugin/render は scene3d に依存しないので写す)。
@@ -279,6 +282,7 @@ struct RenderReport {
     double env_upload_ms = -1.0;      // 今回環境マップを GPU へ送った場合だけ (既定の環境を作る時間を含む)
     int shadow_slices = 0;            // 描いた影のスライスの数 (S4-6)
     std::size_t shadow_triangles = 0; // 影のスライスに描いた三角形の数
+    int scene_copies = 0;             // 後ろの物の屈折のために絵の写しを取った回数 (M1-6)
     // 質感の画像 (M1-5)
     int textures = 0;                 // 使った画像の数 (スロットの数)
     TextureStats texture_stats;       // 今回読んだ・送った数と時間
@@ -347,6 +351,8 @@ private:
         bool any_hidden = false;            // 見えない範囲があった (影も範囲ごとに描く)
         bool letters_cull = true;           // 半透明の文字を裏面カリングで描く (両面の質感があれば false)
         bool any_clip = false;              // 画像で切り抜く範囲があった (影も範囲ごとに描く。M1-5)
+        bool refract = false;               // 後ろの物を屈折させる質感がある (M1-6)
+        float refract_reach = 0.0f;         // 屈折した先が届く距離 (一番厚い質感の厚み)
         bool letters_by_slot = false;       // 半透明の文字に画像がある (面の枠ごとに描く)
         SlotStates states{};                // 面の枠ごとの描き方
         UINT limit = 0;
@@ -432,7 +438,10 @@ private:
     bool ensure_dof(UINT small_w, UINT small_h, RenderReport& report);
     void run_dof(ID3D11DeviceContext* ctx, const FrameParams& params, RenderReport& report);
     std::size_t draw_translucent(ID3D11DeviceContext* ctx, const DrawItem& item, const MeshBuffer& mb, const ItemPlan& plan,
-                                 const FrameParams& params);
+                                 const FrameParams& params, SceneCopyTracker& copies, RenderReport& report);
+    // 後ろの物の屈折 (M1-6): 描いている途中の絵の写し
+    bool ensure_scene_copy(RenderReport& report);
+    void copy_scene(ID3D11DeviceContext* ctx, RenderReport& report);
     bool ensure_letters_order(const DrawItem& item, MeshBuffer& mb);
     // 半透明の文字 1 つ (translucent の番号) を、画像の組が同じ面の枠ごとに分ける。fn(最初の番号, 数, 描き方)
     static void for_letter_groups(const MeshBuffer& mb, const ItemPlan& plan, std::size_t letter,
@@ -527,6 +536,8 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Texture2D> resolved_;  // R16G16B16A16_FLOAT
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> resolved_rtv_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> resolved_srv_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> copy_;  // 後ろの物の屈折で読む写し (ミップ付き。使うときだけ作る。M1-6)
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> copy_srv_;
 
     std::vector<BloomLevel> bloom_down_;  // 縮小 (1/2, 1/4, …)
     int ssaa_ = 1;                       // 今のフレームの高品質の縮小の倍率

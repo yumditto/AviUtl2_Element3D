@@ -5471,9 +5471,9 @@ void draw_material_inspector() {
                 percent(0.5f, 0.0f, 100.0f), def.refraction, id + ".refraction");
         num_key("分散", "透過した光の虹色のにじみ (赤と青で屈折率をこの値だけずらす)", &m->dispersion,
                 {0.001f, 0.0f, 0.3f, "%.3f"}, def.dispersion, id + ".dispersion");
-        num_key("透けて見える割合", "透過した面の後ろにある物が見える割合 (クリスタル・ダイヤ)", &m->see_through,
+        num_key("透けて見える割合", "透過した面の後ろにある物が見える割合 (クリスタル・ダイヤ)。残りは環境が映ります", &m->see_through,
                 percent(0.5f, 0.0f, 100.0f), def.see_through, id + ".see_through");
-        num_key("厚み", "透過した光が通る深さ。厚いほど中が基本色に濃く染まります (100px ごとに基本色が 1 回掛かる濃さ。基本色が白なら変わりません)",
+        num_key("厚み", "透過した光が通る深さ。厚いほど中が基本色に濃く染まり (100px ごとに基本色が 1 回掛かる濃さ)、透けて見える後ろのオブジェクトも大きく曲がります。0 なら後ろはまっすぐ透けます",
                 &m->thickness, {0.5f, 0.0f, 10000.0f, "%.1f", "px"}, def.thickness, id + ".thickness");
     }
     if (ui::section("発光")) {

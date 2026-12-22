@@ -1362,6 +1362,86 @@ TestScene materials_glass() {
                 frame_of(s, 0.0, nullptr));
 }
 
+// 30. 後ろの物の屈折 (M1-6): 格子の手前に厚みのあるガラス。上の段 = 縁取りが金の星 (後ろの格子と自分の縁取りが曲がって見える)・
+//     粗いガラスの板 (ぼける)・分散の強い球・ガラスの板の手前のガラスの球 (重なったガラスも見える)。
+//     下の段 = 文字アニメでフェード中の文字を含むガラスの文字
+TestScene glass_refraction() {
+    Scene s = make_default_stage(base_settings());
+    add_dialog_text(s);
+    TextAnimator type = make_text_animator(TextAnimKind::Typewriter, "textanim1");
+    type.start = 0.0f;
+    type.type_speed = 9.0f;
+    type.type_fade = 0.3f;
+    s.text_animators.push_back(type);
+    const auto edit = [](Scene& scene, const std::string& id, Vec3 color, float thickness, float roughness, float dispersion) {
+        for (Material& m : scene.materials) {
+            if (m.id != id) continue;
+            m.base_color = color;
+            m.metallic = 0.0f;
+            m.roughness = roughness;
+            m.transmission = 1.0f;
+            m.ior = 1.5f;
+            m.dispersion = dispersion;
+            m.see_through = 0.9f;
+            m.thickness = thickness;
+            return;
+        }
+        throw std::runtime_error("見た目のテスト: 質感が無い: " + id);
+    };
+    // 後ろの格子 (縦 = 白、横 = 赤)
+    for (int i = 0; i < 15; ++i) {
+        Object& bar = shape(s, BasicShapeKind::Box, {-840.0f + 120.0f * static_cast<float>(i), 0.0f, 200.0f}, MaterialPreset::WhitePlastic);
+        bar.shape.size = {30.0f, 960.0f, 20.0f};
+    }
+    for (int i = 0; i < 8; ++i) {
+        Object& bar = shape(s, BasicShapeKind::Box, {0.0f, -420.0f + 120.0f * static_cast<float>(i), 220.0f}, MaterialPreset::RedMetal);
+        bar.shape.size = {1800.0f, 30.0f, 20.0f};
+    }
+    const Vec3 clear{1.0f, 1.0f, 1.0f}, blue{0.55f, 0.8f, 1.0f};
+    Object& star = object(s, add_extrude(s, ProfileKind::Star));
+    star.transform.position = {-430.0f, -140.0f, 0.0f};
+    star.transform.rotation = {-6.0f, 12.0f, 0.0f};
+    star.extrude.size = {280.0f, 280.0f, 60.0f};
+    star.bevel.width = 26.0f;
+    star.bevel.depth = 26.0f;
+    star.borders.emplace_back();
+    star.borders.back().width = 14.0f;
+    set_slot_material(s, star, kSlotFront, MaterialPreset::Crystal, {1.0f, 1.0f, 1.0f});
+    set_slot_material(s, star, kSlotBorder, MaterialPreset::Gold, {1.0f, 1.0f, 1.0f});
+    edit(s, star.materials.front, blue, 90.0f, 0.02f, 0.0f);
+    Object& frost = shape(s, BasicShapeKind::Box, {-140.0f, -140.0f, 0.0f}, MaterialPreset::Crystal);
+    frost.shape.size = {220.0f, 240.0f, 40.0f};
+    frost.shape.roundness = 14.0f;
+    edit(s, frost.materials.front, clear, 60.0f, 0.4f, 0.0f);
+    Object& prism = shape(s, BasicShapeKind::Sphere, {140.0f, -140.0f, 0.0f}, MaterialPreset::Crystal);
+    prism.shape.size = {240.0f, 240.0f, 240.0f};
+    edit(s, prism.materials.front, clear, 160.0f, 0.02f, 0.12f);
+    Object& plate = shape(s, BasicShapeKind::Box, {450.0f, -140.0f, 60.0f}, MaterialPreset::Crystal);
+    plate.shape.size = {260.0f, 220.0f, 30.0f};
+    plate.shape.roundness = 10.0f;
+    plate.transform.rotation = {0.0f, 0.0f, 12.0f};
+    edit(s, plate.materials.front, {1.0f, 0.55f, 0.25f}, 80.0f, 0.02f, 0.0f);
+    Object& front = shape(s, BasicShapeKind::Sphere, {450.0f, -120.0f, -120.0f}, MaterialPreset::Crystal);
+    front.shape.size = {130.0f, 130.0f, 130.0f};
+    edit(s, front.materials.front, clear, 100.0f, 0.02f, 0.0f);
+    TextLook look = text_look("GLASS");
+    look.text.size = 230.0f;
+    look.text.depth = 50.0f;
+    look.bevel.width = 14.0f;
+    look.bevel.depth = 14.0f;
+    look.transform.position = {0.0f, 170.0f, 0.0f};
+    look.face_material = MaterialPreset::Crystal;
+    look.side_material = MaterialPreset::Crystal;
+    // 0.45 秒目: 4 文字目がフェードの途中 (半透明)
+    Scene shown = frame_of(s, 0.45, &look);
+    for (const Material& m : std::vector<Material>(shown.materials)) {
+        if (m.id.starts_with("_text_") && m.transmission > 0.0f) edit(shown, m.id, {0.6f, 1.0f, 0.8f}, 70.0f, 0.02f, 0.03f);
+    }
+    return make("glass_refraction",
+                "後ろの物の屈折: 金の縁取りのガラスの星・粗いガラス・分散の球・ガラス越しのガラス・フェード中のガラスの文字 (後ろに格子)",
+                std::move(shown));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -1395,6 +1475,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(materials_pbr_set(assets_dir));
     v.push_back(environment_resolution());
     v.push_back(materials_glass());
+    v.push_back(glass_refraction());
     return v;
 }
 
