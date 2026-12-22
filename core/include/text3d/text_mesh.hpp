@@ -64,6 +64,12 @@ struct TextMesh {
     bool empty() const { return glyphs.empty() && borders.empty(); }
 };
 
+// 平面・三面投影の範囲 (M1-4): 文字は縁取りを除いた範囲 (縁取りを足しても画像が動かない)、文字でない形は全体
+inline const Bounds& projection_bounds(const TextMesh& mesh) {
+    const Bounds& b = mesh.letters_bounds;
+    return b.max.x > b.min.x || b.max.y > b.min.y || b.max.z > b.min.z ? b : mesh.bounds;
+}
+
 // build_text_mesh() の作り置き。プラグインで項目を動かすたびに作り直すとき、変わっていない部分を使い回す:
 //   - 文字ごとの三角形分割・ベベルの 2D: アウトライン (全点) とベベルの形/幅/段数/角の角度が同じなら前回のもの
 //     (ベベルの深さ・奥行きは押し出しだけなので、2D は作り直さない)

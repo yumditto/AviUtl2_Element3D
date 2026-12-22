@@ -753,6 +753,33 @@ TEST_CASE("モデル: 法線の壊れた頂点がある塊は、三角形ごと�
     for (const auto& v : m.glyphs[0].walls) CHECK(std::abs(v.normal.z) == doctest::Approx(1.0f));
 }
 
+TEST_CASE("モデル: UV の無い部品だけが使う質感は、三面投影から始まる (M1-4)") {
+    TempDir tmp;
+    tmp.write("t.mtl", "newmtl with\nnewmtl without\n");
+    // with = UV あり、without = UV なし
+    const std::string path = tmp.write("t.obj",
+                                       "mtllib t.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\n"
+                                       "usemtl with\nf 1/1 2/2 3/3\nusemtl without\nf 1 2 3\n");
+    const ModelFile file = load_model_file(path);
+    REQUIRE(file.ok());
+    REQUIRE(file.materials.size() >= 2);
+    Scene scene;
+    const std::string id = add_model(scene, make_asset_path(path, ""), file);
+    const Object* o = find_object(scene, id);
+    REQUIRE(o);
+    REQUIRE(o->model.materials.size() >= 2);
+    CHECK(find_material(scene, o->model.materials[0])->projection == UvProjection::Uv);
+    CHECK(find_material(scene, o->model.materials[1])->projection == UvProjection::Box);
+    // 1 つでも UV のある部品が使うなら UV のまま。SVG (部品なし) も UV
+    ModelFile both = file;
+    REQUIRE(both.parts.size() == 2);
+    both.parts[1].material = both.parts[0].material;
+    Scene scene2;
+    const Object* o2 = find_object(scene2, add_model(scene2, make_asset_path(path, ""), both));
+    REQUIRE(o2);
+    CHECK(find_material(scene2, o2->model.materials[0])->projection == UvProjection::Uv);
+}
+
 TEST_CASE("モデル: 質感の数に上限は無い (M1-2。37 個目以降も自分の質感で描く)") {
     // 質感 40 個 (三角形 1 枚ずつ)
     std::string mtl, obj = "mtllib many.mtl\n";

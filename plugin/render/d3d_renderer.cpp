@@ -46,7 +46,7 @@ struct GpuMaterial {
     float opacity;  // 出力のαの倍率 (material_alpha。不透明 1、半透明は不透明度)
     float specular;
     float refraction;
-    float pad;
+    std::uint32_t projection;  // 画像の貼り方 (UvProjection。M1-4)
 };
 static_assert(sizeof(GpuMaterial) == 64);
 
@@ -219,7 +219,11 @@ struct SceneConstants {
     GpuDeform deforms[kMaxMeshDeforms];
     std::uint32_t deform_count;
     float deform_eps;
-    float deform_pad[2];
+    // 平面・三面投影の範囲 (core の ProjectionFrame。M1-4)
+    float proj_inv_planar;
+    float proj_inv_box;
+    float proj_center[3];
+    float proj_pad;
 };
 static_assert(kMeshMaterialSlots == 36, "scene.hlsl の materials[] の数と合わせる");
 static_assert(kMaxSurfacePatterns == 4, "scene.hlsl の patterns[] の数と合わせる");
@@ -227,7 +231,7 @@ static_assert(kMaxGradientStops == 8, "scene.hlsl の grad_stops[] の数と合�
 static_assert(kMaxSceneLights == 32, "scene.hlsl の lights[] の数と合わせる");
 static_assert(sizeof(SceneConstants) == 176 + 96 * kMaxSceneLights + 64 * kMeshMaterialSlots + 48 + 32 * kMaxSurfacePatterns + 16 * kMaxGradientStops + 48 + 32 + 32 + (16 * 3 + 64) * (kEffectBorderLayers + 1) +
               16 * kMaxGradientStops * kEffectBorderLayers + 48 * kEffectBorderLayers + 64 * 4 * kMaxLetterMaterials + 16 +
-              4 * (kMaxLetterMaterialLetters / 8) + 80 * kMaxMeshDeforms + 16);
+              4 * (kMaxLetterMaterialLetters / 8) + 80 * kMaxMeshDeforms + 32);
 static_assert(kEffectBorderLayers == 4, "scene.hlsl の bgrad_*・groove_range の数と合わせる");
 static_assert(kMaxLetterMaterials == 3 && kMaxLetterMaterialLetters == 1024, "scene.hlsl の letter_* の数と合わせる");
 static_assert(offsetof(SceneConstants, letter_ids) % 16 == 0);
@@ -269,7 +273,7 @@ GpuMaterial to_gpu(const PbrMaterial& m) {
             material_alpha(m),
             std::isfinite(m.specular) ? std::max(m.specular, 0.0f) : 1.0f,
             std::isfinite(m.refraction) ? std::clamp(m.refraction, 0.0f, 1.0f) : 1.0f,
-            0.0f};
+            static_cast<std::uint32_t>(m.projection)};
 }
 
 // 既定の環境マップの大きさ: 幅 1024 (鏡の映り込み用) から 6 段 (粗さ 0, 0.2, …, 1.0)
@@ -2007,6 +2011,11 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         // 影だけのものはいつも影を受ける
         c.item_flags = (item.receive_shadows || item.shadow_only ? 1u : 0u) | (item.shadow_only ? 2u : 0u);
         put_deforms(item, c.deforms, c.deform_count, c.deform_eps);
+        c.proj_inv_planar = item.projection.inv_planar;
+        c.proj_inv_box = item.projection.inv_box;
+        c.proj_center[0] = item.projection.center.x;
+        c.proj_center[1] = item.projection.center.y;
+        c.proj_center[2] = item.projection.center.z;
         const MeshMaterials& item_materials = item.materials ? *item.materials : params.materials;
         for (int layer = 0; layer <= kMaxBorderLayers; ++layer) {
             const FaceMaterials& fm =

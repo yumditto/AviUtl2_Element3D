@@ -185,6 +185,7 @@ struct PartBuild {
     ModelPart part;
     CornerTable corners;
     bool missing_normals = false;
+    bool has_uv = false;  // vt を使う角がある
 };
 
 void add_note(ModelFile& file, std::string note) {
@@ -415,6 +416,7 @@ ModelFile parse_obj(std::string_view text, const std::string& path) {
                     break;
                 }
                 if (idx[2] < 0) pb.missing_normals = true;
+                if (idx[1] >= 0) pb.has_uv = true;
                 bool inserted = false;
                 const auto next = static_cast<std::uint32_t>(pb.part.positions.size());
                 const auto t32 = static_cast<std::int32_t>(idx[1]);
@@ -455,6 +457,7 @@ ModelFile parse_obj(std::string_view text, const std::string& path) {
     if (bad_index) add_note(file, "範囲外の頂点を指す面がありました (その面は読みません)");
     for (PartBuild& pb : parts) {
         if (pb.part.indices.empty()) continue;
+        if (!pb.has_uv) pb.part.uvs.clear();  // vt が 1 つも無い部品は「UV なし」(三面投影から始める。M1-4)
         if (pb.missing_normals) detail::make_normals(pb.part, kObjSmoothDeg);
         file.parts.push_back(std::move(pb.part));
     }

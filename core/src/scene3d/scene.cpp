@@ -218,6 +218,7 @@ text3d::PbrMaterial resolve_material(const Material& m) {
     p.alpha_mode = m.alpha_mode;
     p.alpha_cutoff = m.alpha_cutoff;
     p.double_sided = m.double_sided;
+    p.projection = m.projection;
     return p;
 }
 
@@ -234,7 +235,7 @@ void apply_preset_values(Material& m, text3d::MaterialPreset preset) {
     m.see_through = p.see_through;
     m.iridescence = p.iridescence;
     m.film_thickness = p.film_thickness;
-    // プリセットに無い項目 (版 5 で足した項目) は既定値に戻す
+    // プリセットに無い項目 (版 5 で足した項目) は既定値に戻す (投影は形に合わせて選ぶものなので残す)
     const Material d;
     m.opacity = d.opacity;
     m.specular = d.specular;
