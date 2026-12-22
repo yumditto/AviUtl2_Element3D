@@ -270,9 +270,10 @@ bool bounds_may_hit(const text3d::Mat4& m, const text3d::Bounds& b, float width,
 
 // 三角形の並びで点に当たる一番手前の距離 (視点の奥行き w)。当たらなければ best のまま
 // indices が空でなければ、tris は共有する頂点の並びで三角形は indices の 3 つずつ (読み込んだモデル)
-// face: 当たった三角形の 1 つめの頂点の面の種類 (best を縮めたときだけ書く)
+// face: 当たった三角形の 1 つめの頂点の面の種類、corners: 3 つの頂点の番号 (どちらも best を縮めたときだけ書く)
 void hit_triangles(const text3d::Mat4& m, const text3d::TriangleList& tris, const std::vector<std::uint32_t>& indices,
-                   float width, float height, float x, float y, float& best, text3d::FaceId* face = nullptr) {
+                   float width, float height, float x, float y, float& best, text3d::FaceId* face = nullptr,
+                   std::array<std::size_t, 3>* corners = nullptr) {
     const bool indexed = !indices.empty();
     const std::size_t count = indexed ? indices.size() : tris.size();
     for (std::size_t i = 0; i + 2 < count; i += 3) {
@@ -303,6 +304,7 @@ void hit_triangles(const text3d::Mat4& m, const text3d::TriangleList& tris, cons
         if (1.0f / inv_w < best) {
             best = 1.0f / inv_w;
             if (face) *face = tris[k[0]].face;
+            if (corners) *corners = {k[0], k[1], k[2]};
         }
     }
 }
@@ -375,6 +377,11 @@ std::optional<SurfaceHit> pick_surface(const Scene& scene, const FrameCamera& ca
         float best = nearest;
         text3d::FaceId face;
         std::uint32_t material = text3d::kNoGlyphMaterial;
+        std::array<text3d::Vec3, 3> triangle{};
+        std::array<std::size_t, 3> corners{};
+        const auto keep = [&](const text3d::TriangleList& list) {
+            for (std::size_t i = 0; i < 3; ++i) triangle[i] = list[corners[i]].pos;
+        };
         text3d::TriangleList moved;
         const auto deformed = [&](const text3d::TriangleList& list) -> const text3d::TriangleList& {
             if (ops.empty()) return list;
@@ -385,14 +392,17 @@ std::optional<SurfaceHit> pick_surface(const Scene& scene, const FrameCamera& ca
         for (const auto* list : {&mesh->glyphs, &mesh->borders}) {
             for (const text3d::ExtrudedGlyph& g : *list) {
                 const float before = best;
-                hit_triangles(m, deformed(g.walls), g.indices, width, height, x, y, best, &face);
-                hit_triangles(m, deformed(g.caps), {}, width, height, x, y, best, &face);
+                hit_triangles(m, deformed(g.walls), g.indices, width, height, x, y, best, &face, &corners);
+                const float walls = best;
+                if (walls < before) keep(g.walls);
+                hit_triangles(m, deformed(g.caps), {}, width, height, x, y, best, &face, &corners);
+                if (best < walls) keep(g.caps);
                 if (best < before) material = g.material;
             }
         }
         if (best < nearest) {
             nearest = best;
-            hit = SurfaceHit{fo.object->id, face, material, best};
+            hit = SurfaceHit{fo.object->id, face, material, best, triangle};
         }
     }
     return hit;

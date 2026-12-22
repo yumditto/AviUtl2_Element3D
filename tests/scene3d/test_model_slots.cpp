@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "scene3d/deform.hpp"
 #include "scene3d/frame.hpp"
 #include "scene3d/material_edit.hpp"
 #include "scene3d/model.hpp"
@@ -233,4 +234,84 @@ TEST_CASE("質感スロット: メッシュの外接直方体は形の頂点と�
     o.model.fit = true;
     b = model_mesh_bounds(f, o, ids);
     CHECK(b[2]->min.x == doctest::Approx(-200.0f));
+}
+
+TEST_CASE("質感の割り当て: 選んだオブジェクトにまとめて (グループの中も・ロックは除く)") {
+    Scene s;
+    const ModelFile f = parse_obj(robot(), "robot.obj");
+    const std::string model = add_model(s, {"robot.obj", ""}, f);
+    add_model_slot(find(s, model));
+    const std::string star = add_extrude(s, ProfileKind::Star);
+    const std::string ball = add_shape(s, BasicShapeKind::Sphere);
+    const std::string locked = add_shape(s, BasicShapeKind::Box);
+    find(s, locked).locked = true;
+    Object group;
+    group.id = make_unique_id(s, "o");
+    const std::string group_id = group.id;
+    s.objects.push_back(group);
+    find(s, ball).parent = group_id;
+    find(s, locked).parent = group_id;
+
+    const std::vector<std::string> picked{model, star, group_id};
+    std::vector<std::string> targets = material_targets(s, picked);
+    std::sort(targets.begin(), targets.end());
+    std::vector<std::string> want{model, star, ball};
+    std::sort(want.begin(), want.end());
+    CHECK(targets == want);
+
+    const std::size_t count = s.materials.size();
+    const std::string before = find(s, locked).materials.front;
+    const std::string id = assign_material_to_objects(s, picked, {}, text3d::MaterialPreset::Chrome, "クローム");
+    REQUIRE_FALSE(id.empty());
+    CHECK(s.materials.size() == count + 1);  // 1 つを共有する
+    CHECK(find(s, ball).materials.front == id);
+    CHECK(find(s, star).materials.side == id);
+    CHECK(find(s, model).model.materials == std::vector<std::string>{id, id});
+    CHECK(find(s, model).model.slots[0].material == id);
+    CHECK(find(s, locked).materials.front == before);
+
+    // 割り当てる物が無い・無い質感なら何もしない
+    const std::vector<std::string> none{locked};
+    CHECK(assign_material_to_objects(s, none, {}, text3d::MaterialPreset::Gold, "金").empty());
+    CHECK(assign_material_to_objects(s, picked, "nothing").empty());
+    CHECK(s.materials.size() == count + 1);
+
+    // 解除: 前面も空にできる (既定の質感で描く)。質感は残る
+    CHECK(assign_slot_material(s, find(s, ball), kSlotFront, {}));
+    CHECK(find(s, ball).materials.front.empty());
+    CHECK(find_material(s, id));
+    CHECK(validate(s).empty());
+}
+
+TEST_CASE("質感スロット: 視点で当たった三角形からメッシュを見つける (両面・割り当て済み・変形も)") {
+    const ModelFile f = parse_obj(robot(), "robot.obj");
+    Scene s = make_default_stage(Settings{});
+    const std::string id = add_model(s, {"robot.obj", ""}, f);
+    const float w = 1280.0f, h = 720.0f;
+    const FrameCamera cam = make_frame_camera(active_camera(s), w, h, h);
+    const auto mesh_under = [&](int triangle) {
+        Object& o = find(s, id);
+        const text3d::TextMesh mesh = build_model_mesh(f, o);
+        // 三角形の中ほどの点を画面へ (合わせた大きさ: 幅 7 → 400)
+        const float unit = 400.0f / 7.0f;
+        const text3d::Vec4 c = cam.view_proj * text3d::Vec4{(static_cast<float>(triangle) * 2.0f + 0.25f - 3.5f) * unit, 0.2f * unit, 0.0f, 1.0f};
+        const auto hit = pick_surface(s, cam, w, h, (c.x / c.w * 0.5f + 0.5f) * w, (0.5f - c.y / c.w * 0.5f) * h,
+                                      [&](const Object& x) { return x.id == id ? &mesh : nullptr; });
+        return hit ? model_mesh_at(f, o, hit->triangle) : -2;
+    };
+    CHECK(mesh_under(0) == 0);
+    CHECK(mesh_under(1) == 0);
+    CHECK(mesh_under(2) == 1);
+    CHECK(mesh_under(3) == 2);
+    find(s, id).model.double_sided = true;
+    CHECK(mesh_under(2) == 1);
+    Object& o = find(s, id);
+    assign_mesh_slot(o, std::vector<std::string>{"Leg"}, add_model_slot(o));
+    CHECK(mesh_under(3) == 2);
+    Deformer d = make_deformer(DeformType::Twist);
+    d.id = "d1";
+    d.amount = 5.0f;
+    o.deforms.push_back(d);
+    CHECK(mesh_under(2) == 1);
+    CHECK(model_mesh_at(f, o, {}) == -1);
 }

@@ -4065,6 +4065,32 @@ void drop_material_later(const std::string& object_id, std::vector<int> slots, c
     });
 }
 
+// オブジェクトの全部の枠にまとめて割り当てる (M1-7。元のシーンで。Undo 1 回で戻る)
+void assign_objects_later(std::vector<std::string> ids, const MaterialDrag& drag) {
+    later([ids = std::move(ids), drag] {
+        if (!assign_material_to_objects(g.scene, ids, drag.id, drag.preset, drag.name).empty()) structure_changed();
+    });
+}
+
+// 質感の一覧の右クリック: 最後に選んでいたオブジェクトにまとめて割り当てる (質感を選ぶとオブジェクトの選択は隠れるが、覚えている)
+void assign_picked_command(const MaterialDrag& drag) {
+    const std::vector<std::string> targets = material_targets(g.eval, g.picked);
+    std::string label = "オブジェクトに割り当て";
+    if (targets.size() == 1) {
+        const Object* o = find_object(g.eval, targets.front());
+        label = "「" + (o->name.empty() ? std::string("オブジェクト") : o->name) + "」に割り当て";
+    } else if (targets.size() >= 2) {
+        label = "選択中の " + std::to_string(targets.size()) + " 個に割り当て";
+    }
+    label += "###assign_picked";
+    if (ui::command(label.c_str(), nullptr,
+                    targets.empty() ? "先に一覧か視点でオブジェクトを選びます (3Dテキスト・ロック中の物には割り当てられません)"
+                                    : "全部の面に割り当てます。グループなら中の物すべて",
+                    !targets.empty())) {
+        assign_objects_later(targets, drag);
+    }
+}
+
 // 直前の部品 (質感の枠の行) を、質感を落とす先にする
 void slot_drop_target(const Object& o, int slot) {
     std::string payload;
@@ -4099,8 +4125,9 @@ void slot_material_row(Object& o, int slot, const char* label, const char* help,
     slot_drop_target(o, slot);
     ImGui::SameLine(0.0f, ui::px(ui::space::xs));
     if (ui::begin_combo("##material", preview)) {
-        if (same && ui::menu_item(same, nullptr, !m) && m) {
-            set_slot_material(g.eval, o, slot, std::nullopt, {});
+        // 割り当ての解除 (M1-7): 枠を空にする。質感は消えず、一覧に残る
+        if (ui::menu_item(same ? same : "(既定)", "割り当てを解除します (質感は一覧に残ります)", !m) && m) {
+            assign_slot_material(g.eval, o, slot, {});
             track(true);
         }
         std::string pick;
@@ -5712,7 +5739,9 @@ const char* const kMaterialPanelHelp =
     "クリック: 選ぶ (右の設定に項目が出ます)\n"
     "ダブルクリック・F2: 名前を変更\n"
     "視点の立体へドラッグ: 離した所の面 (前面・ベベル・側面・縁取りなど) に割り当て\n"
-    "Shift を押しながら離す: そのオブジェクトの全部の面に割り当て\n"
+    "Shift を押しながら離す: そのオブジェクトの全部の面に割り当て (選択中の物の上なら、選択中の全部)\n"
+    "Ctrl を押しながら離す: モデルのそのメッシュだけに割り当て\n"
+    "右クリック: 選択中のオブジェクトにまとめて割り当て\n"
     "右の設定の質感の行へドラッグ: その枠に割り当て\n"
     "プリセットを落とす: そのプリセットの新しい質感を作って割り当て\n"
     "シーンの列でドラッグ: 並び替え\n"
@@ -5863,6 +5892,8 @@ void material_cell(const Material& m, float size, bool reorder) {
     }
     if (ui::begin_item_menu("##menu")) {
         select_material(m.id);
+        assign_picked_command({m.id, std::nullopt, m.name});
+        ui::menu_separator();
         if (ui::command("名前を変更", "F2")) start_rename(m);
         if (ui::command("複製", "Ctrl+D")) duplicate_material_later(m.id);
         if (ui::command("コピー", "Ctrl+C")) copy_material(m.id);
@@ -5899,6 +5930,7 @@ void preset_cell(const SelectChoice& c, float size) {
     ui::drag_source(kMaterialPayload, "p:" + std::to_string(c.value), drag_label(c.label).c_str());
     if (ui::begin_item_menu("##menu")) {
         if (ui::command("シーンに追加", nullptr, "このプリセットの質感をシーンの質感の一覧に足します")) add_preset_material_later(c.value);
+        assign_picked_command({{}, static_cast<text3d::MaterialPreset>(c.value), c.label});
         ui::end_menu();
     }
     ImGui::PopID();
@@ -6332,6 +6364,16 @@ void draw_object_box(ImDrawList* dl, ImVec2 pos, ImVec2 size, const FrameCamera&
     }
 }
 
+// 外接直方体の枠 (太く)
+void draw_bounds_box(ImDrawList* dl, ImVec2 pos, ImVec2 size, const FrameCamera& cam, const text3d::Mat4& world,
+                     const text3d::Bounds& b) {
+    for (const ScreenEdge& e : bounds_edges(world, b, cam, size.x, size.y)) {
+        if (!e.visible) continue;
+        dl->AddLine(ImVec2(pos.x + e.a.x, pos.y + e.a.y), ImVec2(pos.x + e.b.x, pos.y + e.b.y), ui::color::accent,
+                    ui::px(ui::kLineBold));
+    }
+}
+
 // 右の設定の一覧で選んだメッシュを囲む枠 (太く。M1-7)。変形は見ない (変形する前の形を囲む)
 void draw_mesh_boxes(ImDrawList* dl, ImVec2 pos, ImVec2 size, const FrameCamera& cam) {
     if (g.mesh_sel.empty() || g.sel != Selection::Object || g.sel_id != g.mesh_owner) return;
@@ -6354,11 +6396,7 @@ void draw_mesh_boxes(ImDrawList* dl, ImVec2 pos, ImVec2 size, const FrameCamera&
     }
     const text3d::Mat4 world = world_matrix(g.shown, *o);
     for (const text3d::Bounds& b : g.mesh_boxes) {
-        for (const ScreenEdge& e : bounds_edges(world, model_draw_bounds(*o, b), cam, size.x, size.y)) {
-            if (!e.visible) continue;
-            dl->AddLine(ImVec2(pos.x + e.a.x, pos.y + e.a.y), ImVec2(pos.x + e.b.x, pos.y + e.b.y), ui::color::accent,
-                        ui::px(ui::kLineBold));
-        }
+        draw_bounds_box(dl, pos, size, cam, world, model_draw_bounds(*o, b));
     }
 }
 
@@ -6393,7 +6431,8 @@ void draw_selection_box(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
     dl->PopClipRect();
 }
 
-// 視点へ質感を落とす (M1-3): 離した所の面の枠に割り当てる。Shift を押していればそのオブジェクトの全部の枠。
+// 視点へ質感を落とす (M1-3): 離した所の面の枠に割り当てる。Shift を押していればそのオブジェクトの全部の枠
+// (選んでいる物の上なら、選んだもの全部)、Ctrl ならモデルのその場所のメッシュだけ (M1-7)。
 // ドラッグ中は当たるオブジェクトを太い枠で囲み、運んでいる吹き出しにどこへ入るかを出す
 void handle_material_drop(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
     std::string payload;
@@ -6425,7 +6464,44 @@ void handle_material_drop(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
         g.drop_hint = "ロックしているので変えられません";
         return;
     }
+    // Ctrl: モデルのその場所のメッシュだけ (M1-7)
+    if (ImGui::GetIO().KeyCtrl && o->type == ObjectType::Model) {
+        const std::shared_ptr<const BuiltShape> shape = g.worker->shape(o->id);
+        const std::shared_ptr<const ModelFile> file = shape && shape->model && shape->model->ok() ? shape->model : nullptr;
+        const int mesh = file && file->meshes.size() >= 2 ? model_mesh_at(*file, *o, hit->triangle) : -1;
+        if (mesh < 0) {
+            g.drop_hint = "ここではメッシュを選べません (メッシュが 1 つか、くり抜き・合体で切れた面)";
+            return;
+        }
+        const auto index = static_cast<std::uint32_t>(mesh);
+        const text3d::Mat4 world = world_matrix(g.shown, *o);
+        dl->PushClipRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), true);
+        for (const std::optional<text3d::Bounds>& b : model_mesh_bounds(*file, *o, std::span<const std::uint32_t>(&index, 1))) {
+            if (b) draw_bounds_box(dl, pos, size, cam, world, model_draw_bounds(*o, *b));
+        }
+        dl->PopClipRect();
+        const std::string& name = file->meshes[index];
+        g.drop_hint = "メッシュ「" + name + "」に割り当て" + (drag->preset ? " (新しい質感)" : "");
+        if (peek.dropped) assign_meshes_later(o->id, {name}, *drag);
+        return;
+    }
     const bool all = ImGui::GetIO().KeyShift;
+    // Shift: 選んでいる物の上なら、選んだもの全部 (グループなら中身も)
+    if (all) {
+        const std::vector<std::string> targets = material_targets(g.eval, picked_ids());
+        if (targets.size() >= 2 && std::find(targets.begin(), targets.end(), o->id) != targets.end()) {
+            dl->PushClipRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), true);
+            for (const std::string& id : targets) {
+                if (const Object* x = find_object(g.shown, id); x && is_visible(g.shown, *x)) {
+                    draw_object_box(dl, pos, size, cam, *x, ui::px(ui::kLineBold));
+                }
+            }
+            dl->PopClipRect();
+            g.drop_hint = "選択中の " + std::to_string(targets.size()) + " 個の全部の面に割り当て" + (drag->preset ? " (新しい質感)" : "");
+            if (peek.dropped) assign_objects_later(targets, *drag);
+            return;
+        }
+    }
     const std::vector<int> slots = all ? material_slots_of(*o) : std::vector<int>{material_slot_at(*o, hit->face, hit->material)};
     if (slots.empty() || slots.front() < 0) {
         g.drop_hint = "この面には割り当てられません";
@@ -6436,7 +6512,8 @@ void handle_material_drop(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
     dl->PopClipRect();
     const std::string who = o->name.empty() ? std::string("オブジェクト") : o->name;
     g.drop_hint = who + " の" + (all ? std::string("全部の面") : slot_name(*o, slots.front())) + "に割り当て" +
-                  (drag->preset ? " (新しい質感)" : "") + (all ? "" : "\nShift: 全部の面");
+                  (drag->preset ? " (新しい質感)" : "") + (all ? "" : "\nShift: 全部の面 (選択中の物の上なら選択中の全部)") +
+                  (!all && o->type == ObjectType::Model ? "\nCtrl: このメッシュだけ" : "");
     if (peek.dropped) drop_material_later(o->id, slots, *drag);
 }
 

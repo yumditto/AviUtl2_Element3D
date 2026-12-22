@@ -707,6 +707,29 @@ std::vector<int> model_mesh_slots(const ModelFile& file, const ModelProps& model
     return out;
 }
 
+int model_mesh_at(const ModelFile& file, const Object& object, const std::array<Vec3, 3>& triangle) {
+    // 形の頂点は同じ式で作るので、座標はぴったり一致する
+    const BaseTransform base = base_transform(file, object.model);
+    const auto same = [](Vec3 a, Vec3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
+    for (const ModelPart& p : file.parts) {
+        const std::size_t n = p.positions.size();
+        for (std::size_t t = 0; t + 2 < p.indices.size(); t += 3) {
+            const std::uint32_t i[3] = {p.indices[t], p.indices[t + 1], p.indices[t + 2]};
+            if (i[0] >= n || i[1] >= n || i[2] >= n) continue;
+            const auto at = [&](int k) { return p.positions[i[k]] * base.scale + base.offset; };
+            if (!same(at(0), triangle[0])) continue;
+            const Vec3 b = at(1), c = at(2);
+            // 両面の裏は 2 つ目と 3 つ目が逆
+            if (!(same(b, triangle[1]) && same(c, triangle[2])) && !(same(c, triangle[1]) && same(b, triangle[2]))) continue;
+            const auto tri = static_cast<std::uint32_t>(t / 3);
+            const auto after = std::upper_bound(p.runs.begin(), p.runs.end(), tri,
+                                                [](std::uint32_t v, const MeshRun& r) { return v < r.first; });
+            return after == p.runs.begin() ? -1 : static_cast<int>(std::prev(after)->mesh);
+        }
+    }
+    return -1;
+}
+
 std::vector<std::optional<text3d::Bounds>> model_mesh_bounds(const ModelFile& file, const Object& object,
                                                              std::span<const std::uint32_t> meshes) {
     const BaseTransform base = base_transform(file, object.model);

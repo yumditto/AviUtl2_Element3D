@@ -12,6 +12,7 @@
 // - SVG は塗り・線を色ごとの平らな形にし、文字と同じ部品で押し出す (奥行き・ベベル)。後から描く図形が上に来るよう、
 //   重なった所は前に描いた図形から切り取る (同じ奥行きの面が重なってちらつかないように)。
 // - テクスチャ (画像) はまだ描かない。glTF・OBJ の画像の名前と UV は読んで持っておく (後の段で使う)。
+#include <array>
 #include <cstdint>
 #include <list>
 #include <memory>
@@ -155,6 +156,9 @@ int model_slot_index(const ModelProps& model, std::string_view slot);
 bool uses_model_slots(const ModelProps& model);
 // ファイルのメッシュごとの、追加したスロットの番号 (-1 = ファイルの質感のまま)。割り当てが無ければ空
 std::vector<int> model_mesh_slots(const ModelFile& file, const ModelProps& model);
+// 形の三角形 (頂点の座標。pick_surface の triangle) がどのメッシュのものか。無ければ -1 (くり抜き・合体で切れた面など)。
+// 全部の三角形を 1 回見る
+int model_mesh_at(const ModelFile& file, const Object& object, const std::array<Vec3, 3>& triangle);
 // メッシュ (番号。重なりなし) ごとの外接直方体 (形の座標。build_model_mesh の頂点と同じ)。無いメッシュは空。形全体を 1 回だけ見る
 std::vector<std::optional<text3d::Bounds>> model_mesh_bounds(const ModelFile& file, const Object& object,
                                                              std::span<const std::uint32_t> meshes);

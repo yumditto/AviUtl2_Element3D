@@ -79,6 +79,13 @@ int material_slot_at(const Object& o, text3d::FaceId face, std::uint32_t glyph_m
 // (id は見ない)。無ければ一覧の質感 id を割り当てる。前の質感は消さない。割り当てた質感の id (できなければ空)
 std::string drop_material(Scene& scene, Object& object, std::span<const int> slots, std::string_view id,
                           std::optional<text3d::MaterialPreset> preset = std::nullopt, std::string name = {});
+// 質感をまとめて割り当てられるオブジェクト (M1-7): ids とその中身 (グループの子孫) のうち、質感を割り当てられて、
+// ロックしていないもの
+std::vector<std::string> material_targets(const Scene& scene, std::span<const std::string> ids);
+// material_targets の全部の枠に割り当てる (drop_material と同じ。プリセットなら新しい質感を 1 つ作って共有する)。
+// 割り当てた質感の id (割り当てる物が無ければ空で、質感も作らない)
+std::string assign_material_to_objects(Scene& scene, std::span<const std::string> ids, std::string_view id,
+                                       std::optional<text3d::MaterialPreset> preset = std::nullopt, std::string name = {});
 // 不透明度を下げたら半透明にする (M1-2 の仮定。不透明では不透明度を使わないため): 透明の扱いが不透明で、
 // 不透明度が before (変える前) の 1 以上から 1 未満になったら半透明にする。変えたら true
 bool follow_opacity(Material& m, float before);
