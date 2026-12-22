@@ -79,6 +79,7 @@ add_executable(scene3d_core_tests
   scene3d/test_model.cpp
   scene3d/test_model_slots.cpp
   scene3d/test_model_textures.cpp
+  scene3d/test_model_mtl.cpp
   scene3d/test_shadow.cpp
   scene3d/test_host_camera.cpp
   scene3d/test_camera_frame.cpp

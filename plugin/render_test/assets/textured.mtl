@@ -1,0 +1,44 @@
+# 見た目のテスト用: 画像の指定・PBR 拡張・透明 (M1-9)
+
+newmtl Color
+Kd 0.8 0.8 0.8
+Pr 0.4
+map_Kd -s 2 2 1 -o 0.25 0.5 0 tex_color.png
+
+newmtl Plate
+Pr 0.5
+Pm 0
+map_Kd -s 2 1 1 pbr_set/Plate01_1K-PNG_Color.png
+map_Pr -s 2 1 1 pbr_set/Plate01_1K-PNG_Roughness.png
+map_Pm -s 2 1 1 pbr_set/Plate01_1K-PNG_Metalness.png
+norm -s 2 1 1 pbr_set/Plate01_1K-PNG_NormalGL.png
+
+newmtl Worn
+Kd 1 0.77 0.34
+map_Pr -s 3 1.5 1 tex_orm.png
+map_Pm -s 3 1.5 1 tex_orm.png
+map_Bump -bm 0.8 -s 3 1.5 1 tex_normal.png
+
+newmtl Leaf
+map_Kd pbr_set/leaf_albedo.tga
+map_Ns pbr_set/leaf_gloss.png
+map_d pbr_set/leaf_opacity.png
+
+newmtl Clamp
+Pr 0.4
+map_Kd -clamp on -s 2 2 1 -o -0.5 -0.5 0 tex_color.png
+
+newmtl Glow
+Kd 0.02 0.02 0.02
+Ke 2 2 2
+map_Ke tex_color.png
+
+newmtl Pane
+Kd 0.15 0.45 1
+Ns 640
+d 0.45
+
+newmtl Moved
+Pr 0.5
+map_Kd C:\work\old folder\tex_cutout.png
+map_d C:\work\old folder\tex_cutout.png

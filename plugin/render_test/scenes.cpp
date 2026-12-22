@@ -1612,6 +1612,20 @@ TestScene model_textures(const std::string& assets_dir) {
                 frame_of(s, 0.0, nullptr));
 }
 
+// 36. OBJ の質感 (M1-9)。textured.mtl の画像の指定。上 = 拡大とずらし (左下が原点)・PBR 拡張 (map_Pr・map_Pm・norm)・
+//     まとめ画像 + 法線マップの map_Bump・切り抜き (map_d) と光沢 (map_Ns)。
+//     下 = 端で止める・発光 (map_Ke)・半透明 (d。後ろに金の棒)・ほかの PC の絶対パス (同じ名前の画像を探す) + αで切り抜き
+TestScene model_mtl(const std::string& assets_dir) {
+    Scene s = make_default_stage(base_settings());
+    Object& o = model(s, assets_dir, "textured.obj", {0.0f, 0.0f, 0.0f});
+    o.model.size = 1080.0f;
+    shape(s, BasicShapeKind::Box, {140.0f, 140.0f, 150.0f}, MaterialPreset::Gold).shape.size = {280.0f, 40.0f, 40.0f};
+    light(s, LightType::Directional, {-300.0f, -800.0f, -700.0f}, {0.0f, 0.0f, 0.0f});
+    light(s, LightType::Ambient, {0.0f, -400.0f, 0.0f}, {}).light.intensity = 0.3f;
+    return make("model_mtl", "OBJ の質感: 画像の拡大・ずらし、PBR 拡張、まとめ画像 + 法線、切り抜き、端で止める、発光、半透明、見つけ直した画像",
+                frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -1651,6 +1665,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(materials_presets());
     v.push_back(materials_hologram());
     v.push_back(model_textures(assets_dir));
+    v.push_back(model_mtl(assets_dir));
     return v;
 }
 

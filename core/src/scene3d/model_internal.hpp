@@ -5,6 +5,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 #include "scene3d/model.hpp"
 
@@ -16,6 +17,24 @@ std::filesystem::path fs_path(std::string_view utf8);
 std::optional<std::string> read_file(const std::string& utf8_path);
 // path のフォルダと name をつなぐ (name が絶対ならそのまま)。区切りは path に合わせる
 std::string join_path(const std::string& path_of_file, std::string_view name);
+
+// 知らせを足す (同じものは 1 回だけ)
+void add_note(ModelFile& file, std::string note);
+// 画像 1 枚 = uv × scale + offset (左上が原点) になるように、スロットの拡大率・回転 (度)・ずらしを決める
+// (スロットは画像の中心のまわりに拡大・回転するので、ずらしを直す)。先に slot.wrap を決めておく
+void set_slot_transform(TextureSlot& slot, text3d::Vec2 scale, float rotation, text3d::Vec2 offset);
+
+// 質感の名前 → ModelFile::materials の番号
+using MaterialNames = std::unordered_map<std::string, std::uint32_t>;
+// OBJ の mtllib が指す MTL を探して names に足す (もうあるものは足さない)。whole = 行の残り全体 (名前は空白を含むことがある)、
+// words = 語ごと (何個も並べて書ける)。無ければ同じ名前のファイルをモデルのフォルダから、それも無ければ OBJ と同じ名前の .mtl。
+// 見つかったか。names に入れるのはモデルのフォルダからの名前 (絶対ならそのまま)
+bool find_mtl(const std::string& model_path, const std::string& whole, const std::vector<std::string>& words,
+              std::vector<std::string>& names);
+// MTL を読み、質感を名前で materials に入れる (同じ名前があれば書き換え、無ければ足す)。
+// notes: 使わないものを知らせる先 (null なら知らせない)
+void read_mtl(const std::string& model_path, const std::string& mtl_name, std::vector<ModelMaterial>& materials,
+              MaterialNames& by_name, ModelFile* notes);
 
 // 法線が無い部品に法線を作る。smooth_deg > 0: 面の向きの差がこの角度以下の隣の面と平均する (同じ位置の頂点どうし)。
 // 0: 面ごと (頂点を三角形ごとに分ける)

@@ -49,6 +49,25 @@ std::string join_path(const std::string& path_of_file, std::string_view name) {
     return path_of_file.substr(0, cut + 1) + std::string(name);
 }
 
+void add_note(ModelFile& file, std::string note) {
+    if (std::find(file.notes.begin(), file.notes.end(), note) == file.notes.end()) file.notes.push_back(std::move(note));
+}
+
+// KHR_texture_transform (glTF) は 画像 = 回転 × (拡大 × uv) + ずらし (左上が中心、uv を反時計回り = 画像を時計回り)、
+// スロットは画像の中心のまわり (texture_map.hpp) なので、同じ行列になるずらしに直す
+void set_slot_transform(TextureSlot& slot, text3d::Vec2 scale, float rotation, text3d::Vec2 offset) {
+    slot.scale_x = scale.x;
+    slot.scale_y = scale.y;
+    slot.rotation = rotation;
+    const text3d::UvMatrix m = text3d::texture_uv_matrix({scale, {0.0f, 0.0f}, rotation});
+    slot.offset_x = m.u2 - offset.x;
+    slot.offset_y = m.v2 - offset.y;
+    // 繰り返しなら 1 枚分ずらしても同じ (ずらしの値を小さく)
+    if (slot.wrap != TextureWrap::Repeat) return;
+    slot.offset_x -= std::round(slot.offset_x);
+    slot.offset_y -= std::round(slot.offset_y);
+}
+
 namespace {
 
 // 規約の三角形 (表から見て時計回り) の外向きの向き (長さ = 面積の 2 倍)
@@ -850,12 +869,27 @@ bool material_without_uv(const ModelFile& model, std::size_t i) {
     return used;
 }
 
-}  // namespace
-
-Material model_file_material(const ModelFile& model, std::size_t i, const AssetPath& file) {
-    Material m = material_from_model(i < model.materials.size() ? model.materials[i] : ModelMaterial{}, file);
+// materials = ファイルの質感の今の値
+Material file_material(const ModelFile& model, const std::vector<ModelMaterial>& materials, std::size_t i, const AssetPath& file) {
+    Material m = material_from_model(i < materials.size() ? materials[i] : ModelMaterial{}, file);
     if (material_without_uv(model, i)) m.projection = UvProjection::Box;  // 三面投影なら UV が無くても画像を貼れる (M1-4)
     return m;
+}
+
+}  // namespace
+
+std::vector<ModelMaterial> current_model_materials(const ModelFile& model) {
+    std::vector<ModelMaterial> out = model.materials;
+    if (model.mtl.empty()) return out;
+    detail::MaterialNames by_name;
+    for (std::size_t i = 0; i < out.size(); ++i) by_name.try_emplace(out[i].name, static_cast<std::uint32_t>(i));
+    for (const std::string& mtl : model.mtl) detail::read_mtl(model.path, mtl, out, by_name, nullptr);
+    out.resize(model.materials.size());
+    return out;
+}
+
+Material model_file_material(const ModelFile& model, std::size_t i, const AssetPath& file) {
+    return file_material(model, current_model_materials(model), i, file);
 }
 
 std::string add_model(Scene& scene, const AssetPath& file, const ModelFile& model) {
@@ -865,8 +899,9 @@ std::string add_model(Scene& scene, const AssetPath& file, const ModelFile& mode
     o.name = file_stem(file);
     o.model.file = file;
     if (model.format == ModelFormat::Svg) o.model.units = 1.0f;  // SVG の 1px = シーンの 1
+    const std::vector<ModelMaterial> materials = current_model_materials(model);
     for (std::size_t i = 0; i < material_count(model); ++i) {
-        Material m = model_file_material(model, i, file);
+        Material m = file_material(model, materials, i, file);
         m.id = make_unique_id(scene, "m");
         m.name = material_name(model, i, o.name);
         o.model.materials.push_back(m.id);
@@ -880,8 +915,9 @@ void reload_model_materials(Scene& scene, Object& object, const ModelFile& model
     if (object.type != ObjectType::Model) return;
     const std::size_t n = material_count(model);
     std::vector<std::string>& ids = object.model.materials;
+    const std::vector<ModelMaterial> materials = current_model_materials(model);
     for (std::size_t i = 0; i < n; ++i) {
-        Material m = model_file_material(model, i, object.model.file);
+        Material m = file_material(model, materials, i, object.model.file);
         m.name = material_name(model, i, object.name);
         Material* existing = nullptr;
         if (i < ids.size()) {
