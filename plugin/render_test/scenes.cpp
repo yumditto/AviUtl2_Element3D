@@ -930,35 +930,36 @@ TestScene uv_checker() {
     };
     const BasicShapeKind kinds[] = {BasicShapeKind::Box, BasicShapeKind::Sphere, BasicShapeKind::Cylinder, BasicShapeKind::Cone,
                                     BasicShapeKind::Torus};
-    float x = -680.0f;
+    float x = -480.0f;
     for (const BasicShapeKind k : kinds) {
         Object& o = shape(s, k, {}, MaterialPreset::WhitePlastic);
-        o.shape.size = {240.0f, 240.0f, k == BasicShapeKind::Torus ? 80.0f : 240.0f};
-        o.shape.roundness = k == BasicShapeKind::Box ? 24.0f : 0.0f;
-        place(o, {x, -270.0f, 0.0f});
-        x += 340.0f;
+        o.shape.size = {170.0f, 170.0f, k == BasicShapeKind::Torus ? 60.0f : 170.0f};
+        o.shape.roundness = k == BasicShapeKind::Box ? 18.0f : 0.0f;
+        place(o, {x, -170.0f, 0.0f});
+        x += 240.0f;
     }
     TextLook look = text_look("UV");
-    look.text.size = 300.0f;
-    look.text.depth = 90.0f;
+    look.text.size = 190.0f;
+    look.text.depth = 50.0f;
     look.bevel.width = 10.0f;
-    look.bevel.depth = 24.0f;
+    look.bevel.depth = 16.0f;
     look.border_count = 1;
-    look.borders[0].width = 14.0f;
-    look.transform.position = {-560.0f, 200.0f, 0.0f};
-    look.transform.rotation = {-25.0f, 30.0f, 0.0f};
+    look.borders[0].width = 10.0f;
+    look.transform.position = {-440.0f, 160.0f, 0.0f};
+    look.transform.rotation = {-15.0f, 20.0f, 0.0f};
     Object& vase = object(s, add_revolve(s));
-    place(vase, {-90.0f, 220.0f, 0.0f});
+    place(vase, {-130.0f, 160.0f, 0.0f});
+    vase.transform.scale = {0.65f, 0.65f, 0.65f};
     Object& tube = object(s, add_sweep(s));
-    place(tube, {290.0f, 220.0f, 0.0f});
-    tube.transform.scale = {0.6f, 0.6f, 0.6f};
+    place(tube, {150.0f, 160.0f, 0.0f});
+    tube.transform.scale = {0.45f, 0.45f, 0.45f};
     const std::string gid = add_boolean_group(s);
-    place(object(s, gid), {690.0f, 220.0f, 0.0f});
+    place(object(s, gid), {470.0f, 160.0f, 0.0f});
     for (const bool ball : {false, true}) {
         Object& o = shape(s, ball ? BasicShapeKind::Sphere : BasicShapeKind::Box, {}, MaterialPreset::WhitePlastic);
-        o.shape.size = {260.0f, 260.0f, 260.0f};
+        o.shape.size = {180.0f, 180.0f, 180.0f};
         o.transform = {};
-        if (ball) o.transform.position = {90.0f, -90.0f, -90.0f};
+        if (ball) o.transform.position = {60.0f, -60.0f, -60.0f};
         o.parent = gid;
     }
     TestScene t = make("uv_checker", "UV チェッカー: 図形・文字 (ベベル・縁取り)・回転体・スイープ・くり抜きの UV", frame_of(s, 0.0, &look));
