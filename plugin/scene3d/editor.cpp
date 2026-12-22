@@ -3490,7 +3490,8 @@ void draw_environment_grid(Environment& e) {
         static const char* const kNames[] = {"1024", "2048", "4096"};
         int index = e.resolution >= 4096 ? 2 : e.resolution >= 2048 ? 1 : 0;
         ui::prop_row("解像度", "画像を何 px の幅で使うか。大きいほど、鏡のような面 (粗さが 0 に近い金属) の映り込みが細かくなります。"
-                               "変えたときの読み込みとメモリが増えます (4096 は 1024 の約 16 倍)");
+                               "変えたときの読み込みとメモリが増えます (4096 は 1024 の約 16 倍)。"
+                               "小さな物や曲がりの強い面では、細かい映り込みがちらつきやすくなります");
         const ui::Edit c = ui::combo("##env_resolution", &index, kNames, 3);
         if (c.changed) e.resolution = 1024 << index;
         track(c);
