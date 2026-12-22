@@ -17,11 +17,15 @@ enum class UvProjection : std::uint8_t {
 };
 inline constexpr int kUvProjectionCount = 3;
 
+// 投影の端がちょうど 0・1 にならないように、画像のわずかに内側に収める。平面で伸びる側面は u か v がどこでも同じ値なので、
+// 端の値だと画像の反対の端と混ざってちらつく
+inline constexpr float kProjectionFill = 1.0f - 1.0f / 512.0f;
+
 // 平面・三面投影の範囲。形 (文字なら縁取りを除く) の外接直方体の中心が画像の中心、一番長い辺が画像 1 枚
 struct ProjectionFrame {
     Vec3 center{};
-    float inv_planar = 1.0f;  // 1 / 横・縦の長い方
-    float inv_box = 1.0f;     // 1 / 横・縦・奥行きの一番長い辺
+    float inv_planar = 1.0f;  // kProjectionFill / 横・縦の長い方
+    float inv_box = 1.0f;     // kProjectionFill / 横・縦・奥行きの一番長い辺
 };
 ProjectionFrame projection_frame(const Bounds& bounds);
 

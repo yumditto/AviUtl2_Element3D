@@ -18,10 +18,12 @@ TEST_CASE("投影: UV は形の値のまま、平面は長い辺が 1 枚で縦�
     CHECK(same.y == 1.7f);
     for (const Vec3 n : {Vec3{0, 0, -1}, Vec3{1, 0, 0}, Vec3{0, 0, 1}}) {  // 面の向きによらない
         const Vec2 a = projected_uv(UvProjection::Planar, {}, {-100.0f, -50.0f, 10.0f}, n, f);
-        CHECK(a.x == doctest::Approx(0.0f));
-        CHECK(a.y == doctest::Approx(0.5f - 50.0f / 400.0f));
+        CHECK(a.x == doctest::Approx(0.5f - 0.5f * kProjectionFill));
+        CHECK(a.x > 0.0f);  // 側面はどこでもこの値。ちょうど 0 だと画像の反対の端と混ざる
+        CHECK(a.y == doctest::Approx(0.5f - 50.0f / 400.0f * kProjectionFill));
         const Vec2 b = projected_uv(UvProjection::Planar, {}, {300.0f, 50.0f, 700.0f}, n, f);
-        CHECK(b.x == doctest::Approx(1.0f));
+        CHECK(b.x == doctest::Approx(0.5f + 0.5f * kProjectionFill));
+        CHECK(b.x < 1.0f);
     }
 }
 
@@ -35,8 +37,8 @@ TEST_CASE("投影: 三面投影は 6 つの向きとも同じ細かさで、外�
         const Vec2 o = uv(at);
         const Vec2 dx = uv(at + Vec3{100, 0, 0}) - o, dy = uv(at + Vec3{0, 100, 0}) - o, dz = uv(at + Vec3{0, 0, 100}) - o;
         const Vec3 u{dx.x, dy.x, dz.x}, v{dx.y, dy.y, dz.y};
-        CHECK(length(u) == doctest::Approx(100.0f / 800.0f));
-        CHECK(length(v) == doctest::Approx(100.0f / 800.0f));
+        CHECK(length(u) == doctest::Approx(100.0f / 800.0f * kProjectionFill));
+        CHECK(length(v) == doctest::Approx(100.0f / 800.0f * kProjectionFill));
         CHECK(dot(cross(u, v), n) < 0.0f);  // 右 × 下 = 奥 (法線の逆)
     }
     // 中心は画像の真ん中

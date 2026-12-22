@@ -10,8 +10,8 @@ ProjectionFrame projection_frame(const Bounds& b) {
     const Vec3 size = b.max - b.min;
     ProjectionFrame f;
     f.center = (b.min + b.max) * 0.5f;
-    f.inv_planar = 1.0f / std::max({size.x, size.y, kMinSpan});
-    f.inv_box = 1.0f / std::max({size.x, size.y, size.z, kMinSpan});
+    f.inv_planar = kProjectionFill / std::max({size.x, size.y, kMinSpan});
+    f.inv_box = kProjectionFill / std::max({size.x, size.y, size.z, kMinSpan});
     return f;
 }
 
