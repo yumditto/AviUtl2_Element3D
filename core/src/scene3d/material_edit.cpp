@@ -81,10 +81,15 @@ std::vector<std::string> unused_materials(const Scene& scene) {
 
 std::string add_material(Scene& scene, std::string name, std::optional<text3d::MaterialPreset> preset) {
     Material m;
-    m.id = make_unique_id(scene, "m");
     if (preset) apply_preset_values(m, *preset);
-    m.name = name.empty() ? std::string("質感") : std::move(name);
-    scene.materials.push_back(std::move(m));
+    m.name = std::move(name);
+    return add_material(scene, std::move(m));
+}
+
+std::string add_material(Scene& scene, Material values) {
+    values.id = make_unique_id(scene, "m");
+    if (values.name.empty()) values.name = "質感";
+    scene.materials.push_back(std::move(values));
     return scene.materials.back().id;
 }
 
@@ -262,22 +267,43 @@ int material_slot_at(const Object& o, text3d::FaceId face, std::uint32_t glyph_m
 }
 
 std::string drop_material(Scene& scene, Object& object, std::span<const int> slots, std::string_view id_view,
-                          std::optional<text3d::MaterialPreset> preset, std::string name) {
+                          const Material* make) {
     if (!accepts_materials(object)) return {};
-    // 割り当てられる枠があるか先に見る (無いのにプリセットの質感だけ作らない)
+    // 割り当てられる枠があるか先に見る (無いのに新しい質感だけ作らない)
     std::vector<int> usable;
     for (const int slot : slots) {
         if (material_slot(object, slot)) usable.push_back(slot);
     }
     if (usable.empty()) return {};
     std::string id(id_view);
-    if (preset) {
-        id = add_material(scene, std::move(name), *preset);
+    if (make) {
+        id = add_material(scene, *make);
     } else if (id.empty() || index_of_material(scene, id) >= scene.materials.size()) {
         return {};
     }
     for (const int slot : usable) assign_slot_material(scene, object, slot, id);
     return id;
+}
+
+void replace_material_values(Material& m, const Material& values) {
+    std::string id = std::move(m.id), name = std::move(m.name);
+    m = values;
+    m.id = std::move(id);
+    m.name = std::move(name);
+}
+
+std::string set_slot_values(Scene& scene, Object& object, int slot, const Material& values) {
+    std::string* ref = material_slot(object, slot);
+    if (!ref) return {};
+    if (const std::size_t i = index_of_material(scene, *ref); i < scene.materials.size() && !is_reserved_material(*ref)) {
+        const auto counts = material_use_counts(scene);
+        if (const auto it = counts.find(*ref); it != counts.end() && it->second <= 1) {
+            replace_material_values(scene.materials[i], values);
+            return *ref;
+        }
+    }
+    *ref = add_material(scene, values);
+    return *ref;
 }
 
 std::vector<std::string> material_targets(const Scene& scene, std::span<const std::string> ids) {
@@ -290,13 +316,13 @@ std::vector<std::string> material_targets(const Scene& scene, std::span<const st
 }
 
 std::string assign_material_to_objects(Scene& scene, std::span<const std::string> ids, std::string_view id_view,
-                                       std::optional<text3d::MaterialPreset> preset, std::string name) {
+                                       const Material* make) {
     const std::vector<std::string> found = material_targets(scene, ids);
     const std::set<std::string, std::less<>> targets(found.begin(), found.end());
     std::string id(id_view);
     if (targets.empty()) return {};
-    if (preset) {
-        id = add_material(scene, std::move(name), *preset);
+    if (make) {
+        id = add_material(scene, *make);
     } else if (id.empty() || index_of_material(scene, id) >= scene.materials.size()) {
         return {};
     }

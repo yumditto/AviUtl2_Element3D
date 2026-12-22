@@ -1,6 +1,7 @@
 #include "scene3d/material_preset.hpp"
 
 #include <array>
+#include <utility>
 
 #include "text3d/builtin_image.hpp"
 
@@ -80,6 +81,13 @@ std::string_view preset_label(MaterialPreset preset) {
         case MaterialPreset::Count: break;
     }
     return "プリセット";
+}
+
+Material make_named_preset(MaterialPreset preset, std::string name) {
+    Material m;
+    apply_preset_values(m, preset);
+    m.name = name.empty() ? std::string(preset_label(preset)) : std::move(name);
+    return m;
 }
 
 std::span<const MaterialPreset> listed_presets() { return kListed; }

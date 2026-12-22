@@ -1073,6 +1073,15 @@ bool button(const char* label, const char* help_text) {
     return pressed;
 }
 
+void same_line_or_wrap(float next_width, float spacing) {
+    ImGui::SameLine(0.0f, spacing);
+    if (ImGui::GetContentRegionAvail().x < next_width) ImGui::NewLine();
+}
+
+void same_line_button(const char* next_label) {
+    same_line_or_wrap(ImGui::CalcTextSize(next_label, nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2.0f);
+}
+
 bool small_button(const char* label, const char* help_text) {
     const bool pressed = ImGui::SmallButton(label);
     help(help_text);

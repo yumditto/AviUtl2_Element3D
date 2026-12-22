@@ -10,6 +10,7 @@
 #include "scene3d/deform.hpp"
 #include "scene3d/frame.hpp"
 #include "scene3d/material_edit.hpp"
+#include "scene3d/material_preset.hpp"
 #include "scene3d/model.hpp"
 #include "scene3d/object_edit.hpp"
 #include "scene3d/scene_io.hpp"
@@ -261,7 +262,9 @@ TEST_CASE("質感の割り当て: 選んだオブジェクトにまとめて (�
 
     const std::size_t count = s.materials.size();
     const std::string before = find(s, locked).materials.front;
-    const std::string id = assign_material_to_objects(s, picked, {}, text3d::MaterialPreset::Chrome, "クローム");
+    const Material chrome_values = make_named_preset(text3d::MaterialPreset::Chrome);
+    const Material gold_values = make_named_preset(text3d::MaterialPreset::Gold);
+    const std::string id = assign_material_to_objects(s, picked, {}, &chrome_values);
     REQUIRE_FALSE(id.empty());
     CHECK(s.materials.size() == count + 1);  // 1 つを共有する
     CHECK(find(s, ball).materials.front == id);
@@ -272,7 +275,7 @@ TEST_CASE("質感の割り当て: 選んだオブジェクトにまとめて (�
 
     // 割り当てる物が無い・無い質感なら何もしない
     const std::vector<std::string> none{locked};
-    CHECK(assign_material_to_objects(s, none, {}, text3d::MaterialPreset::Gold, "金").empty());
+    CHECK(assign_material_to_objects(s, none, {}, &gold_values).empty());
     CHECK(assign_material_to_objects(s, picked, "nothing").empty());
     CHECK(s.materials.size() == count + 1);
 
