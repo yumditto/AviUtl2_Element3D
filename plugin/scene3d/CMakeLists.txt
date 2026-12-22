@@ -15,5 +15,5 @@ scene3d_add_aux2(scene3d
   ui_widgets.cpp
   view_grid_gpu.cpp
 )
-# comdlg32: シーン・環境の画像のファイル選択
-target_link_libraries(scene3d PRIVATE scene3d::core scene3d_render scene3d_imgui comdlg32)
+# comdlg32: シーン・画像のファイル選択、ole32・uuid: フォルダの選択
+target_link_libraries(scene3d PRIVATE scene3d::core scene3d_render scene3d_imgui comdlg32 ole32 uuid)

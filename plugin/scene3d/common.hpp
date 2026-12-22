@@ -6,6 +6,7 @@
 #include <iterator>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace scene3d::plugin {
 
@@ -47,5 +48,11 @@ std::wstring normalize_path_key(const std::wstring& path);
 bool choose_save_path(HWND owner, const std::wstring& title, const std::wstring& default_dir,
                       const std::wstring& default_name, std::wstring& out);
 bool choose_open_path(HWND owner, const std::wstring& title, const wchar_t* filter, std::wstring& out);
+// 何枚でも選べる (絶対パス)。選ばれなければ false
+bool choose_open_paths(HWND owner, const std::wstring& title, const wchar_t* filter, std::vector<std::wstring>& out);
+// フォルダを選ぶ窓。選ばれなければ false
+bool choose_folder(HWND owner, const std::wstring& title, std::wstring& out);
+// フォルダの中のファイル (絶対パス)。depth: 中のフォルダを何段まで見るか (0 = そのフォルダだけ)。limit 個で止める
+std::vector<std::wstring> list_files(const std::wstring& directory, int depth, std::size_t limit);
 
 }  // namespace scene3d::plugin

@@ -45,6 +45,7 @@
 #include "scene3d/model.hpp"
 #include "scene3d/number_input.hpp"
 #include "scene3d/material_edit.hpp"
+#include "scene3d/pbr_set.hpp"
 #include "scene3d/material_preview.hpp"
 #include "scene3d/object_edit.hpp"
 #include "text3d/tessellate.hpp"
@@ -5430,6 +5431,53 @@ void new_material_later() {
         structure_changed();
     });
 }
+// PBR セットの読み込み (M1-5b): フォルダか画像を選ぶ → ファイルの名前でスロットに振り分けて、セットごとに質感を作る
+constexpr int kPbrFolderDepth = 2;               // 選んだフォルダの中のフォルダを見る段 (名前/textures/ など)
+constexpr std::size_t kPbrFolderFiles = 4000;    // 見るファイルの数の上限 (間違えて大きなフォルダを選んだとき用)
+
+void load_pbr_sets(const std::vector<PbrSet>& sets) {
+    if (sets.empty()) {
+        g.status = L"PBR セットが見つかりません (ファイル名の color・normal・roughness などで見分けます)";
+        return;
+    }
+    std::string last;
+    bool height = false;
+    for (const PbrSet& set : sets) {
+        last = add_pbr_set(g.scene, set, project_file());
+        height = height || !set.height.empty();
+    }
+    g.status = format(L"PBR セットから質感を %d 個作りました", static_cast<int>(sets.size()));
+    if (height) g.status += L" (高さの画像は今は使いません)";
+    g.material_list = MaterialList::Scene;
+    select_material(last);
+    structure_changed();
+}
+void load_pbr_folder_later() {
+    later([] {
+        std::wstring folder;
+        if (!choose_folder(g.hwnd, L"PBR セットのフォルダ", folder)) return;
+        std::vector<std::string> files;
+        for (const std::wstring& f : list_files(folder, kPbrFolderDepth, kPbrFolderFiles)) files.push_back(u8(f));
+        load_pbr_sets(find_pbr_sets(files));
+    });
+}
+void load_pbr_images_later() {
+    later([] {
+        std::vector<std::wstring> chosen;
+        if (!choose_open_paths(g.hwnd, L"PBR セットの画像", text3d::win::kImageFileFilter, chosen)) return;
+        std::vector<std::string> files;
+        if (chosen.size() == 1) {
+            // 1 枚だけなら、同じフォルダの同じセットの画像も集める
+            for (const std::wstring& f : list_files(directory_of(chosen.front()), 0, kPbrFolderFiles)) files.push_back(u8(f));
+            load_pbr_sets(find_pbr_set_of(u8(chosen.front()), files));
+            return;
+        }
+        for (const std::wstring& f : chosen) files.push_back(u8(f));
+        load_pbr_sets(find_pbr_sets(files));
+    });
+}
+const char* const kPbrFolderHelp = "フォルダの中の画像を、ファイル名でスロットに振り分けます。セットが何組もあれば、それぞれ質感を作ります";
+const char* const kPbrImagesHelp = "1 枚だけ選ぶと、同じフォルダの同じセットの画像も集めます";
 void duplicate_material_later(const std::string& id) {
     later([id] {
         const std::string copy = duplicate_material(g.scene, id);
@@ -5567,6 +5615,15 @@ void draw_material_panel() {
     // 上の列: 操作
     if (ui::button("新規", "新しい質感 (白い金属) を一覧に足します")) new_material_later();
     ImGui::SameLine();
+    if (ui::button("PBR セット", "ネットで配布されている PBR テクスチャのセット (1 つの質感 = 数枚の画像) から質感を作ります")) {
+        ui::open_menu("##pbr_set");
+    }
+    if (ui::begin_menu("##pbr_set")) {
+        if (ui::menu_item("フォルダを読み込み...", kPbrFolderHelp)) load_pbr_folder_later();
+        if (ui::menu_item("画像を読み込み...", kPbrImagesHelp)) load_pbr_images_later();
+        ui::end_menu();
+    }
+    ImGui::SameLine();
     ui::begin_disabled(!selm);
     if (ui::button("複製", "選んだ質感を値とキーごと複製します (Ctrl+D)") && selm) duplicate_material_later(selm->id);
     ImGui::SameLine();
@@ -5655,6 +5712,11 @@ void draw_material_panel() {
     // 何も無い所の右クリック
     if (ui::begin_area_menu("##material_area")) {
         if (ui::command("新規")) new_material_later();
+        if (ui::begin_submenu("PBR セット")) {
+            if (ui::command("フォルダを読み込み...", nullptr, kPbrFolderHelp)) load_pbr_folder_later();
+            if (ui::command("画像を読み込み...", nullptr, kPbrImagesHelp)) load_pbr_images_later();
+            ui::end_submenu();
+        }
         if (ui::command("ペースト", "Ctrl+V")) paste_material_later();
         if (ui::command("未使用を削除", nullptr, nullptr, !unused.empty())) remove_unused_later();
         ui::end_menu();
