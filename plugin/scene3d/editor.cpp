@@ -294,6 +294,7 @@ struct Editor {
     MaterialThumbnails thumbs;
     // 質感の画像 (M1-5): スロットの小さな絵とエラー (視点の描画と同じ作り置き)
     std::shared_ptr<text3d::win::TextureCache> textures;
+    std::vector<ComPtr<ID3D11ShaderResourceView>> texture_used;  // このフレームの画面に出す絵 (画面を描き終わるまで放さない)
     std::uint64_t texture_revision = 0;
     std::wstring texture_errors;  // 視点で最後に知らせた、読めない画像
     int texture_open = -1;  // 設定を開いているスロット (TextureKind。-1 = なし)
@@ -5184,6 +5185,8 @@ text3d::win::TextureResult slot_texture(const TextureSlot& t, TextureKind kind) 
         g.thumbs.refresh();
         g.extra_frames = std::max(g.extra_frames, 2);
     }
+    // 視点の描画は画面を組んだ後・出す前なので、そこで作り置きが入れ替わっても絵が消えないように持っておく
+    if (r.front().thumb) g.texture_used.push_back(r.front().thumb);
     return std::move(r.front());
 }
 
@@ -8620,6 +8623,7 @@ void frame() {
         g.extra_frames = std::max(g.extra_frames, 1);
     }
     g.drop_hint.clear();
+    g.texture_used.clear();
 
     g.in_frame = true;
     ImGui_ImplDX11_NewFrame();
@@ -8870,6 +8874,7 @@ void editor_shutdown() {
     if (g.has_doc && g.object) SceneStore::instance().release(g.object);
     g.renderer.reset();
     g.thumbs.reset();
+    g.texture_used.clear();
     g.textures.reset();
     g.view_srv.Reset();
     g.view_tex.Reset();
