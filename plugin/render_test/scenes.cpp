@@ -1264,7 +1264,7 @@ TestScene materials_pbr_set(const std::string& assets_dir) {
 }
 
 // 28. 環境の解像度 (M1-5b): 4096 で読んだ環境 (assets/env_lines.png。細い線の格子) を、鏡の板と球に映す。
-//     板に映る線が 1 本ずつ分かれて見える (1024 で読むとにじんでつぶれる)
+//     板に映る線が細くくっきり見える (1024 で読むと太くにじむ)
 TestScene environment_resolution() {
     Scene s = make_default_stage(base_settings());
     s.environment.file.path = "env_lines.png";
@@ -1280,7 +1280,7 @@ TestScene environment_resolution() {
     mirror(BasicShapeKind::Plane, {-250.0f, 0.0f, 0.0f}, {900.0f, 760.0f, 0.0f}, {0.0f, 12.0f, 0.0f});
     mirror(BasicShapeKind::Sphere, {520.0f, 0.0f, 0.0f}, {460.0f, 460.0f, 460.0f}, {});
     set_camera(s, {0.0f, 0.0f, -1400.0f}, {0.0f, 0.0f, 0.0f});
-    return make("environment_resolution", "環境の解像度: 横 4096 で読んだ細い線の格子が、鏡の板につぶれずに映る", frame_of(s, 0.0, nullptr));
+    return make("environment_resolution", "環境の解像度: 横 4096 で読んだ細い線の格子が、鏡の板に細くくっきり映る", frame_of(s, 0.0, nullptr));
 }
 
 }  // namespace

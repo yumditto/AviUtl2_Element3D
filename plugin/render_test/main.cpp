@@ -398,16 +398,17 @@ int run() {
             for (scene3d::Material& m : plain.materials) m.textures = {};
             plain.environment.resolution = scene3d::Environment{}.resolution;
             double best[2] = {1e9, 1e9};
-            for (int k = 0; k < 6; ++k) {
-                in.scene = k % 2 == 0 ? &t.scene : &plain;
+            for (int k = 0; k < 6; ++k) {  // 3 回ずつ続けて描く (交互だと、環境を GPU へ送り直す時間が入る)
+                const int side = k / 3;
+                in.scene = side == 0 ? &t.scene : &plain;
                 Image scratch;
                 std::string error;
                 scene3d::plugin::SceneRenderReport report;
                 const auto t0 = std::chrono::steady_clock::now();
                 if (!renderer.render(target.Get(), in, report) || !read_back(device.Get(), target.Get(), scratch, error)) break;
                 const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-                best[k % 2] = std::min(best[k % 2], ms);
-                if (k == 1) {  // 比べる用に、画像なし (環境は 1024) の絵も成果物に残す
+                best[side] = std::min(best[side], ms);
+                if (k == 5) {  // 比べる用に、画像なし (環境は 1024) の絵も成果物に残す
                     std::wstring ignored;
                     scene3d::render_test::write_png((opt.out / (scene3d::plugin::from_utf8(t.name) + L".plain.png")).wstring(),
                                                     scratch, ignored);
