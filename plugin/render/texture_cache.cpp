@@ -6,6 +6,8 @@
 #include <exception>
 #include <future>
 #include <list>
+#include <utility>
+#include <variant>
 
 #include "text3d/half.hpp"
 #include "text3d/parallel.hpp"
@@ -25,44 +27,55 @@ struct DecodedLevel {
     UINT width = 0, height = 0;
     std::vector<std::uint8_t> bytes;
 };
+enum class PixelKind { Unorm8, Unorm16, Half };  // 8 ビット / 16 ビット (データだけ) / リニアの HDR (.hdr・.exr など)
 struct DecodedTexture {
     std::vector<DecodedLevel> levels;
-    bool half = false;  // R16G16B16A16_FLOAT (.hdr)。false は 8 ビット
+    PixelKind kind = PixelKind::Unorm8;
     std::size_t bytes = 0;
     std::wstring error;
 };
 using DecodedPtr = std::shared_ptr<const DecodedTexture>;
 
+void add_levels(DecodedTexture& out, EnvImage&& img) {
+    out.kind = PixelKind::Half;
+    for (const EnvImage& m : build_mips(std::move(img))) {
+        DecodedLevel lv{static_cast<UINT>(m.width), static_cast<UINT>(m.height), {}};
+        lv.bytes.resize(m.texels.size() * 8);
+        auto* p = reinterpret_cast<std::uint16_t*>(lv.bytes.data());
+        for (const Vec3& t : m.texels) {
+            // 半精度の範囲を超える明るさは一番大きな値に (無限大にしない)
+            *p++ = float_to_half(std::min(t.x, 65504.0f));
+            *p++ = float_to_half(std::min(t.y, 65504.0f));
+            *p++ = float_to_half(std::min(t.z, 65504.0f));
+            *p++ = float_to_half(1.0f);
+        }
+        out.levels.push_back(std::move(lv));
+    }
+}
+
+void add_levels(DecodedTexture& out, Rgba16Image&& img) {
+    out.kind = PixelKind::Unorm16;
+    for (const Rgba16Image& m : build_mips(std::move(img))) {
+        const auto* p = reinterpret_cast<const std::uint8_t*>(m.pixels.data());
+        out.levels.push_back({static_cast<UINT>(m.width), static_cast<UINT>(m.height), {p, p + m.pixels.size() * 2}});
+    }
+}
+
 DecodedPtr decode(const std::wstring& path, bool color) {
     auto out = std::make_shared<DecodedTexture>();
     try {
-        if (is_hdr_file(path)) {
-            EnvImage img;
-            if (!read_hdr_image(path, img, out->error)) return out;
-            if (img.width > static_cast<int>(kMaxImageSize) || img.height > static_cast<int>(kMaxImageSize)) {
-                out->error = L"画像が大きすぎます (縦横 16384 まで)";
-                return out;
-            }
-            out->half = true;
-            for (const EnvImage& m : build_mips(std::move(img))) {
-                DecodedLevel lv{static_cast<UINT>(m.width), static_cast<UINT>(m.height), {}};
-                lv.bytes.resize(m.texels.size() * 8);
-                auto* p = reinterpret_cast<std::uint16_t*>(lv.bytes.data());
-                for (const Vec3& t : m.texels) {
-                    // 半精度の範囲を超える明るさは一番大きな値に (無限大にしない)
-                    *p++ = float_to_half(std::min(t.x, 65504.0f));
-                    *p++ = float_to_half(std::min(t.y, 65504.0f));
-                    *p++ = float_to_half(std::min(t.z, 65504.0f));
-                    *p++ = float_to_half(1.0f);
-                }
-                out->levels.push_back(std::move(lv));
-            }
-        } else {
-            Rgba8Image img;
-            if (!read_wic_image(path, img, out->error)) return out;
-            for (Rgba8Image& m : build_mips(std::move(img), color)) {
+        ImageReadOptions options;
+        options.keep_16bit = !color;
+        ImageData data;
+        if (!read_image_file(path, options, data, out->error)) return out;
+        if (auto* rgba = std::get_if<Rgba8Image>(&data)) {
+            for (Rgba8Image& m : build_mips(std::move(*rgba), color)) {
                 out->levels.push_back({static_cast<UINT>(m.width), static_cast<UINT>(m.height), std::move(m.pixels)});
             }
+        } else if (auto* wide = std::get_if<Rgba16Image>(&data)) {
+            add_levels(*out, std::move(*wide));
+        } else if (auto* hdr = std::get_if<EnvImage>(&data)) {
+            add_levels(*out, std::move(*hdr));
         }
     } catch (const std::exception&) {
         out->levels.clear();
@@ -138,18 +151,20 @@ void trim_cpu(Clock::time_point now) {
     }
 }
 
-// 小さな絵 (画面に出す 8 ビットの値。sRGB の画像はそのまま、.hdr は 1 で切って sRGB に)
-void make_thumb(ID3D11Device* device, const DecodedTexture& d, TextureResult& out) {
+// 小さな絵 (画面に出す 8 ビットの値。8・16 ビットの画像はそのまま。HDR は 1 で切り、色なら sRGB に直す)
+void make_thumb(ID3D11Device* device, const DecodedTexture& d, bool color, TextureResult& out) {
     const auto it = std::find_if(d.levels.begin(), d.levels.end(),
                                  [](const DecodedLevel& lv) { return std::max(lv.width, lv.height) <= 128u; });
     if (it == d.levels.end()) return;
     std::vector<std::uint8_t> px = it->bytes;
-    if (d.half) {
+    if (d.kind != PixelKind::Unorm8) {
         px.resize(std::size_t{it->width} * it->height * 4);
         const auto* src = reinterpret_cast<const std::uint16_t*>(it->bytes.data());
         for (std::size_t i = 0; i < px.size(); ++i) {
-            const float v = std::clamp(half_to_float(src[i]), 0.0f, 1.0f);
-            px[i] = static_cast<std::uint8_t>(std::lround((i % 4 == 3 ? v : linear_to_srgb(v)) * 255.0f));
+            const float v = d.kind == PixelKind::Half ? std::clamp(half_to_float(src[i]), 0.0f, 1.0f)
+                                                      : static_cast<float>(src[i]) / 65535.0f;
+            const bool curve = color && d.kind == PixelKind::Half && i % 4 != 3;
+            px[i] = static_cast<std::uint8_t>(std::lround((curve ? linear_to_srgb(v) : v) * 255.0f));
         }
     }
     D3D11_TEXTURE2D_DESC td{};
@@ -167,7 +182,7 @@ void make_thumb(ID3D11Device* device, const DecodedTexture& d, TextureResult& ou
 
 bool upload(ID3D11Device* device, const DecodedTexture& d, bool color, TextureResult& out) {
     std::vector<D3D11_SUBRESOURCE_DATA> init(d.levels.size());
-    const UINT pixel = d.half ? 8u : 4u;
+    const UINT pixel = d.kind == PixelKind::Unorm8 ? 4u : 8u;
     for (std::size_t i = 0; i < init.size(); ++i) {
         init[i].pSysMem = d.levels[i].bytes.data();
         init[i].SysMemPitch = d.levels[i].width * pixel;
@@ -177,7 +192,10 @@ bool upload(ID3D11Device* device, const DecodedTexture& d, bool color, TextureRe
     td.Height = d.levels.front().height;
     td.MipLevels = static_cast<UINT>(d.levels.size());
     td.ArraySize = 1;
-    td.Format = d.half ? DXGI_FORMAT_R16G16B16A16_FLOAT : color ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.Format = d.kind == PixelKind::Half      ? DXGI_FORMAT_R16G16B16A16_FLOAT
+                : d.kind == PixelKind::Unorm16 ? DXGI_FORMAT_R16G16B16A16_UNORM
+                : color                        ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+                                               : DXGI_FORMAT_R8G8B8A8_UNORM;
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_IMMUTABLE;
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -191,7 +209,7 @@ bool upload(ID3D11Device* device, const DecodedTexture& d, bool color, TextureRe
     }
     out.width = td.Width;
     out.height = td.Height;
-    make_thumb(device, d, out);
+    make_thumb(device, d, color, out);
     return true;
 }
 

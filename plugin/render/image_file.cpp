@@ -6,6 +6,9 @@
 
 #include <algorithm>
 #include <cwctype>
+#include <utility>
+
+#include "text3d/image_decode.hpp"
 
 namespace text3d::win {
 
@@ -32,8 +35,22 @@ bool read_all(const std::wstring& path, std::vector<std::uint8_t>& out) {
     return ok;
 }
 
+// 画素の形式の 1 チャンネルのビット数と、浮動小数か (分からなければ 8 ビットの整数とみなす)
+void format_depth(IWICImagingFactory* factory, const WICPixelFormatGUID& format, UINT& bits, bool& is_float) {
+    bits = 8;
+    is_float = false;
+    ComPtr<IWICComponentInfo> info;
+    ComPtr<IWICPixelFormatInfo2> pixel;
+    if (FAILED(factory->CreateComponentInfo(format, &info)) || FAILED(info.As(&pixel))) return;
+    UINT total = 0, channels = 0;
+    WICPixelFormatNumericRepresentation kind = WICPixelFormatNumericRepresentationUnspecified;
+    if (FAILED(pixel->GetBitsPerPixel(&total)) || FAILED(pixel->GetChannelCount(&channels)) || channels == 0) return;
+    if (SUCCEEDED(pixel->GetNumericRepresentation(&kind))) is_float = kind == WICPixelFormatNumericRepresentationFloat;
+    bits = kind == WICPixelFormatNumericRepresentationIndexed ? 8 : total / channels;
+}
+
 // 呼び出し側のスレッドで COM が使えるようにしてから呼ぶ
-bool load_with_wic(const std::wstring& path, Rgba8Image& out, std::wstring& error) {
+bool load_with_wic(const std::wstring& path, bool keep_16bit, ImageData& out, std::wstring& error) {
     ComPtr<IWICImagingFactory> factory;
     HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
     if (FAILED(hr)) {
@@ -44,11 +61,21 @@ bool load_with_wic(const std::wstring& path, Rgba8Image& out, std::wstring& erro
     hr = factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder);
     ComPtr<IWICBitmapFrameDecode> frame;
     if (SUCCEEDED(hr)) hr = decoder->GetFrame(0, &frame);
+    WICPixelFormatGUID source{};
+    if (SUCCEEDED(hr)) hr = frame->GetPixelFormat(&source);
+    UINT bits = 8;
+    bool is_float = false;
+    if (SUCCEEDED(hr)) format_depth(factory.Get(), source, bits, is_float);
+    const bool wide = keep_16bit && !is_float && bits > 8;
     ComPtr<IWICFormatConverter> conv;
     if (SUCCEEDED(hr)) hr = factory->CreateFormatConverter(&conv);
     if (SUCCEEDED(hr)) {
-        hr = conv->Initialize(frame.Get(), GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0.0,
-                              WICBitmapPaletteTypeCustom);
+        // 浮動小数はリニアのまま読む (整数へ直すと sRGB のカーブが掛かるため)
+        hr = conv->Initialize(frame.Get(),
+                              is_float ? GUID_WICPixelFormat128bppRGBAFloat
+                              : wide   ? GUID_WICPixelFormat64bppRGBA
+                                       : GUID_WICPixelFormat32bppRGBA,
+                              WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom);
     }
     UINT w = 0, h = 0;
     if (SUCCEEDED(hr)) hr = conv->GetSize(&w, &h);
@@ -60,13 +87,32 @@ bool load_with_wic(const std::wstring& path, Rgba8Image& out, std::wstring& erro
         error = L"画像が大きすぎます (縦横 16384 まで)";
         return false;
     }
-    out.width = static_cast<int>(w);
-    out.height = static_cast<int>(h);
-    out.pixels.resize(static_cast<size_t>(w) * h * 4);
-    hr = conv->CopyPixels(nullptr, w * 4, static_cast<UINT>(out.pixels.size()), out.pixels.data());
+    const int width = static_cast<int>(w), height = static_cast<int>(h);
+    const size_t count = static_cast<size_t>(w) * h;
+    if (is_float) {
+        // CopyPixels が 1 回で渡せるのは 4GB までなので、1 行ずつ読む
+        EnvImage img{width, height, std::vector<Vec3>(count)};
+        std::vector<float> row(static_cast<size_t>(w) * 4);
+        for (int y = 0; SUCCEEDED(hr) && y < height; ++y) {
+            const WICRect rect{0, y, width, 1};
+            hr = conv->CopyPixels(&rect, w * 16, w * 16, reinterpret_cast<BYTE*>(row.data()));
+            for (size_t x = 0; SUCCEEDED(hr) && x < w; ++x) {
+                const auto value = [&](size_t c) { return row[x * 4 + c] > 0.0f ? std::min(row[x * 4 + c], 65504.0f) : 0.0f; };
+                img.texels[static_cast<size_t>(y) * w + x] = {value(0), value(1), value(2)};
+            }
+        }
+        out = std::move(img);
+    } else if (wide) {
+        Rgba16Image img{width, height, std::vector<std::uint16_t>(count * 4)};
+        hr = conv->CopyPixels(nullptr, w * 8, static_cast<UINT>(count * 8), reinterpret_cast<BYTE*>(img.pixels.data()));
+        out = std::move(img);
+    } else {
+        Rgba8Image img{width, height, std::vector<std::uint8_t>(count * 4)};
+        hr = conv->CopyPixels(nullptr, w * 4, static_cast<UINT>(count * 4), img.pixels.data());
+        out = std::move(img);
+    }
     if (FAILED(hr)) {
         error = L"画像の画素を読めません";
-        out = {};
         return false;
     }
     return true;
@@ -92,31 +138,52 @@ bool stamp_of(const std::wstring& path, FileStamp& out) {
     return true;
 }
 
-bool is_hdr_file(const std::wstring& path) {
-    if (path.size() < 4) return false;
-    std::wstring ext = path.substr(path.size() - 4);
+bool read_image_file(const std::wstring& path, const ImageReadOptions& options, ImageData& out, std::wstring& error) {
+    const size_t dot = path.find_last_of(L'.');
+    std::wstring ext = dot == std::wstring::npos ? std::wstring() : path.substr(dot);
     for (wchar_t& c : ext) c = static_cast<wchar_t>(std::towlower(c));
-    return ext == L".hdr";
-}
-
-bool read_hdr_image(const std::wstring& path, EnvImage& out, std::wstring& error) {
-    std::vector<std::uint8_t> bytes;
-    std::string why;
-    if (!read_all(path, bytes)) {
-        error = L"ファイルを読めません";
-        return false;
+    if (ext == L".hdr" || ext == L".exr" || ext == L".tga") {
+        std::vector<std::uint8_t> bytes;
+        if (!read_all(path, bytes)) {
+            error = L"ファイルを読めません";
+            return false;
+        }
+        std::string why;
+        bool ok = false;
+        int width = 0, height = 0;
+        if (ext == L".tga") {
+            Rgba8Image img;
+            ok = parse_tga(bytes, img, &why);
+            width = img.width;
+            height = img.height;
+            out = std::move(img);
+        } else {
+            EnvImage img;
+            ok = ext == L".exr" ? parse_exr(bytes, img, &why, options.shrink_width)
+                                : parse_radiance_hdr(bytes, img, &why, options.shrink_width);
+            width = img.width;
+            height = img.height;
+            out = std::move(img);
+        }
+        if (!ok) {
+            error = widen(why);
+            return false;
+        }
+        if (width > static_cast<int>(kMaxImageSize) || height > static_cast<int>(kMaxImageSize)) {
+            error = L"画像が大きすぎます (縦横 16384 まで)";
+            return false;
+        }
+        return true;
     }
-    if (!parse_radiance_hdr(bytes, out, &why)) {
-        error = widen(why);
-        return false;
-    }
-    return true;
-}
-
-bool read_wic_image(const std::wstring& path, Rgba8Image& out, std::wstring& error) {
     // 呼ばれるスレッドで COM が初期化済みとは限らない。済み (別のモード) ならそのまま使う
     const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    const bool ok = load_with_wic(path, out, error);
+    bool ok = false;
+    try {
+        ok = load_with_wic(path, options.keep_16bit, out, error);
+    } catch (...) {
+        if (SUCCEEDED(co)) CoUninitialize();
+        throw;
+    }
     if (SUCCEEDED(co)) CoUninitialize();
     return ok;
 }

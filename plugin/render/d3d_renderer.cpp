@@ -303,7 +303,6 @@ GpuMaterial to_gpu(const PbrMaterial& m) {
 }
 
 // 既定の環境マップの大きさ: 幅 1024 (鏡の映り込み用) から 6 段 (粗さ 0, 0.2, …, 1.0)
-constexpr int kEnvWidth = 1024;
 constexpr int kEnvLevels = 6;
 constexpr int kEnvSamples = 64;
 

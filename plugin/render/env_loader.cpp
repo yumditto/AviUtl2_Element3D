@@ -1,9 +1,11 @@
 #include "env_loader.hpp"
 
 #include <chrono>
+#include <exception>
 #include <list>
 #include <mutex>
 #include <utility>
+#include <variant>
 
 #include "d3d_renderer.hpp"
 #include "image_file.hpp"
@@ -22,21 +24,29 @@ struct CacheEntry {
 std::mutex g_mutex;
 std::list<CacheEntry> g_cache;  // 前ほど最近使った
 
-CacheEntry load(const FileStamp& stamp) {
+CacheEntry load(const FileStamp& stamp) try {
     CacheEntry e;
     e.stamp = stamp;
+    ImageReadOptions options;
+    options.shrink_width = kEnvWidth;
+    ImageData data;
+    if (!read_image_file(stamp.path, options, data, e.error)) return e;
     EnvImage img;
-    if (is_hdr_file(stamp.path)) {
+    if (auto* hdr = std::get_if<EnvImage>(&data)) {
         e.hdr = true;
-        if (!read_hdr_image(stamp.path, img, e.error)) return e;
-    } else {
-        Rgba8Image rgba;
-        if (!read_wic_image(stamp.path, rgba, e.error)) return e;
-        img = environment_from_srgb8(rgba.pixels.data(), rgba.width, rgba.height, rgba.width * 4);
+        img = std::move(*hdr);
+    } else if (const auto* rgba = std::get_if<Rgba8Image>(&data)) {
+        img = environment_from_srgb8(rgba->pixels.data(), rgba->width, rgba->height, rgba->width * 4);
         expand_ldr_highlights(img, kLdrHighlightGain);
     }
     e.env = environment_from_image(img);
     if (!e.env) e.error = L"画像が空です";
+    return e;
+} catch (const std::exception&) {
+    // 16K の HDRI など、とても大きな画像
+    CacheEntry e;
+    e.stamp = stamp;
+    e.error = L"メモリが足りません";
     return e;
 }
 

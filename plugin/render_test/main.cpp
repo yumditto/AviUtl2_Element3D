@@ -352,10 +352,11 @@ int run() {
                 break;
             }
             if (!report.env_error.empty()) r.note += "環境: " + narrow(report.env_error) + " ";
-            // 質感の画像 (M1-5)。わざと無いファイルにしたもの (missing.png) 以外の失敗を出す
+            // 質感の画像 (M1-5)。わざと無いファイル・読めないファイルにしたもの (missing.png・unsupported_*) 以外の失敗を出す
             for (const auto& e : report.texture_errors) {
                 const scene3d::Material* m = scene3d::find_material(t.scene, e.material);
-                if (pass_no == 0 && !(m && m->texture(e.kind).file.path == "missing.png")) {
+                const std::string file = m ? m->texture(e.kind).file.path : std::string();
+                if (pass_no == 0 && file != "missing.png" && !file.starts_with("unsupported_")) {
                     r.note += "画像: " + narrow(e.reason) + " ";
                 }
             }

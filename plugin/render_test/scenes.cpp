@@ -1178,6 +1178,47 @@ TestScene materials_textures() {
                 std::move(shown));
 }
 
+// 26. 画像の形式 (M1-5b): 環境 = EXR の HDRI (赤・緑・青・橙の柱)。
+//     上 = TGA の基本色 (箱)・16 ビットの PNG の法線 (銀の球)・同じ値の 16 ビットの TIFF (左と同じに見える)
+//     下 = 粗さの EXR (白黒。左から右へ粗くなる球)・同じ値の浮動小数の TIFF (左と同じに見える)・読めない圧縮の EXR (画像なしの赤い箱)
+TestScene image_formats() {
+    Scene s = make_default_stage(base_settings());
+    s.environment.file.path = "env_strips.exr";
+    const auto add = [&s](BasicShapeKind kind, Vec3 position, MaterialPreset preset, float size) -> Material& {
+        Object& o = shape(s, kind, position, preset);
+        o.shape.size = {size, size, size};
+        if (kind != BasicShapeKind::Sphere) o.transform.rotation = {-22.0f, 28.0f, 0.0f};
+        for (Material& m : s.materials) {
+            if (m.id == o.materials.front) return m;
+        }
+        throw std::runtime_error("見た目のテスト: 質感が無い");
+    };
+    add(BasicShapeKind::Box, {-380.0f, -170.0f, 0.0f}, MaterialPreset::WhitePlastic, 190.0f).texture(TextureKind::BaseColor).file.path =
+        "tex_color.tga";
+    for (const bool tiff : {false, true}) {
+        Material& m = add(BasicShapeKind::Sphere, {tiff ? 380.0f : 0.0f, -170.0f, 0.0f}, MaterialPreset::Chrome, 270.0f);
+        TextureSlot& t = m.texture(TextureKind::Normal);
+        t.file.path = tiff ? "tex_normal16.tif" : "tex_normal16.png";
+        t.scale_x = 4.0f;
+        t.scale_y = 2.0f;
+    }
+    for (const bool tiff : {false, true}) {
+        Material& m = add(BasicShapeKind::Sphere, {tiff ? 0.0f : -380.0f, 150.0f, 0.0f}, MaterialPreset::Silver, 270.0f);
+        m.roughness = 1.0f;
+        TextureSlot& t = m.texture(TextureKind::Roughness);
+        t.file.path = tiff ? "tex_rough_float.tif" : "tex_rough.exr";
+        t.scale_x = 2.0f;  // 見えている半分に画像 1 枚
+        t.offset_x = 0.5f;
+        t.wrap = TextureWrap::Mirror;
+    }
+    add(BasicShapeKind::Box, {380.0f, 150.0f, 0.0f}, MaterialPreset::RedMetal, 190.0f).texture(TextureKind::BaseColor).file.path =
+        "unsupported_dwaa.exr";
+    set_camera(s, {0.0f, -40.0f, -1150.0f}, {0.0f, 0.0f, 0.0f});
+    return make("image_formats",
+                "画像の形式: EXR の環境・TGA の基本色・16 ビットの PNG と TIFF の法線・EXR と浮動小数の TIFF の粗さ・読めない圧縮の EXR",
+                frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -1207,6 +1248,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(uv_projection(assets_dir));
     v.push_back(helix());
     v.push_back(materials_textures());
+    v.push_back(image_formats());
     return v;
 }
 

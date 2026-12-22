@@ -20,9 +20,20 @@ struct Rgba8Image {
     bool empty() const { return pixels.empty(); }
 };
 
+// 16 ビットの RGBA (法線・高さなどのデータの画像。0〜65535 = 0〜1)
+struct Rgba16Image {
+    int width = 0;
+    int height = 0;
+    std::vector<std::uint16_t> pixels;
+
+    bool empty() const { return pixels.empty(); }
+};
+
 // base を先頭に、1×1 までの縮小版 (大きさは D3D11 と同じ max(1, 前の大きさ / 2))。奇数の大きさは面積の重みで平均する。
 // color: 色の画像。RGB は sRGB からリニアに直し、αの重みを付けて平均する。false ならそのままの値の平均 (データ)
 std::vector<Rgba8Image> build_mips(Rgba8Image base, bool color);
+// 16 ビットの画像 (データ。そのままの値の平均) の縮小版
+std::vector<Rgba16Image> build_mips(Rgba16Image base);
 // HDR の画像 (リニア) の縮小版
 std::vector<EnvImage> build_mips(EnvImage base);
 

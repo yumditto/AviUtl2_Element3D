@@ -58,8 +58,9 @@ Vec3 preset_radiance(EnvPreset preset, Vec3 dir);
 EnvImage make_preset_environment(EnvPreset preset, int width);
 
 // Radiance HDR (.hdr / RGBE。平らな形式と新しい RLE) を読む。向きは -Y +X (上から下、左から右) のみ。
-// 失敗したら false と error (日本語の理由)
-bool parse_radiance_hdr(const std::vector<std::uint8_t>& bytes, EnvImage& out, std::string* error = nullptr);
+// shrink_width: 0 でなければ、横がこの値を下回らない範囲で 1/2・1/4… に縮めながら読む (8K・16K の HDRI のメモリを減らす。
+// 結果は全部読んでから downsample を繰り返したものと同じ)。失敗したら false と error (日本語の理由)
+bool parse_radiance_hdr(const std::vector<std::uint8_t>& bytes, EnvImage& out, std::string* error = nullptr, int shrink_width = 0);
 // 8 ビットの sRGB 画像 (RGBA、行優先) をリニアの環境にする (PNG・JPEG などを読んだ結果用)
 EnvImage environment_from_srgb8(const std::uint8_t* rgba, int width, int height, int stride_bytes);
 // 8 ビットの画像は白が 1.0 で頭打ちのため、金属に映すと光が弱く平板になる。

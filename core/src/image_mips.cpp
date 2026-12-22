@@ -109,6 +109,32 @@ Rgba8Image halve(const Rgba8Image& src, bool color) {
     return dst;
 }
 
+Rgba16Image halve(const Rgba16Image& src) {
+    Rgba16Image dst;
+    dst.width = std::max(1, src.width / 2);
+    dst.height = std::max(1, src.height / 2);
+    dst.pixels.resize(static_cast<std::size_t>(dst.width) * static_cast<std::size_t>(dst.height) * 4);
+    const std::vector<Taps> tx = make_taps(src.width, dst.width), ty = make_taps(src.height, dst.height);
+    for_rows(dst.width, dst.height, [&](int y) {
+        const Taps& vy = ty[static_cast<std::size_t>(y)];
+        std::uint16_t* out = dst.pixels.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(dst.width) * 4;
+        for (int x = 0; x < dst.width; ++x, out += 4) {
+            const Taps& vx = tx[static_cast<std::size_t>(x)];
+            std::array<float, 4> sum{};
+            for (int j = 0; j < vy.count; ++j) {
+                const std::uint16_t* p = src.pixels.data() + (static_cast<std::size_t>(vy.first + j) * static_cast<std::size_t>(src.width) +
+                                                              static_cast<std::size_t>(vx.first)) * 4;
+                for (int i = 0; i < vx.count; ++i, p += 4) {
+                    const float w = vy.weight[static_cast<std::size_t>(j)] * vx.weight[static_cast<std::size_t>(i)];
+                    for (std::size_t c = 0; c < 4; ++c) sum[c] += static_cast<float>(p[c]) * w;
+                }
+            }
+            for (std::size_t c = 0; c < 4; ++c) out[c] = static_cast<std::uint16_t>(std::clamp(sum[c] + 0.5f, 0.0f, 65535.0f));
+        }
+    });
+    return dst;
+}
+
 EnvImage halve(const EnvImage& src) {
     EnvImage dst;
     dst.width = std::max(1, src.width / 2);
@@ -148,6 +174,10 @@ std::vector<Image> chain(Image base, Halve&& half) {
 
 std::vector<Rgba8Image> build_mips(Rgba8Image base, bool color) {
     return chain(std::move(base), [&](const Rgba8Image& s) { return halve(s, color); });
+}
+
+std::vector<Rgba16Image> build_mips(Rgba16Image base) {
+    return chain(std::move(base), [](const Rgba16Image& s) { return halve(s); });
 }
 
 std::vector<EnvImage> build_mips(EnvImage base) {
