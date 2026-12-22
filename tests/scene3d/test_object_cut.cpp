@@ -32,6 +32,13 @@ Object& obj(Scene& s, const std::string& id) {
     return s.objects.front();
 }
 
+const Track* track_of(const Scene& s, const std::string& target) {
+    for (const Track& t : s.animation) {
+        if (t.target == target) return &t;
+    }
+    return nullptr;
+}
+
 }  // namespace
 
 TEST_CASE("カット: 出す範囲の外は描かない (子も・始めは含み終わりは含まない) (M2-5)") {
@@ -131,4 +138,33 @@ TEST_CASE("カット: 今の時間で 2 つに分ける (前は今まで・後�
     add_dialog_text(s);
     CHECK(split_object(s, kTextObjectId, 1.0).empty());
     CHECK(validate(s).empty());
+}
+
+TEST_CASE("端のキー: 端と同じ時間のキーが端についていく・子も・ほかの時間と質感のキーはそのまま (12/22)") {
+    Scene s = test::stage_without_camera();
+    const std::string g = add_group(s);
+    const std::string a = add_shape(s, BasicShapeKind::Box);
+    obj(s, a).parent = g;
+    const float p0[3] = {0.0f, 0.0f, 0.0f}, p1[3] = {100.0f, 0.0f, 0.0f};
+    set_key(s, a + ".position", 1.0, p0, 1e-6);
+    set_key(s, a + ".position", 2.0, p1, 1e-6);
+    set_key(s, g + ".rotation", 2.0, p1, 1e-6);
+    const std::string m = obj(s, a).materials.front;
+    set_key(s, m + ".base_color", 2.0, p0, 1e-6);
+    const std::vector<std::string> ids{g};
+    CHECK(move_edge_keys(s, ids, 2.0, 2.5, 1e-3) == 2);
+    CHECK(track_of(s, a + ".position")->keys[0].t == doctest::Approx(1.0));
+    CHECK(track_of(s, a + ".position")->keys[1].t == doctest::Approx(2.5));
+    CHECK(track_of(s, g + ".rotation")->keys[0].t == doctest::Approx(2.5));
+    CHECK(track_of(s, m + ".base_color")->keys[0].t == doctest::Approx(2.0));
+    // 行き先にキーがあるトラックは動かさない
+    CHECK(move_edge_keys(s, ids, 2.5, 1.0, 1e-3) == 1);  // rotation だけ (position は 1.0 にキーがある)
+    CHECK(track_of(s, a + ".position")->keys[1].t == doctest::Approx(2.5));
+    CHECK(track_of(s, g + ".rotation")->keys[0].t == doctest::Approx(1.0));
+    // 内側へ縮めてほかのキーを越えたら、並びを直す
+    const std::vector<std::string> only_a{a};
+    CHECK(move_edge_keys(s, only_a, 2.5, 0.5, 1e-3) == 1);
+    CHECK(track_of(s, a + ".position")->keys[0].t == doctest::Approx(0.5));
+    CHECK(track_of(s, a + ".position")->keys[0].v[0] == doctest::Approx(100.0f));
+    CHECK(track_of(s, a + ".position")->keys[1].t == doctest::Approx(1.0));
 }

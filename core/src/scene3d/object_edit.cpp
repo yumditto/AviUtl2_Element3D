@@ -6,6 +6,7 @@
 #include <set>
 
 #include "scene3d/hierarchy.hpp"
+#include "scene3d/keyframe_edit.hpp"
 #include "scene3d/material_edit.hpp"
 #include "scene3d/revolve.hpp"
 #include "scene3d/sweep.hpp"
@@ -381,6 +382,25 @@ std::string split_object(Scene& scene, std::string_view id_view, double time) {
     b->time_in = static_cast<float>(time);
     b->time_out = out;
     return copy;
+}
+
+int move_edge_keys(Scene& scene, std::span<const std::string> ids, double from, double to, double tolerance) {
+    if (!std::isfinite(from) || !std::isfinite(to) || std::abs(to - from) <= tolerance) return 0;
+    std::vector<std::string> prefixes;
+    for (const std::string& id : with_descendants(scene, ids)) {
+        if (id != kTextObjectId) prefixes.push_back(id + ".");
+    }
+    int moved = 0;
+    for (Track& tr : scene.animation) {
+        const bool owned = std::any_of(prefixes.begin(), prefixes.end(), [&](const std::string& p) { return tr.target.starts_with(p); });
+        if (!owned) continue;
+        const int at = find_key(tr, from, tolerance);
+        if (at < 0 || find_key(tr, to, tolerance) >= 0) continue;
+        tr.keys[static_cast<std::size_t>(at)].t = to;
+        std::stable_sort(tr.keys.begin(), tr.keys.end(), [](const Key& a, const Key& b) { return a.t < b.t; });
+        ++moved;
+    }
+    return moved;
 }
 
 }  // namespace scene3d

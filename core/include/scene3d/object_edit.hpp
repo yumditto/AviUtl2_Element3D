@@ -67,6 +67,10 @@ std::string duplicate_object(Scene& scene, std::string_view id);
 // 今の時間 time で 2 つに分ける (M2-5。AE のレイヤーの分割)。元は time まで、すぐ後ろに足すコピー (同じ名前・キー・
 // 子も一緒) は time から。time が出す範囲の中 (端を除く) でない・ダイアログの文字・無いなら何もしない (空)。コピーの id
 std::string split_object(Scene& scene, std::string_view id, double time);
+// 出す範囲の端についていくキー (12/22 ゆむさん): ids とその子孫のキー (target が "<id>." で始まるトラック) のうち、
+// 時間 from (± tolerance) にあるものを to へ動かす。端の長さを変えたときに呼ぶ。to (± tolerance) にもうキーがある
+// トラックは動かさない。質感のキーは動かさない。動かしたキーの数を返す
+int move_edge_keys(Scene& scene, std::span<const std::string> ids, double from, double to, double tolerance);
 
 // オブジェクトを消す (キー・コントロールの結び付けも)。質感は消さない (使う物が無くなれば一覧の「未使用」に残る。M1-1)。
 // ダイアログの文字 (_text) も消せる (描かなくなる。add_dialog_text で戻せる)
