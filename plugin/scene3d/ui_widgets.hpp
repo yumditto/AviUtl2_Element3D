@@ -207,6 +207,11 @@ Edit drag_number_width(const char* id, float* v, const Num& n, float reset, floa
 bool section(const char* title, bool default_open = true);
 // ボタン (名前は短く体言止め: 「再生」「追加」「ピントを注視点へ」)。help はマウスを乗せたときの説明
 bool button(const char* label, const char* help = nullptr);
+// 前の部品と同じ行に続ける。幅 next_width の部品が入らなければ次の行へ折り返す (道具の並びが窓の幅を超えるとき)。
+// spacing: 前の部品との間 (負なら既定)
+void same_line_or_wrap(float next_width, float spacing = -1.0f);
+// 次に置く button の幅で same_line_or_wrap
+void same_line_button(const char* next_label);
 bool small_button(const char* label, const char* help = nullptr);
 // 説明 (薄い色・小さい文字、折り返す)
 void note(const char* text);

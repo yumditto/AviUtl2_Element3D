@@ -42,6 +42,8 @@ std::vector<std::string> unused_materials(const Scene& scene);
 
 // 新しい質感を一覧の最後に足す。preset があればその値で作る。名前が空なら「質感」。足した id
 std::string add_material(Scene& scene, std::string name, std::optional<text3d::MaterialPreset> preset = std::nullopt);
+// values の値と名前の新しい質感を一覧の最後に足す (id は付け直す。プリセットから作るとき)。足した id
+std::string add_material(Scene& scene, Material values);
 // 質感を複製して元のすぐ後ろに置く (値とキー。キーの宛先は新しい id)。名前は「元の名前 のコピー」。無ければ空
 std::string duplicate_material(Scene& scene, std::string_view id);
 // 質感を消す。指していた枠は空 (既定の質感・「前面と同じ」) に戻し、キーとコントロールの結び付けも消す。
@@ -75,17 +77,22 @@ bool accepts_materials(const Object& o);
 std::vector<int> material_slots_of(const Object& o);
 // 視点で当たった面 (pick_surface の face・material) の枠。割り当てられなければ -1
 int material_slot_at(const Object& o, text3d::FaceId face, std::uint32_t glyph_material);
-// 一覧から落とした質感を枠へ割り当てる。preset があればそのプリセットの新しい質感 (名前 name) を作って割り当てる
+// 一覧から落とした質感を枠へ割り当てる。make があればその値の新しい質感 (プリセット) を作って割り当てる
 // (id は見ない)。無ければ一覧の質感 id を割り当てる。前の質感は消さない。割り当てた質感の id (できなければ空)
 std::string drop_material(Scene& scene, Object& object, std::span<const int> slots, std::string_view id,
-                          std::optional<text3d::MaterialPreset> preset = std::nullopt, std::string name = {});
+                          const Material* make = nullptr);
+// 質感の値を全部 values にする (画像も。id・名前はそのまま。右の設定の「プリセット」でユーザーのプリセットを選んだとき)
+void replace_material_values(Material& m, const Material& values);
+// 枠の質感の値を values にする: この枠だけが使っている質感ならその値を変え (id・名前はそのまま)、ほかと共有していれば
+// (または空なら) values の新しい質感を作って付ける (set_slot_material のユーザーのプリセット版)。質感の id (無い枠なら空)
+std::string set_slot_values(Scene& scene, Object& object, int slot, const Material& values);
 // 質感をまとめて割り当てられるオブジェクト (M1-7): ids とその中身 (グループの子孫) のうち、質感を割り当てられて、
 // ロックしていないもの
 std::vector<std::string> material_targets(const Scene& scene, std::span<const std::string> ids);
-// material_targets の全部の枠に割り当てる (drop_material と同じ。プリセットなら新しい質感を 1 つ作って共有する)。
+// material_targets の全部の枠に割り当てる (drop_material と同じ。make があれば新しい質感を 1 つ作って共有する)。
 // 割り当てた質感の id (割り当てる物が無ければ空で、質感も作らない)
 std::string assign_material_to_objects(Scene& scene, std::span<const std::string> ids, std::string_view id,
-                                       std::optional<text3d::MaterialPreset> preset = std::nullopt, std::string name = {});
+                                       const Material* make = nullptr);
 // 不透明度を下げたら半透明にする (M1-2 の仮定。不透明では不透明度を使わないため): 透明の扱いが不透明で、
 // 不透明度が before (変える前) の 1 以上から 1 未満になったら半透明にする。変えたら true
 bool follow_opacity(Material& m, float before);

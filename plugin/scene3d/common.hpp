@@ -38,6 +38,12 @@ bool file_stamp(const std::wstring& path, unsigned long long& write_time, unsign
 
 // ユーザーごとの設定のファイル (%APPDATA%\scene3d\name)。フォルダが無ければ作る。場所が分からなければ空
 std::wstring user_file(const std::wstring& name);
+// ユーザーごとの設定のフォルダ (%APPDATA%\scene3d\name)。無ければ作る。場所が分からなければ空
+std::wstring user_folder(const std::wstring& name);
+// ファイルをごみ箱へ移す (取り消したいときは Windows のごみ箱から戻せる)
+bool recycle_file(const std::wstring& path);
+// フォルダをエクスプローラーで開く
+bool open_folder(const std::wstring& path);
 
 // パスの扱い
 std::wstring directory_of(const std::wstring& path);  // 末尾の区切りなし。無ければ空

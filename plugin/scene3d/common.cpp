@@ -1,6 +1,7 @@
 #include "common.hpp"
 
 #include <commdlg.h>
+#include <shellapi.h>
 #include <shobjidl.h>
 #include <wrl/client.h>
 
@@ -97,6 +98,27 @@ std::wstring user_file(const std::wstring& name) {
     const std::wstring folder = std::wstring(dir) + L"\\scene3d";
     CreateDirectoryW(folder.c_str(), nullptr);  // もうあるときの失敗は構わない
     return folder + L"\\" + name;
+}
+
+std::wstring user_folder(const std::wstring& name) {
+    const std::wstring path = user_file(name);
+    if (!path.empty()) CreateDirectoryW(path.c_str(), nullptr);  // もうあるときの失敗は構わない
+    return path;
+}
+
+bool recycle_file(const std::wstring& path) {
+    std::wstring from = path;
+    from.push_back(L'\0');  // 一覧の終わり (\0 を 2 つ) にする
+    SHFILEOPSTRUCTW op{};
+    op.wFunc = FO_DELETE;
+    op.pFrom = from.c_str();
+    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_SILENT | FOF_NOERRORUI;
+    return SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted;
+}
+
+bool open_folder(const std::wstring& path) {
+    const HINSTANCE r = ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    return reinterpret_cast<INT_PTR>(r) > 32;
 }
 
 std::wstring directory_of(const std::wstring& path) {

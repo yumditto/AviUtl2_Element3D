@@ -9,6 +9,7 @@
 #include "scene3d/basic_shape.hpp"
 #include "scene3d/frame.hpp"
 #include "scene3d/material_edit.hpp"
+#include "scene3d/material_preset.hpp"
 #include "scene3d/material_preview.hpp"
 #include "scene3d/model.hpp"
 #include "scene3d/object_edit.hpp"
@@ -96,7 +97,9 @@ TEST_CASE("質感の窓: 一覧の質感・プリセットを落として割り�
 
     // プリセットを全部の枠へ (Shift): 新しい質感を 1 つ作って全部に
     const std::vector<int> all = material_slots_of(object_of(s, ex_id));
-    const std::string made = drop_material(s, object_of(s, ex_id), all, {}, text3d::MaterialPreset::Chrome, "クローム");
+    const Material chrome_values = make_named_preset(text3d::MaterialPreset::Chrome);
+    const Material gold_values = make_named_preset(text3d::MaterialPreset::Gold);
+    const std::string made = drop_material(s, object_of(s, ex_id), all, {}, &chrome_values);
     REQUIRE(!made.empty());
     CHECK(s.materials.size() == count + 1);
     const Material* m = find_material(s, made);
@@ -115,9 +118,9 @@ TEST_CASE("質感の窓: 一覧の質感・プリセットを落として割り�
     // 無い質感・割り当てられない物・無い枠では何もしない (プリセットの質感も作らない)
     CHECK(drop_material(s, object_of(s, ex_id), side, "m999").empty());
     REQUIRE(add_dialog_text(s));
-    CHECK(drop_material(s, object_of(s, std::string(kTextObjectId)), side, {}, text3d::MaterialPreset::Gold, "金").empty());
+    CHECK(drop_material(s, object_of(s, std::string(kTextObjectId)), side, {}, &gold_values).empty());
     const int no_border[] = {kSlotBorder + 3};
-    CHECK(drop_material(s, object_of(s, ex_id), no_border, {}, text3d::MaterialPreset::Gold, "金").empty());
+    CHECK(drop_material(s, object_of(s, ex_id), no_border, {}, &gold_values).empty());
     CHECK(s.materials.size() == count + 1);
     CHECK(validate(s).empty());
 }
