@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <filesystem>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -17,6 +18,7 @@
 #include "scene3d/model.hpp"
 #include "scene3d/material_edit.hpp"
 #include "scene3d/object_edit.hpp"
+#include "scene3d/pbr_set.hpp"
 #include "scene3d/shape.hpp"
 #include "scene3d/text_look.hpp"
 
@@ -1219,6 +1221,48 @@ TestScene image_formats() {
                 frame_of(s, 0.0, nullptr));
 }
 
+// 27. PBR セット (M1-5b): assets/pbr_set の画像をファイルの名前で振り分けて作った 3 つの質感。
+//     左 = Plate01 (ambientCG の名前。青い塗装の板に金色の丸い鋲。鋲は金属で出っ張る)・
+//     真ん中 = old_brick (Poly Haven の名前。まとめ画像と DirectX 式の法線。目地がへこむ。緑色に見えたら小さい解像度を選んでいる)・
+//     右 = leaf (光沢の画像と不透明度。葉の形に切り抜いた板と影)
+TestScene materials_pbr_set(const std::string& assets_dir) {
+    Scene s = make_default_stage(base_settings());
+    std::vector<std::string> files;
+    for (const auto& f : std::filesystem::directory_iterator(std::filesystem::path(assets_dir) / "pbr_set")) {
+        files.push_back(assets_dir + "\\pbr_set\\" + f.path().filename().string());
+    }
+    const std::vector<PbrSet> sets = find_pbr_sets(files);
+    const auto material = [&](const std::string& name) {
+        for (const PbrSet& set : sets) {
+            if (set.name == name) return add_pbr_set(s, set, assets_dir + "\\render_test.aup2");
+        }
+        throw std::runtime_error("見た目のテスト: PBR セットが無い: " + name);
+    };
+    const std::string plate = material("Plate01"), brick = material("old_brick"), leaf = material("leaf");
+    const auto add = [&](BasicShapeKind kind, Vec3 position, Vec3 size, Vec3 rotation, const std::string& id) {
+        Object& o = shape(s, kind, position, MaterialPreset::WhitePlastic);
+        o.shape.size = size;
+        o.transform.rotation = rotation;
+        o.materials.front = id;
+    };
+    add(BasicShapeKind::Box, {-440.0f, -150.0f, 0.0f}, {210.0f, 210.0f, 210.0f}, {-22.0f, 28.0f, 0.0f}, plate);
+    add(BasicShapeKind::Sphere, {-440.0f, 140.0f, 0.0f}, {250.0f, 250.0f, 250.0f}, {}, plate);
+    add(BasicShapeKind::Box, {0.0f, -150.0f, 0.0f}, {210.0f, 210.0f, 210.0f}, {-22.0f, 28.0f, 0.0f}, brick);
+    add(BasicShapeKind::Cylinder, {0.0f, 140.0f, 0.0f}, {210.0f, 230.0f, 210.0f}, {-15.0f, 0.0f, 0.0f}, brick);
+    add(BasicShapeKind::Plane, {440.0f, -150.0f, 0.0f}, {260.0f, 260.0f, 0.0f}, {0.0f, 20.0f, 20.0f}, leaf);
+    add(BasicShapeKind::Plane, {440.0f, 120.0f, 0.0f}, {260.0f, 260.0f, 0.0f}, {0.0f, -25.0f, -15.0f}, leaf);
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 280.0f, 300.0f}, MaterialPreset::WhitePlastic);
+    floor.shape.size = {2600.0f, 1400.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    light(s, LightType::Directional, {-300.0f, -800.0f, -500.0f}, {0.0f, 150.0f, 100.0f});
+    light(s, LightType::Ambient, {0.0f, -400.0f, 0.0f}, {}).light.intensity = 0.3f;
+    set_camera(s, {0.0f, -250.0f, -1150.0f}, {0.0f, 0.0f, 0.0f});
+    return make("materials_pbr_set",
+                "PBR セット: ファイルの名前で振り分けた 鉄板 (ambientCG の名前)・レンガ (Poly Haven の名前、まとめ画像と DirectX 式の法線)・"
+                "切り抜いた葉 (光沢と不透明度)",
+                frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -1249,6 +1293,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(helix());
     v.push_back(materials_textures());
     v.push_back(image_formats());
+    v.push_back(materials_pbr_set(assets_dir));
     return v;
 }
 

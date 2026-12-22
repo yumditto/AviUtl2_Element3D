@@ -1,9 +1,13 @@
 #include "common.hpp"
 
 #include <commdlg.h>
+#include <shobjidl.h>
+#include <wrl/client.h>
 
 #include <algorithm>
+#include <cwchar>
 #include <cwctype>
+#include <utility>
 #include <vector>
 
 namespace scene3d::plugin {
@@ -149,6 +153,74 @@ bool choose_open_path(HWND owner, const std::wstring& title, const wchar_t* filt
     if (!GetOpenFileNameW(&ofn)) return false;
     out = buf;
     return true;
+}
+
+bool choose_open_paths(HWND owner, const std::wstring& title, const wchar_t* filter, std::vector<std::wstring>& out) {
+    std::vector<wchar_t> buf(1u << 16, L'\0');
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = owner;
+    ofn.lpstrFilter = filter;
+    ofn.lpstrFile = buf.data();
+    ofn.nMaxFile = static_cast<DWORD>(buf.size());
+    ofn.lpstrTitle = title.c_str();
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_ALLOWMULTISELECT | OFN_EXPLORER;
+    if (!GetOpenFileNameW(&ofn)) return false;
+    // 1 つなら絶対パス。2 つ以上なら「フォルダ\0名前\0名前\0\0」
+    out.clear();
+    const std::wstring first = buf.data();
+    for (const wchar_t* p = buf.data() + first.size() + 1; *p; p += std::wcslen(p) + 1) {
+        out.push_back(first + (first.back() == L'\\' ? L"" : L"\\") + p);
+    }
+    if (out.empty()) out.push_back(first);
+    return true;
+}
+
+bool choose_folder(HWND owner, const std::wstring& title, std::wstring& out) {
+    using Microsoft::WRL::ComPtr;
+    const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    bool ok = false;
+    {
+        ComPtr<IFileOpenDialog> dialog;
+        ComPtr<IShellItem> item;
+        DWORD options = 0;
+        PWSTR path = nullptr;
+        if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))) &&
+            SUCCEEDED(dialog->GetOptions(&options)) &&
+            SUCCEEDED(dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR)) &&
+            SUCCEEDED(dialog->SetTitle(title.c_str())) && SUCCEEDED(dialog->Show(owner)) && SUCCEEDED(dialog->GetResult(&item)) &&
+            SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+            out = path;
+            CoTaskMemFree(path);
+            ok = true;
+        }
+    }
+    if (SUCCEEDED(co)) CoUninitialize();
+    return ok;
+}
+
+std::vector<std::wstring> list_files(const std::wstring& directory, int depth, std::size_t limit) {
+    std::vector<std::wstring> out;
+    std::vector<std::pair<std::wstring, int>> folders{{directory, 0}};
+    for (std::size_t i = 0; i < folders.size() && out.size() < limit; ++i) {
+        const auto [folder, level] = folders[i];
+        const std::wstring base = folder.empty() || folder.back() == L'\\' ? folder : folder + L"\\";
+        WIN32_FIND_DATAW fd{};
+        const HANDLE h = FindFirstFileW((base + L"*").c_str(), &fd);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        do {
+            const std::wstring name = fd.cFileName;
+            if (name == L"." || name == L"..") continue;
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                // リンクは輪になることがあるのでたどらない
+                if (level < depth && !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) folders.emplace_back(base + name, level + 1);
+            } else {
+                out.push_back(base + name);
+            }
+        } while (out.size() < limit && FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    return out;
 }
 
 }  // namespace scene3d::plugin
