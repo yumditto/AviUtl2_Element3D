@@ -15,7 +15,9 @@ using doctest::Approx;
 namespace {
 
 Material& material(Scene& s, const std::string& id) {
-    return *std::find_if(s.materials.begin(), s.materials.end(), [&](const Material& m) { return m.id == id; });
+    const auto it = std::find_if(s.materials.begin(), s.materials.end(), [&](const Material& m) { return m.id == id; });
+    REQUIRE(it != s.materials.end());
+    return *it;
 }
 
 Scene textured_scene(std::string& id) {
@@ -150,8 +152,9 @@ TEST_CASE("質感の画像: 複製・コピー＆ペースト・プレビュー�
     const std::string before = material_preview_key(make_material_preview_scene(s, material(s, id), PreviewShape::Sphere));
     apply_preset_values(material(s, id), text3d::MaterialPreset::Gold);
     CHECK(material(s, id).textures == textures);
-    material(s, id) = material(other, pasted[0]);
-    material(s, id).id = id;
+    Material back = material(other, pasted[0]);
+    back.id = id;  // 先に id を戻す (material() は id で探す)
+    material(s, id) = back;
     material(s, id).texture(TextureKind::BaseColor).offset_x = 0.1f;
     CHECK(material_preview_key(make_material_preview_scene(s, material(s, id), PreviewShape::Sphere)) != before);
 }
