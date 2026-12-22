@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <map>
+#include <ostream>  // MSVC: string_view の比較を doctest が書き出すのに要る
 #include <string>
 #include <vector>
 
