@@ -904,6 +904,20 @@ TestScene kerning() {
                 frame_of(s, 0.5, &look));
 }
 
+// 21. エディタの視点のグリッド (12/22): 描いた絵に床 (y = 0) のグリッドを重ねる。
+//     床に半分埋まった箱 (左) と床に乗った球 (右) の手前の面より奥の線は隠れる。軸の線 (赤 X・青 Z) も同じ
+TestScene view_grid() {
+    Scene s = make_default_stage(base_settings());
+    Object& box = shape(s, BasicShapeKind::Box, {-220.0f, 0.0f, 0.0f}, MaterialPreset::RedMetal);
+    box.shape.size = {200.0f, 200.0f, 200.0f};
+    Object& ball = shape(s, BasicShapeKind::Sphere, {180.0f, -100.0f, 50.0f}, MaterialPreset::Gold);
+    ball.shape.size = {200.0f, 200.0f, 200.0f};
+    set_camera(s, {150.0f, -550.0f, -900.0f}, {0.0f, 0.0f, 0.0f});
+    TestScene t = make("view_grid", "エディタのグリッド: 箱・球の手前の面より奥の線は隠れる (床に埋まった所も)", frame_of(s, 0.0, nullptr));
+    t.view_grid = true;
+    return t;
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -928,6 +942,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(cuts());
     v.push_back(camera_free());
     v.push_back(kerning());
+    v.push_back(view_grid());
     return v;
 }
 

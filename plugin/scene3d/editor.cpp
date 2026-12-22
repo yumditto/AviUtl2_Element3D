@@ -28,6 +28,7 @@
 #include "common.hpp"
 #include "glyph_factory.hpp"
 #include "material_thumbs.hpp"
+#include "view_grid_gpu.hpp"
 #include "imgui.h"
 #include "imgui_impl_dx11.h"
 #include "imgui_impl_win32.h"
@@ -1280,6 +1281,8 @@ bool ensure_imgui() {
     ui::load_fonts();
     ImGui_ImplWin32_Init(g.hwnd);
     ImGui_ImplDX11_Init(g.device.Get(), g.context.Get());
+    // 視点のグリッドを物で隠す (12/22)。作れなければ今まで通り線を重ねるだけ
+    view_grid_gpu::init(g.device.Get(), [] { return g.renderer.depth_view(); });
     g.imgui_ready = true;
     return true;
 }
@@ -6538,25 +6541,11 @@ void handle_view_mouse(ImVec2 size) {
     }
 }
 
-// 視点の床のグリッド (12/22): y = 0 の面の線を視点に重ねる (物の手前にも出る。描画には出ない)。
+// 視点の床のグリッド (12/22): y = 0 の面の線を視点に重ねる (描いた絵の深度で、物の奥の線は隠す。描画には出ない)。
 // セルの幅は視点から注視点までの距離に合わせ、真ん中は注視点の下に寄せる。X・Z の軸は軸の色
 void draw_view_grid(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
     if (!g.show_grid) return;
-    const FrameCamera cam = view_camera(size);
-    const float distance = text3d::length(cam.target - cam.eye);
-    const float line = ui::px(ui::kLine);
-    const auto faded = [](ImU32 col, float k) {
-        const auto a = static_cast<std::uint32_t>(static_cast<float>((col >> IM_COL32_A_SHIFT) & 0xFFu) * std::clamp(k, 0.0f, 1.0f));
-        return (col & ~IM_COL32_A_MASK) | (a << IM_COL32_A_SHIFT);
-    };
-    for (const GridLine& l : grid_lines(cam.target.x, cam.target.z, grid_spacing(distance), 20)) {
-        text3d::ScreenPoint a, b;
-        if (!project_segment(cam.view_proj, l.a, l.b, size.x, size.y, cam.near_z, a, b)) continue;
-        ImU32 col = l.major ? ui::color::grid_major : ui::color::grid;
-        if (l.axis == 0) col = (ui::color::axis_x & ~IM_COL32_A_MASK) | (ui::color::grid_axis_alpha << IM_COL32_A_SHIFT);
-        if (l.axis == 2) col = (ui::color::axis_z & ~IM_COL32_A_MASK) | (ui::color::grid_axis_alpha << IM_COL32_A_SHIFT);
-        dl->AddLine(ImVec2(pos.x + a.x, pos.y + a.y), ImVec2(pos.x + b.x, pos.y + b.y), faded(col, l.axis >= 0 ? 1.0f : l.fade), line);
-    }
+    view_grid_gpu::draw(dl, pos, size, view_camera(size), ui::px(ui::kLine));
 }
 
 void draw_view() {
@@ -8669,6 +8658,7 @@ void editor_notify_rendered(OBJECT_HANDLE) {
 void editor_shutdown() {
     g.worker.reset();  // 裏のスレッドを止める
     if (g.imgui_ready) {
+        view_grid_gpu::shutdown();
         ImGui_ImplDX11_Shutdown();
         ImGui_ImplWin32_Shutdown();
         ImGui::DestroyContext();

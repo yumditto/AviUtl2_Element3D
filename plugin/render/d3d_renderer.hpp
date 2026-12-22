@@ -271,6 +271,15 @@ const EnvMips& preset_environment(EnvPreset preset);
 // 読み込んだ画像から環境を作る (横 1024 に作り直してプリフィルタ。数百 ms)。空の画像なら null
 std::shared_ptr<const EnvMips> environment_from_image(const EnvImage& image);
 
+// 最後に描いた絵の深度 (D32 を R32_FLOAT で読む SRV)。samples > 1 なら Texture2DMS。
+// エディタの視点のグリッドを物の奥行きで隠すのに使う (12/22)。描き直すまで有効
+struct DepthView {
+    ID3D11ShaderResourceView* srv = nullptr;
+    UINT width = 0;
+    UINT height = 0;
+    int samples = 1;
+};
+
 class Renderer {
 public:
     // target: 本体の object 画像 (書き込み先)。サイズはそのまま描画の解像度になる
@@ -279,6 +288,8 @@ public:
 
     // デバイスの情報 (ログ用)。render() の後に有効
     std::wstring device_summary() const { return device_summary_; }
+    // 最後に描いた絵の深度 (まだ描いていなければ srv が null)
+    DepthView depth_view() const { return {depth_srv_.Get(), width_, height_, msaa_ > 1 ? msaa_ : 1}; }
 
     void forget(const void* cache_key);  // インスタンスの破棄時に頂点バッファを捨てる
     void reset();

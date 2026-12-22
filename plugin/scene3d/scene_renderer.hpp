@@ -52,6 +52,8 @@ public:
     // そのたびに頂点を作り直していた
     void forget(const void* owner);
     void reset();
+    // 最後に描いた絵の深度 (エディタの視点のグリッドを物で隠す。12/22)
+    text3d::win::DepthView depth_view() const { return renderer_.depth_view(); }
 
 private:
     // 形 (BuiltShape::version) ごとの GPU の頂点。同じ形なら、どのインスタンス・オブジェクトからでも使い回す
