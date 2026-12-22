@@ -47,8 +47,10 @@ struct GpuMaterial {
     float specular;
     float refraction;
     std::uint32_t projection;  // 画像の貼り方 (UvProjection。M1-4)
+    float thickness;           // 厚み (px。M1-6)
+    float pad[3];
 };
-static_assert(sizeof(GpuMaterial) == 64);
+static_assert(sizeof(GpuMaterial) == 80);
 
 // scene.hlsl の cbuffer Range (b2): 範囲ごとの質感 (M1-2。37 個目以降のモデルの質感)。use 0 なら頂点の面の枠の値
 struct RangeConstants {
@@ -56,7 +58,7 @@ struct RangeConstants {
     std::uint32_t use;
     std::uint32_t pad[3];
 };
-static_assert(sizeof(RangeConstants) == 80);
+static_assert(sizeof(RangeConstants) == 96);
 
 // HLSL の struct Pattern と同じ並び (core の SurfacePattern)
 struct GpuPattern {
@@ -255,8 +257,8 @@ static_assert(kMeshMaterialSlots == 36, "scene.hlsl の materials[] の数と合
 static_assert(kMaxSurfacePatterns == 4, "scene.hlsl の patterns[] の数と合わせる");
 static_assert(kMaxGradientStops == 8, "scene.hlsl の grad_stops[] の数と合わせる");
 static_assert(kMaxSceneLights == 32, "scene.hlsl の lights[] の数と合わせる");
-static_assert(sizeof(SceneConstants) == 176 + 96 * kMaxSceneLights + 64 * kMeshMaterialSlots + 48 + 32 * kMaxSurfacePatterns + 16 * kMaxGradientStops + 48 + 32 + 32 + (16 * 3 + 64) * (kEffectBorderLayers + 1) +
-              16 * kMaxGradientStops * kEffectBorderLayers + 48 * kEffectBorderLayers + 64 * 4 * kMaxLetterMaterials + 16 +
+static_assert(sizeof(SceneConstants) == 176 + 96 * kMaxSceneLights + sizeof(GpuMaterial) * kMeshMaterialSlots + 48 + 32 * kMaxSurfacePatterns + 16 * kMaxGradientStops + 48 + 32 + 32 + (16 * 3 + sizeof(GpuMaterial)) * (kEffectBorderLayers + 1) +
+              16 * kMaxGradientStops * kEffectBorderLayers + 48 * kEffectBorderLayers + sizeof(GpuMaterial) * 4 * kMaxLetterMaterials + 16 +
               4 * (kMaxLetterMaterialLetters / 8) + 80 * kMaxMeshDeforms + 32);
 static_assert(kEffectBorderLayers == 4, "scene.hlsl の bgrad_*・groove_range の数と合わせる");
 static_assert(kMaxLetterMaterials == 3 && kMaxLetterMaterialLetters == 1024, "scene.hlsl の letter_* の数と合わせる");
@@ -299,7 +301,9 @@ GpuMaterial to_gpu(const PbrMaterial& m) {
             material_alpha(m),
             std::isfinite(m.specular) ? std::max(m.specular, 0.0f) : 1.0f,
             std::isfinite(m.refraction) ? std::clamp(m.refraction, 0.0f, 1.0f) : 1.0f,
-            static_cast<std::uint32_t>(m.projection)};
+            static_cast<std::uint32_t>(m.projection),
+            std::isfinite(m.thickness) ? std::max(m.thickness, 0.0f) : 0.0f,
+            {}};
 }
 
 // 既定の環境マップの大きさ: 幅 1024 (鏡の映り込み用) から 6 段 (粗さ 0, 0.2, …, 1.0)

@@ -296,6 +296,18 @@ struct Material {
   - 制限: 粗さ 0 の面は環境の一番細かい段をそのまま読むので、小さな球などでは映り込みがモアレ・ちらつきになる (28 番の球。1024 でも起きるが、上げるほど細かい)。
     直すなら、映り込みの向きの画面の微分から読む段を決める (シェーダと既存の絵が変わるので別の PR で)。
 
+### 4.10 M1-6 で決めたこと (12/22、透過・屈折)
+
+- 透過・屈折率・屈折・分散・透けて見える割合は M1-2・M1-3 で描画と編集ができていた。残りの **厚み** を 1 本目で描く。
+- **厚み** (px。core の `volume_absorption`・`transmission_terms` と scene.hlsl の同じ名前の関数。両方をそろえる): 中を通る光が
+  基本色に染まる (Beer-Lambert の吸収)。割合 = 基本色 ^ (厚み ÷ 100px ÷ 屈折した向きの cos)。100px ごとに基本色が 1 回掛かり、斜めに見る所ほど濃い。
+  - 厚みは質感に書いた値で、形の本当の厚さは測らない (KHR_materials_volume の thicknessFactor と同じ考え方。裏面の深度を描く手間が要らず軽い。仮定)。
+    オブジェクトの拡大率では変わらない (仮定)。
+  - 0 (既定) なら前と同じ値。0 から連続に変わるので、キーで動かしても飛ばない。基本色が白なら厚くしても変わらない。
+  - 後ろの映像 (本体の下のレイヤー) は出力のα 1 つで透かすので、色ごとに減らせない。一番吸収される色の割合だけ透かし、ほかの色の残りは
+    屈折した向きの環境の光で補う。
+- 見た目のテスト `materials_glass` (29 番)。
+
 ---
 
 ## 5. 描画の設計
@@ -442,7 +454,7 @@ struct Material {
 | M1-4 | **UV**: 頂点に UV、全部の形で UV を作る、投影 (UV / 平面 / 三面投影)。4.7 | 既存差 0 ＋ `uv_checker` `uv_projection` |
 | M1-5 | **テクスチャ**: 読み込み・作り置き・解放、9 スロットのうち Height 以外を描く (UV の変換・強さ・有効/無効・チャンネル)、Mask を影にも、窓のスロット (サムネイル・ファイル名) | `materials_textures` |
 | M1-5b | **PBR セットと HDRI の読み込み** (6.1): ファイル名からの自動振り分け・法線の緑の向き・EXR (tinyexr)・TGA・16 ビット、環境の HDRI のサムネイルの格子 | `materials_pbr_set` |
-| M1-6 | **透過・屈折の整理**: Transmission・IOR・Refraction・Dispersion・Thickness・See Through を項目として編集でき、プリセットの値と同じに描ける | `materials_glass` |
+| M1-6 | **透過・屈折の整理**: Transmission・IOR・Refraction・Dispersion・Thickness・See Through を項目として編集でき、プリセットの値と同じに描ける。4.10 | `materials_glass` |
 | M1-7 | **割り当て**: モデルのメッシュ / 質感スロットに一覧の質感、複数に一括、スロットの追加・削除・解除 | — |
 | M1-8 | **プリセット**: 内蔵 (Gold・Silver・Chrome・Copper・Aluminum・Glass・Plastic・Rubber・Ceramic・Wood・Concrete・Emissive・Hologram ＋今のピンクゴールド・クリスタル・ダイヤ・カラーメタル) とユーザーの保存・読み込み | `materials_presets` |
 | M1-9 | **読み込みの質感**: glTF の全テクスチャ・埋め込み画像・KHR (texture_transform・transmission・ior・emissive_strength・specular・dispersion・volume)・alpha mode、OBJ の map_* と PBR 拡張 (Pr Pm Ke map_Bump norm …)。読み込み時に作る・読み直し・差し替え | `models` 更新 |

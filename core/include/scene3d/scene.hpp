@@ -124,7 +124,7 @@ struct Material {
     float transmission = 0.0f;  // 透過
     float refraction = 1.0f;    // 屈折の強さ (0 = 曲がらずまっすぐ透ける、1 = 屈折率どおり)
     float dispersion = 0.0f;    // 分散
-    float thickness = 0.0f;     // 厚み (KHR_materials_volume。色を吸収する深さ)
+    float thickness = 0.0f;     // 厚み (px。KHR_materials_volume。厚いほど中を通る光が基本色に染まる)
     float see_through = 0.0f;   // 透けて見える割合
     float iridescence = 0.0f;   // 虹色 (薄膜干渉)
     float film_thickness = 400.0f;  // 膜の厚さ (nm)

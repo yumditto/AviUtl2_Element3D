@@ -325,3 +325,56 @@ TEST_CASE("M1-2 質感: 屈折の強さ 0 はまっすぐ透ける (斜めの面
     const Vec3 cb = shade_surface(b, tilted, {0, 0, -1}, mips, p);
     CHECK(std::abs(luminance(ca) - luminance(cb)) > 1e-4f);
 }
+
+TEST_CASE("M1-6 質感: 厚みは中を通る光を基本色に染める") {
+    const Vec3 n{0, 0, -1}, v{0, 0, -1};
+    PbrMaterial m = preset_material(MaterialPreset::Crystal);
+    m.base_color = {0.25f, 0.5f, 1.0f};
+    // 厚み 0 は今までと同じ (吸収なし。環境に掛ける色 = 基本色 × 重み)
+    const TransmissionTerms thin = transmission_terms(m, n, v);
+    CHECK(volume_absorption(m, n, v).x == 1.0f);
+    CHECK(thin.env_color.x == m.base_color.x * thin.env_weight);
+    CHECK(thin.env_color.y == m.base_color.y * thin.env_weight);
+    // ごく薄いと 0 とつながる (キーで動かしても飛ばない)
+    m.thickness = 0.01f;
+    const TransmissionTerms tiny = transmission_terms(m, n, v);
+    CHECK(tiny.coverage == doctest::Approx(thin.coverage).epsilon(0.001));
+    CHECK(tiny.env_color.x == doctest::Approx(thin.env_color.x).epsilon(0.01));
+    // 正面で 100px = 基本色を 1 回掛けた濃さ。白い成分は減らない
+    m.thickness = kAbsorptionDistance;
+    const Vec3 a = volume_absorption(m, n, v);
+    CHECK(a.x == doctest::Approx(0.25f));
+    CHECK(a.y == doctest::Approx(0.5f));
+    CHECK(a.z == doctest::Approx(1.0f));
+    // 後ろの映像は一番吸収される色 (赤) の割合だけ透ける
+    const TransmissionTerms thick = transmission_terms(m, n, v);
+    CHECK(1.0f - thick.coverage == doctest::Approx((1.0f - thin.coverage) * 0.25f));
+    // 厚いほど覆い、斜めに見るほど長く通るので濃い
+    m.thickness = 300.0f;
+    CHECK(transmission_terms(m, n, v).coverage > thick.coverage);
+    CHECK(volume_absorption(m, normalize(Vec3{1, 0, -1}), v).y < volume_absorption(m, n, v).y);
+    // 光の総量は増えない (通る光 = 環境の分 + 後ろの分が、薄いときの合計を超えない)
+    const float passed = thin.env_weight + 1.0f - thin.coverage;
+    for (const float t : {1.0f, 50.0f, 300.0f, 10000.0f}) {
+        m.thickness = t;
+        const TransmissionTerms k = transmission_terms(m, n, v);
+        CHECK(k.env_color.z + 1.0f - k.coverage <= passed + 1e-5f);
+        CHECK(k.coverage <= 1.0f);
+        CHECK(k.env_color.x >= 0.0f);
+    }
+    // 白いガラスは厚くても変わらない。おかしな値は厚み 0 と同じ
+    PbrMaterial white = m;
+    white.base_color = {1.0f, 1.0f, 1.0f};
+    white.thickness = 0.0f;
+    const TransmissionTerms w0 = transmission_terms(white, n, v);
+    white.thickness = 500.0f;
+    CHECK(transmission_terms(white, n, v).coverage == doctest::Approx(w0.coverage));
+    CHECK(transmission_terms(white, n, v).env_color.x == doctest::Approx(w0.env_color.x));
+    m.thickness = std::nanf("");
+    CHECK(transmission_terms(m, n, v).coverage == thin.coverage);
+    // 透けない質感・金属には効かない
+    PbrMaterial gold = preset_material(MaterialPreset::Gold);
+    gold.thickness = 500.0f;
+    CHECK(transmission_terms(gold, n, v).coverage == 1.0f);
+    CHECK(transmission_terms(gold, n, v).env_color.x == 0.0f);
+}

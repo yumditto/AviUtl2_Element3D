@@ -5473,10 +5473,8 @@ void draw_material_inspector() {
                 {0.001f, 0.0f, 0.3f, "%.3f"}, def.dispersion, id + ".dispersion");
         num_key("透けて見える割合", "透過した面の後ろにある物が見える割合 (クリスタル・ダイヤ)", &m->see_through,
                 percent(0.5f, 0.0f, 100.0f), def.see_through, id + ".see_through");
-        ui::begin_disabled(true);
-        num_key("厚み", "色を吸収する深さ (厚い所ほど基本色が濃くなる)。透過の整理 (今後追加) で描きます", &m->thickness,
-                {0.5f, 0.0f, 10000.0f, "%.1f", "px"}, def.thickness, id + ".thickness");
-        ui::end_disabled();
+        num_key("厚み", "透過した光が通る深さ。厚いほど中が基本色に濃く染まります (100px ごとに基本色が 1 回掛かる濃さ。基本色が白なら変わりません)",
+                &m->thickness, {0.5f, 0.0f, 10000.0f, "%.1f", "px"}, def.thickness, id + ".thickness");
     }
     if (ui::section("発光")) {
         material_rgb_row("発光色", "自分で光る色。黒なら光りません", &m->emission, def.emission, id + ".emission");
