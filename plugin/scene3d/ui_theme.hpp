@@ -132,6 +132,8 @@ constexpr float kThumbMax = 160.0f;
 constexpr float kThumbPlaceholder = 0.38f;    // 描いている途中の灰色の丸の半径 (画像の大きさに対する割合)
 constexpr float kThumbSizeFieldEm = 5.0f;     // 「サムネイルの大きさ」の欄の幅 (文字の高さの何倍か)
 constexpr float kMaterialListWidth = 96.0f;   // 質感の一覧の左の細い列 (シーン / プリセット / 未使用)
+constexpr float kEnvThumbMin = 88.0f;         // 環境の格子の 1 マスの一番狭い幅 (幅いっぱいに並ぶように広げる)
+constexpr int kEnvGridRows = 4;               // 環境の格子が縦に流れ始める段の数
 constexpr float kPreviewSize = 200.0f;        // 右の設定の質感のプレビューの最大の大きさ
 
 //---------------------------------------------------------------------

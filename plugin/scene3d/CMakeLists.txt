@@ -2,6 +2,7 @@
 scene3d_add_aux2(scene3d
   common.cpp
   editor.cpp
+  environment_thumbs.cpp
   glyph_factory.cpp
   material_thumbs.cpp
   host_camera_module.cpp

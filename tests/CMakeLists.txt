@@ -56,6 +56,7 @@ add_executable(scene3d_core_tests
   scene3d/test_material_panel.cpp
   scene3d/test_material_textures.cpp
   scene3d/test_pbr_set.cpp
+  scene3d/test_recent_files.cpp
   scene3d/test_object_cut.cpp
   scene3d/test_kerning.cpp
   scene3d/test_profile.cpp

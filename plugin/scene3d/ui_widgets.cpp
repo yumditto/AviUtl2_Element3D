@@ -850,14 +850,15 @@ bool tab(const char* label, bool active, const char* help_text) {
 
 namespace {
 // 画像か、描いている途中の灰色の丸
-void draw_image(ImDrawList* dl, ImTextureID tex, ImVec2 mn, float size) {
-    const ImVec2 mx(mn.x + size, mn.y + size);
+void draw_image(ImDrawList* dl, ImTextureID tex, ImVec2 mn, ImVec2 size) {
     if (tex) {
-        dl->AddImage(ImTextureRef(tex), mn, mx);
+        dl->AddImage(ImTextureRef(tex), mn, ImVec2(mn.x + size.x, mn.y + size.y));
     } else {
-        dl->AddCircleFilled(ImVec2(mn.x + size * 0.5f, mn.y + size * 0.5f), size * kThumbPlaceholder, color::frame_active);
+        dl->AddCircleFilled(ImVec2(mn.x + size.x * 0.5f, mn.y + size.y * 0.5f), std::min(size.x, size.y) * kThumbPlaceholder,
+                            color::frame_active);
     }
 }
+void draw_image(ImDrawList* dl, ImTextureID tex, ImVec2 mn, float size) { draw_image(dl, tex, mn, ImVec2(size, size)); }
 }  // namespace
 
 void image(ImTextureID tex, float size) {
@@ -866,11 +867,18 @@ void image(ImTextureID tex, float size) {
     draw_image(ImGui::GetWindowDrawList(), tex, mn, size);
 }
 
-ImVec2 thumbnail_cell_size(float size) {
-    return ImVec2(size, size + px(space::xs) + ImGui::GetTextLineHeight());
-}
+ImVec2 thumbnail_cell_size(ImVec2 size) { return ImVec2(size.x, size.y + px(space::xs) + ImGui::GetTextLineHeight()); }
+ImVec2 thumbnail_cell_size(float size) { return thumbnail_cell_size(ImVec2(size, size)); }
+
+void begin_thumbnail_grid(const char* id, float height) { ImGui::BeginChild(id, ImVec2(0.0f, height), ImGuiChildFlags_None); }
+void end_thumbnail_grid() { ImGui::EndChild(); }
 
 bool thumbnail_cell(const char* id, ImTextureID tex, float size, const char* name, const char* sub, bool selected) {
+    return thumbnail_cell(id, tex, ImVec2(size, size), name, sub, selected);
+}
+
+bool thumbnail_cell(const char* id, ImTextureID tex, ImVec2 size, const char* name, const char* sub, bool selected,
+                    const char* help_text) {
     const ImVec2 cell = thumbnail_cell_size(size);
     const bool pressed = ImGui::InvisibleButton(id, cell, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
     const bool hovered = ImGui::IsItemHovered();
@@ -880,9 +888,9 @@ bool thumbnail_cell(const char* id, ImTextureID tex, float size, const char* nam
         dl->AddRectFilled(mn, mx, selected ? color::accent_bg : color::frame_hover, px(kRadiusFrame));
     }
     const float pad = px(space::xs);
-    draw_image(dl, tex, ImVec2(mn.x + pad, mn.y + pad), size - pad * 2.0f);
+    draw_image(dl, tex, ImVec2(mn.x + pad, mn.y + pad), ImVec2(size.x - pad * 2.0f, size.y - pad * 2.0f));
     // 名前 (はみ出す所は切る) と、その右に薄く sub
-    const float text_y = mn.y + size + px(space::xs) * 0.5f;
+    const float text_y = mn.y + size.y + px(space::xs) * 0.5f;
     const ImVec2 sub_size = sub && *sub ? ImGui::CalcTextSize(sub) : ImVec2(0.0f, 0.0f);
     const float gap = sub_size.x > 0.0f ? px(space::xs) : 0.0f;
     const float name_w = std::min(ImGui::CalcTextSize(name).x, std::max(cell.x - sub_size.x - gap - pad * 2.0f, 0.0f));
@@ -893,7 +901,11 @@ bool thumbnail_cell(const char* id, ImTextureID tex, float size, const char* nam
     if (sub_size.x > 0.0f) dl->AddText(ImVec2(x0 + name_w + gap, text_y), color::text_weak, sub);
     if (selected) dl->AddRect(mn, mx, color::accent, px(kRadiusFrame), 0, px(kLineBold));
     // 名前が切れているときは全部を吹き出しに
-    if (hovered && name_w < ImGui::CalcTextSize(name).x) ImGui::SetItemTooltip("%s", name);
+    if (help_text) {
+        help(help_text);
+    } else if (hovered && name_w < ImGui::CalcTextSize(name).x) {
+        ImGui::SetItemTooltip("%s", name);
+    }
     return pressed;
 }
 
