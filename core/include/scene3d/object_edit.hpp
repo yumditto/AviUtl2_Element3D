@@ -71,6 +71,11 @@ std::string split_object(Scene& scene, std::string_view id, double time);
 // 時間 from (± tolerance) にあるものを to へ動かす。端の長さを変えたときに呼ぶ。to (± tolerance) にもうキーがある
 // トラックは動かさない。質感のキーは動かさない。動かしたキーの数を返す
 int move_edge_keys(Scene& scene, std::span<const std::string> ids, double from, double to, double tolerance);
+// 時間でずらす (12/22。AE のレイヤーを時間方向に動かす): ids と、その子孫 (グループの中身。分割と同じく一緒に扱う) の
+// 出す範囲 (始め・終わり) とキー (target が "<id>." で始まるトラック。カーニングも) をまとめて delta 秒動かす。
+// 質感のキーは動かさない (ほかの物と共有するため)。始めが 0 より前にならないよう delta を縮める (全部で同じ量)。
+// ダイアログの文字 (_text)・無い id は動かさない。動かした量を返す
+double slide_objects(Scene& scene, std::span<const std::string> ids, double delta);
 
 // オブジェクトを消す (キー・コントロールの結び付けも)。質感は消さない (使う物が無くなれば一覧の「未使用」に残る。M1-1)。
 // ダイアログの文字 (_text) も消せる (描かなくなる。add_dialog_text で戻せる)

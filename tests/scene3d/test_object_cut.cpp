@@ -222,3 +222,53 @@ TEST_CASE("分割の端のキー: キーの無い値には足さない・質感�
     CHECK(fb.keys[0].v[1] == doctest::Approx(90.0f));
     CHECK(track_of(s, m + ".metallic")->keys.size() == 2);
 }
+
+TEST_CASE("ずらす: 出す範囲とキーをまとめて動かす・子も一緒・質感のキーは動かさない (12/22)") {
+    Scene s = test::stage_without_camera();
+    const std::string g = add_group(s);
+    const std::string a = add_shape(s, BasicShapeKind::Box);
+    obj(s, a).parent = g;
+    obj(s, g).time_in = 1.0f;
+    obj(s, g).time_out = 3.0f;
+    const float p0[3] = {0.0f, 0.0f, 0.0f}, p1[3] = {100.0f, 0.0f, 0.0f};
+    set_key(s, g + ".position", 1.0, p0, 1e-6);
+    set_key(s, a + ".position", 1.5, p0, 1e-6);
+    set_key(s, a + ".position", 2.5, p1, 1e-6);
+    const std::string m = obj(s, a).materials.front;
+    const float c[3] = {1.0f, 0.0f, 0.0f};
+    set_key(s, m + ".base_color", 2.0, c, 1e-6);
+
+    const std::vector<std::string> ids{g};
+    CHECK(slide_objects(s, ids, 0.5) == doctest::Approx(0.5));
+    CHECK(obj(s, g).time_in == doctest::Approx(1.5f));
+    CHECK(obj(s, g).time_out == doctest::Approx(3.5f));
+    CHECK(obj(s, a).time_in == doctest::Approx(0.5f));  // 子の始め (0) も同じだけ
+    CHECK(obj(s, a).time_out < 0.0f);                   // 終わりなしはそのまま
+    CHECK(track_of(s, g + ".position")->keys[0].t == doctest::Approx(1.5));
+    CHECK(track_of(s, a + ".position")->keys[0].t == doctest::Approx(2.0));
+    CHECK(track_of(s, a + ".position")->keys[1].t == doctest::Approx(3.0));
+    CHECK(track_of(s, m + ".base_color")->keys[0].t == doctest::Approx(2.0));  // 質感のキーは動かさない
+
+    // 前へ: 始めが 0 より前にならないよう縮める (子の始め 0.5 が先に 0 になる)
+    CHECK(slide_objects(s, ids, -2.0) == doctest::Approx(-0.5));
+    CHECK(obj(s, g).time_in == doctest::Approx(1.0f));
+    CHECK(obj(s, a).time_in == doctest::Approx(0.0f));
+    CHECK(track_of(s, a + ".position")->keys[0].t == doctest::Approx(1.5));
+    // もう前へは動かない
+    CHECK(slide_objects(s, ids, -1.0) == 0.0);
+}
+
+TEST_CASE("ずらす: 3Dテキスト・無い id は動かさない。ほかのオブジェクトのキーはそのまま (12/22)") {
+    Scene s = test::stage_without_camera();
+    const std::string a = add_shape(s, BasicShapeKind::Box);
+    const std::string b = add_shape(s, BasicShapeKind::Sphere);
+    const float p0[3] = {0.0f, 0.0f, 0.0f};
+    set_key(s, b + ".position", 1.0, p0, 1e-6);
+    const std::vector<std::string> none{std::string(kTextObjectId), "nothing"};
+    CHECK(slide_objects(s, none, 1.0) == 0.0);
+    const std::vector<std::string> ids{a};
+    CHECK(slide_objects(s, ids, 1.0) == doctest::Approx(1.0));
+    CHECK(obj(s, a).time_in == doctest::Approx(1.0f));
+    CHECK(obj(s, b).time_in == 0.0f);
+    CHECK(track_of(s, b + ".position")->keys[0].t == doctest::Approx(1.0));
+}

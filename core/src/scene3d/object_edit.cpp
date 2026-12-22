@@ -484,4 +484,34 @@ int move_edge_keys(Scene& scene, std::span<const std::string> ids, double from, 
     return moved;
 }
 
+double slide_objects(Scene& scene, std::span<const std::string> ids, double delta) {
+    if (!std::isfinite(delta) || delta == 0.0) return 0.0;
+    std::vector<std::string> moved;
+    for (const std::string& id : with_descendants(scene, ids)) {
+        if (id != kTextObjectId && find_object(scene, id)) moved.push_back(id);
+    }
+    if (moved.empty()) return 0.0;
+    // 始めが 0 より前にならないように (始めが 0 のものがあれば前へは動かせない)
+    for (const std::string& id : moved) {
+        const Object* o = find_object(scene, id);
+        delta = std::max(delta, -static_cast<double>(std::max(o->time_in, 0.0f)));
+    }
+    if (delta == 0.0) return 0.0;
+    for (const std::string& id : moved) {
+        Object* o = nullptr;
+        for (Object& x : scene.objects) {
+            if (x.id == id) o = &x;
+        }
+        if (!o) continue;
+        o->time_in = static_cast<float>(std::max(static_cast<double>(o->time_in) + delta, 0.0));
+        if (o->time_out >= 0.0f) o->time_out = static_cast<float>(std::max(static_cast<double>(o->time_out) + delta, 0.0));
+        const std::string prefix = id + ".";
+        for (Track& tr : scene.animation) {
+            if (!tr.target.starts_with(prefix)) continue;
+            for (Key& k : tr.keys) k.t += delta;
+        }
+    }
+    return delta;
+}
+
 }  // namespace scene3d
