@@ -30,10 +30,10 @@ constexpr std::array<std::string_view, kBasicShapeKindCount> kShapeKindNames = {
 constexpr std::array<std::string_view, 3> kAlignNames = {"left", "center", "right"};
 constexpr std::array<std::string_view, 8> kBevelNames = {"flat", "round", "concave", "step", "double", "ogee", "groove", "bead"};
 constexpr std::array<std::string_view, 5> kEnvNames = {"studio", "warm", "neon", "sky", "dark"};
-constexpr std::array<std::string_view, 21> kMaterialPresetNames = {
+constexpr std::array<std::string_view, 22> kMaterialPresetNames = {
     "gold",      "silver",       "copper",       "chrome",  "redMetal", "blueMetal",
     "greenMetal", "pinkGold", "whitePlastic", "blackPlastic", "crystal", "diamond", "colorMetal",
-    "aluminum", "glass", "plastic", "rubber", "ceramic", "wood", "concrete", "emissive"};
+    "aluminum", "glass", "plastic", "rubber", "ceramic", "wood", "concrete", "emissive", "hologram"};
 constexpr std::array<std::string_view, 3> kBevelSidesNames = {"none", "front", "both"};
 constexpr std::array<std::string_view, 3> kBevelQualityNames = {"standard", "high", "highest"};
 constexpr std::array<std::string_view, 3> kJoinNames = {"round", "miter", "square"};
@@ -340,6 +340,7 @@ Material read_material(const json::Value& v, const std::string& path, std::vecto
         r.read("iridescence", m.iridescence);
         r.read("film_thickness", m.film_thickness);
         r.read("emission_strength", m.emission_strength);
+        r.read("emission_edge", m.emission_edge);
         r.read_enum("alpha_mode", kAlphaModeNames, m.alpha_mode);
         r.read("alpha_cutoff", m.alpha_cutoff);
         r.read("double_sided", m.double_sided);
@@ -1128,6 +1129,7 @@ json::Value scene_to_json(const Scene& s) {
         num("iridescence", m.iridescence, d.iridescence);
         num("film_thickness", m.film_thickness, d.film_thickness);
         num("emission_strength", m.emission_strength, d.emission_strength);
+        num("emission_edge", m.emission_edge, d.emission_edge);
         if (m.alpha_mode != d.alpha_mode) v.set("alpha_mode", name_of(kAlphaModeNames, m.alpha_mode));
         num("alpha_cutoff", m.alpha_cutoff, d.alpha_cutoff);
         if (m.double_sided) v.set("double_sided", true);

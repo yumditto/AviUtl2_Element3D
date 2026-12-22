@@ -48,7 +48,8 @@ struct GpuMaterial {
     float refraction;
     std::uint32_t projection;  // 画像の貼り方 (UvProjection。M1-4)
     float thickness;           // 厚み (px。M1-6)
-    float pad[3];
+    float emission_edge;       // フレネルの発光 (M1-8)
+    float pad[2];
 };
 static_assert(sizeof(GpuMaterial) == 80);
 
@@ -309,6 +310,7 @@ GpuMaterial to_gpu(const PbrMaterial& m) {
             std::isfinite(m.refraction) ? std::clamp(m.refraction, 0.0f, 1.0f) : 1.0f,
             static_cast<std::uint32_t>(m.projection),
             std::isfinite(m.thickness) ? std::max(m.thickness, 0.0f) : 0.0f,
+            std::isfinite(m.emission_edge) ? std::clamp(m.emission_edge, 0.0f, 1.0f) : 0.0f,
             {}};
 }
 

@@ -148,6 +148,11 @@ Vec3 refract_into(Vec3 v, Vec3 n, float eta) {
     return normalize(v * -eta + n * (eta * cos_i - std::sqrt(k)));
 }
 
+float edge_emission(const PbrMaterial& m, float n_dot_v) {
+    const float edge = std::isfinite(m.emission_edge) ? clamp01(m.emission_edge) : 0.0f;
+    return 1.0f + edge * (std::pow(1.0f - clamp01(n_dot_v), kEdgePower) - 1.0f);
+}
+
 PbrMaterial preset_material(MaterialPreset preset) {
     // 金属の F0 (リニア) は Hoffman "Physics and Math of Shading" (SIGGRAPH 2015) などの表に近い値
     switch (preset) {
@@ -205,6 +210,16 @@ PbrMaterial preset_material(MaterialPreset preset) {
         case MaterialPreset::Emissive: {
             PbrMaterial m{{0.010f, 0.010f, 0.010f}, 0.0f, 0.40f};
             m.emission = {0.04f, 0.90f, 4.00f};
+            return m;
+        }
+        case MaterialPreset::Hologram: {
+            // 走査線 (不透明度の画像) は scene3d の apply_preset_values が入れる
+            PbrMaterial m{{0.010f, 0.030f, 0.040f}, 0.0f, 0.30f};
+            m.specular = 0.4f;
+            m.emission = {0.20f, 2.80f, 4.00f};
+            m.emission_edge = 0.88f;
+            m.opacity = 0.65f;
+            m.alpha_mode = AlphaMode::Blend;
             return m;
         }
         case MaterialPreset::Count:

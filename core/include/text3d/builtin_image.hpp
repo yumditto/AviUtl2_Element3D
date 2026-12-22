@@ -1,5 +1,5 @@
 #pragma once
-// 3Dシーン M1-8: 内蔵の画像 (木目・コンクリート)。プリセットの質感が使う
+// 3Dシーン M1-8: 内蔵の画像 (木目・コンクリート・走査線)。プリセットの質感が使う
 //
 // ファイルを同梱せず、使うときに計算で作る (ライセンスの心配が無く、配布物も大きくならない)。
 // シーンデータでは画像のパスの代わりに "builtin:wood_color" のように書く (プロジェクトの場所に関係なく見つかる)。
@@ -20,10 +20,12 @@ enum class BuiltinImage {
     ConcreteColor,      // コンクリート (むらと気泡の穴)
     ConcreteRoughness,
     ConcreteNormal,
+    Scanlines,          // ホログラムの走査線 (横の線 40 本。データ。不透明度に使う)
     Count,
 };
 inline constexpr int kBuiltinImageCount = static_cast<int>(BuiltinImage::Count);
-inline constexpr int kBuiltinImageSize = 1024;  // 縦横の画素
+// 縦横の画素 (走査線は細かい模様が無いので小さい)
+constexpr int builtin_image_size(BuiltinImage image) { return image == BuiltinImage::Scanlines ? 512 : 1024; }
 
 inline constexpr std::string_view kBuiltinImagePrefix = "builtin:";
 // 内蔵の画像のパスか (知らない名前でも、builtin: で始まれば true)
@@ -35,7 +37,7 @@ std::optional<BuiltinImage> find_builtin_image(std::string_view path);
 // 画面に出す名前 (「木目 (内蔵)」など)
 std::string_view builtin_image_label(BuiltinImage image);
 
-// 作る。size は縦横の画素 (2 以上)
-Rgba8Image make_builtin_image(BuiltinImage image, int size = kBuiltinImageSize);
+// 作る。size は縦横の画素 (0 なら builtin_image_size)
+Rgba8Image make_builtin_image(BuiltinImage image, int size = 0);
 
 }  // namespace text3d

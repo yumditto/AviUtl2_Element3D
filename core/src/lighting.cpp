@@ -77,7 +77,7 @@ Vec3 shade_surface(const PbrMaterial& m, Vec3 n_in, Vec3 v_in, const EnvMips& en
         color = color + Vec3{seen.x * w.x, seen.y * w.y, seen.z * w.z};
     }
     // 発光 (光を受けなくても見える明るさ)
-    color = color + m.emission;
+    color = color + m.emission * edge_emission(m, n_dot_v);
     // 透明の扱い (半透明は乗算済みαなので色にも掛ける。αは surface_coverage)
     return color * (p.exposure * material_alpha(m));
 }

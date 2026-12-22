@@ -129,3 +129,17 @@ TEST_CASE("枠でプリセットを選ぶ: 名前・ユーザーの画像・投�
     CHECK(m.texture(TextureKind::Normal).file.path == "bumps.png");
     CHECK((m.projection == UvProjection::Planar));
 }
+
+TEST_CASE("ホログラム: 半透明の走査線と輪郭の発光。別のプリセットにすると全部戻る") {
+    Material m = preset(MaterialPreset::Hologram);
+    CHECK((m.alpha_mode == AlphaMode::Blend));
+    CHECK(m.texture(TextureKind::Opacity).file.path == "builtin:scanlines");
+    CHECK((m.projection == UvProjection::Planar));
+    CHECK(resolve_material(m).alpha_image);
+    CHECK(m.emission_edge > 0.0f);
+    apply_preset_values(m, MaterialPreset::Gold);
+    CHECK(m.emission_edge == 0.0f);
+    CHECK((m.alpha_mode == AlphaMode::Opaque));
+    CHECK_FALSE(has_textures(m));
+    CHECK((m.projection == UvProjection::Uv));
+}

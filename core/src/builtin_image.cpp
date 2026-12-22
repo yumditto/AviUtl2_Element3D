@@ -25,6 +25,7 @@ constexpr std::array<Info, static_cast<std::size_t>(kBuiltinImageCount)> kInfo =
     {"concrete_color", "コンクリート (内蔵)"},
     {"concrete_roughness", "コンクリートの粗さ (内蔵)"},
     {"concrete_normal", "コンクリートの法線 (内蔵)"},
+    {"scanlines", "走査線 (内蔵)"},
 }};
 
 float mix(float a, float b, float t) { return a + (b - a) * t; }
@@ -196,6 +197,15 @@ void concrete(float v, std::vector<Pixel>& out) {
     }
 }
 
+// ホログラムの走査線: 明るい線と薄い隙間 + 画面を横切る明るさのむら (値は roughness に入れる)
+void scanlines(float v, std::vector<Pixel>& out) {
+    constexpr float kLines = 40.0f, kTurn = 6.28318531f;
+    const float line = 0.5f + 0.5f * std::cos(kTurn * kLines * v);
+    const float band = 0.5f + 0.35f * std::sin(kTurn * v) + 0.15f * std::sin(kTurn * 3.0f * v + 1.0f);
+    const float value = mix(0.28f, 1.0f, line) * mix(0.72f, 1.0f, band);
+    for (Pixel& p : out) p.roughness = value;
+}
+
 std::uint8_t to_byte(float v) { return static_cast<std::uint8_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)); }
 
 }  // namespace
@@ -216,7 +226,7 @@ std::optional<BuiltinImage> find_builtin_image(std::string_view path) {
 std::string_view builtin_image_label(BuiltinImage image) { return kInfo[static_cast<std::size_t>(image)].label; }
 
 Rgba8Image make_builtin_image(BuiltinImage image, int size) {
-    size = std::max(size, 2);
+    size = std::max(size > 0 ? size : builtin_image_size(image), 2);
     const auto n = static_cast<std::size_t>(size);
     const bool is_wood = image == BuiltinImage::WoodColor || image == BuiltinImage::WoodRoughness || image == BuiltinImage::WoodNormal;
     const bool is_normal = image == BuiltinImage::WoodNormal || image == BuiltinImage::ConcreteNormal;
@@ -224,7 +234,13 @@ Rgba8Image make_builtin_image(BuiltinImage image, int size) {
     const auto make_row = [&](std::size_t y) {
         std::vector<Pixel> row(n);
         const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(size);
-        is_wood ? wood(v, row) : concrete(v, row);
+        if (is_wood) {
+            wood(v, row);
+        } else if (image == BuiltinImage::Scanlines) {
+            scanlines(v, row);
+        } else {
+            concrete(v, row);
+        }
         return row;
     };
     Rgba8Image out;

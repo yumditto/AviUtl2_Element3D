@@ -166,6 +166,7 @@ PropertyRef material_property(Material& m, std::string_view name) {
     if (name == "thickness") return scalar_ref(m.thickness);
     if (name == "see_through") return scalar_ref(m.see_through);
     if (name == "emission_strength") return scalar_ref(m.emission_strength);
+    if (name == "emission_edge") return scalar_ref(m.emission_edge);
     if (name == "normal_scale") return scalar_ref(m.normal_scale);
     if (name == "occlusion") return scalar_ref(m.occlusion);
     // 画像 (M1-5): tex.<スロット>.offset など。流れる模様は offset にキーを打つ
@@ -285,7 +286,7 @@ std::vector<std::string> list_properties(const Scene& scene) {
                     "glint.threshold", "glint.angle", "glint.length", "glint.spacing", "ao.strength", "ao.radius"});
     for (const Material& m : scene.materials) {
         add(m.id, {"base_color", "emission", "metallic", "roughness", "opacity", "specular", "ior", "transmission", "refraction",
-                   "dispersion", "thickness", "see_through", "emission_strength", "normal_scale", "occlusion"});
+                   "dispersion", "thickness", "see_through", "emission_strength", "emission_edge", "normal_scale", "occlusion"});
         for (std::size_t i = 0; i < m.textures.size(); ++i) {
             if (m.textures[i].file.empty()) continue;
             const auto kind = static_cast<TextureKind>(i);

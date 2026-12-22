@@ -108,7 +108,7 @@ TEST_CASE("質感 (版 5): 全部の項目を書いて読み戻せる。既定�
     s.materials.push_back(m);
     std::string text = write_scene_compact(s);
     for (const char* key : {"opacity", "specular", "ior", "occlusion", "normal_scale", "transmission", "refraction", "dispersion",
-                            "thickness", "see_through", "iridescence", "film_thickness", "emission_strength", "alpha_mode",
+                            "thickness", "see_through", "iridescence", "film_thickness", "emission_strength", "emission_edge", "alpha_mode",
                             "alpha_cutoff", "double_sided", "projection"}) {
         CHECK_MESSAGE(text.find(std::string("\"") + key + "\"") == std::string::npos, key);
     }
@@ -130,6 +130,7 @@ TEST_CASE("質感 (版 5): 全部の項目を書いて読み戻せる。既定�
     w.film_thickness = 550.0f;
     w.emission = {1.0f, 0.5f, 0.0f};
     w.emission_strength = 3.0f;
+    w.emission_edge = 0.6f;
     w.alpha_mode = AlphaMode::Mask;
     w.alpha_cutoff = 0.3f;
     w.double_sided = true;
@@ -153,6 +154,8 @@ TEST_CASE("質感 (版 5): 全部の項目を書いて読み戻せる。既定�
     CHECK(b.refraction == doctest::Approx(0.5f));
     CHECK(b.dispersion == doctest::Approx(0.03f));
     CHECK(b.thickness == doctest::Approx(12.0f));
+    CHECK(b.emission_edge == doctest::Approx(0.6f));
+    CHECK(resolve_material(b).emission_edge == doctest::Approx(0.6f));
     CHECK(b.see_through == doctest::Approx(0.4f));
     CHECK(b.iridescence == doctest::Approx(0.7f));
     CHECK(b.film_thickness == doctest::Approx(550.0f));
@@ -193,10 +196,10 @@ TEST_CASE("質感 (版 5): プリセットの質感は全部の値を持ち、�
         a.projection = UvProjection::Planar;
         apply_preset_values(a, p);
         CHECK(a.preset == p);
-        CHECK(a.opacity == 1.0f);  // プリセットに無い項目は既定値に戻す
+        CHECK(a.opacity == text3d::preset_material(p).opacity);  // プリセットに無い項目は既定値に戻す
         CHECK_FALSE(a.double_sided);
         // 投影は形に合わせて選ぶものなので残す (画像のあるプリセットは三面投影にする。M1-8)
-        CHECK(a.projection == (has_textures(a) ? UvProjection::Box : UvProjection::Planar));
+        CHECK(a.projection == (has_textures(a) ? (p == text3d::MaterialPreset::Hologram ? UvProjection::Planar : UvProjection::Box) : UvProjection::Planar));
         check_same(resolve_material(a), text3d::preset_material(p));
     }
 }
@@ -206,7 +209,7 @@ TEST_CASE("質感 (版 5): 新しい項目にキーを打てる") {
     const std::string id = add_material(s, "ガラス");
     const std::vector<std::string> props = list_properties(s);
     for (const char* name : {"base_color", "opacity", "metallic", "roughness", "specular", "ior", "transmission", "refraction",
-                             "dispersion", "thickness", "see_through", "emission", "emission_strength", "normal_scale", "occlusion"}) {
+                             "dispersion", "thickness", "see_through", "emission", "emission_strength", "emission_edge", "normal_scale", "occlusion"}) {
         const std::string target = id + "." + name;
         CHECK_MESSAGE(std::find(props.begin(), props.end(), target) != props.end(), target);
         CHECK_MESSAGE(property_info(s, target).dims == (std::string(name) == "base_color" || std::string(name) == "emission" ? 3 : 1),

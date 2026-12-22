@@ -21,10 +21,12 @@ constexpr std::array kListed = {
     // 透明
     MaterialPreset::Glass, MaterialPreset::Crystal, MaterialPreset::Diamond,
     // 光る物
-    MaterialPreset::Emissive};
+    MaterialPreset::Emissive, MaterialPreset::Hologram};
 
 // 発光の強さ (発光色 × 強さ = preset_material の発光。色は 1 までに収め、明るさは強さで変えられるように)
-constexpr float kEmissiveStrength = 4.0f;
+float emission_strength_of(MaterialPreset p) {
+    return p == MaterialPreset::Emissive || p == MaterialPreset::Hologram ? 4.0f : 1.0f;
+}
 
 void set_builtin_images(Material& m, BuiltinImage color, BuiltinImage roughness, BuiltinImage normal) {
     const auto put = [&m](TextureKind kind, BuiltinImage image) {
@@ -74,6 +76,7 @@ std::string_view preset_label(MaterialPreset preset) {
         case MaterialPreset::Wood: return "木目";
         case MaterialPreset::Concrete: return "コンクリート";
         case MaterialPreset::Emissive: return "発光";
+        case MaterialPreset::Hologram: return "ホログラム";
         case MaterialPreset::Count: break;
     }
     return "プリセット";
@@ -97,8 +100,9 @@ void apply_preset_values(Material& m, MaterialPreset preset) {
     m.see_through = p.see_through;
     m.iridescence = p.iridescence;
     m.film_thickness = p.film_thickness;
-    m.emission_strength = preset == MaterialPreset::Emissive ? kEmissiveStrength : 1.0f;
+    m.emission_strength = emission_strength_of(preset);
     m.emission = p.emission * (1.0f / m.emission_strength);
+    m.emission_edge = p.emission_edge;
     m.alpha_mode = p.alpha_mode;
     m.alpha_cutoff = p.alpha_cutoff;
     m.double_sided = p.double_sided;
@@ -112,6 +116,11 @@ void apply_preset_values(Material& m, MaterialPreset preset) {
         set_builtin_images(m, BuiltinImage::WoodColor, BuiltinImage::WoodRoughness, BuiltinImage::WoodNormal);
     } else if (preset == MaterialPreset::Concrete) {
         set_builtin_images(m, BuiltinImage::ConcreteColor, BuiltinImage::ConcreteRoughness, BuiltinImage::ConcreteNormal);
+    } else if (preset == MaterialPreset::Hologram) {
+        // 走査線: 形の正面から 1 枚。横向きの線なので、奥行きの向きに伸びる側面でも線がつながる
+        m.texture(TextureKind::Opacity) = TextureSlot{};
+        m.texture(TextureKind::Opacity).file.path = text3d::builtin_image_path(BuiltinImage::Scanlines);
+        m.projection = UvProjection::Planar;
     }
 }
 

@@ -3683,7 +3683,7 @@ void property_label_parts(const Scene& s, const std::string& target, std::string
         // 質感 (版 5)
         {"specular", "スペキュラー"}, {"ior", "屈折率"}, {"transmission", "透過"}, {"refraction", "屈折"},
         {"dispersion", "分散"}, {"thickness", "厚み"}, {"see_through", "透けて見える割合"},
-        {"emission_strength", "発光の強さ"}, {"normal_scale", "法線の強さ"}, {"occlusion", "AO"},
+        {"emission_strength", "発光の強さ"}, {"emission_edge", "フレネル"}, {"normal_scale", "法線の強さ"}, {"occlusion", "AO"},
     };
     std::string what = name;
     for (const Name& n : kNames) {
@@ -5633,7 +5633,7 @@ void draw_material_inspector() {
             // プリセットの値にする (id・名前・キーはそのまま)
             const int current = m->preset ? static_cast<int>(*m->preset) : -1;
             const char* preview = m->preset ? preset_name(current) : "(独自)";
-            ui::prop_row("プリセット", "選ぶと全部の値をそのプリセットの値にします (名前・キー・選んだ画像はそのまま。木目・コンクリートは画像も入れます)");
+            ui::prop_row("プリセット", "選ぶと全部の値をそのプリセットの値にします (名前・キー・選んだ画像はそのまま。木目・コンクリート・ホログラムは画像も入れます)");
             if (ui::begin_combo("##preset", preview)) {
                 for (const SelectChoice& c : preset_choices()) {
                     if (ui::menu_item(c.label.c_str(), nullptr, c.value == current)) {
@@ -5689,6 +5689,8 @@ void draw_material_inspector() {
         material_rgb_row("発光色", "自分で光る色。黒なら光りません", &m->emission, def.emission, id + ".emission");
         num_key("発光の強さ", "発光色に掛ける倍率。1 を超えるとブルームでにじみます", &m->emission_strength,
                 {0.01f, 0.0f, 100.0f, "%.2f"}, def.emission_strength, id + ".emission_strength");
+        num_key("フレネル", "発光を、輪郭 (見る向きに対して傾いた面) ほど強くする割合。0% = どこも同じ、100% = 輪郭だけ", &m->emission_edge,
+                percent(0.5f, 0.0f, 100.0f), def.emission_edge, id + ".emission_edge");
     }
     if (ui::section("テクスチャ")) draw_texture_slots(*m);
     if (ui::section("その他")) {

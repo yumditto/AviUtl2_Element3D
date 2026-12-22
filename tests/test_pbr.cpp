@@ -378,3 +378,15 @@ TEST_CASE("M1-6 質感: 厚みは中を通る光を基本色に染める") {
     CHECK(transmission_terms(gold, n, v).coverage == 1.0f);
     CHECK(transmission_terms(gold, n, v).env_color.x == 0.0f);
 }
+
+TEST_CASE("フレネルの発光: 0 ならどこも同じ、1 なら輪郭だけが光る") {
+    PbrMaterial m;
+    m.emission = {1.0f, 2.0f, 3.0f};
+    for (const float c : {0.0f, 0.3f, 1.0f}) CHECK(edge_emission(m, c) == 1.0f);
+    m.emission_edge = 1.0f;
+    CHECK(edge_emission(m, 1.0f) == doctest::Approx(0.0f));
+    CHECK(edge_emission(m, 0.0f) == doctest::Approx(1.0f));
+    CHECK(edge_emission(m, 0.5f) == doctest::Approx(0.25f));
+    m.emission_edge = 0.5f;
+    CHECK(edge_emission(m, 1.0f) == doctest::Approx(0.5f));
+}
