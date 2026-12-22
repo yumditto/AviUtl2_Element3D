@@ -1,0 +1,29 @@
+#pragma once
+// 3Dシーン M1-5: 質感の画像と、その縮小版 (ミップ)
+//
+// 小さく写った画像がちらつかないように、縦横を半分ずつにした画像を 1×1 まで作っておく (GPU へは全部まとめて送る)。
+// GPU に作らせず (GenerateMips) core で作るのは、色の画像 (sRGB) をリニアで平均し、透明な画素の色が縁ににじまないようにし、
+// テストできるようにするため。
+#include <cstdint>
+#include <vector>
+
+#include "text3d/environment.hpp"
+
+namespace text3d {
+
+// 8 ビットの RGBA (乗算していないα、行優先、詰めて並べる)
+struct Rgba8Image {
+    int width = 0;
+    int height = 0;
+    std::vector<std::uint8_t> pixels;
+
+    bool empty() const { return pixels.empty(); }
+};
+
+// base を先頭に、1×1 までの縮小版 (大きさは D3D11 と同じ max(1, 前の大きさ / 2))。奇数の大きさは面積の重みで平均する。
+// color: 色の画像。RGB は sRGB からリニアに直し、αの重みを付けて平均する。false ならそのままの値の平均 (データ)
+std::vector<Rgba8Image> build_mips(Rgba8Image base, bool color);
+// HDR の画像 (リニア) の縮小版
+std::vector<EnvImage> build_mips(EnvImage base);
+
+}  // namespace text3d

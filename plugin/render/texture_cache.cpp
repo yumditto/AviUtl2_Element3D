@@ -1,0 +1,259 @@
+#include "texture_cache.hpp"
+
+#include <algorithm>
+#include <cstdint>
+#include <exception>
+#include <future>
+#include <list>
+
+#include "text3d/half.hpp"
+#include "text3d/parallel.hpp"
+
+namespace text3d::win {
+
+namespace {
+
+using Microsoft::WRL::ComPtr;
+using Clock = std::chrono::steady_clock;
+
+double seconds(Clock::duration d) { return std::chrono::duration<double>(d).count(); }
+
+// GPU へ送れる形にした画像 (大きい順の全部の段)
+struct DecodedLevel {
+    UINT width = 0, height = 0;
+    std::vector<std::uint8_t> bytes;
+};
+struct DecodedTexture {
+    std::vector<DecodedLevel> levels;
+    bool half = false;  // R16G16B16A16_FLOAT (.hdr)。false は 8 ビット
+    std::size_t bytes = 0;
+    std::wstring error;
+};
+using DecodedPtr = std::shared_ptr<const DecodedTexture>;
+
+DecodedPtr decode(const std::wstring& path, bool color) {
+    auto out = std::make_shared<DecodedTexture>();
+    try {
+        if (is_hdr_file(path)) {
+            EnvImage img;
+            if (!read_hdr_image(path, img, out->error)) return out;
+            if (img.width > static_cast<int>(kMaxImageSize) || img.height > static_cast<int>(kMaxImageSize)) {
+                out->error = L"画像が大きすぎます (縦横 16384 まで)";
+                return out;
+            }
+            out->half = true;
+            for (const EnvImage& m : build_mips(std::move(img))) {
+                DecodedLevel lv{static_cast<UINT>(m.width), static_cast<UINT>(m.height), {}};
+                lv.bytes.resize(m.texels.size() * 8);
+                auto* p = reinterpret_cast<std::uint16_t*>(lv.bytes.data());
+                for (const Vec3& t : m.texels) {
+                    // 半精度の範囲を超える明るさは一番大きな値に (無限大にしない)
+                    *p++ = float_to_half(std::min(t.x, 65504.0f));
+                    *p++ = float_to_half(std::min(t.y, 65504.0f));
+                    *p++ = float_to_half(std::min(t.z, 65504.0f));
+                    *p++ = float_to_half(1.0f);
+                }
+                out->levels.push_back(std::move(lv));
+            }
+        } else {
+            Rgba8Image img;
+            if (!read_wic_image(path, img, out->error)) return out;
+            for (Rgba8Image& m : build_mips(std::move(img), color)) {
+                out->levels.push_back({static_cast<UINT>(m.width), static_cast<UINT>(m.height), std::move(m.pixels)});
+            }
+        }
+    } catch (const std::exception&) {
+        out->levels.clear();
+        out->error = L"メモリが足りません";
+        return out;
+    }
+    if (out->levels.empty()) out->error = L"画像が空です";
+    for (const DecodedLevel& lv : out->levels) out->bytes += lv.bytes.size();
+    return out;
+}
+
+// 読んだ画素の作り置き (プロセスで 1 つ)。エディタと本体が続けて使うので、GPU へ送った後も少しの間持つ
+struct CpuEntry {
+    FileStamp stamp;
+    bool color = true;
+    std::shared_future<DecodedPtr> decoded;
+    Clock::time_point used;
+};
+std::mutex g_cpu_mutex;
+std::list<CpuEntry> g_cpu;  // 前ほど最近使った
+
+bool ready(const CpuEntry& e) { return e.decoded.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }
+
+// 読む (作り置きがあればそれ。ほかのスレッドが読んでいる途中なら待つ)。decoded: 今回読んだ数
+std::vector<DecodedPtr> decode_all(const std::vector<std::pair<FileStamp, bool>>& files, int& decoded) {
+    std::vector<std::shared_future<DecodedPtr>> futures(files.size());
+    std::vector<std::promise<DecodedPtr>> promises(files.size());
+    std::vector<std::size_t> mine;
+    {
+        const std::lock_guard lock(g_cpu_mutex);
+        const auto now = Clock::now();
+        for (std::size_t i = 0; i < files.size(); ++i) {
+            const auto it = std::find_if(g_cpu.begin(), g_cpu.end(), [&](const CpuEntry& e) {
+                return e.color == files[i].second && e.stamp == files[i].first;
+            });
+            if (it != g_cpu.end()) {
+                it->used = now;
+                futures[i] = it->decoded;
+                g_cpu.splice(g_cpu.begin(), g_cpu, it);
+                continue;
+            }
+            futures[i] = promises[i].get_future().share();
+            g_cpu.push_front({files[i].first, files[i].second, futures[i], now});
+            mine.push_back(i);
+        }
+    }
+    parallel_for(mine.size(), [&](std::size_t k) {
+        const std::size_t i = mine[k];
+        promises[i].set_value(decode(files[i].first.path, files[i].second));
+    });
+    decoded += static_cast<int>(mine.size());
+    std::vector<DecodedPtr> out;
+    out.reserve(files.size());
+    for (const auto& f : futures) out.push_back(f.get());
+    return out;
+}
+
+void trim_cpu(Clock::time_point now) {
+    const std::lock_guard lock(g_cpu_mutex);
+    std::size_t total = 0;
+    for (auto it = g_cpu.begin(); it != g_cpu.end();) {
+        if (!ready(*it)) {
+            ++it;
+            continue;
+        }
+        total += it->decoded.get()->bytes;
+        if (total > kTextureCpuLimit || seconds(now - it->used) > kTextureKeepSeconds) {
+            total -= it->decoded.get()->bytes;
+            it = g_cpu.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+bool upload(ID3D11Device* device, const DecodedTexture& d, bool color, TextureResult& out) {
+    std::vector<D3D11_SUBRESOURCE_DATA> init(d.levels.size());
+    const UINT pixel = d.half ? 8u : 4u;
+    for (std::size_t i = 0; i < init.size(); ++i) {
+        init[i].pSysMem = d.levels[i].bytes.data();
+        init[i].SysMemPitch = d.levels[i].width * pixel;
+    }
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = d.levels.front().width;
+    td.Height = d.levels.front().height;
+    td.MipLevels = static_cast<UINT>(d.levels.size());
+    td.ArraySize = 1;
+    td.Format = d.half ? DXGI_FORMAT_R16G16B16A16_FLOAT : color ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> tex;
+    HRESULT hr = device->CreateTexture2D(&td, init.data(), &tex);
+    if (SUCCEEDED(hr)) hr = device->CreateShaderResourceView(tex.Get(), nullptr, &out.srv);
+    if (FAILED(hr)) {
+        out.srv.Reset();
+        out.error = L"GPU へ画像を送れません (メモリ不足など)";
+        return false;
+    }
+    return true;
+}
+
+std::mutex g_registry_mutex;
+std::map<ID3D11Device*, std::weak_ptr<TextureCache>> g_registry;
+
+}  // namespace
+
+std::shared_ptr<TextureCache> TextureCache::for_device(ID3D11Device* device) {
+    const std::lock_guard lock(g_registry_mutex);
+    std::erase_if(g_registry, [](const auto& kv) { return kv.second.expired(); });
+    // 作り置きはデバイスを放さないので、生きている間に同じアドレスの別のデバイスはできない
+    if (const auto it = g_registry.find(device); it != g_registry.end()) {
+        if (auto cache = it->second.lock()) return cache;
+    }
+    auto cache = std::make_shared<TextureCache>(device);
+    g_registry[device] = cache;
+    return cache;
+}
+
+const TextureCache::Checked& TextureCache::check(const std::wstring& path, Clock::time_point now) {
+    const auto [it, inserted] = checked_.try_emplace(path);
+    Checked& c = it->second;
+    if (inserted || seconds(now - c.at) > 1.0) {
+        c.exists = !path.empty() && stamp_of(path, c.stamp);
+        c.at = now;
+    }
+    return c;
+}
+
+std::vector<TextureResult> TextureCache::get(std::span<const TextureRequest> requests, TextureStats& stats) {
+    const std::lock_guard lock(mutex_);
+    const auto now = Clock::now();
+    std::vector<TextureResult> out(requests.size());
+    std::vector<Entry*> found(requests.size(), nullptr);
+    std::vector<std::pair<FileStamp, bool>> missing;
+    std::vector<Entry*> missing_entries;
+    for (std::size_t i = 0; i < requests.size(); ++i) {
+        const Checked* file = nullptr;
+        for (const std::wstring& path : requests[i].paths) {
+            const Checked& c = check(path, now);
+            if (c.exists) {
+                file = &c;
+                break;
+            }
+        }
+        if (!file) {
+            out[i].error = L"ファイルが見つかりません";
+            continue;
+        }
+        Entry& e = entries_[{file->stamp.path, requests[i].color}];  // map なので、足しても場所は変わらない
+        e.used = now;
+        found[i] = &e;
+        if (e.stamp == file->stamp) continue;  // 読んである (読めなかったことも覚えている)
+        e = Entry{file->stamp, {}, 0, now};
+        missing.emplace_back(file->stamp, requests[i].color);
+        missing_entries.push_back(&e);
+    }
+    if (!missing.empty()) {
+        const std::vector<DecodedPtr> decoded = decode_all(missing, stats.decoded);
+        for (std::size_t k = 0; k < missing.size(); ++k) {
+            Entry& e = *missing_entries[k];
+            if (!decoded[k]->error.empty()) {
+                e.result.error = decoded[k]->error;
+            } else if (upload(device_.Get(), *decoded[k], missing[k].second, e.result)) {
+                e.bytes = decoded[k]->bytes;
+                ++stats.uploaded;
+            }
+        }
+        stats.load_ms += std::chrono::duration<double, std::milli>(Clock::now() - now).count();
+    }
+    for (std::size_t i = 0; i < requests.size(); ++i) {
+        if (found[i]) out[i] = found[i]->result;
+    }
+    trim(now);
+    return out;
+}
+
+void TextureCache::trim(Clock::time_point now) {
+    std::erase_if(entries_, [&](const auto& kv) { return seconds(now - kv.second.used) > kTextureKeepSeconds; });
+    std::erase_if(checked_, [&](const auto& kv) { return seconds(now - kv.second.at) > kTextureKeepSeconds; });
+    std::size_t total = 0;
+    for (const auto& [key, e] : entries_) total += e.bytes;
+    while (total > kTextureGpuLimit) {
+        auto oldest = entries_.end();
+        for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+            if (it->second.used == now || it->second.bytes == 0) continue;  // 今のフレームで使っている
+            if (oldest == entries_.end() || it->second.used < oldest->second.used) oldest = it;
+        }
+        if (oldest == entries_.end()) break;
+        total -= oldest->second.bytes;
+        entries_.erase(oldest);
+    }
+    trim_cpu(now);
+}
+
+}  // namespace text3d::win

@@ -41,6 +41,10 @@ struct PbrMaterial {
     float alpha_cutoff = 0.5f;  // 切り抜きのしきい値
     bool double_sided = false;  // 両面 (裏面カリングなし。裏から見た面は法線を返して照らす)
     UvProjection projection = UvProjection::Uv;  // 画像の貼り方 (M1-4)
+    // ---- テクスチャ (M1-5。式は texture_map.hpp) ----
+    float occlusion = 1.0f;      // 周りの光 (環境の映り込みと拡散・環境光) が届く割合。AO の画像で画素ごとに変わる
+    std::uint32_t textures = 0;  // 画像の組の番号 (0 = なし。FrameParams::textures の番号 + 1)
+    bool alpha_image = false;    // 不透明度が画素ごとに変わる (基本色・不透明度の画像がある切り抜き・半透明)
 };
 
 // 薄膜干渉の反射の色 (cos_i = 法線と視線の cos)。膜 (屈折率 kFilmIor) の表と、下の面 (振幅反射率 kFilmBaseAmplitude) で
@@ -59,7 +63,8 @@ Vec3 specular_f0(const PbrMaterial& m);
 float dielectric_f0(float ior);
 // 質感の非金属の F0 = dielectric_f0(ior) × specular (1 まで)
 float dielectric_specular_f0(const PbrMaterial& m);
-// 透明の扱いで決まる出力のαの倍率 (不透明 1、切り抜き 0 か 1、半透明 opacity)。shade_surface・surface_coverage が掛ける
+// 透明の扱いで決まる出力のαの倍率 (不透明 1、切り抜き 0 か 1、半透明 opacity)。shade_surface・surface_coverage が掛ける。
+// 画像の不透明度は掛け算なので、画像を読む前のこの値が 0 ならどの画素も見えない
 float material_alpha(const PbrMaterial& m);
 // 後ろが透けて見える質感 (クリスタルなどの透けて見える割合、または半透明で opacity < 1)。不透明なものの後に奥から描く
 bool is_translucent(const PbrMaterial& m);

@@ -1,5 +1,6 @@
 #include "scenes.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <span>
@@ -1040,6 +1041,143 @@ TestScene helix() {
     return make("helix", "螺旋: バネ (4 周)・細くなる螺旋 (2.5 周・端を丸める)・奥へ流れる S 字", frame_of(s, 0.0, nullptr));
 }
 
+// 25. 質感の画像 (M1-5)。画像は assets/tex_*.png・.hdr (tex_color は左上に F、向きが分かる)
+//     上 = 基本色 (箱)・法線マップ (球。左は OpenGL 式、右は同じ画像を DirectX 式として読む = へこんで見える)・
+//          金属感・粗さ・AO のまとめ画像 (球)・三面投影で拡大率と回転 (箱)・無いファイル (画像なしの赤い箱)
+//     下 = 切り抜き (両面の箱。穴から内側が見え、影にも穴があく)・不透明度 (板。右ほど濃い) の奥に金の球・
+//          HDR の発光 (球)・鏡の繰り返しと前面だけの画像 (星)・フェード途中の文字 (前面だけ画像、側面は銀)
+//     床は繰り返しの多い画像 (遠くは縮小版でぼける)
+TestScene materials_textures() {
+    Scene s = make_default_stage(base_settings());
+    const auto mat = [&s](const Object& o) -> Material& {
+        for (Material& m : s.materials) {
+            if (m.id == o.materials.front) return m;
+        }
+        throw std::runtime_error("見た目のテスト: 質感が無い: " + o.materials.front);
+    };
+    const auto put = [](Material& m, TextureKind kind, const char* file) -> TextureSlot& {
+        TextureSlot& t = m.texture(kind);
+        t.file.path = file;
+        return t;
+    };
+    const auto add = [&](BasicShapeKind kind, Vec3 position, MaterialPreset preset, float size) -> Object& {
+        Object& o = shape(s, kind, position, preset);
+        o.shape.size = {size, size, size};
+        if (kind != BasicShapeKind::Sphere) o.transform.rotation = {-22.0f, 28.0f, 0.0f};
+        return o;
+    };
+    // 上の段
+    put(mat(add(BasicShapeKind::Box, {-500.0f, -190.0f, 0.0f}, MaterialPreset::WhitePlastic, 140.0f)), TextureKind::BaseColor,
+        "tex_color.png");
+    for (const bool directx : {false, true}) {
+        Material& m = mat(add(BasicShapeKind::Sphere, {directx ? -110.0f : -300.0f, -190.0f, 0.0f}, MaterialPreset::Silver, 160.0f));
+        m.roughness = 0.35f;
+        TextureSlot& t = put(m, TextureKind::Normal, "tex_normal.png");
+        t.scale_x = 3.0f;
+        t.scale_y = 1.5f;
+        t.invert = directx;
+    }
+    {
+        Material& m = mat(add(BasicShapeKind::Sphere, {90.0f, -190.0f, 0.0f}, MaterialPreset::Gold, 160.0f));
+        m.metallic = 1.0f;
+        m.roughness = 1.0f;
+        for (const TextureKind k : {TextureKind::MetallicRoughness, TextureKind::Occlusion}) {
+            TextureSlot& t = put(m, k, "tex_orm.png");
+            t.scale_x = 2.0f;
+        }
+    }
+    {
+        Material& m = mat(add(BasicShapeKind::Box, {290.0f, -190.0f, 0.0f}, MaterialPreset::WhitePlastic, 140.0f));
+        m.projection = UvProjection::Box;
+        TextureSlot& t = put(m, TextureKind::BaseColor, "tex_color.png");
+        t.scale_x = t.scale_y = 1.6f;
+        t.rotation = 30.0f;
+        t.offset_x = 0.1f;
+        t.wrap = TextureWrap::Clamp;
+        t.strength = 0.8f;
+    }
+    put(mat(add(BasicShapeKind::Box, {490.0f, -190.0f, 0.0f}, MaterialPreset::RedMetal, 130.0f)), TextureKind::BaseColor,
+        "missing.png");
+    // 下の段
+    {
+        Material& m = mat(add(BasicShapeKind::Box, {-500.0f, 110.0f, 0.0f}, MaterialPreset::WhitePlastic, 160.0f));
+        m.alpha_mode = AlphaMode::Mask;
+        m.double_sided = true;
+        put(m, TextureKind::BaseColor, "tex_cutout.png");
+    }
+    add(BasicShapeKind::Sphere, {-250.0f, 110.0f, 160.0f}, MaterialPreset::Gold, 130.0f);
+    {
+        Object& pane = add(BasicShapeKind::Plane, {-250.0f, 110.0f, -40.0f}, MaterialPreset::WhitePlastic, 190.0f);
+        pane.transform.rotation = {0.0f, 15.0f, 0.0f};
+        Material& m = mat(pane);
+        m.base_color = {0.1f, 0.35f, 0.9f};
+        m.alpha_mode = AlphaMode::Blend;
+        put(m, TextureKind::Opacity, "tex_fade.png");
+    }
+    {
+        Material& m = mat(add(BasicShapeKind::Sphere, {-30.0f, 110.0f, 0.0f}, MaterialPreset::BlackPlastic, 150.0f));
+        m.emission = {1.0f, 1.0f, 1.0f};
+        m.emission_strength = 0.5f;
+        put(m, TextureKind::Emission, "tex_glow.hdr").scale_x = 2.0f;
+    }
+    {
+        Object& star = object(s, add_extrude(s, ProfileKind::Star));
+        star.transform.position = {180.0f, 110.0f, 0.0f};
+        star.transform.rotation = {-15.0f, 25.0f, 0.0f};
+        star.extrude.size = {200.0f, 200.0f, 50.0f};
+        set_slot_material(s, star, kSlotFront, MaterialPreset::WhitePlastic, {1.0f, 1.0f, 1.0f});
+        set_slot_material(s, star, kSlotSide, MaterialPreset::Copper, {1.0f, 1.0f, 1.0f});
+        TextureSlot& t = put(mat(star), TextureKind::BaseColor, "tex_color.png");
+        t.scale_x = t.scale_y = 2.0f;
+        t.wrap = TextureWrap::Mirror;
+    }
+    // 床 (影を受ける)
+    {
+        Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 230.0f, 300.0f}, MaterialPreset::WhitePlastic);
+        floor.shape.size = {2600.0f, 1400.0f, 0.0f};
+        floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+        Material& m = mat(floor);
+        m.base_color = {0.25f, 0.25f, 0.25f};
+        TextureSlot& t = put(m, TextureKind::BaseColor, "tex_color.png");
+        t.scale_x = 13.0f;
+        t.scale_y = 7.0f;
+        t.strength = 0.6f;
+    }
+    light(s, LightType::Directional, {-300.0f, -800.0f, -500.0f}, {0.0f, 150.0f, 100.0f});
+    light(s, LightType::Ambient, {0.0f, -400.0f, 0.0f}, {}).light.intensity = 0.3f;
+    set_camera(s, {0.0f, -250.0f, -1150.0f}, {0.0f, 0.0f, 0.0f});
+    // 文字: 0.5 秒目は 2 文字目がフェードの途中 (半透明の文字も面ごとに画像を読む)
+    add_dialog_text(s);
+    TextAnimator type = make_text_animator(TextAnimKind::Typewriter, "textanim1");
+    type.start = 0.0f;
+    type.type_speed = 3.0f;
+    type.type_fade = 0.4f;
+    s.text_animators.push_back(type);
+    TextLook look = text_look("AB");
+    look.text.size = 190.0f;
+    look.text.depth = 40.0f;
+    look.bevel.width = 5.0f;
+    look.bevel.depth = 5.0f;
+    look.face_material = MaterialPreset::Silver;
+    look.transform.position = {440.0f, 110.0f, 0.0f};
+    look.transform.rotation = {0.0f, 25.0f, 0.0f};
+    Scene shown = frame_of(s, 0.5, &look);
+    // ダイアログの文字へ画像を付ける操作はまだ無い (M1-10) ので、描く瞬間のシーンで前面の質感を差し替える
+    Material face = make_preset_material("tex_face", MaterialPreset::WhitePlastic, 1.0f, {1.0f, 1.0f, 1.0f});
+    put(face, TextureKind::BaseColor, "tex_color.png");
+    shown.materials.push_back(face);
+    Object& text = object(shown, kTextObjectId);
+    text.materials.bevel = text.materials.side = text.materials.front;
+    text.materials.front = face.id;
+    // フェード中の文字は一覧の順に描くので、床が透けて見えるように一覧の最後へ移す
+    const auto at = std::find_if(shown.objects.begin(), shown.objects.end(), [](const Object& o) { return o.id == kTextObjectId; });
+    std::rotate(at, at + 1, shown.objects.end());
+    return make("materials_textures",
+                "質感の画像: 基本色・法線 (OpenGL / DirectX)・金属感 / 粗さ / AO・三面投影・切り抜きと影・不透明度・HDR の発光・"
+                "鏡の繰り返し・フェード中の文字・無いファイル",
+                std::move(shown));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -1068,6 +1206,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(uv_checker());
     v.push_back(uv_projection(assets_dir));
     v.push_back(helix());
+    v.push_back(materials_textures());
     return v;
 }
 

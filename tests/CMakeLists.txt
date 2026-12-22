@@ -32,6 +32,7 @@ add_executable(text3d_core_tests
   test_text_glow.cpp
   test_text_mesh.cpp
   test_uv_projection.cpp
+  test_texture_map.cpp
 )
 target_link_libraries(text3d_core_tests PRIVATE text3d::core text3d_doctest)
 scene3d_configure_target(text3d_core_tests)
@@ -51,6 +52,7 @@ add_executable(scene3d_core_tests
   scene3d/test_object_edit.cpp
   scene3d/test_material_edit.cpp
   scene3d/test_material_panel.cpp
+  scene3d/test_material_textures.cpp
   scene3d/test_object_cut.cpp
   scene3d/test_kerning.cpp
   scene3d/test_profile.cpp

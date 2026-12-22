@@ -71,4 +71,5 @@
 | extrude.hpp | 塊の質感の番号 `ExtrudedGlyph::material` を足した (M1-2。読み込んだモデルの質感ごとの範囲。既定は番号なし) |
 | mesh.hpp・extrude.hpp・extrude.cpp・text_mesh.hpp・text_mesh.cpp・scene.hlsl・d3d_renderer | 頂点に UV (`MeshVertex::uv`。M1-4)。`append_side_walls`・ベベルの帯が途中の値を入れ、`finish_extrude_uvs` が形全体の大きさで最後の値に直す。位置・法線・三角形の並びは同じ |
 | uv_projection.hpp・uv_projection.cpp (新規)・pbr.hpp・text_mesh.hpp・scene.hlsl・d3d_renderer | 画像の貼り方 (`UvProjection`。M1-4)。`PbrMaterial::projection` の既定は UV なので 3Dtext と同じ |
+| texture_map・image_mips・texture_maps.hlsl・texture_cache・image_file (新規)・pbr.hpp・pbr.cpp・lighting.cpp・material_draw・scene.hlsl・shadow.hlsl・d3d_renderer・env_loader | 質感の画像 (M1-5)。`PbrMaterial::textures` (画像の組の番号。0 = なし)・`occlusion`・`alpha_image` を足した。scene.hlsl は `TEXTURES` を定義した版だけが画像を読む (しない版は前と同じ)。画像ファイルを読む部品は env_loader から image_file へ移した (環境マップの動きは同じ) |
 | lighting.hpp・lighting.cpp・scene.hlsl・d3d_renderer | 複数ライト (S4-5)。`LightingParams::lights` (DirectLight: 拡散・ハイライトの向き・光・ハイライトの補正) と `ambient` を足した。GPU はキーライトの代わりにライトの配列 (`FrameParams::lights`、最大 8) と環境光。ライト 1 つの計算は core `scene3d::sample_light` を scene.hlsl に写したもの |

@@ -365,6 +365,9 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
 
         if (!model_error.empty()) log_once(inst, L"[scene3d] モデルを読めません (代わりの箱で描きます): " + model_error, true);
         if (!report.env_error.empty()) log_once(inst, L"[scene3d] 環境の画像を読めません (スタジオで描きます): " + report.env_error, true);
+        if (!report.texture_errors.empty()) {
+            log_once(inst, L"[scene3d] 質感の画像を読めません (その画像なしで描きます): " + report.texture_error_text(scene), true);
+        }
         if (!ok) {
             log_once(inst, L"[scene3d] 描画に失敗: " + report.render.error, true);
         } else if (log_item.value) {
@@ -378,6 +381,10 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
             if (report.anims_built > 0) line += format(L" 文字アニメ=%.1fms", report.anim_ms);
             if (parse_ms >= 0.0) line += format(L" シーンデータ=%.1fms", parse_ms);
             if (report.render.gpu_ms >= 0.0) line += format(L" GPU=%.2fms", report.render.gpu_ms);
+            if (report.render.textures > 0) line += format(L" 画像=%d", report.render.textures);
+            if (report.render.texture_stats.load_ms > 0.0) {
+                line += format(L" (読み込み%d %.1fms)", report.render.texture_stats.decoded, report.render.texture_stats.load_ms);
+            }
             if (report.shadow_lights > 0) {
                 line += format(L" 影=ライト%d (%d枚 %zu三角形)", report.shadow_lights, report.render.shadow_slices,
                                report.render.shadow_triangles);

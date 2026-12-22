@@ -36,6 +36,14 @@ struct SceneRenderInput {
 struct SceneRenderReport {
     text3d::win::RenderReport render;
     std::wstring env_error;  // 環境の画像を読めなかった理由 (スタジオで描いた)
+    // 質感の画像 (M1-5) のうち読めなかったもの (その画像なしで描いた)。質感の id・スロット・理由
+    struct TextureError {
+        std::string material;
+        TextureKind kind = TextureKind::BaseColor;
+        std::wstring reason;
+    };
+    std::vector<TextureError> texture_errors;
+    std::wstring texture_error_text(const Scene& scene) const;  // ログ用の 1 行 (無ければ空)
     int objects = 0;
     int meshes_converted = 0;   // 形を GPU の頂点に直した数 (作り置きに無かった)
     double convert_ms = 0.0;    // その時間 (頂点バッファの作成は render.* に含まれる)

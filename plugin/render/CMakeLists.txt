@@ -4,7 +4,7 @@
 # シェーダ (.hlsl) は実行時に D3DCompile でコンパイルする。
 # ソースを C++ の文字列として埋め込むヘッダを構成時に作る (.hlsl を変えたら再構成される)。
 # 文法は CI の Windows ジョブで fxc にかけて確かめる (.github/workflows/ci.yml)
-set(_shaders scene post bloom ao dof shadow)
+set(_shaders scene post bloom ao dof shadow texture_maps)  # texture_maps は scene・shadow が #include する
 set(_shader_header ${CMAKE_CURRENT_BINARY_DIR}/generated/render_shaders.hpp)
 set(_content "#pragma once\n// 自動生成 (plugin/render/CMakeLists.txt)。編集しないこと\nnamespace text3d::win::shaders {\n")
 foreach(_name IN LISTS _shaders)
@@ -38,6 +38,8 @@ add_library(scene3d_render STATIC
   d3d_renderer.cpp
   dwrite_glyph_source.cpp
   env_loader.cpp
+  image_file.cpp
+  texture_cache.cpp
 )
 target_include_directories(scene3d_render
   PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}

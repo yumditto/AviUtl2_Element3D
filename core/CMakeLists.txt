@@ -33,6 +33,8 @@ add_library(text3d_core STATIC
   src/text_glow.cpp
   src/text_mesh.cpp
   src/uv_projection.cpp
+  src/texture_map.cpp
+  src/image_mips.cpp
 )
 add_library(text3d::core ALIAS text3d_core)
 target_include_directories(text3d_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)

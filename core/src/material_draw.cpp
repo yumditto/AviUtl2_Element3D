@@ -12,9 +12,11 @@ SegmentState draw_state(const PbrMaterial& m) {
     const float a = material_alpha(m);
     if (a <= 0.0f) {
         s.pass = DrawPass::Hidden;
-    } else if (m.alpha_mode == AlphaMode::Blend && a < 1.0f) {
+    } else if (m.alpha_mode == AlphaMode::Blend && (a < 1.0f || m.alpha_image)) {
         s.pass = DrawPass::Blend;
     }
+    s.textures = m.textures;
+    s.clip = m.textures != 0 && m.alpha_image && m.alpha_mode != AlphaMode::Opaque;
     return s;
 }
 

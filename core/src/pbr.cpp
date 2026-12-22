@@ -42,7 +42,7 @@ float material_alpha(const PbrMaterial& m) {
 
 bool is_translucent(const PbrMaterial& m) {
     if (m.transmission > 0.0f && m.see_through > 0.0f && m.metallic < 1.0f) return true;
-    return m.alpha_mode == AlphaMode::Blend && material_alpha(m) < 1.0f;
+    return m.alpha_mode == AlphaMode::Blend && (material_alpha(m) < 1.0f || m.alpha_image);
 }
 
 Vec3 thin_film_reflectance(float cos_i, float thickness_nm, Vec3 base_f0) {

@@ -27,6 +27,10 @@ enum class DrawPass : std::uint8_t { Hidden, Opaque, Blend };
 struct SegmentState {
     DrawPass pass = DrawPass::Opaque;
     bool cull = true;  // 裏面カリング (両面の質感は false)
+    // テクスチャ (M1-5): 画像の組 (PbrMaterial::textures) が違えば別に描く。
+    // clip: 不透明度が画素ごとに変わるので、影も画像で切り抜く
+    bool clip = false;
+    std::uint32_t textures = 0;
     bool operator==(const SegmentState&) const = default;
 };
 SegmentState draw_state(const PbrMaterial& m);

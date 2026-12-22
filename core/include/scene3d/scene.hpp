@@ -28,6 +28,7 @@
 #include "text3d/text_animator.hpp"
 #include "text3d/text_glow.hpp"
 #include "text3d/pbr.hpp"
+#include "text3d/texture_map.hpp"
 #include "scene3d/basic_shape.hpp"
 #include "scene3d/asset_path.hpp"
 #include "scene3d/profile.hpp"
@@ -77,8 +78,34 @@ inline constexpr int kAlphaModeCount = 3;
 // 画像の貼り方 (M1-4)。UV / 平面 / 三面投影
 using UvProjection = text3d::UvProjection;
 
+// テクスチャ (M1-5)。種類 (スロット)・貼り方・式は text3d/texture_map.hpp
+using TextureKind = text3d::TextureKind;
+using TextureWrap = text3d::TextureWrap;
+inline constexpr int kTextureKindCount = text3d::kTextureKindCount;
+
+// スロットの名前 (シーンデータの materials[].textures のキー、キーフレームの "<質感 id>.tex.<名前>.offset")
+std::string_view texture_key(TextureKind kind);
+// 画面・ログに出す名前 (基本色・法線 など)
+std::string_view texture_label(TextureKind kind);
+
+// 質感の画像 1 枚。画像の値は質感の値に掛ける (法線は面の向きを傾ける)
+struct TextureSlot {
+    AssetPath file;       // 画像 (プロジェクトファイルからの相対)。空ならなし
+    bool enabled = true;  // 有効 (false なら画像を外さずに止める)
+    // 強さ (0 = 効かない、1 = 画像どおり)。法線は Material::normal_scale、AO は Material::occlusion を使うので見ない
+    float strength = 1.0f;
+    // UV の拡大率 (2 なら 2 枚ずつ並ぶ)・ずらし (画像 1 枚 = 1、正で右・下へ)・回転 (度、正で時計回り)。TextureTransform と同じ
+    float scale_x = 1.0f, scale_y = 1.0f;
+    float offset_x = 0.0f, offset_y = 0.0f;
+    float rotation = 0.0f;
+    TextureWrap wrap = TextureWrap::Repeat;
+    int channel = 0;      // 読むチャンネル (0 R, 1 G, 2 B, 3 A)。金属感・粗さ・AO・不透明度
+    bool invert = false;  // 裏返す。法線 = 緑の向きが DirectX 式、粗さ = 光沢の画像
+    bool active() const { return enabled && !file.empty(); }
+    bool operator==(const TextureSlot&) const = default;
+};
+
 // 素材としての質感 (版 5。docs/m1-material-design.md 4.1)。値はすべてここに持つ (preset は作ったときのプリセットの表示用)。
-// 新しい項目は M1-1 ではデータだけで、描くのは M1-2 から (emission_strength は今も発光に掛ける)。テクスチャは M1-5
 struct Material {
     std::string id;
     std::string name;
@@ -91,8 +118,8 @@ struct Material {
     // PBR
     float specular = 1.0f;      // スペキュラー: 非金属の F0 の倍率 (KHR_materials_specular。1 = 屈折率どおり)
     float ior = 1.5f;           // 屈折率
-    float occlusion = 1.0f;     // AO の強さ (AO の画像があるとき。M1-5)
-    float normal_scale = 1.0f;  // 法線の強さ (法線マップがあるとき。M1-5)
+    float occlusion = 1.0f;     // AO の強さ (AO の画像があるとき)
+    float normal_scale = 1.0f;  // 法線の強さ (法線マップがあるとき)
     // 透過・屈折 (今のクリスタルの項目を残す)
     float transmission = 0.0f;  // 透過
     float refraction = 1.0f;    // 屈折の強さ (0 = 曲がらずまっすぐ透ける、1 = 屈折率どおり)
@@ -109,6 +136,9 @@ struct Material {
     float alpha_cutoff = 0.5f;  // 切り抜きのしきい値
     bool double_sided = false;  // 両面 (true = 裏面カリングなし)
     UvProjection projection = UvProjection::Uv;  // 投影 (画像の貼り方)。形に合わせて選ぶものなので、プリセットでは変えない
+    std::array<TextureSlot, kTextureKindCount> textures{};  // 画像 (TextureKind の順。M1-5)。プリセットでは変えない
+    TextureSlot& texture(TextureKind k) { return textures[static_cast<std::size_t>(k)]; }
+    const TextureSlot& texture(TextureKind k) const { return textures[static_cast<std::size_t>(k)]; }
 };
 
 // Shape = 基本図形 (S4-2、basic_shape.hpp)、Light = ライト (S4-5、light.hpp)、Model = 読み込んだモデル (S4-7、model.hpp)、
@@ -675,8 +705,12 @@ const Object* active_camera_object(const Scene& scene);
 Object* active_camera_object(Scene& scene);
 
 // 質感の描く値 (版 5: preset は見ず、持っている値を写す。今の描画が使う項目だけ。発光は発光の強さを掛ける)。
-// M1-2 から 不透明度・スペキュラー・屈折の強さ・透明の扱い・両面も写す (厚み・AO・法線の強さは M1-5/M1-6)
+// M1-2 から 不透明度・スペキュラー・屈折の強さ・透明の扱い・両面も写す (厚みは M1-6)。画像の組の番号 (textures) は frame.cpp が付ける
 text3d::PbrMaterial resolve_material(const Material& m);
+// 質感が使っている画像 (有効でファイルがあるもの) が 1 枚でもあるか
+bool has_textures(const Material& m);
+// 画像ごとの描く値 (M1-5。on = 使っている)。法線の強さは normal_scale、AO の強さは occlusion を写す
+text3d::TextureMaps resolve_texture_maps(const Material& m);
 // プリセットの全部の値を質感へ写す (id・名前はそのまま、preset = p)。版 4 以前の読み替えとプリセットの適用で使う
 void apply_preset_values(Material& m, text3d::MaterialPreset p);
 

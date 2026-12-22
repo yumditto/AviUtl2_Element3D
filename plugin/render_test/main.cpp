@@ -352,6 +352,19 @@ int run() {
                 break;
             }
             if (!report.env_error.empty()) r.note += "環境: " + narrow(report.env_error) + " ";
+            // 質感の画像 (M1-5)。わざと無いファイルにしたもの (missing.png) 以外の失敗を出す
+            for (const auto& e : report.texture_errors) {
+                const scene3d::Material* m = scene3d::find_material(t.scene, e.material);
+                if (pass_no == 0 && !(m && m->texture(e.kind).file.path == "missing.png")) {
+                    r.note += "画像: " + narrow(e.reason) + " ";
+                }
+            }
+            if (pass_no == 0 && report.render.textures > 0) {
+                char buf[96];
+                std::snprintf(buf, sizeof(buf), "画像 %d (読み込み %d、%.0f ms) ", report.render.textures,
+                              report.render.texture_stats.decoded, report.render.texture_stats.load_ms);
+                r.note += buf;
+            }
             std::string error;
             if (t.view_grid && !scene3d::render_test::overlay_view_grid(device.Get(), context.Get(), target.Get(), renderer,
                                                                         t.scene, error)) {
@@ -374,6 +387,32 @@ int run() {
             continue;
         }
         r.stable = identical(first, second);
+
+        // 質感の画像 (M1-5) の重さ: 同じシーンを画像あり / なしで描いた時間 (3 回の一番速いもの。WARP なので CPU の時間)
+        if (std::any_of(t.scene.materials.begin(), t.scene.materials.end(),
+                        [](const scene3d::Material& m) { return scene3d::has_textures(m); })) {
+            scene3d::Scene plain = t.scene;
+            for (scene3d::Material& m : plain.materials) m.textures = {};
+            double best[2] = {1e9, 1e9};
+            for (int k = 0; k < 6; ++k) {
+                in.scene = k % 2 == 0 ? &t.scene : &plain;
+                Image scratch;
+                std::string error;
+                scene3d::plugin::SceneRenderReport report;
+                const auto t0 = std::chrono::steady_clock::now();
+                if (!renderer.render(target.Get(), in, report) || !read_back(device.Get(), target.Get(), scratch, error)) break;
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                best[k % 2] = std::min(best[k % 2], ms);
+                if (k == 1) {  // 比べる用に、画像なしの絵も成果物に残す
+                    std::wstring ignored;
+                    scene3d::render_test::write_png((opt.out / (scene3d::plugin::from_utf8(t.name) + L".plain.png")).wstring(),
+                                                    scratch, ignored);
+                }
+            }
+            char buf[96];
+            std::snprintf(buf, sizeof(buf), "画像あり %.0f ms / なし %.0f ms ", best[0], best[1]);
+            r.note += buf;
+        }
 
         std::wstring werror;
         const fs::path actual_path = opt.out / (scene3d::plugin::from_utf8(t.name) + L".png");

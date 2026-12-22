@@ -92,6 +92,13 @@ jobs:
             }
           }
           Write-Host ("compile total: {0:N0} ms" -f $total)
+          # 質感の画像を読む版 (M1-5)
+          foreach ($e in @(@("scene", "psmain", "ps_5_0"), @("shadow", "vsshadowmask", "vs_5_0"), @("shadow", "psshadowmask", "ps_5_0"))) {
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            & $fxc.FullName /nologo /O3 /D TEXTURES=1 /E $e[1] /T $e[2] /Fo "$env:RUNNER_TEMP\$($e[0]).$($e[1]).tex.cso" "plugin/render/shaders/$($e[0]).hlsl"
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            Write-Host ("{0}.{1} (TEXTURES): {2:N0} ms" -f $e[0], $e[1], $sw.Elapsed.TotalMilliseconds)
+          }
           # AO・被写界深度は深度が MSAA のときの版も
           foreach ($e in @("psao", "psaoblur")) {
             & $fxc.FullName /nologo /O3 /D AO_MSAA=1 /E $e /T ps_5_0 /Fo "$env:RUNNER_TEMP\ao.$e.msaa.cso" "plugin/render/shaders/ao.hlsl"

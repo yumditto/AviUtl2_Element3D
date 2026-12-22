@@ -14,7 +14,10 @@ struct Deform {
 cbuffer ShadowPass : register(b0) {
     row_major float4x4 slice_world_view_proj;
     Deform deforms[4];  // 変形 (S6-5。scene.hlsl と同じ)
-    uint deform_count;   float deform_eps;  float2 deform_pad;
+    uint deform_count;   float deform_eps;
+    // 切り抜きの影 (M1-5): 平面・三面投影の範囲 (scene.hlsl と同じ)
+    float proj_inv_planar; float proj_inv_box;
+    float3 proj_center;  float pass_pad;
 };
 
 float3 deform_point(float3 p) {
@@ -53,3 +56,43 @@ float3 deform_point(float3 p) {
 float4 vsshadow(float3 pos : POSITION) : SV_Position {
     return mul(slice_world_view_proj, float4(deform_point(pos), 1.0));
 }
+
+// 切り抜き・半透明の画像がある質感の影 (M1-5): 画像の不透明度が足りない画素は影を落とさない
+#ifdef TEXTURES
+#include "texture_maps.hlsl"
+
+// 入力の並びは scene.hlsl の VSIn と同じにする (同じ InputLayout を使うため)
+struct MaskIn {
+    float3 pos  : POSITION;
+    float3 nrm  : NORMAL;
+    uint   face : FACEID;
+    float3 rest : RESTPOS;
+    float4 gbox : GLYPHBOX;
+    uint letter : LETTER;
+    float2 uv   : TEXCOORD;
+};
+struct MaskOut {
+    float4 pos  : SV_Position;
+    float3 rest : RESTPOS;
+    float2 uv   : TEXCOORD;
+};
+
+MaskOut vsshadowmask(MaskIn i) {
+    MaskOut o;
+    o.pos = mul(slice_world_view_proj, float4(deform_point(i.pos), 1.0));
+    o.rest = i.rest;
+    o.uv = i.uv;
+    return o;
+}
+
+void psshadowmask(MaskOut i) {
+    // 三面投影の軸は rest の画面の微分で決める。ライトの視点の行列はカメラと同じ左右の向き (look_at) なので、
+    // ライト側を向いた面では見た目と同じ軸になる
+    TexCoord tc = texture_coord(tex_projection, i.uv, i.rest - proj_center, proj_inv_planar, proj_inv_box);
+    float ta = 1.0;
+    [branch] if (tex_on(0u)) ta = lerp(1.0, TEX_SAMPLE(0, tc).a, tex_slots[0].strength);
+    ta = texture_opacity(tc, ta);
+    // 切り抜き = 見た目と同じしきい値、半透明 = 画像が半分より透ける所は影を落とさない
+    clip(tex_alpha_mode == 1u ? tex_opacity * ta - tex_cutoff : ta - 0.5);
+}
+#endif
