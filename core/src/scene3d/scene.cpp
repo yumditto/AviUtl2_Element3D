@@ -280,33 +280,6 @@ text3d::TextureMaps resolve_texture_maps(const Material& m) {
     return out;
 }
 
-void apply_preset_values(Material& m, text3d::MaterialPreset preset) {
-    const text3d::PbrMaterial p = text3d::preset_material(preset);
-    m.preset = preset;
-    m.base_color = p.base_color;
-    m.metallic = p.metallic;
-    m.roughness = p.roughness;
-    m.emission = p.emission;
-    m.transmission = p.transmission;
-    m.ior = p.ior;
-    m.dispersion = p.dispersion;
-    m.see_through = p.see_through;
-    m.iridescence = p.iridescence;
-    m.film_thickness = p.film_thickness;
-    // プリセットに無い項目 (版 5 で足した項目) は既定値に戻す (投影は形に合わせて選ぶものなので残す)
-    const Material d;
-    m.opacity = d.opacity;
-    m.specular = d.specular;
-    m.occlusion = d.occlusion;
-    m.normal_scale = d.normal_scale;
-    m.refraction = d.refraction;
-    m.thickness = d.thickness;
-    m.emission_strength = d.emission_strength;
-    m.alpha_mode = d.alpha_mode;
-    m.alpha_cutoff = d.alpha_cutoff;
-    m.double_sided = d.double_sided;
-}
-
 Object default_camera_object(std::string id) {
     Object cam;
     cam.id = std::move(id);

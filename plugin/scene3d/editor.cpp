@@ -49,8 +49,10 @@
 #include "scene3d/material_edit.hpp"
 #include "scene3d/pbr_set.hpp"
 #include "scene3d/recent_files.hpp"
+#include "scene3d/material_preset.hpp"
 #include "scene3d/material_preview.hpp"
 #include "scene3d/object_edit.hpp"
+#include "text3d/builtin_image.hpp"
 #include "text3d/tessellate.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/shape_worker.hpp"
@@ -3972,21 +3974,21 @@ void unshare_material_button(Object& o, int slot) {
 //---------------------------------------------------------------------
 void material_color_row(Material& m, const char* label, const char* help);  // 下で定義
 
-// 一覧に出すプリセット (文字の質感と同じ並び)
+// 一覧に出す内蔵のプリセット (M1-8。ダイアログの文字の質感より多い)
 const std::vector<SelectChoice>& preset_choices() {
-    static const std::vector<SelectChoice> presets = material_choices();
+    static const std::vector<SelectChoice> presets = [] {
+        std::vector<SelectChoice> c;
+        for (const text3d::MaterialPreset p : listed_presets()) c.push_back({std::string(preset_label(p)), static_cast<int>(p)});
+        return c;
+    }();
     return presets;
 }
-const char* preset_label(int value) {
-    for (const SelectChoice& c : preset_choices()) {
-        if (c.value == value) return c.label.c_str();
-    }
-    return "プリセット";
-}
+// 名前 (今は一覧に出さない昔のプリセットも)
+const char* preset_name(int value) { return preset_label(static_cast<text3d::MaterialPreset>(value)).data(); }
 // プリセットの値の質感 (サムネイル・プレビュー用。シーンには入れない)
 Material preset_preview_material(int value) {
     Material m = make_preset_material("_preset", static_cast<text3d::MaterialPreset>(value), 1.0f, Vec3{1.0f, 1.0f, 1.0f});
-    m.name = preset_label(value);
+    m.name = preset_name(value);
     return m;
 }
 
@@ -4039,7 +4041,7 @@ std::optional<MaterialDrag> parse_material_drag(const std::string& payload) {
         const int v = std::atoi(payload.c_str() + 2);
         if (v < 0 || v >= text3d::kMaterialPresetCount) return std::nullopt;
         d.preset = static_cast<text3d::MaterialPreset>(v);
-        d.name = preset_label(v);
+        d.name = preset_name(v);
         return d;
     }
     return std::nullopt;
@@ -4669,7 +4671,7 @@ void draw_model_added_slots(Object& o, const ModelFile* file) {
 void draw_model_material_sections(Object& o, const BuiltShape* shape) {
     static const std::vector<SelectChoice> presets = [] {
         std::vector<SelectChoice> c{{"ファイルの値", -1}};
-        const std::vector<SelectChoice> rest = material_choices();
+        const std::vector<SelectChoice>& rest = preset_choices();
         c.insert(c.end(), rest.begin(), rest.end());
         return c;
     }();
@@ -4698,7 +4700,7 @@ void draw_model_material_sections(Object& o, const BuiltShape* shape) {
         }
         text_row("名前", "質感の名前 (ファイルの質感の名前・SVG は色)", &mat->name);
         int current = mat->preset ? static_cast<int>(*mat->preset) : -1;
-        if (select_row("種類", "ファイルの値のままか、文字と同じ一覧の質感に替えます", &current, presets)) {
+        if (select_row("種類", "ファイルの値のままか、プリセットの質感に替えます", &current, presets)) {
             Material n;
             if (current < 0) {
                 n = file && i < file->materials.size() ? material_from_model(file->materials[i]) : material_from_model({});
@@ -5544,8 +5546,7 @@ void draw_texture_slots(Material& m) {
         }
         ImGui::SameLine(0.0f, ui::px(ui::space::xs));
         const std::string& path = t.file.path;
-        const std::size_t cut = path.find_last_of("/\\");
-        const std::string name = t.file.empty() ? "なし" : path.substr(cut == std::string::npos ? 0 : cut + 1);
+        const std::string name = t.file.empty() ? "なし" : asset_file_name(t.file);
         if (ui::begin_combo("##file", name.c_str())) {
             if (ui::menu_item("画像を選択...")) choose_texture_later(m.id, kind);
             if (!t.file.empty() && ui::menu_item("画像を解除")) {
@@ -5556,7 +5557,8 @@ void draw_texture_slots(Material& m) {
             std::optional<AssetPath> pick;
             for (const AssetPath& a : scene_textures(g.eval)) {
                 ImGui::PushID(a.path.c_str());
-                if (ui::menu_item(a.path.c_str(), nullptr, a == t.file) && !(a == t.file)) pick = a;
+                const std::string shown = text3d::is_builtin_image_path(a.path) ? asset_file_name(a) : a.path;
+                if (ui::menu_item(shown.c_str(), nullptr, a == t.file) && !(a == t.file)) pick = a;
                 ImGui::PopID();
             }
             if (pick) {
@@ -5571,10 +5573,12 @@ void draw_texture_slots(Material& m) {
         }
         if (open && !t.file.empty()) {
             const std::string key = m.id + ".tex." + std::string(texture_key(kind)) + ".";
-            ui::prop_row("ファイル", "プロジェクトファイルからの相対で持ちます (保存前に選んだものは絶対パス)");
-            ui::value_text((path + (image.width > 0 ? " (" + std::to_string(image.width) + "×" + std::to_string(image.height) + ")"
-                                                    : std::string()))
-                               .c_str());
+            const bool builtin = text3d::is_builtin_image_path(path);
+            ui::prop_row("ファイル", builtin ? "内蔵の画像です (ファイルは要りません)"
+                                             : "プロジェクトファイルからの相対で持ちます (保存前に選んだものは絶対パス)");
+            const std::string size =
+                image.width > 0 ? " (" + std::to_string(image.width) + "×" + std::to_string(image.height) + ")" : std::string();
+            ui::value_text(((builtin ? name : path) + size).c_str());
             check("有効", "オフにすると、画像を外さずに効かなくします", &t.enabled);
             if (kind != TextureKind::Normal && kind != TextureKind::Occlusion) {
                 num_key("強さ", "0% = 効かない、100% = 画像どおり", &t.strength, percent(0.5f, 0.0f, 100.0f), def.strength,
@@ -5628,8 +5632,8 @@ void draw_material_inspector() {
         {
             // プリセットの値にする (id・名前・キーはそのまま)
             const int current = m->preset ? static_cast<int>(*m->preset) : -1;
-            const char* preview = m->preset ? preset_label(current) : "(独自)";
-            ui::prop_row("プリセット", "選ぶと全部の値をそのプリセットの値にします (名前・キーはそのまま)");
+            const char* preview = m->preset ? preset_name(current) : "(独自)";
+            ui::prop_row("プリセット", "選ぶと全部の値をそのプリセットの値にします (名前・キー・選んだ画像はそのまま。木目・コンクリートは画像も入れます)");
             if (ui::begin_combo("##preset", preview)) {
                 for (const SelectChoice& c : preset_choices()) {
                     if (ui::menu_item(c.label.c_str(), nullptr, c.value == current)) {
@@ -5714,7 +5718,7 @@ void draw_material_inspector() {
 // プリセットを選んだときの右の設定 (値は変えられない。シーンに足すと変えられる)
 void add_preset_material_later(int value) {
     later([value] {
-        const std::string id = add_material(g.scene, preset_label(value), static_cast<text3d::MaterialPreset>(value));
+        const std::string id = add_material(g.scene, preset_name(value), static_cast<text3d::MaterialPreset>(value));
         g.material_list = MaterialList::Scene;
         select_material(id);
         structure_changed();
@@ -5726,7 +5730,7 @@ void draw_preset_inspector() {
         ui::note("下の質感の一覧から選んでください");
         return;
     }
-    ui::title("プリセット", preset_label(g.sel_preset));
+    ui::title("プリセット", preset_name(g.sel_preset));
     draw_material_preview(preset_preview_material(g.sel_preset));
     ui::note("プリセットの値は変えられません。視点の立体へドラッグするか「シーンに追加」で、このプリセットの新しい質感を作ります");
     if (ui::button("シーンに追加", "このプリセットの質感をシーンの質感の一覧に足して選びます")) add_preset_material_later(g.sel_preset);

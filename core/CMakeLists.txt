@@ -5,6 +5,7 @@ add_library(text3d_core STATIC
   src/bevel.cpp
   src/bloom.cpp
   src/border.cpp
+  src/builtin_image.cpp
   src/camera.cpp
   src/environment.cpp
   src/extrude.cpp
@@ -66,6 +67,7 @@ add_library(scene3d_core STATIC
   src/scene3d/json.cpp
   src/scene3d/object_edit.cpp
   src/scene3d/material_edit.cpp
+  src/scene3d/material_preset.cpp
   src/scene3d/material_preview.cpp
   src/scene3d/pbr_set.cpp
   src/scene3d/recent_files.cpp

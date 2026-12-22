@@ -94,7 +94,6 @@ double anim_curve_value();
 // (エイリアスの選択項目の書き方を SDK のヘッダから確かめられないため。どちらでも合うようにする)
 std::string select_item_value(const wchar_t* item, int value, const char* current);
 
-std::vector<SelectChoice> material_choices();
 std::vector<SelectChoice> bevel_profile_choices();  // 値はダイアログの値 (enum の番号ではない)
 int bevel_profile_dialog_value(text3d::BevelProfile profile);
 text3d::BevelProfile bevel_profile_from_dialog(int value);

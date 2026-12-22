@@ -125,6 +125,15 @@ enum class MaterialPreset : std::uint8_t {
     Crystal,      // クリスタル (透明、屈折率 1.55、弱い分散)
     Diamond,      // ダイヤ (透明、屈折率 2.42、強い分散)
     ColorMetal,   // 色のメタル: 白い金属。色 (tinted) を掛けて指定の色の金属にする (3Dシーンで追加 12/10)
+    // 3Dシーンの M1-8 で追加。木目・コンクリートの画像は scene3d の apply_preset_values が入れる (builtin_image.hpp)
+    Aluminum,
+    Glass,        // ガラス (透明。厚みがあり、後ろの物が曲がって見える)
+    Plastic,      // 色付きのプラスチック
+    Rubber,
+    Ceramic,
+    Wood,
+    Concrete,
+    Emissive,     // 自分で光る (ネオン)
     Count,
 };
 constexpr int kMaterialPresetCount = static_cast<int>(MaterialPreset::Count);

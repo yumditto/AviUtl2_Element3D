@@ -8,6 +8,7 @@ add_executable(text3d_core_tests
   test_bevel.cpp
   test_bloom.cpp
   test_border.cpp
+  test_builtin_image.cpp
   test_camera.cpp
   test_environment.cpp
   test_extrude.cpp
@@ -55,6 +56,7 @@ add_executable(scene3d_core_tests
   scene3d/test_object_edit.cpp
   scene3d/test_material_edit.cpp
   scene3d/test_material_panel.cpp
+  scene3d/test_material_preset.cpp
   scene3d/test_material_textures.cpp
   scene3d/test_pbr_set.cpp
   scene3d/test_recent_files.cpp
