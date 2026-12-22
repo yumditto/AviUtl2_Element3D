@@ -302,6 +302,8 @@ SweepShapeRequest make_sweep_shape_request(const Object& object, ShapeQuality qu
     r.params.section_kind = w.section_kind;
     r.params.radius = std::clamp(finite_or(w.radius, 24.0f), kMinSweepRadius, 100000.0f);
     r.params.round_ends = w.round_ends;
+    r.params.depth = std::clamp(finite_or(w.depth, 0.0f), -1000000.0f, 1000000.0f);
+    r.params.turns = std::clamp(finite_or(w.turns, 1.0f), 1.0f, kMaxSweepTurns);
     if (w.section_kind == SweepSectionKind::Circle) r.params.section.clear();
     // 曲線の細かさは回転体と同じ (本番 = ベベルの精度「高」、粗い形 = 1px)
     r.curve_tolerance = draft ? kDraftCurveTolerance : text3d::bevel_quality_curve_tolerance(text3d::BevelQuality::High);

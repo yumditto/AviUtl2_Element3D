@@ -37,6 +37,10 @@ std::string add_revolve(Scene& scene);
 // スイープを足す (S6-4。断面は円、レールは S 字の線、表は金の質感)。足したオブジェクトの id
 std::string add_sweep(Scene& scene);
 
+// 螺旋を足す (12/22): スイープで、断面は半径 16 の円、レールは半径 160 の円の輪、4 周・1 周で奥へ 80 (バネの形)。
+// 足したオブジェクトの id
+std::string add_helix(Scene& scene);
+
 // 押し出しの質感の枠 (S6-1): 0 = 前面、1 = ベベル、2 = 側面、3 = 背面、4 + i = 縁取り i。
 // 空の id は「前面と同じ」(背面は側面と同じ。frame.cpp の object_materials)
 inline constexpr int kSlotFront = 0, kSlotBevel = 1, kSlotSide = 2, kSlotBack = 3, kSlotBorder = 4;

@@ -92,16 +92,29 @@ struct RailSample {
 struct RailRun {
     std::vector<RailSample> samples;
     bool wrap = false;
-    float length = 0.0f;  // 線の全体の長さ (範囲で切る前)
+    float length = 0.0f;  // 線の全体の長さ (範囲で切る前。巻き数があれば 1 周の長さ × 巻き数)
+    float lap = 0.0f;     // 1 周 (開いた線は全体) の長さ。奥行きはこの長さで depth だけ進む (12/22 螺旋)
 };
 
-// section_radius: 断面の原点から一番遠い点 (大きさを含む。ねじりの分け方に使う)
+// section_radius: 断面の原点から一番遠い点 (大きさを含む。ねじりの分け方に使う)。
+// unroll: 閉じた輪を laps 周ぶん開いた線に並べ直す (奥行き・巻き数のある螺旋。輪としてはつながない。12/22)
 bool make_run(Contour pts, bool closed, const SweepParams& p, float twist_rad, float twist_step, float scale_end,
-              float section_radius, RailRun& run) {
+              float section_radius, bool unroll, float laps, RailRun& run) {
     if (pts.size() < 2) return false;
     if (closed) {
         if (pts.size() < 3) closed = false;
         else pts.push_back(pts.front());
+    }
+    float limit = -1.0f;  // 並べ直したときの長さ (1 周の長さ × 巻き数)
+    if (closed && unroll) {
+        float lap = 0.0f;
+        for (std::size_t i = 0; i + 1 < pts.size(); ++i) lap += text3d::length(pts[i + 1] - pts[i]);
+        const int k = std::max(static_cast<int>(std::ceil(laps - 1e-4f)), 1);
+        const Contour loop = pts;
+        for (int j = 1; j < k; ++j) pts.insert(pts.end(), loop.begin() + 1, loop.end());
+        closed = false;
+        limit = lap * laps;
+        run.lap = lap;
     }
     const std::size_t nseg = pts.size() - 1;
     std::vector<float> cum(pts.size(), 0.0f);
@@ -112,9 +125,10 @@ bool make_run(Contour pts, bool closed, const SweepParams& p, float twist_rad, f
         cum[i + 1] = cum[i] + l;
         dir[i] = l > 0.0f ? d * (1.0f / l) : Vec2{1.0f, 0.0f};
     }
-    const float total = cum.back();
+    const float total = limit > 0.0f ? std::min(limit, cum.back()) : cum.back();
     if (!(total > kMinRailLength)) return false;
     run.length = total;
+    if (!(run.lap > 0.0f)) run.lap = total;
     const float a = std::clamp(finite_or(p.start, 0.0f), 0.0f, 100.0f) * 0.01f * total;
     const float b = std::clamp(finite_or(p.end, 100.0f), 0.0f, 100.0f) * 0.01f * total;
     if (!(b - a > kMinRailLength)) return false;
@@ -207,7 +221,11 @@ struct Ring {
     Vec2 n;          // 法線の向きに使う断面の x の向き
     float c = 1.0f, s = 0.0f;  // ねじりの回転 (cos, sin)
     float k = 1.0f;  // 大きさ
-    float s_len = 0.0f;  // レールの始めからの長さ (px。UV)
+    float s_len = 0.0f;  // レールの始めからの長さ (px。UV。奥行きがあれば 3D の長さ)
+    // 奥行きのあるレール (12/22 螺旋): 奥行き z と、断面の y (下) を置く向き up (進む向きに垂直、平らなら +z)
+    bool spiral = false;
+    float z = 0.0f;
+    Vec3 up{0.0f, 0.0f, 1.0f};
 };
 
 Vec2 right_of(Vec2 t) { return {-t.y, t.x}; }  // y 下の画面で、進む向きを時計回りに 90 度
@@ -215,7 +233,19 @@ Vec2 right_of(Vec2 t) { return {-t.y, t.x}; }  // y 下の画面で、進む向�
 Vec3 place(const Ring& r, Vec2 q) {
     const Vec2 qr = rotate(q, r.c, r.s) * r.k;
     const Vec2 xy = r.p + r.pos_n * (qr.x * r.miter);
-    return {xy.x, xy.y, qr.y};
+    if (!r.spiral) return {xy.x, xy.y, qr.y};
+    return {xy.x + r.up.x * qr.y, xy.y + r.up.y * qr.y, r.z + r.up.z * qr.y};
+}
+
+// 奥行きのあるレール: 平面の進む向き t と、平面の長さあたりの奥行き m から、3D の進む向きと up (断面の y の向き)。
+// 奥行きは長さに比例するので、どこでも同じ傾き (t, m) / √(1 + m²)。up = (-t m, 1) / √(1 + m²) (進む向きと横に垂直)
+Vec3 spiral_forward(Vec2 t, float m) {
+    const float k = 1.0f / std::sqrt(1.0f + m * m);
+    return {t.x * k, t.y * k, m * k};
+}
+Vec3 spiral_up(Vec2 t, float m) {
+    const float k = 1.0f / std::sqrt(1.0f + m * m);
+    return {-t.x * m * k, -t.y * m * k, k};
 }
 
 }  // namespace
@@ -226,6 +256,8 @@ text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance) {
     const float tol = sane_tolerance(tolerance);
     const float twist_rad = finite_or(params.twist, 0.0f) * kPi / 180.0f;
     const float scale_end = std::clamp(finite_or(params.scale, 100.0f), 0.0f, 10000.0f) * 0.01f;
+    const float depth = std::clamp(finite_or(params.depth, 0.0f), -1000000.0f, 1000000.0f);
+    const float turns = std::clamp(finite_or(params.turns, 1.0f), 1.0f, kMaxSweepTurns);
 
     // 断面: 閉じた輪郭 (領域) と開いた輪郭 (線)。円 (M2-7) なら半径の円
     const ProfilePath circle =
@@ -318,9 +350,16 @@ text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance) {
             if (simple.size() >= 2) pts = from_path(simple);
         }
         RailRun run;
-        if (!make_run(std::move(pts), rc.closed, params, twist_rad, twist_step, scale_end, radius * std::max(1.0f, scale_end), run)) continue;
+        // 奥行き・巻き数 (12/22 螺旋)。どちらも初めの値なら今まで通り (平面のレール)
+        const bool spiral = depth != 0.0f || (rc.closed && turns != 1.0f);
+        if (!make_run(std::move(pts), rc.closed, params, twist_rad, twist_step, scale_end, radius * std::max(1.0f, scale_end),
+                      spiral, turns, run)) {
+            continue;
+        }
         const float dk = (scale_end - 1.0f) / run.length;  // 長さあたりの大きさの変わり
         const float dtheta = twist_rad / run.length;        // 長さあたりの回る角度
+        const float slope = spiral ? depth / run.lap : 0.0f;  // 平面の長さあたりの奥行き
+        const float stretch = std::sqrt(1.0f + slope * slope);  // 平面の長さ → 3D の長さ
 
         // 輪: 点ごとに 1 つ (なめらか) か 2 つ (角: 入る側と出る側で法線を分ける)
         std::vector<Ring> rings;
@@ -329,6 +368,11 @@ text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance) {
             Ring r;
             r.p = sm.p;
             r.s_len = sm.s;
+            if (spiral) {
+                r.spiral = true;
+                r.z = slope * sm.s;
+                r.s_len = sm.s * stretch;
+            }
             const float f = sm.s / run.length;
             r.c = std::cos(twist_rad * f);
             r.s = std::sin(twist_rad * f);
@@ -342,6 +386,7 @@ text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance) {
                 r.miter = std::min(1.0f / std::max(text3d::dot(tb, t_in), 1e-6f), kMaxSweepMiter);
             }
             r.pos_n = right_of(tb);
+            if (spiral) r.up = spiral_up(tb, slope);
             if (text3d::dot(t_in, t_out) >= cos_limit) {
                 r.t = tb;
                 r.n = r.pos_n;
@@ -373,7 +418,7 @@ text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance) {
         // 始め・終わりを動かしても画像は動かない。閉じたレールは一周がちょうど画像の枚数になるように丸める
         const auto rail_scale = [&](const StripRows& sr) {
             const float tile = std::max(sr.length, 1e-3f);
-            return rc.closed ? std::max(std::round(run.length / tile), 1.0f) / run.length : 1.0f / tile;
+            return rc.closed && !spiral ? std::max(std::round(run.length / tile), 1.0f) / run.length : 1.0f / tile;
         };
 
         // まわりの面
@@ -393,8 +438,17 @@ text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance) {
                         const Vec2 q = rotate(row.p, r.c, r.s);
                         const Vec2 dq = q * dk + Vec2{-q.y, q.x} * (r.k * dtheta);  // 長さあたりの断面の点の動き
                         const float tilt = text3d::dot(n2, dq);
-                        const Vec3 n3{r.n.x * n2.x - r.t.x * tilt, r.n.y * n2.x - r.t.y * tilt, n2.y};
-                        v.normal = text3d::normalize(n3) * flip;
+                        if (r.spiral) {
+                            // 3D: 横 (r.n, 0)・up・進む向き。傾きは 3D の長さあたりにする
+                            const Vec3 f = spiral_forward(r.t, slope), u = spiral_up(r.t, slope);
+                            const float tl = tilt / stretch;
+                            const Vec3 n3{r.n.x * n2.x + u.x * n2.y - f.x * tl, r.n.y * n2.x + u.y * n2.y - f.y * tl,
+                                          u.z * n2.y - f.z * tl};
+                            v.normal = text3d::normalize(n3) * flip;
+                        } else {
+                            const Vec3 n3{r.n.x * n2.x - r.t.x * tilt, r.n.y * n2.x - r.t.y * tilt, n2.y};
+                            v.normal = text3d::normalize(n3) * flip;
+                        }
                         v.uv = {r.s_len * u_scale, row.v};
                         verts.push_back(v);
                     }
@@ -422,7 +476,9 @@ text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance) {
             const float u_scale = rail_scale(sr);
             const float step = 2.0f * std::acos(std::clamp(1.0f - tol / big, -1.0f, 1.0f));
             const int m = std::clamp(static_cast<int>(std::ceil(0.5f * kPi / std::max(step, 1e-3f))), 3, 64);
-            const Vec3 t3{t.x, t.y, 0.0f};
+            // 進む向き (奥行きがあれば 3D。t は平面の向きで、終わりは +・始めは -)
+            const Vec3 t3 = r.spiral ? spiral_forward(t, way * slope) : Vec3{t.x, t.y, 0.0f};
+            const Vec3 up3 = r.spiral ? spiral_up(r.t, slope) : Vec3{0.0f, 0.0f, 1.0f};
             base.face.group = text3d::FaceGroup::Front;
             const std::size_t first = verts.size();
             for (int j = 0; j <= m; ++j) {
@@ -434,7 +490,7 @@ text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance) {
                     MeshVertex v = base;
                     v.pos = place(r, row.p * c) + t3 * (big * s);
                     const Vec2 n2 = rotate(row.n, r.c, r.s);
-                    const Vec3 side{r.n.x * n2.x, r.n.y * n2.x, n2.y};
+                    const Vec3 side{r.n.x * n2.x + up3.x * n2.y, r.n.y * n2.x + up3.y * n2.y, up3.z * n2.y};
                     const Vec3 n3 = side * (big * c) + t3 * (s * text3d::dot(row.n, row.p) * r.k);
                     v.normal = text3d::length(n3) > 1e-6f ? text3d::normalize(n3) : t3;
                     v.uv = {(r.s_len + way * big * phi) * u_scale, row.v};
@@ -464,7 +520,7 @@ text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance) {
             for (int end = 0; end < 2; ++end) {
                 const Ring& r = rings[end == 0 ? 0 : rings.size() - 1];  // 端は進む向きに垂直 (角の広げなし)
                 const Vec2 t = end == 0 ? r.t * -1.0f : r.t;
-                cap.normal = {t.x, t.y, 0.0f};
+                cap.normal = r.spiral ? spiral_forward(t, end == 0 ? -slope : slope) : Vec3{t.x, t.y, 0.0f};
                 for (std::size_t i = 0; i + 2 < region.cap_indices.size(); i += 3) {
                     MeshVertex tv[3] = {cap, cap, cap};
                     for (int k = 0; k < 3; ++k) {
@@ -516,6 +572,11 @@ void append_sweep_key(std::string& key, const SweepParams& p) {
         // 円・端の丸め (M2-7)。どちらも使わないときは前と同じ鍵 (作り置きを捨てない)
         std::snprintf(buf, sizeof(buf), "C%d|%.9g|%d|", static_cast<int>(p.section_kind), static_cast<double>(p.radius),
                       p.round_ends ? 1 : 0);
+        key += buf;
+    }
+    if (p.depth != 0.0f || p.turns != 1.0f) {
+        // 奥行き・巻き数 (12/22 螺旋)。使わないときは前と同じ鍵
+        std::snprintf(buf, sizeof(buf), "Z%.9g|%.9g|", static_cast<double>(p.depth), static_cast<double>(p.turns));
         key += buf;
     }
     const auto add = [&key](const void* data, std::size_t size) { key.append(static_cast<const char*>(data), size); };
