@@ -23,6 +23,7 @@ struct TestScene {
     Scene scene;        // 描く瞬間のシーン (文字を入れ、キーを決めた後)
     RenderQuality quality;
     Tolerance tolerance;
+    bool view_grid = false;  // 描いた後にエディタの視点のグリッドを重ねる (12/22。物の奥の線が隠れるか)
 };
 
 // 描く大きさ (シーンの基準は 1920x1080。エディタの小さな表示と同じく縮めて描く)

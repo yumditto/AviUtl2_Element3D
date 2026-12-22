@@ -34,6 +34,7 @@
 #include "common.hpp"
 #include "dwrite_glyph_source.hpp"
 #include "glyph_factory.hpp"
+#include "grid_overlay.hpp"
 #include "image_io.hpp"
 #include "plugin_state.hpp"
 #include "scene_renderer.hpp"
@@ -351,6 +352,12 @@ int run() {
             }
             if (!report.env_error.empty()) r.note += "環境: " + narrow(report.env_error) + " ";
             std::string error;
+            if (t.view_grid && !scene3d::render_test::overlay_view_grid(device.Get(), context.Get(), target.Get(), renderer,
+                                                                        t.scene, error)) {
+                r.note += error + " ";
+                ok = false;
+                break;
+            }
             if (!read_back(device.Get(), target.Get(), pass_no == 0 ? first : second, error)) {
                 r.note += error + " ";
                 ok = false;
