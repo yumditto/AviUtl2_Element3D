@@ -90,6 +90,14 @@ struct TextMeshCache {
 
 // 頂点に「動かす前の位置」(rest) と文字の外接矩形を付け、letters_bounds を求める (build_text_mesh() が最後に呼ぶ)
 void stamp_rest_positions(TextMesh& mesh);
+// 押し出しの部品が入れた途中の uv (extrude.hpp) を最後の値に直す (3Dシーンの M1-4。形ごとに 1 回だけ呼ぶ)。
+//   前面・背面・ベベル: 範囲 box の xy を 0〜1 にする平面投影。ベベルは斜面を平らに開くので、外の縁は 0〜1 を少し越える
+//   側面: u = 輪郭に沿った長さ、v = 手前 (box の z の最小) からの奥行き。画像 1 枚の大きさは、前面と細かさがそろうように
+//   box の面積の平方根。u は輪郭の一周がちょうど画像の枚数になるように丸める (継ぎ目を出さない。小さい輪郭は丸めない)
+void finish_extrude_uvs(TriangleList& tris, const Bounds& box);
+// 形全体: 縁 (文字・縁取り) ごとの外接直方体 (layer_bounds) を範囲にする。文字の画像は縁取りを足しても動かない
+// (build_text_mesh() が最後に呼ぶ)
+void finish_extrude_uvs(TextMesh& mesh);
 // 制御文字 (<s> <p>) で文字ごとに字形の元・ずれが違うとき
 struct TextMeshStyles {
     std::vector<GlyphSource*> sources;   // スタイルの番号 → 字形の元 (nullptr なら主の source)

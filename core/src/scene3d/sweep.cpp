@@ -207,6 +207,7 @@ struct Ring {
     Vec2 n;          // 法線の向きに使う断面の x の向き
     float c = 1.0f, s = 0.0f;  // ねじりの回転 (cos, sin)
     float k = 1.0f;  // 大きさ
+    float s_len = 0.0f;  // レールの始めからの長さ (px。UV)
 };
 
 Vec2 right_of(Vec2 t) { return {-t.y, t.x}; }  // y 下の画面で、進む向きを時計回りに 90 度
@@ -272,13 +273,14 @@ text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance) {
         section::Segments segs;
         bool two_sided = false;
         float radius = 0.0f;  // この輪郭の原点から一番遠い点
+        float length = 0.0f;  // 断面の線の長さ (UV: 画像 1 枚の大きさ)
     };
     std::vector<StripRows> sections;
     float radius = 0.0f;  // 断面の原点から一番遠い点
     std::size_t closed_count = 0, dome = 0;  // 閉じた輪郭の数と、最後の閉じた輪郭 (端を丸めるときに使う)
     for (const Strip& s : strips) {
         StripRows sr;
-        section::strip_rows(s, kSweepSmoothAngle, false, 0.0f, sr.rows, sr.segs);
+        sr.length = section::strip_rows(s, kSweepSmoothAngle, false, 0.0f, sr.rows, sr.segs);
         if (sr.segs.empty()) continue;
         sr.two_sided = s.two_sided;
         for (const Row& r : sr.rows) sr.radius = std::max(sr.radius, text3d::length(r.p));
@@ -326,6 +328,7 @@ text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance) {
         for (const RailSample& sm : run.samples) {
             Ring r;
             r.p = sm.p;
+            r.s_len = sm.s;
             const float f = sm.s / run.length;
             r.c = std::cos(twist_rad * f);
             r.s = std::sin(twist_rad * f);
@@ -359,11 +362,24 @@ text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance) {
         const std::size_t ns = run.samples.size();
         std::vector<std::pair<std::uint32_t, std::uint32_t>> spans;
         for (std::size_t i = 0; i + 1 < ns; ++i) spans.emplace_back(ring_out[i], ring_in[i + 1]);
-        if (run.wrap) spans.emplace_back(ring_out[ns - 1], ring_in[0]);
+        if (run.wrap) {
+            // 一周して戻る輪: 位置・法線は最初の輪と同じで、UV だけ違う (継ぎ目)
+            Ring last = rings[ring_in[0]];
+            last.s_len = run.length;
+            rings.push_back(last);
+            spans.emplace_back(ring_out[ns - 1], static_cast<std::uint32_t>(rings.size() - 1));
+        }
+        // UV (M1-4): v = 断面の線に沿って 0〜1、u = レールに沿った長さ (画像 1 枚 = 断面の線の長さ = 縦横が同じ)。
+        // 始め・終わりを動かしても画像は動かない。閉じたレールは一周がちょうど画像の枚数になるように丸める
+        const auto rail_scale = [&](const StripRows& sr) {
+            const float tile = std::max(sr.length, 1e-3f);
+            return rc.closed ? std::max(std::round(run.length / tile), 1.0f) / run.length : 1.0f / tile;
+        };
 
         // まわりの面
         for (const StripRows& sr : sections) {
             const std::size_t nrows = sr.rows.size();
+            const float u_scale = rail_scale(sr);
             for (int side = 0; side < (sr.two_sided ? 2 : 1); ++side) {
                 const float flip = side == 0 ? 1.0f : -1.0f;
                 base.face.group = side == 0 ? text3d::FaceGroup::Front : text3d::FaceGroup::Back;
@@ -379,6 +395,7 @@ text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance) {
                         const float tilt = text3d::dot(n2, dq);
                         const Vec3 n3{r.n.x * n2.x - r.t.x * tilt, r.n.y * n2.x - r.t.y * tilt, n2.y};
                         v.normal = text3d::normalize(n3) * flip;
+                        v.uv = {r.s_len * u_scale, row.v};
                         verts.push_back(v);
                     }
                 }
@@ -396,11 +413,13 @@ text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance) {
 
         // 端を丸める (M2-7): 断面を cos φ に縮めながら、進む向き t へ 半径 × sin φ だけ出す (φ = 0〜90 度)。
         // 円の断面なら半球。法線は (断面の法線 × 半径 × cos φ, t × sin φ × (断面の法線・断面の点)) (面の 2 つの接線に垂直)
-        const auto add_dome = [&](const Ring& r, Vec2 t) {
+        // UV はレールの続き (丸い頭に沿った長さの分だけ先へ)
+        const auto add_dome = [&](const Ring& r, Vec2 t, float way) {
             const StripRows& sr = sections[dome];
             const std::size_t nrows = sr.rows.size();
             const float big = sr.radius * r.k;
             if (!(big > 1e-4f)) return;
+            const float u_scale = rail_scale(sr);
             const float step = 2.0f * std::acos(std::clamp(1.0f - tol / big, -1.0f, 1.0f));
             const int m = std::clamp(static_cast<int>(std::ceil(0.5f * kPi / std::max(step, 1e-3f))), 3, 64);
             const Vec3 t3{t.x, t.y, 0.0f};
@@ -418,6 +437,7 @@ text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance) {
                     const Vec3 side{r.n.x * n2.x, r.n.y * n2.x, n2.y};
                     const Vec3 n3 = side * (big * c) + t3 * (s * text3d::dot(row.n, row.p) * r.k);
                     v.normal = text3d::length(n3) > 1e-6f ? text3d::normalize(n3) : t3;
+                    v.uv = {(r.s_len + way * big * phi) * u_scale, row.v};
                     verts.push_back(v);
                 }
             }
@@ -432,12 +452,13 @@ text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance) {
             }
         };
         if (!run.wrap && round_ends) {
-            add_dome(rings.front(), rings.front().t * -1.0f);
-            add_dome(rings.back(), rings.back().t);
+            add_dome(rings.front(), rings.front().t * -1.0f, -1.0f);
+            add_dome(rings.back(), rings.back().t, 1.0f);
         }
 
         // 切り口のふた (閉じた断面で、輪がつながっていないとき。端を丸めるときは無し)
         if (!run.wrap && !region.empty() && !round_ends) {
+            const section::CapFrame frame(region.cap_vertices);
             MeshVertex cap = base;
             cap.face.group = text3d::FaceGroup::Side;
             for (int end = 0; end < 2; ++end) {
@@ -447,7 +468,9 @@ text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance) {
                 for (std::size_t i = 0; i + 2 < region.cap_indices.size(); i += 3) {
                     MeshVertex tv[3] = {cap, cap, cap};
                     for (int k = 0; k < 3; ++k) {
-                        tv[k].pos = place(r, region.cap_vertices[region.cap_indices[i + static_cast<std::size_t>(k)]]);
+                        const Vec2 p = region.cap_vertices[region.cap_indices[i + static_cast<std::size_t>(k)]];
+                        tv[k].pos = place(r, p);
+                        tv[k].uv = frame.uv(p, end == 1);
                     }
                     const Vec3 w = text3d::cross(tv[1].pos - tv[0].pos, tv[2].pos - tv[0].pos);
                     if (!(text3d::length(w) > 1e-6f)) continue;

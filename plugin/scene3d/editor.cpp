@@ -266,6 +266,7 @@ struct Editor {
     Vec3 letter_center{};          // 選んだ文字の中心 (ワールド。ギズモの原点)
     // スナップ・吸着 (エディタだけの設定。このセッションの間だけ覚える)
     bool snap_grid = false;     // スナップ (Ctrl で一時的に逆)
+    bool uv_checker = false;    // 視点を UV の市松模様で描く (M1-4。視点の右クリックでオン・オフ。エディタを開いている間だけ覚える)
     bool show_grid = true;      // 視点の床のグリッド (12/22。視点の右クリックでオン・オフ。エディタを開いている間だけ覚える)
     bool snap_objects = false;  // 吸着
     GizmoSnap snap_steps;       // 刻み
@@ -1340,6 +1341,7 @@ void render_view() {
     in.quality.ssaa = 1;  // エディタは表示の大きさで描くので、高品質の縮小はしない
     const Camera view = view_cam_in(g.shown);
     in.camera = &view;
+    in.uv_checker = g.uv_checker;
     in.guard = text3d::win::StateGuard::Manual;  // 自前のデバイスなので軽い方で
     in.shape_of = [](const Object& o) { return g.worker ? g.worker->shape(o.id) : nullptr; };
     SceneRenderReport report;
@@ -6415,6 +6417,11 @@ void view_camera_items() {
     }
     if (ui::command_check("グリッド", g.show_grid, "床 (y = 0 の面) のグリッドと X・Z の軸を視点に重ねて出します (描画には出ません)")) {
         g.show_grid = !g.show_grid;
+    }
+    if (ui::command_check("UV チェッカー", g.uv_checker,
+                          "質感の代わりに、画像の貼られ方 (UV) を市松模様で出します (右ほど赤、下ほど緑。描画には出ません)")) {
+        g.uv_checker = !g.uv_checker;
+        g.view_dirty = true;
     }
     ui::menu_separator();
 }

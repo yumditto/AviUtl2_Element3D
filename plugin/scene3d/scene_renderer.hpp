@@ -30,6 +30,7 @@ struct SceneRenderInput {
     std::function<std::shared_ptr<const BuiltShape>(const Object&)> shape_of;
     text3d::win::StateGuard guard = text3d::win::StateGuard::Swap;
     bool measure_gpu = false;
+    bool uv_checker = false;  // 質感の代わりに UV の市松模様で描く (エディタの視点の「UV チェッカー」。M1-4)
 };
 
 struct SceneRenderReport {

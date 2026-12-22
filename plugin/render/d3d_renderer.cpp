@@ -549,7 +549,7 @@ std::uint32_t pack_face(FaceId f) {
 GpuVertex to_gpu(const MeshVertex& v) {
     return {v.pos.x,     v.pos.y,     v.pos.z,      v.normal.x,   v.normal.y,   v.normal.z,
             pack_face(v.face), v.rest.x, v.rest.y, v.rest.z,
-            {v.glyph_lo_x, v.glyph_lo_y, v.glyph_hi_x, v.glyph_hi_y}, v.letter};
+            {v.glyph_lo_x, v.glyph_lo_y, v.glyph_hi_x, v.glyph_hi_y}, v.letter, v.uv.x, v.uv.y};
 }
 
 }  // namespace
@@ -794,8 +794,9 @@ bool Renderer::ensure_device(ID3D11Device* device, RenderReport& report) {
         {"RESTPOS", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 28, D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"GLYPHBOX", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 40, D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"LETTER", 0, DXGI_FORMAT_R32_UINT, 0, 56, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 60, D3D11_INPUT_PER_VERTEX_DATA, 0},
     };
-    static_assert(sizeof(GpuVertex) == 60);
+    static_assert(sizeof(GpuVertex) == 68);
     hr = device->CreateInputLayout(elements, static_cast<UINT>(std::size(elements)), b.vs->GetBufferPointer(),
                                    b.vs->GetBufferSize(), &layout_);
     if (FAILED(hr)) {

@@ -23,6 +23,7 @@ struct TestScene {
     Scene scene;        // 描く瞬間のシーン (文字を入れ、キーを決めた後)
     RenderQuality quality;
     Tolerance tolerance;
+    bool uv_checker = false;  // 質感の代わりに UV の市松模様で描く (M1-4)
     bool view_grid = false;  // 描いた後にエディタの視点のグリッドを重ねる (12/22。物の奥の線が隠れるか)
 };
 

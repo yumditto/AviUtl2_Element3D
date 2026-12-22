@@ -325,6 +325,7 @@ int run() {
         in.scene = &t.scene;
         in.owner = &renderer;
         in.quality = t.quality;
+        in.uv_checker = t.uv_checker;
         const scene3d::SceneIds scene_ids(t.scene);
         in.shape_of = [&](const scene3d::Object& o) {
             return shapes.get_in_scene(t.scene, o, scene3d::ShapeQuality::Final, glyphs, &scene_ids);

@@ -32,7 +32,7 @@ text3d::Bounds vertex_bounds(const text3d::win::GpuVertices& vs) {
     return b;
 }
 
-// 頂点の作り置きの上限 (頂点の数の合計)。GpuVertex は 60 バイトなので、およそ 90MB (GPU 側も同じだけ)。
+// 頂点の作り置きの上限 (頂点の数の合計)。GpuVertex は 68 バイトなので、およそ 100MB (GPU 側も同じだけ)。
 // 長い文字列 (9 文字・縁 1 本・精度 最高) で 30 万頂点ほど
 constexpr std::size_t kMaxCachedVertices = 1'500'000;
 }  // namespace
@@ -155,6 +155,15 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         p.dof.focus_offset = 0.0f;
         p.dof.focus_range = std::isfinite(c->focus_range) ? std::max(c->focus_range, 0.0f) : 20.0f;
         p.dof.falloff = std::isfinite(c->focus_falloff) ? std::max(c->focus_falloff, 0.0f) : 200.0f;
+    }
+    if (input.uv_checker) {
+        // 模様の色をそのまま見せる (光・効果は掛けない)
+        p.view_mode = 3;
+        p.exposure = 1.0f;
+        p.bloom.intensity = 0.0f;
+        p.glint.intensity = 0.0f;
+        p.ao.strength = 0.0f;
+        p.dof.blur = 0.0f;
     }
     p.msaa = input.quality.msaa;
     p.ssaa = ssaa;
