@@ -1263,6 +1263,26 @@ TestScene materials_pbr_set(const std::string& assets_dir) {
                 frame_of(s, 0.0, nullptr));
 }
 
+// 28. 環境の解像度 (M1-5b): 4096 で読んだ環境 (assets/env_lines.png。細い線の格子) を、鏡の板と球に映す。
+//     板に映る線が 1 本ずつ分かれて見える (1024 で読むとにじんでつぶれる)
+TestScene environment_resolution() {
+    Scene s = make_default_stage(base_settings());
+    s.environment.file.path = "env_lines.png";
+    s.environment.resolution = 4096;
+    const auto mirror = [&s](BasicShapeKind kind, Vec3 position, Vec3 size, Vec3 rotation) {
+        Object& o = shape(s, kind, position, MaterialPreset::Chrome);
+        o.shape.size = size;
+        o.transform.rotation = rotation;
+        for (Material& m : s.materials) {
+            if (m.id == o.materials.front) m.roughness = 0.0f;
+        }
+    };
+    mirror(BasicShapeKind::Plane, {-250.0f, 0.0f, 0.0f}, {900.0f, 760.0f, 0.0f}, {0.0f, 12.0f, 0.0f});
+    mirror(BasicShapeKind::Sphere, {520.0f, 0.0f, 0.0f}, {460.0f, 460.0f, 460.0f}, {});
+    set_camera(s, {0.0f, 0.0f, -1400.0f}, {0.0f, 0.0f, 0.0f});
+    return make("environment_resolution", "環境の解像度: 横 4096 で読んだ細い線の格子が、鏡の板につぶれずに映る", frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -1294,6 +1314,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(materials_textures());
     v.push_back(image_formats());
     v.push_back(materials_pbr_set(assets_dir));
+    v.push_back(environment_resolution());
     return v;
 }
 

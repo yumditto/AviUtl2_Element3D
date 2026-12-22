@@ -297,8 +297,8 @@ const EnvMips& default_environment();
 // 用意してある環境 (core の make_preset_environment + prefilter_environment)。種類ごとに初めて呼んだときに作る。スレッド安全
 const EnvMips& preset_environment(EnvPreset preset);
 inline constexpr int kEnvWidth = 1024;  // 環境マップの横 (鏡の映り込みの細かさ)
-// 読み込んだ画像から環境を作る (横 kEnvWidth に作り直してプリフィルタ。数百 ms)。空の画像なら null
-std::shared_ptr<const EnvMips> environment_from_image(const EnvImage& image);
+// 読み込んだ画像から環境を作る (横 width に作り直してプリフィルタ。数百 ms)。空の画像なら null
+std::shared_ptr<const EnvMips> environment_from_image(const EnvImage& image, int width = kEnvWidth);
 
 // 最後に描いた絵の深度 (D32 を R32_FLOAT で読む SRV)。samples > 1 なら Texture2DMS。
 // エディタの視点のグリッドを物の奥行きで隠すのに使う (12/22)。描き直すまで有効

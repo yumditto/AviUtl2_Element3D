@@ -799,9 +799,9 @@ const EnvMips& preset_environment(EnvPreset preset) {
     return *cache[i];
 }
 
-std::shared_ptr<const EnvMips> environment_from_image(const EnvImage& image) {
+std::shared_ptr<const EnvMips> environment_from_image(const EnvImage& image, int width) {
     if (image.empty()) return nullptr;
-    return std::make_shared<const EnvMips>(prefilter_environment(resample_equirect(image, kEnvWidth), kEnvLevels, kEnvSamples));
+    return std::make_shared<const EnvMips>(prefilter_environment(resample_equirect(image, width), kEnvLevels, kEnvSamples));
 }
 
 void Renderer::reset() { *this = Renderer{}; }
