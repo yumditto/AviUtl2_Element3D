@@ -87,7 +87,7 @@ Vec3 diffuse_color(const PbrMaterial& m) {
     return m.base_color * ((1.0f - clamp01(m.metallic)) * (1.0f - clamp01(m.transmission)));
 }
 
-TransmissionTerms transmission_terms(const PbrMaterial& m, Vec3 n, Vec3 v) {
+TransmissionTerms transmission_terms(const PbrMaterial& m, Vec3 n, Vec3 v, float scene_alpha) {
     TransmissionTerms out;
     const float trans = clamp01(m.transmission) * (1.0f - clamp01(m.metallic));
     if (trans <= 0.0f) return out;
@@ -101,18 +101,34 @@ TransmissionTerms transmission_terms(const PbrMaterial& m, Vec3 n, Vec3 v) {
     const float b = clamp01((bend - kCrystalBendStart) / (kCrystalBendFull - kCrystalBendStart));
     const float see = clamp01(m.see_through) * (1.0f - b * b * (3.0f - 2.0f * b));
     const float pass = trans * (1.0f - fresnel);
-    out.env_weight = pass * (1.0f - see);
-    out.coverage = 1.0f - pass * see;
+    // シーンの物が写る割合 (cov) の分は、曲げた先の絵を見せる。残りは後ろの映像 (αを下げる) と環境
+    const float cov = clamp01(scene_alpha);
+    const float see_scene = see + (clamp01(m.see_through) - see) * volume_blend(m);
+    out.env_weight = pass * (1.0f - see * (1.0f - cov) - see_scene * cov);
+    out.coverage = 1.0f - pass * see * (1.0f - cov);
+    out.scene_color = Vec3{1.0f, 1.0f, 1.0f} * (pass * see_scene);
     out.env_color = m.base_color * out.env_weight;
     if (std::isfinite(m.thickness) && m.thickness > 0.0f) {
         const Vec3 a = volume_absorption(m, n, v);
         const float through = std::min({a.x, a.y, a.z});  // 後ろの映像を透かす割合 (どの色も同じだけ)
-        const float w = out.env_weight, s = pass * see;
+        const float w = out.env_weight, s = pass * see * (1.0f - cov);
+        out.scene_color = a * (pass * see_scene);
         const Vec3 k{a.x * w + (a.x - through) * s, a.y * w + (a.y - through) * s, a.z * w + (a.z - through) * s};
         out.env_color = {m.base_color.x * k.x, m.base_color.y * k.y, m.base_color.z * k.z};
         out.coverage = 1.0f - s * through;
     }
     return out;
+}
+
+Vec3 refracted_direction(const PbrMaterial& m, Vec3 n, Vec3 v, float channel_ior) {
+    const float strength = std::isfinite(m.refraction) ? clamp01(m.refraction) : 1.0f;
+    // 曲がりを kRefractionBoost 倍に強調する (面ごとに違う所の景色が映り、角がきらめいて見える)
+    const Vec3 t0 = refract_into(v, n, 1.0f / std::max(channel_ior, 1.0f));
+    return normalize(-v + (t0 + v) * (kRefractionBoost * strength));
+}
+
+float volume_blend(const PbrMaterial& m) {
+    return std::isfinite(m.thickness) ? clamp01(m.thickness / kVolumeFull) : 0.0f;
 }
 
 Vec3 volume_absorption(const PbrMaterial& m, Vec3 n, Vec3 v) {

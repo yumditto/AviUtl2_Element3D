@@ -5,11 +5,6 @@
 
 namespace text3d {
 
-namespace {
-// クリスタルの屈折の曲がりの強調 (scene.hlsl の REFRACTION_BOOST と同じ)
-constexpr float kRefractionBoost = 3.0f;
-}  // namespace
-
 Vec3 shade_surface(const PbrMaterial& m, Vec3 n_in, Vec3 v_in, const EnvMips& env, const LightingParams& p) {
     Vec3 n = normalize(n_in);
     const Vec3 v = normalize(v_in);
@@ -69,12 +64,8 @@ Vec3 shade_surface(const PbrMaterial& m, Vec3 n_in, Vec3 v_in, const EnvMips& en
         const float disp = std::isfinite(m.dispersion) ? std::clamp(m.dispersion, 0.0f, 0.5f) : 0.0f;
         // 透けて見える分は環境を足さず、出力のαを下げて後ろの映像を見せる (transmission_terms)
         const Vec3 w = transmission_terms(m, n, v).env_color;
-        // 屈折の強さ (0 = まっすぐ透ける)
-        const float bend = kRefractionBoost * (std::isfinite(m.refraction) ? std::clamp(m.refraction, 0.0f, 1.0f) : 1.0f);
         auto through = [&](float channel_ior) {
-            // 曲がりを kRefractionBoost 倍に強調する (面ごとに違う所の景色が映り、角がきらめいて見える)
-            const Vec3 t0 = refract_into(v, n, 1.0f / std::max(channel_ior, 1.0f));
-            const Vec3 t = normalize(-v + (t0 + v) * bend);
+            const Vec3 t = refracted_direction(m, n, v, channel_ior);
             return env.sample(rotate_environment_direction(t, p.env_rotation_deg), rough) * p.env_intensity;
         };
         Vec3 seen;

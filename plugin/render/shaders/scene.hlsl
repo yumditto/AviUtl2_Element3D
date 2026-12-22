@@ -95,6 +95,9 @@ cbuffer Scene : register(b0) {
     // 平面・三面投影の範囲 (core の ProjectionFrame。M1-4)
     float proj_inv_planar; float proj_inv_box;
     float3 proj_center;  float proj_pad;
+    // 後ろの物の屈折 (M1-6)
+    row_major float4x4 view_proj;
+    float4 copy_info;  // xy: 1 / 写しの大きさ、z: 一番粗いミップの段、w: 写しの幅
 };
 
 // ライトの影のスライス (core の scene3d::ShadowSlice)。flags: bit 0 正射影、bit 1 何も写らない (影なし)
@@ -110,7 +113,9 @@ cbuffer Shadows : register(b1) {
 // 範囲ごとの質感 (M1-2。読み込んだモデルの 37 個目以降の質感)。range_use 0 なら頂点の面の枠 (materials[]) の値
 cbuffer Range : register(b2) {
     Material range_mat;
-    uint range_use;  uint3 range_pad;
+    uint range_use;
+    uint range_refract;  // 1 = 後ろの絵の写し (scene_copy) を読み、混ぜた結果をそのまま書く (M1-6)
+    uint2 range_pad;
 };
 
 Texture2D<float4> env_map : register(t0);
@@ -118,6 +123,7 @@ SamplerState env_sampler : register(s0);  // 線形補間、U は折り返し、
 Texture2DArray<float> shadow_map : register(t1);
 SamplerComparisonState shadow_cmp : register(s1);  // 比べて 2×2 を線形補間 (LESS_EQUAL、端で止める)
 SamplerState shadow_point : register(s2);          // 遮る物を探す (Gather、端で止める)
+Texture2D<float4> scene_copy : register(t2);  // ここまでに描いた絵の写し (乗算済み・露出済み、ミップ付き。M1-6)
 
 #ifdef TEXTURES
 #include "texture_maps.hlsl"
@@ -294,6 +300,7 @@ static const float REFRACTION_BOOST = 3.0;   // core の kRefractionBoost
 static const float CRYSTAL_BEND_START = 0.12;  // core の kCrystalBendStart
 static const float CRYSTAL_BEND_FULL = 0.35;   // core の kCrystalBendFull
 static const float ABSORPTION_DISTANCE = 100.0;  // core の kAbsorptionDistance
+static const float VOLUME_FULL = 20.0;           // core の kVolumeFull
 
 float dielectric_f0(float ior) {
     float i = clamp(ior, 1.0, 4.0);
@@ -320,8 +327,10 @@ float3 volume_absorption(Material m, float3 N, float3 V) {
     return pow(saturate(m.base_color), m.thickness / (ABSORPTION_DISTANCE * max(cos_t, 0.1)));
 }
 
-// rgb = 屈折した環境に掛ける色 (core の TransmissionTerms::env_color)、a = 出力のα (覆う割合)
-float4 transmission_terms(Material m, float3 N, float3 V) {
+// rgb = 屈折した環境に掛ける色 (core の TransmissionTerms::env_color)、a = 出力のα (覆う割合)。
+// cov: 屈折した先にシーンの物がある割合、scene_color: その色に掛ける色 (M1-6)
+float4 transmission_terms(Material m, float3 N, float3 V, float cov, out float3 scene_color) {
+    scene_color = float3(0.0, 0.0, 0.0);
     float trans = saturate(m.transmission) * (1.0 - saturate(m.metallic));
     if (trans <= 0.0) return float4(0.0, 0.0, 0.0, 1.0);
     float ior = clamp(m.ior, 1.0, 4.0);
@@ -331,7 +340,8 @@ float4 transmission_terms(Material m, float3 N, float3 V) {
     float b = saturate((bend - CRYSTAL_BEND_START) / (CRYSTAL_BEND_FULL - CRYSTAL_BEND_START));
     float see = saturate(m.see_through) * (1.0 - b * b * (3.0 - 2.0 * b));
     float passed = trans * (1.0 - fresnel);  // pass は HLSL の予約語
-    float w = passed * (1.0 - see), s = passed * see;
+    float see_scene = lerp(see, saturate(m.see_through), saturate(m.thickness / VOLUME_FULL));
+    float w = passed * (1.0 - see * (1.0 - cov) - see_scene * cov), s = passed * see * (1.0 - cov);
     float3 k = float3(w, w, w);
     if (m.thickness > 0.0) {
         // 後ろの映像は一番吸収される色の割合だけ透かし、ほかの色の残りは環境の光で補う (αは色ごとに変えられない)
@@ -339,15 +349,34 @@ float4 transmission_terms(Material m, float3 N, float3 V) {
         float through = min(a.r, min(a.g, a.b));
         k = a * w + (a - through) * s;
         s *= through;
+        scene_color = a * (passed * see_scene);
     }
     return float4(m.base_color * k, 1.0 - s);
 }
 
 // refraction: 屈折の強さ (0 = まっすぐ透ける。core の shade_surface と同じ)
-float3 crystal_through(float3 V, float3 N, float ior, float rough, float refraction) {
+// 中へ屈折した向き (core の refracted_direction)
+float3 refracted_direction(float3 V, float3 N, float ior, float refraction) {
     float3 t0 = refract_into(V, N, 1.0 / max(ior, 1.0));
-    float3 t = normalize(-V + (t0 + V) * (REFRACTION_BOOST * refraction));
-    return sample_env(t, rough);
+    return normalize(-V + (t0 + V) * (REFRACTION_BOOST * refraction));
+}
+
+float3 crystal_through(float3 V, float3 N, float ior, float rough, float refraction) {
+    return sample_env(refracted_direction(V, N, ior, refraction), rough);
+}
+
+// 光が形を抜ける点 (core の refraction_exit) の画面の位置で、後ろの絵の写しを読む (M1-6)。lod: core の refraction_level。
+// 粗いときはミップの四角い升目が見えないよう、升目の半分ずらした 4 点をならす
+float4 scene_behind(float3 P, float3 V, float3 N, Material m, float ior, float lod) {
+    float4 c = mul(view_proj, float4(P + refracted_direction(V, N, ior, m.refraction) * m.thickness, 1.0));
+    float2 uv = 0.5 + float2(0.5, -0.5) * c.xy / max(c.w, 1e-3);
+    float2 e = copy_info.xy * (0.5 * exp2(lod)) * saturate(lod);
+    float4 sum = float4(0.0, 0.0, 0.0, 0.0);
+    [loop] for (uint k = 0u; k < 4u; ++k) {
+        float2 at = uv + e * float2((k & 1u) != 0u ? 1.0 : -1.0, (k & 2u) != 0u ? 1.0 : -1.0);
+        sum += scene_copy.SampleLevel(env_sampler, clamp(at, copy_info.xy * 0.5, 1.0 - copy_info.xy * 0.5), lod);
+    }
+    return sum * 0.25;
 }
 
 // ---- 傷や模様 (core/src/surface_pattern.cpp と同じ式。変えるときは両方をそろえる) ----
@@ -990,7 +1019,20 @@ float4 psmain(VSOut i) : SV_Target {
     color += diff * (sample_env(N, 1.0) + ambient + direct);
 #endif
     // クリスタル: 屈折した向きの環境 (赤・緑・青で屈折率をずらす)。透けて見える分はαを下げる
-    float4 tt = transmission_terms(m, N, V);
+    // 厚みのある質感は、後ろに描いた物も曲げて見せる (写しは露出を掛けた後の色なので、最後に足す)
+    float4 behind = float4(0.0, 0.0, 0.0, 0.0);
+    bool volume = range_refract != 0u && m.thickness > 0.0 && m.transmission > 0.0 && metal < 1.0;
+    [branch] if (volume) {
+        float ior = clamp(m.ior, 1.0, 4.0);
+        float disp = clamp(m.dispersion, 0.0, 0.5);
+        float lod = min(log2(max(copy_info.w, 1.0)) * rough * saturate(ior * 2.0 - 2.0) * saturate(m.thickness / VOLUME_FULL), copy_info.z);
+        float4 br = scene_behind(i.wpos, V, N, m, ior - disp, lod);
+        float4 bg = scene_behind(i.wpos, V, N, m, ior, lod);
+        float4 bb = scene_behind(i.wpos, V, N, m, ior + disp, lod);
+        behind = float4(br.r, bg.g, bb.b, saturate((br.a + bg.a + bb.a) / 3.0));
+    }
+    float3 scene_color;
+    float4 tt = transmission_terms(m, N, V, behind.a, scene_color);
     if (max(tt.r, max(tt.g, tt.b)) > 0.0) {
         float ior = clamp(m.ior, 1.0, 4.0);
         float disp = clamp(m.dispersion, 0.0, 0.5);
@@ -1003,5 +1045,11 @@ float4 psmain(VSOut i) : SV_Target {
     color += m.emission;  // 発光
     color += shine_light(i.opos, slot);  // シャイン
     // 乗算済み: 透けて見える分は色を足していないので、αだけ下げる。半透明の質感は不透明度を色とαに掛ける (M1-2)
-    return float4(color * exposure, tt.a) * (alpha * m.opacity);
+    float shown = alpha * m.opacity;
+    float4 result = float4(color * exposure, tt.a);
+    if (range_refract == 0u) return result * shown;
+    // 写しを読む範囲は混ぜずに上書きする。厚みのある面の後ろの物は曲げて足したので、まっすぐの絵は薄くする分だけ残す
+    float4 straight = scene_copy.Load(int3(i.pos.xy, 0));
+    result.rgb += behind.rgb * scene_color;
+    return result * shown + straight * (volume ? 1.0 - shown : 1.0 - result.a * shown);
 }

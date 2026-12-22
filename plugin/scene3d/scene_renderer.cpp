@@ -304,7 +304,8 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         // ライトの影 (S4-6)。影だけのものは自分を描かず、受けた影だけを出す
         item.receive_shadows = fo.object->shadow.receive;
         item.shadow_only = fo.object->shadow.only;
-        item_bounds.push_back(transform_bounds(local, fo.world));
+        item.bounds = transform_bounds(local, fo.world);
+        item_bounds.push_back(item.bounds);
         item_objects.push_back(fo.object);
         items.push_back(item);
     }

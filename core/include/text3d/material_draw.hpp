@@ -30,6 +30,8 @@ struct SegmentState {
     // テクスチャ (M1-5): 画像の組 (PbrMaterial::textures) が違えば別に描く。
     // clip: 不透明度が画素ごとに変わるので、影も画像で切り抜く
     bool clip = false;
+    // 後ろの物を屈折させて見せる (M1-6。refracts_scene)。そこまでに描いた絵の写しを読むので、物の中で最後の不透明として描く
+    bool refract = false;
     std::uint32_t textures = 0;
     bool operator==(const SegmentState&) const = default;
 };
@@ -82,7 +84,7 @@ std::vector<DrawSegment> plan_slot_segments(const SlotStates& states, std::uint3
 // (kSlotMaterial にして隣とまとめる)。番号が materials の外 (kNoGlyphMaterial など) は fallback の描き方で枠の値
 std::vector<DrawSegment> plan_range_segments(std::span<const MaterialRange> ranges, std::span<const PbrMaterial> materials,
                                              std::uint32_t slot_materials, std::uint32_t limit, SegmentState fallback);
-// 描く順に並べる: 見えないものを外し、不透明 → 半透明 (それぞれ元の順)。隣り合い、描き方・質感・並べ替えが同じものはまとめる
+// 描く順に並べる: 見えないものを外し、不透明 → 屈折 (SegmentState::refract) → 半透明 (それぞれ元の順)。隣り合い、描き方・質感・並べ替えが同じものはまとめる
 std::vector<DrawSegment> order_segments(std::vector<DrawSegment> segments);
 
 }  // namespace text3d

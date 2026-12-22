@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "text3d/extrude.hpp"
+#include "text3d/refraction.hpp"
 
 namespace text3d {
 
@@ -16,6 +17,7 @@ SegmentState draw_state(const PbrMaterial& m) {
         s.pass = DrawPass::Blend;
     }
     s.textures = m.textures;
+    s.refract = refracts_scene(m);
     s.clip = m.textures != 0 && m.alpha_image && m.alpha_mode != AlphaMode::Opaque;
     return s;
 }
@@ -138,9 +140,13 @@ std::vector<DrawSegment> plan_range_segments(std::span<const MaterialRange> rang
 std::vector<DrawSegment> order_segments(std::vector<DrawSegment> segments) {
     std::vector<DrawSegment> out;
     out.reserve(segments.size());
-    for (const DrawPass pass : {DrawPass::Opaque, DrawPass::Blend}) {
+    const auto rank = [](const SegmentState& s) {
+        if (s.pass == DrawPass::Hidden) return -1;
+        return s.pass == DrawPass::Blend ? 2 : s.refract ? 1 : 0;
+    };
+    for (int order = 0; order < 3; ++order) {
         for (const DrawSegment& s : segments) {
-            if (s.state.pass != pass || s.count == 0) continue;
+            if (rank(s.state) != order || s.count == 0) continue;
             if (!out.empty()) {
                 DrawSegment& last = out.back();
                 if (last.state == s.state && last.sorted == s.sorted && last.material == s.material &&

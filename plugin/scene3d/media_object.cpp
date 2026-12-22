@@ -385,6 +385,7 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
             if (report.render.texture_stats.load_ms > 0.0) {
                 line += format(L" (読み込み%d %.1fms)", report.render.texture_stats.decoded, report.render.texture_stats.load_ms);
             }
+            if (report.render.scene_copies > 0) line += format(L" 屈折の写し=%d", report.render.scene_copies);
             if (report.shadow_lights > 0) {
                 line += format(L" 影=ライト%d (%d枚 %zu三角形)", report.shadow_lights, report.render.shadow_slices,
                                report.render.shadow_triangles);
