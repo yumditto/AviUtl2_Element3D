@@ -677,8 +677,21 @@ std::string material_name(const ModelFile& model, std::size_t i, const std::stri
 
 std::size_t material_count(const ModelFile& model) { return std::max<std::size_t>(model.materials.size(), 1); }
 
+// その質感を使う部品のどれにも UV が無い (SVG は形を作るときに UV が付くので、部品が無ければ false)
+bool material_without_uv(const ModelFile& model, std::size_t i) {
+    bool used = false;
+    for (const ModelPart& p : model.parts) {
+        if (p.material != i || p.positions.empty()) continue;
+        if (p.uvs.size() == p.positions.size()) return false;
+        used = true;
+    }
+    return used;
+}
+
 Material file_material(const ModelFile& model, std::size_t i) {
-    return i < model.materials.size() ? material_from_model(model.materials[i]) : material_from_model(ModelMaterial{});
+    Material m = i < model.materials.size() ? material_from_model(model.materials[i]) : material_from_model(ModelMaterial{});
+    if (material_without_uv(model, i)) m.projection = UvProjection::Box;  // 三面投影なら UV が無くても画像を貼れる (M1-4)
+    return m;
 }
 
 }  // namespace

@@ -57,6 +57,7 @@ static_assert(kBevelNotchNames.size() == static_cast<std::size_t>(text3d::BevelN
 static_assert(kEnvNames.size() == static_cast<std::size_t>(text3d::kEnvPresetCount));
 static_assert(kMaterialPresetNames.size() == static_cast<std::size_t>(text3d::kMaterialPresetCount));
 constexpr std::array<std::string_view, kAlphaModeCount> kAlphaModeNames = {"opaque", "mask", "blend"};
+constexpr std::array<std::string_view, text3d::kUvProjectionCount> kUvProjectionNames = {"uv", "planar", "box"};
 
 template <std::size_t N>
 std::optional<int> index_of(const std::array<std::string_view, N>& names, std::string_view name) {
@@ -288,6 +289,7 @@ Material read_material(const json::Value& v, const std::string& path, std::vecto
         r.read_enum("alpha_mode", kAlphaModeNames, m.alpha_mode);
         r.read("alpha_cutoff", m.alpha_cutoff);
         r.read("double_sided", m.double_sided);
+        r.read_enum("projection", kUvProjectionNames, m.projection);
     }
     return m;
 }
@@ -1042,6 +1044,7 @@ json::Value scene_to_json(const Scene& s) {
         if (m.alpha_mode != d.alpha_mode) v.set("alpha_mode", name_of(kAlphaModeNames, m.alpha_mode));
         num("alpha_cutoff", m.alpha_cutoff, d.alpha_cutoff);
         if (m.double_sided) v.set("double_sided", true);
+        if (m.projection != d.projection) v.set("projection", name_of(kUvProjectionNames, m.projection));
         materials.push(std::move(v));
     }
     json::Value& objects = root.set("objects", json::Array{});

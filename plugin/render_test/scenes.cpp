@@ -14,6 +14,7 @@
 #include "scene3d/light.hpp"
 #include "scene3d/material_preview.hpp"
 #include "scene3d/model.hpp"
+#include "scene3d/material_edit.hpp"
 #include "scene3d/object_edit.hpp"
 #include "scene3d/shape.hpp"
 #include "scene3d/text_look.hpp"
@@ -967,6 +968,48 @@ TestScene uv_checker() {
     return t;
 }
 
+// 23. 投影 (M1-4): 上 = 平面、下 = 三面投影。左から 箱・球・UV の無いモデル (assets/gem.obj)・ねじった箱・星の押し出し。
+//     ねじっても貼る軸は変わらない (変形する前の形から決める)
+TestScene uv_projection(const std::string& assets_dir) {
+    Scene s = make_default_stage(base_settings());
+    const auto finish = [&](Object& o, UvProjection projection, Vec3 position) {
+        o.transform.position = position;
+        o.transform.rotation = {-25.0f, 30.0f, 0.0f};
+        for_each_material_ref(o, [&](std::string& ref) {
+            for (Material& m : s.materials) {
+                if (m.id == ref) m.projection = projection;
+            }
+        });
+    };
+    for (const UvProjection p : {UvProjection::Planar, UvProjection::Box}) {
+        const float y = p == UvProjection::Planar ? -165.0f : 165.0f;
+        for (const BasicShapeKind k : {BasicShapeKind::Box, BasicShapeKind::Sphere}) {
+            Object& o = shape(s, k, {}, MaterialPreset::WhitePlastic);
+            o.shape.size = {170.0f, 140.0f, 170.0f};
+            finish(o, p, {k == BasicShapeKind::Box ? -480.0f : -240.0f, y, 0.0f});
+        }
+        Object& gem = model(s, assets_dir, "gem.obj", {});
+        gem.model.size = 180.0f;
+        finish(gem, p, {0.0f, y, 0.0f});
+        Object& rod = shape(s, BasicShapeKind::Box, {}, MaterialPreset::WhitePlastic);
+        rod.shape.size = {90.0f, 200.0f, 90.0f};
+        Deformer d = make_deformer(DeformType::Twist);
+        d.id = next_deformer_id(rod.deforms);
+        d.axis = DeformAxis::Y;
+        d.amount = 90.0f;
+        rod.deforms.push_back(std::move(d));
+        finish(rod, p, {240.0f, y, 0.0f});
+        Object& star = object(s, add_extrude(s, ProfileKind::Star));
+        star.extrude.size = {200.0f, 200.0f, 60.0f};
+        star.bevel.width = 12.0f;
+        star.bevel.depth = 12.0f;
+        finish(star, p, {480.0f, y, 0.0f});
+    }
+    TestScene t = make("uv_projection", "投影: 平面 (上)・三面投影 (下) の 箱・球・UV の無いモデル・ねじり・押し出し", frame_of(s, 0.0, nullptr));
+    t.uv_checker = true;
+    return t;
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -993,6 +1036,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(kerning());
     v.push_back(view_grid());
     v.push_back(uv_checker());
+    v.push_back(uv_projection(assets_dir));
     return v;
 }
 

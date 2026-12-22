@@ -14,7 +14,7 @@ struct Material {
     // クリスタル (core の PbrMaterial::transmission / ior / dispersion / see_through)
     float transmission; float ior;     float dispersion; float see_through;
     // M1-2: 出力のαの倍率 (core の material_alpha。不透明 1、半透明は不透明度)・スペキュラー (非金属の F0 の倍率)・屈折の強さ
-    float opacity;      float specular; float refraction; float mat_pad;
+    float opacity;      float specular; float refraction; uint projection;  // projection: 画像の貼り方 (0 UV, 1 平面, 2 三面投影。M1-4)
 };
 
 // 傷や模様 (core の SurfacePattern)。type 0 ならなし。scale は文字の座標の px、angle は度
@@ -87,7 +87,10 @@ cbuffer Scene : register(b0) {
     uint4 letter_ids[32];      // 文字列での位置ごとの番号 (0 = 変えない)。4 ビットずつ、1 つの uint に 8 文字
     // 変形 (S6-5)。上から順に掛ける。deform_eps: 法線を求めるときにずらす距離
     Deform deforms[4];
-    uint deform_count;   float deform_eps;  float2 deform_pad;
+    uint deform_count;   float deform_eps;
+    // 平面・三面投影の範囲 (core の ProjectionFrame。M1-4)
+    float proj_inv_planar; float proj_inv_box;
+    float3 proj_center;  float proj_pad;
 };
 
 // ライトの影のスライス (core の scene3d::ShadowSlice)。flags: bit 0 正射影、bit 1 何も写らない (影なし)
@@ -794,6 +797,20 @@ float3 ggx_highlight(float3 N, float3 V, float3 L, float3 f0, float rough) {
     return F * (D * 0.25 * n_dot_l);
 }
 
+// 画像の座標 (core の projected_uv と同じ式。M1-4)。面の向きは、動かす・変形する前の位置の画面の微分から求める
+// (文字アニメ・変形で回っても、貼る軸が変わらない)
+float2 material_uv(uint projection, float2 uv, float3 rest) {
+    if (projection == 0u) return uv;
+    float3 q = rest - proj_center;
+    if (projection == 1u) return 0.5 + q.xy * proj_inv_planar;
+    float3 n = cross(ddy(rest), ddx(rest));  // 右 × 下 = 奥 なので、下 × 右 = 外向き
+    float3 p = q * proj_inv_box;
+    float3 a = abs(n);
+    if (a.x > a.y && a.x > a.z) return 0.5 + float2(n.x < 0.0 ? -p.z : p.z, p.y);
+    if (a.y > a.z) return 0.5 + float2(p.x, n.y < 0.0 ? -p.z : p.z);
+    return 0.5 + float2(n.z < 0.0 ? p.x : -p.x, p.y);
+}
+
 // UV チェッカー (M1-4。view_mode 3): 画像 1 枚を 8×8 の市松にし、色で向きを出す (右ほど赤、下ほど緑、左上が青)。
 // 細かくて見えない所は平均の明るさにする (画素の幅 w で市松をならす)
 float3 uv_checker(float2 uv, float n_dot_v) {
@@ -845,7 +862,10 @@ float4 psmain(VSOut i) : SV_Target {
 
     if (view_mode == 1) return float4(N * 0.5 + 0.5, 1.0) * alpha;          // 法線 (検証用)
     if (view_mode == 2) return float4(face_debug_color(i.face), 1.0) * alpha;  // 面の種類 (検証用)
-    if (view_mode == 3) return float4(uv_checker(i.uv, saturate(dot(N, V))), 1.0) * alpha;  // UV (エディタ・検証用)
+    if (view_mode == 3) {  // UV (エディタ・検証用)
+        float2 uv = material_uv(m.projection, i.uv, i.rest);
+        return float4(uv_checker(uv, saturate(dot(N, V))), 1.0) * alpha;
+    }
     float noise = shadow_noise(i.pos.xy);
 
     float rough = saturate(m.roughness);

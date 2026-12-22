@@ -70,4 +70,5 @@
 | pbr.hpp・pbr.cpp・lighting.cpp・scene.hlsl・d3d_renderer | 質感の項目 (M1-2): `PbrMaterial` に不透明度・スペキュラー・屈折の強さ・透明の扱い (`AlphaMode`)・しきい値・両面を足した。`specular_f0`・`transmission_terms` はスペキュラーと屈折の強さを掛け、`shade_surface`・`surface_coverage` は透明の扱いのα (`material_alpha`) を掛ける。既定値なら 3Dtext と同じ値 |
 | extrude.hpp | 塊の質感の番号 `ExtrudedGlyph::material` を足した (M1-2。読み込んだモデルの質感ごとの範囲。既定は番号なし) |
 | mesh.hpp・extrude.hpp・extrude.cpp・text_mesh.hpp・text_mesh.cpp・scene.hlsl・d3d_renderer | 頂点に UV (`MeshVertex::uv`。M1-4)。`append_side_walls`・ベベルの帯が途中の値を入れ、`finish_extrude_uvs` が形全体の大きさで最後の値に直す。位置・法線・三角形の並びは同じ |
+| uv_projection.hpp・uv_projection.cpp (新規)・pbr.hpp・text_mesh.hpp・scene.hlsl・d3d_renderer | 画像の貼り方 (`UvProjection`。M1-4)。`PbrMaterial::projection` の既定は UV なので 3Dtext と同じ |
 | lighting.hpp・lighting.cpp・scene.hlsl・d3d_renderer | 複数ライト (S4-5)。`LightingParams::lights` (DirectLight: 拡散・ハイライトの向き・光・ハイライトの補正) と `ambient` を足した。GPU はキーライトの代わりにライトの配列 (`FrameParams::lights`、最大 8) と環境光。ライト 1 つの計算は core `scene3d::sample_light` を scene.hlsl に写したもの |

@@ -265,6 +265,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
             }
             local = deformed_bounds(ops, local);
         }
+        item.projection = text3d::projection_frame(text3d::projection_bounds(*shape->mesh));  // 動かす・変形する前の形 (M1-4)
         item.world = fo.world;
         item.materials = &fo.materials;  // objects は render が終わるまで残る
         item.text_effects = fo.object->type == ObjectType::Text;

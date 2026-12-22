@@ -10,6 +10,7 @@
 
 #include "text3d/math.hpp"
 #include "text3d/mesh.hpp"
+#include "text3d/uv_projection.hpp"
 
 namespace text3d {
 
@@ -39,6 +40,7 @@ struct PbrMaterial {
     AlphaMode alpha_mode = AlphaMode::Opaque;
     float alpha_cutoff = 0.5f;  // 切り抜きのしきい値
     bool double_sided = false;  // 両面 (裏面カリングなし。裏から見た面は法線を返して照らす)
+    UvProjection projection = UvProjection::Uv;  // 画像の貼り方 (M1-4)
 };
 
 // 薄膜干渉の反射の色 (cos_i = 法線と視線の cos)。膜 (屈折率 kFilmIor) の表と、下の面 (振幅反射率 kFilmBaseAmplitude) で

@@ -109,7 +109,7 @@ TEST_CASE("質感 (版 5): 全部の項目を書いて読み戻せる。既定�
     std::string text = write_scene_compact(s);
     for (const char* key : {"opacity", "specular", "ior", "occlusion", "normal_scale", "transmission", "refraction", "dispersion",
                             "thickness", "see_through", "iridescence", "film_thickness", "emission_strength", "alpha_mode",
-                            "alpha_cutoff", "double_sided"}) {
+                            "alpha_cutoff", "double_sided", "projection"}) {
         CHECK_MESSAGE(text.find(std::string("\"") + key + "\"") == std::string::npos, key);
     }
     Material& w = s.materials[0];
@@ -133,6 +133,7 @@ TEST_CASE("質感 (版 5): 全部の項目を書いて読み戻せる。既定�
     w.alpha_mode = AlphaMode::Mask;
     w.alpha_cutoff = 0.3f;
     w.double_sided = true;
+    w.projection = UvProjection::Box;
     text = write_scene_compact(s);
     Scene back;
     const LoadResult r = parse_scene(text, back);
@@ -160,6 +161,8 @@ TEST_CASE("質感 (版 5): 全部の項目を書いて読み戻せる。既定�
     CHECK(b.alpha_mode == AlphaMode::Mask);
     CHECK(b.alpha_cutoff == doctest::Approx(0.3f));
     CHECK(b.double_sided);
+    CHECK(b.projection == UvProjection::Box);
+    CHECK(resolve_material(b).projection == UvProjection::Box);
     CHECK_FALSE(b.preset.has_value());
     // 発光の強さは描く値の発光に掛ける
     CHECK(resolve_material(b).emission.x == doctest::Approx(3.0f));
@@ -187,10 +190,13 @@ TEST_CASE("質感 (版 5): プリセットの質感は全部の値を持ち、�
         Material a;
         a.opacity = 0.1f;
         a.double_sided = true;
+        a.projection = UvProjection::Planar;
         apply_preset_values(a, p);
         CHECK(a.preset == p);
         CHECK(a.opacity == 1.0f);  // プリセットに無い項目は既定値に戻す
         CHECK_FALSE(a.double_sided);
+        CHECK(a.projection == UvProjection::Planar);  // 投影は形に合わせて選ぶものなので残す
+        a.projection = UvProjection::Uv;
         check_same(resolve_material(a), text3d::preset_material(p));
     }
 }
