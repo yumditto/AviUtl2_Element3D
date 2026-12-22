@@ -19,6 +19,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -293,6 +294,15 @@ struct Editor {
     std::string renaming_material;  // 一覧で名前を変えている質感の id
     std::string rename_text;
     bool materials_focused = false;  // 質感の一覧にキーボードが向いている (Delete・Ctrl+C など)
+    // モデルのメッシュの一覧 (M1-7) で選んでいるメッシュ (名前) と、その持ち主のオブジェクト
+    std::set<std::string> mesh_sel;
+    std::string mesh_owner;
+    std::string mesh_anchor;  // Shift の範囲の始まり
+    // 選んだメッシュの外接直方体 (視点の枠。選択・ファイル・大きさの合わせ方が変わったときだけ作る)
+    std::vector<text3d::Bounds> mesh_boxes;
+    std::weak_ptr<const ModelFile> mesh_boxes_file;  // 消したモデルを持ち続けないように weak
+    std::set<std::string> mesh_boxes_sel;
+    bool mesh_boxes_fit = true;
     std::string drop_hint;           // 質感をドラッグ中、落とす先の説明 (視点・枠の行が書き、運んでいる吹き出しに出す)
     MaterialThumbnails thumbs;
     // 質感の画像 (M1-5): スロットの小さな絵とエラー (視点の描画と同じ作り置き)
@@ -4396,6 +4406,7 @@ void draw_model_file_section(Object& o, const BuiltShape* shape) {
                 if (x.id != id) continue;
                 x.model.file = make_asset_path(path, project_file());
                 reload_model_materials(g.scene, x, *file);
+                if (file->ok()) prune_mesh_slots(x, file->meshes);  // 新しいファイルに無いメッシュの割り当ては外す (M1-7)
             }
             structure_changed();
         });
@@ -4418,6 +4429,7 @@ void draw_model_file_section(Object& o, const BuiltShape* shape) {
             info += "・" + with_commas(f.triangle_count) + " 三角形";
         }
         info += "・質感 " + std::to_string(f.materials.size());
+        if (!f.meshes.empty()) info += "・メッシュ " + with_commas(f.meshes.size());
         ui::note(info.c_str());
         for (const std::string& n : f.notes) ui::warn(n.c_str());
     }
@@ -4467,6 +4479,166 @@ void draw_model_extrude_section(Object& o) {
     draw_bevel_rows(o);
 }
 
+// 質感スロットの名前 (質感 1〜。ファイルの質感の後ろに追加した分が続く) と、付いている質感の名前
+std::string model_slot_title(const Object& o, std::size_t index) {
+    const std::string* id = material_slot(const_cast<Object&>(o), kSlotModel + static_cast<int>(index));
+    const Material* m = id && !id->empty() ? find_material(g.eval, *id) : nullptr;
+    return "質感 " + std::to_string(index + 1) + ": " + (m ? (m->name.empty() ? "(名前なし)" : m->name) : index > 0 ? "質感 1 と同じ" : "(なし)");
+}
+
+// 選んだメッシュに質感を割り当てる (元のシーンで。Undo 1 回で戻る)
+void assign_meshes_later(const std::string& object_id, std::vector<std::string> meshes, const MaterialDrag& drag) {
+    later([object_id, meshes = std::move(meshes), drag] {
+        for (Object& x : g.scene.objects) {
+            if (x.id != object_id || meshes.empty()) continue;
+            const std::string id = drag.preset ? add_material(g.scene, drag.name, *drag.preset) : drag.id;
+            if (!assign_mesh_material(g.scene, x, meshes, id).empty()) structure_changed();
+            return;
+        }
+    });
+}
+
+// 直前の部品 (メッシュの行・割り当ての一覧) を、質感を落とす先にする
+void mesh_drop_target(const Object& o, const std::vector<std::string>& meshes) {
+    std::string payload;
+    const ui::DropPeek peek = ui::drop_peek(kMaterialPayload, &payload);
+    if (!peek.hovering || meshes.empty()) return;
+    const std::optional<MaterialDrag> drag = parse_material_drag(payload);
+    if (!drag) return;
+    ImGui::GetWindowDrawList()->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), ui::color::accent,
+                                        ui::px(ui::kRadiusFrame), 0, ui::px(ui::kLineBold));
+    g.drop_hint = (meshes.size() == 1 ? meshes.front() : std::to_string(meshes.size()) + " 個のメッシュ") + " に割り当て" +
+                  (drag->preset ? " (新しい質感)" : "");
+    if (peek.dropped) assign_meshes_later(o.id, meshes, *drag);
+}
+
+// 一覧の行を押したとき (Ctrl: 足す・外す、Shift: 前に押した行からの範囲。オブジェクトの一覧と同じ)
+void click_mesh(const std::vector<std::string>& names, std::size_t index) {
+    const ImGuiIO& io = ImGui::GetIO();
+    const std::string& name = names[index];
+    if (io.KeyShift) {
+        const auto from = std::find(names.begin(), names.end(), g.mesh_anchor);
+        std::size_t a = from == names.end() ? index : static_cast<std::size_t>(from - names.begin());
+        std::size_t b = index;
+        if (a > b) std::swap(a, b);
+        if (!io.KeyCtrl) g.mesh_sel.clear();
+        for (std::size_t i = a; i <= b; ++i) g.mesh_sel.insert(names[i]);
+        return;
+    }
+    if (io.KeyCtrl) {
+        if (g.mesh_sel.erase(name) == 0) g.mesh_sel.insert(name);
+    } else {
+        g.mesh_sel = {name};
+    }
+    g.mesh_anchor = name;
+}
+
+// メッシュの一覧と、選んだメッシュの質感 (M1-7)
+void draw_model_mesh_section(Object& o, const ModelFile& file) {
+    const std::vector<std::string>& names = file.meshes;
+    const std::size_t files = o.model.materials.size();
+    const std::vector<int> slots = model_mesh_slots(file, o.model);  // 空なら全部ファイルのまま
+    const auto slot_of = [&](std::size_t mesh) { return mesh < slots.size() ? slots[mesh] : -1; };
+    std::vector<std::string> titles;  // 追加したスロットの名前
+    for (std::size_t i = 0; i < o.model.slots.size(); ++i) titles.push_back(model_slot_title(o, files + i));
+
+    std::vector<std::string> picked;  // 選んだメッシュ (ファイルの順)
+    int common = -2;                  // 選んだメッシュのスロット (-2 = まだ無い、-3 = ばらばら)
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        if (!g.mesh_sel.count(names[i])) continue;
+        picked.push_back(names[i]);
+        common = common == -2 || common == slot_of(i) ? slot_of(i) : -3;
+    }
+    ui::row_list("##meshes", static_cast<int>(names.size()), ui::kMeshListRows, [&](int row) {
+        const auto i = static_cast<std::size_t>(row);
+        const int s = slot_of(i);
+        const bool selected = g.mesh_sel.count(names[i]) > 0;
+        if (ui::list_item_sub(names[i].c_str(), s >= 0 ? titles[static_cast<std::size_t>(s)].c_str() : nullptr, selected)) {
+            click_mesh(names, i);
+            g.view_dirty = true;
+        }
+        // 選んだ行に落とせば選んだもの全部、ほかの行ならその 1 つ
+        mesh_drop_target(o, selected ? picked : std::vector<std::string>{names[i]});
+    });
+    const std::string count = std::to_string(picked.size()) + " / " + std::to_string(names.size()) + " 個を選択";
+    ui::note_inline("%s", count.c_str());
+    ui::help_mark(
+        "クリック: 選択\nCtrl+クリック: 追加・解除\nShift+クリック: 範囲を選択\n"
+        "質感の一覧からドラッグ: その行 (選んだ行なら選んだもの全部) に割り当て");
+
+    ui::prop_row("質感", "選んだメッシュの質感。割り当てたメッシュは、中の質感が何種類あっても 1 つの質感になります");
+    ui::begin_disabled(picked.empty());
+    const char* preview = picked.empty() ? "(メッシュを選択)" : common == -3 ? "(複数)" : common < 0 ? "ファイルの質感" : titles[static_cast<std::size_t>(common)].c_str();
+    const auto to_slot = [&](std::string slot) {
+        later([id = o.id, picked, slot = std::move(slot)] {
+            for (Object& x : g.scene.objects) {
+                if (x.id == id && assign_mesh_slot(x, picked, slot)) structure_changed();
+            }
+        });
+    };
+    if (ui::begin_combo("##mesh_material", preview)) {
+        if (ui::menu_item("ファイルの質感", "割り当てを解除して、ファイルのとおりの質感に戻します", common == -1)) to_slot({});
+        for (std::size_t i = 0; i < titles.size(); ++i) {
+            ImGui::PushID(static_cast<int>(i));
+            if (ui::menu_item(titles[i].c_str(), "追加した質感スロット", common == static_cast<int>(i))) to_slot(o.model.slots[i].id);
+            ImGui::PopID();
+        }
+        ui::menu_separator();
+        for (const Material& x : g.eval.materials) {
+            if (is_reserved_material(x.id)) continue;
+            ImGui::PushID(x.id.c_str());
+            if (ui::menu_item(x.name.empty() ? "(名前なし)" : x.name.c_str())) assign_meshes_later(o.id, picked, {x.id, std::nullopt, x.name});
+            ImGui::PopID();
+        }
+        if (ui::begin_submenu("プリセットから作る")) {
+            for (const SelectChoice& c : preset_choices()) {
+                if (ui::command(c.label.c_str(), nullptr, "プリセットの新しい質感を作って割り当てます")) {
+                    assign_meshes_later(o.id, picked, {{}, static_cast<text3d::MaterialPreset>(c.value), c.label});
+                }
+            }
+            ui::end_submenu();
+        }
+        ui::end_combo();
+    }
+    ui::end_disabled();
+    mesh_drop_target(o, picked);
+}
+
+// 追加した質感スロット (M1-7)。値は質感の一覧で選んで変える (左の絵を押す)
+void draw_model_added_slots(Object& o, const ModelFile* file) {
+    const std::size_t files = o.model.materials.size();
+    for (std::size_t i = 0; i < o.model.slots.size(); ++i) {
+        const std::string slot = o.model.slots[i].id;
+        const auto users = std::count_if(o.model.meshes.begin(), o.model.meshes.end(), [&](const ModelMeshSlot& m) { return m.slot == slot; });
+        const std::string title = model_slot_title(o, files + i) + " (追加)###model_slot_" + slot;
+        if (!ui::section(title.c_str())) continue;
+        ImGui::PushID(slot.c_str());
+        slot_material_row(o, kSlotModel + static_cast<int>(files + i), "質感",
+                          "この質感スロットに付ける質感。値は左の絵を押して変えます。下の質感の一覧からドラッグしても割り当てられます",
+                          "質感 1 と同じ");
+        ui::note_inline("メッシュ %d 個で使用", static_cast<int>(users));
+        if (ui::button("質感スロットを削除", "使っているメッシュはファイルの質感に戻ります (質感は一覧に残ります)")) {
+            later([id = o.id, slot] {
+                for (Object& x : g.scene.objects) {
+                    if (x.id == id && remove_model_slot(x, slot)) structure_changed();
+                }
+            });
+        }
+        ImGui::PopID();
+    }
+    const bool can = file && file->meshes.size() >= 2;
+    ui::begin_disabled(!can);
+    if (ui::button("質感スロットを追加", can ? "メッシュに割り当てるための質感スロットを足します。上の「メッシュ」で選んで割り当てます"
+                                             : "メッシュが 2 つ以上あるモデルで使えます (SVG は色ごとの質感を使います)")) {
+        later([id = o.id] {
+            for (Object& x : g.scene.objects) {
+                if (x.id == id && !add_model_slot(x).empty()) structure_changed();
+            }
+        });
+    }
+    ui::end_disabled();
+}
+
 void draw_model_material_sections(Object& o, const BuiltShape* shape) {
     static const std::vector<SelectChoice> presets = [] {
         std::vector<SelectChoice> c{{"ファイルの値", -1}};
@@ -4483,19 +4655,17 @@ void draw_model_material_sections(Object& o, const BuiltShape* shape) {
         char title[256];
         std::snprintf(title, sizeof(title), "質感 %zu: %s###model_material%zu", i + 1, mat ? mat->name.c_str() : "(なし)", i);
         if (!ui::section(title, i < 3)) continue;
-        if (!mat) {
-            ui::note("質感がありません (既定の質感で描きます)。「質感を読み直し」で作り直せます");
-            continue;
-        }
         ImGui::PushID(static_cast<int>(i));
         // 一覧の質感に付け替える (M1-3)。付け替え・プリセットで質感の並びが変わるので、下の項目は探し直す
         slot_material_row(o, kSlotModel + static_cast<int>(i), "質感",
-                          "この質感の枠に付ける質感。下の質感の一覧からドラッグしても割り当てられます", nullptr);
+                          "この質感の枠に付ける質感。下の質感の一覧からドラッグしても割り当てられます",
+                          i > 0 ? "質感 1 と同じ" : nullptr);
         mat = nullptr;
         for (Material& x : g.eval.materials) {
             if (x.id == o.model.materials[i]) mat = &x;
         }
         if (!mat) {
+            ui::note(i > 0 ? "割り当てなし (質感 1 と同じに描きます)" : "割り当てなし (既定の質感で描きます)。「質感を読み直し」で作り直せます");
             ImGui::PopID();
             continue;
         }
@@ -4527,6 +4697,7 @@ void draw_model_material_sections(Object& o, const BuiltShape* shape) {
         }
         ImGui::PopID();
     }
+    draw_model_added_slots(o, file);
     if (o.model.materials.size() > 1 || file) {
         if (ui::button("質感を読み直し", "質感をすべてファイルの値に戻します (名前・色・つや)。ファイルの質感の数が変わったときも合わせます")) {
             later([id = o.id] {
@@ -4967,6 +5138,13 @@ void draw_model_sections(Object& o) {
     const std::shared_ptr<const BuiltShape> shape = g.worker ? g.worker->shape(o.id) : nullptr;
     if (ui::section("モデル")) draw_model_file_section(o, shape.get());
     if (model_format_of(o.model.file.path) == ModelFormat::Svg && ui::section("押し出し")) draw_model_extrude_section(o);
+    if (g.mesh_owner != o.id) {
+        g.mesh_owner = o.id;
+        g.mesh_sel.clear();
+        g.mesh_anchor.clear();
+    }
+    const ModelFile* file = shape && shape->model && shape->model->ok() ? shape->model.get() : nullptr;
+    if (file && file->meshes.size() >= 2 && ui::section("メッシュ")) draw_model_mesh_section(o, *file);
     draw_model_material_sections(o, shape.get());
 }
 
@@ -6154,6 +6332,36 @@ void draw_object_box(ImDrawList* dl, ImVec2 pos, ImVec2 size, const FrameCamera&
     }
 }
 
+// 右の設定の一覧で選んだメッシュを囲む枠 (太く。M1-7)。変形は見ない (変形する前の形を囲む)
+void draw_mesh_boxes(ImDrawList* dl, ImVec2 pos, ImVec2 size, const FrameCamera& cam) {
+    if (g.mesh_sel.empty() || g.sel != Selection::Object || g.sel_id != g.mesh_owner) return;
+    const Object* o = find_object(g.shown, g.mesh_owner);
+    if (!o || o->type != ObjectType::Model || !is_visible(g.shown, *o)) return;
+    const std::shared_ptr<const BuiltShape> shape = g.worker->shape(o->id);
+    if (!shape || !shape->model || !shape->model->ok()) return;
+    if (g.mesh_boxes_file.lock() != shape->model || g.mesh_boxes_sel != g.mesh_sel || g.mesh_boxes_fit != o->model.fit) {
+        g.mesh_boxes_file = shape->model;
+        g.mesh_boxes_sel = g.mesh_sel;
+        g.mesh_boxes_fit = o->model.fit;
+        std::vector<std::uint32_t> ids;
+        for (std::size_t i = 0; i < shape->model->meshes.size(); ++i) {
+            if (g.mesh_sel.count(shape->model->meshes[i])) ids.push_back(static_cast<std::uint32_t>(i));
+        }
+        g.mesh_boxes.clear();
+        for (const std::optional<text3d::Bounds>& b : model_mesh_bounds(*shape->model, *o, ids)) {
+            if (b) g.mesh_boxes.push_back(*b);
+        }
+    }
+    const text3d::Mat4 world = world_matrix(g.shown, *o);
+    for (const text3d::Bounds& b : g.mesh_boxes) {
+        for (const ScreenEdge& e : bounds_edges(world, model_draw_bounds(*o, b), cam, size.x, size.y)) {
+            if (!e.visible) continue;
+            dl->AddLine(ImVec2(pos.x + e.a.x, pos.y + e.a.y), ImVec2(pos.x + e.b.x, pos.y + e.b.y), ui::color::accent,
+                        ui::px(ui::kLineBold));
+        }
+    }
+}
+
 // 選んでいるオブジェクトを囲む立体の枠 (形の外接直方体の 12 本の辺)。最後に選んだものは太く
 void draw_selection_box(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
     if (!g.worker) return;
@@ -6166,6 +6374,7 @@ void draw_selection_box(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
         if (!o || !is_visible(g.shown, *o)) continue;
         draw_object_box(dl, pos, size, cam, *o, ui::px(id == ids.back() && ids.size() > 1 ? ui::kLineBold : ui::kLine));
     }
+    draw_mesh_boxes(dl, pos, size, cam);
     // 選んでいる文字 (M2-10): 文字ごとの枠 (太く)
     if (const Object* owner = letter_owner(); owner && !g.letters.empty() && g.worker) {
         if (const std::shared_ptr<const BuiltShape> shape = g.worker->shape(owner->id); shape && shape->mesh) {

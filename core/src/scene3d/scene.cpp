@@ -431,6 +431,7 @@ std::vector<std::string> validate(const Scene& scene) {
         check_material(o.materials.back, o.id);
         for (const Border& b : o.borders) check_material(b.material, o.id);
         for (const std::string& m : o.model.materials) check_material(m, o.id);
+        for (const ModelSlot& s : o.model.slots) check_material(s.material, o.id);
     }
     if (const Object* ac = scene.active_camera.empty() ? nullptr : find_object(scene, scene.active_camera);
         !scene.active_camera.empty() && (!ac || ac->type != ObjectType::Camera)) {

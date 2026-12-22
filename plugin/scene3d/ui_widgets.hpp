@@ -6,6 +6,7 @@
 //   ui::Edit e = ui::drag_number("##画角", &fov, {0.1f, 1.0f, 170.0f, "%.1f", "°"}, 40.0f);
 // 値の部品は、値が変わったか (changed) と、変え終わったか (finished: ドラッグを離した・選んだ) を返す。
 // 色・余白・大きさは ui_theme.hpp の値だけを使う。ImGui を直接呼ばず、足りない部品はここに足す。
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -110,6 +111,10 @@ void note_inline(const char* fmt, ...) IM_FMTARGS(1);
 //---------------------------------------------------------------------
 // 一覧の 1 行。right_space: 行の右に残す幅 (後に icon_toggle を並べる分)。押されたら true
 bool list_item(const char* label, bool selected, float right_space = 0.0f);
+// 一覧の 1 行で、右端に sub を薄く出すもの (メッシュの一覧の、割り当てた質感など)。長い名前は切って吹き出しに出す
+bool list_item_sub(const char* label, const char* sub, bool selected);
+// 行の多い一覧の枠: max_rows 行までの高さで、それより多ければ中で流れる。見えている行だけ row(番号) を呼ぶ
+void row_list(const char* id, int count, int max_rows, const std::function<void(int)>& row);
 // 一覧の字下げ (ほかの行に属する行: 文字の下の文字アニメ・親の下の子など)
 void begin_indent();
 void end_indent();

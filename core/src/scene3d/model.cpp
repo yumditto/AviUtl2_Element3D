@@ -87,6 +87,7 @@ void make_normals(ModelPart& part, float smooth_deg) {
     // 頂点を三角形の角ごとに分けて作り直す (角ごとに法線が違うことがある)
     ModelPart out;
     out.material = part.material;
+    out.runs = std::move(part.runs);  // 三角形の数と順は変わらない
     out.positions.reserve(tris * 3);
     out.normals.reserve(tris * 3);
     const bool has_uv = part.uvs.size() == n;
@@ -125,6 +126,27 @@ void make_normals(ModelPart& part, float smooth_deg) {
         }
     }
     part = std::move(out);
+}
+
+std::uint32_t MeshNames::add(ModelFile& file, std::string_view name) {
+    const std::string base = name.empty() ? std::string("メッシュ") : std::string(name);
+    std::string unique = base;
+    // 「A」「A」「A (2)」のように、付けた名前がファイルの名前と重なることもあるので、空くまで進める
+    for (int n = ++used_[base]; n > 1;) {
+        unique = base + " (" + std::to_string(n) + ")";
+        if (!used_.count(unique)) {
+            used_[unique] = 1;
+            break;
+        }
+        n = ++used_[base];
+    }
+    file.meshes.push_back(std::move(unique));
+    return static_cast<std::uint32_t>(file.meshes.size() - 1);
+}
+
+void begin_mesh_run(ModelPart& part, std::uint32_t mesh) {
+    if (!part.runs.empty() && part.runs.back().mesh == mesh) return;
+    part.runs.push_back({static_cast<std::uint32_t>(part.indices.size() / 3), mesh});
 }
 
 void finish_model(ModelFile& file) {
@@ -436,43 +458,85 @@ bool build_indexed(const ModelPart& p, std::size_t first, std::size_t last, floa
     return true;
 }
 
+// ファイルの単位 → 形の座標 (基準の大きさ)
+struct BaseTransform {
+    float scale = kModelBaseUnits;
+    Vec3 offset{};
+};
+BaseTransform base_transform(const ModelFile& file, const ModelProps& mp) {
+    BaseTransform t;
+    if (!mp.fit) return t;
+    const text3d::Bounds& b = file.bounds;
+    const Vec3 ext = b.max - b.min;
+    const float longest = std::max({ext.x, ext.y, ext.z});
+    t.scale = longest > 0.0f ? kModelBaseSize / longest : 1.0f;
+    t.offset = (b.min + b.max) * (-0.5f * t.scale);
+    return t;
+}
+
+// 塊 (同じ部品・同じ質感の番号の、続いた三角形)
+constexpr std::size_t kTrisPerBlock = std::size_t{1} << 16;
+struct Block {
+    const ModelPart* part;
+    std::size_t first, last;  // 三角形の番号
+    std::uint32_t material;   // 描く質感の番号 (ファイルの質感、その後ろに追加した質感スロット)
+};
+std::vector<Block> plan_blocks(const ModelFile& file, const ModelProps& mp) {
+    std::vector<Block> blocks;
+    const auto add = [&](const ModelPart& p, std::size_t first, std::size_t last, std::uint32_t material) {
+        for (std::size_t t = first; t < last; t += kTrisPerBlock) blocks.push_back({&p, t, std::min(last, t + kTrisPerBlock), material});
+    };
+    const std::vector<int> slots = model_mesh_slots(file, mp);
+    if (slots.empty()) {
+        // 割り当てなし: 部品ごと (メッシュの境目では分けない)
+        for (const ModelPart& p : file.parts) add(p, 0, p.indices.size() / 3, p.material);
+        return blocks;
+    }
+    const std::size_t files = mp.materials.size();
+    for (const ModelPart& p : file.parts) {
+        const std::size_t tris = p.indices.size() / 3;
+        // オブジェクトに枠の無いファイルの質感は質感 1 で描く (そのままの番号だと追加したスロットに当たる)
+        const std::uint32_t own = p.material < files ? p.material : 0;
+        std::size_t begin = 0;
+        std::uint32_t current = own;
+        for (const MeshRun& r : p.runs) {
+            const int s = r.mesh < slots.size() ? slots[r.mesh] : -1;
+            const std::uint32_t next = s >= 0 ? static_cast<std::uint32_t>(files) + static_cast<std::uint32_t>(s) : own;
+            if (next == current) continue;
+            add(p, begin, std::min<std::size_t>(r.first, tris), current);
+            begin = std::min<std::size_t>(r.first, tris);
+            current = next;
+        }
+        add(p, begin, tris, current);
+    }
+    // 同じ質感を続けて並べる (描く回数を質感の数にする)
+    std::stable_sort(blocks.begin(), blocks.end(), [](const Block& a, const Block& b) { return a.material < b.material; });
+    return blocks;
+}
+
 // glTF・OBJ: 基準の大きさ (kModelBaseSize・kModelBaseUnits) で作る。見た目の大きさは model_draw_scale。
 // 大きなモデルのため、三角形を塊 (kTrisPerBlock 枚) に分けて CPU のコアで並べて作り、塊ごとに 1 つの ExtrudedGlyph にする
 // (つなげ直す写しを作らない)。頂点の rest・文字の外接矩形・letter もここで付ける (finish_mesh は通さない)
 void build_parts(const ModelFile& file, const Object& object, text3d::TextMesh& mesh) {
     const ModelProps& mp = object.model;
     const text3d::Bounds& b = file.bounds;
-    float scale = kModelBaseUnits;
-    Vec3 offset{};
-    if (mp.fit) {
-        const Vec3 ext = b.max - b.min;
-        const float longest = std::max({ext.x, ext.y, ext.z});
-        scale = longest > 0.0f ? kModelBaseSize / longest : 1.0f;
-        offset = (b.min + b.max) * (-0.5f * scale);
-    }
+    const BaseTransform base_pos = base_transform(file, mp);
+    const float scale = base_pos.scale;
+    const Vec3 offset = base_pos.offset;
     // 文字の外接矩形の代わり (グラデーションの「文字ごと」用): ファイル全体の外接直方体
     const Vec3 box_lo = b.min * scale + offset;
     const Vec3 box_hi = b.max * scale + offset;
 
-    constexpr std::size_t kTrisPerBlock = std::size_t{1} << 16;
-    struct Block {
-        const ModelPart* part;
-        std::size_t first, last;  // 三角形の番号
-    };
-    std::vector<Block> blocks;
-    for (const ModelPart& p : file.parts) {
-        const std::size_t tris = p.indices.size() / 3;
-        for (std::size_t t = 0; t < tris; t += kTrisPerBlock) blocks.push_back({&p, t, std::min(tris, t + kTrisPerBlock)});
-    }
+    const std::vector<Block> blocks = plan_blocks(file, mp);
     std::vector<text3d::ExtrudedGlyph> out(blocks.size());
     std::vector<text3d::Bounds> out_bounds(blocks.size());
     std::vector<char> out_any(blocks.size(), 0);
     const auto build = [&](std::size_t bi) {
         const Block& blk = blocks[bi];
         const ModelPart& p = *blk.part;
-        const int slot = static_cast<int>(std::min<std::uint32_t>(p.material, kMaxModelMaterials - 1));
+        const int slot = static_cast<int>(std::min<std::uint32_t>(blk.material, kMaxModelMaterials - 1));
         const text3d::FaceId face = model_material_face(slot);
-        out[bi].material = p.material;  // 質感の番号 (上限なし。描くときに質感ごとの範囲にする)
+        out[bi].material = blk.material;  // 質感の番号 (上限なし。描くときに質感ごとの範囲にする)
         const bool two_sided =
             mp.double_sided || (p.material < file.materials.size() && file.materials[p.material].double_sided);
         const std::size_t n = p.positions.size();
@@ -619,6 +683,58 @@ text3d::TextMesh build_missing_model_mesh(const Object& object) {
     return build_basic_shape_mesh(box);
 }
 
+int model_slot_index(const ModelProps& model, std::string_view slot) {
+    for (std::size_t i = 0; i < model.slots.size(); ++i) {
+        if (model.slots[i].id == slot) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+bool uses_model_slots(const ModelProps& model) {
+    return std::any_of(model.meshes.begin(), model.meshes.end(),
+                       [&](const ModelMeshSlot& m) { return model_slot_index(model, m.slot) >= 0; });
+}
+
+std::vector<int> model_mesh_slots(const ModelFile& file, const ModelProps& model) {
+    if (!uses_model_slots(model)) return {};
+    std::unordered_map<std::string_view, int> by_name;
+    for (const ModelMeshSlot& m : model.meshes) by_name.try_emplace(m.mesh, model_slot_index(model, m.slot));
+    // メッシュが 1 つも無いファイルでも「割り当てあり」と分かるように 1 つは返す
+    std::vector<int> out(std::max<std::size_t>(file.meshes.size(), 1), -1);
+    for (std::size_t i = 0; i < file.meshes.size(); ++i) {
+        if (const auto it = by_name.find(file.meshes[i]); it != by_name.end()) out[i] = it->second;
+    }
+    return out;
+}
+
+std::vector<std::optional<text3d::Bounds>> model_mesh_bounds(const ModelFile& file, const Object& object,
+                                                             std::span<const std::uint32_t> meshes) {
+    const BaseTransform base = base_transform(file, object.model);
+    std::vector<std::optional<text3d::Bounds>> out(meshes.size());
+    constexpr std::size_t kNone = static_cast<std::size_t>(-1);
+    std::vector<std::size_t> at(file.meshes.size(), kNone);  // メッシュの番号 → out の番号
+    for (std::size_t i = 0; i < meshes.size(); ++i) {
+        if (meshes[i] < at.size()) at[meshes[i]] = i;
+    }
+    for (const ModelPart& p : file.parts) {
+        for (std::size_t i = 0; i < p.runs.size(); ++i) {
+            const std::size_t to = p.runs[i].mesh < at.size() ? at[p.runs[i].mesh] : kNone;
+            if (to == kNone) continue;
+            std::optional<text3d::Bounds>& b = out[to];
+            const std::size_t last = i + 1 < p.runs.size() ? p.runs[i + 1].first : p.indices.size() / 3;
+            for (std::size_t k = std::size_t{p.runs[i].first} * 3; k < last * 3; ++k) {
+                if (p.indices[k] >= p.positions.size()) continue;
+                const Vec3 v = p.positions[p.indices[k]] * base.scale + base.offset;
+                if (!finite3(v)) continue;
+                if (!b) b = text3d::Bounds{v, v};
+                b->min = {std::min(b->min.x, v.x), std::min(b->min.y, v.y), std::min(b->min.z, v.z)};
+                b->max = {std::max(b->max.x, v.x), std::max(b->max.y, v.y), std::max(b->max.z, v.z)};
+            }
+        }
+    }
+    return out;
+}
+
 std::string model_shape_key(const Object& object, const std::optional<FileStamp>& stamp, bool draft) {
     const ModelProps& mp = object.model;
     std::string k = "model|";
@@ -634,6 +750,15 @@ std::string model_shape_key(const Object& object, const std::optional<FileStamp>
     const bool svg = model_format_of(stamp->path) == ModelFormat::Svg;
     if (svg) append_float(k, mp.fit ? mp.size : mp.units);  // glTF・OBJ の大きさは描くときに掛ける (model_draw_scale)
     k += mp.double_sided ? "2|" : "1|";
+    // メッシュの割り当て (M1-7)。質感の番号 (ファイルの質感の数 + 何番目のスロットか) が頂点に入る。
+    // どのメッシュも使わないスロットは形に効かないので入れない (追加しただけでは作り直さない)
+    if (!svg && uses_model_slots(mp)) k += "mesh" + std::to_string(mp.materials.size()) + '|';
+    for (const ModelMeshSlot& m : mp.meshes) {
+        const int s = svg ? -1 : model_slot_index(mp, m.slot);
+        if (s < 0) continue;
+        // 名前は何でも書けるので、長さを付けて区切りと混ざらないようにする
+        k += std::to_string(m.mesh.size()) + ':' + m.mesh + '=' + std::to_string(s) + '|';
+    }
     if (svg) {
         append_float(k, mp.depth);
         const Bevel& b = object.bevel;

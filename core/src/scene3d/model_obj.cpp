@@ -1,4 +1,4 @@
-// OBJ (+ MTL) を読む (S4-7)。v / vt / vn / f / usemtl / mtllib だけを使い、o・g・s は読み飛ばす。
+// OBJ (+ MTL) を読む (S4-7)。v / vt / vn / f / usemtl / mtllib と、メッシュの区切りの o・g を使い、s は読み飛ばす。
 // 多角形の面は扇形に三角形にする (凸の面を前提)。法線が無い面は、向きの差が 30 度以下の隣の面となめらかにつなぐ
 #include <algorithm>
 #include <array>
@@ -202,10 +202,11 @@ struct ObjChunk {
     std::vector<text3d::Vec2> ts;
     std::vector<std::int64_t> corners;     // 角ごとに v, t, n の 3 つ
     std::vector<std::uint32_t> face_ends;  // 面ごとの corners の終わり (角の数 × 3 の累計)
-    // 面の間に挟まる指定 (usemtl・mtllib)。face = その前にある面の数
+    // 面の間に挟まる指定 (usemtl・mtllib・o・g)。face = その前にある面の数
+    enum class EventKind : std::uint8_t { UseMtl, MtlLib, Object, Group };
     struct Event {
         std::size_t face;
-        bool usemtl;  // false = mtllib
+        EventKind kind;
         std::string whole;                    // 行の残り全体
         std::vector<std::string> words;       // mtllib の語ごと
     };
@@ -280,12 +281,15 @@ void parse_chunk(std::string_view text, ObjChunk& c) {
                 return;
             }
             c.face_ends.push_back(static_cast<std::uint32_t>(c.corners.size()));
-        } else if (key == "usemtl" || key == "mtllib") {
+        } else if (key == "usemtl" || key == "mtllib" || key == "o" || key == "g") {
             ObjChunk::Event e;
             e.face = c.face_ends.size();
-            e.usemtl = key == "usemtl";
+            e.kind = key == "usemtl"   ? ObjChunk::EventKind::UseMtl
+                     : key == "mtllib" ? ObjChunk::EventKind::MtlLib
+                     : key == "o"      ? ObjChunk::EventKind::Object
+                                       : ObjChunk::EventKind::Group;
             e.whole = rest_name(s);
-            if (!e.usemtl) {
+            if (e.kind == ObjChunk::EventKind::MtlLib) {
                 for (std::string_view w = next_word(s); !w.empty(); w = next_word(s)) e.words.emplace_back(w);
             }
             c.events.push_back(std::move(e));
@@ -362,8 +366,38 @@ ModelFile parse_obj(std::string_view text, const std::string& path) {
         file.materials.push_back(std::move(m));
         return i;
     };
+    // メッシュの区切り (M1-7): o が 2 つ以上あれば o、でなければ g (o を 1 つだけ書いて中を g で分けるファイルがある)。
+    // 同じ名前に戻ったら同じメッシュ。面の無い区切りはメッシュにしない (最初の面で番号を付ける)
+    std::size_t object_count = 0, group_count = 0;
+    for (const ObjChunk& c : chunks) {
+        for (const ObjChunk::Event& e : c.events) {
+            object_count += e.kind == ObjChunk::EventKind::Object ? 1 : 0;
+            group_count += e.kind == ObjChunk::EventKind::Group ? 1 : 0;
+        }
+    }
+    const ObjChunk::EventKind mesh_event =
+        object_count >= 2 || group_count == 0 ? ObjChunk::EventKind::Object : ObjChunk::EventKind::Group;
+    detail::MeshNames mesh_names;
+    std::unordered_map<std::string, std::uint32_t> mesh_by_name;
+    std::string mesh_name;
+    std::int64_t mesh = -1;  // 今のメッシュ (-1 = 次の面で決める)
+    const auto current_mesh = [&]() -> std::uint32_t {
+        if (mesh < 0) {
+            const auto [it, added] = mesh_by_name.try_emplace(mesh_name, 0u);
+            if (added) it->second = mesh_names.add(file, mesh_name);
+            mesh = it->second;
+        }
+        return static_cast<std::uint32_t>(mesh);
+    };
     const auto apply_event = [&](const ObjChunk::Event& e) {
-        if (e.usemtl) {
+        if (e.kind == ObjChunk::EventKind::Object || e.kind == ObjChunk::EventKind::Group) {
+            if (e.kind == mesh_event) {
+                mesh_name = e.whole;
+                mesh = -1;
+            }
+            return;
+        }
+        if (e.kind == ObjChunk::EventKind::UseMtl) {
             current = material_of(e.whole);
             return;
         }
@@ -444,6 +478,7 @@ ModelFile parse_obj(std::string_view text, const std::string& path) {
                 bad_index = true;
                 continue;
             }
+            detail::begin_mesh_run(pb.part, current_mesh());
             // 扇形に分ける。OBJ は手前から見て反時計回りが表なので、シーンの規約 (時計回り) へ 2 つ目と 3 つ目を入れ替える
             for (std::size_t k = 1; k + 1 < corner_count; ++k) {
                 pb.part.indices.push_back(corner[0]);

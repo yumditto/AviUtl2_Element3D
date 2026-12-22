@@ -43,6 +43,7 @@ void remap_materials(Object& o, const std::map<std::string, std::string>& map, c
     fix(o.materials.back);
     for (Border& b : o.borders) fix(b.material);
     for (std::string& id : o.model.materials) fix(id);
+    for (ModelSlot& s : o.model.slots) fix(s.material);
 }
 
 }  // namespace
@@ -58,6 +59,7 @@ std::vector<std::string> object_material_refs(const Object& o) {
     add(o.materials.back);
     for (const Border& b : o.borders) add(b.material);
     for (const std::string& id : o.model.materials) add(id);
+    for (const ModelSlot& s : o.model.slots) add(s.material);
     return out;
 }
 
@@ -193,9 +195,11 @@ std::string* material_slot(Object& object, int slot) {
         default: break;
     }
     if (slot >= kSlotModel) {
-        const int i = slot - kSlotModel;
-        if (i >= static_cast<int>(object.model.materials.size())) return nullptr;
-        return &object.model.materials[static_cast<std::size_t>(i)];
+        const std::size_t i = static_cast<std::size_t>(slot - kSlotModel);
+        const std::size_t files = object.model.materials.size();
+        if (i < files) return &object.model.materials[i];
+        if (i < object.model.slot_count()) return &object.model.slots[i - files].material;  // 追加したスロット (M1-7)
+        return nullptr;
     }
     const int border = slot - kSlotBorder;
     if (border < 0 || border >= static_cast<int>(object.borders.size())) return nullptr;

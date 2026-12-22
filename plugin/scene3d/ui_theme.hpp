@@ -126,6 +126,7 @@ constexpr float kPathFillAlpha = 40.0f;      // パスの窓の形の塗り (ア
 constexpr float kPathCutAlpha = 150.0f;      // 回転体の断面の窓で、使わない軸の左を暗くする濃さ (0〜255。S6-3)
 constexpr float kPathOriginMark = 5.0f;      // スイープの断面の窓の原点 (レールの上の点) の印の半径 (S6-4)
 // 質感の窓 (M1-3)
+constexpr int kMeshListRows = 8;              // モデルのメッシュの一覧の高さ (行の数)
 constexpr float kThumbSize = 96.0f;           // 質感の一覧のサムネイル (初めの大きさ)
 constexpr float kThumbMin = 64.0f;            // サムネイルの大きさの範囲
 constexpr float kThumbMax = 160.0f;
