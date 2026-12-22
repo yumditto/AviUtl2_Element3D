@@ -3365,18 +3365,13 @@ void draw_environment_inspector() {
     if (!ui::section("環境")) return;
     ui::note("周りの景色からの光と映り込みです");
     combo_enum("種類", "画像を選んでいないときに使う、用意された景色", &e.preset, kEnvNames, text3d::kEnvPresetCount);
-    ui::prop_row("画像", e.file.empty() ? "周りの景色の画像 (HDR など)。選ぶと種類の代わりに使います"
+    ui::prop_row("画像", e.file.empty() ? "周りの景色の画像 (.hdr・.exr・.png など)。選ぶと種類の代わりに使います"
                                         : "プロジェクトファイルからの相対で持ちます (保存前に選んだものは絶対パス)");
     ui::value_text(e.file.empty() ? "(なし: 上の種類を使う)" : e.file.path.c_str());
     if (ui::button("画像を選択...")) {
         later([] {
             std::wstring chosen;
-            if (!choose_open_path(
-                    g.hwnd, L"環境の画像",
-                    L"画像 (*.hdr;*.png;*.jpg;*.jpeg;*.bmp)\0*.hdr;*.png;*.jpg;*.jpeg;*.bmp\0すべてのファイル (*.*)\0*.*\0",
-                    chosen)) {
-                return;
-            }
+            if (!choose_open_path(g.hwnd, L"環境の画像", text3d::win::kImageFileFilter, chosen)) return;
             g.scene.environment.file = make_asset_path(u8(chosen), project_file());  // プロジェクトからの相対
             g.view_dirty = true;
             g.pending_commit = true;
@@ -5156,12 +5151,7 @@ bool vec2_key(const char* label, const char* help, float* x, float* y, const ui:
 void choose_texture_later(const std::string& material, TextureKind kind) {
     later([material, kind] {
         std::wstring chosen;
-        if (!choose_open_path(g.hwnd, L"質感の画像",
-                              L"画像 (*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff;*.gif;*.hdr)\0"
-                              L"*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff;*.gif;*.hdr\0すべてのファイル (*.*)\0*.*\0",
-                              chosen)) {
-            return;
-        }
+        if (!choose_open_path(g.hwnd, L"質感の画像", text3d::win::kImageFileFilter, chosen)) return;
         for (Material& m : g.scene.materials) {
             if (m.id == material) set_texture_file(m, kind, make_asset_path(u8(chosen), project_file()));
         }

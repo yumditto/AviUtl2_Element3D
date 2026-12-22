@@ -35,12 +35,15 @@ add_library(text3d_core STATIC
   src/uv_projection.cpp
   src/texture_map.cpp
   src/image_mips.cpp
+  src/image_decode.cpp
 )
 add_library(text3d::core ALIAS text3d_core)
 target_include_directories(text3d_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(text3d_core PUBLIC cxx_std_20)
 # libtess2 / Clipper2 は実装の詳細なので公開しない
 target_link_libraries(text3d_core PRIVATE text3d_libtess2 text3d_clipper2)
+# EXR の画像 (M1-5b) は tinyexr。実装の詳細なので公開しない
+target_link_libraries(text3d_core PRIVATE scene3d_tinyexr)
 # 形の作成を複数のスレッドで行う (parallel.cpp)
 find_package(Threads REQUIRED)
 target_link_libraries(text3d_core PUBLIC Threads::Threads)

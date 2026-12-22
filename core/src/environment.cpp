@@ -7,6 +7,8 @@
 #include <cmath>
 #include <cstdint>
 
+#include "image_shrink.hpp"
+
 namespace text3d {
 
 namespace {
@@ -255,7 +257,7 @@ bool fail(std::string* error, const char* what) {
 
 }  // namespace
 
-bool parse_radiance_hdr(const std::vector<std::uint8_t>& bytes, EnvImage& out, std::string* error) {
+bool parse_radiance_hdr(const std::vector<std::uint8_t>& bytes, EnvImage& out, std::string* error, int shrink_width) {
     out = EnvImage{};
     size_t pos = 0;
     auto read_line = [&](std::string& line) {
@@ -288,11 +290,13 @@ bool parse_radiance_hdr(const std::vector<std::uint8_t>& bytes, EnvImage& out, s
         }
     }
     if (w <= 0 || h <= 0 || w > 32768 || h > 32768) return fail(error, "大きさがおかしい");
-    out.width = w;
-    out.height = h;
-    out.texels.resize(static_cast<size_t>(w) * static_cast<size_t>(h));
+    const int shrink = shrink_factor(w, h, shrink_width);
+    out.width = w / shrink;
+    out.height = h / shrink;
+    out.texels.resize(static_cast<size_t>(out.width) * static_cast<size_t>(out.height));
     std::vector<std::uint8_t> scan(static_cast<size_t>(w) * 4);
-    for (int y = 0; y < h; ++y) {
+    std::vector<Vec3> row(shrink > 1 ? static_cast<size_t>(w) : 0);
+    for (int y = 0; y < out.height * shrink; ++y) {
         if (pos + 4 > bytes.size()) return fail(error, "画素が途中で終わっている");
         const bool rle = w >= 8 && w < 32768 && bytes[pos] == 2 && bytes[pos + 1] == 2 && (bytes[pos + 2] & 0x80) == 0 &&
                          ((bytes[pos + 2] << 8) | bytes[pos + 3]) == w;
@@ -323,11 +327,13 @@ bool parse_radiance_hdr(const std::vector<std::uint8_t>& bytes, EnvImage& out, s
                       scan.begin());
             pos += scan.size();
         }
+        Vec3* const dst = out.texels.data() + static_cast<size_t>(y / shrink) * static_cast<size_t>(out.width);
+        Vec3* const line_out = shrink > 1 ? row.data() : dst;
         for (int x = 0; x < w; ++x) {
             const size_t i = static_cast<size_t>(x) * 4;
-            out.texels[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] =
-                rgbe_to_float(scan[i], scan[i + 1], scan[i + 2], scan[i + 3]);
+            line_out[x] = rgbe_to_float(scan[i], scan[i + 1], scan[i + 2], scan[i + 3]);
         }
+        if (shrink > 1) add_shrunk_row(dst, out.width, row.data(), shrink);
     }
     return true;
 }

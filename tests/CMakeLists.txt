@@ -33,8 +33,10 @@ add_executable(text3d_core_tests
   test_text_mesh.cpp
   test_uv_projection.cpp
   test_texture_map.cpp
+  test_image_decode.cpp
 )
 target_link_libraries(text3d_core_tests PRIVATE text3d::core text3d_doctest)
+target_compile_definitions(text3d_core_tests PRIVATE SCENE3D_TEST_ASSETS="${CMAKE_CURRENT_SOURCE_DIR}/assets")
 scene3d_configure_target(text3d_core_tests)
 add_test(NAME text3d_core_tests COMMAND text3d_core_tests)
 
