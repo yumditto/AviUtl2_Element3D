@@ -1283,6 +1283,85 @@ TestScene environment_resolution() {
     return make("environment_resolution", "環境の解像度: 横 4096 で読んだ細い線の格子が、鏡の板に細くくっきり映る", frame_of(s, 0.0, nullptr));
 }
 
+// 29. ガラス (M1-6): 縞の柱の手前に、透過の値を変えた形を並べる。上の段 = 青いガラスの板の厚み 0 / 100 / 400 (厚いほど
+//     後ろの柱も中の光も濃い青になる) と、厚みのあるハートの押し出し。下の段 = 赤い球の厚み 0 / 200 (透けて見える割合 0 = 環境だけ)・
+//     分散の強い球・屈折率 1.0 と 2.4・透過 0.5 の球・クリスタルの星
+TestScene materials_glass() {
+    Scene s = make_default_stage(base_settings());
+    const auto mat = [&s](const std::string& id) -> Material& {
+        for (Material& m : s.materials) {
+            if (m.id == id) return m;
+        }
+        throw std::runtime_error("見た目のテスト: 質感が無い: " + id);
+    };
+    // 後ろの柱 (金と白を交互に)
+    for (int i = 0; i < 15; ++i) {
+        Object& bar = shape(s, BasicShapeKind::Box, {-840.0f + 120.0f * static_cast<float>(i), 0.0f, 260.0f},
+                            i % 2 == 0 ? MaterialPreset::Gold : MaterialPreset::WhitePlastic);
+        bar.shape.size = {50.0f, 900.0f, 50.0f};
+    }
+    const auto glass = [](Material& m, Vec3 color, float thickness, float see_through) {
+        m.base_color = color;
+        m.metallic = 0.0f;
+        m.roughness = 0.03f;
+        m.transmission = 1.0f;
+        m.ior = 1.5f;
+        m.dispersion = 0.0f;
+        m.see_through = see_through;
+        m.thickness = thickness;
+    };
+    const Vec3 blue{0.25f, 0.6f, 0.95f}, red{0.9f, 0.25f, 0.2f};
+    float x = -470.0f;
+    for (const float thickness : {0.0f, 100.0f, 400.0f}) {
+        Object& plate = shape(s, BasicShapeKind::Box, {x, -150.0f, 0.0f}, MaterialPreset::Crystal);
+        plate.shape.size = {190.0f, 200.0f, 40.0f};
+        plate.shape.roundness = 12.0f;
+        plate.transform.rotation = {-8.0f, 14.0f, 0.0f};
+        glass(mat(plate.materials.front), blue, thickness, 0.85f);
+        x += 235.0f;
+    }
+    Object& heart = object(s, add_extrude(s, ProfileKind::Heart));
+    heart.transform.position = {330.0f, -150.0f, 0.0f};
+    heart.transform.rotation = {-8.0f, -14.0f, 0.0f};
+    heart.extrude.size = {240.0f, 220.0f, 60.0f};
+    heart.bevel.width = 22.0f;
+    heart.bevel.depth = 22.0f;
+    set_slot_material(s, heart, kSlotFront, MaterialPreset::Crystal, {1.0f, 1.0f, 1.0f});
+    glass(mat(heart.materials.front), red, 60.0f, 0.85f);
+    // 下の段の球
+    x = -520.0f;
+    const auto ball = [&](MaterialPreset preset) -> Material& {
+        Object& o = shape(s, BasicShapeKind::Sphere, {x, 150.0f, 0.0f}, preset);
+        o.shape.size = {150.0f, 150.0f, 150.0f};
+        x += 172.0f;
+        return mat(o.materials.front);
+    };
+    glass(ball(MaterialPreset::Crystal), red, 0.0f, 0.0f);
+    glass(ball(MaterialPreset::Crystal), red, 200.0f, 0.0f);
+    Material& prism = ball(MaterialPreset::Diamond);
+    prism.dispersion = 0.25f;
+    prism.see_through = 0.0f;
+    for (const float ior : {1.0f, 2.4f}) {
+        Material& m = ball(MaterialPreset::Crystal);
+        glass(m, {1.0f, 1.0f, 1.0f}, 0.0f, 0.85f);
+        m.ior = ior;
+    }
+    Material& half = ball(MaterialPreset::Crystal);
+    glass(half, {0.2f, 0.8f, 0.45f}, 100.0f, 0.85f);
+    half.transmission = 0.5f;
+    Object& star = object(s, add_extrude(s, ProfileKind::Star));
+    star.transform.position = {x, 150.0f, 0.0f};
+    star.transform.rotation = {-10.0f, -18.0f, 0.0f};
+    star.extrude.size = {190.0f, 190.0f, 50.0f};
+    star.bevel.width = 14.0f;
+    star.bevel.depth = 14.0f;
+    set_slot_material(s, star, kSlotFront, MaterialPreset::Crystal, {1.0f, 1.0f, 1.0f});
+    return make("materials_glass",
+                "ガラス: 厚み 0 / 100 / 400 の青い板・厚みのあるハート・厚み 0 / 200 の赤い球 (環境だけ)・分散・屈折率 1.0 / 2.4・"
+                "透過 0.5・クリスタルの星 (後ろに縞の柱)",
+                frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -1315,6 +1394,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(image_formats());
     v.push_back(materials_pbr_set(assets_dir));
     v.push_back(environment_resolution());
+    v.push_back(materials_glass());
     return v;
 }
 

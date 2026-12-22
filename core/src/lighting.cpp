@@ -62,13 +62,13 @@ Vec3 shade_surface(const PbrMaterial& m, Vec3 n_in, Vec3 v_in, const EnvMips& en
         color = color + Vec3{diff.x * light.x, diff.y * light.y, diff.z * light.z};
     }
     // クリスタル: 中へ屈折した向きの環境 (奥に見える景色) を、反射しなかった分だけ通す。
-    // 赤・緑・青で屈折率をずらして虹色ににじませる (分散)。中での吸収・裏面での屈折は省く
+    // 赤・緑・青で屈折率をずらして虹色ににじませる (分散)。中での吸収は厚みから (M1-6)、裏面での屈折は省く
     const float trans = std::clamp(m.transmission, 0.0f, 1.0f) * (1.0f - std::clamp(m.metallic, 0.0f, 1.0f));
     if (trans > 0.0f) {
         const float ior = std::isfinite(m.ior) ? std::clamp(m.ior, 1.0f, 4.0f) : 1.5f;
         const float disp = std::isfinite(m.dispersion) ? std::clamp(m.dispersion, 0.0f, 0.5f) : 0.0f;
         // 透けて見える分は環境を足さず、出力のαを下げて後ろの映像を見せる (transmission_terms)
-        const float w = transmission_terms(m, n, v).env_weight;
+        const Vec3 w = transmission_terms(m, n, v).env_color;
         // 屈折の強さ (0 = まっすぐ透ける)
         const float bend = kRefractionBoost * (std::isfinite(m.refraction) ? std::clamp(m.refraction, 0.0f, 1.0f) : 1.0f);
         auto through = [&](float channel_ior) {
@@ -83,7 +83,7 @@ Vec3 shade_surface(const PbrMaterial& m, Vec3 n_in, Vec3 v_in, const EnvMips& en
         } else {
             seen = through(ior);
         }
-        color = color + Vec3{seen.x * m.base_color.x, seen.y * m.base_color.y, seen.z * m.base_color.z} * w;
+        color = color + Vec3{seen.x * w.x, seen.y * w.y, seen.z * w.z};
     }
     // 発光 (光を受けなくても見える明るさ)
     color = color + m.emission;

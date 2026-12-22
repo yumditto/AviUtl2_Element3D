@@ -18,6 +18,7 @@ struct Material {
     float transmission; float ior;     float dispersion; float see_through;
     // M1-2: 出力のαの倍率 (core の material_alpha。不透明 1、半透明は不透明度)・スペキュラー (非金属の F0 の倍率)・屈折の強さ
     float opacity;      float specular; float refraction; uint projection;  // projection: 画像の貼り方 (0 UV, 1 平面, 2 三面投影。M1-4)
+    float thickness;    float3 mat_pad;  // 厚み (px。core の volume_absorption。M1-6)
 };
 
 // 傷や模様 (core の SurfacePattern)。type 0 ならなし。scale は文字の座標の px、angle は度
@@ -292,6 +293,7 @@ float3 shine_light(float3 p, uint slot) {
 static const float REFRACTION_BOOST = 3.0;   // core の kRefractionBoost
 static const float CRYSTAL_BEND_START = 0.12;  // core の kCrystalBendStart
 static const float CRYSTAL_BEND_FULL = 0.35;   // core の kCrystalBendFull
+static const float ABSORPTION_DISTANCE = 100.0;  // core の kAbsorptionDistance
 
 float dielectric_f0(float ior) {
     float i = clamp(ior, 1.0, 4.0);
@@ -310,10 +312,18 @@ float3 refract_into(float3 V, float3 N, float eta) {
     return normalize(-V * eta + N * (eta * cos_i - sqrt(k)));
 }
 
-// x = 屈折した環境を足す重み、y = 出力のα (覆う割合)
-float2 transmission_terms(Material m, float3 N, float3 V) {
+// 厚みの吸収 (core の volume_absorption)
+float3 volume_absorption(Material m, float3 N, float3 V) {
+    float eta = 1.0 / clamp(m.ior, 1.0, 4.0);
+    float n_dot_v = saturate(dot(N, V));
+    float cos_t = sqrt(max(1.0 - eta * eta * (1.0 - n_dot_v * n_dot_v), 0.0));
+    return pow(saturate(m.base_color), m.thickness / (ABSORPTION_DISTANCE * max(cos_t, 0.1)));
+}
+
+// rgb = 屈折した環境に掛ける色 (core の TransmissionTerms::env_color)、a = 出力のα (覆う割合)
+float4 transmission_terms(Material m, float3 N, float3 V) {
     float trans = saturate(m.transmission) * (1.0 - saturate(m.metallic));
-    if (trans <= 0.0) return float2(0.0, 1.0);
+    if (trans <= 0.0) return float4(0.0, 0.0, 0.0, 1.0);
     float ior = clamp(m.ior, 1.0, 4.0);
     float f0 = dielectric_specular_f0(m);
     float fresnel = f0 + (1.0 - f0) * pow(1.0 - saturate(dot(N, V)), 5.0);
@@ -321,7 +331,16 @@ float2 transmission_terms(Material m, float3 N, float3 V) {
     float b = saturate((bend - CRYSTAL_BEND_START) / (CRYSTAL_BEND_FULL - CRYSTAL_BEND_START));
     float see = saturate(m.see_through) * (1.0 - b * b * (3.0 - 2.0 * b));
     float passed = trans * (1.0 - fresnel);  // pass は HLSL の予約語
-    return float2(passed * (1.0 - see), 1.0 - passed * see);
+    float w = passed * (1.0 - see), s = passed * see;
+    float3 k = float3(w, w, w);
+    if (m.thickness > 0.0) {
+        // 後ろの映像は一番吸収される色の割合だけ透かし、ほかの色の残りは環境の光で補う (αは色ごとに変えられない)
+        float3 a = volume_absorption(m, N, V);
+        float through = min(a.r, min(a.g, a.b));
+        k = a * w + (a - through) * s;
+        s *= through;
+    }
+    return float4(m.base_color * k, 1.0 - s);
 }
 
 // refraction: 屈折の強さ (0 = まっすぐ透ける。core の shade_surface と同じ)
@@ -971,18 +990,18 @@ float4 psmain(VSOut i) : SV_Target {
     color += diff * (sample_env(N, 1.0) + ambient + direct);
 #endif
     // クリスタル: 屈折した向きの環境 (赤・緑・青で屈折率をずらす)。透けて見える分はαを下げる
-    float2 tt = transmission_terms(m, N, V);
-    if (tt.x > 0.0) {
+    float4 tt = transmission_terms(m, N, V);
+    if (max(tt.r, max(tt.g, tt.b)) > 0.0) {
         float ior = clamp(m.ior, 1.0, 4.0);
         float disp = clamp(m.dispersion, 0.0, 0.5);
         float refr = m.refraction;
         float3 seen = float3(crystal_through(V, N, ior - disp, rough, refr).r, crystal_through(V, N, ior, rough, refr).g,
                              crystal_through(V, N, ior + disp, rough, refr).b);
-        color += seen * m.base_color * tt.x;
+        color += seen * tt.rgb;
     }
     color *= groove_occ;  // 側面の溝の奥 (光だけ暗くする)
     color += m.emission;  // 発光
     color += shine_light(i.opos, slot);  // シャイン
     // 乗算済み: 透けて見える分は色を足していないので、αだけ下げる。半透明の質感は不透明度を色とαに掛ける (M1-2)
-    return float4(color * exposure, tt.y) * (alpha * m.opacity);
+    return float4(color * exposure, tt.a) * (alpha * m.opacity);
 }

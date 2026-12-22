@@ -103,7 +103,25 @@ TransmissionTerms transmission_terms(const PbrMaterial& m, Vec3 n, Vec3 v) {
     const float pass = trans * (1.0f - fresnel);
     out.env_weight = pass * (1.0f - see);
     out.coverage = 1.0f - pass * see;
+    out.env_color = m.base_color * out.env_weight;
+    if (std::isfinite(m.thickness) && m.thickness > 0.0f) {
+        const Vec3 a = volume_absorption(m, n, v);
+        const float through = std::min({a.x, a.y, a.z});  // 後ろの映像を透かす割合 (どの色も同じだけ)
+        const float w = out.env_weight, s = pass * see;
+        const Vec3 k{a.x * w + (a.x - through) * s, a.y * w + (a.y - through) * s, a.z * w + (a.z - through) * s};
+        out.env_color = {m.base_color.x * k.x, m.base_color.y * k.y, m.base_color.z * k.z};
+        out.coverage = 1.0f - s * through;
+    }
     return out;
+}
+
+Vec3 volume_absorption(const PbrMaterial& m, Vec3 n, Vec3 v) {
+    if (!std::isfinite(m.thickness) || m.thickness <= 0.0f) return {1.0f, 1.0f, 1.0f};
+    const float eta = 1.0f / (std::isfinite(m.ior) ? std::clamp(m.ior, 1.0f, 4.0f) : 1.5f);
+    const float n_dot_v = std::clamp(dot(n, v), 0.0f, 1.0f);
+    const float cos_t = std::sqrt(std::max(1.0f - eta * eta * (1.0f - n_dot_v * n_dot_v), 0.0f));
+    const float t = m.thickness / (kAbsorptionDistance * std::max(cos_t, 0.1f));
+    return {std::pow(clamp01(m.base_color.x), t), std::pow(clamp01(m.base_color.y), t), std::pow(clamp01(m.base_color.z), t)};
 }
 
 Vec3 refract_into(Vec3 v, Vec3 n, float eta) {

@@ -45,6 +45,8 @@ struct PbrMaterial {
     float occlusion = 1.0f;      // 周りの光 (環境の映り込みと拡散・環境光) が届く割合。AO の画像で画素ごとに変わる
     std::uint32_t textures = 0;  // 画像の組の番号 (0 = なし。FrameParams::textures の番号 + 1)
     bool alpha_image = false;    // 不透明度が画素ごとに変わる (基本色・不透明度の画像がある切り抜き・半透明)
+    // ---- 透過 (M1-6) ----
+    float thickness = 0.0f;  // 厚み (px)。中を通る光が基本色に染まる深さ (volume_absorption)。0 なら 3Dtext と同じ
 };
 
 // 薄膜干渉の反射の色 (cos_i = 法線と視線の cos)。膜 (屈折率 kFilmIor) の表と、下の面 (振幅反射率 kFilmBaseAmplitude) で
@@ -78,13 +80,21 @@ Vec3 refract_into(Vec3 v, Vec3 n, float eta);
 //         後ろの映像はまっすぐ見えないので、透けて見える割合を減らす
 //         (bend が kCrystalBendStart〜kCrystalBendFull で 1 → 0 へ滑らかに)
 //   env_weight: 屈折した向きの環境を足す重み、coverage: 出力のα (覆う割合。透けない材質は 1)
+//   env_color: 屈折した向きの環境に掛ける色 (基本色と厚みの吸収を掛けた重み)。厚み 0 なら base_color × env_weight
 struct TransmissionTerms {
     float env_weight = 0.0f;
     float coverage = 1.0f;
+    Vec3 env_color{0.0f, 0.0f, 0.0f};
 };
 inline constexpr float kCrystalBendStart = 0.12f;
 inline constexpr float kCrystalBendFull = 0.35f;
 TransmissionTerms transmission_terms(const PbrMaterial& m, Vec3 n, Vec3 v);
+// 厚み (M1-6): 中を進む間に光が染まる割合 (Beer-Lambert の吸収)。基本色を (進む長さ ÷ kAbsorptionDistance) 乗したもの。
+// 進む長さ = 厚み ÷ 屈折した向きと面の角度の cos (斜めに見る所ほど長い)。厚み 0 なら 1 (吸収なし)。
+// 後ろの映像を透かす分 (出力のα) は色ごとに変えられないので、一番吸収される色の割合だけ透かし、
+// ほかの色の残りは屈折した向きの環境の光で補う (transmission_terms)
+inline constexpr float kAbsorptionDistance = 100.0f;
+Vec3 volume_absorption(const PbrMaterial& m, Vec3 n, Vec3 v);
 // 出力のα (透けて見える分と透明の扱い material_alpha の両方)
 inline float surface_coverage(const PbrMaterial& m, Vec3 n, Vec3 v) {
     return transmission_terms(m, n, v).coverage * material_alpha(m);
