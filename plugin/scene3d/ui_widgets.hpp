@@ -167,8 +167,15 @@ void image(ImTextureID tex, float size);
 // 格子の 1 マス: 画像の下に名前、名前の右に sub を薄く (使用中の数)。selected はアクセント色の枠。押されたら true。
 // 直後に drag_source・drop_target・begin_item_menu を置ける (直前の部品はマス全体)
 bool thumbnail_cell(const char* id, ImTextureID tex, float size, const char* name, const char* sub, bool selected);
+// 正方形でない画像 (環境の HDRI は横長) の 1 マス。help_text があれば、切れた名前の代わりに吹き出しへ出す
+bool thumbnail_cell(const char* id, ImTextureID tex, ImVec2 size, const char* name, const char* sub, bool selected,
+                    const char* help_text = nullptr);
 // 格子の 1 マスの大きさ (画像 size px の下に名前の行)
 ImVec2 thumbnail_cell_size(float size);
+ImVec2 thumbnail_cell_size(ImVec2 size);
+// 幅いっぱいの格子を始める・終わる (中に thumbnail_cell を並べる)。height を超えたら縦に流れる
+void begin_thumbnail_grid(const char* id, float height);
+void end_thumbnail_grid();
 // 画像の小さなボタン (質感の枠の行の左のサムネイル。高さは入力欄と同じ)。押されたら true
 bool image_button(const char* id, ImTextureID tex, const char* help = nullptr);
 // 画像の無いスロットの小さなボタン (＋。押すと画像を選ぶ)。大きさは image_button と同じ

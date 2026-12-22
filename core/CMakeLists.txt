@@ -36,6 +36,7 @@ add_library(text3d_core STATIC
   src/texture_map.cpp
   src/image_mips.cpp
   src/image_decode.cpp
+  src/environment_thumbnail.cpp
 )
 add_library(text3d::core ALIAS text3d_core)
 target_include_directories(text3d_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -66,6 +67,7 @@ add_library(scene3d_core STATIC
   src/scene3d/material_edit.cpp
   src/scene3d/material_preview.cpp
   src/scene3d/pbr_set.cpp
+  src/scene3d/recent_files.cpp
   src/scene3d/gizmo.cpp
   src/scene3d/hierarchy.cpp
   src/scene3d/arrange.cpp

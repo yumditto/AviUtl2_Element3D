@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "common.hpp"
+#include "environment_thumbs.hpp"
 #include "glyph_factory.hpp"
 #include "material_thumbs.hpp"
 #include "view_grid_gpu.hpp"
@@ -46,6 +47,7 @@
 #include "scene3d/number_input.hpp"
 #include "scene3d/material_edit.hpp"
 #include "scene3d/pbr_set.hpp"
+#include "scene3d/recent_files.hpp"
 #include "scene3d/material_preview.hpp"
 #include "scene3d/object_edit.hpp"
 #include "text3d/tessellate.hpp"
@@ -295,6 +297,10 @@ struct Editor {
     MaterialThumbnails thumbs;
     // 質感の画像 (M1-5): スロットの小さな絵とエラー (視点の描画と同じ作り置き)
     std::shared_ptr<text3d::win::TextureCache> textures;
+    // 環境の格子 (M1-5b)。最近使った画像はエディタの設定 (ユーザーごとのファイル。シーンに入れない)
+    EnvironmentThumbnails env_thumbs;
+    std::vector<std::string> recent_env;
+    bool recent_env_loaded = false;
     std::vector<ComPtr<ID3D11ShaderResourceView>> texture_used;  // このフレームの画面に出す絵 (画面を描き終わるまで放さない)
     std::uint64_t texture_revision = 0;
     std::wstring texture_errors;  // 視点で最後に知らせた、読めない画像
@@ -3360,31 +3366,136 @@ void draw_effects_inspector() {
     }
 }
 
+// 環境の格子 (M1-5b): 用意された景色と、最近使った画像 (HDRI) を小さな絵で選ぶ
+constexpr std::size_t kRecentEnvironments = 24;
+const wchar_t* const kRecentEnvironmentFile = L"recent_environments.txt";
+
+std::vector<std::string>& recent_environments() {
+    if (!g.recent_env_loaded) {
+        g.recent_env_loaded = true;
+        std::string text;
+        if (read_file_bytes(user_file(kRecentEnvironmentFile), text)) g.recent_env = read_recent_files(text, kRecentEnvironments);
+    }
+    return g.recent_env;
+}
+void save_recent_environments() {
+    const std::wstring path = user_file(kRecentEnvironmentFile);
+    if (path.empty() || !write_file_atomic(path, write_recent_files(g.recent_env))) {
+        log_warn(L"[scene3d] 最近使った環境の画像の一覧を保存できません");
+    }
+}
+void choose_environment_later() {
+    later([] {
+        std::vector<std::wstring> chosen;
+        if (!choose_open_paths(g.hwnd, L"環境の画像", text3d::win::kImageFileFilter, chosen)) return;
+        std::vector<std::string>& recent = recent_environments();
+        for (auto it = chosen.rbegin(); it != chosen.rend(); ++it) {
+            add_recent_file(recent, u8(*it), kRecentEnvironments);
+            g.env_thumbs.forget(*it);
+        }
+        save_recent_environments();
+        g.scene.environment.file = make_asset_path(u8(chosen.front()), project_file());  // プロジェクトからの相対
+        g.view_dirty = true;
+        g.pending_commit = true;
+    });
+}
+
+// 今の環境の画像の絶対パス (見つかった候補。無ければ最初の候補)。画像でなければ空。
+// ファイルを探すのは遅いことがある (ネットワークの場所など) ので、同じ画像なら 1 秒に 1 回だけ
+std::string current_environment_file(const Environment& e) {
+    if (e.file.empty()) return {};
+    static AssetPath asked;
+    static std::string asked_project, found;
+    static double asked_at = -1.0;
+    const std::string project = project_file();
+    const double now = ImGui::GetTime();
+    if (asked_at >= 0.0 && now >= asked_at && now < asked_at + 1.0 && asked == e.file && asked_project == project) return found;
+    asked = e.file;
+    asked_project = project;
+    asked_at = now;
+    const std::vector<std::string> candidates = asset_candidates(e.file, project);
+    const auto it = std::find_if(candidates.begin(), candidates.end(), [](const std::string& c) { return stat_file(c).has_value(); });
+    found = it != candidates.end() ? *it : candidates.empty() ? e.file.path : candidates.front();
+    return found;
+}
+
+void draw_environment_grid(Environment& e) {
+    const std::string current = current_environment_file(e);
+    // 今の画像が一覧に無ければ (ほかの PC で作ったプロジェクトなど) 先頭に出す
+    std::vector<std::string> files = recent_environments();
+    if (!current.empty() && std::none_of(files.begin(), files.end(), [&](const std::string& f) { return same_file_path(f, current); })) {
+        files.insert(files.begin(), current);
+    }
+
+    if (ui::button("画像を選択...", "周りの景色の画像 (.hdr・.exr・.png など) を選んで使います。何枚も選ぶと、全部を下の一覧に足します")) {
+        choose_environment_later();
+    }
+    const float gap = ui::px(ui::space::s);
+    const float bar = ImGui::GetStyle().ScrollbarSize;
+    const float avail = std::max(ImGui::GetContentRegionAvail().x - bar, 1.0f);
+    const int columns = std::max(1, static_cast<int>((avail + gap) / (ui::px(ui::kEnvThumbMin) + gap)));
+    const float w = std::floor((avail - gap * static_cast<float>(columns - 1)) / static_cast<float>(columns));
+    const ImVec2 image(w, std::floor(w * 0.5f));
+    const float row = ui::thumbnail_cell_size(image).y + ImGui::GetStyle().ItemSpacing.y;
+    const int rows = (text3d::kEnvPresetCount + static_cast<int>(files.size()) + columns - 1) / columns;
+    ui::begin_thumbnail_grid("##environments", row * static_cast<float>(std::min(rows, ui::kEnvGridRows)));
+    int n = 0;
+    const auto next_cell = [&] {
+        if (n % columns != 0) ImGui::SameLine(0.0f, gap);
+        ImGui::PushID(n++);
+    };
+    for (int p = 0; p < text3d::kEnvPresetCount; ++p) {
+        next_cell();
+        const auto preset = static_cast<text3d::EnvPreset>(p);
+        const bool selected = current.empty() && e.preset == preset;
+        if (ui::thumbnail_cell("##cell", g.env_thumbs.get(preset).tex, image, kEnvNames[p], nullptr, selected) && !selected &&
+            !ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
+            e.preset = preset;
+            e.file = AssetPath{};
+            track(true);
+        }
+        ImGui::PopID();
+    }
+    for (const std::string& f : files) {
+        next_cell();
+        // 見えている分だけ読む (流して見えたときに読み始める)
+        EnvironmentThumbnails::Thumb thumb;
+        if (ImGui::IsRectVisible(ui::thumbnail_cell_size(image))) thumb = g.env_thumbs.get(from_utf8(f));
+        const bool selected = !current.empty() && same_file_path(f, current);
+        const std::string name = asset_file_name(AssetPath{f, {}});
+        const std::string help_text = thumb.error.empty() ? f : f + "\n" + u8(thumb.error);
+        const bool pressed = ui::thumbnail_cell("##cell", thumb.tex, image, name.c_str(), thumb.error.empty() ? nullptr : "(読めません)",
+                                                selected, help_text.c_str());
+        if (pressed && !selected && !ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {  // 右クリックはメニューだけ
+            e.file = make_asset_path(f, project_file());
+            track(true);
+        }
+        if (ui::begin_item_menu("##menu")) {
+            const bool listed = std::any_of(g.recent_env.begin(), g.recent_env.end(), [&](const std::string& r) { return same_file_path(r, f); });
+            if (ui::command("一覧から削除", nullptr, listed ? "一覧から外します (ファイルは消しません)" : "一覧にまだ無い画像です", listed)) {
+                later([f] {
+                    if (remove_recent_file(g.recent_env, f)) save_recent_environments();
+                });
+            }
+            ui::end_menu();
+        }
+        ImGui::PopID();
+    }
+    ui::end_thumbnail_grid();
+    if (!e.file.empty()) {
+        ui::prop_row("画像", "プロジェクトファイルからの相対で持ちます (保存前に選んだものは絶対パス)。画像をやめるときは、上の一覧の用意された景色を選びます");
+        ui::value_text(e.file.path.c_str());
+        const std::wstring error = g.env_thumbs.get(from_utf8(current)).error;
+        if (!error.empty()) ui::error((u8(error) + " (用意された景色で描いています)").c_str());
+    }
+}
+
 void draw_environment_inspector() {
     static const Environment kDef;
     Environment& e = g.eval.environment;
     if (!ui::section("環境")) return;
     ui::note("周りの景色からの光と映り込みです");
-    combo_enum("種類", "画像を選んでいないときに使う、用意された景色", &e.preset, kEnvNames, text3d::kEnvPresetCount);
-    ui::prop_row("画像", e.file.empty() ? "周りの景色の画像 (.hdr・.exr・.png など)。選ぶと種類の代わりに使います"
-                                        : "プロジェクトファイルからの相対で持ちます (保存前に選んだものは絶対パス)");
-    ui::value_text(e.file.empty() ? "(なし: 上の種類を使う)" : e.file.path.c_str());
-    if (ui::button("画像を選択...")) {
-        later([] {
-            std::wstring chosen;
-            if (!choose_open_path(g.hwnd, L"環境の画像", text3d::win::kImageFileFilter, chosen)) return;
-            g.scene.environment.file = make_asset_path(u8(chosen), project_file());  // プロジェクトからの相対
-            g.view_dirty = true;
-            g.pending_commit = true;
-        });
-    }
-    if (!e.file.empty()) {
-        ImGui::SameLine();
-        if (ui::button("画像を解除", "画像をやめて、上の種類を使います")) {
-            e.file = AssetPath{};
-            track(true);
-        }
-    }
+    draw_environment_grid(e);
     num_key("明るさ", "環境からの光の強さ", &e.intensity, {0.01f, 0.0f, 16.0f, "%.2f"}, kDef.intensity, "environment.intensity");
     num_key("回転", "景色を左右に回します", &e.rotation, {0.5f, -3600.0f, 3600.0f, "%.1f", "°"}, kDef.rotation,
             "environment.rotation");
@@ -8674,6 +8785,7 @@ void frame() {
     if (g.has_doc && g.thumbs.render_pending(g.device.Get(), g.glyphs.get(), kThumbBudgetMs)) {
         g.extra_frames = std::max(g.extra_frames, 1);
     }
+    if (g.env_thumbs.upload(g.device.Get())) g.extra_frames = std::max(g.extra_frames, 1);
     g.drop_hint.clear();
     g.texture_used.clear();
 
@@ -8736,7 +8848,7 @@ void frame() {
     if (!g.deferred.empty() || g.pending_commit || g.live_push) PostMessageW(g.hwnd, WM_APP_DEFERRED, 0, 0);
     if (g.extra_frames > 0) --g.extra_frames;
     const bool keep = interacting || g.playing || ImGui::GetIO().WantTextInput || g.extra_frames > 0 || g.wheel_pending ||
-                      (g.worker && !g.worker->idle()) || (g.has_doc && g.thumbs.pending());
+                      (g.worker && !g.worker->idle()) || (g.has_doc && g.thumbs.pending()) || g.env_thumbs.pending();
     if (keep) {
         SetTimer(g.hwnd, kFrameTimer, kFrameTimerMs, nullptr);
     } else {
@@ -8926,6 +9038,7 @@ void editor_shutdown() {
     if (g.has_doc && g.object) SceneStore::instance().release(g.object);
     g.renderer.reset();
     g.thumbs.reset();
+    g.env_thumbs.reset();
     g.texture_used.clear();
     g.textures.reset();
     g.view_srv.Reset();

@@ -36,6 +36,9 @@ bool write_file_atomic(const std::wstring& path, std::string_view bytes);
 // 最終更新日時と大きさ (読み直すかどうかの判断用)。無ければ false
 bool file_stamp(const std::wstring& path, unsigned long long& write_time, unsigned long long& size);
 
+// ユーザーごとの設定のファイル (%APPDATA%\scene3d\name)。フォルダが無ければ作る。場所が分からなければ空
+std::wstring user_file(const std::wstring& name);
+
 // パスの扱い
 std::wstring directory_of(const std::wstring& path);  // 末尾の区切りなし。無ければ空
 std::wstring file_name_of(const std::wstring& path);

@@ -90,6 +90,15 @@ bool file_stamp(const std::wstring& path, unsigned long long& write_time, unsign
     return true;
 }
 
+std::wstring user_file(const std::wstring& name) {
+    wchar_t dir[MAX_PATH] = {};
+    const DWORD n = GetEnvironmentVariableW(L"APPDATA", dir, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return {};
+    const std::wstring folder = std::wstring(dir) + L"\\scene3d";
+    CreateDirectoryW(folder.c_str(), nullptr);  // もうあるときの失敗は構わない
+    return folder + L"\\" + name;
+}
+
 std::wstring directory_of(const std::wstring& path) {
     const std::size_t pos = path.find_last_of(L"\\/");
     return pos == std::wstring::npos ? std::wstring() : path.substr(0, pos);
