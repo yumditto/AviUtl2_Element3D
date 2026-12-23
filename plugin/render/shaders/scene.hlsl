@@ -699,11 +699,16 @@ float apply_side_groove(uint slot, float z, inout float3 on, out float inlay) {
     return 1.0 - saturate(shape.z) * h;
 }
 
-// 底まで切った溝の底・段の帯の質感: 1 つ内側の縁の側面か、指定の質感
-void groove_inlay(uint slot, inout Material m) {
+// 底まで切った溝の底・段の帯の質感: 1 つ内側の縁の側面か、指定の質感。戻り値 = グラデーション・発光を借りる面
+// (1 つ内側と同じならその側面。core の groove_inner_slot)。指定の質感なら slot のまま
+uint groove_inlay(uint slot, inout Material m) {
     uint l = min(slot / 4u, 4u);
-    if (groove_info[l].w != 0u && slot >= 4u) m = materials[slot - 4u];
-    else m = groove_mats[l];
+    if (groove_info[l].w != 0u && slot >= 4u) {
+        m = materials[slot - 4u];
+        return slot - 4u;
+    }
+    m = groove_mats[l];
+    return slot;
 }
 
 // 文字ごとの質感の番号 (core の letter_material_id)。文字そのもの (layer 0) だけ、0 = 変えない
@@ -965,27 +970,31 @@ float4 psmain(VSOut i) : SV_Target {
         }
     }
 #endif
-    // 多色グラデーション (動かす前の位置で決める)。文字ごとの質感の文字は「グラデーションも掛ける」ときだけ
-    if (lid == 0u || ((letter_flags.x >> (lid - 1u)) & 1u) != 0u) apply_gradient(slot, i.rest, i.gbox, m);
     // 側面の部品の印 (core の kSideSegment*): 0 ふつうの側面、1 段の帯 (底の質感)、2 下げた帯の壁、3 縁取りの溝の壁
     uint side_seg = (i.face & 0xffu) == 2u ? (i.face >> 8) & 0xffu : 0u;
-    if (side_seg == 1u) groove_inlay(slot, m);  // 段の帯は形で作ってあるので、溝の陰影なしで底の質感
     bool grooved = view_mode == 0 && side_seg == 0u && groove_on(slot);
-    float groove_occ = 1.0;
+    float3 on = normalize(i.onrm);
+    float groove_occ = 1.0, inlay = 0.0;
+    if (grooved) groove_occ = apply_side_groove(slot, i.rest.z, on, inlay);
+#ifdef TEXTURES
+    own = own && inlay <= 0.5;
+#endif
+    // 底まで切った溝の底・段の帯 (形で作ってあるので溝の陰影なし): 底の質感。
+    // 「1 つ内側と同じ」なら、グラデーションと発光も内側の縁のもの (M2-19)
+    bool bottom = side_seg == 1u || inlay > 0.5;
+    uint paint = slot;
+    if (bottom) paint = groove_inlay(slot, m);
+    // 多色グラデーション (動かす前の位置で決める)。文字ごとの質感の文字は「グラデーションも掛ける」ときだけ。
+    // 質感を指定した底には掛けない
+    bool painted = bottom ? paint != slot : lid == 0u || ((letter_flags.x >> (lid - 1u)) & 1u) != 0u;
+    if (painted) apply_gradient(paint, i.rest, i.gbox, m);
     bool patterned = (patterns[0].type | patterns[1].type | patterns[2].type | patterns[3].type) != 0u;
     if (view_mode == 0 && (patterned || grooved)) {
         // 傷や模様・側面の溝: 動かす前の位置で法線・色・粗さを変え、法線を world で回す
-        float3 on = normalize(i.onrm);
-        float inlay = 0.0;
-        if (grooved) groove_occ = apply_side_groove(slot, i.rest.z, on, inlay);
-        if (inlay > 0.5) groove_inlay(slot, m);  // 底まで切った溝の底
-#ifdef TEXTURES
-        own = own && inlay <= 0.5;
-#endif
         apply_patterns(slot, i.rest, on, m);
         N = normalize(mul((float3x3)world, on));
     }
-    apply_text_glow(slot, m);  // 文字本体の発光
+    apply_text_glow(paint, m);  // 文字本体の発光
     // 虹色の映り込み: 膜の強さと厚さ (色は下で見る角度から決める)。質感の値を、文字の効果があれば置き換える
     float iri = saturate(m.iridescence), film = m.film_thickness;
     if (iri_strength > 0.0 && slot_on(iri_mask, slot)) {

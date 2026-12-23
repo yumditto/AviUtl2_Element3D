@@ -7,6 +7,8 @@
 
 namespace text3d {
 
+int groove_inner_slot(int slot) { return slot >= 4 && slot < kMeshMaterialSlots ? slot - 4 : -1; }
+
 std::uint32_t side_groove_slot_mask(int target) {
     // 面 2 = 側面 (mesh_material_slot = layer * 4 + 面)
     std::uint32_t m = 0;
