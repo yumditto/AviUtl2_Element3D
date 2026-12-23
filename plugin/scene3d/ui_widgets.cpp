@@ -393,7 +393,7 @@ Edit combo(const char* id, int* cur, const char* const* names, int count) {
 
 bool begin_combo(const char* id, const char* preview) {
     value_width(nullptr);
-    return ImGui::BeginCombo(id, preview);
+    return ImGui::BeginCombo(id, preview, ImGuiComboFlags_HeightLarge);  // 20 項目まで巻かずに見える
 }
 
 bool begin_combo_width(const char* id, const char* preview, float width) {

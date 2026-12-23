@@ -21,12 +21,34 @@ enum class AlphaMode : std::uint8_t { Opaque, Mask, Blend };
 // シェーダーの種類 (M2-26)。光の当たり方を絵にする式を替える。式は surface_shader.hpp
 enum class ShaderType : std::uint8_t {
     Standard = 0,  // 標準: 金属・非金属の PBR (前からの見た目)
-    Toon,          // トゥーン: 明るさを段に分けて塗る
-    Fresnel,       // フレネル: 標準の絵の輪郭 (見る向きに対して傾いた面) に色を重ねる
+    Clearcoat,     // クリアコート: 標準の絵の上に、つやのある透明な膜を重ねる (M2-27)
+    Hairline,      // ヘアライン: 磨いた筋の向きに直角に伸びる映り込み (異方性反射。M2-27)
+    Glitter,       // ラメ: 標準の絵に、向きのばらばらな小さい鏡の粒を散らす (M2-27)
     Velvet,        // ベルベット: つやのない下地 + 毛足の光 (シーン。輪郭ほど明るい)
+    Subsurface,    // サブサーフェス: 中で散った光が影の側へにじみ、裏からの光が透ける (M2-27)
+    Fresnel,       // フレネル: 標準の絵の輪郭 (見る向きに対して傾いた面) に色を重ねる
+    Toon,          // トゥーン: 明るさを段に分けて塗る
+    Halftone,      // ハーフトーン: 暗い所ほど大きい網点で塗る (M2-27)
     Flat,          // フラット: 光を受けず、基本色をそのまま塗る
 };
-inline constexpr int kShaderTypeCount = 5;
+inline constexpr int kShaderTypeCount = 10;
+// ヘアラインの筋の形 (M2-27)。円は形の中心を通る軸のまわり
+enum class HairlineShape : std::uint8_t {
+    Straight = 0,  // 直線
+    CircleZ,       // 円 (奥行きの軸)。文字や板の正面が円盤のように光る
+    CircleY,       // 円 (縦の軸)。回転体・円柱をろくろで磨いたように光る
+};
+inline constexpr int kHairlineShapeCount = 3;
+// 種類が使う質感の項目 (使わない項目は描くときに効かない値にし、設定画面では薄く出す)
+struct ShaderUses {
+    bool metallic = true;
+    bool roughness = true;
+    bool specular = true;      // 非金属の映り込みの強さ (スペキュラー・屈折率)
+    bool transmission = true;  // 透過・屈折・分散・透けて見える割合・厚み
+    bool iridescence = true;   // 虹色・膜の厚さ
+    bool occlusion = true;     // AO の画像
+};
+ShaderUses shader_uses(ShaderType type);
 
 struct PbrMaterial {
     Vec3 base_color{1.0f, 1.0f, 1.0f};  // 金属では反射の色、非金属では拡散色 (リニア)
@@ -61,7 +83,7 @@ struct PbrMaterial {
     float emission_edge = 0.0f;  // 発光が見る角度で強くなる割合 (0 = どこも同じ、1 = 輪郭だけ光る。edge_emission)
     // ---- シェーダーの種類 (M2-26)。標準なら使わない。値の意味は種類ごと (surface_shader.hpp の ShaderParam) ----
     ShaderType shader = ShaderType::Standard;
-    Vec3 shader_color{0.0f, 0.0f, 0.0f};             // トゥーン: 影の色、フレネル: 輪郭の色 × 明るさ、ベルベット: 毛足の色
+    Vec3 shader_color{0.0f, 0.0f, 0.0f};             // トゥーン: 影の色、フレネル: 輪郭の色 × 明るさ、ベルベット: 毛足の色など
     std::array<float, 4> shader_params{0, 0, 0, 0};  // 種類ごとの値
 };
 
@@ -121,7 +143,7 @@ float volume_blend(const PbrMaterial& m);
 // ほかの色の残りは屈折した向きの環境の光で補う (transmission_terms)
 inline constexpr float kAbsorptionDistance = 100.0f;
 Vec3 volume_absorption(const PbrMaterial& m, Vec3 n, Vec3 v);
-// 出力のα (透けて見える分と透明の扱い material_alpha の両方。フレネルの輪郭の色は透けない)
+// 出力のα (透けて見える分と透明の扱い material_alpha の両方。フレネルの輪郭の色とラメの粒は透けない)
 float surface_coverage(const PbrMaterial& m, Vec3 n, Vec3 v);
 
 // 発光に掛ける割合 (M1-8。ホログラムなど、輪郭だけが光る見た目)。n_dot_v = 法線と視線の cos。

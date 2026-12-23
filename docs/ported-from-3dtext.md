@@ -80,4 +80,4 @@
 | image_decode・image_shrink (新規)・environment.hpp・environment.cpp・image_mips・image_file・env_loader・texture_cache | EXR・TGA・16 ビットの画像 (M1-5b)。`parse_radiance_hdr` に縮めながら読む `shrink_width` を足した (既定の 0 なら 3Dtext と同じ) |
 | lighting.hpp・lighting.cpp・scene.hlsl・d3d_renderer | 複数ライト (S4-5)。`LightingParams::lights` (DirectLight: 拡散・ハイライトの向き・光・ハイライトの補正) と `ambient` を足した。GPU はキーライトの代わりにライトの配列 (`FrameParams::lights`、最大 8) と環境光。ライト 1 つの計算は core `scene3d::sample_light` を scene.hlsl に写したもの |
 | extrude.hpp・material_draw・d3d_renderer | 塊の「裏からも描く」印 `ExtrudedGlyph::double_sided` を足した (M1-9。読み込んだモデルの両面。既定は無しで、前と同じ描き方) |
-| surface_shader.hpp・surface_shader.cpp (新規)・pbr.hpp・pbr.cpp・lighting.cpp・scene.hlsl・d3d_renderer | シェーダーの種類 (M2-26): `PbrMaterial::shader`・`shader_color`・`shader_params` (既定の標準なら 3Dtext と同じ)。`surface_coverage` を pbr.cpp へ移した。scene.hlsl に `STYLES` の版 |
+| surface_shader.hpp・surface_shader.cpp (新規)・pbr.hpp・pbr.cpp・lighting.cpp・scene.hlsl・d3d_renderer | シェーダーの種類 (M2-26): `PbrMaterial::shader`・`shader_color`・`shader_params` (既定の標準なら 3Dtext と同じ)。`surface_coverage` を pbr.cpp へ移した。scene.hlsl に `STYLES` の版。M2-27: クリアコート・ヘアライン・ラメ・サブサーフェス・ハーフトーンと、種類が使う項目の表 `shader_uses` |

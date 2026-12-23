@@ -1002,11 +1002,16 @@ float3 ggx_highlight(float3 N, float3 V, float3 L, float3 f0, float rough) {
 }
 
 #ifdef STYLES
-// ---- シェーダーの種類 (M2-26。core の surface_shader.cpp と同じ式) ----
-#define SHADER_TOON 1u
-#define SHADER_FRESNEL 2u
-#define SHADER_VELVET 3u
-#define SHADER_FLAT 4u
+// ---- シェーダーの種類 (M2-26・27。core の surface_shader.cpp と同じ式) ----
+#define SHADER_CLEARCOAT 1u  // core の ShaderType の番号
+#define SHADER_HAIRLINE 2u
+#define SHADER_GLITTER 3u
+#define SHADER_VELVET 4u
+#define SHADER_SUBSURFACE 5u
+#define SHADER_FRESNEL 6u
+#define SHADER_TOON 7u
+#define SHADER_HALFTONE 8u
+#define SHADER_FLAT 9u
 #define TOON_HIGHLIGHT_START 2.5  // core の kToonHighlightStart
 
 float luminance_of(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
@@ -1055,6 +1060,159 @@ float velvet_albedo(float n_dot_v, float roughness) {
     float b = -0.51 + (1.63 - 1.7 * r) * r;
     float c = -3.74 + (4.11 - 1.29 * r) * r;
     return min(exp(a + b * sqrt(nv) + c * nv), 1.0);
+}
+
+// ---- クリアコート ----
+static const float COAT_F0 = 0.04;  // core の kCoatF0
+
+float coat_reflectance(Style st, float n_dot_v) {
+    return saturate(st.params.x) * (COAT_F0 + (1.0 - COAT_F0) * pow(1.0 - saturate(n_dot_v), 5.0));
+}
+
+float3 coat_tint(Style st, float n_dot_v) {
+    float nv = saturate(n_dot_v);
+    return pow(max(saturate(st.color), 1e-4), saturate(st.params.x) / sqrt(1.0 - (1.0 - nv * nv) / 2.25));
+}
+
+// ---- 動かす前の座標 → ワールドの向き ----
+// 動かす前の位置 (rest) とワールドの位置の、画面の微分から求めた 1 次の対応。文字アニメ・変形・親の回転を全部含む
+struct RestFrame {
+    float3 gx, gy, n;     // 動かす前の向きを、画面の右・下・面の裏表の成分に分ける
+    float3 wx, wy, wn;    // その成分のワールドの向き
+};
+RestFrame rest_frame(float3 rx, float3 ry, float3 wx, float3 wy) {
+    RestFrame f;
+    float3 c = cross(ry, rx), w = cross(wy, wx);
+    float len = max(length(c), 1e-20), wlen = max(length(w), 1e-20);
+    f.n = c / len;
+    f.gx = cross(f.n, ry) / len;
+    f.gy = cross(rx, f.n) / len;
+    f.wx = wx;
+    f.wy = wy;
+    f.wn = w / wlen * sqrt(wlen / len);  // 面に沿う拡大率を裏表にも使う
+    return f;
+}
+float3 rest_to_world(RestFrame f, float3 d) { return f.wx * dot(f.gx, d) + f.wy * dot(f.gy, d) + f.wn * dot(f.n, d); }
+float3 rest_normal(RestFrame f, float3 N) { return normalize(f.gx * dot(f.wx, N) + f.gy * dot(f.wy, N) + f.n * dot(f.wn, N)); }
+
+// ---- ヘアライン ----
+static const int HAIRLINE_TAPS = 16;      // core の kHairlineTaps
+static const float HAIRLINE_SIDE = 0.2;  // core の kHairlineSide
+
+// 筋の向き (core の hairline_frame の along)。n・p は動かす前の座標 (縦の軸の円は、y と z を入れ替えて渡し、結果も入れ替える)
+float3 hairline_along(float3 n, float3 p, float angle, bool circular) {
+    float s, c;
+    sincos(angle, s, c);
+    if (abs(n.z) < HAIRLINE_SIDE) {
+        float3 around = normalize(float3(-n.y, n.x, 0.0));  // 輪郭に沿う向き
+        float3 axis = circular ? around : around * c + float3(0.0, 0.0, s);
+        return normalize(axis - n * dot(axis, n));
+    }
+    // 筋の間を分ける向き (直線 = 筋に直角な向き、円 = 中心から離れる向き)。筋はこの向きと法線の両方に直角
+    float r = length(p.xy);
+    float3 apart = circular && r > 1e-4 ? float3(p.xy / r, 0.0) : float3(-s, c, 0.0);
+    return normalize(cross(apart, n)) * (n.z < 0.0 ? -1.0 : 1.0);
+}
+
+float hairline_alpha(float alpha, float anisotropy) {
+    float s = saturate(anisotropy);
+    return alpha + (1.0 - alpha) * s * s;
+}
+
+float anisotropic_ggx(float h_along, float h_across, float n_dot_h, float a_along, float a_across) {
+    float x = h_along / a_along, y = h_across / a_across;
+    float d = x * x + y * y + n_dot_h * n_dot_h;
+    return 1.0 / (PI * a_along * a_across * d * d);
+}
+
+float hairline_tap(int k, float a_across) {
+    float u = (2.0 * float(k) + 1.0) / float(HAIRLINE_TAPS) - 1.0;
+    return a_across * u / sqrt(1.0 - u * u);
+}
+
+float hairline_tap_roughness(float alpha, float a_across) {
+    float step_size = 1.5 * (a_across - alpha) / float(HAIRLINE_TAPS);
+    return sqrt(sqrt(alpha * alpha + step_size * step_size));
+}
+
+float area_highlight_scale(float specular_scale, float rough, float alpha) {
+    float a = max(rough * rough, 0.002);
+    float size = a / sqrt(clamp(specular_scale, 1e-8, 1.0)) - a;
+    float k = alpha / min(alpha + size, 1.0);
+    return min(k * k, 1.0);
+}
+
+// 筋の濃淡 (-1〜1。GPU だけ)。t: 筋に直角な座標、s: 筋に沿う座標 (筋の太さ = 1)。1 画素に筋が何本も入るほど遠ければ平らに
+float hairline_streak(float s, float t, float pixel) {
+    float v = value_noise(t, s * 0.02, 1u) * 0.6 + value_noise(t * 2.7 + 17.0, s * 0.035 + 31.0, 2u) * 0.4;
+    return (v * 2.0 - 1.0) * (1.0 - smoothstep(0.5, 2.0, pixel));
+}
+
+// ---- ラメ (粒は GPU だけ。core は粒の平均) ----
+static const float GLITTER_ROUGHNESS = 0.2;      // core の kGlitterRoughness
+static const float GLITTER_FAR_ROUGHNESS = 0.7;  // core の kGlitterFarRoughness
+
+float glitter_coverage(float density) {
+    float empty = 1.0 - 0.395 * saturate(density);
+    return 0.6 * (1.0 - empty * empty);
+}
+
+float3 glitter_hash(int3 c, uint seed) {
+    return float3(pattern_hash(c.x + c.z * 131, c.y, seed), pattern_hash(c.x + c.z * 131, c.y, seed + 1u),
+                  pattern_hash(c.x + c.z * 131, c.y, seed + 2u));
+}
+
+// 粒 1 つ。p: 動かす前の位置 ÷ 粒の間隔、n: 動かす前の法線、pixel: 1 画素の幅。
+// 戻り値 xyz = 粒の向きのずれ (-1〜1)、w = 粒が覆う割合
+float4 glitter_flake(float3 p, float3 n, float density, float pixel) {
+    float4 best = float4(0.0, 0.0, 0.0, 0.0);
+    [loop] for (uint layer = 0; layer < 2u; ++layer) {
+        float3 q = p + float3(0.37, 0.19, 0.43) * (1.0 + 1.7 * float(layer));  // 面が格子の境に乗らないようにずらす
+        float3 cell = floor(q);
+        int3 c = int3(cell);
+        uint seed = 41u + layer * 16u;
+        float3 where = glitter_hash(c, seed);
+        float3 more = glitter_hash(c, seed + 3u);
+        float radius = 0.25 + 0.2 * more.x;
+        float3 d = q - cell - 0.5 - (where - 0.5) * (1.0 - 2.0 * radius);
+        d -= n * dot(d, n);  // 面の奥行きの向きは見ない (どの高さの面でも同じ量にする)
+        float cover = more.y < density ? saturate((radius - length(d)) / max(pixel, 1e-4) + 0.5) : 0.0;
+        if (cover > best.w) best = float4(glitter_hash(c, seed + 6u) * 2.0 - 1.0, cover);
+    }
+    return best;
+}
+
+// ---- サブサーフェス ----
+static const float THROUGH_BEND = 0.3;  // core の kThroughBend
+
+float3 subsurface_light(Style st, float n_dot_l, float v_dot_through, float shadow) {
+    float3 w = saturate(st.params.y) * saturate(st.color);
+    float3 wrapped = max(n_dot_l + w, 0.0) / ((1.0 + w) * (1.0 + w));
+    float through = st.params.z * pow(max(v_dot_through, 1e-6), 3.0);
+    float reach = 1.0 + (shadow - 1.0) * saturate(n_dot_l * 4.0);
+    return (lerp(saturate(n_dot_l).xxx, wrapped, saturate(st.params.x)) + max(st.color, 0.0) * through) * reach;
+}
+
+// ---- ハーフトーン ----
+float halftone_ink(float pattern_height, float darkness, float width) {
+    float w = clamp(width, 1e-4, 1.0) * 0.5;
+    float d = saturate(darkness) - 0.5;
+    float level = 0.5 + d * (0.62 + 1.52 * d * d);
+    float edge = -w + level * (1.0 + 2.0 * w);
+    return 1.0 - smoothstep(edge - w, edge + w, 1.0 - pattern_height);
+}
+
+// px: 画面の位置。点の間隔は画面の高さ 1080 のときの px (解像度を変えても同じ見た目)
+float3 halftone_color(Style st, float3 base_color, float3 light, float3 mirror, float2 px, float highlight_step) {
+    float cell = max(st.params.x / (1080.0 * copy_info.y), 3.0);
+    float s, c;
+    sincos(st.params.y, s, c);
+    float2 q = float2(px.x * c + px.y * s, -px.x * s + px.y * c) / cell;
+    float height = 0.5 + 0.25 * (cos(2.0 * PI * q.x) + cos(2.0 * PI * q.y));
+    float ink = halftone_ink(height, 1.0 - luminance_of(light) / max(st.params.z, 1e-3), 2.2 / cell);
+    float3 color = base_color * light_tint(light) * lerp(float3(1, 1, 1), st.color, ink);
+    float shine = toon_highlight(luminance_of(mirror), max(0.05, highlight_step / TOON_HIGHLIGHT_START)) * saturate(st.params.w);
+    return lerp(color, light_tint(mirror), shine);
 }
 #endif
 
@@ -1158,6 +1316,9 @@ float4 psmain(VSOut i) : SV_Target {
     // 質感を指定した底には掛けない
     bool painted = bottom ? paint != slot : lid == 0u || ((letter_flags.x >> (lid - 1u)) & 1u) != 0u;
     if (painted) apply_gradient(paint, i.rest, i.gbox, m);
+#ifdef STYLES
+    float3 smooth_on = on;  // 模様・法線の画像で傾ける前 (クリアコートの膜は平ら)
+#endif
     bool patterned = (patterns[0].type | patterns[1].type | patterns[2].type | patterns[3].type) != 0u;
     if (view_mode == 0 && (patterned || grooved)) {
         // 傷や模様・側面の溝: 動かす前の位置で法線・色・粗さを変え、法線を world で回す
@@ -1190,21 +1351,111 @@ float4 psmain(VSOut i) : SV_Target {
 
     float rough = saturate(m.roughness);
     float metal = saturate(m.metallic);
+#ifdef STYLES
+    // 動かす前の位置に貼り付く種類: ヘアライン (筋の向きと濃淡)・ラメ (粒の向きと覆う割合)
+    bool hair = st.type == SHADER_HAIRLINE, coat = st.type == SHADER_CLEARCOAT, glitter = st.type == SHADER_GLITTER;
+    float a_along = max(rough * rough, 0.002), a_across = a_along;
+    float3 along = float3(1, 0, 0), across = float3(0, 1, 0), layer_n = N;
+    float streak = 1.0, layer_rough = saturate(st.params.y), layer_cover = 0.0;
+    float3 rest_dx = ddx(i.rest), rest_dy = ddy(i.rest);
+    [branch] if (hair) {
+        RestFrame rf = rest_frame(rest_dx, rest_dy, dpx, dpy);
+        a_across = hairline_alpha(a_along, st.params.x);
+        float3 rn = rest_normal(rf, N), rp = i.rest - proj_center;
+        bool circular = st.color.r > 0.5, upright = st.color.r > 1.5;  // core の HairlineShape
+        if (upright) {
+            rn = rn.xzy;
+            rp = rp.xzy;
+            rest_dx = rest_dx.xzy;
+            rest_dy = rest_dy.xzy;
+        }
+        float3 rest_along = hairline_along(rn, rp, st.params.y, circular);
+        along = rest_to_world(rf, upright ? rest_along.xzy : rest_along);
+        along = normalize(along - N * dot(along, N));
+        across = cross(N, along);
+        // 筋の座標。正面は画面の横と縦、側面は輪郭の向き (横か縦の近い方) と奥行き
+        float s, c;
+        sincos(st.params.y, s, c);
+        bool front = abs(rn.z) >= HAIRLINE_SIDE, wide = abs(rn.x) <= abs(rn.y);
+        float2 at = front ? rp.xy : float2(wide ? rp.x : rp.y, rp.z);
+        float2 at_dx = front ? rest_dx.xy : float2(wide ? rest_dx.x : rest_dx.y, rest_dx.z);
+        float2 at_dy = front ? rest_dy.xy : float2(wide ? rest_dy.x : rest_dy.y, rest_dy.z);
+        float2 line_at = float2(dot(at, float2(c, s)), dot(at, float2(-s, c)));
+        float pixel = length(float2(dot(at_dx, float2(-s, c)), dot(at_dy, float2(-s, c))));
+        if (front) line_at.x += rp.z;  // 奥まで続く面で、同じ濃淡が並ばないように
+        if (circular && front) {
+            line_at = float2(0.0, length(at));
+            pixel = max(length(at_dx), length(at_dy));
+        }
+        float size = st.params.w;
+        float mark = hairline_streak(line_at.x / size, line_at.y / size, pixel / size) * saturate(st.params.z);
+        N = normalize(N + across * (mark * 0.15));
+        streak = 1.0 + mark * 0.6;
+    }
+    [branch] if (glitter) {
+        RestFrame rf = rest_frame(rest_dx, rest_dy, dpx, dpy);
+        float pixel = max(length(rest_dx), length(rest_dy)) / st.params.y;
+        float far = smoothstep(0.3, 0.8, pixel);  // 粒が画素より小さくなったら平均にする (ちらつき対策)
+        float4 flake = glitter_flake((i.rest - proj_center) / st.params.y, rest_normal(rf, N), saturate(st.params.x), pixel);
+        float3 lean = rest_to_world(rf, flake.xyz);
+        lean *= length(flake.xyz) / max(length(lean), 1e-6);
+        layer_n = normalize(N + lean * (saturate(st.params.w) * (1.0 - far)));
+        layer_rough = lerp(GLITTER_ROUGHNESS, GLITTER_FAR_ROUGHNESS, far);
+        layer_cover = lerp(flake.w, glitter_coverage(st.params.x), far);
+    }
+    if (coat) {
+        layer_n = normalize(mul((float3x3)world, smooth_on));
+        if (dot(layer_n, V) < 0.0) layer_n = -layer_n;
+    }
+    bool layered = coat || glitter;
+#endif
     float n_dot_v = max(dot(N, V), 1e-4);
     float3 R = reflect(-V, N);
     float d0 = dielectric_specular_f0(m);
     float3 f0 = lerp(float3(d0, d0, d0), m.base_color, metal);
     if (iri > 0.0) f0 = lerp(f0, thin_film_reflectance(n_dot_v, film, f0), iri);  // core の iridescent_f0
 #ifdef STYLES
-    bool toon = st.type == SHADER_TOON, velvet = st.type == SHADER_VELVET;
+    bool halftone = st.type == SHADER_HALFTONE, toon = st.type == SHADER_TOON || halftone;
+    bool velvet = st.type == SHADER_VELVET, scatter = st.type == SHADER_SUBSURFACE;
     if (toon) f0 = float3(1, 1, 1);  // 映り込みの光をそのまま集めて、下で段に分ける
 #endif
 
     // 映り込み (split-sum) + 多重散乱の補正
+#ifdef STYLES
+    float brdf_rough = hair ? pow(a_along * a_across, 0.25) : rough;
+    float3 brdf = env_brdf_approx(f0, brdf_rough, n_dot_v);
+    float e = max(env_brdf_approx(float3(1, 1, 1), brdf_rough, n_dot_v).x, 1e-3);
+#else
     float3 brdf = env_brdf_approx(f0, rough, n_dot_v);
     float e = max(env_brdf_approx(float3(1, 1, 1), rough, n_dot_v).x, 1e-3);
+#endif
     float3 comp = 1.0 + f0 * (1.0 / e - 1.0);
+#ifdef STYLES
+    // 環境を読む所を 1 か所にする (シェーダのコンパイルの時間を延ばさないため)。ふつうは 1 回、
+    // ヘアラインは伸びる向きへ法線を振って何回か、重ねる層 (膜・粒) があれば最後にその分
+    float3 env_dx = ddx(R), env_dy = ddy(R);
+    int env_taps = hair ? HAIRLINE_TAPS : 1;
+    float env_rough = hair ? hairline_tap_roughness(a_along, a_across) : rough;
+    float3 env_sum = float3(0, 0, 0), layer = float3(0, 0, 0);
+    float env_weight = 1e-4;
+    [loop] for (int tap = 0; tap < env_taps + (layered ? 1 : 0); ++tap) {
+        bool upper = tap >= env_taps;
+        float3 h = upper ? layer_n : hair ? normalize(N + across * hairline_tap(tap, a_across)) : N;
+        float3 dir = reflect(-V, h);
+        float3 seen = sample_env_footprint(dir, env_dx, env_dy, upper ? layer_rough : env_rough);
+        float w = hair ? max(dot(N, dir), 0.0) : 1.0;
+        if (upper) layer = seen;
+        else {
+            env_sum += seen * w;
+            env_weight += w;
+        }
+    }
+    float3 color = env_sum * (env_reflection * streak / (hair ? env_weight : 1.0)) * brdf * comp;
+    float3 layer_f0 = coat ? float3(COAT_F0, COAT_F0, COAT_F0) : st.color * st.params.z;
+    layer *= env_reflection * occlusion * env_brdf_approx(layer_f0, layer_rough, max(dot(layer_n, V), 1e-4));
+#else
     float3 color = sample_env_footprint(R, ddx(R), ddy(R), rough) * env_reflection * brdf * comp;
+#endif
 #ifdef TEXTURES
     color *= occlusion;  // AO は周りから来る光だけを減らす
 #endif
@@ -1227,6 +1478,11 @@ float4 psmain(VSOut i) : SV_Target {
         if (max(rad.r, max(rad.g, rad.b)) <= 0.0) continue;
 #ifdef TEXTURES
         float k = light_shadow(lights[li], i.wpos, face_n, noise);
+#ifdef STYLES
+        if (scatter) {
+            direct += rad * subsurface_light(st, dot(N, Ld), -dot(V, normalize(Ld + N * THROUGH_BEND)), k);
+        }
+#endif
         if (tex_on(4u) || tex_on(8u)) k *= saturate(dot(face_n, Ld) * 10.0);  // 法線マップで傾いても、光に背を向けた面は照らさない
 #else
         float k = light_shadow(lights[li], i.wpos, N, noise);  // ライトの影 (S4-6)。暗さを掛けた届く割合
@@ -1241,9 +1497,23 @@ float4 psmain(VSOut i) : SV_Target {
         if (max(rad.r, max(rad.g, rad.b)) <= 0.0) continue;
 #ifdef STYLES
         [branch] if (velvet) fuzz += rad * velvet_lobe(dot(N, Ld), n_dot_v, dot(N, normalize(Ld + V)), st.params.y);
+        else if (hair) {
+            float3 H = normalize(Ls + V);
+            float D = min(anisotropic_ggx(dot(along, H), dot(across, H), saturate(dot(N, H)), a_along, a_across), 1000.0);
+            float3 F = f0 + (1.0 - f0) * pow(1.0 - saturate(dot(V, H)), 5.0);
+            color += F * rad * (D * 0.25 * saturate(dot(N, Ls)) * streak *
+                                sqrt(spec_scale * area_highlight_scale(spec_scale, rough, a_across)));
+        }
         else color += ggx_highlight(N, V, Ls, f0, rough) * rad * spec_scale;
+        [branch] if (layered) {
+            layer += ggx_highlight(layer_n, V, Ls, layer_f0, layer_rough) * rad *
+                     area_highlight_scale(spec_scale, rough, max(layer_rough * layer_rough, 0.002));
+        }
 #else
         color += ggx_highlight(N, V, Ls, f0, rough) * rad * spec_scale;
+#endif
+#ifdef STYLES
+        if (scatter) continue;  // 影を掛ける前に足した
 #endif
         direct += rad * saturate(dot(N, Ld));
     }
@@ -1252,13 +1522,16 @@ float4 psmain(VSOut i) : SV_Target {
     // 拡散 (非金属のみ)。周囲の光は一番ぼかしたレベルで近似する
     float3 diff = m.base_color * ((1.0 - metal) * (1.0 - saturate(m.transmission)));
 #if defined(STYLES)
-    float3 around = (sample_env_diffuse(N) + ambient) * occlusion;
+    float3 around = sample_env_diffuse(N) + ambient;
+    if (scatter) around += sample_env_diffuse(-N) * max(st.color, 0.0) * (0.5 * st.params.z);  // 裏からの環境の光
+    around *= occlusion;
     float3 lit = around + direct;
     // トゥーン: 非金属は拡散の光、金属は映り込みの光で段を決める
     float3 toon_light = lerp(lit, color, metal);
     float2 footprint = fwidth(float2(luminance_of(toon_light), luminance_of(color)));
     if (toon) {
-        color = toon_color(st, m.base_color, toon_light, color, footprint);
+        color = halftone ? halftone_color(st, m.base_color, toon_light, color, i.pos.xy, footprint.y)
+                         : toon_color(st, m.base_color, toon_light, color, footprint);
         diff = float3(0, 0, 0);
     } else if (velvet) {
         float albedo = velvet_albedo(n_dot_v, st.params.y);
@@ -1307,6 +1580,18 @@ float4 psmain(VSOut i) : SV_Target {
     }
     color *= groove_occ;  // 側面の溝の奥 (光だけ暗くする)
 #ifdef STYLES
+    if (coat) {
+        // 膜が返した分だけ下を暗くし、膜の色を掛ける
+        float coat_v = max(dot(layer_n, V), 1e-4);
+        float3 below = coat_tint(st, coat_v) * (1.0 - coat_reflectance(st, coat_v));
+        color = color * below + layer * (saturate(st.params.x) * groove_occ);
+        scene_color *= below;
+    }
+    if (glitter) {
+        color = lerp(color, layer * groove_occ, layer_cover);
+        tt.a = lerp(tt.a, 1.0, layer_cover);
+        scene_color *= 1.0 - layer_cover;
+    }
     if (st.type == SHADER_FRESNEL) {
         // 輪郭の色を重ねる。輪郭は透けない (core の fresnel_rim・surface_coverage)
         float rim = saturate(st.params.x) * pow(max(1.0 - saturate(n_dot_v), 1e-6), max(st.params.y, 0.01));

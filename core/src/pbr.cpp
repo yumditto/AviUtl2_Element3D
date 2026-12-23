@@ -125,6 +125,7 @@ TransmissionTerms transmission_terms(const PbrMaterial& m, Vec3 n, Vec3 v, float
 float surface_coverage(const PbrMaterial& m, Vec3 n, Vec3 v) {
     float coverage = transmission_terms(m, n, v).coverage;
     if (m.shader == ShaderType::Fresnel) coverage += (1.0f - coverage) * fresnel_rim(m, dot(n, v));
+    if (m.shader == ShaderType::Glitter) coverage += (1.0f - coverage) * glitter_coverage(m.shader_params[kGlitterDensity]);
     return coverage * material_alpha(m);
 }
 
