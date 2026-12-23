@@ -49,7 +49,8 @@ struct GpuMaterial {
     std::uint32_t projection;  // 画像の貼り方 (UvProjection。M1-4)
     float thickness;           // 厚み (px。M1-6)
     float emission_edge;       // フレネルの発光 (M1-8)
-    float pad[2];
+    float iridescence;         // 虹色の映り込みの強さ (M1-9)
+    float film_thickness;      // 虹色の膜の厚さ (nm)
 };
 static_assert(sizeof(GpuMaterial) == 80);
 
@@ -311,7 +312,8 @@ GpuMaterial to_gpu(const PbrMaterial& m) {
             static_cast<std::uint32_t>(m.projection),
             std::isfinite(m.thickness) ? std::max(m.thickness, 0.0f) : 0.0f,
             std::isfinite(m.emission_edge) ? std::clamp(m.emission_edge, 0.0f, 1.0f) : 0.0f,
-            {}};
+            std::isfinite(m.iridescence) ? std::clamp(m.iridescence, 0.0f, 1.0f) : 0.0f,
+            std::isfinite(m.film_thickness) ? std::max(m.film_thickness, 0.0f) : 0.0f};
 }
 
 // 既定の環境マップの大きさ: 幅 1024 (鏡の映り込み用) から 6 段 (粗さ 0, 0.2, …, 1.0)

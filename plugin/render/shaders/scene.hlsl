@@ -18,7 +18,8 @@ struct Material {
     float transmission; float ior;     float dispersion; float see_through;
     // M1-2: 出力のαの倍率 (core の material_alpha。不透明 1、半透明は不透明度)・スペキュラー (非金属の F0 の倍率)・屈折の強さ
     float opacity;      float specular; float refraction; uint projection;  // projection: 画像の貼り方 (0 UV, 1 平面, 2 三面投影。M1-4)
-    float thickness;    float emission_edge; float2 mat_pad;  // 厚み (px。core の volume_absorption。M1-6)・フレネルの発光 (M1-8)
+    float thickness;    float emission_edge;  // 厚み (px。core の volume_absorption。M1-6)・フレネルの発光 (M1-8)
+    float iridescence;  float film_thickness;  // 虹色の強さ・膜の厚さ (nm。core の iridescent_f0。M1-9)
 };
 
 // 傷や模様 (core の SurfacePattern)。type 0 ならなし。scale は文字の座標の px、angle は度
@@ -963,8 +964,8 @@ float4 psmain(VSOut i) : SV_Target {
         N = normalize(mul((float3x3)world, on));
     }
     apply_text_glow(slot, m);  // 文字本体の発光
-    // 虹色の映り込み: 膜の強さと厚さ (色は下で見る角度から決める)
-    float iri = 0.0, film = iri_thickness;
+    // 虹色の映り込み: 膜の強さと厚さ (色は下で見る角度から決める)。質感の値を、文字の効果があれば置き換える
+    float iri = saturate(m.iridescence), film = m.film_thickness;
     if (iri_strength > 0.0 && slot_on(iri_mask, slot)) {
         iri = min(iri_strength, 1.0);
         film = max(iri_thickness, 0.0) * (1.0 + saturate(iri_variation) * iridescence_noise(i.rest, iri_scale));

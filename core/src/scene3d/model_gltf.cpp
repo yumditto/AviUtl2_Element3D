@@ -18,6 +18,7 @@
 #include <unordered_set>
 
 #include "model_internal.hpp"
+#include "text3d/pbr.hpp"
 
 namespace scene3d {
 
@@ -183,7 +184,8 @@ private:
         if (m.has_dispersion) out.dispersion = (out.ior - 1.0f) * 0.025f * m.dispersion.dispersion;
         if (m.has_iridescence) {
             out.iridescence = m.iridescence.iridescence_factor;
-            out.film_thickness = m.iridescence.iridescence_thickness_max;  // 画像が無いときの膜の厚さ
+            // 画像が無いときの厚さ = 最大。色は 膜の屈折率 × 厚さ で決まるので、シーンの膜の屈折率で同じ色になる厚さに直す
+            out.film_thickness = m.iridescence.iridescence_thickness_max * std::max(m.iridescence.iridescence_ior, 1.0f) / text3d::kFilmIor;
             images = images || m.iridescence.iridescence_texture.texture || m.iridescence.iridescence_thickness_texture.texture;
         }
         if (images) add_note(file, "映り込み・厚み・虹色の画像は使いません (値だけを読みます)");

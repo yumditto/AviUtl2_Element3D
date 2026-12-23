@@ -257,7 +257,7 @@ TEST_CASE("glTF の拡張: 発光の強さ・屈折率・スペキュラー・�
     d.materials = R"({"name":"a","emissiveFactor":[1,0.5,0],"extensions":{"KHR_materials_emissive_strength":{"emissiveStrength":4},
 "KHR_materials_ior":{"ior":1.8},"KHR_materials_specular":{"specularFactor":0.5,"specularColorFactor":[1,0.5,0.6]},
 "KHR_materials_transmission":{"transmissionFactor":0.7},"KHR_materials_dispersion":{"dispersion":2},
-"KHR_materials_iridescence":{"iridescenceFactor":0.8,"iridescenceThicknessMaximum":550}}},
+"KHR_materials_iridescence":{"iridescenceFactor":0.8,"iridescenceIor":1.44,"iridescenceThicknessMaximum":550}}},
 {"name":"b","extensions":{"KHR_materials_transmission":{"transmissionFactor":1,"transmissionTexture":{"index":0}},
 "KHR_materials_ior":{"ior":0},"KHR_materials_clearcoat":{"clearcoatFactor":1}}},{"name":"c"})";
     d.textures = R"({"source":0})";
@@ -274,7 +274,7 @@ TEST_CASE("glTF の拡張: 発光の強さ・屈折率・スペキュラー・�
     CHECK(a.thickness == 0.0f);  // KHR_materials_volume が無ければ薄い板
     CHECK(a.dispersion == doctest::Approx(0.8f * 0.025f * 2.0f));
     CHECK(a.iridescence == doctest::Approx(0.8f));
-    CHECK(a.film_thickness == doctest::Approx(550.0f));
+    CHECK(a.film_thickness == doctest::Approx(440.0f));  // 550 × 1.44 / 1.8
     // 透過の画像 (一部だけガラス) は透かさない。屈折率 0 は既定に
     const Material b = model_file_material(f, 1, {});
     CHECK(b.transmission == 0.0f);
