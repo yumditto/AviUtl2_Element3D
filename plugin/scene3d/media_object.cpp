@@ -312,6 +312,7 @@ bool begin_host_space(FILTER_PROC_VIDEO* video, Scene& scene, HostSpace& hs) {
     override_active_camera(scene, camera_from_host_view(*view, static_cast<float>(hs.height), active_camera(scene).value_or(Camera{})));
     scene.settings.width = std::max(video->scene->width, 1);
     scene.settings.height = std::max(video->scene->height, 1);
+    scene.environment.background.show = false;  // 本体のほかの物を隠さないように、背景は出さない (M2-20)
     return true;
 }
 

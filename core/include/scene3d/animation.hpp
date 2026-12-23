@@ -21,7 +21,7 @@ namespace scene3d {
 //   カメラ: position / target (3)、fov / focus / aperture (1)
 //   ライト: color / position / direction (3)、intensity / cone (1)
 //   質感: base_color / emission (3)、metallic / roughness (1)
-//   環境: "environment.intensity" / "environment.rotation" (1)
+//   環境: "environment.intensity" / "environment.rotation" / "environment.background.blur" / ".brightness" / ".opacity" (1)
 //   効果: "effects.exposure"、"effects.bloom.intensity / threshold / scatter"、
 //         "effects.glint.intensity / threshold / angle / length / spacing" (1)
 inline constexpr int kMaxPropertyDims = 3;

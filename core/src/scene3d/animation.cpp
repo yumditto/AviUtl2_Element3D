@@ -248,6 +248,9 @@ PropertyRef find_property(Scene& scene, std::string_view target, const SceneIds*
     if (id == "environment") {
         if (name == "intensity") return scalar_ref(scene.environment.intensity);
         if (name == "rotation") return scalar_ref(scene.environment.rotation);
+        if (name == "background.blur") return scalar_ref(scene.environment.background.blur);
+        if (name == "background.brightness") return scalar_ref(scene.environment.background.brightness);
+        if (name == "background.opacity") return scalar_ref(scene.environment.background.opacity);
         return {};
     }
     if (id == "effects") return effects_property(scene.effects, name);
@@ -289,7 +292,7 @@ std::vector<std::string> list_properties(const Scene& scene) {
             out.push_back(std::move(t));
         }
     };
-    add("environment", {"intensity", "rotation"});
+    add("environment", {"intensity", "rotation", "background.blur", "background.brightness", "background.opacity"});
     add("effects", {"exposure", "bloom.intensity", "bloom.threshold", "bloom.scatter", "glint.intensity",
                     "glint.threshold", "glint.angle", "glint.length", "glint.spacing", "ao.strength", "ao.radius"});
     for (const Material& m : scene.materials) {

@@ -2292,6 +2292,69 @@ TestScene text_groove_inner() {
                 frame_of(s, 0.0, &look));
 }
 
+// 47. 環境を背景に (M2-20)。画像の景色 (assets/env_lines.png。細い線の格子) を、向きと傾きのあるカメラで背景に描く:
+//     左 = 鏡の球 (同じ景色が映る)、真ん中 = 金の円環、右 = 半透明の箱、下 = 影だけの床 (影が背景に落ちる)。
+//     ガラス・被写界深度なし (背景を最後に敷き、そのまま書き出す道)
+TestScene environment_background() {
+    Scene s = make_default_stage(base_settings());
+    s.environment.file.path = "env_lines.png";
+    s.environment.resolution = 4096;
+    s.environment.rotation = 35.0f;
+    s.environment.background.show = true;
+    const auto put = [&s](BasicShapeKind kind, Vec3 position, Vec3 size, MaterialPreset preset) -> Material& {
+        Object& o = shape(s, kind, position, preset);
+        o.shape.size = size;
+        for (Material& m : s.materials) {
+            if (m.id == o.materials.front) return m;
+        }
+        throw std::runtime_error("見た目のテスト: 質感が無い");
+    };
+    put(BasicShapeKind::Sphere, {-460.0f, 40.0f, 0.0f}, {340.0f, 340.0f, 340.0f}, MaterialPreset::Chrome).roughness = 0.0f;
+    put(BasicShapeKind::Torus, {0.0f, 40.0f, -60.0f}, {340.0f, 340.0f, 90.0f}, MaterialPreset::Gold);
+    Material& film = put(BasicShapeKind::Box, {450.0f, 40.0f, 0.0f}, {260.0f, 260.0f, 260.0f}, MaterialPreset::WhitePlastic);
+    film.alpha_mode = AlphaMode::Blend;
+    film.opacity = 0.5f;
+    put(BasicShapeKind::Plane, {0.0f, 220.0f, 0.0f}, {3000.0f, 2000.0f, 0.0f}, MaterialPreset::WhitePlastic);
+    Object& floor = s.objects.back();
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    floor.shadow.only = true;
+    light(s, LightType::Directional, {-300.0f, -900.0f, -400.0f}, {0.0f, 0.0f, 0.0f});
+    set_camera(s, {500.0f, -260.0f, -1250.0f}, {0.0f, 40.0f, 0.0f});
+    for (Object& o : s.objects) {
+        if (o.type == ObjectType::Camera) o.camera.roll = 8.0f;
+    }
+    return make("environment_background", "環境を背景に: 傾いたカメラ・鏡の球・金の円環・半透明の箱・影だけの床",
+                frame_of(s, 0.0, nullptr));
+}
+
+// 48. 環境を背景に (M2-20): ネオンの景色をぼかし (30%)・暗く (60%)・少し透かす (不透明度 80%)。被写界深度は背景にも掛かり、
+//     手前にぼけた球の縁と背景がなめらかに混ざる。右の手前 = 厚いガラスの球 (背景と円環が曲がって透ける)
+TestScene environment_background_blur() {
+    Scene s = make_default_stage(base_settings());
+    s.environment.preset = text3d::EnvPreset::Neon;
+    EnvironmentBackground& bg = s.environment.background;
+    bg.show = true;
+    bg.blur = 0.3f;
+    bg.brightness = 0.6f;
+    bg.opacity = 0.8f;
+    shape(s, BasicShapeKind::Torus, {0.0f, 0.0f, 0.0f}, MaterialPreset::Gold).shape.size = {420.0f, 420.0f, 120.0f};
+    shape(s, BasicShapeKind::Sphere, {-330.0f, 60.0f, -620.0f}, MaterialPreset::Chrome).shape.size = {200.0f, 200.0f, 200.0f};
+    shape(s, BasicShapeKind::Box, {620.0f, -80.0f, 900.0f}, MaterialPreset::RedMetal).shape.size = {300.0f, 300.0f, 300.0f};
+    Object& ball = shape(s, BasicShapeKind::Sphere, {250.0f, 130.0f, -260.0f}, MaterialPreset::Glass);
+    ball.shape.size = {260.0f, 260.0f, 260.0f};
+    for (Material& m : s.materials) {
+        if (m.id != ball.materials.front) continue;
+        m.thickness = 150.0f;
+        m.see_through = 1.0f;
+    }
+    set_camera(s, {0.0f, -60.0f, -1400.0f}, {0.0f, 0.0f, 0.0f});
+    for (Object& o : s.objects) {
+        if (o.type == ObjectType::Camera) o.camera.aperture = 14.0f;
+    }
+    return make("environment_background_blur", "環境を背景に: ぼかし 30%・明るさ 60%・不透明度 80%、被写界深度 (手前と奥の物・背景がぼける)、厚いガラスの球",
+                frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -2342,6 +2405,8 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(helix_coil());
     v.push_back(boolean_deforms());
     v.push_back(text_groove_inner());
+    v.push_back(environment_background());
+    v.push_back(environment_background_blur());
     return v;
 }
 
