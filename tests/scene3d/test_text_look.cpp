@@ -103,6 +103,7 @@ TEST_CASE("ダイアログの文字: シーンデータの項目 (_text) の並�
     slot.parent = "g1";
     slot.visible = false;
     slot.transform.pivot = {0.0f, 12.0f, 0.0f};
+    slot.boolean_op = BooleanOp::Union;  // くり抜き・合体のグループの中での組み合わせ方
     slot.transform.position = {99.0f, 0.0f, 0.0f};  // 位置はダイアログのもの
     slot.shadow.cast = false;  // ライトの影はシーンデータのもの
     stage.objects.push_back(slot);
@@ -115,6 +116,7 @@ TEST_CASE("ダイアログの文字: シーンデータの項目 (_text) の並�
     CHECK(t.parent == "g1");
     CHECK_FALSE(t.visible);
     CHECK(t.transform.pivot.y == 12.0f);  // ピボットはシーンデータから
+    CHECK((t.boolean_op == BooleanOp::Union));
     CHECK_FALSE(t.shadow.cast);
     CHECK(t.shadow.receive);
     CHECK(t.transform.position.x == sample_look().transform.position.x);
