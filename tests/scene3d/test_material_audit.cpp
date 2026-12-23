@@ -28,11 +28,13 @@ struct Field {
     const char* name;                 // テストの表示と、キーの名前 (key が true のとき)
     bool key;                         // キーを打てるか (数値・色)
     std::function<void(Material&)> set;  // base() と違う値にする
+    ShaderType shader = ShaderType::Standard;  // この種類のときだけ効く値
 };
 
 // 全部のスロットに画像があり、切り抜きで、ほかは既定値の質感 (強さ・しきい値などが全部効く状態)
-Material base() {
+Material base(ShaderType shader = ShaderType::Standard) {
     Material m;
+    m.shader = shader;
     m.id = "m1";
     m.name = "点検";
     m.alpha_mode = AlphaMode::Mask;
@@ -71,6 +73,20 @@ const std::vector<Field>& fields() {
             {"alpha_mode", false, [](Material& m) { m.alpha_mode = AlphaMode::Blend; }},
             {"double_sided", false, [](Material& m) { m.double_sided = true; }},
             {"projection", false, [](Material& m) { m.projection = UvProjection::Box; }},
+            // シェーダーの種類 (M2-26)。種類の値は、その種類を選んでいるときだけ描画とキーの一覧に出る
+            {"shader", false, [](Material& m) { m.shader = ShaderType::Flat; }},
+            {"toon.steps", false, [](Material& m) { m.toon.steps = 5; }, ShaderType::Toon},
+            {"toon.border", true, [](Material& m) { m.toon.border = 1.2f; }, ShaderType::Toon},
+            {"toon.softness", true, [](Material& m) { m.toon.softness = 0.6f; }, ShaderType::Toon},
+            {"toon.highlight", true, [](Material& m) { m.toon.highlight = 0.25f; }, ShaderType::Toon},
+            {"toon.shadow_color", true, [](Material& m) { m.toon.shadow_color = {0.1f, 0.0f, 0.5f}; }, ShaderType::Toon},
+            {"fresnel.color", true, [](Material& m) { m.fresnel.color = {1.0f, 0.2f, 0.1f}; }, ShaderType::Fresnel},
+            {"fresnel.brightness", true, [](Material& m) { m.fresnel.brightness = 4.0f; }, ShaderType::Fresnel},
+            {"fresnel.strength", true, [](Material& m) { m.fresnel.strength = 0.5f; }, ShaderType::Fresnel},
+            {"fresnel.power", true, [](Material& m) { m.fresnel.power = 1.5f; }, ShaderType::Fresnel},
+            {"velvet.color", true, [](Material& m) { m.velvet.color = {0.9f, 0.3f, 0.5f}; }, ShaderType::Velvet},
+            {"velvet.strength", true, [](Material& m) { m.velvet.strength = 2.0f; }, ShaderType::Velvet},
+            {"velvet.roughness", true, [](Material& m) { m.velvet.roughness = 0.9f; }, ShaderType::Velvet},
         };
         return f;
     }();
@@ -82,12 +98,13 @@ std::vector<float> drawn(const Material& material) {
     const text3d::PbrMaterial p = resolve_material(material);
     const auto& [base_color, metallic, roughness, emission, transmission, ior, dispersion, see_through, iridescence,
                  film_thickness, opacity, specular, refraction, alpha_mode, alpha_cutoff, double_sided, projection, occlusion,
-                 textures, alpha_image, thickness, emission_edge] = p;
+                 textures, alpha_image, thickness, emission_edge, shader, shader_color, shader_params] = p;
     std::vector<float> v = {base_color.x, base_color.y, base_color.z, metallic, roughness, emission.x, emission.y, emission.z,
                             transmission, ior, dispersion, see_through, iridescence, film_thickness, opacity, specular, refraction,
                             static_cast<float>(alpha_mode), alpha_cutoff, double_sided ? 1.0f : 0.0f,
                             static_cast<float>(projection), occlusion, static_cast<float>(textures), alpha_image ? 1.0f : 0.0f,
-                            thickness, emission_edge};
+                            thickness, emission_edge, static_cast<float>(shader), shader_color.x, shader_color.y, shader_color.z};
+    v.insert(v.end(), shader_params.begin(), shader_params.end());
     for (const text3d::TextureMap& map : resolve_texture_maps(material)) {
         const auto& [on, uv, strength, channel, invert, wrap] = map;
         v.insert(v.end(), {on ? 1.0f : 0.0f, uv.u0, uv.u1, uv.u2, uv.v0, uv.v1, uv.v2, strength, static_cast<float>(channel),
@@ -142,12 +159,17 @@ TEST_CASE("質感の総点検: 項目を足したらこのテストに足す") {
     const Material m;
     const auto& [id, name, preset, base_color, opacity, metallic, roughness, specular, ior, occlusion, normal_scale, height_scale,
                  transmission, refraction, dispersion, thickness, see_through, iridescence, film_thickness, emission, emission_strength,
-                 emission_edge, alpha_mode, alpha_cutoff, double_sided, projection, textures] = m;
+                 emission_edge, alpha_mode, alpha_cutoff, double_sided, projection, textures, shader, toon, fresnel, velvet] = m;
     CHECK(id.empty());
     const auto& [file, enabled, strength, scale_x, scale_y, offset_x, offset_y, rotation, wrap, channel, invert] = textures[0];
     CHECK(file.empty());
-    // id・name・preset・textures のほかの項目が全部 fields() にある
-    CHECK(fields().size() == 27 - 4);
+    const auto& [steps, border, softness, highlight, shadow_color] = toon;
+    const auto& [rim_color, brightness, rim_strength, power] = fresnel;
+    const auto& [fuzz_color, fuzz_strength, fuzz_roughness] = velvet;
+    CHECK(shader == ShaderType::Standard);
+    CHECK((steps > 0 && brightness > 0.0f && fuzz_strength > 0.0f));
+    // id・name・preset・textures のほかの項目と、シェーダーの種類の値が全部 fields() にある
+    CHECK(fields().size() == (31 - 4 - 3) + (5 + 4 + 3));
 }
 
 TEST_CASE("質感の総点検: 全部の項目が、保存・描画・複製・コピー・プリセットで残る") {
@@ -155,10 +177,11 @@ TEST_CASE("質感の総点検: 全部の項目が、保存・描画・複製・�
     check_everywhere(plain);
     for (const Field& f : fields()) {
         CAPTURE(std::string(f.name));
-        Material m = plain;
+        const Material from = base(f.shader);
+        Material m = from;
         f.set(m);
-        CHECK((text_of(m) != text_of(plain)));  // 保存する
-        CHECK((drawn(m) != drawn(plain)));      // 描画に届く
+        CHECK((text_of(m) != text_of(from)));  // 保存する
+        CHECK((drawn(m) != drawn(from)));      // 描画に届く
         check_everywhere(m);
     }
 }
@@ -177,11 +200,15 @@ std::vector<float> value_of(Scene& s, const std::string& target) {
 TEST_CASE("質感の総点検: 数値と色の項目は全部キーを打てる") {
     for (const Field& f : fields()) {
         CAPTURE(std::string(f.name));
-        Scene s = scene_with(base());
+        Scene s = scene_with(base(f.shader));
         const std::string target = std::string("m1.") + f.name;
         const std::vector<std::string> all = list_properties(s);
         CHECK((std::find(all.begin(), all.end(), target) != all.end()) == f.key);
         CHECK(static_cast<bool>(find_property(s, target)) == f.key);
+        if (f.shader != ShaderType::Standard && f.key) {  // ほかの種類のときは一覧に出さない (打ってあるキーは動く)
+            const std::vector<std::string> other = list_properties(scene_with(base()));
+            CHECK(std::find(other.begin(), other.end(), target) == other.end());
+        }
         if (!f.key) continue;
         // set の値を 1 秒のキーに打つと、その時間に同じ絵になる
         Scene to = s;

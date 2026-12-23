@@ -55,14 +55,30 @@ struct GpuMaterial {
 };
 static_assert(sizeof(GpuMaterial) == 80);
 
+// HLSL の struct Style と同じ並び。シェーダーの種類・種類の色と値 (M2-26)
+struct GpuStyle {
+    float color[3];
+    std::uint32_t type;
+    float params[4];
+};
+static_assert(sizeof(GpuStyle) == 32);
+
 // scene.hlsl の cbuffer Range (b2): 範囲ごとの質感 (M1-2。37 個目以降のモデルの質感)。use 0 なら頂点の面の枠の値
 struct RangeConstants {
     GpuMaterial material;
     std::uint32_t use;
     std::uint32_t refract;  // 1 = 後ろの絵の写しを読む (M1-6)
     std::uint32_t pad[2];
+    GpuStyle style;
 };
-static_assert(sizeof(RangeConstants) == 96);
+static_assert(sizeof(RangeConstants) == 128);
+
+// scene.hlsl の cbuffer Styles (b4)。標準でない種類の質感がある物を描くときだけ書く
+struct StylesConstants {
+    GpuStyle styles[kMeshMaterialSlots];
+    GpuStyle groove_styles[kEffectBorderLayers + 1];
+    GpuStyle letter_styles[4 * kMaxLetterMaterials];
+};
 
 // HLSL の struct Pattern と同じ並び (core の SurfacePattern)
 struct GpuPattern {
@@ -351,6 +367,18 @@ GpuMaterial to_gpu(const PbrMaterial& m) {
             std::isfinite(m.film_thickness) ? std::max(m.film_thickness, 0.0f) : 0.0f};
 }
 
+GpuStyle to_gpu_style(const PbrMaterial& m) {
+    return {{m.shader_color.x, m.shader_color.y, m.shader_color.z},
+            static_cast<std::uint32_t>(m.shader),
+            {m.shader_params[0], m.shader_params[1], m.shader_params[2], m.shader_params[3]}};
+}
+void put_styles(GpuStyle* out, const FaceMaterials& f) {  // 面の並びは face_material_slot
+    out[0] = to_gpu_style(f.front);
+    out[1] = to_gpu_style(f.bevel);
+    out[2] = to_gpu_style(f.side);
+    out[3] = to_gpu_style(f.back);
+}
+
 // 既定の環境マップの大きさ: 幅 1024 (鏡の映り込み用) から 6 段 (粗さ 0, 0.2, …, 1.0)
 constexpr int kEnvLevels = 6;
 constexpr int kEnvSamples = 64;
@@ -385,10 +413,10 @@ std::wstring to_wide(const char* s, size_t n) {
     return w;
 }
 
-bool compile(const char* src, size_t len, const char* entry, const char* target, ComPtr<ID3DBlob>& out,
+bool compile(const std::string& src, const char* entry, const char* target, ComPtr<ID3DBlob>& out,
              std::wstring& error, const D3D_SHADER_MACRO* defines = nullptr, ID3DInclude* include = nullptr) {
     ComPtr<ID3DBlob> err;
-    const HRESULT hr = D3DCompile(src, len, "text3d_bspike", defines, include, entry, target,
+    const HRESULT hr = D3DCompile(src.data(), src.size(), "text3d_bspike", defines, include, entry, target,
                                   D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &out, &err);
     if (FAILED(hr)) {
         error = hr_text(L"シェーダのコンパイルに失敗", hr);
@@ -412,42 +440,41 @@ struct ShaderBlobs {
 void compile_all(ShaderBlobs& b) {
     const auto t0 = std::chrono::steady_clock::now();
 
-    const char* scene = shaders::k_scene;
-    const char* ao = shaders::k_ao;
+    const std::string& scene = shaders::k_scene;
+    const std::string& ao = shaders::k_ao;
     const D3D_SHADER_MACRO ao_msaa[] = {{"AO_MSAA", "1"}, {nullptr, nullptr}};
-    const char* dof = shaders::k_dof;
-    const std::size_t dof_len = sizeof(shaders::k_dof) - 1;
+    const std::string& dof = shaders::k_dof;
     const D3D_SHADER_MACRO dof_msaa[] = {{"DOF_MSAA", "1"}, {nullptr, nullptr}};
-    const char* post = shaders::k_post;
-    const char* bloom = shaders::k_bloom;
-    if (!compile(scene, sizeof(shaders::k_scene) - 1, "vsmain", "vs_5_0", b.vs, b.error) ||
-        !compile(scene, sizeof(shaders::k_scene) - 1, "psmain", "ps_5_0", b.ps, b.error) ||
-        !compile(post, sizeof(shaders::k_post) - 1, "vsmain", "vs_5_0", b.post_vs, b.error) ||
-        !compile(post, sizeof(shaders::k_post) - 1, "psmain", "ps_5_0", b.post_ps, b.error) ||
-        !compile(bloom, sizeof(shaders::k_bloom) - 1, "vsmain", "vs_5_0", b.bloom_vs, b.error) ||
-        !compile(bloom, sizeof(shaders::k_bloom) - 1, "psprefilter", "ps_5_0", b.bloom_pre, b.error) ||
-        !compile(bloom, sizeof(shaders::k_bloom) - 1, "psdown", "ps_5_0", b.bloom_down, b.error) ||
-        !compile(bloom, sizeof(shaders::k_bloom) - 1, "psup", "ps_5_0", b.bloom_up, b.error) ||
-        !compile(bloom, sizeof(shaders::k_bloom) - 1, "psglintbright", "ps_5_0", b.glint_bright, b.error) ||
-        !compile(bloom, sizeof(shaders::k_bloom) - 1, "psglintrowmax", "ps_5_0", b.glint_rowmax, b.error) ||
-        !compile(bloom, sizeof(shaders::k_bloom) - 1, "psglintselect", "ps_5_0", b.glint_select, b.error) ||
-        !compile(bloom, sizeof(shaders::k_bloom) - 1, "psglintstreak", "ps_5_0", b.glint_streak, b.error) ||
-        !compile(ao, sizeof(shaders::k_ao) - 1, "psao", "ps_5_0", b.ao_ps[0], b.error) ||
-        !compile(ao, sizeof(shaders::k_ao) - 1, "psao", "ps_5_0", b.ao_ps[1], b.error, ao_msaa) ||
-        !compile(ao, sizeof(shaders::k_ao) - 1, "psaoblur", "ps_5_0", b.ao_blur[0], b.error) ||
-        !compile(ao, sizeof(shaders::k_ao) - 1, "psaoblur", "ps_5_0", b.ao_blur[1], b.error, ao_msaa) ||
-        !compile(ao, sizeof(shaders::k_ao) - 1, "psaoapply", "ps_5_0", b.ao_apply, b.error) ||
-        !compile(dof, dof_len, "psdofsplit", "ps_5_0", b.dof_split[0], b.error) ||
-        !compile(dof, dof_len, "psdofsplit", "ps_5_0", b.dof_split[1], b.error, dof_msaa) ||
-        !compile(dof, dof_len, "psdoffar", "ps_5_0", b.dof_far, b.error) ||
-        !compile(dof, dof_len, "psdoftile", "ps_5_0", b.dof_tile, b.error) ||
-        !compile(dof, dof_len, "psdofspread", "ps_5_0", b.dof_spread, b.error) ||
-        !compile(dof, dof_len, "psdofnear", "ps_5_0", b.dof_near, b.error) ||
-        !compile(dof, dof_len, "psdofapply", "ps_5_0", b.dof_apply[0], b.error) ||
-        !compile(dof, dof_len, "psdofapply", "ps_5_0", b.dof_apply[1], b.error, dof_msaa) ||
-        !compile(shaders::k_background, sizeof(shaders::k_background) - 1, "vsmain", "vs_5_0", b.background_vs, b.error) ||
-        !compile(shaders::k_background, sizeof(shaders::k_background) - 1, "psbackground", "ps_5_0", b.background_ps, b.error) ||
-        !compile(shaders::k_shadow, sizeof(shaders::k_shadow) - 1, "vsshadow", "vs_5_0", b.shadow_vs, b.error)) {
+    const std::string& post = shaders::k_post;
+    const std::string& bloom = shaders::k_bloom;
+    if (!compile(scene, "vsmain", "vs_5_0", b.vs, b.error) ||
+        !compile(scene, "psmain", "ps_5_0", b.ps, b.error) ||
+        !compile(post, "vsmain", "vs_5_0", b.post_vs, b.error) ||
+        !compile(post, "psmain", "ps_5_0", b.post_ps, b.error) ||
+        !compile(bloom, "vsmain", "vs_5_0", b.bloom_vs, b.error) ||
+        !compile(bloom, "psprefilter", "ps_5_0", b.bloom_pre, b.error) ||
+        !compile(bloom, "psdown", "ps_5_0", b.bloom_down, b.error) ||
+        !compile(bloom, "psup", "ps_5_0", b.bloom_up, b.error) ||
+        !compile(bloom, "psglintbright", "ps_5_0", b.glint_bright, b.error) ||
+        !compile(bloom, "psglintrowmax", "ps_5_0", b.glint_rowmax, b.error) ||
+        !compile(bloom, "psglintselect", "ps_5_0", b.glint_select, b.error) ||
+        !compile(bloom, "psglintstreak", "ps_5_0", b.glint_streak, b.error) ||
+        !compile(ao, "psao", "ps_5_0", b.ao_ps[0], b.error) ||
+        !compile(ao, "psao", "ps_5_0", b.ao_ps[1], b.error, ao_msaa) ||
+        !compile(ao, "psaoblur", "ps_5_0", b.ao_blur[0], b.error) ||
+        !compile(ao, "psaoblur", "ps_5_0", b.ao_blur[1], b.error, ao_msaa) ||
+        !compile(ao, "psaoapply", "ps_5_0", b.ao_apply, b.error) ||
+        !compile(dof, "psdofsplit", "ps_5_0", b.dof_split[0], b.error) ||
+        !compile(dof, "psdofsplit", "ps_5_0", b.dof_split[1], b.error, dof_msaa) ||
+        !compile(dof, "psdoffar", "ps_5_0", b.dof_far, b.error) ||
+        !compile(dof, "psdoftile", "ps_5_0", b.dof_tile, b.error) ||
+        !compile(dof, "psdofspread", "ps_5_0", b.dof_spread, b.error) ||
+        !compile(dof, "psdofnear", "ps_5_0", b.dof_near, b.error) ||
+        !compile(dof, "psdofapply", "ps_5_0", b.dof_apply[0], b.error) ||
+        !compile(dof, "psdofapply", "ps_5_0", b.dof_apply[1], b.error, dof_msaa) ||
+        !compile(shaders::k_background, "vsmain", "vs_5_0", b.background_vs, b.error) ||
+        !compile(shaders::k_background, "psbackground", "ps_5_0", b.background_ps, b.error) ||
+        !compile(shaders::k_shadow, "vsshadow", "vs_5_0", b.shadow_vs, b.error)) {
         return;
     }
     b.compile_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -464,8 +491,8 @@ class ShaderInclude final : public ID3DInclude {
 public:
     HRESULT STDMETHODCALLTYPE Open(D3D_INCLUDE_TYPE, LPCSTR name, LPCVOID, LPCVOID* data, UINT* bytes) override {
         if (std::strcmp(name, "texture_maps.hlsl") != 0) return E_FAIL;
-        *data = shaders::k_texture_maps;
-        *bytes = static_cast<UINT>(sizeof(shaders::k_texture_maps) - 1);
+        *data = shaders::k_texture_maps.data();
+        *bytes = static_cast<UINT>(shaders::k_texture_maps.size());
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE Close(LPCVOID) override { return S_OK; }
@@ -474,12 +501,24 @@ public:
 void compile_textured(TextureBlobs& b) {
     const D3D_SHADER_MACRO defines[] = {{"TEXTURES", "1"}, {nullptr, nullptr}};
     ShaderInclude include;
-    if (compile(shaders::k_scene, sizeof(shaders::k_scene) - 1, "psmain", "ps_5_0", b.scene_ps, b.error, defines, &include) &&
-        compile(shaders::k_shadow, sizeof(shaders::k_shadow) - 1, "vsshadowmask", "vs_5_0", b.shadow_vs, b.error, defines,
+    if (compile(shaders::k_scene, "psmain", "ps_5_0", b.scene_ps, b.error, defines, &include) &&
+        compile(shaders::k_shadow, "vsshadowmask", "vs_5_0", b.shadow_vs, b.error, defines,
                 &include)) {
-        compile(shaders::k_shadow, sizeof(shaders::k_shadow) - 1, "psshadowmask", "ps_5_0", b.shadow_ps, b.error, defines,
+        compile(shaders::k_shadow, "psshadowmask", "ps_5_0", b.shadow_ps, b.error, defines,
                 &include);
     }
+}
+
+// シェーダーの種類 (M2-26。トゥーンなど) も描く版。標準でない質感を描くときと、エディタを開いたときだけ作る
+struct StyleBlobs {
+    ComPtr<ID3DBlob> scene_ps;
+    std::wstring error;
+};
+
+void compile_styled(StyleBlobs& b) {
+    const D3D_SHADER_MACRO defines[] = {{"TEXTURES", "1"}, {"STYLES", "1"}, {nullptr, nullptr}};
+    ShaderInclude include;
+    compile(shaders::k_scene, "psmain", "ps_5_0", b.scene_ps, b.error, defines, &include);
 }
 
 std::mutex g_blob_mutex;
@@ -506,13 +545,27 @@ const LensBlobs& lens_blobs() {
     static const LensBlobs blobs = [] {
         LensBlobs b;
         const D3D_SHADER_MACRO defines[] = {{"LENS", "1"}, {nullptr, nullptr}};
-        if (compile(shaders::k_scene, sizeof(shaders::k_scene) - 1, "vsmain", "vs_5_0", b.vs, b.error, defines) &&
-            compile(shaders::k_dof, sizeof(shaders::k_dof) - 1, "psdofadd", "ps_5_0", b.add_ps, b.error)) {
-            compile(shaders::k_dof, sizeof(shaders::k_dof) - 1, "psdofmean", "ps_5_0", b.mean_ps, b.error);
+        if (compile(shaders::k_scene, "vsmain", "vs_5_0", b.vs, b.error, defines) &&
+            compile(shaders::k_dof, "psdofadd", "ps_5_0", b.add_ps, b.error)) {
+            compile(shaders::k_dof, "psdofmean", "ps_5_0", b.mean_ps, b.error);
         }
         return b;
     }();
     return blobs;
+}
+
+std::shared_future<std::shared_ptr<const StyleBlobs>> g_style_blobs;
+
+std::shared_future<std::shared_ptr<const StyleBlobs>> style_blobs_future() {
+    const std::lock_guard lock(g_blob_mutex);
+    if (!g_style_blobs.valid()) {
+        g_style_blobs = std::async(std::launch::async, [] {
+                            auto b = std::make_shared<StyleBlobs>();
+                            compile_styled(*b);
+                            return std::shared_ptr<const StyleBlobs>(std::move(b));
+                        }).share();
+    }
+    return g_style_blobs;
 }
 
 std::shared_future<std::shared_ptr<const ShaderBlobs>> g_blobs;
@@ -556,7 +609,7 @@ struct StateSnapshot {
     ComPtr<ID3D11ShaderResourceView> ps_srv0, ps_srv1, ps_srv2, ps_srv3;  // t0 = 環境マップ・HDR、t1 = ブルーム、t2 = グリント、t3 = 本体が使っていれば戻す
     ComPtr<ID3D11SamplerState> ps_sampler0, ps_sampler1, ps_sampler2;
     // 質感の画像 (M1-5): b3・t4〜t12・s3〜s11
-    ComPtr<ID3D11Buffer> ps_cb3;
+    ComPtr<ID3D11Buffer> ps_cb3, ps_cb4;  // b4 = シェーダーの種類 (M2-26)
     ComPtr<ID3D11ShaderResourceView> tex_srvs[kTexSlots];
     ComPtr<ID3D11SamplerState> tex_samplers[kTexSlots];
     ComPtr<ID3D11SamplerState> mirror_sampler;  // s12
@@ -593,6 +646,7 @@ struct StateSnapshot {
         ctx->PSGetSamplers(1, 1, &ps_sampler1);
         ctx->PSGetSamplers(2, 1, &ps_sampler2);
         ctx->PSGetConstantBuffers(3, 1, &ps_cb3);
+        ctx->PSGetConstantBuffers(4, 1, &ps_cb4);
         for (UINT i = 0; i < kTexSlots; ++i) {
             ctx->PSGetShaderResources(kTexSrvFirst + i, 1, &tex_srvs[i]);
             ctx->PSGetSamplers(kTexSamplerFirst + i, 1, &tex_samplers[i]);
@@ -635,6 +689,7 @@ struct StateSnapshot {
         add(ps_sampler1 == o.ps_sampler1, L"PS_Sampler1");
         add(ps_sampler2 == o.ps_sampler2, L"PS_Sampler2");
         add(ps_cb3 == o.ps_cb3, L"PS_CB3");
+        add(ps_cb4 == o.ps_cb4, L"PS_CB4");
         add(std::equal(std::begin(tex_srvs), std::end(tex_srvs), std::begin(o.tex_srvs)), L"PS_SRV4-12");
         add(std::equal(std::begin(tex_samplers), std::end(tex_samplers), std::begin(o.tex_samplers)), L"PS_Sampler3-11");
         add(mirror_sampler == o.mirror_sampler, L"PS_Sampler12");
@@ -687,8 +742,8 @@ public:
         ctx_->VSSetConstantBuffers(0, 1, &cb);
         ID3D11Buffer* lens_cb = snap_.vs_lens_cb.Get();
         ctx_->VSSetConstantBuffers(kLensCb, 1, &lens_cb);
-        ID3D11Buffer* ps_cbs[4] = {snap_.ps_cb0.Get(), snap_.ps_cb1.Get(), snap_.ps_cb2.Get(), snap_.ps_cb3.Get()};
-        ctx_->PSSetConstantBuffers(0, 4, ps_cbs);
+        ID3D11Buffer* ps_cbs[5] = {snap_.ps_cb0.Get(), snap_.ps_cb1.Get(), snap_.ps_cb2.Get(), snap_.ps_cb3.Get(), snap_.ps_cb4.Get()};
+        ctx_->PSSetConstantBuffers(0, 5, ps_cbs);
         ID3D11ShaderResourceView* srvs[4] = {snap_.ps_srv0.Get(), snap_.ps_srv1.Get(), snap_.ps_srv2.Get(), snap_.ps_srv3.Get()};
         ctx_->PSSetShaderResources(0, 4, srvs);
         ID3D11SamplerState* smp[3] = {snap_.ps_sampler0.Get(), snap_.ps_sampler1.Get(), snap_.ps_sampler2.Get()};
@@ -916,6 +971,8 @@ void warm_up_shaders() {
     texture_blobs_future();
 }
 
+void warm_up_style_shaders() { style_blobs_future(); }
+
 bool Renderer::ensure_device(ID3D11Device* device, RenderReport& report) {
     if (device_.Get() == device && scene_ps_) return true;
     reset();
@@ -1020,6 +1077,8 @@ bool Renderer::ensure_device(ID3D11Device* device, RenderReport& report) {
     if (SUCCEEDED(hr)) hr = device->CreateBuffer(&cb, nullptr, &shadows_cb_);
     cb.ByteWidth = sizeof(TexturesConstants);
     if (SUCCEEDED(hr)) hr = device->CreateBuffer(&cb, nullptr, &textures_cb_);
+    cb.ByteWidth = sizeof(StylesConstants);
+    if (SUCCEEDED(hr)) hr = device->CreateBuffer(&cb, nullptr, &styles_cb_);
 
     D3D11_RASTERIZER_DESC rs{};
     rs.FillMode = D3D11_FILL_SOLID;
@@ -1412,6 +1471,10 @@ void Renderer::for_letter_groups(const MeshBuffer& mb, const ItemPlan& plan, std
     if (group && group->pass != DrawPass::Hidden) fn(first, start.back() - first, *group);
 }
 
+// 標準でないシェーダーの種類 (M2-26) の質感があるか
+static bool styled(const PbrMaterial& m) { return m.shader != ShaderType::Standard; }
+static bool styled(const FaceMaterials& f) { return styled(f.front) || styled(f.bevel) || styled(f.side) || styled(f.back); }
+
 Renderer::ItemPlan Renderer::plan_item(const DrawItem& item, MeshBuffer& mb, const FrameParams& params) {
     ItemPlan plan;
     const UINT total = mb.ib ? mb.index_count : mb.count;
@@ -1429,6 +1492,13 @@ Renderer::ItemPlan Renderer::plan_item(const DrawItem& item, MeshBuffer& mb, con
         for (const PbrMaterial& m : *item.range_materials) plan.refract = plan.refract || refracts_scene(m);
     }
     if (item.shadow_only || params.view_mode != 0) plan.refract = false;  // 影だけ・検証用の絵は質感を描かない
+    if (!item.shadow_only && params.view_mode == 0) {
+        plan.styled = styled(mats.text) || std::any_of(mats.borders.begin(), mats.borders.end(), [](const FaceMaterials& f) { return styled(f); });
+        if (item.text_effects) {
+            for (const LetterMaterial& l : params.letter_materials) plan.styled = plan.styled || styled(l.materials);
+            for (const SideGrooveInlay& g : params.groove_inlays) plan.styled = plan.styled || styled(g.material);
+        }
+    }
     if (plan.refract) {
         // 屈折した先が届く距離 = 一番厚い質感の厚み
         const auto reach = [&plan](const PbrMaterial& m) {
@@ -1474,6 +1544,10 @@ Renderer::ItemPlan Renderer::plan_item(const DrawItem& item, MeshBuffer& mb, con
         } else {
             segs.push_back({0, plan.limit, kSlotMaterial, states.front(), false});  // 作れなければ 1 回で (前面の描き方)
         }
+    }
+    plan.any_styled = plan.styled;
+    if (by_range && !item.shadow_only && params.view_mode == 0) {
+        for (const PbrMaterial& m : *item.range_materials) plan.any_styled = plan.any_styled || styled(m);
     }
     for (const DrawSegment& seg : segs) {
         plan.any_hidden = plan.any_hidden || seg.state.pass == DrawPass::Hidden;
@@ -2206,6 +2280,19 @@ bool Renderer::ensure_texture_shaders(RenderReport& report) {
     return true;
 }
 
+bool Renderer::ensure_style_shader(RenderReport& report) {
+    if (scene_style_ps_) return true;
+    const std::shared_ptr<const StyleBlobs> b = style_blobs_future().get();
+    if (!b->error.empty()) {
+        report.error = b->error;
+        return false;
+    }
+    const HRESULT hr =
+        device_->CreatePixelShader(b->scene_ps->GetBufferPointer(), b->scene_ps->GetBufferSize(), nullptr, &scene_style_ps_);
+    if (FAILED(hr)) report.error = hr_text(L"シェーダーの種類を描くシェーダの作成に失敗", hr);
+    return SUCCEEDED(hr);
+}
+
 bool Renderer::prepare_textures(const std::vector<ItemPlan>& plans, const FrameParams& params, RenderReport& report) {
     texture_sets_.clear();
     bound_textures_ = 0;
@@ -2263,6 +2350,24 @@ bool Renderer::prepare_textures(const std::vector<ItemPlan>& plans, const FrameP
         ++report.textures;
     }
     return texture_sets_.empty() || ensure_texture_shaders(report);
+}
+
+void Renderer::bind_no_textures(ID3D11DeviceContext* ctx) {
+    if (bound_textures_ == kNoTextures) return;
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(ctx->Map(textures_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return;
+    std::memset(mapped.pData, 0, sizeof(TexturesConstants));  // 使っているスロットなし・切り抜きなし
+    ctx->Unmap(textures_cb_.Get(), 0);
+    ID3D11Buffer* cb = textures_cb_.Get();
+    ctx->PSSetConstantBuffers(3, 1, &cb);
+    bound_textures_ = kNoTextures;
+}
+
+ID3D11PixelShader* Renderer::color_shader(ID3D11DeviceContext* ctx, bool styled, std::uint32_t set, const FrameParams& params) {
+    const bool textured = bind_textures(ctx, set, params);
+    if (!styled) return textured ? scene_tex_ps_.Get() : scene_ps_.Get();
+    if (!textured) bind_no_textures(ctx);  // 種類も描く版は、画像の無い質感でも画像の設定を読む
+    return scene_style_ps_.Get();
 }
 
 bool Renderer::bind_textures(ID3D11DeviceContext* ctx, std::uint32_t set, const FrameParams& params) {
@@ -2345,14 +2450,19 @@ std::size_t Renderer::draw_translucent(ID3D11DeviceContext* ctx, const DrawItem&
         // 画像で切り抜く面は、深度も切り抜いて書く
         const auto draw_letter = [&](bool color) {
             if (!by_slot) {
-                ctx->PSSetShader(color ? scene_ps_.Get() : nullptr, nullptr, 0);
+                ctx->PSSetShader(color ? color_shader(ctx, plan.styled, 0, params) : nullptr, nullptr, 0);
                 draw(ctx, r.count, r.first, false);
                 return;
             }
             for_letter_groups(mb, plan, index, [&](UINT first, UINT count, const SegmentState& state) {
                 ctx->RSSetState(state.cull && params.culling ? rs_cull_.Get() : rs_nocull_.Get());
-                const bool textured = (color || state.clip) && bind_textures(ctx, state.textures, params);
-                ctx->PSSetShader(textured ? scene_tex_ps_.Get() : color ? scene_ps_.Get() : nullptr, nullptr, 0);
+                ID3D11PixelShader* ps = nullptr;
+                if (color) {
+                    ps = color_shader(ctx, plan.styled, state.textures, params);
+                } else if (state.clip && bind_textures(ctx, state.textures, params)) {
+                    ps = scene_tex_ps_.Get();
+                }
+                ctx->PSSetShader(ps, nullptr, 0);
                 draw(ctx, count, first, true);
             });
         };
@@ -2572,6 +2682,7 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         if (buffers[i]) plans[i] = plan_item(items[i], *buffers[i], params);
     }
     if (!prepare_textures(plans, params, report)) return false;  // 質感の画像 (M1-5)
+    if (std::any_of(plans.begin(), plans.end(), [](const ItemPlan& p) { return p.any_styled; }) && !ensure_style_shader(report)) return false;
     // 後ろの物を屈折させる質感 (M1-6) があるときだけ、描いている途中の絵の写しを使う
     const bool refraction = std::any_of(plans.begin(), plans.end(), [](const ItemPlan& p) { return p.refract; });
     if (refraction && !ensure_scene_copy(report)) return false;
@@ -2720,23 +2831,30 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
         D3D11_MAPPED_SUBRESOURCE rm{};
         if (FAILED(ctx->Map(range_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &rm))) return;
         RangeConstants rc{};
-        if (m) rc.material = to_gpu(*m);
+        if (m) {
+            rc.material = to_gpu(*m);
+            rc.style = to_gpu_style(*m);
+        }
         rc.use = m ? 1u : 0u;
         rc.refract = refract ? 1u : 0u;
         std::memcpy(rm.pData, &rc, sizeof(rc));
         ctx->Unmap(range_cb_.Get(), 0);
         range_active = m != nullptr || refract;
     };
-    // 画像のある質感 (M1-5) だけ、画像を読む版のシェーダで描く
-    bool textured_ps = false;
-    const auto set_textured = [&](bool on) {
-        if (on == textured_ps) return;
-        ctx->PSSetShader(on ? scene_tex_ps_.Get() : scene_ps_.Get(), nullptr, 0);
-        textured_ps = on;
+    // 画像のある質感 (M1-5) は画像を読む版、標準でない種類 (M2-26) は種類も描く版のシェーダで描く
+    ID3D11PixelShader* scene_shader = scene_ps_.Get();  // 今置いてある版
+    const auto set_shader = [&](ID3D11PixelShader* ps) {
+        if (ps == scene_shader) return;
+        ctx->PSSetShader(ps, nullptr, 0);
+        scene_shader = ps;
     };
     set_range(nullptr, false);
     ID3D11Buffer* range_cb = range_cb_.Get();
     ctx->PSSetConstantBuffers(2, 1, &range_cb);
+    if (std::any_of(plans.begin(), plans.end(), [](const ItemPlan& p) { return p.any_styled; })) {
+        ID3D11Buffer* styles_cb = styles_cb_.Get();
+        ctx->PSSetConstantBuffers(4, 1, &styles_cb);
+    }
     ID3D11RasterizerState* rs_default = params.culling ? rs_cull_.Get() : rs_nocull_.Get();
 
     // 1 フレームで同じ値 (カメラ・ライト・効果・文字の質感の効果) は先に 1 回だけ詰める (S4-8)。
@@ -2960,6 +3078,19 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
         }
         std::memcpy(mapped.pData, &c, sizeof(c));
         ctx->Unmap(scene_cb_.Get(), 0);
+        if (plan.styled) {
+            StylesConstants st{};
+            put_styles(st.styles, item_materials.text);
+            for (std::size_t l = 0; l < item_materials.borders.size(); ++l) put_styles(st.styles + (l + 1) * 4, item_materials.borders[l]);
+            for (std::size_t l = 0; l < std::size(st.groove_styles); ++l) st.groove_styles[l] = to_gpu_style(params.groove_inlays[l].material);
+            for (std::size_t k = 0; k < params.letter_materials.size(); ++k) {
+                put_styles(st.letter_styles + k * 4, params.letter_materials[k].materials);
+            }
+            if (SUCCEEDED(ctx->Map(styles_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+                std::memcpy(mapped.pData, &st, sizeof(st));
+                ctx->Unmap(styles_cb_.Get(), 0);
+            }
+        }
 
         // 半透明の範囲は 3 頂点ずつの並びのときだけ (番号で描く形は持たない)
         const bool has_translucent = !mb->ib && item.translucent && !item.translucent->empty();
@@ -2975,7 +3106,10 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
             const bool front_then_back = blend && seg.state.front_first && params.culling;
             ctx->RSSetState(seg.state.cull || front_then_back ? rs_default : rs_nocull_.Get());
             ctx->OMSetBlendState(blend ? blend_premultiplied_.Get() : nullptr, nullptr, 0xffffffff);
-            set_textured(params.view_mode == 0 && bind_textures(ctx, seg.state.textures, params));
+            if (params.view_mode == 0) {
+                const bool style = own ? styled((*item.range_materials)[seg.material]) && !item.shadow_only : plan.styled;
+                set_shader(color_shader(ctx, style, seg.state.textures, params));
+            }
             draw_segment(ctx, *mb, seg);
             report.triangles += seg.count / 3;
             if (front_then_back) {
@@ -2989,7 +3123,7 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
         if (plan.refract) copies.drawn(item_rect(params, item.bounds, 0.0f));
         ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
         set_range(nullptr, plan.refract && has_translucent);
-        set_textured(false);
+        set_shader(scene_ps_.Get());
         if (has_translucent) {
             ctx->RSSetState(plan.letters_cull ? rs_default : rs_nocull_.Get());
             report.triangles += draw_translucent(ctx, item, *mb, plan, params, copies, report);

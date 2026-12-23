@@ -112,6 +112,27 @@ struct TextureSlot {
     bool operator==(const TextureSlot&) const = default;
 };
 
+// シェーダーの種類ごとの値 (M2-26。式は text3d/surface_shader.hpp)。使っていない種類の値も残す (切り替えて戻しても同じ)
+using text3d::ShaderType;
+struct ToonShader {
+    int steps = 3;                              // 段数 (2〜8)
+    float border = 0.5f;                        // 境目: 一番明るい段になる明るさ (1 = 強さ 1 の光が正面から当たった白い面)
+    float softness = 0.05f;                     // 境目のぼかし (0 = くっきり、1 = なめらか)
+    float highlight = 1.0f;                     // ハイライトの強さ
+    Vec3 shadow_color{0.30f, 0.30f, 0.40f};     // 影の色 (リニア。基本色に掛ける)
+};
+struct FresnelShader {
+    Vec3 color{0.25f, 0.60f, 1.0f};  // 輪郭の色 (リニア)
+    float brightness = 1.0f;         // 輪郭の明るさ (色に掛ける。1 を超えるとブルームでにじむ)
+    float strength = 1.0f;           // 強さ (0〜1): 輪郭の色を重ねる割合
+    float power = 3.0f;              // 鋭さ: 大きいほど輪郭だけに細く出る
+};
+struct VelvetShader {
+    Vec3 color{1.0f, 1.0f, 1.0f};  // 毛足の色 (リニア)
+    float strength = 1.0f;         // 毛足の光の強さ
+    float roughness = 0.4f;        // 毛足の粗さ (0 = 輪郭だけ、1 = 正面まで広がる)
+};
+
 // 素材としての質感 (版 5。docs/m1-material-design.md 4.1)。値はすべてここに持つ (preset は作ったときのプリセットの表示用)。
 struct Material {
     std::string id;
@@ -146,6 +167,11 @@ struct Material {
     bool double_sided = false;  // 両面 (true = 裏面カリングなし)
     UvProjection projection = UvProjection::Uv;  // 投影 (画像の貼り方)
     std::array<TextureSlot, kTextureKindCount> textures{};  // 画像 (TextureKind の順。M1-5)
+    // シェーダーの種類 (M2-26)
+    ShaderType shader = ShaderType::Standard;
+    ToonShader toon;
+    FresnelShader fresnel;
+    VelvetShader velvet;
     TextureSlot& texture(TextureKind k) { return textures[static_cast<std::size_t>(k)]; }
     const TextureSlot& texture(TextureKind k) const { return textures[static_cast<std::size_t>(k)]; }
 };

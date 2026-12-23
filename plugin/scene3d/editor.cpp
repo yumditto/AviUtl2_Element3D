@@ -55,6 +55,7 @@
 #include "scene3d/material_preview.hpp"
 #include "scene3d/object_edit.hpp"
 #include "text3d/builtin_image.hpp"
+#include "text3d/surface_shader.hpp"
 #include "text3d/tessellate.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/shape_worker.hpp"
@@ -1288,6 +1289,11 @@ bool ensure_device() {
 bool ensure_imgui() {
     if (g.imgui_ready) return true;
     if (!ensure_device()) return false;
+    try {
+        text3d::win::warm_up_style_shaders();  // 質感のシェーダーの種類を選んだときに待たないように、裏で作っておく
+    } catch (...) {
+        // スレッドを作れなければ使うときに作る
+    }
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
@@ -4156,6 +4162,11 @@ void property_label_parts(const Scene& s, const std::string& target, std::string
         {"dispersion", "分散"}, {"thickness", "厚み"}, {"see_through", "透けて見える割合"},
         {"emission_strength", "発光の強さ"}, {"emission_edge", "フレネル"}, {"normal_scale", "法線の強さ"}, {"height_scale", "高さの強さ"}, {"occlusion", "AO"},
         {"iridescence", "虹色"}, {"film_thickness", "膜の厚さ"}, {"alpha_cutoff", "切り抜きのしきい値"},
+        // 質感のシェーダーの種類 (M2-26)
+        {"toon.border", "トゥーンのしきい値"}, {"toon.softness", "トゥーンのぼかし"}, {"toon.highlight", "トゥーンのハイライト"},
+        {"toon.shadow_color", "トゥーンの影の色"}, {"fresnel.color", "輪郭の色"}, {"fresnel.brightness", "輪郭の明るさ"},
+        {"fresnel.strength", "輪郭の強さ"}, {"fresnel.power", "輪郭の鋭さ"}, {"velvet.color", "毛足の色"},
+        {"velvet.strength", "毛足の強さ"}, {"velvet.roughness", "毛足の粗さ"},
     };
     std::string what = name;
     for (const Name& n : kNames) {
@@ -6252,6 +6263,41 @@ void draw_texture_slots(Material& m) {
     }
 }
 
+// シェーダーの種類 (M2-26。text3d::ShaderType の順)
+const char* const kShaderNames[text3d::kShaderTypeCount] = {"標準", "トゥーン", "フレネル", "ベルベット", "フラット"};
+
+// 選んでいる種類だけの設定 (標準とフラットには無い)
+void draw_shader_section(Material& m, const Material& def) {
+    const std::string& id = m.id;
+    if (m.shader == ShaderType::Toon && ui::section("トゥーン")) {
+        int_num("段数", "塗り分ける明るさの段の数", &m.toon.steps, 0.05f, text3d::kMinToonSteps, text3d::kMaxToonSteps, "段", def.toon.steps);
+        num_key("しきい値", "この明るさより明るい所が一番明るい段 (基本色) になります。下げると明るい段が広がります", &m.toon.border,
+                percent(0.5f, 1.0f, 1000.0f), def.toon.border, id + ".toon.border");
+        num_key("ぼかし", "段の境目のぼかし。0% = くっきり、100% = なめらかにつながる", &m.toon.softness, percent(0.5f, 0.0f, 100.0f),
+                def.toon.softness, id + ".toon.softness");
+        num_key("ハイライト", "強い映り込みを白く塗る強さ。大きさは「粗さ」で変わります", &m.toon.highlight, percent(0.5f, 0.0f, 100.0f),
+                def.toon.highlight, id + ".toon.highlight");
+        material_rgb_row("影の色", "一番暗い段で基本色に掛ける色。黒なら影は真っ黒、白なら影なし", &m.toon.shadow_color, def.toon.shadow_color,
+                         id + ".toon.shadow_color");
+    }
+    if (m.shader == ShaderType::Fresnel && ui::section("フレネル")) {
+        material_rgb_row("輪郭の色", "見る向きに対して傾いた面に重ねる色", &m.fresnel.color, def.fresnel.color, id + ".fresnel.color");
+        num_key("輪郭の明るさ", "輪郭の色に掛ける倍率。1 を超えるとブルームでにじみます", &m.fresnel.brightness, {0.01f, 0.0f, 100.0f, "%.2f"},
+                def.fresnel.brightness, id + ".fresnel.brightness");
+        num_key("強さ", "輪郭の色を重ねる割合。0% = 標準と同じ", &m.fresnel.strength, percent(0.5f, 0.0f, 100.0f), def.fresnel.strength,
+                id + ".fresnel.strength");
+        num_key("鋭さ", "大きいほど輪郭だけに細く、小さいほど正面まで広がります", &m.fresnel.power, {0.02f, 0.1f, 20.0f, "%.2f"},
+                def.fresnel.power, id + ".fresnel.power");
+    }
+    if (m.shader == ShaderType::Velvet && ui::section("ベルベット")) {
+        material_rgb_row("毛足の色", "輪郭や光の横で光る、毛の先の色", &m.velvet.color, def.velvet.color, id + ".velvet.color");
+        num_key("毛足の強さ", "毛の先の光の強さ。強いほど下地の色は暗くなります", &m.velvet.strength, percent(0.5f, 0.0f, 1000.0f),
+                def.velvet.strength, id + ".velvet.strength");
+        num_key("毛足の粗さ", "0% = 輪郭だけが光る、100% = 正面まで広がる", &m.velvet.roughness, percent(0.5f, 0.0f, 100.0f),
+                def.velvet.roughness, id + ".velvet.roughness");
+    }
+}
+
 void draw_material_inspector() {
     Material* m = eval_material(g.sel_material);
     if (!m) {
@@ -6269,6 +6315,16 @@ void draw_material_inspector() {
     draw_material_preview(*m);
     const Material def;  // 初めの値 (右クリックで戻す値)
     const std::string& id = m->id;
+    // シェーダーの種類が使わない項目 (M2-26。core の resolve_shader)。薄くして、理由を説明に足す
+    const bool toon = m->shader == ShaderType::Toon, velvet = m->shader == ShaderType::Velvet, flat = m->shader == ShaderType::Flat;
+    const bool reflects = !velvet && !flat, pbr = reflects && !toon;
+    const std::string unused = std::string("\nシェーダーが「") + kShaderNames[static_cast<int>(m->shader)] + "」のときは使いません";
+    const auto shaded_num = [&](bool used, const char* label, const char* help, float* v, const ui::Num& n, float reset, const char* key,
+                                bool ready = true) {
+        ui::begin_disabled(!used || !ready);
+        num_key(label, used ? help : (help + unused).c_str(), v, n, reset, id + key);
+        ui::end_disabled();
+    };
     if (ui::section("基本")) {
         text_row("名前", "一覧・枠に出る名前", &m->name);
         {
@@ -6290,6 +6346,10 @@ void draw_material_inspector() {
                 ui::end_combo();
             }
         }
+        combo_enum("シェーダー",
+                   "光の当たり方を絵にする方法。標準 = 金属・プラスチック・ガラスなど、トゥーン = 明るさを段に分けて塗る、"
+                   "フレネル = 標準の輪郭に色を重ねる、ベルベット = 布のように輪郭が光る、フラット = 光を受けず基本色のまま",
+                   &m->shader, kShaderNames, text3d::kShaderTypeCount);
         material_rgb_row("基本色", "金属では映り込みの色、金属でなければ下地の色", &m->base_color, def.base_color, id + ".base_color");
         {
             const float before = m->opacity;
@@ -6299,16 +6359,19 @@ void draw_material_inspector() {
                 follow_opacity(*m, before);
             }
         }
-        num_key("金属感", "0% = プラスチックなど、100% = 金属", &m->metallic, percent(0.5f, 0.0f, 100.0f), def.metallic,
-                id + ".metallic");
-        num_key("粗さ", "0% = 鏡のようにくっきり映る、100% = つや消し", &m->roughness, percent(0.5f, 0.0f, 100.0f),
-                def.roughness, id + ".roughness");
+        shaded_num(reflects, "金属感",
+                   toon ? "0% = 当たる光の明るさで段が決まる、100% = 映り込みの明るさで段が決まる" : "0% = プラスチックなど、100% = 金属",
+                   &m->metallic, percent(0.5f, 0.0f, 100.0f), def.metallic, ".metallic");
+        shaded_num(reflects, "粗さ",
+                   toon ? "ハイライトと映り込みの大きさ。0% = 小さくくっきり、100% = 出ない" : "0% = 鏡のようにくっきり映る、100% = つや消し",
+                   &m->roughness, percent(0.5f, 0.0f, 100.0f), def.roughness, ".roughness");
     }
+    draw_shader_section(*m, def);
     if (ui::section("PBR")) {
-        num_key("スペキュラー", "金属でない面の映り込みの強さ。100% = 屈折率どおり、0% = 映り込みなし", &m->specular,
-                percent(0.5f, 0.0f, 100.0f), def.specular, id + ".specular");
-        num_key("屈折率", "金属でない面の映り込みの強さと、透過したときの曲がり方 (水 1.33・ガラス 1.5・ダイヤ 2.42)", &m->ior,
-                {0.005f, 1.0f, 3.0f, "%.3f"}, def.ior, id + ".ior");
+        shaded_num(pbr, "スペキュラー", "金属でない面の映り込みの強さ。100% = 屈折率どおり、0% = 映り込みなし", &m->specular,
+                   percent(0.5f, 0.0f, 100.0f), def.specular, ".specular");
+        shaded_num(pbr, "屈折率", "金属でない面の映り込みの強さと、透過したときの曲がり方 (水 1.33・ガラス 1.5・ダイヤ 2.42)", &m->ior,
+                   {0.005f, 1.0f, 3.0f, "%.3f"}, def.ior, ".ior");
         // 法線マップ・AO の画像に掛ける値 (画像があるときだけ効く)
         ui::begin_disabled(!m->texture(TextureKind::Normal).active());
         num_key("法線の強さ", "法線の画像の凹凸の強さ。テクスチャの「法線」に画像を入れると効きます",
@@ -6318,22 +6381,20 @@ void draw_material_inspector() {
         num_key("高さの強さ", "高さの画像の白と黒の差の深さ。画像 1 枚の大きさに対する割合。テクスチャの「高さ」に画像を入れると効きます",
                 &m->height_scale, percent(0.1f, 0.0f, 50.0f), def.height_scale, id + ".height_scale");
         ui::end_disabled();
-        ui::begin_disabled(!m->texture(TextureKind::Occlusion).active());
-        num_key("AO", "AO の画像で陰らせる強さ。テクスチャの「AO」に画像を入れると効きます", &m->occlusion,
-                percent(0.5f, 0.0f, 100.0f), def.occlusion, id + ".occlusion");
-        ui::end_disabled();
+        shaded_num(!flat, "AO", "AO の画像で陰らせる強さ。テクスチャの「AO」に画像を入れると効きます", &m->occlusion,
+                   percent(0.5f, 0.0f, 100.0f), def.occlusion, ".occlusion", m->texture(TextureKind::Occlusion).active());
     }
     if (ui::section("透過")) {
-        num_key("透過", "下地の色の代わりに光が中を通ります (ガラス・クリスタル)。金属感が 0% のときに効きます", &m->transmission,
-                percent(0.5f, 0.0f, 100.0f), def.transmission, id + ".transmission");
-        num_key("屈折", "透過した光の曲がり方。0% = 曲がらずまっすぐ透ける、100% = 屈折率どおり", &m->refraction,
-                percent(0.5f, 0.0f, 100.0f), def.refraction, id + ".refraction");
-        num_key("分散", "透過した光の虹色のにじみ (赤と青で屈折率をこの値だけずらす)", &m->dispersion,
-                {0.001f, 0.0f, 0.3f, "%.3f"}, def.dispersion, id + ".dispersion");
-        num_key("透けて見える割合", "透過した面の後ろにある物が見える割合 (クリスタル・ダイヤ)。残りは環境が映ります", &m->see_through,
-                percent(0.5f, 0.0f, 100.0f), def.see_through, id + ".see_through");
-        num_key("厚み", "透過した光が通る深さ。厚いほど中が基本色に濃く染まり (100px ごとに基本色が 1 回掛かる濃さ)、透けて見える後ろのオブジェクトも大きく曲がります。0 なら後ろはまっすぐ透けます",
-                &m->thickness, {0.5f, 0.0f, 10000.0f, "%.1f", "px"}, def.thickness, id + ".thickness");
+        shaded_num(pbr, "透過", "下地の色の代わりに光が中を通ります (ガラス・クリスタル)。金属感が 0% のときに効きます", &m->transmission,
+                   percent(0.5f, 0.0f, 100.0f), def.transmission, ".transmission");
+        shaded_num(pbr, "屈折", "透過した光の曲がり方。0% = 曲がらずまっすぐ透ける、100% = 屈折率どおり", &m->refraction,
+                   percent(0.5f, 0.0f, 100.0f), def.refraction, ".refraction");
+        shaded_num(pbr, "分散", "透過した光の虹色のにじみ (赤と青で屈折率をこの値だけずらす)", &m->dispersion,
+                   {0.001f, 0.0f, 0.3f, "%.3f"}, def.dispersion, ".dispersion");
+        shaded_num(pbr, "透けて見える割合", "透過した面の後ろにある物が見える割合 (クリスタル・ダイヤ)。残りは環境が映ります", &m->see_through,
+                   percent(0.5f, 0.0f, 100.0f), def.see_through, ".see_through");
+        shaded_num(pbr, "厚み", "透過した光が通る深さ。厚いほど中が基本色に濃く染まり (100px ごとに基本色が 1 回掛かる濃さ)、透けて見える後ろのオブジェクトも大きく曲がります。0 なら後ろはまっすぐ透けます",
+                   &m->thickness, {0.5f, 0.0f, 10000.0f, "%.1f", "px"}, def.thickness, ".thickness");
     }
     if (ui::section("発光")) {
         material_rgb_row("発光色", "自分で光る色。黒なら光りません", &m->emission, def.emission, id + ".emission");
@@ -6358,12 +6419,10 @@ void draw_material_inspector() {
                    "画像の貼り方。UV = 形ごとの貼り方、平面 = 正面から 1 枚、三面投影 = 前後・左右・上下から (UV の無いモデル向き)。"
                    "視点の右クリックの「UV チェッカー」で見えます",
                    &m->projection, kProjections, text3d::kUvProjectionCount);
-        num_key("虹色", "映り込みの色を薄い膜の干渉の色 (シャボン玉・油膜) にします", &m->iridescence, percent(0.5f, 0.0f, 100.0f),
-                def.iridescence, id + ".iridescence");
-        ui::begin_disabled(m->iridescence <= 0.0f);
-        num_key("膜の厚さ", "虹色の膜の厚さ。厚さと見る角度で色が変わります", &m->film_thickness,
-                {1.0f, 100.0f, 1200.0f, "%.0f", "nm"}, def.film_thickness, id + ".film_thickness");
-        ui::end_disabled();
+        shaded_num(pbr, "虹色", "映り込みの色を薄い膜の干渉の色 (シャボン玉・油膜) にします", &m->iridescence, percent(0.5f, 0.0f, 100.0f),
+                   def.iridescence, ".iridescence");
+        shaded_num(pbr, "膜の厚さ", "虹色の膜の厚さ。厚さと見る角度で色が変わります", &m->film_thickness,
+                   {1.0f, 100.0f, 1200.0f, "%.0f", "nm"}, def.film_thickness, ".film_thickness", m->iridescence > 0.0f);
     }
 }
 

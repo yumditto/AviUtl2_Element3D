@@ -18,6 +18,16 @@ namespace text3d {
 // glTF の alphaMode と同じ意味 (不透明では opacity を使わない)
 enum class AlphaMode : std::uint8_t { Opaque, Mask, Blend };
 
+// シェーダーの種類 (M2-26)。光の当たり方を絵にする式を替える。式は surface_shader.hpp
+enum class ShaderType : std::uint8_t {
+    Standard = 0,  // 標準: 金属・非金属の PBR (前からの見た目)
+    Toon,          // トゥーン: 明るさを段に分けて塗る
+    Fresnel,       // フレネル: 標準の絵の輪郭 (見る向きに対して傾いた面) に色を重ねる
+    Velvet,        // ベルベット: つやのない下地 + 毛足の光 (シーン。輪郭ほど明るい)
+    Flat,          // フラット: 光を受けず、基本色をそのまま塗る
+};
+inline constexpr int kShaderTypeCount = 5;
+
 struct PbrMaterial {
     Vec3 base_color{1.0f, 1.0f, 1.0f};  // 金属では反射の色、非金属では拡散色 (リニア)
     float metallic = 1.0f;              // 0 = 非金属 (プラスチックなど), 1 = 金属
@@ -49,6 +59,10 @@ struct PbrMaterial {
     float thickness = 0.0f;  // 厚み (px)。中を通る光が基本色に染まる深さ (volume_absorption)。0 なら 3Dtext と同じ
     // ---- フレネルの発光 (M1-8) ----
     float emission_edge = 0.0f;  // 発光が見る角度で強くなる割合 (0 = どこも同じ、1 = 輪郭だけ光る。edge_emission)
+    // ---- シェーダーの種類 (M2-26)。標準なら使わない。値の意味は種類ごと (surface_shader.hpp の ShaderParam) ----
+    ShaderType shader = ShaderType::Standard;
+    Vec3 shader_color{0.0f, 0.0f, 0.0f};             // トゥーン: 影の色、フレネル: 輪郭の色 × 明るさ、ベルベット: 毛足の色
+    std::array<float, 4> shader_params{0, 0, 0, 0};  // 種類ごとの値
 };
 
 // 薄膜干渉の反射の色 (cos_i = 法線と視線の cos)。膜 (屈折率 kFilmIor) の表と、下の面 (振幅反射率 kFilmBaseAmplitude) で
@@ -107,10 +121,8 @@ float volume_blend(const PbrMaterial& m);
 // ほかの色の残りは屈折した向きの環境の光で補う (transmission_terms)
 inline constexpr float kAbsorptionDistance = 100.0f;
 Vec3 volume_absorption(const PbrMaterial& m, Vec3 n, Vec3 v);
-// 出力のα (透けて見える分と透明の扱い material_alpha の両方)
-inline float surface_coverage(const PbrMaterial& m, Vec3 n, Vec3 v) {
-    return transmission_terms(m, n, v).coverage * material_alpha(m);
-}
+// 出力のα (透けて見える分と透明の扱い material_alpha の両方。フレネルの輪郭の色は透けない)
+float surface_coverage(const PbrMaterial& m, Vec3 n, Vec3 v);
 
 // 発光に掛ける割合 (M1-8。ホログラムなど、輪郭だけが光る見た目)。n_dot_v = 法線と視線の cos。
 // 正面を向いた面ほど (1 - n_dot_v)^kEdgePower で暗くし、emission_edge で効き具合を決める

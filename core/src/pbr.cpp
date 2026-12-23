@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "text3d/surface_shader.hpp"
+
 namespace text3d {
 
 namespace {
@@ -118,6 +120,12 @@ TransmissionTerms transmission_terms(const PbrMaterial& m, Vec3 n, Vec3 v, float
         out.coverage = 1.0f - s * through;
     }
     return out;
+}
+
+float surface_coverage(const PbrMaterial& m, Vec3 n, Vec3 v) {
+    float coverage = transmission_terms(m, n, v).coverage;
+    if (m.shader == ShaderType::Fresnel) coverage += (1.0f - coverage) * fresnel_rim(m, dot(n, v));
+    return coverage * material_alpha(m);
 }
 
 Vec3 refracted_direction(const PbrMaterial& m, Vec3 n, Vec3 v, float channel_ior) {

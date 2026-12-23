@@ -2686,6 +2686,130 @@ TestScene dof_high() {
     return t;
 }
 
+// 55. シェーダーの種類 (M2-26)。列 = 標準の金・トゥーン (非金属)・トゥーン (金属、4 段)・フレネル (ガラス)・ベルベット・フラット。
+// 上 = 球、下 = 輪 (木目の画像。フレネルはガラスのまま)。横からの光と影つき
+TestScene shader_types() {
+    Scene s = make_default_stage(base_settings());
+    s.environment.intensity = 0.8f;
+    const auto front = [&s](const Object& o) -> Material& {
+        return *std::find_if(s.materials.begin(), s.materials.end(), [&](const Material& v) { return v.id == o.materials.front; });
+    };
+    Object& wall = shape(s, BasicShapeKind::Plane, {0.0f, 0.0f, 160.0f}, MaterialPreset::Plastic);
+    wall.shape.size = {2600.0f, 1400.0f, 0.0f};
+    front(wall).base_color = {0.06f, 0.07f, 0.10f};
+    struct Look {
+        MaterialPreset preset;
+        ShaderType shader;
+        Vec3 color;
+    };
+    const Look looks[] = {
+        {MaterialPreset::Gold, ShaderType::Standard, {1.0f, 0.766f, 0.336f}},
+        {MaterialPreset::Plastic, ShaderType::Toon, {0.85f, 0.08f, 0.06f}},
+        {MaterialPreset::Gold, ShaderType::Toon, {1.0f, 0.70f, 0.18f}},
+        {MaterialPreset::Glass, ShaderType::Fresnel, {0.95f, 0.97f, 1.0f}},
+        {MaterialPreset::Plastic, ShaderType::Velvet, {0.25f, 0.0f, 0.03f}},
+        {MaterialPreset::Plastic, ShaderType::Flat, {0.05f, 0.35f, 0.80f}},
+    };
+    for (int row = 0; row < 2; ++row) {
+        for (int i = 0; i < static_cast<int>(std::size(looks)); ++i) {
+            const Look& look = looks[i];
+            const Vec3 at{-425.0f + 170.0f * static_cast<float>(i), row == 0 ? -110.0f : 110.0f, 0.0f};
+            Object& o = shape(s, row == 0 ? BasicShapeKind::Sphere : BasicShapeKind::Torus, at, look.preset);
+            o.shape.size = row == 0 ? Vec3{160.0f, 160.0f, 160.0f} : Vec3{170.0f, 170.0f, 56.0f};
+            Material& m = front(o);
+            if (row == 1 && look.shader != ShaderType::Fresnel) {
+                m.texture(TextureKind::BaseColor).file.path = "builtin:wood_color";
+                m.projection = UvProjection::Box;
+            }
+            m.base_color = row == 1 && look.shader != ShaderType::Fresnel ? look.color * 2.0f : look.color;
+            m.shader = look.shader;
+            if (i == 2) m.toon.steps = 4;
+            m.fresnel.brightness = 1.5f;
+            m.velvet.color = {1.0f, 0.45f, 0.5f};
+        }
+    }
+    Object& l = light(s, LightType::Directional, {-600.0f, -500.0f, -700.0f}, {0.0f, 0.0f, 0.0f});
+    l.light.intensity = 0.8f;
+    set_camera(s, {0.0f, 0.0f, -820.0f}, {0.0f, 0.0f, 0.0f});
+    return make("shader_types", "シェーダーの種類: 標準・トゥーン (非金属・金属)・フレネル (ガラス)・ベルベット・フラット。下の段は木目の画像",
+                frame_of(s, 0.0, nullptr));
+}
+
+// 56. シェーダーの種類 (M2-26) の描く道: 左 = 文字 (前面は金のトゥーン + グラデーション、縁取りはフラット、2 文字目はフェードの途中)、
+// 右 = モデルのメッシュごとの質感 (胴 = ベルベット、頭 = フレネルのガラス、腕 = トゥーン、ほかはファイルのまま = 標準)
+Scene shader_objects_scene(const std::string& assets_dir) {
+    Scene s = make_default_stage(base_settings());
+    Object& robot = model(s, assets_dir, "robot.obj", {330.0f, -10.0f, 0.0f});
+    robot.model.size = 480.0f;
+    robot.transform.rotation = {-12.0f, 28.0f, 0.0f};
+    const std::string robot_id = robot.id;
+    const auto assign = [&](std::vector<std::string> meshes, MaterialPreset preset, ShaderType shader, Vec3 color) {
+        const std::string id = add_material(s, "割り当て", preset);
+        for (Material& m : s.materials) {
+            if (m.id != id) continue;
+            m.shader = shader;
+            m.base_color = color;
+        }
+        if (assign_mesh_material(s, object(s, robot_id), meshes, id).empty()) throw std::runtime_error("見た目のテスト: 割り当てられない");
+    };
+    assign({"Body"}, MaterialPreset::Plastic, ShaderType::Velvet, {0.10f, 0.02f, 0.25f});
+    assign({"Head"}, MaterialPreset::Glass, ShaderType::Fresnel, {0.95f, 0.97f, 1.0f});
+    assign({"Arm.L", "Arm.R"}, MaterialPreset::Plastic, ShaderType::Toon, {0.9f, 0.25f, 0.05f});
+    light(s, LightType::Directional, {-300.0f, -600.0f, -500.0f}, {0.0f, 0.0f, 0.0f});
+    add_dialog_text(s);
+    TextAnimator type = make_text_animator(TextAnimKind::Typewriter, "textanim1");
+    type.start = 0.0f;
+    type.type_speed = 3.0f;
+    type.type_fade = 0.4f;
+    s.text_animators.push_back(type);
+    TextLook look = text_look("SH");
+    look.text.size = 300.0f;
+    look.text.letter_spacing = 60.0f;
+    look.face_material = MaterialPreset::Gold;
+    look.border_count = 1;
+    look.borders[0].width = 14.0f;
+    look.borders[0].material = MaterialPreset::ColorMetal;
+    look.borders[0].color = {0.02f, 0.05f, 0.30f};
+    look.gradient.enabled = true;
+    look.gradient.count = 2;
+    look.gradient.stops[0] = {{1.0f, 0.95f, 0.4f}, 0.1f};
+    look.gradient.stops[1] = {{0.95f, 0.25f, 0.05f}, 0.9f};
+    look.gradient.blend = text3d::GradientBlend::Replace;
+    look.transform.position = {-270.0f, 0.0f, 0.0f};
+    look.transform.rotation = {-8.0f, 24.0f, 0.0f};
+    Scene shown = frame_of(s, 0.5, &look);
+    // ダイアログの文字の質感の種類を変える操作は無いので、描く瞬間のシーンで変える
+    Object& text = object(shown, kTextObjectId);
+    const std::string face = text.materials.front, border = text.borders.at(0).material;
+    for (Material& m : shown.materials) {
+        if (m.id == face) m.shader = ShaderType::Toon;
+        if (m.id == border) m.shader = ShaderType::Flat;
+    }
+    return shown;
+}
+
+TestScene shader_objects(const std::string& assets_dir) {
+    return make("shader_objects",
+                "シェーダーの種類: 文字 (前面トゥーン + グラデ・縁取りフラット・フェード中) とモデル (胴ベルベット・頭フレネル・腕トゥーン・ほかは標準)",
+                shader_objects_scene(assets_dir));
+}
+
+// 68. 同じシーンを被写界深度の高品質 (M2-25d) で: 奥行きの区切りに分けて何回も描いても、種類の付いた文字・フェード中の文字・
+// モデルが欠けない。ピントは文字の後ろの端のあたり
+TestScene shader_dof_high(const std::string& assets_dir) {
+    Scene s = shader_objects_scene(assets_dir);
+    CameraProps& cam = render_camera(s);
+    cam.dof = true;
+    cam.focus_target = FocusTarget::Distance;
+    cam.focus = 1150.0f;
+    cam.blur_mode = BlurMode::Lens;
+    cam.f_stop = 0.5f;
+    TestScene t = make("shader_dof_high", "シェーダーの種類 + 被写界深度の高品質 (19 回): 文字・フェード中の文字・モデルが欠けない", std::move(s));
+    t.quality.dof = DofQuality::High;
+    t.quality.dof_views = 19;
+    return t;
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -2751,6 +2875,9 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(dof_lens());
     v.push_back(dof_bokeh());
     v.push_back(dof_high());
+    v.push_back(shader_types());
+    v.push_back(shader_objects(assets_dir));
+    v.push_back(shader_dof_high(assets_dir));
     return v;
 }
 
