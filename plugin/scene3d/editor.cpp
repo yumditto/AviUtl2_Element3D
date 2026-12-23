@@ -3686,6 +3686,7 @@ void property_label_parts(const Scene& s, const std::string& target, std::string
         {"specular", "スペキュラー"}, {"ior", "屈折率"}, {"transmission", "透過"}, {"refraction", "屈折"},
         {"dispersion", "分散"}, {"thickness", "厚み"}, {"see_through", "透けて見える割合"},
         {"emission_strength", "発光の強さ"}, {"emission_edge", "フレネル"}, {"normal_scale", "法線の強さ"}, {"occlusion", "AO"},
+        {"iridescence", "虹色"}, {"film_thickness", "膜の厚さ"}, {"alpha_cutoff", "切り抜きのしきい値"},
     };
     std::string what = name;
     for (const Name& n : kNames) {
@@ -5743,8 +5744,8 @@ void draw_material_inspector() {
                    "不透明 = 不透明度を使わない、切り抜き = 不透明度がしきい値より低い所を描かない、半透明 = 不透明度だけ透ける",
                    &m->alpha_mode, kAlphaModes, kAlphaModeCount);
         ui::begin_disabled(m->alpha_mode != AlphaMode::Mask);
-        num("切り抜きのしきい値", "透明の扱いが「切り抜き」のとき、不透明度がこれより低い所を描きません", &m->alpha_cutoff,
-            percent(0.5f, 0.0f, 100.0f), def.alpha_cutoff);
+        num_key("切り抜きのしきい値", "透明の扱いが「切り抜き」のとき、不透明度がこれより低い所を描きません", &m->alpha_cutoff,
+                percent(0.5f, 0.0f, 100.0f), def.alpha_cutoff, id + ".alpha_cutoff");
         ui::end_disabled();
         check("両面", "オンなら面を裏からも描きます (オフ = 裏面カリング。裏から見ると消える)", &m->double_sided);
         static const char* const kProjections[text3d::kUvProjectionCount] = {"UV", "平面", "三面投影"};
@@ -5752,11 +5753,11 @@ void draw_material_inspector() {
                    "画像の貼り方。UV = 形ごとの貼り方、平面 = 正面から 1 枚、三面投影 = 前後・左右・上下から (UV の無いモデル向き)。"
                    "視点の右クリックの「UV チェッカー」で見えます",
                    &m->projection, kProjections, text3d::kUvProjectionCount);
-        num("虹色", "映り込みの色を薄い膜の干渉の色 (シャボン玉・油膜) にします", &m->iridescence, percent(0.5f, 0.0f, 100.0f),
-            def.iridescence);
+        num_key("虹色", "映り込みの色を薄い膜の干渉の色 (シャボン玉・油膜) にします", &m->iridescence, percent(0.5f, 0.0f, 100.0f),
+                def.iridescence, id + ".iridescence");
         ui::begin_disabled(m->iridescence <= 0.0f);
-        num("膜の厚さ", "虹色の膜の厚さ。厚さと見る角度で色が変わります", &m->film_thickness, {1.0f, 100.0f, 1200.0f, "%.0f", "nm"},
-            def.film_thickness);
+        num_key("膜の厚さ", "虹色の膜の厚さ。厚さと見る角度で色が変わります", &m->film_thickness,
+                {1.0f, 100.0f, 1200.0f, "%.0f", "nm"}, def.film_thickness, id + ".film_thickness");
         ui::end_disabled();
     }
 }

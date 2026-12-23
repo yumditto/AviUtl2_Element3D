@@ -40,7 +40,7 @@
 - カメラ (オブジェクト。M2-1): `position` `target` `rotation` (注視点を向けないとき。M2-1c) `fov` `roll` `focus` `aperture` `focus_range` `focus_falloff` (版 5 以前のカメラのキーと同じ名前)
 - ライト (オブジェクト): `position` `rotation` と `light.color` `light.intensity` `light.cone` `light.feather` `light.width` `light.height`
   `light.radius` `light.falloff_distance` `light.shadow_darkness` `light.shadow_diffusion` `light.target` (M2-3) (版 3 以前の `color` `intensity` `cone` `direction` は読み込み時に直す)
-- 質感: `base_color` `emission` `metallic` `roughness`、版 5 から `opacity` `specular` `ior` `transmission` `refraction` `dispersion` `thickness` `see_through` `emission_strength` `emission_edge` (M1-8) `normal_scale` `occlusion`
+- 質感: `base_color` `emission` `metallic` `roughness`、版 5 から `opacity` `specular` `ior` `transmission` `refraction` `dispersion` `thickness` `see_through` `emission_strength` `emission_edge` (M1-8) `normal_scale` `occlusion`、`iridescence` `film_thickness` `alpha_cutoff` (M1-10)
 - 環境: `environment.intensity` `environment.rotation`
 - 文字アニメ: `position` `rotation` `scale` `opacity` `pivot`、登場・退場は `start` `duration` `overlap`、ディレイは `delay`
   (ディレイは変形のキーを、単位ごとに `delay` 秒ずつ遅れた時刻で読む)
