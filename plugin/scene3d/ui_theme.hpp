@@ -48,6 +48,19 @@ constexpr ImU32 camera_frame_fill_picked = hex(0x4C9AFF, 80);
 constexpr ImU32 grid = hex(0xE6E6E6, 28);
 constexpr ImU32 grid_major = hex(0xE6E6E6, 60);
 constexpr std::uint32_t grid_axis_alpha = 150;
+// タイムラインのバーの種類の色 (12/23 ゆむさん。アクセント 1 色の例外。くすませて、選んだ物は同じ色を明るく)
+constexpr ImU32 kind_solid = hex(0x3B6E66);  // 立体物 (文字・モデルも)
+constexpr ImU32 kind_solid_picked = hex(0x4E9186);
+constexpr ImU32 kind_camera = hex(0x5C5192);
+constexpr ImU32 kind_camera_picked = hex(0x7A6CC0);
+constexpr ImU32 kind_light = hex(0x7A6430);
+constexpr ImU32 kind_light_picked = hex(0xA38742);
+constexpr ImU32 kind_group = hex(0x4A515A);
+constexpr ImU32 kind_group_picked = hex(0x6F7B88);  // まとまりの線も同じ
+constexpr ImU32 kind_boolean = hex(0x844C68);       // くり抜き・合体のグループ
+constexpr ImU32 kind_boolean_picked = hex(0xB86E93);  // まとまりの線・組み合わせ方の文字も同じ
+constexpr ImU32 kind_group_band = hex(0x6F7B88, 30);    // まとまりの帯 (中身の行の背景に薄く重ねる)
+constexpr ImU32 kind_boolean_band = hex(0xB86E93, 34);
 }  // namespace color
 
 //---------------------------------------------------------------------

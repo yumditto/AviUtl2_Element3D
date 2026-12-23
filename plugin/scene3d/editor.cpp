@@ -7760,8 +7760,31 @@ struct TimelineGroup {
     std::string id;
     int depth = 0;
     bool object = false;
+    ObjectKind kind = ObjectKind::Solid;  // object のときの種類 (バーの色。M2-14)
+    const char* badge = nullptr;          // くり抜き・合体の中の形: 組み合わせ方 (元・引く・足す・重なり)
     std::vector<std::size_t> tracks;
 };
+
+// 種類ごとの色 (バー・選んだときのバー・まとまりの帯) と名前 (M2-14)
+struct KindStyle {
+    ImU32 bar, picked, band;  // band: 0 ならまとまりにしない
+    const char* label;
+};
+const KindStyle& kind_style(ObjectKind kind) {
+    static const KindStyle kSolid{ui::color::kind_solid, ui::color::kind_solid_picked, 0, "立体物"};
+    static const KindStyle kCamera{ui::color::kind_camera, ui::color::kind_camera_picked, 0, "カメラ"};
+    static const KindStyle kLight{ui::color::kind_light, ui::color::kind_light_picked, 0, "ライト"};
+    static const KindStyle kGroup{ui::color::kind_group, ui::color::kind_group_picked, ui::color::kind_group_band, "グループ"};
+    static const KindStyle kBoolean{ui::color::kind_boolean, ui::color::kind_boolean_picked, ui::color::kind_boolean_band,
+                                    "くり抜き・合体"};
+    switch (kind) {
+        case ObjectKind::Camera: return kCamera;
+        case ObjectKind::Light: return kLight;
+        case ObjectKind::Group: return kGroup;
+        case ObjectKind::BooleanGroup: return kBoolean;
+        default: return kSolid;
+    }
+}
 
 std::vector<TimelineGroup> timeline_groups() {
     std::unordered_map<std::string, std::vector<std::size_t>> by_owner;
@@ -7784,9 +7807,17 @@ std::vector<TimelineGroup> timeline_groups() {
         placed.insert(id);
         out.push_back(std::move(gr));
     };
+    // くり抜き・合体の中の形の組み合わせ方 (M2-14)
+    std::unordered_map<std::string_view, const char*> badges;
+    for (const Object& o : g.scene.objects) {
+        const std::vector<const Object*> ops = boolean_operands(g.scene.objects, o);
+        for (std::size_t i = 0; i < ops.size(); ++i) badges[ops[i]->id] = i == 0 ? "元" : boolean_op_label(ops[i]->boolean_op);
+    }
     for (const TreeRow& row : tree_rows(g.scene)) {
         const Object& o = g.scene.objects[row.index];
         take(o.id, row.depth, true);
+        out.back().kind = object_kind(o);
+        if (const auto it = badges.find(o.id); it != badges.end()) out.back().badge = it->second;
         if (o.id != kTextObjectId) continue;
         for (const TextAnimator& a : g.scene.text_animators) {
             if (by_owner.count(a.id)) take(a.id, row.depth + 1, false);
@@ -7823,6 +7854,31 @@ void select_timeline_group(const TimelineGroup& gr) {
     g.picked.clear();
 }
 
+// 直前の部品 (行の名前) の説明: 種類・くり抜き・合体での組み合わせ方と、操作 (M2-14)
+void timeline_name_help(const TimelineGroup& gr, const char* how) {
+    if (!ImGui::IsItemHovered()) return;
+    std::string text;
+    if (gr.object) text = std::string(kind_style(gr.kind).label) + "\n";
+    if (gr.badge) text += std::string("右の「") + gr.badge + "」は、くり抜き・合体での組み合わせ方 (一番上の形が元)\n";
+    text += how;
+    ui::help(text.c_str());
+}
+
+// 行のバーの絵 (色は種類ごと。選んだ物は明るく、アクセントの枠。M2-14)
+void timeline_bar_shape(ImDrawList* dl, float x0, float x1, ImVec2 row, float row_h, const KindStyle& style, bool picked) {
+    const ImVec2 a(x0, row.y + row_h * 0.2f), b(std::max(x1, x0 + 1.0f), row.y + row_h * 0.8f);
+    dl->AddRectFilled(a, b, picked ? style.picked : style.bar, ui::px(ui::kRadiusFrame));
+    if (picked) dl->AddRect(a, b, ui::color::accent, ui::px(ui::kRadiusFrame), 0, ui::px(ui::kLine));
+}
+
+// 3Dテキスト (ダイアログの文字) の行のバー (M2-14): 本体のオブジェクトの長さで出るので端は無く、押すと選ぶだけ
+void timeline_text_bar(const std::string& id, ImVec2 row, float row_h, float area_x0, float area_w, bool picked) {
+    timeline_bar_shape(ImGui::GetWindowDrawList(), area_x0, area_x0 + area_w, row, row_h, kind_style(ObjectKind::Solid), picked);
+    ImGui::SetCursorScreenPos(ImVec2(area_x0, row.y + row_h * 0.2f));
+    if (ImGui::InvisibleButton("##bar", ImVec2(area_w, row_h * 0.6f), ImGuiButtonFlags_AllowOverlap)) select_object(id);
+    ImGui::SetItemTooltip("押して選ぶ (3Dテキストは本体のオブジェクトの長さで出るので、範囲はありません)");
+}
+
 // オブジェクトの行の出す範囲のバー (M2-5。AE のレイヤーのバー)。端をドラッグで始め・終わりを変える (フレームに合わせる)
 template <class XOf, class TOf>
 void timeline_range_bar(Object& o, ImVec2 row, float row_h, float area_x0, float area_w, bool picked, const XOf& x_of,
@@ -7831,8 +7887,7 @@ void timeline_range_bar(Object& o, ImVec2 row, float row_h, float area_x0, float
     const bool has_out = o.time_out >= 0.0f;
     const float x0 = std::max(x_of(static_cast<double>(o.time_in)), area_x0);
     const float x1 = has_out ? std::min(x_of(static_cast<double>(o.time_out)), area_x0 + area_w) : area_x0 + area_w;
-    dl->AddRectFilled(ImVec2(x0, row.y + row_h * 0.2f), ImVec2(std::max(x1, x0 + 1.0f), row.y + row_h * 0.8f),
-                      picked ? ui::color::frame_hover : ui::color::frame, ui::px(ui::kRadiusFrame));
+    timeline_bar_shape(dl, x0, x1, row, row_h, kind_style(object_kind(o)), picked);
     const float hw = ui::px(ui::kTimelineRangeHandle);
     // バー: 左クリックで選ぶ・右クリックでメニュー (12/22)。端の持ち手と、同じ行の閉じた ◆ に重なりを譲る
     {
@@ -8040,14 +8095,29 @@ void draw_timeline() {
         ui::note("キーはまだありません。右の設定の ◇ を押すと、今の時間にキーを打てます。");
     }
     bool changed_keys = false;
+    // まとまりの帯 (M2-14): グループ・くり抜き・合体のグループの行と中身の行の背景に、種類の色を薄く重ねる。
+    // 行の間のすき間も塗って 1 つの帯に見せる (グループの中のグループは重なって少し濃くなる)
+    struct Band {
+        std::size_t group;  // まとまりの行の番号
+        ImU32 color;
+        bool ends;  // この持ち主の行 (と値の行) で終わる
+    };
+    const float row_gap = ui::px(ui::space::xs);
+    const auto draw_bands = [&](ImVec2 row, const std::vector<Band>& bands, bool last_row) {
+        for (const Band& b : bands) {
+            const float bottom = row.y + row_h + (b.ends && last_row ? 0.0f : row_gap);
+            rdl->AddRectFilled(row, ImVec2(area_x0 + area_w, bottom), b.color);
+        }
+    };
     // 値 1 つの行 (キーの ◆。indent: 名前の字下げ px)
-    const auto track_row = [&](std::size_t ti, float indent) {
+    const auto track_row = [&](std::size_t ti, float indent, const std::vector<Band>& bands, bool last_row) {
         Track& tr = g.scene.animation[ti];
         ImGui::PushID(static_cast<int>(ti));
         const ImVec2 row = ImGui::GetCursorScreenPos();
         const bool selected_row = tr.target == g.key_target;
         rdl->AddRectFilled(ImVec2(area_x0, row.y), ImVec2(area_x0 + area_w, row.y + row_h),
                            selected_row ? ui::color::frame : ui::color::bg);
+        draw_bands(row, bands, last_row);
         const std::string& label = cached_value_label(tr.target);
         rdl->PushClipRect(row, ImVec2(area_x0 - ui::px(ui::space::xs), row.y + row_h), true);
         rdl->AddText(ImVec2(row.x + indent + ui::px(ui::space::xs), row.y + (row_h - ImGui::GetFontSize()) * 0.5f),
@@ -8115,7 +8185,21 @@ void draw_timeline() {
     // 持ち主の行 (M2-4。AE のレイヤーのように、開くと値ごとのキーの行が出る。閉じているときはキーの時間をまとめて出す)
     const float indent_w = ui::icon_width();
     const std::vector<TimelineGroup> groups = timeline_groups();
-    for (const TimelineGroup& gr : groups) {
+    std::vector<int> depths;
+    for (const TimelineGroup& gr : groups) depths.push_back(gr.depth);
+    const std::vector<std::vector<TreeGuide>> guides = tree_guides(depths);
+    std::vector<std::vector<Band>> bands(groups.size());  // 行ごとの、自分と祖先のまとまり (外側から)
+    std::vector<Band> inside;                             // 今の行を含むまとまり
+    for (std::size_t i = 0; i < groups.size(); ++i) {
+        while (!inside.empty() && groups[inside.back().group].depth >= groups[i].depth) inside.pop_back();
+        const ImU32 color = groups[i].object ? kind_style(groups[i].kind).band : 0;
+        if (color != 0) inside.push_back({i, color, false});
+        bands[i] = inside;
+        const int next = i + 1 < groups.size() ? groups[i + 1].depth : 0;
+        for (Band& b : bands[i]) b.ends = next <= groups[b.group].depth;
+    }
+    for (std::size_t gi = 0; gi < groups.size(); ++gi) {
+        const TimelineGroup& gr = groups[gi];
         if (changed_keys) break;
         ImGui::PushID(gr.id.c_str());
         const ImVec2 row = ImGui::GetCursorScreenPos();
@@ -8123,8 +8207,9 @@ void draw_timeline() {
         const bool open = has && g.timeline_closed.count(gr.id) == 0;
         const bool picked = gr.object ? is_picked(gr.id) : timeline_group_selected(gr.id);
         const float indent = indent_w * static_cast<float>(gr.depth);
-        if (picked) rdl->AddRectFilled(row, ImVec2(area_x0 - ui::px(ui::space::xs), row.y + row_h), ui::color::frame);
         rdl->AddRectFilled(ImVec2(area_x0, row.y), ImVec2(area_x0 + area_w, row.y + row_h), ui::color::bg);
+        draw_bands(row, bands[gi], !open);
+        if (picked) rdl->AddRectFilled(row, ImVec2(area_x0 - ui::px(ui::space::xs), row.y + row_h), ui::color::frame);
         // 開く・閉じる三角と名前 (名前を押すと一覧・右の設定でそれを選ぶ)
         ImGui::SetCursorScreenPos(ImVec2(row.x + indent, row.y + (row_h - ImGui::GetTextLineHeight()) * 0.5f));
         if (ui::tree_toggle("##open", open, has)) {
@@ -8138,13 +8223,23 @@ void draw_timeline() {
         const float name_w = std::max(area_x0 - ui::px(ui::space::xs) - name_at.x, 1.0f);
         ImGui::SetCursorScreenPos(ImVec2(name_at.x, row.y));
         if (ImGui::InvisibleButton("##name", ImVec2(name_w, row_h))) select_timeline_group(gr);
-        ui::help(has ? "押すと選びます。左の三角で値ごとのキーの行を開く・閉じる" : "押すと選びます (キーはまだありません)");
+        timeline_name_help(gr, has ? "押すと選びます。左の三角で値ごとのキーの行を開く・閉じる" : "押すと選びます (キーはまだありません)");
         const std::string& name = cached_owner_label(gr.id);
-        rdl->PushClipRect(ImVec2(name_at.x, row.y), ImVec2(area_x0 - ui::px(ui::space::xs), row.y + row_h), true);
+        // くり抜き・合体の中の形: 右の端に組み合わせ方 (元・引く・足す・重なり)
+        float name_right = area_x0 - ui::px(ui::space::xs);
+        if (gr.badge) {
+            const float w = ImGui::CalcTextSize(gr.badge).x;
+            rdl->AddText(ImVec2(name_right - w - ui::px(ui::space::xs), row.y + (row_h - ImGui::GetFontSize()) * 0.5f),
+                         ui::color::kind_boolean_picked, gr.badge);
+            name_right -= w + ui::px(ui::space::s);
+        }
+        rdl->PushClipRect(ImVec2(name_at.x, row.y), ImVec2(std::max(name_right, name_at.x), row.y + row_h), true);
         rdl->AddText(ImVec2(name_at.x, row.y + (row_h - ImGui::GetFontSize()) * 0.5f),
                      picked || ImGui::IsItemHovered() ? ui::color::text : ui::color::text_weak, name.c_str());
         rdl->PopClipRect();
-        if (gr.object && gr.id != kTextObjectId) {
+        if (gr.object && gr.id == kTextObjectId) {
+            timeline_text_bar(gr.id, row, row_h, area_x0, area_w, picked);
+        } else if (gr.object) {
             if (Object* ro = eval_object(gr.id)) timeline_range_bar(*ro, row, row_h, area_x0, area_w, picked, x_of, t_of);
         }
         if (has && !open) {
@@ -8172,9 +8267,21 @@ void draw_timeline() {
         ImGui::SetCursorScreenPos(ImVec2(row.x, row.y + row_h + ui::px(ui::space::xs)));
         if (open) {
             for (const std::size_t ti : gr.tracks) {
-                track_row(ti, indent + indent_w * 2.0f);
+                track_row(ti, indent + indent_w * 2.0f, bands[gi], ti == gr.tracks.back());
                 if (changed_keys) break;
             }
+        }
+        // 親子の線 (M2-14): 親の三角の下から、子の行へ。グループ・くり抜き・合体は種類の色
+        const float row_end = ImGui::GetCursorScreenPos().y;
+        for (const TreeGuide& guide : guides[gi]) {
+            const TimelineGroup& up = groups[guide.ancestor];
+            const bool colored = up.object && kind_style(up.kind).band != 0;
+            const ImU32 col = colored ? kind_style(up.kind).picked : ui::color::border;
+            const float line = ui::px(colored ? ui::kLineBold : ui::kLine);
+            const float x = std::floor(row.x + indent_w * (static_cast<float>(up.depth) + 0.5f));
+            const float mid = std::floor(row.y + row_h * 0.5f);
+            rdl->AddLine(ImVec2(x, row.y - row_gap), ImVec2(x, guide.continues ? row_end - row_gap : mid), col, line);
+            if (guide.joins) rdl->AddLine(ImVec2(x, mid), ImVec2(row.x + indent + (has ? 0.0f : indent_w * 0.6f), mid), col, line);
         }
         ImGui::PopID();
     }
