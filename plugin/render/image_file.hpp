@@ -19,6 +19,7 @@ struct FileStamp {
     std::wstring path;
     std::uint64_t write_time = 0;
     std::uint64_t size = 0;
+    int image = -1;  // 0 以上なら、モデル (glTF・GLB) に埋め込まれた画像の番号 (M1-9)
     bool operator==(const FileStamp&) const = default;
 };
 // 無い・フォルダなら false
@@ -32,6 +33,7 @@ using ImageData = std::variant<Rgba8Image, Rgba16Image, EnvImage>;
 struct ImageReadOptions {
     // 16 ビットの画像を 16 ビットのまま読む (法線などのデータ。色は 8 ビットに丸めても見た目が変わらないので 8 ビットにする)
     bool keep_16bit = false;
+    int image = -1;  // 0 以上なら、path はモデル (glTF・GLB) で、その中のこの番号の画像を読む (M1-9)
     int shrink_width = 0;  // .hdr・.exr を、横がこの値を下回らない範囲で縮めながら読む (0 = 縮めない)
 };
 // 拡張子で形式を決めて読む。失敗したら false と理由。COM はこの中で使えるようにする

@@ -3,7 +3,7 @@
 //
 // - 画像を読んで縮小版 (ミップ) まで作る所 (CPU) はプロセスで共有し、GPU のテクスチャはデバイスごとに 1 つ持つ
 //   (エディタと本体は別のデバイス。エディタの視点とサムネイルは同じデバイスなので共有する)。
-// - 鍵 = パス・更新日時・大きさ・使い方 (色 / データ)。ファイルを書き換えると読み直す (確かめるのは 1 秒に 1 回まで)。
+// - 鍵 = パス (モデルに埋め込まれた画像ならその番号も)・更新日時・大きさ・使い方 (色 / データ)。ファイルを書き換えると読み直す (確かめるのは 1 秒に 1 回まで)。
 // - しばらく使わない画像は捨てる。GPU の合計が上限を超えたら、今使っていないものを古い順に捨てる。
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -17,6 +17,7 @@
 #include <mutex>
 #include <span>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -32,6 +33,7 @@ inline constexpr double kTextureKeepSeconds = 10.0;                      // 使�
 struct TextureRequest {
     std::vector<std::wstring> paths;  // 探す順 (最初に見つかったもの)
     bool color = true;                // 色 (sRGB) か、データ (リニア) か
+    int image = -1;                   // 0 以上なら、paths はモデルで、その中のこの番号の画像 (M1-9)
 };
 struct TextureResult {
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;  // 読めなければ null
@@ -76,7 +78,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Device> device_;
     std::mutex mutex_;
     std::atomic<std::uint64_t> revision_{0};
-    std::map<std::pair<std::wstring, bool>, Entry> entries_;  // (パス, 色か) → テクスチャ
+    std::map<std::tuple<std::wstring, int, bool>, Entry> entries_;  // (パス, 埋め込みの画像の番号, 色か) → テクスチャ
     std::unordered_map<std::wstring, Checked> checked_;
 };
 

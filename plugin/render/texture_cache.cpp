@@ -61,13 +61,14 @@ void add_levels(DecodedTexture& out, Rgba16Image&& img) {
     }
 }
 
-DecodedPtr decode(const std::wstring& path, bool color) {
+DecodedPtr decode(const FileStamp& file, bool color) {
     auto out = std::make_shared<DecodedTexture>();
     try {
         ImageReadOptions options;
         options.keep_16bit = !color;
+        options.image = file.image;
         ImageData data;
-        if (!read_image_file(path, options, data, out->error)) return out;
+        if (!read_image_file(file.path, options, data, out->error)) return out;
         if (auto* rgba = std::get_if<Rgba8Image>(&data)) {
             for (Rgba8Image& m : build_mips(std::move(*rgba), color)) {
                 out->levels.push_back({static_cast<UINT>(m.width), static_cast<UINT>(m.height), std::move(m.pixels)});
@@ -124,7 +125,7 @@ std::vector<DecodedPtr> decode_all(const std::vector<std::pair<FileStamp, bool>>
     }
     parallel_for(mine.size(), [&](std::size_t k) {
         const std::size_t i = mine[k];
-        promises[i].set_value(decode(files[i].first.path, files[i].second));
+        promises[i].set_value(decode(files[i].first, files[i].second));
     });
     decoded += static_cast<int>(mine.size());
     std::vector<DecodedPtr> out;
@@ -260,12 +261,14 @@ std::vector<TextureResult> TextureCache::get(std::span<const TextureRequest> req
             out[i].error = L"ファイルが見つかりません";
             continue;
         }
-        Entry& e = entries_[{file->stamp.path, requests[i].color}];  // map なので、足しても場所は変わらない
+        FileStamp stamp = file->stamp;
+        stamp.image = requests[i].image;
+        Entry& e = entries_[{stamp.path, stamp.image, requests[i].color}];  // map なので、足しても場所は変わらない
         e.used = now;
         found[i] = &e;
-        if (e.stamp == file->stamp) continue;  // 読んである (読めなかったことも覚えている)
-        e = Entry{file->stamp, {}, 0, now};
-        missing.emplace_back(file->stamp, requests[i].color);
+        if (e.stamp == stamp) continue;  // 読んである (読めなかったことも覚えている)
+        e = Entry{stamp, {}, 0, now};
+        missing.emplace_back(std::move(stamp), requests[i].color);
         missing_entries.push_back(&e);
     }
     if (!missing.empty()) {

@@ -1596,6 +1596,22 @@ TestScene materials_hologram() {
                 frame_of(s, 0.0, nullptr));
 }
 
+// 35. モデルの画像 (M1-9)。上 = textured.glb (画像は全部 GLB に埋め込み): 基本色・金属感と粗さと AO のまとめ画像 + 法線 (3×1.5 枚)・
+//     切り抜き (両面)・2 組目の UV を回して鏡で並べた画像・半透明の板 (後ろに金の棒)。
+//     下 = textured.gltf: 外の画像ファイル (端で止める・4 分の 1 の大きさ)・データ URI の光沢の画像 (古い拡張)・発光の画像
+TestScene model_textures(const std::string& assets_dir) {
+    Scene s = make_default_stage(base_settings());
+    Object& top = model(s, assets_dir, "textured.glb", {0.0f, -140.0f, 0.0f});
+    top.model.size = 1160.0f;
+    shape(s, BasicShapeKind::Box, {490.0f, -140.0f, 120.0f}, MaterialPreset::Gold).shape.size = {280.0f, 40.0f, 40.0f};
+    Object& bottom = model(s, assets_dir, "textured.gltf", {0.0f, 170.0f, 0.0f});
+    bottom.model.size = 700.0f;
+    light(s, LightType::Directional, {-300.0f, -800.0f, -700.0f}, {0.0f, 0.0f, 0.0f});
+    light(s, LightType::Ambient, {0.0f, -400.0f, 0.0f}, {}).light.intensity = 0.3f;
+    return make("model_textures", "モデルの画像: GLB に埋め込んだ画像 (基本色・ORM + 法線・切り抜き・UV の変換・半透明)、外のファイル・データ URI・発光",
+                frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -1634,6 +1650,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(model_meshes(assets_dir));
     v.push_back(materials_presets());
     v.push_back(materials_hologram());
+    v.push_back(model_textures(assets_dir));
     return v;
 }
 

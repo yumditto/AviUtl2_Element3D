@@ -797,7 +797,9 @@ std::string model_shape_key(const Object& object, const std::optional<FileStamp>
 //---------------------------------------------------------------------
 //	シーンへ足す・質感を読み直す
 //---------------------------------------------------------------------
-Material material_from_model(const ModelMaterial& m) {
+namespace {
+
+Material material_from_model(const ModelMaterial& m, const AssetPath& file) {
     Material out;
     out.preset.reset();
     const auto clamp01 = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.0f, 1.0f) : 0.0f; };
@@ -806,10 +808,22 @@ Material material_from_model(const ModelMaterial& m) {
     out.roughness = clamp01(m.roughness);
     const auto pos = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.0f, 1000.0f) : 0.0f; };
     out.emission = {pos(m.emission.x), pos(m.emission.y), pos(m.emission.z)};
+    out.alpha_mode = m.alpha_mode;
+    out.alpha_cutoff = clamp01(m.alpha_cutoff);
+    if (m.alpha_mode != AlphaMode::Opaque) out.opacity = clamp01(m.opacity);
+    out.normal_scale = std::isfinite(m.normal_scale) ? m.normal_scale : 1.0f;
+    out.occlusion = clamp01(m.occlusion);
+    for (std::size_t k = 0; k < m.textures.size(); ++k) {
+        const TextureSlot& t = m.textures[k];
+        const int image = t.file.image;
+        if (image < 0 && t.file.path.empty()) continue;
+        TextureSlot& slot = out.textures[k];
+        slot = t;
+        slot.file = image >= 0 ? file : sibling_asset(file, t.file.path);
+        slot.file.image = image;
+    }
     return out;
 }
-
-namespace {
 
 std::string file_stem(const AssetPath& file) {
     std::string name = asset_file_name(file);
@@ -836,13 +850,13 @@ bool material_without_uv(const ModelFile& model, std::size_t i) {
     return used;
 }
 
-Material file_material(const ModelFile& model, std::size_t i) {
-    Material m = i < model.materials.size() ? material_from_model(model.materials[i]) : material_from_model(ModelMaterial{});
+}  // namespace
+
+Material model_file_material(const ModelFile& model, std::size_t i, const AssetPath& file) {
+    Material m = material_from_model(i < model.materials.size() ? model.materials[i] : ModelMaterial{}, file);
     if (material_without_uv(model, i)) m.projection = UvProjection::Box;  // 三面投影なら UV が無くても画像を貼れる (M1-4)
     return m;
 }
-
-}  // namespace
 
 std::string add_model(Scene& scene, const AssetPath& file, const ModelFile& model) {
     Object o;
@@ -852,7 +866,7 @@ std::string add_model(Scene& scene, const AssetPath& file, const ModelFile& mode
     o.model.file = file;
     if (model.format == ModelFormat::Svg) o.model.units = 1.0f;  // SVG の 1px = シーンの 1
     for (std::size_t i = 0; i < material_count(model); ++i) {
-        Material m = file_material(model, i);
+        Material m = model_file_material(model, i, file);
         m.id = make_unique_id(scene, "m");
         m.name = material_name(model, i, o.name);
         o.model.materials.push_back(m.id);
@@ -867,7 +881,7 @@ void reload_model_materials(Scene& scene, Object& object, const ModelFile& model
     const std::size_t n = material_count(model);
     std::vector<std::string>& ids = object.model.materials;
     for (std::size_t i = 0; i < n; ++i) {
-        Material m = file_material(model, i);
+        Material m = model_file_material(model, i, object.model.file);
         m.name = material_name(model, i, object.name);
         Material* existing = nullptr;
         if (i < ids.size()) {

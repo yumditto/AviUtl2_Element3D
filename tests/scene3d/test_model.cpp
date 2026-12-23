@@ -204,7 +204,7 @@ TEST_CASE("OBJ: 立方体 (質感 2 つ・法線なし) を読み、シーンの
     CHECK(f.materials[1].metallic == doctest::Approx(1.0f));
     CHECK(f.materials[1].roughness == doctest::Approx(0.2f));
     CHECK(f.materials[1].emission.x == doctest::Approx(0.5f));
-    CHECK(f.materials[1].base_color_texture == "textures/metal.png");
+    CHECK(f.materials[1].texture(TextureKind::BaseColor).file.path == "textures/metal.png");
     CHECK(f.parts.size() == 2);
     CHECK(f.bounds.min.x == doctest::Approx(-1.0f));
     CHECK(f.bounds.max.z == doctest::Approx(1.0f));

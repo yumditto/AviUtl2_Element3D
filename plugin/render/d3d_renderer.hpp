@@ -127,7 +127,11 @@ struct MaterialTextures {
     float opacity = 1.0f;
     float alpha_cutoff = 0.5f;
     UvProjection projection = UvProjection::Uv;
-    std::array<std::vector<std::wstring>, kTextureKindCount> files;
+    struct File {
+        std::vector<std::wstring> paths;  // 探す順
+        int image = -1;                   // 0 以上なら、モデルに埋め込まれた画像の番号 (M1-9)
+    };
+    std::array<File, kTextureKindCount> files;
 };
 
 struct DrawItem {

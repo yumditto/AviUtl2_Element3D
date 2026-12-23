@@ -395,6 +395,28 @@ struct Material {
     内蔵と違い、質感の値にするときは画像も全部入れ替える (画像もプリセットの一部なので)。
     そのため `drop_material`・`assign_material_to_objects` はプリセットの番号の代わりに、作る質感の値を受け取る形にした。
 
+### 4.14 M1-9 で決めたこと (12/23、読み込みの質感)
+
+- PR を 3 本に分ける: 1 本目 = glTF の画像 (埋め込みを含む)・UV の変換・透明の扱い、2 本目 = OBJ の画像と PBR 拡張、
+  3 本目 = glTF の KHR 拡張の値 (透過・屈折率・厚み・スペキュラーなど) と両面を質感の項目へ。
+- **画像の持ち方**: `ModelMaterial::textures` はファイルに書いてある名前 (モデルのフォルダからの相対) か、埋め込みの画像の番号。
+  シーンの質感にするとき (`model_file_material`) に、モデルのファイルと同じフォルダのパスに直す (`sibling_asset`。相対と予備の絶対の両方)。
+- **埋め込みの画像** (GLB・.bin の中・データ URI): 画像を別のファイルに書き出さず、`AssetPath::image` (モデルのファイル + 画像の番号) で指す。
+  シーンデータでは `file` の `image`。プロジェクトとモデルを一緒に移せば画像も付いてくる。
+  - 中身は描くときに取り出す (`scene3d/model_image` の `read_gltf_image`)。JSON と画像の範囲だけを読むので、大きなモデルで
+    何枚あっても形のデータは読み直さない。取り出し (Linux): 1 枚 0.1 ms 前後 (DamagedHelmet・ToyCar。画素に直す時間は別)。
+  - 番号なので、モデルを書き出し直して画像の順が変わったら「質感を読み直し」で直す。
+- **値**: 基本色・金属感・粗さは画像に掛ける数のまま入れる (前は画像を描けなかったので、金属 0・発光なしにして逃がしていた)。
+  法線の強さ・AO の強さ・透明の扱い (不透明 / 切り抜き / 半透明) としきい値・不透明度も読む。不透明なら不透明度は 100% にする (glTF はαを使わない)。
+  古い拡張 (specularGlossiness) の光沢の画像は、αを反転した粗さの画像にする (スペキュラーの色は読まない)。
+- **KHR_texture_transform**: glTF は左上、スロットは画像の中心のまわりに回すので、同じ座標になるずらしに直す。回転の向きは Khronos の Sample Renderer と同じ。
+- **UV の組**: 頂点の UV は 1 組だけなので、基本色 (無ければ最初に見つかった画像) の組を読む。違う組の画像 (AO だけ 2 組目など) は外して知らせる (仮定)。
+  UV の無いメッシュが同じ質感を使っていても、ほかのメッシュの UV を残すようにした (前は全部捨てていた)。
+- 読めないもの (知らせる): KTX2 (Basis Universal)、横と縦で違う貼り方 (横に合わせる)。WebP は Windows に読む部品があれば読める。
+- **前から有るシーンは変わらない** (質感の値はシーンに書いてあるため)。画像を付けるには「質感を読み直し」を押す。
+- 質感の「種類」を「ファイルの値」に戻すと、画像も投影も戻る。
+- 見た目のテスト `model_textures` (35 番)。
+
 ---
 
 ## 5. 描画の設計
@@ -544,7 +566,7 @@ struct Material {
 | M1-6 | **透過・屈折の整理**: Transmission・IOR・Refraction・Dispersion・Thickness・See Through を項目として編集でき、プリセットの値と同じに描ける。4.10 | `materials_glass` |
 | M1-7 | **割り当て**: モデルのメッシュ / 質感スロットに一覧の質感、複数に一括、スロットの追加・削除・解除 | — |
 | M1-8 | **プリセット**: 内蔵 (Gold・Silver・Chrome・Copper・Aluminum・Glass・Plastic・Rubber・Ceramic・Wood・Concrete・Emissive・Hologram ＋今のピンクゴールド・クリスタル・ダイヤ・カラーメタル) とユーザーの保存・読み込み | `materials_presets` |
-| M1-9 | **読み込みの質感**: glTF の全テクスチャ・埋め込み画像・KHR (texture_transform・transmission・ior・emissive_strength・specular・dispersion・volume)・alpha mode、OBJ の map_* と PBR 拡張 (Pr Pm Ke map_Bump norm …)。読み込み時に作る・読み直し・差し替え | `models` 更新 |
+| M1-9 | **読み込みの質感** (4.14): glTF の全テクスチャ・埋め込み画像・KHR (texture_transform・transmission・ior・emissive_strength・specular・dispersion・volume)・alpha mode、OBJ の map_* と PBR 拡張 (Pr Pm Ke map_Bump norm …)。読み込み時に作る・読み直し・差し替え | `model_textures` ほか |
 | M1-10 | **全オブジェクトへの適用の総点検**: 文字 (ダイアログ)・図形・押し出し・パス・回転体・スイープ・モデル・くり抜き・合体のすべてで 割り当て・描画・保存/読み込み・Undo・キー・変形・影。文字の効果と質感の関係の整理 | 全シーン ＋ `materials_all` |
 | M1-11 | **Height**: 視差 (POM) | `materials_height` |
 

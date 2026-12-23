@@ -11,7 +11,8 @@
 //   36 個目まで (それより後は 36 個目の面。くり抜き・合体に入れたときは塊が 1 つになるので、37 個目以降は 36 個目で描く)。
 // - SVG は塗り・線を色ごとの平らな形にし、文字と同じ部品で押し出す (奥行き・ベベル)。後から描く図形が上に来るよう、
 //   重なった所は前に描いた図形から切り取る (同じ奥行きの面が重なってちらつかないように)。
-// - テクスチャ (画像) はまだ描かない。glTF・OBJ の画像の名前と UV は読んで持っておく (後の段で使う)。
+// - 画像 (テクスチャ) は質感のスロットに入れる (M1-9)。glTF に埋め込まれた画像は、モデルのファイル + 画像の番号で指す
+//   (AssetPath::image。中身は描くときに model_image.hpp で取り出す)。
 #include <array>
 #include <cstdint>
 #include <list>
@@ -48,9 +49,17 @@ struct ModelMaterial {
     float metallic = 0.0f;
     float roughness = 0.5f;
     Vec3 emission{0.0f, 0.0f, 0.0f};  // リニア
-    float opacity = 1.0f;             // 読むだけ (まだ使わない)
+    float opacity = 1.0f;             // alpha_mode が不透明なら使わない
+    AlphaMode alpha_mode = AlphaMode::Opaque;
+    float alpha_cutoff = 0.5f;
+    float normal_scale = 1.0f;
+    float occlusion = 1.0f;
     bool double_sided = false;        // 裏からも見える (glTF の doubleSided)
-    std::string base_color_texture;   // 色の画像 (ファイル名、埋め込みなら "(埋め込み)")。まだ描かない
+    // 画像 (M1-9)。file.path はモデルのフォルダからの相対 (ファイルに書いてあるとおり)。
+    // 埋め込みなら file.path は空で、file.image が画像の番号
+    std::array<TextureSlot, kTextureKindCount> textures{};
+    TextureSlot& texture(TextureKind k) { return textures[static_cast<std::size_t>(k)]; }
+    const TextureSlot& texture(TextureKind k) const { return textures[static_cast<std::size_t>(k)]; }
 };
 
 // 部品の中で、同じメッシュの三角形が続く範囲の始まり (次の範囲の始まりか部品の終わりまで。M1-7)
@@ -173,7 +182,8 @@ std::string add_model(Scene& scene, const AssetPath& file, const ModelFile& mode
 // ファイルの質感を読み直す: 番号ごとに今の質感の値をファイルの値に戻し、足りなければ作り、余った質感は外す
 // (外した質感は消さず一覧の「未使用」に残す。M1-1)。ファイルを選び直したときにも使う
 void reload_model_materials(Scene& scene, Object& object, const ModelFile& model);
-// ファイルの質感 1 つをシーンの質感にした値 (id・名前は呼ぶ側)
-Material material_from_model(const ModelMaterial& m);
+// ファイルの i 番目の質感をシーンの質感にした値 (id・名前は呼ぶ側)。file はモデルのファイル (画像の場所の元。M1-9)。
+// UV の無い部品だけが使う質感は三面投影 (M1-4)。i が範囲外なら既定の質感
+Material model_file_material(const ModelFile& model, std::size_t i, const AssetPath& file);
 
 }  // namespace scene3d

@@ -128,6 +128,23 @@ AssetPath make_asset_path(std::string_view absolute, std::string_view project_fi
     return a;
 }
 
+AssetPath sibling_asset(const AssetPath& file, std::string_view name) {
+    AssetPath a;
+    if (name.empty()) return a;
+    if (is_absolute_path(name)) {
+        a.path = a.absolute = normalize_path(name);
+        return a;
+    }
+    const auto beside = [&](const std::string& p) {
+        const std::string dir = parent_directory(p);
+        return normalize_path(dir.empty() ? std::string(name) : dir + "\\" + std::string(name));
+    };
+    if (!file.path.empty()) a.path = beside(file.path);
+    if (!file.absolute.empty()) a.absolute = beside(file.absolute);
+    if (a.path.empty()) a.path = a.absolute;
+    return a;
+}
+
 std::vector<std::string> asset_candidates(const AssetPath& asset, std::string_view project_file) {
     if (text3d::is_builtin_image_path(asset.path)) return {asset.path};  // 内蔵の画像 (ファイルではない)
     std::vector<std::string> out;
@@ -149,11 +166,22 @@ std::vector<std::string> asset_candidates(const AssetPath& asset, std::string_vi
     return out;
 }
 
+namespace {
+std::string image_suffix(const AssetPath& asset) {
+    return asset.image >= 0 ? " (画像 " + std::to_string(asset.image + 1) + ")" : std::string();
+}
+}  // namespace
+
+std::string asset_shown_path(const AssetPath& asset) {
+    if (text3d::is_builtin_image_path(asset.path)) return asset_file_name(asset);
+    return (asset.path.empty() ? asset.absolute : asset.path) + image_suffix(asset);
+}
+
 std::string asset_file_name(const AssetPath& asset) {
     if (const auto image = text3d::find_builtin_image(asset.path)) return std::string(text3d::builtin_image_label(*image));
     const std::string& p = asset.path.empty() ? asset.absolute : asset.path;
     const std::size_t pos = p.find_last_of("\\/");
-    return pos == std::string::npos ? p : p.substr(pos + 1);
+    return (pos == std::string::npos ? p : p.substr(pos + 1)) + image_suffix(asset);
 }
 
 }  // namespace scene3d
