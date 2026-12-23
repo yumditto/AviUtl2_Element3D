@@ -214,11 +214,12 @@ struct Editor {
     bool wheel_lens = false;   // ホイール: false = カメラ位置 (近づく・離れる) / true = レンズ (画角)。Ctrl で逆
     bool lens_keep_size = true;  // 画角を変えても注視点の面の大きさを保つ (レンズ。視点を前後に動かす)
     bool view_menu_object = false;  // 視点の右クリックのメニュー: オブジェクトの上で開いた (M2-2。一覧の行と同じメニュー)
-    bool view_host_camera = false;  // 視点を本体のカメラにする (本体のカメラ制御と連携しているとき)
+    bool view_host_camera = false;  // 本体のカメラで見る (本体のカメラ制御と連携しているとき)
     // 視点のカメラ (M2-1)。エディットカメラ = 作業用の視点 (このセッションの間だけ。シーンに保存せず、元に戻すの外)。
-    // view_render なら描画カメラ (一覧のカメラで本体に出すもの) で見る (マウスで動かすと描画カメラの値が変わる)
+    // view_render なら描画カメラ (一覧のカメラで本体に出すもの) で見る (マウスで動かすと描画カメラの値が変わる)。
+    // 開いたときは描画カメラ (12/22 ゆむさん)。本体のカメラ制御と連携している間は、オフでも描画カメラで見る
     Camera edit_cam;
-    bool view_render = false;
+    bool view_render = true;
     std::chrono::steady_clock::time_point last_live{};
     bool interacting = false;
 
@@ -552,11 +553,15 @@ void refresh_look() {
     g.view_dirty = true;
 }
 
-// 描くシーン: シーン (文字以外) + ダイアログの文字。まだ本体が描いていなければ文字なし
-bool showing_host_camera() { return g.view_host_camera && g.has_host_time && g.host_time.host_camera.valid; }
+// 本体のカメラ制御と連携している (本体が最後に描いたとき、本体のカメラで描いた)
+bool host_camera_linked() { return g.has_host_time && g.host_time.host_camera.valid; }
 
-// 視点を描画カメラで見ている (本体のカメラで見ているときも。本体のカメラは描画カメラを置き換えるため)
-bool viewing_render_camera() { return g.view_render || showing_host_camera(); }
+// 「本体のカメラで見る」がオンで、視点を本体のカメラに固定している
+bool showing_host_camera() { return g.view_host_camera && host_camera_linked(); }
+
+// 視点を描画カメラで見ている (本体のカメラで見ているときも。本体のカメラは描画カメラを置き換えるため)。
+// 本体のカメラ制御と連携している間は、エディットカメラでは見られない (12/22 ゆむさん)。連携が切れたら前の選択に戻る
+bool viewing_render_camera() { return g.view_render || host_camera_linked(); }
 
 // 視点で見るカメラ (ワールドの値)。scene: 描くなら g.shown、編集なら g.eval。
 // 描画カメラで見ていてカメラが 1 台も無ければ、本体と同じ正面 1000 の既定のカメラ
@@ -581,6 +586,7 @@ TextLook look_at_editor_time() {
     return look;
 }
 
+// 描くシーン: シーン (文字以外) + ダイアログの文字。まだ本体が描いていなければ文字なし
 void update_shown() {
     const Scene at = evaluate(g.scene, g.time, host_controls());
     if (g.has_look) {
@@ -930,7 +936,7 @@ void open_document(OBJECT_HANDLE object, const std::string& data) {
     g.loaded_data = data;
     g.text_pivot_host = text_slot_pivot(g.scene);
     reset_edit_camera();
-    g.view_render = false;
+    g.view_render = active_camera_object(g.scene) != nullptr;  // カメラが 1 台も無ければ、動かせるエディットカメラから
     sync_text_enabled();
     select_first();
     g.has_look = false;
@@ -2903,7 +2909,7 @@ void draw_host_camera_section() {
     }
     ui::begin_disabled(!h.host_camera.valid);
     if (option("本体のカメラで見る",
-               h.host_camera.valid ? "視点を本体のカーソルの時間のカメラにします。その間はマウスでカメラを動かせません"
+               h.host_camera.valid ? "視点を本体のカーソルの時間のカメラにします。その間はマウスでカメラを動かせません。オフの間は描画カメラで見ます"
                                    : "本体のカメラ制御と連携していないため使えません",
                &g.view_host_camera)) {
         g.view_dirty = true;
@@ -2951,15 +2957,21 @@ void set_render_camera(const std::string& id) {
     track(true);
 }
 
+const char* const kEditCameraLinked = "本体のカメラ制御と連携している間は使えません";
+
 // 一覧の「視点」: 視点のカメラ (エディットカメラ・描画カメラ)、本体のカメラ制御、マウスの操作 (M2-1)
 void draw_camera_inspector() {
     static const Camera kDef;
     const bool render_view = viewing_render_camera();
+    const bool linked = host_camera_linked();
     ui::note(showing_host_camera() ? "視点: 本体のカメラ (「本体のカメラ制御」で切り替えます)"
+             : linked              ? "視点: 描画カメラ (本体には本体のカメラで出ます)"
              : render_view         ? "視点: 描画カメラ (視点の右クリックのメニューで切り替えます)"
                                    : "視点: エディットカメラ (視点の右クリックのメニューで切り替えます)");
     if (ui::section("エディットカメラ")) {
-        ui::note("作業用の視点です。シーンには保存せず、本体にも出ません (本体には描画カメラで出ます)");
+        ui::note(linked ? kEditCameraLinked
+                        : "作業用の視点です。シーンには保存せず、本体にも出ません (本体には描画カメラで出ます)");
+        ui::begin_disabled(linked);
         Camera& c = g.edit_cam;
         edit_cam_vec3("位置", "エディットカメラの場所", &c.position, {1.0f, 0.0f, 0.0f, "%.1f"}, kDef.position);
         edit_cam_vec3("注視点", "エディットカメラが見ている点。カメラはいつもここを向きます", &c.target,
@@ -2978,6 +2990,7 @@ void draw_camera_inspector() {
             g.view_dirty = true;
         }
         if (ui::button("描画カメラに合わせる", "エディットカメラを描画カメラと同じ場所・向き・画角にします")) reset_edit_camera();
+        ui::end_disabled();
         if (ui::button("カメラを追加", kCameraAddHelp)) add_camera_later();
     }
     if (ui::section("描画カメラ")) {
@@ -7341,15 +7354,16 @@ void draw_view_tools() {
 // 視点の右クリックのメニュー (一覧の行・何も無い所と同じ中身。M2-2)
 // 視点のカメラの切り替え (視点の右クリックのメニューだけに置く。M2-1)
 void view_camera_items() {
-    const bool host = showing_host_camera();
+    const bool host = showing_host_camera(), linked = host_camera_linked();
     const bool has_cam = active_camera_object(g.eval) != nullptr;
     constexpr const char* kHost = "本体のカメラで見ています (「視点」の「本体のカメラ制御」で外せます)";
-    if (ui::command_check("エディットカメラ", !g.view_render && !host,
-                          host ? kHost : "作業用の視点で見ます (マウスで動かしてもシーンは変わりません)", !host)) {
+    if (ui::command_check("エディットカメラ", !viewing_render_camera(),
+                          linked ? kEditCameraLinked : "作業用の視点で見ます (マウスで動かしてもシーンは変わりません)",
+                          !linked)) {
         g.view_render = false;
         g.view_dirty = true;
     }
-    if (ui::command_check("描画カメラ", g.view_render && !host,
+    if (ui::command_check("描画カメラ", viewing_render_camera() && !host,
                           host       ? kHost
                           : has_cam ? "本体に出すカメラで見ます (マウスで動かすと描画カメラが動きます)"
                                     : "カメラがありません (オブジェクトを追加 → カメラ)",
@@ -7404,21 +7418,22 @@ void handle_view_mouse(ImVec2 size) {
     if (showing_host_camera()) {
         // 本体のカメラで見ている間は、エディタのカメラを動かさない
         if (ImGui::IsItemHovered() && ((ImGui::IsMouseDragging(ImGuiMouseButton_Right) && ImGui::IsItemActive()) || io.MouseWheel != 0.0f)) {
-            g.status = L"本体のカメラで見ています (カメラを動かすには「視点を本体のカメラにする」を外してください)";
+            g.status = L"本体のカメラで見ています (カメラを動かすには「本体のカメラで見る」をオフにしてください)";
         }
         return;
     }
     // 描画カメラで見ているときは、描画カメラ (一覧のカメラ) を動かす (キーがあれば今の時間のキーへ)
-    Object* render_cam = g.view_render ? active_camera_object(g.eval) : nullptr;
-    if (g.view_render) {
+    Object* render_cam = viewing_render_camera() ? active_camera_object(g.eval) : nullptr;
+    if (viewing_render_camera()) {
         const bool moving = ImGui::IsItemHovered() &&
                             ((ImGui::IsItemActive() && (ImGui::IsMouseDragging(ImGuiMouseButton_Right) ||
                                                         ImGui::IsMouseDragging(ImGuiMouseButton_Middle))) ||
                              io.MouseWheel != 0.0f);
         if (!render_cam || is_locked(g.eval, *render_cam)) {
             if (moving) {
-                g.status = render_cam ? L"描画カメラがロック中なので動かせません"
-                                      : L"描画カメラがありません (右クリックのメニューでエディットカメラに戻すか、カメラを追加してください)";
+                g.status = render_cam             ? L"描画カメラがロック中なので動かせません"
+                           : host_camera_linked() ? L"描画カメラがありません (カメラを追加してください)"
+                                                  : L"描画カメラがありません (右クリックのメニューでエディットカメラに切り替えるか、カメラを追加してください)";
             }
             return;
         }
