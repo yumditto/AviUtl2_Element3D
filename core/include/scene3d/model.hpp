@@ -101,6 +101,8 @@ struct ModelFile {
     ModelFormat format = ModelFormat::Unknown;
     std::string error;               // 空なら読めた
     std::vector<std::string> notes;  // 読まなかったもの・気を付けること (エディタに出す)
+    std::string path;                // 読んだ場所 (OBJ。MTL・画像の名前はこのフォルダから)
+    std::vector<std::string> mtl;    // 読んだ MTL の名前 (OBJ。M1-9)
     std::vector<ModelMaterial> materials;
     std::vector<ModelPart> parts;    // glTF・OBJ
     // メッシュの名前 (重なりなし。M1-7): glTF はメッシュを持つノード、OBJ は o (無ければ g)。SVG は空
@@ -182,6 +184,9 @@ std::string add_model(Scene& scene, const AssetPath& file, const ModelFile& mode
 // ファイルの質感を読み直す: 番号ごとに今の質感の値をファイルの値に戻し、足りなければ作り、余った質感は外す
 // (外した質感は消さず一覧の「未使用」に残す。M1-1)。ファイルを選び直したときにも使う
 void reload_model_materials(Scene& scene, Object& object, const ModelFile& model);
+// ファイルの質感の今の値。OBJ は MTL だけを読み直す (書き直した MTL を、形を読み直さずに使えるように。M1-9)。
+// 数と順は ModelFile::materials と同じ (名前で合わせる。MTL から消えた質感は前の値のまま、増えた質感は入れない)
+std::vector<ModelMaterial> current_model_materials(const ModelFile& model);
 // ファイルの i 番目の質感をシーンの質感にした値 (id・名前は呼ぶ側)。file はモデルのファイル (画像の場所の元。M1-9)。
 // UV の無い部品だけが使う質感は三面投影 (M1-4)。i が範囲外なら既定の質感
 Material model_file_material(const ModelFile& model, std::size_t i, const AssetPath& file);

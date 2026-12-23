@@ -21,6 +21,8 @@ namespace scene3d {
 
 namespace {
 
+using detail::add_note;
+
 // cgltf のファイルの読み込み口: UTF-8 のパスで読む (cgltf の既定は fopen なので日本語のパスを開けない)
 cgltf_result read_callback(const cgltf_memory_options*, const cgltf_file_options*, const char* path, cgltf_size* size,
                            void** data) {
@@ -50,10 +52,6 @@ const char* result_message(cgltf_result r) {
     }
 }
 
-void add_note(ModelFile& file, std::string note) {
-    if (std::find(file.notes.begin(), file.notes.end(), note) == file.notes.end()) file.notes.push_back(std::move(note));
-}
-
 // 画像のある質感が使う UV の組 (TEXCOORD_n の n)。頂点の UV は 1 組だけなので、基本色 (無ければ最初に見つかった画像) の組にする
 int texcoord_of(const cgltf_texture_view& v) {
     return v.has_transform && v.transform.has_texcoord ? v.transform.texcoord : v.texcoord;
@@ -65,22 +63,6 @@ TextureWrap wrap_of(cgltf_wrap_mode m) {
         case cgltf_wrap_mode_mirrored_repeat: return TextureWrap::Mirror;
         default: return TextureWrap::Repeat;
     }
-}
-
-// KHR_texture_transform → スロットの拡大率・回転・ずらし。
-// glTF は 画像 = 回転 × (拡大 × uv) + ずらし (左上が中心、uv を反時計回り = 画像を時計回り)、スロットは画像の中心のまわり
-// (texture_map.hpp) なので、同じ行列になるずらしに直す
-void set_transform(TextureSlot& slot, const cgltf_texture_transform& t) {
-    slot.scale_x = t.scale[0];
-    slot.scale_y = t.scale[1];
-    slot.rotation = t.rotation * 180.0f / 3.14159265358979f;
-    const text3d::UvMatrix m = text3d::texture_uv_matrix({{slot.scale_x, slot.scale_y}, {0.0f, 0.0f}, slot.rotation});
-    slot.offset_x = m.u2 - t.offset[0];
-    slot.offset_y = m.v2 - t.offset[1];
-    // 繰り返しなら 1 枚分ずらしても同じ (ずらしの値を小さく)
-    if (slot.wrap != TextureWrap::Repeat) return;
-    slot.offset_x -= std::round(slot.offset_x);
-    slot.offset_y -= std::round(slot.offset_y);
 }
 
 struct MaterialReader {
@@ -117,7 +99,10 @@ struct MaterialReader {
             slot.wrap = wrap_of(s->wrap_s);
             if (s->wrap_s != s->wrap_t) add_note(file, "横と縦で違う貼り方の画像は、横の貼り方で描きます");
         }
-        if (view.has_transform) set_transform(slot, view.transform);
+        if (view.has_transform) {
+            const cgltf_texture_transform& t = view.transform;
+            detail::set_slot_transform(slot, {t.scale[0], t.scale[1]}, t.rotation * 180.0f / 3.14159265358979f, {t.offset[0], t.offset[1]});
+        }
         out.texture(kind) = std::move(slot);
         return &out.texture(kind);
     }

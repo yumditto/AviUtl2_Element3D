@@ -87,6 +87,7 @@ add_library(scene3d_core STATIC
   src/scene3d/model.cpp
   src/scene3d/model_gltf.cpp
   src/scene3d/model_image.cpp
+  src/scene3d/model_mtl.cpp
   src/scene3d/model_obj.cpp
   src/scene3d/model_svg.cpp
   src/scene3d/scene.cpp

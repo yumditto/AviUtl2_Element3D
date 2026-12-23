@@ -417,6 +417,38 @@ struct Material {
 - 質感の「種類」を「ファイルの値」に戻すと、画像も投影も戻る。
 - 見た目のテスト `model_textures` (35 番)。
 
+### 4.15 M1-9 で決めたこと (2 本目: OBJ の画像と PBR 拡張)
+
+- MTL を読む所は `model_mtl.cpp` に分けた。画像の指定 → スロット:
+
+  | MTL | スロット |
+  |---|---|
+  | map_Kd | 基本色 |
+  | map_Ke・map_emissive | 発光 |
+  | map_Pr / map_Pm | 粗さ / 金属感。両方に同じ画像を指していれば「金属感・粗さ」(粗さ = G・金属感 = B)、名前が ORM・ARM なら AO も |
+  | map_ORM / map_RMA | まとめ画像 (AO・粗さ・金属感 / 粗さ・金属感・AO の順) |
+  | map_Ns | 粗さ (反転)。Blender の書き出しは粗さをそのまま書くので反転しない。名前で分かればそちら |
+  | norm・map_Kn | 法線 (-bm = 法線の強さ) |
+  | map_Bump・bump | 法線マップなら法線。白黒の高さなら使わずに知らせる (M1-11) |
+  | map_d・map_Tr | 不透明度 (切り抜き)。map_Kd と同じ画像なら、そのαを使う |
+  | map_AO | AO |
+  | map_Ks・refl・disp・decal など | 使わない (知らせる) |
+
+- **値**: 画像があるとき、灰色の Kd と Pr・Pm は使わず画像どおりにする (書き出す側の既定の値が残っているだけのことが多く、掛けると暗くなる。
+  Blender も画像があれば値を使わない)。色の付いた Kd・0 でない Ke は掛ける。画像が無ければ値のまま、粗さは Pr、無ければ Ns から (前と同じ)。
+- **不透明度**: d < 1 は半透明 (d が無ければ 1 - Tr)。d = 0 は見えなくなるので、不透明で読んで知らせる (仮定)。
+- **map_Bump の見分け**: 名前 (normal・nor・nrm・_n … なら法線、bump・height・disp … なら高さ) → 書き出した道具 (Blender はいつも法線) →
+  どちらでも分からなければ高さとみなす (高さを法線として描くと面全体が傾いて見えるため。知らせに「法線に入れてください」と出す)。
+- **指定**: -s (拡大)・-o (ずらし)・-clamp・-imfchan・-bm を使う。-s・-o は左下が原点なので、同じ座標になるスロットの値に直す
+  (Blender・three.js と同じ向き: 画像 = uv × s + o)。-mm・-blendu・-cc・-boost・-texres・-t・-type は読み飛ばす。名前は空白・引用符があってもよい。
+- **画像の場所**: .mtl のフォルダから。無ければ OBJ のフォルダ・`textures`・`../textures` を同じ名前で探す (ほかの PC の絶対パスのまま
+  配布されているもの、source と textures に分けて配布されているもの)。絶対パスでも、モデルの近くに同じ名前があればそちらを使う。
+- **MTL の場所**: mtllib のとおり → 同じ名前をモデルのフォルダから → OBJ と同じ名前の .mtl (mtllib が無くても usemtl があれば。Blender と同じ)。
+- **質感を読み直し**: OBJ は MTL だけを読み直す (`current_model_materials`)。形の作り置きは OBJ の更新時刻で見ているので、
+  前は MTL だけ書き直しても入らなかった。
+- 屈折率 (Ni)・透過 (Tf・illum) は 3 本目で glTF の値と一緒に入れる。
+- 見た目のテスト `model_mtl` (36 番)。
+
 ---
 
 ## 5. 描画の設計
@@ -566,7 +598,7 @@ struct Material {
 | M1-6 | **透過・屈折の整理**: Transmission・IOR・Refraction・Dispersion・Thickness・See Through を項目として編集でき、プリセットの値と同じに描ける。4.10 | `materials_glass` |
 | M1-7 | **割り当て**: モデルのメッシュ / 質感スロットに一覧の質感、複数に一括、スロットの追加・削除・解除 | — |
 | M1-8 | **プリセット**: 内蔵 (Gold・Silver・Chrome・Copper・Aluminum・Glass・Plastic・Rubber・Ceramic・Wood・Concrete・Emissive・Hologram ＋今のピンクゴールド・クリスタル・ダイヤ・カラーメタル) とユーザーの保存・読み込み | `materials_presets` |
-| M1-9 | **読み込みの質感** (4.14): glTF の全テクスチャ・埋め込み画像・KHR (texture_transform・transmission・ior・emissive_strength・specular・dispersion・volume)・alpha mode、OBJ の map_* と PBR 拡張 (Pr Pm Ke map_Bump norm …)。読み込み時に作る・読み直し・差し替え | `model_textures` ほか |
+| M1-9 | **読み込みの質感** (4.14・4.15): glTF の全テクスチャ・埋め込み画像・KHR (texture_transform・transmission・ior・emissive_strength・specular・dispersion・volume)・alpha mode、OBJ の map_* と PBR 拡張 (Pr Pm Ke map_Bump norm …)。読み込み時に作る・読み直し・差し替え | `model_textures` `model_mtl` ほか |
 | M1-10 | **全オブジェクトへの適用の総点検**: 文字 (ダイアログ)・図形・押し出し・パス・回転体・スイープ・モデル・くり抜き・合体のすべてで 割り当て・描画・保存/読み込み・Undo・キー・変形・影。文字の効果と質感の関係の整理 | 全シーン ＋ `materials_all` |
 | M1-11 | **Height**: 視差 (POM) | `materials_height` |
 

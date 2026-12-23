@@ -1,13 +1,12 @@
-// OBJ (+ MTL) を読む (S4-7)。v / vt / vn / f / usemtl / mtllib と、メッシュの区切りの o・g を使い、s は読み飛ばす。
+// OBJ を読む (S4-7)。v / vt / vn / f / usemtl / mtllib と、メッシュの区切りの o・g を使い、s は読み飛ばす (MTL は model_mtl.cpp)。
 // 多角形の面は扇形に三角形にする (凸の面を前提)。法線が無い面は、向きの差が 30 度以下の隣の面となめらかにつなぐ
 #include <algorithm>
 #include <array>
 #include <charconv>
-#include <cmath>
 #include <cstring>
-#include <optional>
 #include <unordered_map>
 
+#include "line_scan.hpp"
 #include "model_internal.hpp"
 #include "text3d/parallel.hpp"
 
@@ -15,119 +14,17 @@ namespace scene3d {
 
 namespace {
 
+using detail::add_note;
+using detail::next_word;
+using detail::parse_float;
+
 constexpr float kObjSmoothDeg = 30.0f;
-
-std::string_view trim(std::string_view s) {
-    while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r')) s.remove_prefix(1);
-    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) s.remove_suffix(1);
-    return s;
-}
-
-// 空白で区切った次の語 (s を進める)
-std::string_view next_word(std::string_view& s) {
-    s = trim(s);
-    std::size_t end = 0;
-    while (end < s.size() && s[end] != ' ' && s[end] != '\t') ++end;
-    const std::string_view w = s.substr(0, end);
-    s.remove_prefix(end);
-    return w;
-}
-
-bool parse_float(std::string_view w, float& out) {
-    if (w.empty()) return false;
-    if (w.front() == '+') w.remove_prefix(1);
-    const auto r = std::from_chars(w.data(), w.data() + w.size(), out);
-    return r.ec == std::errc{} && std::isfinite(out);
-}
 
 bool parse_int(std::string_view w, long& out) {
     if (w.empty()) return false;
     if (w.front() == '+') w.remove_prefix(1);
     const auto r = std::from_chars(w.data(), w.data() + w.size(), out);
     return r.ec == std::errc{};
-}
-
-// 行ごとに呼ぶ (改行は \n・\r\n・\r)
-template <class F>
-void each_line(std::string_view text, F&& f) {
-    while (!text.empty()) {
-        std::size_t end = text.find_first_of("\r\n");
-        const std::string_view line = text.substr(0, end);
-        f(line);
-        if (end == std::string_view::npos) break;
-        if (text[end] == '\r' && end + 1 < text.size() && text[end + 1] == '\n') ++end;
-        text.remove_prefix(end + 1);
-    }
-}
-
-// 行の残り (名前。空白を含むことがある)
-std::string rest_name(std::string_view s) { return std::string(trim(s)); }
-
-void parse_mtl(std::string_view text, ModelFile& file, std::unordered_map<std::string, std::uint32_t>& by_name) {
-    ModelMaterial* cur = nullptr;
-    bool has_pr = false, has_ns = false;
-    float ns = 0.0f;
-    const auto finish = [&] {
-        if (cur && !has_pr && has_ns) cur->roughness = std::clamp(1.0f - std::sqrt(std::clamp(ns / 1000.0f, 0.0f, 1.0f)), 0.0f, 1.0f);
-    };
-    each_line(text, [&](std::string_view line) {
-        std::string_view s = line;
-        const std::string_view key = next_word(s);
-        if (key == "newmtl") {
-            finish();
-            const std::string name = rest_name(s);
-            const auto it = by_name.find(name);
-            if (it != by_name.end()) {
-                cur = &file.materials[it->second];
-            } else {
-                by_name[name] = static_cast<std::uint32_t>(file.materials.size());
-                file.materials.push_back({});
-                cur = &file.materials.back();
-                cur->name = name;
-            }
-            has_pr = has_ns = false;
-            return;
-        }
-        if (!cur) return;
-        const auto read3 = [&](Vec3& v) {
-            float x = 0, y = 0, z = 0;
-            const bool ok = parse_float(next_word(s), x);
-            if (!ok) return;
-            std::string_view save = s;
-            if (!parse_float(next_word(s), y)) {
-                s = save;
-                y = z = x;  // 1 つだけなら灰色
-            } else {
-                parse_float(next_word(s), z);
-            }
-            v = {x, y, z};
-        };
-        float f = 0.0f;
-        if (key == "Kd") {
-            read3(cur->base_color);
-        } else if (key == "Ke") {
-            read3(cur->emission);
-        } else if (key == "Ns") {
-            has_ns = parse_float(next_word(s), ns);
-        } else if (key == "Pr") {
-            if (parse_float(next_word(s), f)) {
-                cur->roughness = std::clamp(f, 0.0f, 1.0f);
-                has_pr = true;
-            }
-        } else if (key == "Pm") {
-            if (parse_float(next_word(s), f)) cur->metallic = std::clamp(f, 0.0f, 1.0f);
-        } else if (key == "d") {
-            if (parse_float(next_word(s), f)) cur->opacity = std::clamp(f, 0.0f, 1.0f);
-        } else if (key == "Tr") {
-            if (parse_float(next_word(s), f)) cur->opacity = std::clamp(1.0f - f, 0.0f, 1.0f);
-        } else if (key == "map_Kd") {
-            // 最後の語がファイル名 (前に -o などの指定が付くことがある)
-            std::string_view last;
-            for (std::string_view w = next_word(s); !w.empty(); w = next_word(s)) last = w;
-            cur->texture(TextureKind::BaseColor).file.path = std::string(last);
-        }
-    });
-    finish();
 }
 
 // 面の角 (v / vt / vn の番号) → 部品の頂点の番号。開番地法の表 (大きなファイルで std::unordered_map より速い)
@@ -187,10 +84,6 @@ struct PartBuild {
     bool missing_normals = false;
     bool has_uv = false;  // vt を使う角がある
 };
-
-void add_note(ModelFile& file, std::string note) {
-    if (std::find(file.notes.begin(), file.notes.end(), note) == file.notes.end()) file.notes.push_back(std::move(note));
-}
 
 // 面の角の番号。0 以上 = ファイル全体での番号 (0 始まり)、-1 = 無い。
 // 負の番号 (後ろから数える) は、読んだ塊の中での番号に kRelative を足して覚え、塊をつなぐときに前の塊の数を足す
@@ -288,7 +181,7 @@ void parse_chunk(std::string_view text, ObjChunk& c) {
                      : key == "mtllib" ? ObjChunk::EventKind::MtlLib
                      : key == "o"      ? ObjChunk::EventKind::Object
                                        : ObjChunk::EventKind::Group;
-            e.whole = rest_name(s);
+            e.whole = std::string(detail::trim(s));  // 名前は空白を含むことがある
             if (e.kind == ObjChunk::EventKind::MtlLib) {
                 for (std::string_view w = next_word(s); !w.empty(); w = next_word(s)) e.words.emplace_back(w);
             }
@@ -322,6 +215,8 @@ std::vector<std::string_view> split_chunks(std::string_view text) {
 ModelFile parse_obj(std::string_view text, const std::string& path) {
     ModelFile file;
     file.format = ModelFormat::Obj;
+    file.path = path;
+    text = detail::skip_bom(text);
     // 1) 塊ごとに別々のスレッドで読む (数を読むのが一番重い)
     const std::vector<std::string_view> pieces = split_chunks(text);
     std::vector<ObjChunk> chunks(pieces.size());
@@ -389,6 +284,12 @@ ModelFile parse_obj(std::string_view text, const std::string& path) {
         }
         return static_cast<std::uint32_t>(mesh);
     };
+    // 見つけた MTL (file.mtl) のうち、まだ読んでいないものを読む
+    std::size_t mtl_read = 0;
+    const auto read_new_mtl = [&] {
+        for (; mtl_read < file.mtl.size(); ++mtl_read) detail::read_mtl(path, file.mtl[mtl_read], file.materials, by_name, &file);
+    };
+    bool has_mtllib = false, has_usemtl = false;
     const auto apply_event = [&](const ObjChunk::Event& e) {
         if (e.kind == ObjChunk::EventKind::Object || e.kind == ObjChunk::EventKind::Group) {
             if (e.kind == mesh_event) {
@@ -399,16 +300,12 @@ ModelFile parse_obj(std::string_view text, const std::string& path) {
         }
         if (e.kind == ObjChunk::EventKind::UseMtl) {
             current = material_of(e.whole);
+            has_usemtl = true;
             return;
         }
-        // 名前に空白があることがあるので、行の残り全体をまず試し、無ければ語ごとに試す
-        std::optional<std::string> data = detail::read_file(detail::join_path(path, e.whole));
-        for (std::size_t w = 0; w < e.words.size() && !data; ++w) data = detail::read_file(detail::join_path(path, e.words[w]));
-        if (data) {
-            parse_mtl(*data, file, by_name);
-        } else {
-            add_note(file, "質感のファイル (" + e.whole + ") が見つかりません。灰色で読みます");
-        }
+        has_mtllib = true;
+        if (detail::find_mtl(path, e.whole, e.words, file.mtl)) return read_new_mtl();
+        add_note(file, "質感のファイル (" + e.whole + ") が見つかりません。灰色で読みます");
     };
     const std::size_t counts[3] = {vs.size(), ts.size(), ns.size()};
     // 頂点 (v) ごとに最初に使った角を覚える。ほとんどのファイルは v ごとに vt・vn が 1 通りなので、表を引かずに済む
@@ -488,6 +385,8 @@ ModelFile parse_obj(std::string_view text, const std::string& path) {
         }
     }
     chunks.clear();
+    // 質感の名前 (usemtl) があるのに mtllib が無ければ、OBJ と同じ名前の .mtl を使う (Blender と同じ)
+    if (has_usemtl && !has_mtllib && detail::find_mtl(path, {}, {}, file.mtl)) read_new_mtl();
     if (lines) add_note(file, "線・点は読みません");
     if (bad_index) add_note(file, "範囲外の頂点を指す面がありました (その面は読みません)");
     for (PartBuild& pb : parts) {
