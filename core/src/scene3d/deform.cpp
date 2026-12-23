@@ -7,6 +7,7 @@
 #include <unordered_map>
 
 #include "scene3d/shadow.hpp"
+#include "text3d/parallel.hpp"
 
 namespace scene3d {
 
@@ -22,7 +23,36 @@ Vec3 axis_vector(int a) { return a == 0 ? Vec3{1, 0, 0} : (a == 1 ? Vec3{0, 1, 0
 
 bool finite_all(const Deformer& d) {
     return std::isfinite(d.amount) && std::isfinite(d.direction) && std::isfinite(d.base) && std::isfinite(d.wavelength) &&
-           std::isfinite(d.phase);
+           std::isfinite(d.phase) && std::isfinite(d.axes.x) && std::isfinite(d.axes.y) && std::isfinite(d.axes.z) &&
+           std::isfinite(d.offset.x) && std::isfinite(d.offset.y) && std::isfinite(d.offset.z);
+}
+
+// ノイズの DeformOp ↔ text3d の値 (置き場所は DeformOp の説明)
+bool is_noise(const DeformOp& op) { return op.type == static_cast<int>(DeformType::Noise); }
+text3d::NoiseField noise_field(const DeformOp& op) {
+    text3d::NoiseField f;
+    f.kind = op.base > 0.5f ? text3d::NoiseKind::Ridged : text3d::NoiseKind::Smooth;
+    f.frequency = op.freq;
+    f.offset = op.u;
+    f.detail = static_cast<int>(op.hi);
+    f.phase = op.phase;
+    return f;
+}
+// 一番細かい段の模様の大きさ (px)
+float finest_noise(float size, int detail) { return std::ldexp(size, 1 - std::clamp(detail, 1, text3d::kMaxNoiseDetail)); }
+
+// fn(0) 〜 fn(count - 1) を、まとまりごとに並べて行う (頂点ごとの計算。少なければ 1 スレッドで)
+template <class Fn>
+void each_block(std::size_t count, Fn&& fn) {
+    constexpr std::size_t kBlock = 4096;
+    if (count <= kBlock) {
+        for (std::size_t i = 0; i < count; ++i) fn(i);
+        return;
+    }
+    text3d::parallel_for((count + kBlock - 1) / kBlock, [&](std::size_t b) {
+        const std::size_t end = std::min(count, (b + 1) * kBlock);
+        for (std::size_t i = b * kBlock; i < end; ++i) fn(i);
+    });
 }
 
 int round_up_pow2(int n) {
@@ -57,6 +87,11 @@ Deformer make_deformer(DeformType type) {
         d.base = 0.0f;
         d.wavelength = 200.0f;
         break;
+    case DeformType::Noise:
+        d.amount = 20.0f;
+        d.base = 0.0f;
+        d.wavelength = 150.0f;
+        break;
     }
     return d;
 }
@@ -86,6 +121,7 @@ const char* deform_type_label(DeformType type) {
     case DeformType::Twist: return "ねじり";
     case DeformType::Taper: return "先細り";
     case DeformType::Wave: return "波打ち";
+    case DeformType::Noise: return "ノイズ";
     }
     return "";
 }
@@ -96,6 +132,7 @@ const char* deform_type_name(DeformType type) {
     case DeformType::Twist: return "twist";
     case DeformType::Taper: return "taper";
     case DeformType::Wave: return "wave";
+    case DeformType::Noise: return "noise";
     }
     return "bend";
 }
@@ -112,7 +149,7 @@ bool deform_type_from_name(std::string_view name, DeformType& out) {
 }
 
 //---------------------------------------------------------------------
-//	式 (scene.hlsl / shadow.hlsl の deform_point と同じ)
+//	式 (deform.hlsl の apply_deform と同じ)
 //---------------------------------------------------------------------
 void deform_frame(DeformAxis axis, Vec3& u0, Vec3& v0) {
     switch (axis) {
@@ -160,54 +197,73 @@ std::vector<DeformOp> resolve_deforms(std::span<const Deformer> list, const Boun
             op.freq = 2.0f * kPi / std::max(d.wavelength, 1.0f);
             op.phase = text3d::degrees_to_radians(d.phase);
             break;
+        case DeformType::Noise: {
+            op.axis = d.axes * (d.amount / 100.0f);
+            op.freq = 1.0f / std::max(d.wavelength, 1.0f);
+            op.u = d.offset * op.freq;
+            op.v = {};
+            op.lo = 0.0f;
+            op.hi = static_cast<float>(std::clamp(d.detail, 1, text3d::kMaxNoiseDetail));
+            op.base = d.noise == text3d::NoiseKind::Ridged ? 1.0f : 0.0f;
+            op.phase = text3d::degrees_to_radians(std::fmod(d.phase, 360.0f));
+            break;
+        }
         }
         ops.push_back(op);
     }
     return ops;
 }
 
-Vec3 deform_point(std::span<const DeformOp> ops, Vec3 p) {
-    for (const DeformOp& op : ops) {
-        const Vec3 q = p - op.center;
-        const float t = dot(q, op.axis);
-        switch (static_cast<DeformType>(op.type)) {
-        case DeformType::Bend: {
-            const float w = dot(q, op.u);
-            const float d = t - op.base;
-            const float dc = std::clamp(d, op.lo - op.base, op.hi - op.base);
-            const float th = op.amount * dc / op.length;
-            const float sn = std::sin(th), cs = std::cos(th);
-            // sin(θ)/θ と (1 - cos θ)/θ (θ が小さいときは級数。曲げ 0 度付近でも半径 L/θ を使わない)
-            float s = 1.0f, vv = 0.5f * th;
-            if (std::abs(th) > 1e-4f) {
-                s = sn / th;
-                vv = (1.0f - cs) / th;
-            }
-            const float e = d - dc;  // 範囲の外: 端の向きにまっすぐ
-            const float along = op.base + dc * s - w * sn + e * cs;
-            const float w2 = dc * vv + w * cs + e * sn;
-            p = p + op.axis * (along - t) + op.u * (w2 - w);
-            break;
+Vec3 apply_deform(const DeformOp& op, Vec3 p) {
+    const Vec3 q = p - op.center;
+    const float t = dot(q, op.axis);
+    switch (static_cast<DeformType>(op.type)) {
+    case DeformType::Bend: {
+        const float w = dot(q, op.u);
+        const float d = t - op.base;
+        const float dc = std::clamp(d, op.lo - op.base, op.hi - op.base);
+        const float th = op.amount * dc / op.length;
+        const float sn = std::sin(th), cs = std::cos(th);
+        // sin(θ)/θ と (1 - cos θ)/θ (θ が小さいときは級数。曲げ 0 度付近でも半径 L/θ を使わない)
+        float s = 1.0f, vv = 0.5f * th;
+        if (std::abs(th) > 1e-4f) {
+            s = sn / th;
+            vv = (1.0f - cs) / th;
         }
-        case DeformType::Twist: {
-            const float th = op.amount * (t - op.base) / op.length;
-            const float sn = std::sin(th), cs = std::cos(th);
-            const float pu = dot(q, op.u), pv = dot(q, op.v);
-            p = p + op.u * (pu * cs - pv * sn - pu) + op.v * (pu * sn + pv * cs - pv);
-            break;
-        }
-        case DeformType::Taper: {
-            const float s = std::max(1.0f - op.amount * std::abs(t - op.base) / op.length, 0.0f);
-            const float pu = dot(q, op.u), pv = dot(q, op.v);
-            p = p + (op.u * pu + op.v * pv) * (s - 1.0f);
-            break;
-        }
-        case DeformType::Wave: {
-            p = p + op.u * (op.amount * std::sin(op.freq * (t - op.base) + op.phase));
-            break;
-        }
-        }
+        const float e = d - dc;  // 範囲の外: 端の向きにまっすぐ
+        const float along = op.base + dc * s - w * sn + e * cs;
+        const float w2 = dc * vv + w * cs + e * sn;
+        p = p + op.axis * (along - t) + op.u * (w2 - w);
+        break;
     }
+    case DeformType::Twist: {
+        const float th = op.amount * (t - op.base) / op.length;
+        const float sn = std::sin(th), cs = std::cos(th);
+        const float pu = dot(q, op.u), pv = dot(q, op.v);
+        p = p + op.u * (pu * cs - pv * sn - pu) + op.v * (pu * sn + pv * cs - pv);
+        break;
+    }
+    case DeformType::Taper: {
+        const float s = std::max(1.0f - op.amount * std::abs(t - op.base) / op.length, 0.0f);
+        const float pu = dot(q, op.u), pv = dot(q, op.v);
+        p = p + (op.u * pu + op.v * pv) * (s - 1.0f);
+        break;
+    }
+    case DeformType::Wave: {
+        p = p + op.u * (op.amount * std::sin(op.freq * (t - op.base) + op.phase));
+        break;
+    }
+    case DeformType::Noise: {
+        const Vec3 n = text3d::vector_noise(noise_field(op), p);
+        p = p + Vec3{op.axis.x * n.x, op.axis.y * n.y, op.axis.z * n.z};
+        break;
+    }
+    }
+    return p;
+}
+
+Vec3 deform_point(std::span<const DeformOp> ops, Vec3 p) {
+    for (const DeformOp& op : ops) p = apply_deform(op, p);
     return p;
 }
 
@@ -225,9 +281,13 @@ Vec3 deform_normal(std::span<const DeformOp> ops, Vec3 p, Vec3 n, float eps) {
     return c * (1.0f / len);
 }
 
-float deform_epsilon(const Bounds& rest) {
+float deform_epsilon(std::span<const DeformOp> ops, const Bounds& rest) {
     const Vec3 s = rest.max - rest.min;
-    return std::max(std::max(s.x, std::max(s.y, s.z)) * 1e-3f, 1e-3f);
+    float eps = std::max(s.x, std::max(s.y, s.z)) * 1e-3f;
+    for (const DeformOp& op : ops) {
+        if (is_noise(op)) eps = std::min(eps, finest_noise(1.0f / op.freq, static_cast<int>(op.hi)) / 32.0f);
+    }
+    return std::max(eps, 1e-3f);
 }
 
 Bounds deformed_bounds(std::span<const DeformOp> ops, const Bounds& box) {
@@ -237,7 +297,11 @@ Bounds deformed_bounds(std::span<const DeformOp> ops, const Bounds& box) {
                {std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(),
                 std::numeric_limits<float>::lowest()}};
     const auto add = [&](Vec3 p) {
-        const Vec3 q = deform_point(ops, p);
+        // ノイズは値の上限の分を後で足す (面の上の点を全部計算すると重く、格子の間の山も拾えない)
+        Vec3 q = p;
+        for (const DeformOp& op : ops) {
+            if (!is_noise(op)) q = apply_deform(op, q);
+        }
         out.min = {std::min(out.min.x, q.x), std::min(out.min.y, q.y), std::min(out.min.z, q.z)};
         out.max = {std::max(out.max.x, q.x), std::max(out.max.y, q.y), std::max(out.max.z, q.z)};
     };
@@ -261,6 +325,10 @@ Bounds deformed_bounds(std::span<const DeformOp> ops, const Bounds& box) {
     float pad = 0.0f;
     for (const DeformOp& op : ops) {
         if (op.type == static_cast<int>(DeformType::Wave)) pad += std::abs(op.amount);
+        if (is_noise(op)) {
+            pad += std::max(std::abs(op.axis.x), std::max(std::abs(op.axis.y), std::abs(op.axis.z))) *
+                   text3d::noise_limit(noise_field(op));
+        }
     }
     const Vec3 s = out.max - out.min;
     pad += std::max(s.x, std::max(s.y, s.z)) * 0.02f;
@@ -280,6 +348,11 @@ Vec3 DrawDeform::point(Vec3 p) const {
     if (ops.empty()) return p;
     if (!in_group) return deform_point(ops, p);
     return transformed(from, deform_point(ops, transformed(to, p)));
+}
+
+void DrawDeform::move(text3d::TriangleList& list) const {
+    if (ops.empty()) return;
+    each_block(list.size(), [&](std::size_t i) { list[i].pos = point(list[i].pos); });
 }
 
 Bounds DrawDeform::box(const Bounds& shape_box) const {
@@ -303,6 +376,14 @@ SlicePlan slice_plan(std::span<const Deformer> list, const Bounds& rest, bool dr
         if (used >= kMaxDeformers) break;
         if (!d.enabled || !finite_all(d)) continue;
         ++used;
+        if (d.type == DeformType::Noise) {
+            // 一番細かい模様を 3.5 (粗い形は 1.75) 以上に割る長さ。√2 の累乗に丸める
+            const float edge = finest_noise(std::max(d.wavelength, 1.0f), d.detail) / (draft ? 1.75f : 3.5f);
+            const float rounded = std::exp2(std::floor(std::log2(edge) * 2.0f) / 2.0f);
+            plan.max_edge = plan.max_edge > 0.0f ? std::min(plan.max_edge, rounded) : rounded;
+            plan.max_triangles = draft ? kDraftNoiseTriangles : kNoiseTriangles;
+            continue;
+        }
         const int a = std::clamp(static_cast<int>(d.axis), 0, 2);
         const float len = axis_of(rest.max, a) - axis_of(rest.min, a);
         if (!(len > 1e-3f)) continue;
@@ -320,9 +401,13 @@ SlicePlan slice_plan(std::span<const Deformer> list, const Bounds& rest, bool dr
 }
 
 void append_slice_key(std::string& key, const SlicePlan& plan) {
-    char buf[64];
+    char buf[96];
     std::snprintf(buf, sizeof(buf), "|cut:%d,%d,%d", plan.count[0], plan.count[1], plan.count[2]);
     key += buf;
+    if (plan.max_edge > 0.0f) {
+        std::snprintf(buf, sizeof(buf), ",e%g,%d", static_cast<double>(plan.max_edge), plan.max_triangles);
+        key += buf;
+    }
 }
 
 namespace {
@@ -500,6 +585,179 @@ void slice_indexed(TriangleList& verts, std::vector<std::uint32_t>& indices, con
     indices = std::move(out);
 }
 
+// 辺の真ん中の点。隣の三角形からどちら向きに呼んでも同じ位置になる
+MeshVertex middle_vertex(const MeshVertex& a, const MeshVertex& b) {
+    MeshVertex v = lerp_vertex(a, b, 0.5f);
+    v.pos = (a.pos + b.pos) * 0.5f;
+    return v;
+}
+
+// 長い辺のある三角形を、辺が limit より短くなるまで割る。
+// 辺は長さだけで決まる 2 の累乗個に等分する (真ん中で割ることの繰り返しなので、どちらの三角形から割っても同じ点になる) ので、
+// 隣の三角形と割れ方がそろい、すき間ができない。細長い三角形は長い向きにだけ並べて割る (三角形の数を増やさない)
+class EdgeSplitter {
+public:
+    // verts: 点を足していく並び。出来た三角形は out へ (点の番号 3 つずつ)
+    EdgeSplitter(TriangleList& verts, std::vector<std::uint32_t>& out, float limit) : verts_(verts), out_(out), limit_(limit) {}
+
+    int pieces(Vec3 a, Vec3 b) const {
+        const float r = text3d::length(a - b) / limit_;
+        int n = 1;
+        while (static_cast<float>(n) < r && n < 4096) n *= 2;
+        return n;
+    }
+    // a から b へ n 等分した点の番号を points[0..n] に入れる。両端は a・b
+    void divide(std::uint32_t a, std::uint32_t b, int n, std::uint32_t* points) {
+        points[0] = a;
+        points[n] = b;
+        for (int step = n; step > 1; step /= 2) {
+            for (int i = 0; i < n; i += step) points[i + step / 2] = middle(points[i], points[i + step]);
+        }
+    }
+    // 三角形の 3 辺 (それぞれ始めの角から次の角へ、divide で割った点の並び) を渡す
+    void fill(const std::uint32_t* ab, int n_ab, const std::uint32_t* bc, int n_bc, const std::uint32_t* ca, int n_ca) {
+        const Side sides[3] = {{ab, 1, n_ab}, {bc, 1, n_bc}, {ca, 1, n_ca}};
+        fill(sides);
+    }
+
+private:
+    // 辺の点の並び。i 番目 = p[i * step]
+    struct Side {
+        const std::uint32_t* p = nullptr;
+        int step = 1;
+        int n = 1;
+        std::uint32_t operator[](int i) const { return p[i * step]; }
+        Side reversed() const { return {p + n * step, -step, n}; }
+        Side half(int k) const { return {p + k * (n / 2) * step, step, n / 2}; }
+    };
+    std::uint32_t middle(std::uint32_t a, std::uint32_t b) {
+        const MeshVertex v = middle_vertex(verts_[a], verts_[b]);
+        verts_.push_back(v);
+        return static_cast<std::uint32_t>(verts_.size() - 1);
+    }
+    void emit(std::uint32_t a, std::uint32_t b, std::uint32_t c) { out_.insert(out_.end(), {a, b, c}); }
+    float length_of(const Side& s) const { return text3d::length(verts_[s[0]].pos - verts_[s[s.n]].pos); }
+
+    void fill(const Side (&s)[3]) {
+        const int most = std::max(s[0].n, std::max(s[1].n, s[2].n));
+        if (most == 1) {
+            emit(s[0][0], s[1][0], s[2][0]);
+            return;
+        }
+        const int longest = (s[0].n == most ? 1 : 0) + (s[1].n == most ? 1 : 0) + (s[2].n == most ? 1 : 0);
+        if (longest == 1) {
+            // 1 本だけ細かい辺: 真ん中と向かいの角を結んで 2 つに分ける
+            const int e = s[0].n == most ? 0 : (s[1].n == most ? 1 : 2);
+            const Side &split = s[e], &next = s[(e + 1) % 3], &last = s[(e + 2) % 3];
+            const std::uint32_t mid = split[most / 2], corner = last[0];
+            const int n = pieces(verts_[mid].pos, verts_[corner].pos);
+            std::vector<std::uint32_t> cut(static_cast<std::size_t>(n) + 1);
+            divide(mid, corner, n, cut.data());
+            const Side to_corner{cut.data(), 1, n};
+            const Side first[3] = {split.half(0), to_corner, last};
+            const Side second[3] = {split.half(1), next, to_corner.reversed()};
+            fill(first);
+            fill(second);
+            return;
+        }
+        // 同じ細かさの 2 辺の間を、底辺 (残りの辺) と平行な段で割る。底辺 = 一番粗い (同じなら短い) 辺
+        int base = 0;
+        for (int e = 1; e < 3; ++e) {
+            if (s[e].n < s[base].n || (s[e].n == s[base].n && length_of(s[e]) < length_of(s[base]))) base = e;
+        }
+        const Side bottom = s[base], right = s[(base + 1) % 3].reversed(), left = s[(base + 2) % 3];
+        // left: 頂点 → 底辺の始め、right: 頂点 → 底辺の終わり
+        std::vector<std::uint32_t> upper{left[0]}, lower;
+        for (int k = 1; k <= most; ++k) {
+            if (k == most) {
+                lower.resize(static_cast<std::size_t>(bottom.n) + 1);
+                for (int i = 0; i <= bottom.n; ++i) lower[static_cast<std::size_t>(i)] = bottom[i];
+            } else {
+                const int n = pieces(verts_[left[k]].pos, verts_[right[k]].pos);
+                lower.resize(static_cast<std::size_t>(n) + 1);
+                divide(left[k], right[k], n, lower.data());
+            }
+            // 段の間を縫う (端からの割合が小さい方を先に進める)
+            const std::size_t nu = upper.size() - 1, nl = lower.size() - 1;
+            std::size_t u = 0, l = 0;
+            while (u < nu || l < nl) {
+                if (l < nl && (u == nu || (l + 1) * nu <= (u + 1) * nl)) {
+                    emit(upper[u], lower[l], lower[l + 1]);
+                    ++l;
+                } else {
+                    emit(upper[u], lower[l], upper[u + 1]);
+                    ++u;
+                }
+            }
+            std::swap(upper, lower);
+        }
+    }
+
+    TriangleList& verts_;
+    std::vector<std::uint32_t>& out_;
+    float limit_;
+};
+
+void split_edges_list(TriangleList& list, float limit) {
+    TriangleList out;
+    out.reserve(list.size() * 2);
+    TriangleList verts;
+    std::vector<std::uint32_t> tris;
+    EdgeSplitter split(verts, tris, limit);
+    std::vector<std::uint32_t> sides[3];
+    for (std::size_t i = 0; i + 2 < list.size(); i += 3) {
+        const MeshVertex* t = &list[i];
+        const int n[3] = {split.pieces(t[0].pos, t[1].pos), split.pieces(t[1].pos, t[2].pos), split.pieces(t[2].pos, t[0].pos)};
+        if (n[0] == 1 && n[1] == 1 && n[2] == 1) {
+            out.insert(out.end(), t, t + 3);
+            continue;
+        }
+        verts.assign(t, t + 3);
+        tris.clear();
+        for (std::uint32_t k = 0; k < 3; ++k) {
+            sides[k].resize(static_cast<std::size_t>(n[k]) + 1);
+            split.divide(k, (k + 1) % 3, n[k], sides[k].data());
+        }
+        split.fill(sides[0].data(), n[0], sides[1].data(), n[1], sides[2].data(), n[2]);
+        for (const std::uint32_t v : tris) out.push_back(verts[v]);
+    }
+    list = std::move(out);
+}
+
+void split_edges_indexed(TriangleList& verts, std::vector<std::uint32_t>& indices, float limit) {
+    std::vector<std::uint32_t> out;
+    out.reserve(indices.size() * 2);
+    EdgeSplitter split(verts, out, limit);
+    // 辺 (小さい番号, 大きい番号) → 割った点 (小さい番号から大きい番号へ) の、pool での始まり
+    std::unordered_map<std::uint64_t, std::size_t> edges;
+    std::vector<std::uint32_t> pool, sides[3];
+    for (std::size_t i = 0; i + 2 < indices.size(); i += 3) {
+        const std::uint32_t t[3] = {indices[i], indices[i + 1], indices[i + 2]};
+        int n[3];
+        for (std::size_t k = 0; k < 3; ++k) {
+            const std::uint32_t a = t[k], b = t[(k + 1) % 3];
+            n[k] = split.pieces(verts[a].pos, verts[b].pos);
+            const auto count = static_cast<std::size_t>(n[k]) + 1;
+            sides[k].resize(count);
+            if (n[k] == 1) {
+                sides[k][0] = a;
+                sides[k][1] = b;
+                continue;
+            }
+            const std::uint32_t lo = std::min(a, b), hi = std::max(a, b);
+            const auto [it, added] = edges.try_emplace((static_cast<std::uint64_t>(lo) << 32) | hi, pool.size());
+            if (added) {
+                pool.resize(pool.size() + count);
+                split.divide(lo, hi, n[k], pool.data() + it->second);
+            }
+            const std::uint32_t* from = pool.data() + it->second;
+            for (std::size_t m = 0; m < count; ++m) sides[k][m] = a == lo ? from[m] : from[count - 1 - m];
+        }
+        split.fill(sides[0].data(), n[0], sides[1].data(), n[1], sides[2].data(), n[2]);
+    }
+    indices = std::move(out);
+}
+
 void slice_glyph(text3d::ExtrudedGlyph& g, const Planes& pl) {
     if (!g.indices.empty()) {
         slice_indexed(g.walls, g.indices, pl);
@@ -516,6 +774,39 @@ void slice_glyph(text3d::ExtrudedGlyph& g, const Planes& pl) {
 }
 }  // namespace
 
+double mesh_area(const text3d::TextMesh& mesh, const text3d::Mat4* to) {
+    double area = 0.0;
+    const auto add = [&](const MeshVertex& a, const MeshVertex& b, const MeshVertex& c) {
+        Vec3 p = a.pos, q = b.pos, r = c.pos;
+        if (to) {
+            p = transformed(*to, p);
+            q = transformed(*to, q);
+            r = transformed(*to, r);
+        }
+        area += 0.5 * static_cast<double>(text3d::length(cross(q - p, r - p)));
+    };
+    for (const auto* list : {&mesh.glyphs, &mesh.borders}) {
+        for (const text3d::ExtrudedGlyph& g : *list) {
+            if (!g.indices.empty()) {
+                for (std::size_t i = 0; i + 2 < g.indices.size(); i += 3) {
+                    add(g.walls[g.indices[i]], g.walls[g.indices[i + 1]], g.walls[g.indices[i + 2]]);
+                }
+            } else {
+                for (std::size_t i = 0; i + 2 < g.walls.size(); i += 3) add(g.walls[i], g.walls[i + 1], g.walls[i + 2]);
+            }
+            for (std::size_t i = 0; i + 2 < g.caps.size(); i += 3) add(g.caps[i], g.caps[i + 1], g.caps[i + 2]);
+        }
+    }
+    return area;
+}
+
+SlicePlan fit_edge(SlicePlan plan, double area) {
+    if (!(plan.max_edge > 0.0f) || plan.max_triangles <= 0 || !std::isfinite(area)) return plan;
+    // 割り終わった三角形 1 つの広さは、辺の上限の 2 乗のおよそ 0.2 倍
+    plan.max_edge = std::max(plan.max_edge, static_cast<float>(std::sqrt(area / (0.2 * plan.max_triangles))));
+    return plan;
+}
+
 text3d::TextMesh slice_mesh(const text3d::TextMesh& mesh, const SlicePlan& plan) {
     text3d::TextMesh out = mesh;
     if (plan.empty()) return out;
@@ -531,6 +822,15 @@ text3d::TextMesh slice_mesh(const text3d::TextMesh& mesh, const SlicePlan& plan)
         pl.count = n;
         for (auto* list : {&out.glyphs, &out.borders}) {
             for (text3d::ExtrudedGlyph& g : *list) slice_glyph(g, pl);
+        }
+    }
+    if (plan.max_edge > 0.0f) {
+        for (auto* list : {&out.glyphs, &out.borders}) {
+            for (text3d::ExtrudedGlyph& g : *list) {
+                if (g.indices.empty()) split_edges_list(g.walls, plan.max_edge);
+                else split_edges_indexed(g.walls, g.indices, plan.max_edge);
+                split_edges_list(g.caps, plan.max_edge);
+            }
         }
     }
     std::size_t tris = 0;
@@ -564,14 +864,17 @@ text3d::TextMesh deform_mesh(const text3d::TextMesh& mesh, std::span<const Defor
     text3d::TextMesh out = mesh;
     const std::vector<DeformOp> ops = resolve_deforms(list, mesh.bounds);
     if (ops.empty()) return out;
-    const float eps = deform_epsilon(mesh.bounds);
+    const float eps = deform_epsilon(ops, mesh.bounds);
     bool first = true;
     for (auto* glyphs : {&out.glyphs, &out.borders}) {
         for (text3d::ExtrudedGlyph& g : *glyphs) {
             for (auto* tris : {&g.walls, &g.caps}) {
-                for (text3d::MeshVertex& v : *tris) {
+                each_block(tris->size(), [&](std::size_t i) {
+                    text3d::MeshVertex& v = (*tris)[i];
                     v.normal = deform_normal(ops, v.pos, v.normal, eps);
                     v.pos = deform_point(ops, v.pos);
+                });
+                for (const text3d::MeshVertex& v : *tris) {
                     if (first) {
                         out.bounds = {v.pos, v.pos};
                         first = false;

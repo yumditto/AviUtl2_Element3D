@@ -92,6 +92,9 @@ GpuVertices to_gpu_vertices(const TextMesh& mesh, std::vector<std::uint32_t>& in
 // 上と同じに直し、塊に質感の番号がある形 (読み込んだモデル) は質感の範囲 (core の material_ranges。番号があれば番号の位置) も返す。
 // 無ければ ranges は空 (頂点の面の枠で質感を決める)
 GpuVertices to_gpu_vertices(const TextMesh& mesh, std::vector<std::uint32_t>& indices, std::vector<MaterialRange>& ranges);
+// 3 頂点ずつの並び (indices が空) を、全部の値が同じ頂点を 1 つにまとめて番号で引く並びに直す (三角形の順は変えない)。
+// 変形のために細かく切った形 (M2-28) は隣り合う三角形が多く、頂点シェーダの仕事が約 1/4〜1/6 になる
+void share_vertices(GpuVertices& vertices, std::vector<std::uint32_t>& indices);
 
 // シェーダのコンパイルを裏のスレッドで始める (プロセスで 1 回。起動時に呼ぶと最初の描画で待たない)
 void warm_up_shaders();
@@ -115,7 +118,7 @@ GpuVertices quads_to_gpu_vertices(const QuadList& quads);
 enum class StateGuard : int { Swap = 0, Manual = 1 };
 
 // 変形 1 つ (S6-5。core の scene3d::DeformOp と同じ値。plugin/render は scene3d に依存しないので写す)。
-// type: 0 曲げ, 1 ねじり, 2 先細り, 3 波打ち。式は scene.hlsl / shadow.hlsl の deform_point (core の deform_point を写したもの)
+// type: 0 曲げ, 1 ねじり, 2 先細り, 3 波打ち, 4 ノイズ。式は deform.hlsl の apply_deform (core の apply_deform を写したもの)
 inline constexpr int kMaxMeshDeforms = 4;
 struct MeshDeform {
     int type = 0;

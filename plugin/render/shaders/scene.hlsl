@@ -50,16 +50,8 @@ struct Light {
     float cos_inner;   int shadow_first;  float shadow_darkness; float source_radius;
 };
 
-// 変形 (S6-5。core の scene3d::DeformOp)。type: 0 曲げ, 1 ねじり, 2 先細り, 3 波打ち。
-// deform_point は core の scene3d::deform_point (core/src/scene3d/deform.cpp) を写したもの。式を変えるときは両方をそろえる
-// (scene.hlsl と shadow.hlsl の両方にある)
-struct Deform {
-    float3 axis;   uint type;
-    float3 u;      float lo;
-    float3 v;      float hi;
-    float3 center; float base;
-    float length;  float amount; float freq; float phase;
-};
+// 変形 (S6-5。struct Deform と apply_deform)
+#include "deform.hlsl"
 
 cbuffer Scene : register(b0) {
     row_major float4x4 world_view_proj;
@@ -196,45 +188,27 @@ struct VSOut {
 #endif
 };
 
+// 重ねた変形 (core の scene3d::deform_point と同じ)
 float3 deform_point(float3 p) {
-    for (uint k = 0u; k < deform_count; ++k) {
-        Deform d = deforms[k];
-        float3 q = p - d.center;
-        float t = dot(q, d.axis);
-        if (d.type == 0u) {
-            float w = dot(q, d.u);
-            float dd = t - d.base;
-            float dc = clamp(dd, d.lo - d.base, d.hi - d.base);
-            float th = d.amount * dc / d.length;
-            float sn = sin(th), cs = cos(th);
-            float s = 1.0, vv = 0.5 * th;  // sin(θ)/θ と (1 - cos θ)/θ (θ が小さいときは級数)
-            if (abs(th) > 1e-4) { s = sn / th; vv = (1.0 - cs) / th; }
-            float e = dd - dc;  // 範囲の外: 端の向きにまっすぐ
-            float along = d.base + dc * s - w * sn + e * cs;
-            float w2 = dc * vv + w * cs + e * sn;
-            p += d.axis * (along - t) + d.u * (w2 - w);
-        } else if (d.type == 1u) {
-            float th = d.amount * (t - d.base) / d.length;
-            float sn = sin(th), cs = cos(th);
-            float pu = dot(q, d.u), pv = dot(q, d.v);
-            p += d.u * (pu * cs - pv * sn - pu) + d.v * (pu * sn + pv * cs - pv);
-        } else if (d.type == 2u) {
-            float s = max(1.0 - d.amount * abs(t - d.base) / d.length, 0.0);
-            float pu = dot(q, d.u), pv = dot(q, d.v);
-            p += (d.u * pu + d.v * pv) * (s - 1.0);
-        } else {
-            p += d.u * (d.amount * sin(d.freq * (t - d.base) + d.phase));
-        }
-    }
+    for (uint k = 0u; k < deform_count; ++k) p = apply_deform(deforms[k], p);
     return p;
 }
 
-// 変形した法線 (2 つの接線を変形して外積。core の deform_normal と同じ)
-float3 deform_normal(float3 p, float3 n, float3 p0) {
+// 変形した点 p0 と法線 (2 つの接線を変形して外積。core の deform_normal と同じ)。
+// 3 点を繰り返しで計算する (並べて書くと、変形の式が 3 回展開されてコンパイルが 2 倍かかる)
+float3 deform_normal(float3 p, float3 n, out float3 p0) {
     float3 ref = abs(n.x) < 0.9 ? float3(1.0, 0.0, 0.0) : float3(0.0, 1.0, 0.0);
     float3 t1 = normalize(cross(n, ref));
     float3 t2 = cross(n, t1);
-    float3 c = cross(deform_point(p + t1 * deform_eps) - p0, deform_point(p + t2 * deform_eps) - p0);
+    p0 = 0.0;
+    float3 a = 0.0, b = 0.0;
+    [loop] for (uint k = 0u; k < 3u; ++k) {
+        float3 q = deform_point(p + (k == 1u ? t1 * deform_eps : k == 2u ? t2 * deform_eps : 0.0));
+        if (k == 0u) p0 = q;
+        else if (k == 1u) a = q - p0;
+        else b = q - p0;
+    }
+    float3 c = cross(a, b);
     float len = length(c);
     return len > 1e-12 ? c / len : n;
 }
@@ -260,7 +234,6 @@ VSOut vsmain(VSIn i) {
         float3 p = to_deform_space(i.pos), n = i.nrm;
         // 法線は面に垂直なまま移す (行列 A で移した点の法線は、A の逆行列を転置したもので移る)
         if (deform_in_group != 0u) n = deform_from[0].xyz * n.x + deform_from[1].xyz * n.y + deform_from[2].xyz * n.z;
-        pos = deform_point(p);
         nrm = deform_normal(p, normalize(n), pos);
         if (deform_in_group != 0u) nrm = normalize(deform_to[0].xyz * nrm.x + deform_to[1].xyz * nrm.y + deform_to[2].xyz * nrm.z);
         pos = from_deform_space(pos);

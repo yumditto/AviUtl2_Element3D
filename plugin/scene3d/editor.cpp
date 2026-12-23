@@ -4096,7 +4096,14 @@ std::string deform_value_label(DeformType type, const std::string& field) {
     if (field == "amount") {
         if (type == DeformType::Taper) return "強さ";
         if (type == DeformType::Wave) return "振幅";
+        if (type == DeformType::Noise) return "強さ";
         return "角度";
+    }
+    if (type == DeformType::Noise) {
+        if (field == "wavelength") return "大きさ";
+        if (field == "phase") return "変化";
+        if (field == "axes") return "軸ごとの強さ";
+        if (field == "offset") return "ずらし";
     }
     if (field == "direction") return "向き";
     if (field == "base") return "基点";
@@ -5592,6 +5599,7 @@ const char* deform_type_help(DeformType type) {
     case DeformType::Twist: return "軸のまわりにねじります";
     case DeformType::Taper: return "軸に沿って先を細く (太く) します";
     case DeformType::Wave: return "軸に沿って波のようにうねらせます";
+    case DeformType::Noise: return "ノイズの模様に沿って表面をでこぼこにします (岩・溶けた形)";
     }
     return "";
 }
@@ -5658,7 +5666,8 @@ void draw_kerning_section(const Object& shown) {
 }
 
 void draw_deform_section(Object& o) {
-    static const DeformType kTypes[] = {DeformType::Bend, DeformType::Twist, DeformType::Taper, DeformType::Wave};
+    static const DeformType kTypes[] = {DeformType::Bend, DeformType::Twist, DeformType::Taper, DeformType::Wave,
+                                        DeformType::Noise};
     static const char* const kAxes[] = {"X", "Y", "Z"};
     std::vector<Deformer>& list = o.deforms;
     const bool full = static_cast<int>(list.size()) >= kMaxDeformers;
@@ -5679,7 +5688,7 @@ void draw_deform_section(Object& o) {
         ui::end_menu();
     }
     if (list.empty()) {
-        ui::note("まだありません。「変形を追加」で曲げ・ねじり・先細り・波打ちを重ねます。");
+        ui::note("まだありません。「変形を追加」で曲げ・ねじり・先細り・波打ち・ノイズを重ねます。");
         return;
     }
     int remove = -1, move_up = -1;
@@ -5703,7 +5712,9 @@ void draw_deform_section(Object& o) {
         ui::end_disabled();
         ImGui::SameLine();
         if (ui::small_button("削除", "この変形とそのキーを消します")) remove = i;
-        combo_enum("軸", "変形の軸 (形の座標)。この向きに沿って曲げ・ねじり・先細り・波打ちが変わります", &d.axis, kAxes, 3);
+        if (d.type != DeformType::Noise) {
+            combo_enum("軸", "変形の軸 (形の座標)。この向きに沿って曲げ・ねじり・先細り・波打ちが変わります", &d.axis, kAxes, 3);
+        }
         const std::string key = o.id + ".deform." + d.id + ".";
         const ui::Num angle{0.5f, -36000.0f, 36000.0f, "%.1f", "°"};
         switch (d.type) {
@@ -5725,6 +5736,29 @@ void draw_deform_section(Object& o) {
             num_key("位相", "波をずらす角度。キーで動かすと波が流れます", &d.phase, angle, def.phase, key + "phase");
             num_key("向き", deform_direction_help(d.axis), &d.direction, angle, def.direction, key + "direction");
             break;
+        case DeformType::Noise: {
+            static const char* const kKinds[] = {"なめらか", "とがり"};
+            const ui::Num shift{1.0f, -100000.0f, 100000.0f, "%.1f", "px"};
+            combo_enum("種類", "なめらか = 丸い盛り上がりとへこみ、とがり = 尾根のようにとがった山 (手前・上・右の面に出ます。反対側は谷)",
+                       &d.noise, kKinds, 2);
+            num_key("強さ", "表面をずらす量。0 で元の形", &d.amount, {0.5f, -10000.0f, 10000.0f, "%.1f", "px"}, def.amount,
+                    key + "amount");
+            num_key("大きさ", "でこぼこ 1 つの大きさ", &d.wavelength, {1.0f, 1.0f, 100000.0f, "%.1f", "px"}, def.wavelength,
+                    key + "wavelength");
+            int_num("細かさ", "細かいでこぼこを重ねる段の数。増やすと三角形が増えて重くなります", &d.detail, 0.05f, 1,
+                    text3d::kMaxNoiseDetail, "", def.detail);
+            num_key("変化", "でこぼこの形を変える角度。キーで動かすとうごめき、360 でちょうど元に戻ります", &d.phase, angle, def.phase,
+                    key + "phase");
+            vec3_key("ずらし", "でこぼこの模様の位置。キーで動かすと模様が表面を流れます", &d.offset, shift, def.offset,
+                     key + "offset");
+            vec3_key("軸ごとの強さ", "X・Y・Z の向きへずらす割合。前面だけをでこぼこにするときは X と Y を 0 にします", &d.axes,
+                     {0.5f, -1000.0f, 1000.0f, "%.0f", "%"}, def.axes, key + "axes");
+            break;
+        }
+        }
+        if (d.type == DeformType::Noise) {  // 基点は無い
+            ImGui::PopID();
+            continue;
         }
         num_key("基点", d.type == DeformType::Wave ? "波の始まる所 (形の範囲の %。0 = 始め、50 = 中心、100 = 終わり)"
                                                    : "動かない所 (形の範囲の %。0 = 始め、50 = 中心、100 = 終わり)",

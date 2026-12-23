@@ -24,6 +24,7 @@ add_executable(text3d_core_tests
   test_rich_text.cpp
   test_pbr.cpp
   test_surface_shader.cpp
+  test_noise.cpp
   test_refraction.cpp
   test_shine.cpp
   test_supersample.cpp

@@ -390,7 +390,7 @@ std::optional<SurfaceHit> pick_surface(const Scene& scene, const FrameCamera& ca
         const auto deformed = [&](const text3d::TriangleList& list) -> const text3d::TriangleList& {
             if (deform.empty()) return list;
             moved = list;
-            for (text3d::MeshVertex& v : moved) v.pos = deform.point(v.pos);
+            deform.move(moved);
             return moved;
         };
         for (const auto* list : {&mesh->glyphs, &mesh->borders}) {
@@ -429,7 +429,7 @@ int pick_letter(const Scene& scene, const Object& object, const text3d::TextMesh
     const auto deformed = [&](const text3d::TriangleList& list) -> const text3d::TriangleList& {
         if (deform.empty()) return list;
         moved = list;
-        for (text3d::MeshVertex& v : moved) v.pos = deform.point(v.pos);
+        deform.move(moved);
         return moved;
     };
     int hit = -1;

@@ -275,6 +275,8 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
             // つなげた写しを作らずに (大きなモデルで速い)。読み込んだモデルは頂点を共有したまま (番号で描く。S4-8)。
             // 読み込んだモデルは質感ごとの範囲も (M1-2)
             gm.vertices = text3d::win::to_gpu_vertices(*shape->mesh, gm.indices, gm.ranges);
+            // 変形のために切った形は、頂点シェーダの変形の計算を減らすために頂点をまとめる
+            if (!shape->uncut_key.empty()) text3d::win::share_vertices(gm.vertices, gm.indices);
             report.convert_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             ++report.meshes_converted;
         }

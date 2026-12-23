@@ -125,7 +125,7 @@ struct ShadowsConstants {
 };
 static_assert(kMaxShadowSlices == 48, "scene.hlsl の shadow_slices[] の数と合わせる");
 
-// 変形 1 つ (scene.hlsl / shadow.hlsl の Deform)
+// 変形 1 つ (deform.hlsl の Deform)
 struct GpuDeform {
     float axis[3];
     std::uint32_t type;
@@ -413,10 +413,27 @@ std::wstring to_wide(const char* s, size_t n) {
     return w;
 }
 
+// 埋め込んだシェーダの #include "texture_maps.hlsl"・"deform.hlsl"
+class ShaderInclude final : public ID3DInclude {
+public:
+    HRESULT STDMETHODCALLTYPE Open(D3D_INCLUDE_TYPE, LPCSTR name, LPCVOID, LPCVOID* data, UINT* bytes) override {
+        const std::string_view file = name;
+        const std::string* text = file == "texture_maps.hlsl" ? &shaders::k_texture_maps
+                                  : file == "deform.hlsl"     ? &shaders::k_deform
+                                                              : nullptr;
+        if (!text) return E_FAIL;
+        *data = text->data();
+        *bytes = static_cast<UINT>(text->size());
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Close(LPCVOID) override { return S_OK; }
+};
+
 bool compile(const std::string& src, const char* entry, const char* target, ComPtr<ID3DBlob>& out,
-             std::wstring& error, const D3D_SHADER_MACRO* defines = nullptr, ID3DInclude* include = nullptr) {
+             std::wstring& error, const D3D_SHADER_MACRO* defines = nullptr) {
+    ShaderInclude include;
     ComPtr<ID3DBlob> err;
-    const HRESULT hr = D3DCompile(src.data(), src.size(), "text3d_bspike", defines, include, entry, target,
+    const HRESULT hr = D3DCompile(src.data(), src.size(), "text3d_bspike", defines, &include, entry, target,
                                   D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &out, &err);
     if (FAILED(hr)) {
         error = hr_text(L"シェーダのコンパイルに失敗", hr);
@@ -486,26 +503,11 @@ struct TextureBlobs {
     std::wstring error;
 };
 
-// #include "texture_maps.hlsl" を、埋め込んだ文字列から読む
-class ShaderInclude final : public ID3DInclude {
-public:
-    HRESULT STDMETHODCALLTYPE Open(D3D_INCLUDE_TYPE, LPCSTR name, LPCVOID, LPCVOID* data, UINT* bytes) override {
-        if (std::strcmp(name, "texture_maps.hlsl") != 0) return E_FAIL;
-        *data = shaders::k_texture_maps.data();
-        *bytes = static_cast<UINT>(shaders::k_texture_maps.size());
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE Close(LPCVOID) override { return S_OK; }
-};
-
 void compile_textured(TextureBlobs& b) {
     const D3D_SHADER_MACRO defines[] = {{"TEXTURES", "1"}, {nullptr, nullptr}};
-    ShaderInclude include;
-    if (compile(shaders::k_scene, "psmain", "ps_5_0", b.scene_ps, b.error, defines, &include) &&
-        compile(shaders::k_shadow, "vsshadowmask", "vs_5_0", b.shadow_vs, b.error, defines,
-                &include)) {
-        compile(shaders::k_shadow, "psshadowmask", "ps_5_0", b.shadow_ps, b.error, defines,
-                &include);
+    if (compile(shaders::k_scene, "psmain", "ps_5_0", b.scene_ps, b.error, defines) &&
+        compile(shaders::k_shadow, "vsshadowmask", "vs_5_0", b.shadow_vs, b.error, defines)) {
+        compile(shaders::k_shadow, "psshadowmask", "ps_5_0", b.shadow_ps, b.error, defines);
     }
 }
 
@@ -517,8 +519,7 @@ struct StyleBlobs {
 
 void compile_styled(StyleBlobs& b) {
     const D3D_SHADER_MACRO defines[] = {{"TEXTURES", "1"}, {"STYLES", "1"}, {nullptr, nullptr}};
-    ShaderInclude include;
-    compile(shaders::k_scene, "psmain", "ps_5_0", b.scene_ps, b.error, defines, &include);
+    compile(shaders::k_scene, "psmain", "ps_5_0", b.scene_ps, b.error, defines);
 }
 
 std::mutex g_blob_mutex;
@@ -907,6 +908,35 @@ GpuVertices to_gpu_vertices(const TextMesh& mesh, std::vector<std::uint32_t>& in
     for (const MaterialRange& r : ranges) sum = std::max<std::uint64_t>(sum, std::uint64_t{r.first} + r.count);
     if (sum != total) ranges.clear();
     return out;
+}
+
+void share_vertices(GpuVertices& vertices, std::vector<std::uint32_t>& indices) {
+    static_assert(sizeof(GpuVertex) == 17 * sizeof(std::uint32_t), "すき間 (詰め物) があると、値の比較が正しくない");
+    if (!indices.empty() || vertices.empty() || vertices.size() > 0x7fffffffu) return;
+    std::size_t slots = 16;
+    while (slots < vertices.size() * 2) slots *= 2;
+    constexpr std::uint32_t kEmpty = 0xffffffffu;
+    std::vector<std::uint32_t> table(slots, kEmpty);
+    indices.resize(vertices.size());
+    std::uint32_t count = 0;
+    for (std::size_t i = 0; i < vertices.size(); ++i) {
+        std::uint32_t words[17];
+        std::memcpy(words, &vertices[i], sizeof(words));
+        std::uint64_t h = 0;
+        for (const std::uint32_t w : words) h = (h ^ w) * 0x9e3779b97f4a7c15ull;
+        std::size_t at = static_cast<std::size_t>(h >> 20) & (slots - 1);
+        while (table[at] != kEmpty && std::memcmp(&vertices[table[at]], &vertices[i], sizeof(GpuVertex)) != 0) {
+            at = (at + 1) & (slots - 1);
+        }
+        if (table[at] == kEmpty) {
+            table[at] = count;
+            if (count != i) vertices[count] = vertices[i];  // 前から詰める (count は i を超えない)
+            ++count;
+        }
+        indices[i] = table[at];
+    }
+    vertices.resize(count);
+    vertices.shrink_to_fit();
 }
 
 GpuVertices to_gpu_vertices(const AnimatedTextMesh& mesh, std::vector<TranslucentRange>& ranges) {

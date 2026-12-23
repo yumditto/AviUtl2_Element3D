@@ -1,4 +1,4 @@
-// S6-5 変形 (曲げ・ねじり・先細り・波打ち) のテスト
+// S6-5 変形 (曲げ・ねじり・先細り・波打ち・ノイズ) のテスト
 #include <doctest.h>
 
 #include <algorithm>
@@ -80,7 +80,7 @@ TEST_CASE("変形: 曲げ 180 度で中心の線が半円になる") {
     // 奥行き (向きに垂直) は変わらない
     check_vec(deform_point(ops, {200.0f, 0.0f, 15.0f}), {r, -r, 15.0f});
     // 端の上の面の法線は軸の逆向きへ倒れる
-    const float eps = deform_epsilon(kBar);
+    const float eps = deform_epsilon({}, kBar);
     check_vec(deform_normal(ops, {200.0f, -20.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, eps), {-1.0f, 0.0f, 0.0f}, 2e-2f);
     // 範囲の外は端の向きにまっすぐ伸びる (端で上を向いている)
     check_vec(deform_point(ops, {250.0f, 0.0f, 0.0f}), {r, -r - 50.0f, 0.0f});
@@ -397,4 +397,169 @@ TEST_CASE("変形: 当たり判定は変形した形で") {
     const text3d::ScreenPoint after = screen({127.0f, -127.0f, 0.0f});
     CHECK(pick_object(s, cam, 1280.0f, 720.0f, before.x, before.y, mesh_of).empty());
     CHECK(pick_object(s, cam, 1280.0f, 720.0f, after.x, after.y, mesh_of) == id);
+}
+
+TEST_CASE("変形: ノイズ (M2-28) の式と法線") {
+    Deformer d = make_deformer(DeformType::Noise);
+    d.id = "d1";
+    d.amount = 10.0f;
+    d.wavelength = 80.0f;
+    d.detail = 3;
+    const auto ops = resolve_deforms(std::span(&d, 1), kBar);
+    REQUIRE(ops.size() == 1);
+    text3d::NoiseField f;
+    f.frequency = 1.0f / 80.0f;
+    f.detail = 3;
+    const Vec3 p{31.0f, -20.0f, 7.0f};
+    check_vec(deform_point(ops, p), p + text3d::vector_noise(f, p) * 10.0f, 1e-3f);
+    // 軸ごとの強さ: X と Y を 0 にすると Z だけ動く
+    Deformer z = d;
+    z.axes = {0.0f, 0.0f, 50.0f};
+    const Vec3 q = deform_point(resolve_deforms(std::span(&z, 1), kBar), p);
+    CHECK(q.x == p.x);
+    CHECK(q.y == p.y);
+    CHECK(std::abs(q.z - (p.z + text3d::vector_noise(f, p).z * 5.0f)) < 1e-3f);
+    // 変化 360 度で元に戻る
+    Deformer loop = d;
+    loop.phase = 360.0f;
+    check_vec(deform_point(resolve_deforms(std::span(&loop, 1), kBar), p), deform_point(ops, p), 1e-3f);
+    // 法線: 面の上の少し離れた 2 点から作った接平面に垂直
+    const float eps = deform_epsilon(ops, kBar);
+    CHECK(eps <= 80.0f / 4.0f / 32.0f);
+    const Vec3 n = deform_normal(ops, p, {0.0f, -1.0f, 0.0f}, eps);
+    const Vec3 along = deform_point(ops, p + Vec3{0.5f, 0.0f, 0.0f}) - deform_point(ops, p - Vec3{0.5f, 0.0f, 0.0f});
+    CHECK(std::abs(dot(text3d::normalize(along), n)) < 0.05f);
+    CHECK(n.y < -0.3f);
+    // 値が数でなければ掛けない
+    d.offset.x = std::numeric_limits<float>::quiet_NaN();
+    CHECK(resolve_deforms(std::span(&d, 1), kBar).empty());
+}
+
+TEST_CASE("変形: ノイズのために長い辺を割る") {
+    Deformer d = make_deformer(DeformType::Noise);
+    d.wavelength = 100.0f;
+    d.detail = 1;
+    SlicePlan p = slice_plan(std::span(&d, 1), kBar, false);
+    CHECK(p.count == std::array<int, 3>{0, 0, 0});
+    CHECK(p.max_edge == doctest::Approx(22.627417f));  // 100 / 3.5 px 以下の √2 の累乗
+    // 強さ・変化・ずらしでは割り直さない
+    Deformer moved = d;
+    moved.amount = 0.0f;
+    moved.phase = 77.0f;
+    moved.offset = {5.0f, 6.0f, 7.0f};
+    std::string k0, k1, k2;
+    append_slice_key(k0, p);
+    append_slice_key(k1, slice_plan(std::span(&moved, 1), kBar, false));
+    CHECK(k0 == k1);
+    d.detail = 2;
+    append_slice_key(k2, slice_plan(std::span(&d, 1), kBar, false));
+    CHECK(k0 != k2);
+    CHECK(slice_plan(std::span(&d, 1), kBar, false).max_edge == doctest::Approx(11.313708f));
+    CHECK(slice_plan(std::span(&d, 1), kBar, true).max_edge == doctest::Approx(22.627417f));
+    // 数の目安に収める
+    p = slice_plan(std::span(&d, 1), kBar, false);
+    CHECK(fit_edge(p, 1000.0).max_edge == p.max_edge);
+    CHECK(fit_edge(p, 1e8).max_edge > 50.0f);
+
+    // 頂点を共有する形 (球) と、しない形 (箱)
+    for (const BasicShapeKind kind : {BasicShapeKind::Sphere, BasicShapeKind::Box}) {
+        CAPTURE(static_cast<int>(kind));
+        BasicShape shape;
+        shape.kind = kind;
+        shape.size = {300.0f, 300.0f, 300.0f};
+        const text3d::TextMesh mesh = build_basic_shape_mesh(shape);
+        for (const float wavelength : {120.0f, 2.0f}) {
+            d.wavelength = wavelength;
+            const SlicePlan plan = fit_edge(slice_plan(std::span(&d, 1), mesh.bounds, false), mesh_area(mesh));
+            const text3d::TextMesh cut = slice_mesh(mesh, plan);
+            CHECK(cut.triangle_count > mesh.triangle_count);
+            CHECK(cut.triangle_count < static_cast<std::size_t>(kNoiseTriangles * 3 / 2));
+            CHECK(area(cut) == doctest::Approx(area(mesh)).epsilon(1e-3));
+            CHECK(mesh_area(cut) == doctest::Approx(area(mesh)).epsilon(1e-3));
+            // どの辺もおよそ上限より短く、どの辺にも逆向きの相手がある (すき間が無い)
+            const auto key = [](Vec3 v) { return std::array<float, 3>{v.x + 0.0f, v.y + 0.0f, v.z + 0.0f}; };
+            std::map<std::pair<std::array<float, 3>, std::array<float, 3>>, int> edges;
+            float longest = 0.0f;
+            each_triangle(cut, [&](const MeshVertex* t) {
+                for (int i = 0; i < 3; ++i) {
+                    const Vec3 a = t[i].pos, b = t[(i + 1) % 3].pos;
+                    longest = std::max(longest, text3d::length(a - b));
+                    if (wavelength > 100.0f && kind == BasicShapeKind::Box) edges[{key(a), key(b)}] += 1;
+                }
+            });
+            CHECK(longest <= plan.max_edge * 2.0f);  // 分けた点どうしを結ぶ辺は 2 辺の和まで
+            int open = 0;
+            for (const auto& [e, n] : edges) {
+                const auto it = edges.find({e.second, e.first});
+                if (it == edges.end() || it->second != n) ++open;
+            }
+            CHECK(open == 0);
+        }
+    }
+}
+
+TEST_CASE("変形: ノイズの外接直方体") {
+    BasicShape sphere;
+    sphere.kind = BasicShapeKind::Sphere;
+    sphere.size = {300.0f, 300.0f, 300.0f};
+    const text3d::TextMesh mesh = build_basic_shape_mesh(sphere);
+    for (const text3d::NoiseKind kind : {text3d::NoiseKind::Smooth, text3d::NoiseKind::Ridged}) {
+        std::vector<Deformer> list{make_deformer(DeformType::Noise), deformer(DeformType::Twist, DeformAxis::Y, 60.0f, 50.0f)};
+        list[0].id = "d2";
+        list[0].noise = kind;
+        list[0].amount = 40.0f;
+        const auto ops = resolve_deforms(list, mesh.bounds);
+        const text3d::TextMesh cut = slice_mesh(mesh, slice_plan(list, mesh.bounds, false));
+        const Bounds b = deformed_bounds(ops, mesh.bounds);
+        int outside = 0;
+        each_triangle(cut, [&](const MeshVertex* t) {
+            const Vec3 v = deform_point(ops, t[0].pos);
+            if (v.x < b.min.x || v.y < b.min.y || v.z < b.min.z || v.x > b.max.x || v.y > b.max.y || v.z > b.max.z) ++outside;
+        });
+        CHECK(outside == 0);
+        CHECK(b.max.y - b.min.y < 500.0f);
+    }
+}
+
+TEST_CASE("変形: ノイズのシーンデータとキー") {
+    Scene s;
+    const std::string id = add_shape(s, BasicShapeKind::Box);
+    Deformer d = make_deformer(DeformType::Noise);
+    d.id = "d1";
+    d.noise = text3d::NoiseKind::Ridged;
+    d.amount = 33.0f;
+    d.wavelength = 77.0f;
+    d.detail = 4;
+    d.phase = 45.0f;
+    d.axes = {10.0f, 20.0f, 30.0f};
+    d.offset = {1.0f, 2.0f, 3.0f};
+    s.objects.back().deforms.push_back(d);
+    REQUIRE(s.objects.back().id == id);
+    const std::string text = write_scene(s);
+    CHECK(text.find("\"noise\": \"ridged\"") != std::string::npos);
+    CHECK(text.find("\"base\"") == std::string::npos);
+    Scene back;
+    const LoadResult loaded = parse_scene(text, back);
+    REQUIRE(loaded.ok);
+    CHECK(loaded.warnings.empty());
+    const Deformer& r = find_object(back, id)->deforms.at(0);
+    CHECK(r.type == DeformType::Noise);
+    CHECK(r.noise == text3d::NoiseKind::Ridged);
+    CHECK(r.amount == 33.0f);
+    CHECK(r.wavelength == 77.0f);
+    CHECK(r.detail == 4);
+    CHECK(r.phase == 45.0f);
+    check_vec(r.axes, d.axes, 0.0f);
+    check_vec(r.offset, d.offset, 0.0f);
+
+    const std::string key = id + ".deform.d1.";
+    for (const char* name : {"amount", "wavelength", "phase", "axes", "offset"}) CHECK(!read_property(s, key + name).empty());
+    CHECK(read_property(s, key + "axes").size() == 3);
+    CHECK(read_property(s, key + "base").empty());
+    CHECK(read_property(s, key + "direction").empty());
+    const std::vector<float> from{0.0f}, to{360.0f};
+    set_key(s, key + "phase", 0.0, from, 1e-3);
+    set_key(s, key + "phase", 1.0, to, 1e-3);
+    const Scene mid = evaluate(s, 0.5);
+    CHECK(std::abs(find_object(mid, id)->deforms.at(0).phase - 180.0f) < 40.0f);
 }
