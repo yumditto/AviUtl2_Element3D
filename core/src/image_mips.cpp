@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 
 #include "text3d/parallel.hpp"
 #include "text3d/pbr.hpp"
@@ -170,6 +171,22 @@ std::vector<Image> chain(Image base, Halve&& half) {
     return out;
 }
 
+template <typename T>
+ChannelRanges integer_ranges(const std::vector<T>& pixels) {
+    ChannelRanges out{};
+    if (pixels.size() < 4) return out;
+    std::array<T, 4> lo{pixels[0], pixels[1], pixels[2], pixels[3]}, hi = lo;
+    for (std::size_t i = 0; i + 3 < pixels.size(); i += 4) {
+        for (std::size_t c = 0; c < 4; ++c) {
+            lo[c] = std::min(lo[c], pixels[i + c]);
+            hi[c] = std::max(hi[c], pixels[i + c]);
+        }
+    }
+    constexpr float kMax = static_cast<float>(std::numeric_limits<T>::max());
+    for (std::size_t c = 0; c < 4; ++c) out[c] = {static_cast<float>(lo[c]) / kMax, static_cast<float>(hi[c]) / kMax};
+    return out;
+}
+
 }  // namespace
 
 std::vector<Rgba8Image> build_mips(Rgba8Image base, bool color) {
@@ -182,6 +199,25 @@ std::vector<Rgba16Image> build_mips(Rgba16Image base) {
 
 std::vector<EnvImage> build_mips(EnvImage base) {
     return chain(std::move(base), [](const EnvImage& s) { return halve(s); });
+}
+
+ChannelRanges channel_ranges(const Rgba8Image& image) { return integer_ranges(image.pixels); }
+ChannelRanges channel_ranges(const Rgba16Image& image) { return integer_ranges(image.pixels); }
+
+ChannelRanges channel_ranges(const EnvImage& image) {
+    ChannelRanges out{};
+    out[3] = {1.0f, 1.0f};
+    if (image.texels.empty()) return out;
+    Vec3 lo = image.texels.front(), hi = lo;
+    for (const Vec3& t : image.texels) {
+        lo = {std::min(lo.x, t.x), std::min(lo.y, t.y), std::min(lo.z, t.z)};
+        hi = {std::max(hi.x, t.x), std::max(hi.y, t.y), std::max(hi.z, t.z)};
+    }
+    const auto unit = [](float v) { return std::clamp(v, 0.0f, 1.0f); };
+    out[0] = {unit(lo.x), unit(hi.x)};
+    out[1] = {unit(lo.y), unit(hi.y)};
+    out[2] = {unit(lo.z), unit(hi.z)};
+    return out;
 }
 
 }  // namespace text3d

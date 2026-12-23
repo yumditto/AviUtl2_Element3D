@@ -237,6 +237,7 @@ std::string_view texture_key(TextureKind kind) {
         case TextureKind::Occlusion: return "occlusion";
         case TextureKind::Emission: return "emission";
         case TextureKind::Opacity: return "opacity";
+        case TextureKind::Height: return "height";
     }
     return {};
 }
@@ -251,6 +252,7 @@ std::string_view texture_label(TextureKind kind) {
         case TextureKind::Occlusion: return "AO";
         case TextureKind::Emission: return "発光";
         case TextureKind::Opacity: return "不透明度";
+        case TextureKind::Height: return "高さ";
     }
     return {};
 }
@@ -271,7 +273,7 @@ text3d::TextureMaps resolve_texture_maps(const Material& m) {
         if (kind == TextureKind::Normal) {
             map.strength = std::isfinite(m.normal_scale) ? m.normal_scale : 1.0f;
         } else {
-            const float s = kind == TextureKind::Occlusion ? m.occlusion : t.strength;
+            const float s = kind == TextureKind::Occlusion ? m.occlusion : kind == TextureKind::Height ? m.height_scale : t.strength;
             map.strength = std::isfinite(s) ? std::clamp(s, 0.0f, 1.0f) : 1.0f;
         }
         map.channel = std::clamp(t.channel, 0, 3);

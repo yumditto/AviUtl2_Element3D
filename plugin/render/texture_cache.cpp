@@ -31,6 +31,7 @@ enum class PixelKind { Unorm8, Unorm16, Half };  // 8 ビット / 16 ビット (
 struct DecodedTexture {
     std::vector<DecodedLevel> levels;
     PixelKind kind = PixelKind::Unorm8;
+    ChannelRanges ranges{};
     std::size_t bytes = 0;
     std::wstring error;
 };
@@ -69,6 +70,7 @@ DecodedPtr decode(const FileStamp& file, bool color) {
         options.image = file.image;
         ImageData data;
         if (!read_image_file(file.path, options, data, out->error)) return out;
+        if (!color) out->ranges = std::visit([](const auto& image) { return channel_ranges(image); }, data);
         if (auto* rgba = std::get_if<Rgba8Image>(&data)) {
             for (Rgba8Image& m : build_mips(std::move(*rgba), color)) {
                 out->levels.push_back({static_cast<UINT>(m.width), static_cast<UINT>(m.height), std::move(m.pixels)});
@@ -210,6 +212,7 @@ bool upload(ID3D11Device* device, const DecodedTexture& d, bool color, TextureRe
     }
     out.width = td.Width;
     out.height = td.Height;
+    out.ranges = d.ranges;
     make_thumb(device, d, color, out);
     return true;
 }

@@ -92,15 +92,16 @@ std::string_view texture_label(TextureKind kind);
 struct TextureSlot {
     AssetPath file;       // 画像 (プロジェクトファイルからの相対)。空ならなし
     bool enabled = true;  // 有効 (false なら画像を外さずに止める)
-    // 強さ (0 = 効かない、1 = 画像どおり)。法線は Material::normal_scale、AO は Material::occlusion を使うので見ない
+    // 強さ (0 = 効かない、1 = 画像どおり)。法線は Material::normal_scale、AO は Material::occlusion、
+    // 高さは Material::height_scale を使うので見ない
     float strength = 1.0f;
     // UV の拡大率 (2 なら 2 枚ずつ並ぶ)・ずらし (画像 1 枚 = 1、正で右・下へ)・回転 (度、正で時計回り)。TextureTransform と同じ
     float scale_x = 1.0f, scale_y = 1.0f;
     float offset_x = 0.0f, offset_y = 0.0f;
     float rotation = 0.0f;
     TextureWrap wrap = TextureWrap::Repeat;
-    int channel = 0;      // 読むチャンネル (0 R, 1 G, 2 B, 3 A)。金属感・粗さ・AO・不透明度
-    bool invert = false;  // 裏返す。法線 = 緑の向きが DirectX 式、粗さ = 光沢の画像
+    int channel = 0;      // 読むチャンネル (0 R, 1 G, 2 B, 3 A)。金属感・粗さ・AO・不透明度・高さ
+    bool invert = false;  // 裏返す。法線 = 緑の向きが DirectX 式、粗さ = 光沢の画像、高さ = 深さの画像
     bool active() const { return enabled && !file.empty(); }
     bool operator==(const TextureSlot&) const = default;
 };
@@ -120,6 +121,7 @@ struct Material {
     float ior = 1.5f;           // 屈折率
     float occlusion = 1.0f;     // AO の強さ (AO の画像があるとき)
     float normal_scale = 1.0f;  // 法線の強さ (法線マップがあるとき)
+    float height_scale = 0.05f;  // 高さの強さ (高さの画像があるとき): 白と黒の差の深さ。画像 1 枚の大きさに対する割合 (M1-11)
     // 透過・屈折 (今のクリスタルの項目を残す)
     float transmission = 0.0f;  // 透過
     float refraction = 1.0f;    // 屈折の強さ (0 = 曲がらずまっすぐ透ける、1 = 屈折率どおり)
@@ -728,7 +730,7 @@ Object* active_camera_object(Scene& scene);
 text3d::PbrMaterial resolve_material(const Material& m);
 // 質感が使っている画像 (有効でファイルがあるもの) が 1 枚でもあるか
 bool has_textures(const Material& m);
-// 画像ごとの描く値 (M1-5。on = 使っている)。法線の強さは normal_scale、AO の強さは occlusion を写す
+// 画像ごとの描く値 (M1-5。on = 使っている)。法線の強さは normal_scale、AO の強さは occlusion、高さの強さは height_scale を写す
 text3d::TextureMaps resolve_texture_maps(const Material& m);
 // プリセットの全部の値を質感へ写す (id・名前はそのまま、preset = p)。版 4 以前の読み替えとプリセットの適用で使う (material_preset.cpp)。
 // 画像と投影は、ユーザーが選んだものを残す。ただし画像のあるプリセット (木目・コンクリート。M1-8) は使うスロットを内蔵の画像に

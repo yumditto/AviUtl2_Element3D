@@ -4,6 +4,7 @@
 // 小さく写った画像がちらつかないように、縦横を半分ずつにした画像を 1×1 まで作っておく (GPU へは全部まとめて送る)。
 // GPU に作らせず (GenerateMips) core で作るのは、色の画像 (sRGB) をリニアで平均し、透明な画素の色が縁ににじまないようにし、
 // テストできるようにするため。
+#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -36,5 +37,15 @@ std::vector<Rgba8Image> build_mips(Rgba8Image base, bool color);
 std::vector<Rgba16Image> build_mips(Rgba16Image base);
 // HDR の画像 (リニア) の縮小版
 std::vector<EnvImage> build_mips(EnvImage base);
+
+// チャンネル (R・G・B・A) ごとの、画像の中の一番小さい値と一番大きい値 (0〜1 に収める)。高さの画像の面の高さを決める (M1-11)
+struct ValueRange {
+    float lo = 0.0f;
+    float hi = 1.0f;
+};
+using ChannelRanges = std::array<ValueRange, 4>;
+ChannelRanges channel_ranges(const Rgba8Image& image);
+ChannelRanges channel_ranges(const Rgba16Image& image);
+ChannelRanges channel_ranges(const EnvImage& image);  // αは無いので 1
 
 }  // namespace text3d

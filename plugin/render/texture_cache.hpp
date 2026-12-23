@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "image_file.hpp"
+#include "text3d/image_mips.hpp"
 
 namespace text3d::win {
 
@@ -41,6 +42,7 @@ struct TextureResult {
     // エディタのスロットに出す小さな絵 (長い辺 128px まで。色はそのままの 8 ビット) と、元の大きさ
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> thumb;
     UINT width = 0, height = 0;
+    ChannelRanges ranges{};  // チャンネルごとの値の範囲 (データの画像だけ。高さの画像で使う。M1-11)
 };
 struct TextureStats {
     int decoded = 0;       // 今回ファイルから読んだ数

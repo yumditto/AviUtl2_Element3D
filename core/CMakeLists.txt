@@ -36,6 +36,7 @@ add_library(text3d_core STATIC
   src/text_mesh.cpp
   src/uv_projection.cpp
   src/texture_map.cpp
+  src/parallax.cpp
   src/image_mips.cpp
   src/image_decode.cpp
   src/environment_thumbnail.cpp

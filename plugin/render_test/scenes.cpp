@@ -1970,6 +1970,112 @@ TestScene text_materials() {
                 frame_of(s, 0.0, &look));
 }
 
+// 42. 高さの画像 (M1-11)。画像は assets/tex_height.png (レンガ。値は 60〜200 だけ)
+//     上 = 高さの強さ 0 / 5% / 15% / 反転 (目地が出っ張る) の箱。画像は高さだけ (陰影も高さから付く)
+//     下 = 金の球・三面投影のねじった箱・高さと法線と基本色の星 (前面だけ)・切り抜きと高さの箱・3Dテキストの前面
+//     床 = 遠くまで続くレンガ (浅い角度。遠くは縮小版で平らになる)
+TestScene materials_height() {
+    Scene s = make_default_stage(base_settings());
+    const auto mat = [&s](const Object& o) -> Material& {
+        for (Material& m : s.materials) {
+            if (m.id == o.materials.front) return m;
+        }
+        throw std::runtime_error("見た目のテスト: 質感が無い: " + o.materials.front);
+    };
+    const auto height = [](Material& m, float scale, float amount) -> TextureSlot& {
+        TextureSlot& t = m.texture(TextureKind::Height);
+        t.file.path = "tex_height.png";
+        t.scale_x = t.scale_y = scale;
+        m.height_scale = amount;
+        return t;
+    };
+    const auto add = [&](BasicShapeKind kind, Vec3 position, MaterialPreset preset, float size) -> Object& {
+        Object& o = shape(s, kind, position, preset);
+        o.shape.size = {size, size, size};
+        if (kind != BasicShapeKind::Sphere) o.transform.rotation = {-24.0f, 38.0f, 0.0f};
+        return o;
+    };
+    // 上の段
+    for (int i = 0; i < 4; ++i) {
+        Material& m = mat(add(BasicShapeKind::Box, {-480.0f + 320.0f * static_cast<float>(i), -190.0f, 0.0f},
+                              MaterialPreset::WhitePlastic, 190.0f));
+        m.base_color = {0.35f, 0.09f, 0.05f};
+        m.roughness = 0.5f;
+        constexpr float kAmount[4] = {0.0f, 0.05f, 0.15f, 0.1f};
+        height(m, 1.0f, kAmount[i]).invert = i == 3;
+    }
+    // 下の段
+    height(mat(add(BasicShapeKind::Sphere, {-500.0f, 100.0f, 0.0f}, MaterialPreset::Gold, 210.0f)), 1.0f, 0.05f).scale_x = 3.0f;
+    {
+        Object& o = add(BasicShapeKind::Box, {-270.0f, 100.0f, 0.0f}, MaterialPreset::Copper, 170.0f);
+        Deformer d = make_deformer(DeformType::Twist);
+        d.amount = 40.0f;
+        d.id = next_deformer_id(o.deforms);
+        d.axis = DeformAxis::Y;
+        o.deforms.push_back(std::move(d));
+        Material& m = mat(o);
+        m.projection = UvProjection::Box;
+        m.roughness = 0.35f;
+        height(m, 1.0f, 0.08f);
+    }
+    {
+        Object& star = object(s, add_extrude(s, ProfileKind::Star));
+        star.transform.position = {-20.0f, 100.0f, 0.0f};
+        star.transform.rotation = {-24.0f, 38.0f, 0.0f};
+        star.extrude.size = {240.0f, 240.0f, 50.0f};
+        set_slot_material(s, star, kSlotFront, MaterialPreset::WhitePlastic, {1.0f, 1.0f, 1.0f});
+        set_slot_material(s, star, kSlotSide, MaterialPreset::Silver, {1.0f, 1.0f, 1.0f});
+        Material& m = mat(star);
+        height(m, 2.0f, 0.15f);
+        m.texture(TextureKind::BaseColor).file.path = "tex_color.png";
+        TextureSlot& n = m.texture(TextureKind::Normal);
+        n.file.path = "tex_normal.png";
+        n.scale_x = n.scale_y = 2.0f;
+    }
+    {
+        Material& m = mat(add(BasicShapeKind::Box, {240.0f, 100.0f, 0.0f}, MaterialPreset::WhitePlastic, 170.0f));
+        m.alpha_mode = AlphaMode::Mask;
+        m.double_sided = true;
+        m.texture(TextureKind::BaseColor).file.path = "tex_cutout.png";
+        height(m, 1.0f, 0.1f);
+    }
+    // 床
+    {
+        Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 230.0f, 700.0f}, MaterialPreset::WhitePlastic);
+        floor.shape.size = {3600.0f, 2400.0f, 0.0f};
+        floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+        Material& m = mat(floor);
+        m.base_color = {0.09f, 0.09f, 0.1f};
+        m.roughness = 0.6f;
+        TextureSlot& t = height(m, 1.0f, 0.08f);
+        t.scale_x = 12.0f;
+        t.scale_y = 8.0f;
+    }
+    light(s, LightType::Directional, {-500.0f, -700.0f, -500.0f}, {0.0f, 100.0f, 100.0f}).light.intensity = 0.8f;
+    light(s, LightType::Ambient, {0.0f, -400.0f, 0.0f}, {}).light.intensity = 0.2f;
+    set_camera(s, {0.0f, -200.0f, -1150.0f}, {0.0f, 0.0f, 0.0f});
+    // 3Dテキスト: 前面に割り当て
+    add_dialog_text(s);
+    TextLook look = text_look("B");
+    look.text.size = 260.0f;
+    look.text.depth = 50.0f;
+    look.bevel.width = 6.0f;
+    look.bevel.depth = 6.0f;
+    look.face_material = MaterialPreset::Silver;
+    look.transform.position = {490.0f, 100.0f, 0.0f};
+    look.transform.rotation = {-20.0f, 32.0f, 0.0f};
+    Material face = make_named_preset(MaterialPreset::Gold);
+    face.roughness = 0.3f;
+    height(face, 1.5f, 0.1f);
+    const std::string face_id = add_material(s, std::move(face));
+    for (Object& o : s.objects) {
+        if (o.id == kTextObjectId) assign_slot_material(s, o, kSlotFront, face_id);
+    }
+    return make("materials_height",
+                "高さの画像: 強さ 0 / 5% / 15% / 反転、金の球・三面投影とねじり・法線と基本色の星・切り抜き・3Dテキスト、遠くまで続く床",
+                frame_of(s, 0.0, &look));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -2015,6 +2121,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(materials_all(assets_dir));
     v.push_back(letters_cutout_fade());
     v.push_back(text_materials());
+    v.push_back(materials_height());
     return v;
 }
 

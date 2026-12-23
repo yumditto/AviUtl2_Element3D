@@ -3726,7 +3726,7 @@ void property_label_parts(const Scene& s, const std::string& target, std::string
         // 質感 (版 5)
         {"specular", "スペキュラー"}, {"ior", "屈折率"}, {"transmission", "透過"}, {"refraction", "屈折"},
         {"dispersion", "分散"}, {"thickness", "厚み"}, {"see_through", "透けて見える割合"},
-        {"emission_strength", "発光の強さ"}, {"emission_edge", "フレネル"}, {"normal_scale", "法線の強さ"}, {"occlusion", "AO"},
+        {"emission_strength", "発光の強さ"}, {"emission_edge", "フレネル"}, {"normal_scale", "法線の強さ"}, {"height_scale", "高さの強さ"}, {"occlusion", "AO"},
         {"iridescence", "虹色"}, {"film_thickness", "膜の厚さ"}, {"alpha_cutoff", "切り抜きのしきい値"},
     };
     std::string what = name;
@@ -5639,6 +5639,7 @@ constexpr TextureSlotInfo kTextureSlots[] = {
     {TextureKind::Roughness, "粗さの画像 (白 = つや消し)。粗さに掛けます"},
     {TextureKind::MetallicRoughness, "金属感 (青) と粗さ (緑) を 1 枚にまとめた画像 (ORM・ARM・glTF)。赤の AO は、同じ画像を AO にも入れると使えます"},
     {TextureKind::Normal, "細かい凹凸の画像 (法線マップ)。強さは PBR の「法線の強さ」"},
+    {TextureKind::Height, "高さの画像 (白 = 面の高さ、黒 = 奥)。見る向きに合わせて模様がずれ、面がへこんで見えます (形と輪郭は変わりません)。法線の画像が無ければ、陰影もこの画像から付けます。強さは PBR の「高さの強さ」"},
     {TextureKind::Occlusion, "すき間の陰りの画像。周りから来る光だけを減らします。強さは PBR の「AO」"},
     {TextureKind::Emission, "光る所の画像。発光色と発光の強さに掛けます"},
     {TextureKind::Opacity, "不透明度の画像 (白 = 不透明)。不透明度に掛けます。透明の扱いが切り抜き・半透明のときに効きます"},
@@ -5702,7 +5703,7 @@ void draw_texture_slots(Material& m) {
                 image.width > 0 ? " (" + std::to_string(image.width) + "×" + std::to_string(image.height) + ")" : std::string();
             ui::value_text((path + size).c_str());
             check("有効", "オフにすると、画像を外さずに効かなくします", &t.enabled);
-            if (kind != TextureKind::Normal && kind != TextureKind::Occlusion) {
+            if (kind != TextureKind::Normal && kind != TextureKind::Occlusion && kind != TextureKind::Height) {
                 num_key("強さ", "0% = 効かない、100% = 画像どおり", &t.strength, percent(0.5f, 0.0f, 100.0f), def.strength,
                         key + "strength");
             }
@@ -5714,12 +5715,14 @@ void draw_texture_slots(Material& m) {
                     key + "rotation");
             combo_enum("貼り方", "画像の外側の描き方。鏡 = 1 枚ごとに裏返して並べる", &t.wrap, kWraps, text3d::kTextureWrapCount);
             const bool data = kind == TextureKind::Metallic || kind == TextureKind::Roughness || kind == TextureKind::Occlusion ||
-                              kind == TextureKind::Opacity;
+                              kind == TextureKind::Opacity || kind == TextureKind::Height;
             if (data) combo_enum("チャンネル", "画像のどの色の値を使うか。白黒の画像なら赤のまま", &t.channel, kChannels, 4);
             if (kind == TextureKind::Normal) {
                 check("DirectX 式", "凹凸が逆に見えるときにオン (緑の向きを裏返す)。オフ = OpenGL 式", &t.invert);
             } else if (kind == TextureKind::Roughness) {
                 check("反転", "光沢 (グロス・スムースネス) の画像を粗さとして使うときにオン", &t.invert);
+            } else if (kind == TextureKind::Height) {
+                check("反転", "白 = 奥の画像 (深さ) を使うときや、凹凸が逆に見えるときにオン", &t.invert);
             } else if (data) {
                 check("反転", "白と黒を入れ替えます", &t.invert);
             }
@@ -5793,6 +5796,10 @@ void draw_material_inspector() {
         ui::begin_disabled(!m->texture(TextureKind::Normal).active());
         num_key("法線の強さ", "法線の画像の凹凸の強さ。テクスチャの「法線」に画像を入れると効きます",
                 &m->normal_scale, percent(0.5f, 0.0f, 400.0f), def.normal_scale, id + ".normal_scale");
+        ui::end_disabled();
+        ui::begin_disabled(!m->texture(TextureKind::Height).active());
+        num_key("高さの強さ", "高さの画像の白と黒の差の深さ。画像 1 枚の大きさに対する割合。テクスチャの「高さ」に画像を入れると効きます",
+                &m->height_scale, percent(0.1f, 0.0f, 50.0f), def.height_scale, id + ".height_scale");
         ui::end_disabled();
         ui::begin_disabled(!m->texture(TextureKind::Occlusion).active());
         num_key("AO", "AO の画像で陰らせる強さ。テクスチャの「AO」に画像を入れると効きます", &m->occlusion,
