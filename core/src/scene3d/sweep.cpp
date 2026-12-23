@@ -692,10 +692,19 @@ text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance) {
                     return static_cast<std::uint32_t>(first + static_cast<std::size_t>(ring) * nrows + row);
                 };
                 const std::size_t first_index = idx.size();
+                // 終わりの大きさ 0% の尖った先で、点につぶれた三角形は足さない
+                const auto add_unless_point = [&](std::uint32_t a, std::uint32_t b, std::uint32_t c) {
+                    const auto same = [&](std::uint32_t i, std::uint32_t j) {
+                        const Vec3 &p = verts[i].pos, &q = verts[j].pos;
+                        return p.x == q.x && p.y == q.y && p.z == q.z;
+                    };
+                    if (!same(a, b) && !same(b, c) && !same(c, a)) idx.insert(idx.end(), {a, b, c});
+                };
                 for (const auto& [ra, rb] : sr.segs) {
                     for (const auto& [u, w] : spans) {
                         if (run.coiled) {
-                            idx.insert(idx.end(), {at(u, ra), at(w, ra), at(w, rb), at(u, ra), at(w, rb), at(u, rb)});
+                            add_unless_point(at(u, ra), at(w, ra), at(w, rb));
+                            add_unless_point(at(u, ra), at(w, rb), at(u, rb));
                             continue;
                         }
                         add_triangle(idx, verts, at(u, ra), at(w, ra), at(w, rb));

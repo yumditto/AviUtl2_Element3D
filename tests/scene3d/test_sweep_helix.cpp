@@ -6,6 +6,7 @@
 
 #include "../test_helpers.hpp"
 #include "scene3d/animation.hpp"
+#include "scene3d/boolean.hpp"
 #include "scene3d/object_edit.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/shape.hpp"
@@ -276,6 +277,30 @@ TEST_CASE("巻く半径: 始めと終わりを 0 にすると真ん中が太い�
     CHECK(flat.bounds.max.z == doctest::Approx(16.0f).epsilon(1e-2));
     CHECK(flat.bounds.max.x <= 176.5f);
     CHECK(flat.bounds.max.x > 165.0f);
+}
+
+TEST_CASE("巻く半径: 終わりの大きさも 0 にした先の尖った形も閉じた立体") {
+    Scene scene;
+    add_helix(scene);
+    Object& o = scene.objects.back();
+    o.sweep.coil_end_range = 100.0f;
+    o.sweep.scale = 0.0f;
+    for (const float coil_start : {0.0f, 100.0f}) {
+        for (const float coil_end : {0.0f, 100.0f}) {
+            for (const bool round_ends : {false, true}) {
+                CAPTURE(coil_start);
+                CAPTURE(coil_end);
+                CAPTURE(round_ends);
+                o.sweep.coil_start = coil_start;
+                o.sweep.coil_end = coil_end;
+                o.sweep.round_ends = round_ends;
+                const SweepShapeRequest r = make_sweep_shape_request(o, ShapeQuality::Final);
+                const text3d::TextMesh m = build_sweep_mesh(r.params, r.curve_tolerance);
+                CHECK(text3d::test::is_closed_manifold(text3d::concat_triangles(m)));
+                CHECK(is_closed_solid(m));
+            }
+        }
+    }
 }
 
 TEST_CASE("巻く半径: 四角いレール・四角い断面・ねじり。まっすぐな辺も分けて曲げる・法線は面に合う・閉じた立体") {
