@@ -47,6 +47,51 @@ TEST_CASE("半精度: 代表値の往復と丸め") {
     CHECK(half_to_float(0x3555) == doctest::Approx(0.33325f).epsilon(1e-4));
 }
 
+TEST_CASE("半精度: 範囲を超える明るさは、色合いを保って収める") {
+    // 範囲の中はそのまま (今までの絵を変えない)
+    const Vec3 same = fit_half_range({0.25f, 65504.0f, 3.0f});
+    CHECK(same.x == 0.25f);
+    CHECK(same.y == 65504.0f);
+    CHECK(same.z == 3.0f);
+    // HDRI の太陽: 赤だけ・緑だけが無限大になって色が変わるのを防ぐ
+    const Vec3 sun = fit_half_range({140000.0f, 118000.0f, 60000.0f});
+    CHECK(sun.x == doctest::Approx(65504.0f));
+    CHECK(sun.y / sun.x == doctest::Approx(118.0f / 140.0f));
+    CHECK(sun.z / sun.x == doctest::Approx(60.0f / 140.0f));
+    // 数でない値・負の値・無限大
+    const float inf = std::numeric_limits<float>::infinity();
+    const Vec3 bad = fit_half_range({std::numeric_limits<float>::quiet_NaN(), -2.0f, inf});
+    CHECK(bad.x == 0.0f);
+    CHECK(bad.y == 0.0f);
+    CHECK(bad.z == doctest::Approx(65504.0f));
+    for (const Vec3 c : {Vec3{inf, inf, inf}, Vec3{1e30f, 1.0f, 0.0f}, Vec3{65520.0f, 65519.0f, 65505.0f}}) {
+        const Vec3 f = fit_half_range(c);
+        for (const float v : {f.x, f.y, f.z}) CHECK((float_to_half(v) & 0x7c00) != 0x7c00);  // 無限大・NaN にならない
+    }
+}
+
+TEST_CASE("RGB9E5: 往復の誤差と、範囲の外") {
+    CHECK(pack_rgb9e5({0.0f, 0.0f, 0.0f}) == 0u);
+    CHECK(pack_rgb9e5({1.0f, 1.0f, 1.0f}) == ((16u << 27) | (256u << 18) | (256u << 9) | 256u));  // 仕様の値
+    for (int i = -40; i <= 31; ++i) {
+        const float peak = std::exp2(static_cast<float>(i) * 0.5f) * 1.37f;
+        for (const Vec3 c : {Vec3{peak, peak * 0.4f, 0.0f}, Vec3{peak * 0.01f, peak, peak * 0.999f}}) {
+            const Vec3 r = unpack_rgb9e5(pack_rgb9e5(c));
+            const float step = std::max(peak, 6.2e-5f) / 256.0f;  // 一番明るい成分の 1/512 以内 (小さすぎる値は決まった刻み)
+            CHECK(std::abs(r.x - c.x) <= step * 0.51f);
+            CHECK(std::abs(r.y - c.y) <= step * 0.51f);
+            CHECK(std::abs(r.z - c.z) <= step * 0.51f);
+        }
+    }
+    // 丸めで桁が上がる値・上限を超える値・数でない値
+    CHECK(unpack_rgb9e5(pack_rgb9e5({1.9999f, 0.0f, 0.0f})).x == doctest::Approx(2.0f));
+    CHECK(unpack_rgb9e5(pack_rgb9e5({65408.0f, 0.0f, 0.0f})).x == 65408.0f);
+    const Vec3 sun = unpack_rgb9e5(pack_rgb9e5({140000.0f, 118000.0f, 60000.0f}));
+    CHECK(sun.x == doctest::Approx(65408.0f));
+    CHECK(sun.y / sun.x == doctest::Approx(118.0f / 140.0f).epsilon(0.01));
+    CHECK(pack_rgb9e5({std::numeric_limits<float>::quiet_NaN(), -1.0f, 0.0f}) == 0u);
+}
+
 TEST_CASE("材質: 金属の F0 は基本色、非金属は 4%") {
     const PbrMaterial gold = preset_material(MaterialPreset::Gold);
     const Vec3 f0 = specular_f0(gold);
@@ -154,22 +199,96 @@ TEST_CASE("環境を背景に: 画素の向きは、カメラで写した点の�
     const Vec3 eye{500.0f, -260.0f, -1250.0f};
     const Mat4 view_proj = perspective_px(1920.0f, 1080.0f, 1600.0f, 1.0f, 100000.0f) * look_at(eye, {20.0f, 40.0f, 0.0f}, {0.1f, 1.0f, 0.0f});
     ViewRays rays;
-    REQUIRE(view_rays(view_proj, 0.0f, rays));
+    REQUIRE(view_rays(view_proj, 0.0f, {}, rays));
     ViewRays turned;
-    REQUIRE(view_rays(view_proj, 35.0f, turned));
+    EnvAdjust tilted;
+    tilted.tilt_x = 20.0f;
+    tilted.tilt_z = -50.0f;
+    REQUIRE(view_rays(view_proj, 35.0f, tilted, turned));
     for (const Vec3 p : {Vec3{0.0f, 0.0f, 0.0f}, Vec3{-460.0f, 200.0f, 90.0f}, Vec3{300.0f, -240.0f, -200.0f}}) {
         const Vec4 c = view_proj * Vec4{p.x, p.y, p.z, 1.0f};
         const Vec3 d = normalize(rays.at(c.x / c.w, -c.y / c.w)), want = normalize(p - eye);
         CHECK(d.x == doctest::Approx(want.x).epsilon(1e-4));
         CHECK(d.y == doctest::Approx(want.y).epsilon(1e-4));
         CHECK(d.z == doctest::Approx(want.z).epsilon(1e-4));
-        const Vec3 t = normalize(turned.at(c.x / c.w, -c.y / c.w)), want_t = rotate_environment_direction(want, 35.0f);
+        const Vec3 t = normalize(turned.at(c.x / c.w, -c.y / c.w)), want_t = environment_direction(want, 35.0f, tilted);
         CHECK(t.x == doctest::Approx(want_t.x).epsilon(1e-4));
         CHECK(t.z == doctest::Approx(want_t.z).epsilon(1e-4));
     }
     Mat4 flat = view_proj;
     for (float& v : flat.m[3]) v = 0.0f;
-    CHECK_FALSE(view_rays(flat, 0.0f, rays));
+    CHECK_FALSE(view_rays(flat, 0.0f, {}, rays));
+}
+
+TEST_CASE("環境の詳しい調節: 傾き・映り込みと拡散の強さ・色 (M2-21)") {
+    // 傾き: 景色を X → Z の順に傾けてから、縦軸まわりに回す
+    EnvAdjust a;
+    a.tilt_x = 30.0f;
+    a.tilt_z = -70.0f;
+    const Vec3 content = normalize(Vec3{0.3f, -0.8f, 0.4f});
+    const Vec3 tilted = rotation_z(-70.0f) * (rotation_x(30.0f) * content);
+    const Vec3 world = rotate_environment_direction(tilted, -40.0f);  // 40 度回した景色が見える向き
+    const Vec3 back = environment_direction(world, 40.0f, a);
+    CHECK(back.x == doctest::Approx(content.x).epsilon(1e-4));
+    CHECK(back.y == doctest::Approx(content.y).epsilon(1e-4));
+    CHECK(back.z == doctest::Approx(content.z).epsilon(1e-4));
+    CHECK_FALSE(EnvAdjust{}.tilts());
+    CHECK_FALSE(EnvAdjust{}.colors());
+
+    // 平均の明るさ: 上半分だけ 2 の環境 = 1
+    EnvImage img;
+    img.width = 32;
+    img.height = 16;
+    img.texels.assign(32 * 16, Vec3{});
+    for (std::size_t i = 0; i < 32 * 8; ++i) img.texels[i] = {2.0f, 2.0f, 2.0f};
+    const EnvMips half = prefilter_environment(img, 3, 32);
+    CHECK(half.average == doctest::Approx(1.0f).epsilon(0.02));
+
+    // 色: 初めの値はそのまま。平均と同じ明るさの灰色は、コントラストを変えても動かない
+    const Vec3 c{0.9f, 0.4f, 0.1f};
+    CHECK(adjust_environment_color(c, EnvAdjust{}, 0.5f).x == c.x);
+    EnvAdjust hard;
+    hard.contrast = 2.0f;
+    CHECK(adjust_environment_color({0.5f, 0.5f, 0.5f}, hard, 0.5f).y == doctest::Approx(0.5f));
+    CHECK(adjust_environment_color({1.0f, 1.0f, 1.0f}, hard, 0.5f).y == doctest::Approx(2.0f));
+    CHECK(adjust_environment_color({0.25f, 0.25f, 0.25f}, hard, 0.5f).y == doctest::Approx(0.125f));
+    CHECK(adjust_environment_color({900.0f, 900.0f, 900.0f}, hard, 0.5f).y == doctest::Approx(900.0f * kEnvContrastGain));
+    EnvAdjust flat;
+    flat.contrast = 0.0f;
+    CHECK(adjust_environment_color({3.0f, 3.0f, 3.0f}, flat, 0.5f).y == doctest::Approx(0.5f));
+    EnvAdjust gray;
+    gray.saturation = 0.0f;
+    gray.tint = {1.0f, 0.5f, 0.25f};
+    const Vec3 g = adjust_environment_color(c, gray, 0.5f);
+    CHECK(g.y == doctest::Approx(g.x * 0.5f));
+    CHECK(g.z == doctest::Approx(g.x * 0.25f));
+    CHECK(g.x == doctest::Approx(0.2126f * 0.9f + 0.7152f * 0.4f + 0.0722f * 0.1f));
+
+    // 映り込みは金属だけ、拡散は金属でない面だけに効く (粗さ 1・同じ明るさの環境)
+    EnvImage white;
+    white.width = 32;
+    white.height = 16;
+    white.texels.assign(32 * 16, Vec3{1.0f, 1.0f, 1.0f});
+    const EnvMips env = prefilter_environment(white, 3, 16);
+    PbrMaterial metal;
+    metal.metallic = 1.0f;
+    metal.roughness = 0.5f;
+    metal.base_color = {0.8f, 0.6f, 0.2f};
+    PbrMaterial clay;
+    clay.metallic = 0.0f;
+    clay.specular = 0.0f;
+    clay.roughness = 0.5f;
+    clay.base_color = {0.8f, 0.6f, 0.2f};
+    LightingParams p;
+    p.key_light = 0.0f;
+    const Vec3 n{0.0f, 0.0f, -1.0f};
+    const float metal0 = shade_surface(metal, n, n, env, p).x, clay0 = shade_surface(clay, n, n, env, p).x;
+    p.env_adjust.reflection = 0.5f;
+    CHECK(shade_surface(metal, n, n, env, p).x == doctest::Approx(metal0 * 0.5f));
+    p.env_adjust.reflection = 1.0f;
+    p.env_adjust.diffuse = 0.25f;
+    CHECK(shade_surface(metal, n, n, env, p).x == doctest::Approx(metal0));
+    CHECK(shade_surface(clay, n, n, env, p).x < clay0 * 0.5f);
 }
 
 TEST_CASE("プリフィルタ: 一様な環境は一様のまま (明るさを保つ)") {

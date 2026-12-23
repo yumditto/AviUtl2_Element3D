@@ -2292,6 +2292,40 @@ TestScene text_groove_inner() {
                 frame_of(s, 0.0, &look));
 }
 
+// 61・62. 太陽の強い画像の景色 (assets/env_sun.hdr。太陽 = (140000, 118000, 60000) で、16 ビットの小数の上限 65504 を超える) を背景に:
+//     左 = 厚いガラスの箱、真ん中 = 金の球、右 = 鏡の球。太陽が映る所に黒や青の点が出ないこと。
+//     effects: 被写界深度・ブルーム・グリントを付けても、色の塊 (数でない値が広がったもの) が出ず、画面の端が暗くならないこと
+TestScene environment_sun(bool effects) {
+    Scene s = make_default_stage(base_settings());
+    s.environment.file.path = "env_sun.hdr";
+    s.environment.background.show = true;
+    Object& box = shape(s, BasicShapeKind::Box, {-420.0f, 20.0f, 120.0f}, MaterialPreset::Glass);
+    box.shape.size = {300.0f, 300.0f, 300.0f};
+    box.shape.roundness = 40.0f;
+    box.transform.rotation = {0.0f, 35.0f, 0.0f};
+    for (Material& m : s.materials) {
+        if (m.id == box.materials.front) m.thickness = 100.0f;
+    }
+    shape(s, BasicShapeKind::Sphere, {0.0f, 20.0f, 0.0f}, MaterialPreset::Gold).shape.size = {300.0f, 300.0f, 300.0f};
+    shape(s, BasicShapeKind::Sphere, {330.0f, 0.0f, -260.0f}, MaterialPreset::Chrome).shape.size = {260.0f, 260.0f, 260.0f};
+    set_camera(s, {0.0f, -80.0f, -1300.0f}, {0.0f, 0.0f, 0.0f});
+    if (effects) {
+        for (Object& o : s.objects) {
+            if (o.type != ObjectType::Camera) continue;
+            o.camera.aperture = 24.0f;
+            o.camera.focus = 1070.0f;
+        }
+        s.effects.bloom.intensity = 0.8f;
+        s.effects.glint.intensity = 1.0f;
+        s.effects.glint.threshold = 2.0f;
+        s.effects.glint.length = 0.1f;
+    }
+    return make(effects ? "environment_sun_effects" : "environment_sun",
+                effects ? "太陽の強い景色 (65504 を超える) + 被写界深度・ブルーム・グリント: 青や黒の塊・画面の端の暗い帯が無いこと"
+                        : "太陽の強い景色 (65504 を超える): ガラスの箱・金の球・鏡の球の、太陽が映る所に点が出ないこと",
+                frame_of(s, 0.0, nullptr));
+}
+
 // 47. 環境を背景に (M2-20)。画像の景色 (assets/env_lines.png。細い線の格子) を、向きと傾きのあるカメラで背景に描く:
 //     左 = 鏡の球 (同じ景色が映る)、真ん中 = 金の円環、右 = 半透明の箱、下 = 影だけの床 (影が背景に落ちる)。
 //     ガラス・被写界深度なし (背景を最後に敷き、そのまま書き出す道)
@@ -2355,6 +2389,32 @@ TestScene environment_background_blur() {
                 frame_of(s, 0.0, nullptr));
 }
 
+// 49. 環境の詳しい調節 (M2-21): 屋外の景色を傾け (X 12 度・Z 18 度)、橙色・彩度 40%・コントラスト 140%、映り込み 60%・拡散 180%。
+//     鏡の球・金の円環 (映り込みだけ暗い)、白い箱 (拡散だけ明るい)、ガラスの球 (透けた景色は背景と同じ色)
+TestScene environment_adjust() {
+    Scene s = make_default_stage(base_settings());
+    s.environment.preset = text3d::EnvPreset::Sky;
+    s.environment.rotation = 50.0f;
+    s.environment.background.show = true;
+    text3d::EnvAdjust& a = s.environment.adjust;
+    a.tilt_x = 12.0f;
+    a.tilt_z = 18.0f;
+    a.reflection = 0.6f;
+    a.diffuse = 1.8f;
+    a.tint = {1.0f, 0.82f, 0.62f};
+    a.saturation = 0.4f;
+    a.contrast = 1.4f;
+    shape(s, BasicShapeKind::Sphere, {-480.0f, 0.0f, 0.0f}, MaterialPreset::Chrome).shape.size = {300.0f, 300.0f, 300.0f};
+    shape(s, BasicShapeKind::Torus, {-150.0f, 0.0f, 0.0f}, MaterialPreset::Gold).shape.size = {300.0f, 300.0f, 90.0f};
+    Object& box = shape(s, BasicShapeKind::Box, {180.0f, 0.0f, 0.0f}, MaterialPreset::WhitePlastic);
+    box.shape.size = {220.0f, 220.0f, 220.0f};
+    box.transform.rotation = {20.0f, 35.0f, 0.0f};
+    shape(s, BasicShapeKind::Sphere, {500.0f, 0.0f, 0.0f}, MaterialPreset::Glass).shape.size = {300.0f, 300.0f, 300.0f};
+    set_camera(s, {0.0f, -80.0f, -1300.0f}, {0.0f, 0.0f, 0.0f});
+    return make("environment_adjust", "環境の詳しい調節: 傾き・色・彩度・コントラスト、映り込みと拡散の強さ (鏡の球・金の円環・白い箱・ガラスの球)",
+                frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -2405,8 +2465,11 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(helix_coil());
     v.push_back(boolean_deforms());
     v.push_back(text_groove_inner());
+    v.push_back(environment_sun(false));
+    v.push_back(environment_sun(true));
     v.push_back(environment_background());
     v.push_back(environment_background_blur());
+    v.push_back(environment_adjust());
     return v;
 }
 

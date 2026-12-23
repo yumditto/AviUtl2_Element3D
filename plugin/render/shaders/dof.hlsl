@@ -137,7 +137,8 @@ float4 psdofgather(float4 pos : SV_Position) : SV_Target {
                     w = saturate(rc - d + 1.0);
                 }
             } else {
-                w = saturate(rc - d + 1.0);
+                // 画像の外: 何もない (透明)。背景があるときは外にも景色が続くので数えない (数えると端が暗くなる)
+                w = backdrop == 0u ? saturate(rc - d + 1.0) : 0.0;
             }
             wsum += w;
         }

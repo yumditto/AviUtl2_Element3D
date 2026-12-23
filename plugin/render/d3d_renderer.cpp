@@ -281,6 +281,16 @@ struct SceneConstants {
     // 後ろの物の屈折 (M1-6)
     float view_proj[16];
     float copy_info[4];  // 1 / 写しの大きさ、一番粗いミップの段、写しの幅
+    // 環境の詳しい調節 (M2-21)
+    float env_tilt[3][4];
+    float env_tint[3];
+    float env_saturation;
+    float env_contrast;
+    float env_inv_average;
+    float env_reflection;
+    float env_diffuse;
+    std::uint32_t env_flags;  // bit 0 傾きあり、bit 1 色の調節あり
+    std::uint32_t env_pad[3];
 };
 static_assert(kMeshMaterialSlots == 36, "scene.hlsl の materials[] の数と合わせる");
 static_assert(kMaxSurfacePatterns == 4, "scene.hlsl の patterns[] の数と合わせる");
@@ -288,7 +298,7 @@ static_assert(kMaxGradientStops == 8, "scene.hlsl の grad_stops[] の数と合�
 static_assert(kMaxSceneLights == 32, "scene.hlsl の lights[] の数と合わせる");
 static_assert(sizeof(SceneConstants) == 176 + 96 * kMaxSceneLights + sizeof(GpuMaterial) * kMeshMaterialSlots + 48 + 32 * kMaxSurfacePatterns + 16 * kMaxGradientStops + 48 + 32 + 32 + (16 * 3 + sizeof(GpuMaterial)) * (kEffectBorderLayers + 1) +
               16 * kMaxGradientStops * kEffectBorderLayers + 48 * kEffectBorderLayers + sizeof(GpuMaterial) * 4 * kMaxLetterMaterials + 16 +
-              4 * (kMaxLetterMaterialLetters / 8) + 80 * kMaxMeshDeforms + 32 + sizeof(GpuDeformSpace) + 80);
+              4 * (kMaxLetterMaterialLetters / 8) + 80 * kMaxMeshDeforms + 32 + sizeof(GpuDeformSpace) + 80 + 96);
 static_assert(kEffectBorderLayers == 4, "scene.hlsl の bgrad_*・groove_range の数と合わせる");
 static_assert(kMaxLetterMaterials == 3 && kMaxLetterMaterialLetters == 1024, "scene.hlsl の letter_* の数と合わせる");
 static_assert(offsetof(SceneConstants, letter_ids) % 16 == 0);
@@ -1497,9 +1507,10 @@ bool Renderer::ensure_environment(const EnvMips& env, RenderReport& report) {
             const EnvImage& lv = *images[i];
             data[i].resize(lv.texels.size() * 4);
             for (size_t k = 0; k < lv.texels.size(); ++k) {
-                data[i][k * 4 + 0] = float_to_half(lv.texels[k].x);
-                data[i][k * 4 + 1] = float_to_half(lv.texels[k].y);
-                data[i][k * 4 + 2] = float_to_half(lv.texels[k].z);
+                const Vec3 c = fit_half_range(lv.texels[k]);
+                data[i][k * 4 + 0] = float_to_half(c.x);
+                data[i][k * 4 + 1] = float_to_half(c.y);
+                data[i][k * 4 + 2] = float_to_half(c.z);
                 data[i][k * 4 + 3] = float_to_half(1.0f);
             }
             init[i].pSysMem = data[i].data();
@@ -1537,6 +1548,7 @@ bool Renderer::ensure_environment(const EnvMips& env, RenderReport& report) {
     env_tex_->GetDesc(&made);
     env_source_ = &env;
     env_id_ = env.id;
+    env_inv_average_ = 1.0f / std::max(env.average, 1e-4f);
     env_max_level_ = static_cast<float>(made.MipLevels);  // 粗さ 1 = env_map の最後の段 (鏡の段を 0 と数える)
     report.env_upload_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     return true;
@@ -1659,7 +1671,7 @@ ID3D11ShaderResourceView* Renderer::run_bloom(ID3D11DeviceContext* ctx, const Fr
 
 static_assert(sizeof(Renderer::AoConstants) == 32, "ao.hlsl の cbuffer Ao と合わせる");
 static_assert(sizeof(Renderer::DofConstants) == 64, "dof.hlsl の cbuffer Dof と合わせる");
-static_assert(sizeof(Renderer::BackgroundConstants) == 64, "background.hlsl の cbuffer Background と合わせる");
+static_assert(sizeof(Renderer::BackgroundConstants) == 96, "background.hlsl の cbuffer Background と合わせる");
 
 // 環境を背景に描けるなら、描くための値を c に入れる
 bool Renderer::background_constants(const FrameParams& params, BackgroundConstants& c) const {
@@ -1667,7 +1679,9 @@ bool Renderer::background_constants(const FrameParams& params, BackgroundConstan
     c = {};
     c.opacity = unit(params.background.opacity, 0.0f);
     ViewRays rays;
-    if (params.view_mode != 0 || c.opacity <= 0.0f || !view_rays(params.view_proj, params.env_rotation_deg, rays)) return false;
+    if (params.view_mode != 0 || c.opacity <= 0.0f || !view_rays(params.view_proj, params.env_rotation_deg, sanitized(params.env_adjust), rays)) {
+        return false;
+    }
     const auto put = [](float (&out)[3], Vec3 v) {
         out[0] = v.x;
         out[1] = v.y;
@@ -1681,6 +1695,12 @@ bool Renderer::background_constants(const FrameParams& params, BackgroundConstan
     c.scale = params.env_intensity * bright * params.exposure;
     c.size[0] = static_cast<float>(width_);
     c.size[1] = static_cast<float>(height_);
+    const EnvAdjust adjust = sanitized(params.env_adjust);
+    c.inv_average = env_inv_average_;
+    c.contrast = adjust.contrast;
+    put(c.tint, adjust.tint);
+    c.saturation = adjust.saturation;
+    c.colors = adjust.colors() ? 1u : 0u;
     return true;
 }
 
@@ -1702,7 +1722,7 @@ void Renderer::draw_background(ID3D11DeviceContext* ctx, const BackgroundConstan
     ctx->DSSetShader(nullptr, nullptr, 0);
     ID3D11Buffer* cb = background_cb_.Get();
     ctx->PSSetConstantBuffers(0, 1, &cb);
-    ID3D11ShaderResourceView* srvs[2] = {env_srv_.Get(), env_mirror_srv_.Get()};
+    ID3D11ShaderResourceView* srvs[2] = {env_srv_.Get(), backdrop_srv_ ? backdrop_srv_.Get() : env_mirror_srv_.Get()};
     ctx->PSSetShaderResources(0, 2, srvs);
     ID3D11SamplerState* smp[2] = {env_sampler_.Get(), env_mirror_sampler_.Get()};
     ctx->PSSetSamplers(0, 2, smp);
@@ -1993,7 +2013,11 @@ bool Renderer::prepare_textures(const std::vector<ItemPlan>& plans, const FrameP
             for (const SegmentState& st : plan.states) use(st.textures);
         }
     }
-    if (sets.empty() && !texture_cache_) return true;
+    // 背景に描く景色 (M2-20)
+    backdrop_srv_.Reset();
+    BackgroundConstants unused;
+    const bool backdrop = !params.background.files.empty() && background_constants(params, unused);
+    if (sets.empty() && !backdrop && !texture_cache_) return true;
     if (!texture_cache_) texture_cache_ = TextureCache::for_device(device_.Get());
 
     std::vector<TextureRequest> requests;
@@ -2006,8 +2030,14 @@ bool Renderer::prepare_textures(const std::vector<ItemPlan>& plans, const FrameP
             where.emplace_back(set, k);
         }
     }
+    if (backdrop) requests.push_back({.paths = params.background.files, .backdrop = true});
     // 使う画像が無くても呼ぶ (使わなくなった画像を捨てるため)
     std::vector<TextureResult> results = texture_cache_->get(requests, report.texture_stats);
+    if (backdrop) {
+        backdrop_srv_ = std::move(results.back().srv);
+        if (backdrop_srv_) report.backdrop_width = results.back().width;
+        results.pop_back();
+    }
     for (std::size_t i = 0; i < results.size(); ++i) {
         const auto [set, k] = where[i];
         if (!results[i].srv) {
@@ -2408,6 +2438,22 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         c.exposure = params.exposure;
         c.env_rotation = degrees_to_radians(params.env_rotation_deg);
         c.env_intensity = params.env_intensity;
+        {
+            const EnvAdjust adjust = sanitized(params.env_adjust);
+            const Mat3 tilt = environment_tilt(adjust);
+            for (int row = 0; row < 3; ++row) {
+                for (int col = 0; col < 3; ++col) c.env_tilt[row][col] = tilt.m[row][col];
+            }
+            c.env_tint[0] = adjust.tint.x;
+            c.env_tint[1] = adjust.tint.y;
+            c.env_tint[2] = adjust.tint.z;
+            c.env_saturation = adjust.saturation;
+            c.env_contrast = adjust.contrast;
+            c.env_inv_average = env_inv_average_;
+            c.env_reflection = adjust.reflection;
+            c.env_diffuse = adjust.diffuse;
+            c.env_flags = (adjust.tilts() ? 1u : 0u) | (adjust.colors() ? 2u : 0u);
+        }
         c.view_mode = static_cast<std::uint32_t>(params.view_mode);
         c.env_max_level = env_max_level_;
         copy_matrix(c.view_proj, params.view_proj);

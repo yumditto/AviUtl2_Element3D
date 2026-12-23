@@ -24,6 +24,9 @@ struct EnvFileResult {
     bool high_dynamic_range = false;     // HDR (.hdr・.exr など) なら true
 };
 
+// 環境の画像を読む (プリフィルタの前。8 ビットの画像は白に近い所を持ち上げる)。shrink_width: 横がこの値を下回らない範囲で縮める
+bool read_environment_image(const std::wstring& path, int shrink_width, EnvImage& out, bool& high_dynamic_range, std::wstring& error);
+
 // path を横 width の環境として読む (スレッド安全)。失敗も覚えておき、ファイルが変わるまで読み直さない
 EnvFileResult load_environment_file(const std::wstring& path, int width);
 

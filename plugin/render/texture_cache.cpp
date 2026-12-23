@@ -9,6 +9,7 @@
 #include <utility>
 #include <variant>
 
+#include "env_loader.hpp"
 #include "text3d/half.hpp"
 #include "text3d/parallel.hpp"
 #include "text3d/pbr.hpp"
@@ -27,7 +28,7 @@ struct DecodedLevel {
     UINT width = 0, height = 0;
     std::vector<std::uint8_t> bytes;
 };
-enum class PixelKind { Unorm8, Unorm16, Half };  // 8 ビット / 16 ビット (データだけ) / リニアの HDR (.hdr・.exr など)
+enum class PixelKind { Unorm8, Unorm16, Half, Rgb9e5 };  // 8 ビット / 16 ビット (データだけ) / リニアの HDR (.hdr・.exr など) / 背景の景色
 struct DecodedTexture {
     std::vector<DecodedLevel> levels;
     PixelKind kind = PixelKind::Unorm8;
@@ -62,9 +63,39 @@ void add_levels(DecodedTexture& out, Rgba16Image&& img) {
     }
 }
 
-DecodedPtr decode(const FileStamp& file, bool color) {
+// 背景の景色 (M2-20)。縮小版は環境の鏡の縮小版と同じで、太陽が広い範囲を真っ白にしないように抑えてから作る
+void add_backdrop_levels(DecodedTexture& out, EnvImage&& img) {
+    out.kind = PixelKind::Rgb9e5;
+    const auto add = [&out](const EnvImage& m) {
+        DecodedLevel lv{static_cast<UINT>(m.width), static_cast<UINT>(m.height), {}};
+        lv.bytes.resize(m.texels.size() * 4);
+        auto* const p = reinterpret_cast<std::uint32_t*>(lv.bytes.data());
+        const auto width = static_cast<std::size_t>(m.width);
+        parallel_for(static_cast<std::size_t>(m.height), [&](std::size_t y) {
+            for (std::size_t i = y * width; i < (y + 1) * width; ++i) p[i] = pack_rgb9e5(m.texels[i]);
+        });
+        out.levels.push_back(std::move(lv));
+    };
+    add(img);
+    limit_peak(img, kMirrorMipPeak);
+    const std::vector<EnvImage> mips = build_mips(std::move(img));
+    for (std::size_t i = 1; i < mips.size(); ++i) add(mips[i]);
+}
+
+DecodedPtr decode(const FileStamp& file, TextureUse use) {
     auto out = std::make_shared<DecodedTexture>();
+    const bool color = use == TextureUse::Color;
     try {
+        if (use == TextureUse::Backdrop) {
+            EnvImage img;
+            bool hdr = false;
+            if (!read_environment_image(file.path, kBackdropWidth, img, hdr, out->error)) return out;
+            if (img.width > kBackdropWidth || img.height > kBackdropWidth) img = resample_equirect(img, kBackdropWidth);
+            if (!img.empty()) add_backdrop_levels(*out, std::move(img));
+            if (out->levels.empty()) out->error = L"画像が空です";
+            for (const DecodedLevel& lv : out->levels) out->bytes += lv.bytes.size();
+            return out;
+        }
         ImageReadOptions options;
         options.keep_16bit = !color;
         options.image = file.image;
@@ -93,7 +124,7 @@ DecodedPtr decode(const FileStamp& file, bool color) {
 // 読んだ画素の作り置き (プロセスで 1 つ)。エディタと本体が続けて使うので、GPU へ送った後も少しの間持つ
 struct CpuEntry {
     FileStamp stamp;
-    bool color = true;
+    TextureUse use = TextureUse::Color;
     std::shared_future<DecodedPtr> decoded;
     Clock::time_point used;
 };
@@ -103,7 +134,7 @@ std::list<CpuEntry> g_cpu;  // 前ほど最近使った
 bool ready(const CpuEntry& e) { return e.decoded.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }
 
 // 読む (作り置きがあればそれ。ほかのスレッドが読んでいる途中なら待つ)。decoded: 今回読んだ数
-std::vector<DecodedPtr> decode_all(const std::vector<std::pair<FileStamp, bool>>& files, int& decoded) {
+std::vector<DecodedPtr> decode_all(const std::vector<std::pair<FileStamp, TextureUse>>& files, int& decoded) {
     std::vector<std::shared_future<DecodedPtr>> futures(files.size());
     std::vector<std::promise<DecodedPtr>> promises(files.size());
     std::vector<std::size_t> mine;
@@ -112,7 +143,7 @@ std::vector<DecodedPtr> decode_all(const std::vector<std::pair<FileStamp, bool>>
         const auto now = Clock::now();
         for (std::size_t i = 0; i < files.size(); ++i) {
             const auto it = std::find_if(g_cpu.begin(), g_cpu.end(), [&](const CpuEntry& e) {
-                return e.color == files[i].second && e.stamp == files[i].first;
+                return e.use == files[i].second && e.stamp == files[i].first;
             });
             if (it != g_cpu.end()) {
                 it->used = now;
@@ -158,7 +189,7 @@ void trim_cpu(Clock::time_point now) {
 void make_thumb(ID3D11Device* device, const DecodedTexture& d, bool color, TextureResult& out) {
     const auto it = std::find_if(d.levels.begin(), d.levels.end(),
                                  [](const DecodedLevel& lv) { return std::max(lv.width, lv.height) <= 128u; });
-    if (it == d.levels.end()) return;
+    if (it == d.levels.end() || d.kind == PixelKind::Rgb9e5) return;
     std::vector<std::uint8_t> px = it->bytes;
     if (d.kind != PixelKind::Unorm8) {
         px.resize(std::size_t{it->width} * it->height * 4);
@@ -185,7 +216,7 @@ void make_thumb(ID3D11Device* device, const DecodedTexture& d, bool color, Textu
 
 bool upload(ID3D11Device* device, const DecodedTexture& d, bool color, TextureResult& out) {
     std::vector<D3D11_SUBRESOURCE_DATA> init(d.levels.size());
-    const UINT pixel = d.kind == PixelKind::Unorm8 ? 4u : 8u;
+    const UINT pixel = d.kind == PixelKind::Unorm8 || d.kind == PixelKind::Rgb9e5 ? 4u : 8u;
     for (std::size_t i = 0; i < init.size(); ++i) {
         init[i].pSysMem = d.levels[i].bytes.data();
         init[i].SysMemPitch = d.levels[i].width * pixel;
@@ -197,6 +228,7 @@ bool upload(ID3D11Device* device, const DecodedTexture& d, bool color, TextureRe
     td.ArraySize = 1;
     td.Format = d.kind == PixelKind::Half      ? DXGI_FORMAT_R16G16B16A16_FLOAT
                 : d.kind == PixelKind::Unorm16 ? DXGI_FORMAT_R16G16B16A16_UNORM
+                : d.kind == PixelKind::Rgb9e5  ? DXGI_FORMAT_R9G9B9E5_SHAREDEXP
                 : color                        ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
                                                : DXGI_FORMAT_R8G8B8A8_UNORM;
     td.SampleDesc.Count = 1;
@@ -249,7 +281,7 @@ std::vector<TextureResult> TextureCache::get(std::span<const TextureRequest> req
     const auto now = Clock::now();
     std::vector<TextureResult> out(requests.size());
     std::vector<Entry*> found(requests.size(), nullptr);
-    std::vector<std::pair<FileStamp, bool>> missing;
+    std::vector<std::pair<FileStamp, TextureUse>> missing;
     std::vector<Entry*> missing_entries;
     for (std::size_t i = 0; i < requests.size(); ++i) {
         const Checked* file = nullptr;
@@ -266,12 +298,12 @@ std::vector<TextureResult> TextureCache::get(std::span<const TextureRequest> req
         }
         FileStamp stamp = file->stamp;
         stamp.image = requests[i].image;
-        Entry& e = entries_[{stamp.path, stamp.image, requests[i].color}];  // map なので、足しても場所は変わらない
+        Entry& e = entries_[{stamp.path, stamp.image, requests[i].use()}];  // map なので、足しても場所は変わらない
         e.used = now;
         found[i] = &e;
         if (e.stamp == stamp) continue;  // 読んである (読めなかったことも覚えている)
         e = Entry{stamp, {}, 0, now};
-        missing.emplace_back(std::move(stamp), requests[i].color);
+        missing.emplace_back(std::move(stamp), requests[i].use());
         missing_entries.push_back(&e);
     }
     if (!missing.empty()) {
@@ -281,7 +313,7 @@ std::vector<TextureResult> TextureCache::get(std::span<const TextureRequest> req
             Entry& e = *missing_entries[k];
             if (!decoded[k]->error.empty()) {
                 e.result.error = decoded[k]->error;
-            } else if (upload(device_.Get(), *decoded[k], missing[k].second, e.result)) {
+            } else if (upload(device_.Get(), *decoded[k], missing[k].second == TextureUse::Color, e.result)) {
                 e.bytes = decoded[k]->bytes;
                 ++stats.uploaded;
             }

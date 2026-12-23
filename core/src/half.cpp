@@ -1,5 +1,7 @@
 #include "text3d/half.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace text3d {
@@ -58,6 +60,38 @@ float half_to_float(std::uint16_t bits) {
     float out;
     std::memcpy(&out, &f, sizeof out);
     return out;
+}
+
+Vec3 fit_half_range(Vec3 c) {
+    // max(0, NaN) は 0 (比較が偽になるので左を返す)。無限大も割れるよう、先に有限の大きな値にする
+    const auto finite = [](float v) { return std::min(std::max(0.0f, v), 1e30f); };
+    c = {finite(c.x), finite(c.y), finite(c.z)};
+    const float peak = std::max(c.x, std::max(c.y, c.z));
+    if (peak <= kHalfMax) return c;
+    const float k = kHalfMax / peak;
+    return {std::min(c.x * k, kHalfMax), std::min(c.y * k, kHalfMax), std::min(c.z * k, kHalfMax)};
+}
+
+std::uint32_t pack_rgb9e5(Vec3 c) {
+    constexpr float kMax = 65408.0f;  // 511/512 × 2^16
+    c = fit_half_range(c);
+    c = {std::min(c.x, kMax), std::min(c.y, kMax), std::min(c.z, kMax)};
+    const float peak = std::max(c.x, std::max(c.y, c.z));
+    if (peak < 0x1p-25f) return 0;  // 一番小さな値の半分より小さい
+    int e = std::max(std::ilogb(peak), -16) + 1;
+    float scale = std::ldexp(1.0f, 9 - e);
+    if (std::floor(peak * scale + 0.5f) >= 512.0f) {  // 丸めで桁が上がる
+        ++e;
+        scale *= 0.5f;
+    }
+    const auto bits = [scale](float v) { return static_cast<std::uint32_t>(v * scale + 0.5f); };
+    return bits(c.x) | (bits(c.y) << 9) | (bits(c.z) << 18) | (static_cast<std::uint32_t>(e + 15) << 27);
+}
+
+Vec3 unpack_rgb9e5(std::uint32_t bits) {
+    const float scale = std::ldexp(1.0f, static_cast<int>(bits >> 27) - 15 - 9);
+    return {static_cast<float>(bits & 0x1ffu) * scale, static_cast<float>((bits >> 9) & 0x1ffu) * scale,
+            static_cast<float>((bits >> 18) & 0x1ffu) * scale};
 }
 
 }  // namespace text3d

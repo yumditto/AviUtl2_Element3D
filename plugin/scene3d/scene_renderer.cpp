@@ -137,9 +137,14 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     p.environment = environment(scene, project_file(), report.env_error);
     p.env_intensity = std::max(scene.environment.intensity, 0.0f);
     p.env_rotation_deg = scene.environment.rotation;
+    p.env_adjust = scene.environment.adjust;
+    p.env_adjust.tint = text3d::srgb_to_linear(scene.environment.adjust.tint);
     // 環境を背景に (M2-20)
     if (const EnvironmentBackground& bg = scene.environment.background; bg.show) {
-        p.background = {bg.blur, bg.brightness, bg.opacity};
+        p.background = {bg.blur, bg.brightness, bg.opacity, {}};
+        if (env_) {  // 画像の環境 (用意してある環境なら、environment をそのまま描く)
+            for (const std::string& f : asset_candidates(scene.environment.file, project_file())) p.background.files.push_back(from_utf8(f));
+        }
     }
     // 質感の画像 (M1-5): シーンの質感の順 (frame.cpp が PbrMaterial::textures に番号 + 1 を入れる)。読むのは描く物が使う分だけ
     if (std::any_of(scene.materials.begin(), scene.materials.end(), [](const Material& m) { return has_textures(m); })) {

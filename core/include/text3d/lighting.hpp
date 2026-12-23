@@ -22,6 +22,7 @@ struct DirectLight {
 struct LightingParams {
     float env_rotation_deg = 0.0f;  // 環境を縦軸まわりに回す角度
     float env_intensity = 1.0f;     // 環境の明るさ
+    EnvAdjust env_adjust;           // 環境の詳しい調節 (M2-21)
     float key_light = 1.0f;         // キーライト (左上手前の点光源) の強さ。0 で消す
     Vec3 key_dir{-0.45f, -0.8f, -0.55f};  // 表面からキーライトへ向かう向き (正規化しなくてよい)
     float exposure = 1.0f;          // 最後に掛ける露出

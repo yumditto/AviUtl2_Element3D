@@ -39,6 +39,36 @@ Vec3 equirect_to_direction(float u, float v);
 // 環境を縦軸 (y) まわりに回す。シェーダの環境の回転と同じ向き
 Vec3 rotate_environment_direction(Vec3 dir, float degrees);
 
+// 環境の詳しい調節 (M2-21)。初めの値なら何も変えない
+struct EnvAdjust {
+    float tilt_x = 0.0f;      // 景色の傾き (度)。オブジェクトの回転と同じ向きに X → Z の順で傾け、その後で縦軸まわりに回す
+    float tilt_z = 0.0f;
+    float reflection = 1.0f;  // 映り込みの強さ (倍率。物の映り込みだけ)
+    float diffuse = 1.0f;     // 拡散の強さ (倍率。金属でない面が受ける周りの光だけ)
+    // 景色の色。映り込み・拡散・屈折の奥・背景のどれにも掛かる。順番は コントラスト → 彩度 → 色
+    Vec3 tint{1.0f, 1.0f, 1.0f};  // リニア
+    float saturation = 1.0f;      // 0 = 白黒
+    float contrast = 1.0f;        // 0 = 全部が平均の明るさ。平均の明るさ (EnvMips::average) を中心に明暗の差を変える
+    friend bool operator==(const EnvAdjust& a, const EnvAdjust& b) {
+        return a.tilt_x == b.tilt_x && a.tilt_z == b.tilt_z && a.reflection == b.reflection && a.diffuse == b.diffuse &&
+               a.tint.x == b.tint.x && a.tint.y == b.tint.y && a.tint.z == b.tint.z && a.saturation == b.saturation &&
+               a.contrast == b.contrast;
+    }
+
+    bool tilts() const { return tilt_x != 0.0f || tilt_z != 0.0f; }
+    bool colors() const { return saturation != 1.0f || contrast != 1.0f || tint.x != 1.0f || tint.y != 1.0f || tint.z != 1.0f; }
+};
+// 数でない値・範囲の外の値を直したもの
+EnvAdjust sanitized(const EnvAdjust& a);
+// 傾きの行列 (回した後の向き → 傾ける前の景色の向き)
+Mat3 environment_tilt(const EnvAdjust& a);
+// ワールドの向き → 環境マップを読む向き (回転と傾き)。シェーダの rotate_env と同じ
+Vec3 environment_direction(Vec3 dir, float rotation_deg, const EnvAdjust& a);
+// 読んだ景色の色に コントラスト・彩度・色 を掛ける。average: EnvMips::average。シェーダの adjust_env と同じ
+// (scene.hlsl と background.hlsl の両方にある)
+Vec3 adjust_environment_color(Vec3 c, const EnvAdjust& a, float average);
+inline constexpr float kEnvContrastGain = 16.0f;  // コントラストで明るくする倍率の上限 (太陽などが桁外れに明るくならないように)
+
 // 画面の位置 → 見ている向き (環境を背景に描くため。M2-20)。向き = center + right * x + down * y
 // (x・y は画面の -1〜1、左上が -1。長さは 1 ではない)
 struct ViewRays {
@@ -47,9 +77,9 @@ struct ViewRays {
     Vec3 down{0.0f, 1.0f, 0.0f};
     Vec3 at(float x, float y) const { return center + right * x + down * y; }
 };
-// ワールド → クリップの行列から求める。env_rotation_deg だけ環境を回した座標で返す (そのまま環境マップを読める)。
+// ワールド → クリップの行列から求める。環境の回転と傾きを掛けた座標で返す (そのまま環境マップを読める)。
 // 行列から向きが決まらなければ false (out は変えない)
-bool view_rays(const Mat4& view_proj, float env_rotation_deg, ViewRays& out);
+bool view_rays(const Mat4& view_proj, float env_rotation_deg, const EnvAdjust& adjust, ViewRays& out);
 
 // 撮影スタジオ風の手続き的な環境 (ソフトボックス・ストリップライト・グラデーション板)。
 // 遊技文字の金属に、強い明暗の帯が映り込むように置いている
@@ -84,6 +114,8 @@ EnvImage resample_equirect(const EnvImage& src, int width);
 
 // 縦横半分に縮める (2×2 の平均)
 EnvImage downsample(const EnvImage& src);
+// 一番明るい成分が peak を超える色を、色合いを保って peak まで下げる。1 画素でも変えたら true
+bool limit_peak(EnvImage& img, float peak);
 
 // 1 画素が映す環境の範囲: 隣の画素での向きとの差 (右・下。シェーダの ddx / ddy)
 struct EnvFootprint {
@@ -95,10 +127,14 @@ struct EnvFootprint {
 Vec2 equirect_gradient(Vec3 dir, Vec3 d);
 inline constexpr int kEnvAnisotropy = 4;  // 細長い範囲を、長い方に沿って何点まで読むか (GPU の異方性フィルタの上限)
 
+inline constexpr float kMirrorMipPeak = 1000.0f;  // 鏡の縮小版に入れる明るさの上限
+
 struct EnvMips {
     std::vector<EnvImage> levels;  // [0] = 鏡 (粗さ 0) … [n-1] = 粗さ 1
-    // levels[0] を半分ずつ縮めたもの ([0] = 1/2、[1] = 1/4 …)。粗さとは別で、小さな鏡面のちらつきを抑えるために読む
+    // levels[0] を半分ずつ縮めたもの ([0] = 1/2、[1] = 1/4 …)。粗さとは別で、小さな鏡面のちらつきを抑えるために読む。
+    // 縮める前に、一番明るい成分を kMirrorMipPeak で抑える (色合いはそのまま)
     std::vector<EnvImage> mirror_mips;
+    float average = 1.0f;          // 全方向の平均の明るさ (輝度。コントラストの中心。M2-21)
     std::uint64_t id = 0;          // 作るたびに違う番号 (GPU へ送り直すかの判定用。prefilter_environment が付ける)
 
     bool empty() const { return levels.empty(); }

@@ -15,8 +15,14 @@ Vec3 shade_surface(const PbrMaterial& m, Vec3 n_in, Vec3 v_in, const EnvMips& en
     const Vec3 r = n * (2.0f * dot(n, v)) - v;
     const Vec3 f0 = iridescent_f0(m, n_dot_v);  // 虹色の映り込み (なければ specular_f0)
 
+    // 環境を読む (回転・傾き・色の調節・明るさ。M2-21)
+    const EnvAdjust adjust = sanitized(p.env_adjust);
+    const auto environment = [&](Vec3 dir, float roughness) {
+        return adjust_environment_color(env.sample(environment_direction(dir, p.env_rotation_deg, adjust), roughness), adjust, env.average) *
+               p.env_intensity;
+    };
     // 映り込み (split-sum: ぼかした環境 × 反射の強さ)
-    const Vec3 env_spec = env.sample(rotate_environment_direction(r, p.env_rotation_deg), rough) * p.env_intensity;
+    const Vec3 env_spec = environment(r, rough) * adjust.reflection;
     const Vec3 brdf = env_brdf_approx(f0, rough, n_dot_v);
     // 多重散乱の補正 (Fdez-Agüera 2019 / Filament): 粗い金属が暗くなりすぎないよう、失われる分を F0 で足し戻す
     const float e = std::max(env_brdf_approx({1, 1, 1}, rough, n_dot_v).x, 1e-3f);
@@ -52,7 +58,7 @@ Vec3 shade_surface(const PbrMaterial& m, Vec3 n_in, Vec3 v_in, const EnvMips& en
     // 拡散 (非金属のみ)。周囲の光は一番ぼかしたレベルで近似する
     const Vec3 diff = diffuse_color(m);
     if (diff.x > 0.0f || diff.y > 0.0f || diff.z > 0.0f) {
-        const Vec3 ambient = env.sample(rotate_environment_direction(n, p.env_rotation_deg), 1.0f) * p.env_intensity;
+        const Vec3 ambient = environment(n, 1.0f) * adjust.diffuse;
         const Vec3 light = (ambient + p.ambient) * occlusion + direct;
         color = color + Vec3{diff.x * light.x, diff.y * light.y, diff.z * light.z};
     }
@@ -65,8 +71,7 @@ Vec3 shade_surface(const PbrMaterial& m, Vec3 n_in, Vec3 v_in, const EnvMips& en
         // 透けて見える分は環境を足さず、出力のαを下げて後ろの映像を見せる (transmission_terms)
         const Vec3 w = transmission_terms(m, n, v).env_color;
         auto through = [&](float channel_ior) {
-            const Vec3 t = refracted_direction(m, n, v, channel_ior);
-            return env.sample(rotate_environment_direction(t, p.env_rotation_deg), rough) * p.env_intensity;
+            return environment(refracted_direction(m, n, v, channel_ior), rough);
         };
         Vec3 seen;
         if (disp > 0.0f) {

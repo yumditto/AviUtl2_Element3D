@@ -480,6 +480,7 @@ struct Environment {
     int resolution = 1024;  // 画像の横の細かさ (1024 / 2048 / 4096。M1-5b)。用意された景色は 1024
     float intensity = 1.0f;
     float rotation = 0.0f;  // 度
+    text3d::EnvAdjust adjust;  // 詳しい調節 (M2-21)。tint だけは sRGB の値で持つ (ライトの色と同じ)
     EnvironmentBackground background;
 };
 

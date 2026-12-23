@@ -3,7 +3,7 @@
 //
 // - 画像を読んで縮小版 (ミップ) まで作る所 (CPU) はプロセスで共有し、GPU のテクスチャはデバイスごとに 1 つ持つ
 //   (エディタと本体は別のデバイス。エディタの視点とサムネイルは同じデバイスなので共有する)。
-// - 鍵 = パス (モデルに埋め込まれた画像ならその番号も)・更新日時・大きさ・使い方 (色 / データ)。ファイルを書き換えると読み直す (確かめるのは 1 秒に 1 回まで)。
+// - 鍵 = パス (モデルに埋め込まれた画像ならその番号も)・更新日時・大きさ・使い方 (TextureUse)。ファイルを書き換えると読み直す (確かめるのは 1 秒に 1 回まで)。
 // - しばらく使わない画像は捨てる。GPU の合計が上限を超えたら、今使っていないものを古い順に捨てる。
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -31,10 +31,21 @@ inline constexpr std::size_t kTextureGpuLimit = std::size_t{1} << 30;    // GPU 
 inline constexpr std::size_t kTextureCpuLimit = std::size_t{256} << 20;  // 読んだ画素の作り置きの上限 (プロセス全体)
 inline constexpr double kTextureKeepSeconds = 10.0;                      // 使わなくなってから捨てるまで
 
+inline constexpr int kBackdropWidth = 8192;  // 背景に描く景色の横の上限 (これより大きな画像は縮めながら読む)
+
+// 画像の使い方。同じファイルでも別のテクスチャになる
+enum class TextureUse {
+    Data,      // 数値 (リニア)
+    Color,     // 色 (sRGB)
+    Backdrop,  // 背景に描く景色 (M2-20。環境と同じ読み方で、細かさは画像のまま。1 画素 4 バイトの RGB9E5)
+};
 struct TextureRequest {
     std::vector<std::wstring> paths;  // 探す順 (最初に見つかったもの)
     bool color = true;                // 色 (sRGB) か、データ (リニア) か
     int image = -1;                   // 0 以上なら、paths はモデルで、その中のこの番号の画像 (M1-9)
+    bool backdrop = false;            // 背景に描く景色 (color は見ない)
+
+    TextureUse use() const { return backdrop ? TextureUse::Backdrop : color ? TextureUse::Color : TextureUse::Data; }
 };
 struct TextureResult {
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;  // 読めなければ null
@@ -80,7 +91,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Device> device_;
     std::mutex mutex_;
     std::atomic<std::uint64_t> revision_{0};
-    std::map<std::tuple<std::wstring, int, bool>, Entry> entries_;  // (パス, 埋め込みの画像の番号, 色か) → テクスチャ
+    std::map<std::tuple<std::wstring, int, TextureUse>, Entry> entries_;  // (パス, 埋め込みの画像の番号, 使い方) → テクスチャ
     std::unordered_map<std::wstring, Checked> checked_;
 };
 
