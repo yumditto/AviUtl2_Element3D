@@ -2415,6 +2415,48 @@ TestScene environment_adjust() {
                 frame_of(s, 0.0, nullptr));
 }
 
+// 大気の場面に置く物: 鏡の球・金の円環・白い箱と、地面と同じ色の床
+void atmosphere_objects(Scene& s) {
+    shape(s, BasicShapeKind::Sphere, {-430.0f, 20.0f, 0.0f}, MaterialPreset::Chrome).shape.size = {320.0f, 320.0f, 320.0f};
+    shape(s, BasicShapeKind::Torus, {0.0f, 20.0f, 0.0f}, MaterialPreset::Gold).shape.size = {320.0f, 320.0f, 90.0f};
+    Object& box = shape(s, BasicShapeKind::Box, {420.0f, 60.0f, 0.0f}, MaterialPreset::WhitePlastic);
+    box.shape.size = {240.0f, 240.0f, 240.0f};
+    box.transform.rotation = {0.0f, 35.0f, 0.0f};
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 180.0f, 0.0f}, MaterialPreset::WhitePlastic);
+    floor.shape.size = {2400.0f, 1600.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+}
+
+// 50. 大気 (M2-22) の昼: 太陽の高さ 40 度 (左手前)。青空と地平線、太陽の色の光と影 (床)、鏡の球に映る太陽
+TestScene atmosphere_day() {
+    Scene s = make_default_stage(base_settings());
+    s.environment.preset = text3d::EnvPreset::Atmosphere;
+    s.environment.atmosphere.sky.sun_elevation = 40.0f;
+    s.environment.background.show = true;
+    atmosphere_objects(s);
+    set_camera(s, {0.0f, -160.0f, -1300.0f}, {0.0f, -20.0f, 0.0f});
+    return make("atmosphere_day", "大気の昼: 太陽の高さ 40 度。青空・太陽の光と影・鏡の球に映る太陽 (鏡の球・金の円環・白い箱・床)",
+                frame_of(s, 0.0, nullptr));
+}
+
+// 51. 大気 (M2-22) の夕方: 太陽 (直径 3 度) が奥の地平線の近く (キーで 20 → 0 度の途中 = 4 度)、もや 200%。
+//     逆光の赤い光と手前へ伸びる影、赤い地平線
+TestScene atmosphere_sunset() {
+    Scene s = make_default_stage(base_settings());
+    s.environment.preset = text3d::EnvPreset::Atmosphere;
+    s.environment.rotation = -160.0f;
+    s.environment.background.show = true;
+    EnvironmentAtmosphere& a = s.environment.atmosphere;
+    a.sky.sun_size = 3.0f;
+    a.sky.dust = 2.0f;
+    a.sun_intensity = 1.5f;
+    s.animation.push_back(Track{"environment.atmosphere.sun_elevation", {Key(0.0, {20.0f}), Key(1.0, {0.0f})}});
+    atmosphere_objects(s);
+    set_camera(s, {0.0f, -120.0f, -1300.0f}, {0.0f, -60.0f, 0.0f});
+    return make("atmosphere_sunset", "大気の夕方: 奥の低い太陽 (4 度、キーの途中)・もや 200%・逆光の影 (鏡の球・金の円環・白い箱・床)",
+                frame_of(s, 0.8, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -2470,6 +2512,8 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(environment_background());
     v.push_back(environment_background_blur());
     v.push_back(environment_adjust());
+    v.push_back(atmosphere_day());
+    v.push_back(atmosphere_sunset());
     return v;
 }
 

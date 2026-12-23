@@ -76,6 +76,10 @@ const text3d::EnvMips* SceneRenderer::environment(const Scene& scene, const std:
         }
         error = why.empty() ? L"ファイルが見つかりません: " + from_utf8(e.file.path) : why;
     }
+    if (e.preset == text3d::EnvPreset::Atmosphere) {  // 値から計算で作る (M2-22)。画像を読めなかったときも同じ
+        env_ = text3d::shared_atmosphere_environment(e.sky());
+        return env_.get();
+    }
     env_.reset();
     const int preset = std::clamp(static_cast<int>(e.preset), 0, text3d::kEnvPresetCount - 1);
     return &text3d::win::preset_environment(static_cast<text3d::EnvPreset>(preset));

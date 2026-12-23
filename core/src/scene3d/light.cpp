@@ -87,6 +87,27 @@ void aim_lights(Scene& scene) {
 LightRig resolve_lights(const Scene& scene) {
     LightRig rig;
     bool any = false;
+    // 大気の太陽 (M2-22)。いつも照らすように一番前に入れる
+    if (const Environment& e = scene.environment; e.uses_atmosphere() && e.atmosphere.sun_light) {
+        any = true;
+        const text3d::Atmosphere sky = e.sky();
+        text3d::EnvAdjust look = e.adjust;  // 景色と同じ色・彩度にする (コントラストは景色の中の明暗なので使わない)
+        look.contrast = 1.0f;
+        look.tint = text3d::srgb_to_linear(look.tint);
+        look = text3d::sanitized(look);
+        const float strength = std::max(finite_or(e.intensity, 1.0f), 0.0f) * std::max(finite_or(e.atmosphere.sun_intensity, 1.0f), 0.0f);
+        const Vec3 color = text3d::adjust_environment_color(text3d::atmosphere_sun_light(sky) * strength, look, 1.0f);
+        if (std::max({color.x, color.y, color.z}) > 0.0f) {
+            ShadeLight l;
+            l.type = LightType::Directional;
+            l.radiance = color;
+            l.forward = -text3d::normalize(text3d::environment_world_direction(text3d::atmosphere_sun_direction(sky), finite_or(e.rotation, 0.0f), look));
+            l.shadows = e.atmosphere.sun_shadows;
+            l.source_radius = std::tan(std::min(text3d::sanitized(sky).sun_size, 60.0f) * 0.5f / kDeg);
+            rig.lights.push_back(l);
+            rig.sun = true;
+        }
+    }
     for (const Object& o : scene.objects) {
         if (o.type != ObjectType::Light) continue;
         any = true;

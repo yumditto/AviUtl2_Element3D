@@ -91,7 +91,7 @@ constexpr auto kSeekInterval = std::chrono::milliseconds(60);         // 時間�
 constexpr double kThumbBudgetMs = 12.0;  // 質感のサムネイルを 1 フレームに描く時間 (1 つは必ず描く。M1-3)
 constexpr int kMaxViewportSize = 4096;
 
-const char* const kEnvNames[] = {"スタジオ", "暖色スタジオ", "ネオン", "屋外", "黒バック"};
+const char* const kEnvNames[] = {"スタジオ", "暖色スタジオ", "ネオン", "屋外", "黒バック", "大気"};
 static_assert(std::size(kEnvNames) == text3d::kEnvPresetCount, "EnvPreset と合わせる");
 
 // 文字はダイアログで編集する (エディタでは見るのと、質感・ベベルの形の切り替えだけ)。
@@ -3278,6 +3278,7 @@ void draw_lighting_inspector() {
         std::snprintf(text, sizeof(text), "照らしているライト: %zu 個%s", rig.lights.size(),
                       rig.ambient.x + rig.ambient.y + rig.ambient.z > 0.0f ? " + 環境光" : "");
         ui::note(text);
+        if (rig.sun) ui::note("大気の太陽を含みます (「環境」の「大気」で設定)");
     }
     if (rig.dropped > 0) {
         char text[128];
@@ -3746,6 +3747,30 @@ void draw_environment_grid(Environment& e) {
     }
 }
 
+// 大気 (M2-22): 太陽と空気から空を計算で作る
+void draw_atmosphere_rows(EnvironmentAtmosphere& a) {
+    static const EnvironmentAtmosphere kDef;
+    const text3d::Atmosphere& def = kDef.sky;
+    num_key("太陽の高さ", "地平線からの角度。0° で日の出・日の入り、マイナスで夜になります。左右の向きは上の「回転」で変えます", &a.sky.sun_elevation,
+            {0.1f, -90.0f, 90.0f, "%.1f", "°"}, def.sun_elevation, "environment.atmosphere.sun_elevation");
+    num_key("太陽の大きさ", "見かけの直径 (本物は約 0.5°)。大きいほど影のふちがぼけます。0 なら太陽を描きません", &a.sky.sun_size,
+            {0.02f, 0.0f, 60.0f, "%.2f", "°"}, def.sun_size, "environment.atmosphere.sun_size");
+    check("太陽で照らす", "太陽の向きと色で物を照らします。オフなら空の光だけです", &a.sun_light);
+    const auto help = [&a](const char* text) { return a.sun_light ? text : "「太陽で照らす」をオンにすると使えます"; };
+    ui::begin_disabled(!a.sun_light);
+    num_key("太陽の光の強さ", help("物を照らす光だけの強さ (空の明るさは変わりません)"), &a.sun_intensity, percent(0.5f, 0.0f, 1000.0f),
+            kDef.sun_intensity, "environment.atmosphere.sun_intensity");
+    check("太陽の影", help("太陽の光で影を落とします"), &a.sun_shadows);
+    ui::end_disabled();
+    num_key("空気の濃さ", "濃いほど空が明るく青くなり、低い太陽が赤くなります", &a.sky.air, percent(0.5f, 0.0f, 1000.0f), def.air,
+            "environment.atmosphere.air");
+    num_key("もやの濃さ", "濃いほど白くかすみ、太陽のまわりが広く光ります", &a.sky.dust, percent(1.0f, 0.0f, 10000.0f), def.dust,
+            "environment.atmosphere.dust");
+    num_key("オゾンの濃さ", "濃いほど、日の出・日の入りの空の上の方が青くなります", &a.sky.ozone, percent(0.5f, 0.0f, 1000.0f), def.ozone,
+            "environment.atmosphere.ozone");
+    srgb_key("地面の色", "地平線より下の色。物の下側への照り返しにもなります", &a.sky.ground, "environment.atmosphere.ground");
+}
+
 void draw_environment_inspector() {
     static const Environment kDef;
     Environment& e = g.eval.environment;
@@ -3755,6 +3780,7 @@ void draw_environment_inspector() {
     num_key("明るさ", "環境からの光の強さ", &e.intensity, {0.01f, 0.0f, 16.0f, "%.2f"}, kDef.intensity, "environment.intensity");
     num_key("回転", "景色を左右に回します", &e.rotation, {0.5f, -3600.0f, 3600.0f, "%.1f", "°"}, kDef.rotation,
             "environment.rotation");
+    if (e.uses_atmosphere() && ui::section("大気")) draw_atmosphere_rows(e.atmosphere);
     if (ui::section("詳細##env", false)) {
         text3d::EnvAdjust& a = e.adjust;
         const text3d::EnvAdjust& def = kDef.adjust;
@@ -3968,6 +3994,13 @@ void property_label_parts(const Scene& s, const std::string& target, std::string
         if (name == "diffuse") what = "拡散の強さ";
         if (name == "saturation") what = "彩度";
         if (name == "contrast") what = "コントラスト";
+        if (name == "atmosphere.sun_elevation") what = "太陽の高さ";
+        if (name == "atmosphere.sun_size") what = "太陽の大きさ";
+        if (name == "atmosphere.sun_intensity") what = "太陽の光の強さ";
+        if (name == "atmosphere.air") what = "空気の濃さ";
+        if (name == "atmosphere.dust") what = "もやの濃さ";
+        if (name == "atmosphere.ozone") what = "オゾンの濃さ";
+        if (name == "atmosphere.ground") what = "地面の色";
         if (name == "background.blur") what = "背景のぼかし";
         if (name == "background.brightness") what = "背景の明るさ";
         if (name == "background.opacity") what = "背景の不透明度";

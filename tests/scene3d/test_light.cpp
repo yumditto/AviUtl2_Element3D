@@ -279,3 +279,66 @@ TEST_CASE("ライト: 注視点はオンか値があるときだけ書き、読�
     check_vec(back.objects[0].light.target, {1.0f, 2.0f, 3.0f});
     CHECK(write_scene(back) == write_scene(s));
 }
+
+TEST_CASE("ライト: 大気の太陽 (M2-22) は空の太陽と同じ向きから照らし、既定のキーライトは消える") {
+    Scene s;
+    s.environment.preset = text3d::EnvPreset::Atmosphere;
+    s.environment.rotation = 70.0f;
+    s.environment.adjust.tilt_x = 15.0f;
+    s.environment.adjust.tilt_z = -25.0f;
+    s.environment.atmosphere.sky.sun_elevation = 25.0f;
+    LightRig rig = resolve_lights(s);
+    REQUIRE(rig.lights.size() == 1);
+    CHECK(rig.sun);
+    CHECK_FALSE(rig.fallback);
+    CHECK(rig.lights[0].type == LightType::Directional);
+    CHECK(rig.lights[0].shadows);
+    CHECK(rig.lights[0].source_radius == doctest::Approx(std::tan(0.5f * 3.14159265f / 180.0f)));
+    // 照らしてくる向きを環境で読むと、太陽の向きになる
+    check_vec(text3d::environment_direction(-rig.lights[0].forward, 70.0f, s.environment.adjust),
+              text3d::atmosphere_sun_direction(s.environment.sky()), 1e-4f);
+    const Vec3 plain = rig.lights[0].radiance;
+    check_vec(plain, text3d::atmosphere_sun_light(s.environment.sky()));
+    // 環境の明るさ・色・太陽の光の強さが掛かる
+    s.environment.intensity = 2.0f;
+    s.environment.atmosphere.sun_intensity = 0.25f;
+    s.environment.adjust.tint = {1.0f, 0.0f, 1.0f};
+    rig = resolve_lights(s);
+    check_vec(rig.lights[0].radiance, {plain.x * 0.5f, 0.0f, plain.z * 0.5f});
+
+    // ほかのライトの前に入る
+    add_light(s, LightType::Point);
+    rig = resolve_lights(s);
+    REQUIRE(rig.lights.size() == 2);
+    CHECK(rig.lights[0].type == LightType::Directional);
+    // 沈めば照らさない (既定のキーライトも出ない)
+    s.objects.clear();
+    s.environment.atmosphere.sky.sun_elevation = -10.0f;
+    rig = resolve_lights(s);
+    CHECK(rig.lights.empty());
+    CHECK_FALSE(rig.sun);
+    CHECK_FALSE(rig.fallback);
+    // 「太陽で照らす」がオフ・画像の環境・ほかの景色なら今までどおり
+    s.environment.atmosphere.sun_light = false;
+    CHECK(resolve_lights(s).fallback);
+    s.environment.atmosphere.sun_light = true;
+    s.environment.file.path = "a.hdr";
+    CHECK(resolve_lights(s).fallback);
+    s.environment.file = {};
+    s.environment.preset = text3d::EnvPreset::Sky;
+    CHECK(resolve_lights(s).fallback);
+}
+
+TEST_CASE("アニメ: 大気の値にキーを打てる。一覧には大気を選んでいるときだけ出る (M2-22)") {
+    Scene s;
+    const auto listed = [&s] {
+        const std::vector<std::string> all = list_properties(s);
+        return std::count_if(all.begin(), all.end(), [](const std::string& t) { return t.rfind("environment.atmosphere.", 0) == 0; });
+    };
+    CHECK(listed() == 0);
+    s.environment.preset = text3d::EnvPreset::Atmosphere;
+    CHECK(listed() == 7);
+    CHECK(property_info(s, "environment.atmosphere.ground").dims == 3);
+    s.animation.push_back(Track{"environment.atmosphere.sun_elevation", {Key{0.0, {0.0f}, Ease::Linear, {}, {}}, Key{1.0, {60.0f}, Ease::Linear, {}, {}}}});
+    CHECK(evaluate(s, 0.5).environment.atmosphere.sky.sun_elevation == doctest::Approx(30.0f));
+}

@@ -29,7 +29,7 @@ constexpr std::array<std::string_view, kProfileKindCount> kProfileKindNames = {"
 constexpr std::array<std::string_view, kBasicShapeKindCount> kShapeKindNames = {"box", "sphere", "cylinder", "cone", "plane", "torus"};
 constexpr std::array<std::string_view, 3> kAlignNames = {"left", "center", "right"};
 constexpr std::array<std::string_view, 8> kBevelNames = {"flat", "round", "concave", "step", "double", "ogee", "groove", "bead"};
-constexpr std::array<std::string_view, 5> kEnvNames = {"studio", "warm", "neon", "sky", "dark"};
+constexpr std::array<std::string_view, 6> kEnvNames = {"studio", "warm", "neon", "sky", "dark", "atmosphere"};
 constexpr std::array<std::string_view, 22> kMaterialPresetNames = {
     "gold",      "silver",       "copper",       "chrome",  "redMetal", "blueMetal",
     "greenMetal", "pinkGold", "whitePlastic", "blackPlastic", "crystal", "diamond", "colorMetal",
@@ -1080,6 +1080,19 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
                 ar.read("saturation", ad.saturation);
                 ar.read("contrast", ad.contrast);
             }
+            if (const json::Value* a = er.get("atmosphere")) {
+                Reader ar(*a, "environment.atmosphere", w);
+                EnvironmentAtmosphere& at = s.environment.atmosphere;
+                ar.read("sun_elevation", at.sky.sun_elevation);
+                ar.read("sun_size", at.sky.sun_size);
+                ar.read("air", at.sky.air);
+                ar.read("dust", at.sky.dust);
+                ar.read("ozone", at.sky.ozone);
+                ar.read("ground", at.sky.ground);
+                ar.read("sun_light", at.sun_light);
+                ar.read("sun_intensity", at.sun_intensity);
+                ar.read("sun_shadows", at.sun_shadows);
+            }
             if (const json::Value* b = er.get("background")) {
                 Reader br(*b, "environment.background", w);
                 br.read("show", s.environment.background.show);
@@ -1500,6 +1513,19 @@ json::Value scene_to_json(const Scene& s) {
             a.set("saturation", ad.saturation);
             a.set("contrast", ad.contrast);
             e.set("adjust", std::move(a));
+        }
+        if (const EnvironmentAtmosphere& at = s.environment.atmosphere; at != EnvironmentAtmosphere{}) {
+            json::Value a;
+            a.set("sun_elevation", at.sky.sun_elevation);
+            a.set("sun_size", at.sky.sun_size);
+            a.set("air", at.sky.air);
+            a.set("dust", at.sky.dust);
+            a.set("ozone", at.sky.ozone);
+            a.set("ground", vec3(at.sky.ground));
+            a.set("sun_light", at.sun_light);
+            a.set("sun_intensity", at.sun_intensity);
+            a.set("sun_shadows", at.sun_shadows);
+            e.set("atmosphere", std::move(a));
         }
         if (const EnvironmentBackground& bg = s.environment.background; bg != EnvironmentBackground{}) {
             json::Value b;
