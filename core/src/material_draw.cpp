@@ -52,6 +52,17 @@ bool slot_states_uniform(const SlotStates& states) {
     return std::all_of(states.begin(), states.end(), [&](const SegmentState& s) { return s == states.front(); });
 }
 
+bool letters_need_slots(const SlotStates& states) {
+    return std::any_of(states.begin(), states.end(), [&](const SegmentState& s) {
+        return s.textures != 0 || s.pass == DrawPass::Hidden || s.cull != states.front().cull;
+    });
+}
+
+bool same_letter_group(const SegmentState& a, const SegmentState& b) {
+    return a.textures == b.textures && a.clip == b.clip && a.cull == b.cull &&
+           (a.pass == DrawPass::Hidden) == (b.pass == DrawPass::Hidden);
+}
+
 std::vector<MaterialRange> material_ranges(const TextMesh& mesh, bool indexed) {
     std::vector<MaterialRange> out;
     const auto any_material = [](const ExtrudedGlyph& g) { return g.material != kNoGlyphMaterial; };

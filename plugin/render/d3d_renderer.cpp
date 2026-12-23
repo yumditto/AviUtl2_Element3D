@@ -1323,12 +1323,12 @@ void Renderer::for_letter_groups(const MeshBuffer& mb, const ItemPlan& plan, std
     for (std::size_t i = 0; i < plan.states.size(); ++i) {
         if (start[i] == start[i + 1]) continue;  // 使っていない枠
         const SegmentState& st = plan.states[i];
-        if (group && group->textures == st.textures && group->clip == st.clip) continue;
-        if (group) fn(first, start[i] - first, *group);
+        if (group && same_letter_group(*group, st)) continue;
+        if (group && group->pass != DrawPass::Hidden) fn(first, start[i] - first, *group);
         group = &st;
         first = start[i];
     }
-    if (group) fn(first, start.back() - first, *group);
+    if (group && group->pass != DrawPass::Hidden) fn(first, start.back() - first, *group);
 }
 
 Renderer::ItemPlan Renderer::plan_item(const DrawItem& item, MeshBuffer& mb, const FrameParams& params) {
@@ -1362,10 +1362,13 @@ Renderer::ItemPlan Renderer::plan_item(const DrawItem& item, MeshBuffer& mb, con
             for (const PbrMaterial& m : *item.range_materials) reach(m);
         }
     }
-    if (has_translucent && std::any_of(states.begin(), states.end(), [](const SegmentState& s) { return s.textures != 0; })) {
+    if (has_translucent && letters_need_slots(states)) {
         plan.letters_by_slot = ensure_letters_order(item, mb);
         if (plan.letters_by_slot) {
-            for (const SegmentState& st : states) plan.any_clip = plan.any_clip || st.clip;
+            for (const SegmentState& st : states) {
+                plan.any_clip = plan.any_clip || st.clip;
+                plan.any_hidden = plan.any_hidden || st.pass == DrawPass::Hidden;  // 影も枠ごとに描く
+            }
         }
     }
     std::vector<DrawSegment> segs;
@@ -2013,6 +2016,7 @@ std::size_t Renderer::draw_translucent(ID3D11DeviceContext* ctx, const DrawItem&
                 return;
             }
             for_letter_groups(mb, plan, index, [&](UINT first, UINT count, const SegmentState& state) {
+                ctx->RSSetState(state.cull && params.culling ? rs_cull_.Get() : rs_nocull_.Get());
                 const bool textured = (color || state.clip) && bind_textures(ctx, state.textures, params);
                 ctx->PSSetShader(textured ? scene_tex_ps_.Get() : color ? scene_ps_.Get() : nullptr, nullptr, 0);
                 ctx->DrawIndexed(count, first, 0);

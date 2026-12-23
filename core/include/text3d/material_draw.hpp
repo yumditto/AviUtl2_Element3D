@@ -47,6 +47,11 @@ SlotStates slot_states(const MeshMaterials& m);
 bool slot_states_uniform(const SlotStates& states, std::uint64_t present);
 // 36 枠すべての描き方が同じか (三角形を調べずに分かる速い場合)
 bool slot_states_uniform(const SlotStates& states);
+// 半透明の文字 (文字アニメのフェード) を、文字の中でも面の枠ごとに描き分けるか (M1-10)。画像がある・見えない枠がある・
+// 両面と片面が混ざるとき。どれも無ければ文字ごとに 1 回で描ける (深度だけ → 手前の面の色、なので半透明かどうかは関係ない)
+bool letters_need_slots(const SlotStates& states);
+// letters_need_slots の描き分けで、隣の枠とまとめて描けるか
+bool same_letter_group(const SegmentState& a, const SegmentState& b);
 
 // 質感の範囲 (塊の質感の番号から)。first・count は描く要素 (番号で描く形は番号、でなければ頂点) の位置
 struct MaterialRange {

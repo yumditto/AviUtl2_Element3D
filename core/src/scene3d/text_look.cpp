@@ -353,6 +353,7 @@ Scene compose_text_scene(Scene stage, const TextLook& look) {
     text.transform.pivot = it->transform.pivot;  // ピボットはシーンデータのもの (ダイアログに項目が無い)
     text.shadow = it->shadow;                    // ライトの影もシーンデータのもの (エディタで設定する)
     text.deforms = it->deforms;                  // 変形もシーンデータのもの (S6-5)
+    text.boolean_op = it->boolean_op;            // くり抜き・合体での組み合わせ方 (S6-6)
     // 文字ごとのカーニングもシーンデータのもの (M2-10)。番号はダイアログの今の文字列に合わせる
     text.kerning = it->kerning;
     if (!text.kerning.empty()) remap_kerning(text.kerning, display_text(text.text.string));

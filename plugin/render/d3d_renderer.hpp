@@ -344,7 +344,7 @@ private:
         Microsoft::WRL::ComPtr<ID3D11Buffer> slot_ib;
         std::array<std::uint32_t, kMeshMaterialSlots + 1> slot_start{};
         std::uint64_t slot_present = 0;
-        // 半透明の文字の三角形を、文字ごとに面の枠の順に並べた番号 (M1-5。画像の組が枠ごとに違うときだけ作る)
+        // 半透明の文字の三角形を、文字ごとに面の枠の順に並べた番号 (M1-5。letters_need_slots のときだけ作る)
         bool letters_ready = false;
         Microsoft::WRL::ComPtr<ID3D11Buffer> letters_ib;
         std::vector<std::array<std::uint32_t, kMeshMaterialSlots + 1>> letters_start;  // DrawItem::translucent の順。番号の位置
@@ -353,11 +353,11 @@ private:
     struct ItemPlan {
         std::vector<DrawSegment> segments;  // 描く順 (見えない範囲は無い)
         bool any_hidden = false;            // 見えない範囲があった (影も範囲ごとに描く)
-        bool letters_cull = true;           // 半透明の文字を裏面カリングで描く (両面の質感があれば false)
+        bool letters_cull = true;           // 半透明の文字を裏面カリングで描く (枠ごとに描かないとき)
         bool any_clip = false;              // 画像で切り抜く範囲があった (影も範囲ごとに描く。M1-5)
         bool refract = false;               // 後ろの物を屈折させる質感がある (M1-6)
         float refract_reach = 0.0f;         // 屈折した先が届く距離 (一番厚い質感の厚み)
-        bool letters_by_slot = false;       // 半透明の文字に画像がある (面の枠ごとに描く)
+        bool letters_by_slot = false;       // 半透明の文字を面の枠ごとに描く (letters_need_slots。M1-10)
         SlotStates states{};                // 面の枠ごとの描き方
         UINT limit = 0;
     };
@@ -447,7 +447,7 @@ private:
     bool ensure_scene_copy(RenderReport& report);
     void copy_scene(ID3D11DeviceContext* ctx, RenderReport& report);
     bool ensure_letters_order(const DrawItem& item, MeshBuffer& mb);
-    // 半透明の文字 1 つ (translucent の番号) を、画像の組が同じ面の枠ごとに分ける。fn(最初の番号, 数, 描き方)
+    // 半透明の文字 1 つ (translucent の番号) を、描き方が同じ面の枠ごとに分ける (見えない枠は渡さない)。fn(最初の番号, 数, 描き方)
     static void for_letter_groups(const MeshBuffer& mb, const ItemPlan& plan, std::size_t letter,
                                   const std::function<void(UINT, UINT, const SegmentState&)>& fn);
     // 質感の画像 (M1-5)。描く範囲が使う組の画像を読んで texture_sets_ に入れる
