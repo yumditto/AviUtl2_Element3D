@@ -218,7 +218,7 @@ TEST_CASE("回転体: 形の鍵・作り置き・粗い形") {
     Object& o = scene.objects.back();
     CHECK(o.type == ObjectType::Revolve);
     CHECK(o.name == "回転体");
-    CHECK_FALSE(o.materials.front.empty());
+    CHECK(o.materials.front.empty());  // 質感は割り当てなしで足す (M2-12)
     CHECK(has_shape(o));
     CHECK(has_draft_shape(o));
     const std::string k0 = final_shape_key(o);

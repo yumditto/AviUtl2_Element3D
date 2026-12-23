@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "material_helpers.hpp"
 #include "scene3d/deform.hpp"
 #include "scene3d/frame.hpp"
 #include "scene3d/material_edit.hpp"
@@ -242,9 +243,9 @@ TEST_CASE("質感の割り当て: 選んだオブジェクトにまとめて (�
     const ModelFile f = parse_obj(robot(), "robot.obj");
     const std::string model = add_model(s, {"robot.obj", ""}, f);
     add_model_slot(find(s, model));
-    const std::string star = add_extrude(s, ProfileKind::Star);
-    const std::string ball = add_shape(s, BasicShapeKind::Sphere);
-    const std::string locked = add_shape(s, BasicShapeKind::Box);
+    const std::string star = test::golden(s, add_extrude(s, ProfileKind::Star));
+    const std::string ball = test::golden(s, add_shape(s, BasicShapeKind::Sphere));
+    const std::string locked = test::golden(s, add_shape(s, BasicShapeKind::Box));
     find(s, locked).locked = true;
     Object group;
     group.id = make_unique_id(s, "o");

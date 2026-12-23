@@ -6,6 +6,7 @@
 
 #include "../test_helpers.hpp"
 #include "shape_string_maker.hpp"
+#include "material_helpers.hpp"
 #include "scene3d/animation.hpp"
 #include "scene3d/frame.hpp"
 #include "scene3d/object_edit.hpp"
@@ -314,7 +315,7 @@ TEST_CASE("スイープ: 形の鍵・作り置き・粗い形") {
     Object& o = scene.objects.back();
     CHECK(o.type == ObjectType::Sweep);
     CHECK(o.name == "スイープ");
-    CHECK_FALSE(o.materials.front.empty());
+    CHECK(o.materials.front.empty());  // 質感は割り当てなしで足す (M2-12)
     CHECK(has_shape(o));
     CHECK(has_draft_shape(o));
     const std::string k0 = final_shape_key(o);
@@ -366,7 +367,7 @@ TEST_CASE("スイープ: 形の鍵・作り置き・粗い形") {
 
 TEST_CASE("スイープ: シーンデータに書いて読み戻せる・キー・質感の枠・複製") {
     Scene scene;
-    const std::string id = add_sweep(scene);
+    const std::string id = test::golden(scene, add_sweep(scene));
     Object& o = scene.objects.back();
     o.sweep.start = 10.0f;
     o.sweep.end = 80.0f;
@@ -503,7 +504,7 @@ TEST_CASE("スイープ: 端を丸めるのは穴の無い閉じた断面だけ 
 
 TEST_CASE("スイープ: 断面「円」・半径・端を丸めるの鍵・シーンデータ・キー (M2-7)") {
     Scene scene;
-    const std::string id = add_sweep(scene);
+    const std::string id = test::golden(scene, add_sweep(scene));
     Object& o = scene.objects.back();
     CHECK(o.sweep.section_kind == SweepSectionKind::Path);
     CHECK_FALSE(o.sweep.round_ends);

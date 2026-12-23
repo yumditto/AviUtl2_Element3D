@@ -17,6 +17,7 @@
 #include <functional>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -200,6 +201,9 @@ struct Editor {
     int item_editing = -1;          // エディタで変えている項目 (変え終わって書くまで本体からの値で上書きしない)
     int item_pending = -1;          // 変え終わった項目 (選ぶ窓が閉じたらダイアログへ書く)
     std::vector<std::size_t> pending_items;  // 次の確定で、シーンデータと同じ操作でダイアログへ書く項目
+    std::wstring text_before_reset;                  // 次の書き込みで初めの値に置き換わる文字
+    std::map<std::wstring, std::string> raw_texts;   // 置き換えた複数行の文字と、本体での書き方 (元に戻すときに書く)
+    bool pending_items_reset = false;  // pending_items は 3Dテキストの追加で初めの値にするもの (本体がまだ描いていなくても書く)
     History history;
     bool request_shapes = true;  // 形を頼み直す
     bool pending_commit = false;
@@ -488,6 +492,9 @@ void close_document() {
     g.committed = Scene{};
     g.committed_host.reset();
     g.pending_items.clear();
+    g.pending_items_reset = false;
+    g.text_before_reset.clear();
+    g.raw_texts.clear();
     g.history.clear();
     g.has_host_time = false;
     g.host_time_version = 0;
@@ -648,7 +655,16 @@ ItemWrite write_items_in(EDIT_SECTION* es, EFFECT_HANDLE effect, const std::vect
             continue;
         }
         const char* current = es->get_effect_item_value ? es->get_effect_item_value(effect, name) : nullptr;
-        const std::string v = text_item_value_text(i, g.items.values[i], current);
+        if (infos[i].kind == ItemKind::Text) {
+            if (current && g.text_before_reset.find(L'\n') != std::wstring::npos) {
+                g.raw_texts[g.text_before_reset] = current;
+            }
+            g.text_before_reset.clear();
+        }
+        std::string v = text_item_value_text(i, g.items.values[i], current);
+        if (v.empty() && infos[i].kind == ItemKind::Text) {
+            if (const auto raw = g.raw_texts.find(g.items.values[i].str); raw != g.raw_texts.end()) v = raw->second;
+        }
         if (v.empty()) {
             bad(r.unsupported);
         } else if (es->set_effect_item_value(effect, name, v.c_str())) {
@@ -983,8 +999,9 @@ void push_to_host(bool live) {
     g.pending_place = 0;
     // エディタで変えた・元に戻したダイアログの文字の項目も、同じ操作で書く
     std::vector<std::size_t> items;
-    if (g.has_look) items.swap(g.pending_items);
+    if (g.has_look || g.pending_items_reset) items.swap(g.pending_items);
     g.pending_items.clear();
+    g.pending_items_reset = false;
     std::sort(items.begin(), items.end());
     items.erase(std::unique(items.begin(), items.end()), items.end());
     ItemWrite item_result;
@@ -1136,7 +1153,7 @@ bool undoable_item(std::size_t i) {
 // 操作に項目の値が無い (本体がまだ描いていなかった・項目を変えていない) なら false
 bool restore_host_state(const HostState& op, bool undo_step) {
     const ItemsStep* st = std::any_cast<ItemsStep>(&op);
-    if (!st || !g.has_look || !find_object(g.scene, kTextObjectId)) return false;
+    if (!st || !g.has_look) return false;  // 3Dテキストが無くても戻す (追加で初めの値にした項目。隠れているだけ)
     const TextItemValues& to = undo_step ? st->before : st->after;
     const TextItemValues& from = undo_step ? st->after : st->before;
     const HostState now_state = host_state_now();
@@ -2250,9 +2267,28 @@ void scene_row(const char* label, Selection which) {
     }
 }
 
+// 3Dテキストを足したとき: ダイアログの文字の項目を初めの値にする (次の確定で、シーンデータと同じ操作で書く)。
+// 項目の値は本体のオブジェクトに残っているので、前の版で置いた 3Dシーンや、一度消して足し直したときは、
+// 前の値 (前の版の初めの値 = 金・黒の縁取りなど) のまま出てしまうため (12/23 ゆむさん)
+void reset_text_items() {
+    const std::vector<TextItemInfo>& infos = text_item_infos();
+    const bool known = g.has_look && g.items.values.size() == infos.size();
+    if (!known) g.items.values.assign(infos.size(), ItemValue{});
+    for (std::size_t i = 0; i < infos.size(); ++i) {
+        // エディタの「元に戻す」で戻せる項目だけ (文字アニメはそのまま。グラデの色は書けないが、グラデーションがオフに戻る)
+        if (!undoable_item(i) || (known && g.items.values[i] == infos[i].initial)) continue;
+        if (known && infos[i].kind == ItemKind::Text) g.text_before_reset = g.items.values[i].str;
+        g.items.values[i] = infos[i].initial;
+        g.pending_items.push_back(i);
+    }
+    g.pending_items_reset = true;
+    if (known) apply_items_local();
+}
+
 void add_text_later() {
     later([] {
         if (!add_dialog_text(g.scene)) return;
+        reset_text_items();
         select_object(kTextObjectId);
         structure_changed();
     });
@@ -4033,6 +4069,7 @@ const char* preset_name(int value) { return preset_label(static_cast<text3d::Mat
 const std::string kBuiltinPresetKey = "p:";
 const std::string kUserPresetKey = "u:";
 const char* const kUserPresetMark = "自作";  // 一覧の名前の右の印
+const char* const kNoMaterial = "なし";      // 前面の枠に質感を割り当てていない (白 (非金属) で描く。M2-12)
 const char* const kPresetFolderHelp = "自作のプリセットのファイル (1 つ 1 ファイル) の場所。ほかの人のプリセットを入れたら「プリセット」の列を押すと出ます";
 
 std::string preset_key(int value) { return kBuiltinPresetKey + std::to_string(value); }
@@ -4196,7 +4233,8 @@ void slot_drop_target(const Object& o, int slot) {
 std::string drag_label(const std::string& name) { return g.drop_hint.empty() ? name : name + "\n" + g.drop_hint; }
 
 // 質感の枠の 1 行: サムネイル (押すと一覧でその質感を選ぶ) + 質感の名前の一覧 (シーンの質感・プリセットから作る・同じ)。
-// 一覧の質感を落としても割り当てる。same: 空のときの名前 (「前面と同じ」など。前面は null)。
+// 一覧の質感を落としても割り当てる。same: 空のときの名前 (「前面と同じ」など。前面は null = 「なし」)。
+// 前面が空 = 「なし」: 白 (非金属) で描く (M2-12。サムネイルもその質感)。
 // dialog: 3Dテキストの、この枠のダイアログの質感 (空のときのサムネイルと「ダイアログの質感から作る」。M1-10)
 void slot_material_row(Object& o, int slot, const char* label, const char* help, const char* same,
                        const Material* dialog = nullptr) {
@@ -4204,10 +4242,16 @@ void slot_material_row(Object& o, int slot, const char* label, const char* help,
     if (!id) return;
     const Material* m = id->empty() ? nullptr : find_material(g.eval, *id);
     const std::string current = m ? m->id : std::string();
-    const char* preview = m ? (m->name.empty() ? "(名前なし)" : m->name.c_str()) : (same ? same : "(既定)");
+    const char* empty_name = same ? same : kNoMaterial;
+    const char* preview = m ? (m->name.empty() ? "(名前なし)" : m->name.c_str()) : empty_name;
     ui::prop_row(label, help);
     ImGui::PushID(label);
-    const Material* pictured = m ? m : dialog;
+    static const Material kNone = [] {
+        Material x = make_named_preset(kUnassignedLook);
+        x.id = "_none";  // サムネイルの鍵
+        return x;
+    }();
+    const Material* pictured = m ? m : dialog ? dialog : same ? nullptr : &kNone;
     if (ui::image_button("##thumb", pictured ? material_thumb(*pictured, ImGui::GetFrameHeight(), true) : ImTextureID{},
                          m ? "下の質感の一覧でこの質感を選び、右の設定に項目を出します" : nullptr) &&
         m) {
@@ -4217,7 +4261,11 @@ void slot_material_row(Object& o, int slot, const char* label, const char* help,
     ImGui::SameLine(0.0f, ui::px(ui::space::xs));
     if (ui::begin_combo("##material", preview)) {
         // 割り当ての解除 (M1-7): 枠を空にする。質感は消えず、一覧に残る
-        if (ui::menu_item(same ? same : "(既定)", "割り当てを解除します (質感は一覧に残ります)", !m) && m) {
+        if (ui::menu_item(empty_name,
+                          same ? "割り当てを解除します (質感は一覧に残ります)"
+                               : "割り当てを解除して白 (非金属) にします (質感は一覧に残ります)",
+                          !m) &&
+            m) {
             assign_slot_material(g.eval, o, slot, {});
             track(true);
         }
@@ -4233,6 +4281,11 @@ void slot_material_row(Object& o, int slot, const char* label, const char* help,
         if (!pick.empty()) {
             assign_slot_material(g.eval, o, slot, pick);
             track(true);
+        }
+        if (ui::command("新しい質感", nullptr, "白 (非金属) の新しい質感を一覧に作って割り当てます。値は左の絵を押して変えます")) {
+            Material fresh = kNone;
+            fresh.name = o.name;
+            drop_material_later(o.id, {slot}, MaterialDrag{{}, fresh, fresh.name});
         }
         if (dialog && ui::command("ダイアログの質感から作る", nullptr,
                                   "ダイアログの質感と同じ値の新しい質感を一覧に作って割り当てます。画像や透過などの細かい設定ができます")) {
@@ -4633,7 +4686,7 @@ void draw_model_extrude_section(Object& o) {
 std::string model_slot_title(const Object& o, std::size_t index) {
     const std::string* id = material_slot(const_cast<Object&>(o), kSlotModel + static_cast<int>(index));
     const Material* m = id && !id->empty() ? find_material(g.eval, *id) : nullptr;
-    return "質感 " + std::to_string(index + 1) + ": " + (m ? (m->name.empty() ? "(名前なし)" : m->name) : index > 0 ? "質感 1 と同じ" : "(なし)");
+    return "質感 " + std::to_string(index + 1) + ": " + (m ? (m->name.empty() ? "(名前なし)" : m->name) : index > 0 ? "質感 1 と同じ" : kNoMaterial);
 }
 
 // 選んだメッシュに質感を割り当てる (元のシーンで。Undo 1 回で戻る)
@@ -4803,7 +4856,7 @@ void draw_model_material_sections(Object& o, const BuiltShape* shape) {
             if (x.id == o.model.materials[i]) mat = &x;
         }
         char title[256];
-        std::snprintf(title, sizeof(title), "質感 %zu: %s###model_material%zu", i + 1, mat ? mat->name.c_str() : "(なし)", i);
+        std::snprintf(title, sizeof(title), "質感 %zu: %s###model_material%zu", i + 1, mat ? mat->name.c_str() : i > 0 ? "質感 1 と同じ" : kNoMaterial, i);
         if (!ui::section(title, i < 3)) continue;
         ImGui::PushID(static_cast<int>(i));
         // 一覧の質感に付け替える (M1-3)。付け替え・プリセットで質感の並びが変わるので、下の項目は探し直す
@@ -4815,7 +4868,7 @@ void draw_model_material_sections(Object& o, const BuiltShape* shape) {
             if (x.id == o.model.materials[i]) mat = &x;
         }
         if (!mat) {
-            ui::note(i > 0 ? "割り当てなし (質感 1 と同じに描きます)" : "割り当てなし (既定の質感で描きます)。「質感を読み直し」で作り直せます");
+            ui::note(i > 0 ? "割り当てなし (質感 1 と同じに描きます)" : "割り当てなし (白 (非金属) で描きます)。「質感を読み直し」で作り直せます");
             ImGui::PopID();
             continue;
         }
@@ -6108,7 +6161,7 @@ void material_cell(const Material& m, float size, bool reorder) {
         if (ui::command("コピー", "Ctrl+C")) copy_material(m.id);
         if (ui::command("ペースト", "Ctrl+V")) paste_material_later();
         ImGui::Separator();
-        if (ui::command("削除", "Delete", users > 0 ? "使っている枠は既定の質感 (前面と同じ など) に戻ります" : nullptr)) {
+        if (ui::command("削除", "Delete", users > 0 ? "使っている枠は割り当てなし (なし・前面と同じ など) に戻ります" : nullptr)) {
             delete_material_later(m.id);
         }
         ui::end_menu();
@@ -6169,7 +6222,7 @@ void draw_material_panel() {
     ui::begin_disabled(!selm);
     if (ui::button("複製", "選んだ質感を値とキーごと複製します (Ctrl+D)") && selm) duplicate_material_later(selm->id);
     ui::same_line_button("削除");
-    if (ui::button("削除", "選んだ質感を削除します。使っている枠は既定の質感 (前面と同じ など) に戻ります (Delete)") && selm) {
+    if (ui::button("削除", "選んだ質感を削除します。使っている枠は割り当てなし (なし・前面と同じ など) に戻ります (Delete)") && selm) {
         delete_material_later(selm->id);
     }
     ui::same_line_button("プリセットとして保存");

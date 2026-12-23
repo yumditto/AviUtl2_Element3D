@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "material_helpers.hpp"
 #include "scene3d/animation.hpp"
 #include "scene3d/keyframe_edit.hpp"
 #include "scene3d/material_edit.hpp"
@@ -265,7 +266,7 @@ TEST_CASE("質感の一覧: 作成・複製・名前・並び替え") {
 
 TEST_CASE("質感の一覧: 消すと枠は既定に戻り、キー・結び付けも消える。id は使い回さない") {
     Scene s;
-    const std::string o = add_extrude(s, ProfileKind::Star);
+    const std::string o = test::golden(s, add_extrude(s, ProfileKind::Star));
     Object& obj = s.objects.back();
     const std::string front = obj.materials.front;
     set_slot_material(s, obj, kSlotSide, text3d::MaterialPreset::Silver, {});
@@ -323,7 +324,7 @@ TEST_CASE("質感の一覧: コピー＆ペーストは新しい id で足す (�
 
     // 別のシーンに貼る (オブジェクトの入ったシーンデータでも質感だけ)
     Scene dst = make_default_stage(Settings{});
-    add_shape(dst, BasicShapeKind::Box);
+    test::golden(dst, add_shape(dst, BasicShapeKind::Box));
     const std::size_t objects = dst.objects.size();
     const std::size_t materials = dst.materials.size();
     const std::vector<std::string> pasted = paste_materials(dst, write_scene_compact(src));

@@ -42,7 +42,8 @@ std::string add_sweep(Scene& scene);
 std::string add_helix(Scene& scene);
 
 // 押し出しの質感の枠 (S6-1): 0 = 前面、1 = ベベル、2 = 側面、3 = 背面、4 + i = 縁取り i。
-// 空の id は「前面と同じ」(背面は側面と同じ。frame.cpp の object_materials)
+// 空の id は「前面と同じ」(背面は側面と同じ。frame.cpp の object_materials)。前面 (表) が空なら「なし」= 白 (非金属)
+// (scene.hpp の kUnassignedLook)。新しいオブジェクトはどの枠も空 (M2-12)
 inline constexpr int kSlotFront = 0, kSlotBevel = 1, kSlotSide = 2, kSlotBack = 3, kSlotBorder = 4;
 // 回転体 (S6-3)・スイープ (S6-4) は 0 = 表、2 = 切り口、3 = 裏 (空ならどちらも表と同じ)。
 // モデル (M1-1) は kSlotModel + i = ファイルの i 番目の質感。その後ろに追加した質感スロット (M1-7) が続く
@@ -60,7 +61,8 @@ void set_slot_material(Scene& scene, Object& object, int slot, std::optional<tex
 // ダイアログの文字 (_text) をシーンに追加する (先頭に)。もうあれば何もしない (false)
 bool add_dialog_text(Scene& scene);
 
-// 図形・押し出し・回転体・スイープの前面 (表) の質感 (無ければ作る。複製した物と共有していることがある)。それ以外は null
+// 図形・押し出し・回転体・スイープの前面 (表) の質感 (無ければ金の質感を作って割り当てる。複製した物と共有していることがある)。
+// それ以外は null
 Material* shape_material(Scene& scene, Object& object);
 // 図形の質感の種類を変える (色はカラーメタルのときだけ使う。sRGB ではなくリニア)。set_slot_material の前面と同じ
 void set_shape_material(Scene& scene, Object& object, text3d::MaterialPreset preset, Vec3 color);

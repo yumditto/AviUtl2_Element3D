@@ -5,6 +5,7 @@
 #include <random>
 
 #include "camera_helpers.hpp"
+#include "material_helpers.hpp"
 #include "scene3d/animation.hpp"
 #include "scene3d/frame.hpp"
 #include "scene3d/hierarchy.hpp"
@@ -43,9 +44,9 @@ text3d::Mat4 world_of(const Scene& s, std::string_view id) {
 // 親 a (回転・拡大・ピボットあり) と、別の親 b、子 c の入ったシーン
 Scene three(std::string* a, std::string* b, std::string* c) {
     Scene s = test::stage_without_camera();
-    *a = add_shape(s, BasicShapeKind::Box);
-    *b = add_shape(s, BasicShapeKind::Sphere);
-    *c = add_shape(s, BasicShapeKind::Cone);
+    *a = test::golden(s, add_shape(s, BasicShapeKind::Box));
+    *b = test::golden(s, add_shape(s, BasicShapeKind::Sphere));
+    *c = test::golden(s, add_shape(s, BasicShapeKind::Cone));
     Transform& ta = obj(s, *a).transform;
     ta.position = {100.0f, -50.0f, 20.0f};
     ta.rotation = {10.0f, 30.0f, -20.0f};
@@ -335,8 +336,8 @@ TEST_CASE("視点のクリック: グループの中身は一番外のグルー�
 TEST_CASE("グループの外接直方体: 中身の形を、グループの座標で囲む") {
     std::string a, b, c;
     Scene s = make_default_stage(Settings{});
-    a = add_shape(s, BasicShapeKind::Box);
-    b = add_shape(s, BasicShapeKind::Box);
+    a = test::golden(s, add_shape(s, BasicShapeKind::Box));
+    b = test::golden(s, add_shape(s, BasicShapeKind::Box));
     obj(s, a).transform.position = {-100.0f, 0.0f, 0.0f};
     obj(s, b).transform.position = {100.0f, 0.0f, 0.0f};
     const std::string ids[2] = {a, b};

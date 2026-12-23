@@ -4,10 +4,12 @@
 #include <string>
 
 #include "camera_helpers.hpp"
+#include "material_helpers.hpp"
 #include "scene3d/animation.hpp"
 #include "scene3d/hierarchy.hpp"
 #include "scene3d/keyframe_edit.hpp"
 #include "scene3d/camera_object.hpp"
+#include "scene3d/frame.hpp"
 #include "scene3d/scene_io.hpp"
 
 using namespace scene3d;
@@ -189,7 +191,7 @@ TEST_CASE("シーン: 版の確認") {
     LoadResult r = parse_scene(R"({"objects": []})", s);
     CHECK_FALSE(r.ok);
     CHECK(r.error.find("format") != std::string::npos);
-    r = parse_scene(R"({"format": 7})", s);
+    r = parse_scene("{\"format\": " + std::to_string(kSceneFormat + 1) + "}", s);
     CHECK_FALSE(r.ok);
     CHECK(r.error.find("新しい版") != std::string::npos);
     r = parse_scene(R"({"format": 0})", s);
@@ -739,4 +741,44 @@ TEST_CASE("カメラのオブジェクト: 描画カメラを消すと残った�
     CHECK(s.active_camera.empty());
     CHECK_FALSE(active_camera(s));
     CHECK(validate(s).empty());
+}
+
+TEST_CASE("シーン: 版 6 以前の質感を割り当てていない前面は、金の質感を割り当てて見た目を保つ (M2-12)") {
+    const std::string objects = R"("materials": [{"id": "m1", "name": "赤", "base_color": [1, 0, 0]}],
+        "objects": [
+            {"id": "_text", "type": "text"},
+            {"id": "o1", "type": "shape", "shape": {"kind": "box"}},
+            {"id": "o2", "type": "shape", "shape": {"kind": "box"}, "materials": {"front": "m1"}},
+            {"id": "o3", "type": "extrude", "extrude": {"kind": "star"}, "materials": {"side": "m1"}},
+            {"id": "o4", "type": "model", "model": {"materials": ["", "m1"]}},
+            {"id": "o5", "type": "empty"},
+            {"id": "l1", "type": "light"}
+        ])";
+    Scene old;
+    REQUIRE(parse_scene("{\"format\": 6, \"next_id\": 9, " + objects + "}", old).ok);
+    REQUIRE(old.materials.size() == 2);  // 金は 1 つを共有する
+    const Material gold = old.materials.back();
+    CHECK(gold.id == "m9");  // 使ったことのある番号は使わない
+    const text3d::PbrMaterial want = text3d::preset_material(text3d::MaterialPreset::Gold);
+    CHECK(test::same_look(resolve_material(gold), want));
+    CHECK(find_object(old, kTextObjectId)->materials.front.empty());  // ダイアログの質感のまま
+    CHECK(find_object(old, "o1")->materials.front == gold.id);
+    CHECK(find_object(old, "o2")->materials.front == "m1");
+    CHECK(find_object(old, "o3")->materials.front == gold.id);
+    CHECK(find_object(old, "o3")->materials.side == "m1");
+    CHECK(find_object(old, "o4")->model.materials == std::vector<std::string>{gold.id, "m1"});
+    CHECK(test::same_look(object_materials(old, *find_object(old, "o1")).text.front, want));
+    CHECK(validate(old).empty());
+    // 書いて読み直しても増えない
+    Scene again;
+    REQUIRE(parse_scene(write_scene(old), again).ok);
+    CHECK(again.materials.size() == 2);
+
+    // 版 7: 割り当てなしのまま (白 (非金属))
+    Scene now;
+    REQUIRE(parse_scene("{\"format\": 7, " + objects + "}", now).ok);
+    CHECK(now.materials.size() == 1);
+    CHECK(find_object(now, "o1")->materials.front.empty());
+    CHECK(test::same_look(object_materials(now, *find_object(now, "o1")).text.front,
+                          text3d::preset_material(text3d::MaterialPreset::WhitePlastic)));
 }

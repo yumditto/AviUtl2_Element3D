@@ -185,7 +185,7 @@ bool is_visible(const Scene& scene, const Object& object, const SceneIds* ids) {
 }
 
 text3d::MeshMaterials object_materials(const Scene& scene, const Object& object, const SceneIds* table) {
-    const text3d::PbrMaterial fallback = text3d::preset_material(text3d::MaterialPreset::Gold);
+    const text3d::PbrMaterial fallback = text3d::preset_material(kUnassignedLook);
     const FaceMaterialIds& mat = object.materials;
     text3d::MeshMaterials out;
     if (object.type == ObjectType::Model) {
@@ -223,7 +223,7 @@ text3d::MeshMaterials object_materials(const Scene& scene, const Object& object,
 std::vector<text3d::PbrMaterial> model_materials(const Scene& scene, const Object& object, const SceneIds* table) {
     std::vector<text3d::PbrMaterial> out;
     if (object.type != ObjectType::Model) return out;
-    const text3d::PbrMaterial fallback = text3d::preset_material(text3d::MaterialPreset::Gold);
+    const text3d::PbrMaterial fallback = text3d::preset_material(kUnassignedLook);
     const std::vector<std::string>& mids = object.model.materials;
     const text3d::PbrMaterial first = material_or(scene, mids.empty() ? std::string() : mids.front(), fallback, table);
     out.reserve(std::max<std::size_t>(mids.size(), 1));

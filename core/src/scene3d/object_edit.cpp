@@ -85,9 +85,7 @@ std::string add_shape(Scene& scene, BasicShapeKind kind) {
     if (kind == BasicShapeKind::Torus) o.shape.size = {240.0f, 240.0f, 60.0f};
     if (kind == BasicShapeKind::Cylinder || kind == BasicShapeKind::Cone) o.shape.size = {160.0f, 240.0f, 160.0f};
     scene.objects.push_back(std::move(o));
-    Object& added = scene.objects.back();
-    shape_material(scene, added);
-    return added.id;
+    return scene.objects.back().id;
 }
 
 const char* profile_kind_label(ProfileKind kind) {
@@ -126,9 +124,7 @@ std::string add_extrude(Scene& scene, ProfileKind kind) {
     o.bevel.width = 4.0f;
     o.bevel.depth = 4.0f;
     scene.objects.push_back(std::move(o));
-    Object& added = scene.objects.back();
-    shape_material(scene, added);
-    return added.id;
+    return scene.objects.back().id;
 }
 
 std::string add_revolve(Scene& scene) {
@@ -138,9 +134,7 @@ std::string add_revolve(Scene& scene) {
     o.name = "回転体";
     o.revolve.path = default_revolve_path();
     scene.objects.push_back(std::move(o));
-    Object& added = scene.objects.back();
-    shape_material(scene, added);
-    return added.id;
+    return scene.objects.back().id;
 }
 
 std::string add_sweep(Scene& scene) {
@@ -151,9 +145,7 @@ std::string add_sweep(Scene& scene) {
     o.sweep.section = default_sweep_section();
     o.sweep.rail = default_sweep_rail();
     scene.objects.push_back(std::move(o));
-    Object& added = scene.objects.back();
-    shape_material(scene, added);
-    return added.id;
+    return scene.objects.back().id;
 }
 
 std::string add_helix(Scene& scene) {

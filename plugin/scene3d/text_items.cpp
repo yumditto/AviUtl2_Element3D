@@ -74,7 +74,10 @@ FILTER_ITEM_SELECT::ITEM bevel_quality_list[] = {
     {L"最高", static_cast<int>(BevelQuality::Highest)},
     {nullptr, 0},
 };
+// 質感「なし」(12/23 ゆむさん。新しい 3Dテキストの初めの値): 白 (非金属) で描く。オブジェクトの質感「なし」と同じ
+constexpr int kNoMaterialValue = -1;
 FILTER_ITEM_SELECT::ITEM material_list[] = {
+    {L"なし", kNoMaterialValue},
     {L"金", static_cast<int>(MaterialPreset::Gold)},
     {L"銀", static_cast<int>(MaterialPreset::Silver)},
     {L"銅", static_cast<int>(MaterialPreset::Copper)},
@@ -88,7 +91,7 @@ FILTER_ITEM_SELECT::ITEM material_list[] = {
     {L"ダイヤ", static_cast<int>(MaterialPreset::Diamond)},
     {nullptr, 0},
 };
-// 縁取りの厚みを分割した溝の底の質感: 先頭は「1つ内側と同じ」(縁取り 1 なら文字の側面)、残りは material_list と同じ
+// 縁取りの厚みを分割した溝の底の質感: 先頭は「1つ内側と同じ」(縁取り 1 なら文字の側面)、残りは material_list の「なし」の後と同じ
 FILTER_ITEM_SELECT::ITEM split_material_list[] = {
     {L"1つ内側と同じ", -1},
     {L"金", static_cast<int>(MaterialPreset::Gold)},
@@ -103,7 +106,7 @@ FILTER_ITEM_SELECT::ITEM split_material_list[] = {
     {L"ダイヤ", static_cast<int>(MaterialPreset::Diamond)},
     {nullptr, 0},
 };
-static_assert(std::size(split_material_list) == std::size(material_list) + 1, "質感の一覧と合わせる");
+static_assert(std::size(split_material_list) == std::size(material_list), "質感の一覧と合わせる");
 FILTER_ITEM_SELECT::ITEM border_count_list[] = {
     {L"なし", 0}, {L"1本", 1}, {L"2本", 2}, {L"3本", 3}, {L"4本", 4},
     {L"5本", 5},  {L"6本", 6}, {L"7本", 7}, {L"8本", 8}, {nullptr, 0},
@@ -150,7 +153,8 @@ auto text_enabled_hide = FILTER_ITEM_HIDE_RULE(kItemTextEnabled, nullptr);  // �
 // 文字の項目ごとの「3Dテキストがオフなら隠す」(append_text_items で作る。アドレスを変えないよう deque)
 std::deque<FILTER_ITEM_HIDE_RULE> text_off_hides;
 
-auto text_item = FILTER_ITEM_TEXT(L"テキスト", L"3D");
+// 初めの値は、文字だけの何も付いていない状態 (「テキスト」・縁取りなし・ベベルなし・質感なし。12/23 ゆむさん)
+auto text_item = FILTER_ITEM_TEXT(L"テキスト", L"テキスト");
 auto font_item = FILTER_ITEM_FONT(L"フォント", L"MS UI Gothic");
 auto size_item = FILTER_ITEM_TRACK(L"サイズ", 200.0, 1.0, 2000.0, 0.1);
 auto letter_spacing_item = FILTER_ITEM_TRACK(L"字間", 0.0, -500.0, 500.0, 0.1);
@@ -162,7 +166,7 @@ auto depth_item = FILTER_ITEM_TRACK(L"奥行き", 40.0, 0.0, 2000.0, 0.1);
 auto bevel_profile_item = FILTER_ITEM_SELECT(kItemBevelProfile, 0, bevel_profile_list);
 auto bevel_sides_item = FILTER_ITEM_SELECT(L"ベベルの向き", static_cast<int>(BevelSides::Front), bevel_sides_list);
 auto bevel_notch_item = FILTER_ITEM_SELECT(kItemBevelNotch, static_cast<int>(text3d::BevelNotch::Round), bevel_notch_list);
-auto bevel_width_item = FILTER_ITEM_TRACK(L"ベベルの幅", 6.0, 0.0, 200.0, 0.1);
+auto bevel_width_item = FILTER_ITEM_TRACK(L"ベベルの幅", 0.0, 0.0, 200.0, 0.1, L"なし");
 auto bevel_depth_item = FILTER_ITEM_TRACK(L"ベベルの深さ", 6.0, 0.0, 1000.0, 0.1);
 auto bevel_segments_item =
     FILTER_ITEM_TRACK(L"ベベルの段数", 0.0, 0.0, static_cast<double>(text3d::kMaxBevelSegments), 1.0, L"自動");
@@ -174,7 +178,7 @@ auto bevel_segments_hide = FILTER_ITEM_HIDE_RULE(L"ベベルの段数", kItemBev
 
 auto group_material = FILTER_ITEM_GROUP(kGroupTextMaterial);
 // 前面・ベベル・側面で 1 つ (12/09 ゆむさんの要望で統合)
-auto material_item = FILTER_ITEM_SELECT(kItemMaterial, static_cast<int>(MaterialPreset::Gold), material_list);
+auto material_item = FILTER_ITEM_SELECT(kItemMaterial, kNoMaterialValue, material_list);
 auto material_color_item = FILTER_ITEM_COLOR(kItemMaterialColor, 0xd02020);
 // 質感の色は「カラーメタル」のときだけ出す
 auto material_color_hide = FILTER_ITEM_HIDE_RULE(kItemMaterialColor, kItemMaterial, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL,
@@ -383,7 +387,7 @@ auto anim_curve_hide = FILTER_ITEM_HIDE_RULE(kItemAnimCurve, L"文字アニメ::
                                              static_cast<int>(text3d::Easing::Custom));
 
 auto group_border = FILTER_ITEM_GROUP(L"縁取り");
-auto border_count_item = FILTER_ITEM_SELECT(kItemBorderCount, 1, border_count_list);
+auto border_count_item = FILTER_ITEM_SELECT(kItemBorderCount, 0, border_count_list);
 auto border_join_item = FILTER_ITEM_SELECT(L"縁取りの角", static_cast<int>(BorderJoin::Round), border_join_list);
 
 // 縁取り 1 本分。設定名は「縁取りN::太さ」の形 (画面には「太さ」と出る)。
@@ -761,6 +765,11 @@ void append_text_items(std::vector<void*>& items, std::vector<void*>& hide_rules
 
 double anim_curve_value() { return anim_curve_item.value; }
 
+// 質感の項目の値 → プリセット (「なし」なら白 (非金属))
+MaterialPreset material_of(int value, MaterialPreset fallback) {
+    return value == kNoMaterialValue ? kUnassignedLook : enum_of(value, text3d::kMaterialPresetCount, fallback);
+}
+
 template <class V>
 TextLook build_look(const V& v) {
     TextLook look;
@@ -782,7 +791,7 @@ TextLook build_look(const V& v) {
     look.bevel.notch =
         enum_of(v.val(bevel_notch_item), static_cast<int>(text3d::BevelNotch::Count), text3d::BevelNotch::Round);
 
-    look.face_material = enum_of(v.val(material_item), text3d::kMaterialPresetCount, MaterialPreset::Gold);
+    look.face_material = material_of(v.val(material_item), MaterialPreset::Gold);
     look.side_material = look.face_material;
     look.roughness_scale = f(v.val(roughness_item) / 100.0);
     look.color = color_to_linear(v.color(material_color_item));
@@ -854,7 +863,7 @@ TextLook build_look(const V& v) {
         out.thickness = f(v.val(b.thickness));
         out.bevel = f(v.val(b.bevel));
         out.bevel_profile = profile_of(v.val(b.bevel_profile));
-        out.material = enum_of(v.val(b.material), text3d::kMaterialPresetCount, MaterialPreset::BlackPlastic);
+        out.material = material_of(v.val(b.material), MaterialPreset::BlackPlastic);
         out.color = color_to_linear(v.color(b.color));
         out.glow = f(std::max(v.val(b.glow), 0.0) / 100.0);
         out.gradient = b.has_effects() && v.val(b.gradient);
