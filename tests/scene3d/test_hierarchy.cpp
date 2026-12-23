@@ -7,8 +7,10 @@
 #include "camera_helpers.hpp"
 #include "material_helpers.hpp"
 #include "scene3d/animation.hpp"
+#include "scene3d/camera_object.hpp"
 #include "scene3d/frame.hpp"
 #include "scene3d/hierarchy.hpp"
+#include "scene3d/light.hpp"
 #include "scene3d/material_edit.hpp"
 #include "scene3d/object_edit.hpp"
 #include "scene3d/scene_io.hpp"
@@ -375,6 +377,44 @@ TEST_CASE("読み込み: 輪になった親子と無い親は外す (警告は�
     obj(back, a).parent = "o999";
     CHECK(repair_parents(back).size() == 1);
     CHECK(obj(back, a).parent.empty());
+}
+
+TEST_CASE("一覧: オブジェクトの種類 (M2-14)") {
+    Scene s;
+    CHECK(object_kind(obj(s, add_shape(s, BasicShapeKind::Box))) == ObjectKind::Solid);
+    CHECK(object_kind(obj(s, add_extrude(s, ProfileKind::Star))) == ObjectKind::Solid);
+    CHECK(object_kind(obj(s, add_light(s, LightType::Spot))) == ObjectKind::Light);
+    CHECK(object_kind(obj(s, add_camera(s, Camera{}, true))) == ObjectKind::Camera);
+    CHECK(object_kind(obj(s, add_group(s))) == ObjectKind::Group);
+    CHECK(object_kind(obj(s, add_boolean_group(s))) == ObjectKind::BooleanGroup);
+}
+
+TEST_CASE("一覧: 親子の線 (M2-14)") {
+    // 0 グループ / 1 子 / 2 子のグループ / 3 孫 / 4 子 / 5 一番上
+    const std::vector<int> depths = {0, 1, 1, 2, 1, 0};
+    const std::vector<std::vector<TreeGuide>> g = tree_guides(depths);
+    REQUIRE(g.size() == depths.size());
+    CHECK(g[0].empty());
+    REQUIRE(g[1].size() == 1);
+    CHECK((g[1][0].ancestor == 0 && g[1][0].joins && g[1][0].continues));
+    REQUIRE(g[2].size() == 1);
+    CHECK((g[2][0].ancestor == 0 && g[2][0].joins && g[2][0].continues));
+    // 孫: 外のグループの線は通り抜け、内のグループの線はここで終わる
+    REQUIRE(g[3].size() == 2);
+    CHECK((g[3][0].ancestor == 0 && !g[3][0].joins && g[3][0].continues));
+    CHECK((g[3][1].ancestor == 2 && g[3][1].joins && !g[3][1].continues));
+    // 最後の子
+    REQUIRE(g[4].size() == 1);
+    CHECK((g[4][0].ancestor == 0 && g[4][0].joins && !g[4][0].continues));
+    CHECK(g[5].empty());
+    // 外のグループの子が終わった後の孫には、外の線を出さない
+    const std::vector<int> tail = {0, 1, 2, 2};
+    const std::vector<std::vector<TreeGuide>> t = tree_guides(tail);
+    REQUIRE(t[2].size() == 1);
+    CHECK((t[2][0].ancestor == 1 && t[2][0].continues));
+    REQUIRE(t[3].size() == 1);
+    CHECK_FALSE(t[3][0].continues);
+    CHECK(tree_guides({}).empty());
 }
 
 TEST_CASE("元に戻す: 親が変わる前のシーンの見た目を、変わった後のシーンで保つ値 (ダイアログの文字のため)") {

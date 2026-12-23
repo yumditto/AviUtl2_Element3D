@@ -46,6 +46,19 @@ struct TreeRow {
 // collapsed(id) が true のオブジェクトの子孫は並べない。無い親・輪になった親子は一番上に出す
 std::vector<TreeRow> tree_rows(const Scene& scene, const std::function<bool(const std::string&)>& collapsed = {});
 
+// 一覧・タイムラインで分けて見せるオブジェクトの種類 (M2-14)
+enum class ObjectKind { Solid, Camera, Light, Group, BooleanGroup };  // 立体物 (文字・モデルも)・カメラ・ライト・グループ・くり抜き・合体
+ObjectKind object_kind(const Object& object);
+
+// 親子の線 (M2-14)。木の並びの 1 行に描く、祖先 1 つ分の線
+struct TreeGuide {
+    std::size_t ancestor = 0;  // 祖先の行の番号
+    bool joins = false;        // 祖先の直接の子 (この行へ横の線を出す)
+    bool continues = false;    // 祖先の子がこの行より下にまだある (縦の線を行の下まで伸ばす)
+};
+// depths: 木の並びの行の段 (tree_rows の depth)。行ごとの、線を描く祖先 (浅い順)。線が終わった祖先は入れない
+std::vector<std::vector<TreeGuide>> tree_guides(std::span<const int> depths);
+
 // 行列 (移動 × 回転 × 拡大 × 移動(-pivot)) を位置・回転・拡大率に分ける (transform_matrix の逆)。pivot はそのまま。
 // 回転は同じ向きになる角度の組のうち ref.rotation に一番近いもの (360° 違い・X と Z を 180° 回した組) を選び、
 // 拡大率の符号も ref.scale に合わせる。せん断 (拡大率の違う親の中で回したもの) は表せないので一番近い回転にする

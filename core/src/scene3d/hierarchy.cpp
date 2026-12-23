@@ -363,6 +363,43 @@ std::vector<TreeRow> tree_rows(const Scene& scene, const std::function<bool(cons
     return rows;
 }
 
+ObjectKind object_kind(const Object& object) {
+    switch (object.type) {
+        case ObjectType::Camera: return ObjectKind::Camera;
+        case ObjectType::Light: return ObjectKind::Light;
+        case ObjectType::Empty: return object.boolean ? ObjectKind::BooleanGroup : ObjectKind::Group;
+        default: return ObjectKind::Solid;
+    }
+}
+
+std::vector<std::vector<TreeGuide>> tree_guides(std::span<const int> depths) {
+    std::vector<std::vector<TreeGuide>> out(depths.size());
+    // 下の行から: last[d] = 今の行より下で、同じ祖先の中に段 d の行がまだあるか
+    std::vector<char> below;
+    for (std::size_t i = depths.size(); i-- > 0;) {
+        const std::size_t depth = static_cast<std::size_t>(std::max(depths[i], 0));
+        below.resize(std::max(below.size(), depth + 1), 0);
+        // 段 d の祖先の子は段 d + 1
+        for (std::size_t d = 0; d < depth; ++d) {
+            TreeGuide guide;
+            guide.joins = d + 1 == depth;
+            guide.continues = below[d + 1] != 0;
+            if (guide.joins || guide.continues) out[i].push_back({d, guide.joins, guide.continues});
+        }
+        below[depth] = 1;
+        std::fill(below.begin() + static_cast<std::ptrdiff_t>(depth) + 1, below.end(), char{0});
+    }
+    // 段 → 行の番号
+    std::vector<std::size_t> path;
+    for (std::size_t i = 0; i < depths.size(); ++i) {
+        const std::size_t depth = static_cast<std::size_t>(std::max(depths[i], 0));
+        path.resize(depth + 1, i);
+        path[depth] = i;
+        for (TreeGuide& guide : out[i]) guide.ancestor = path[guide.ancestor];
+    }
+    return out;
+}
+
 Transform decompose_transform(const text3d::Mat4& matrix, text3d::Vec3 pivot, const Transform& ref) {
     return decompose_d(from_mat4(matrix), pivot, ref);
 }
