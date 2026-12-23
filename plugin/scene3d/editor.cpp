@@ -31,6 +31,7 @@
 #include "common.hpp"
 #include "environment_thumbs.hpp"
 #include "glyph_factory.hpp"
+#include "height_images.hpp"
 #include "material_thumbs.hpp"
 #include "view_grid_gpu.hpp"
 #include "imgui.h"
@@ -6190,6 +6191,7 @@ text3d::win::TextureResult slot_texture(const TextureSlot& t, TextureKind kind) 
     if (const std::uint64_t rev = g.textures->revision(); rev != g.texture_revision) {
         g.texture_revision = rev;
         g.view_dirty = true;
+        g.request_shapes = true;  // 高さの画像で彫った形 (M2-29)
         g.thumbs.refresh();
         g.extra_frames = std::max(g.extra_frames, 2);
     }
@@ -6208,7 +6210,7 @@ constexpr TextureSlotInfo kTextureSlots[] = {
     {TextureKind::Roughness, "粗さの画像 (白 = つや消し)。粗さに掛けます"},
     {TextureKind::MetallicRoughness, "金属感 (青) と粗さ (緑) を 1 枚にまとめた画像 (ORM・ARM・glTF)。赤の AO は、同じ画像を AO にも入れると使えます"},
     {TextureKind::Normal, "細かい凹凸の画像 (法線マップ)。強さは PBR の「法線の強さ」"},
-    {TextureKind::Height, "高さの画像 (白 = 面の高さ、黒 = 奥)。見る向きに合わせて模様がずれ、面がへこんで見えます (形と輪郭は変わりません)。法線の画像が無ければ、陰影もこの画像から付けます。強さは PBR の「高さの強さ」"},
+    {TextureKind::Height, "高さの画像 (白 = 面の高さ、黒 = 奥)。見る向きに合わせて模様がずれ、面がへこんで見えます。PBR の「形も凹凸」をオンにすると、形と輪郭も変わります。法線の画像が無ければ、陰影もこの画像から付けます。強さは PBR の「高さの強さ」"},
     {TextureKind::Occlusion, "すき間の陰りの画像。周りから来る光だけを減らします。強さは PBR の「AO」"},
     {TextureKind::Emission, "光る所の画像。発光色と発光の強さに掛けます"},
     {TextureKind::Opacity, "不透明度の画像 (白 = 不透明)。不透明度に掛けます。透明の扱いが切り抜き・半透明のときに効きます"},
@@ -6480,6 +6482,10 @@ void draw_material_inspector() {
         ui::begin_disabled(!m->texture(TextureKind::Height).active());
         num_key("高さの強さ", "高さの画像の白と黒の差の深さ。画像 1 枚の大きさに対する割合。テクスチャの「高さ」に画像を入れると効きます",
                 &m->height_scale, percent(0.1f, 0.0f, 50.0f), def.height_scale, id + ".height_scale");
+        check("形も凹凸",
+              "高さの画像の分だけ形そのものを彫り、輪郭と影も凹凸にします (薄い所は突き抜けないように浅く彫ります)。オフなら面の模様だけがへこんで見えます。\n"
+              "高さの強さや画像のずらしをキーで動かすと、毎フレーム彫り直すので重くなります",
+              &m->relief);
         ui::end_disabled();
         shaded_num(shader_use.occlusion, "AO", "AO の画像で陰らせる強さ。テクスチャの「AO」に画像を入れると効きます", &m->occlusion,
                    percent(0.5f, 0.0f, 100.0f), def.occlusion, ".occlusion", m->texture(TextureKind::Occlusion).active());
@@ -10358,7 +10364,7 @@ void editor_create(HOST_APP_TABLE* host) {
     g.glyphs = std::make_unique<DWriteGlyphFactory>(state().dwrite.Get());
     const HWND hwnd = g.hwnd;
     g.worker = std::make_unique<ShapeWorker>(*g.glyphs, &state().shapes,
-                                             [hwnd] { PostMessageW(hwnd, WM_APP_SHAPES, 0, 0); });
+                                             [hwnd] { PostMessageW(hwnd, WM_APP_SHAPES, 0, 0); }, &height_images());
     host->register_window_client(kWindowName, g.hwnd);
 }
 

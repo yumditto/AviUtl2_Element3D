@@ -2,6 +2,7 @@
 // 3Dシーン M1-11: 高さの画像 (docs/m1-material-design.md 5.5・4.21)
 //
 // 形は変えず、見る向きに合わせて画像の座標をずらして、面がへこんで見えるようにする (視差。Parallax Occlusion Mapping)。
+// 質感の「形も凹凸」がオンなら、形そのものを彫り (scene3d/relief.hpp、M2-29)、視差は使わない。
 // 画像の一番明るい所を面の高さとし、暗い所ほど奥にする。法線マップの無い質感では、高さの傾きから面の向きも作る。
 // 式は plugin/render/shaders/texture_maps.hlsl の parallax_shift・height_normal に写してある (変えるときは両方をそろえる)
 #include <functional>

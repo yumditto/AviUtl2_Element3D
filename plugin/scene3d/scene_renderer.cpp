@@ -10,6 +10,7 @@
 #include "plugin_state.hpp"
 #include "scene3d/frame.hpp"
 #include "scene3d/light.hpp"
+#include "scene3d/relief.hpp"
 #include "scene3d/shadow.hpp"
 #include "scene3d/text_look.hpp"
 #include "text3d/supersample.hpp"
@@ -35,6 +36,25 @@ text3d::Bounds vertex_bounds(const text3d::win::GpuVertices& vs) {
 // 頂点の作り置きの上限 (頂点の数の合計)。GpuVertex は 68 バイトなので、およそ 100MB (GPU 側も同じだけ)。
 // 長い文字列 (9 文字・縁 1 本・精度 最高) で 30 万頂点ほど
 constexpr std::size_t kMaxCachedVertices = 1'500'000;
+
+// 高さの画像で彫った形 (M2-29) は、彫った質感の画像の組を、視差なしのもの (後ろの半分) に替える。
+// 急な段を深く彫った所は三角形が裏返ることがあり、裏を描かないと穴に見えるので、両面を描く
+// (透ける質感は、奥の裏の面まで見えてしまうので今まで通り)
+void use_relief_textures(const Scene& scene, FrameObject& object) {
+    const auto change = [&](text3d::PbrMaterial& m) {
+        const std::size_t n = scene.materials.size();
+        if (m.textures >= 1 && m.textures <= n && has_relief(scene.materials[m.textures - 1])) {
+            m.textures += static_cast<std::uint32_t>(n);
+            if (m.alpha_mode != text3d::AlphaMode::Blend && !(m.transmission > 0.0f) && !(m.see_through > 0.0f)) m.double_sided = true;
+        }
+    };
+    const auto change_faces = [&](text3d::FaceMaterials& f) {
+        for (text3d::PbrMaterial* m : {&f.front, &f.bevel, &f.side, &f.back}) change(*m);
+    };
+    change_faces(object.materials.text);
+    for (text3d::FaceMaterials& f : object.materials.borders) change_faces(f);
+    for (text3d::PbrMaterial& m : object.model_materials) change(m);
+}
 }  // namespace
 
 void SceneRenderer::forget(const void*) {}
@@ -100,16 +120,13 @@ std::wstring SceneRenderReport::texture_error_text(const Scene& scene) const {
 }
 
 namespace {
-// 裏からも見える質感があるか (描画が裏面カリングをしない所)
-bool has_two_sided(const FrameObject& fo, const std::vector<text3d::MaterialRange>* ranges) {
+// 裏からも見える質感があるか (モデルの三角形の範囲ごとの両面は別に見る)
+bool has_two_sided(const FrameObject& fo) {
     const auto face = [](const text3d::FaceMaterials& f) {
         return f.front.double_sided || f.bevel.double_sided || f.side.double_sided || f.back.double_sided;
     };
     if (face(fo.materials.text) || std::any_of(fo.materials.borders.begin(), fo.materials.borders.end(), face)) return true;
-    if (std::any_of(fo.model_materials.begin(), fo.model_materials.end(), [](const text3d::PbrMaterial& m) { return m.double_sided; })) {
-        return true;
-    }
-    return ranges && std::any_of(ranges->begin(), ranges->end(), [](const text3d::MaterialRange& r) { return r.double_sided; });
+    return std::any_of(fo.model_materials.begin(), fo.model_materials.end(), [](const text3d::PbrMaterial& m) { return m.double_sided; });
 }
 }  // namespace
 
@@ -163,7 +180,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     // 質感の画像 (M1-5): シーンの質感の順 (frame.cpp が PbrMaterial::textures に番号 + 1 を入れる)。読むのは描く物が使う分だけ
     if (std::any_of(scene.materials.begin(), scene.materials.end(), [](const Material& m) { return has_textures(m); })) {
         const std::string project = project_file();
-        p.textures.resize(scene.materials.size());
+        p.textures.resize(scene.materials.size() * 2);  // 後ろの半分 = 高さの画像で彫った形に使う組 (M2-29。視差なし)
         for (std::size_t i = 0; i < scene.materials.size(); ++i) {
             const Material& m = scene.materials[i];
             if (!has_textures(m)) continue;
@@ -179,6 +196,9 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
                 t.files[k].image = m.textures[k].file.image;
                 for (const std::string& c : asset_candidates(m.textures[k].file, project)) t.files[k].paths.push_back(from_utf8(c));
             }
+            text3d::TextureMap& height = t.maps[static_cast<std::size_t>(TextureKind::Height)];
+            if (height.relief) p.textures[scene.materials.size() + i] = t;
+            height.relief = false;
         }
     }
     // ライト (S4-5): 見えるライト (最大 8)。ライトが無ければ既定のキーライト
@@ -247,16 +267,19 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
 
     // 形 → GPU の頂点 (作り置きに無い形だけ作る)
     const std::uint64_t tick = ++tick_;
-    const std::vector<FrameObject> objects = frame_objects(scene);
+    std::vector<FrameObject> objects = frame_objects(scene);
     const SceneIds scene_ids(scene);
     std::vector<std::shared_ptr<const BuiltShape>> shapes(objects.size());
     std::vector<text3d::Vec3> centers(objects.size());
+    std::vector<std::uint8_t> two_sided(objects.size(), 0);  // 裏からも見える質感がある
     for (std::size_t i = 0; i < objects.size(); ++i) {
         shapes[i] = input.shape_of ? input.shape_of(*objects[i].object) : nullptr;
         if (shapes[i] && shapes[i]->mesh) {
             const text3d::Bounds& b = shapes[i]->mesh->bounds;
             centers[i] = (b.min + b.max) * 0.5f;
         }
+        two_sided[i] = has_two_sided(objects[i]) ? 1 : 0;
+        if (shapes[i] && shapes[i]->relief) use_relief_textures(scene, objects[i]);
     }
     // 不透明なものを先に、後ろが透ける質感のものを後に奥から (透けて後ろのオブジェクトが見えるように)
     const std::vector<std::size_t> order = draw_order(objects, centers, cam);
@@ -354,7 +377,11 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         if (!deform.empty()) shadow_items.back().flat = false;  // 曲げた平面は自分にも影を落とす
         item.bounds = shadow_items.back().bounds;
         item_objects.push_back(fo.object);
-        if (input.geometry) input.geometry->push_back({item.vertices, item.indices, fo.world, deform, has_two_sided(fo, item.ranges)});
+        if (input.geometry) {
+            const bool both = two_sided[index] || (item.ranges && std::any_of(item.ranges->begin(), item.ranges->end(),
+                                                                              [](const text3d::MaterialRange& r) { return r.double_sided; }));
+            input.geometry->push_back({item.vertices, item.indices, fo.world, deform, both});
+        }
         items.push_back(item);
     }
     evict(tick);
@@ -425,7 +452,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     report.prepare_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_prepare).count();
     const bool ok = renderer_.render(target, items, p, report.render);
     for (const text3d::win::RenderReport::TextureError& e : report.render.texture_errors) {
-        report.texture_errors.push_back({scene.materials[e.set].id, e.kind, e.reason});
+        report.texture_errors.push_back({scene.materials[e.set % scene.materials.size()].id, e.kind, e.reason});
     }
     return ok;
 }

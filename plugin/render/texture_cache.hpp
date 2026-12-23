@@ -24,6 +24,7 @@
 
 #include "image_file.hpp"
 #include "text3d/image_mips.hpp"
+#include "text3d/parallax.hpp"
 
 namespace text3d::win {
 
@@ -60,6 +61,17 @@ struct TextureStats {
     int uploaded = 0;      // 今回 GPU へ送った数
     double load_ms = 0.0;  // その時間
 };
+
+// 高さの画像の画素 (形を彫るのに使う。M2-29)。GPU へ送る縮小版と同じ画素から、使うチャンネルだけを取り出したもの
+struct HeightPixels {
+    int width = 0, height = 0;
+    std::vector<float> values;  // 裏返した後の値 (0〜1)。行優先
+    HeightRange range;          // 縮める前の画像の値の範囲 (裏返した後)
+    std::uint64_t id = 0;       // 中身ごとに違う番号 (プロセスの中で)
+};
+// request (color = false) の画像を、縦横が max_size 以下になる段まで縮めて返す。読めなければ null。
+// 同じ頼みの結果はしばらく持つ。ファイルを書き換えると読み直す (確かめるのは 1 秒に 1 回まで)。スレッド安全
+std::shared_ptr<const HeightPixels> load_height_pixels(const TextureRequest& request, int channel, bool invert, int max_size);
 
 class TextureCache {
 public:

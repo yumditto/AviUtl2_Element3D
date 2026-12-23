@@ -360,6 +360,7 @@ Material read_material(const json::Value& v, const std::string& path, std::vecto
         r.read("occlusion", m.occlusion);
         r.read("normal_scale", m.normal_scale);
         r.read("height_scale", m.height_scale);
+        r.read("relief", m.relief);
         r.read("transmission", m.transmission);
         r.read("refraction", m.refraction);
         r.read("dispersion", m.dispersion);
@@ -1295,6 +1296,7 @@ json::Value scene_to_json(const Scene& s) {
         num("occlusion", m.occlusion, d.occlusion);
         num("normal_scale", m.normal_scale, d.normal_scale);
         num("height_scale", m.height_scale, d.height_scale);
+        if (m.relief) v.set("relief", true);
         num("transmission", m.transmission, d.transmission);
         num("refraction", m.refraction, d.refraction);
         num("dispersion", m.dispersion, d.dispersion);

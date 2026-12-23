@@ -22,8 +22,9 @@ namespace scene3d {
 
 class ShapeWorker {
 public:
-    // factory は裏のスレッドから呼ぶ。on_ready は形が 1 つ出来るたびに裏のスレッドから呼ぶ (null 可)
-    ShapeWorker(GlyphSourceFactory& factory, SharedShapeCache* shared, std::function<void()> on_ready);
+    // factory・heights (高さの画像。null 可) は裏のスレッドから呼ぶ。on_ready は形が 1 つ出来るたびに裏のスレッドから呼ぶ (null 可)
+    ShapeWorker(GlyphSourceFactory& factory, SharedShapeCache* shared, std::function<void()> on_ready,
+                HeightImageSource* heights = nullptr);
     ~ShapeWorker();
     ShapeWorker(const ShapeWorker&) = delete;
     ShapeWorker& operator=(const ShapeWorker&) = delete;
@@ -48,6 +49,7 @@ private:
     struct Request {
         std::vector<Object> objects;  // 形を持つオブジェクトだけ
         std::vector<Object> groups;   // くり抜き・合体のグループ (S6-6)
+        std::vector<Material> materials;  // 高さの画像で形を彫る質感 (M2-29) があるときだけ、全部の質感
         bool interacting = false;
         std::string project_file;
         std::uint64_t serial = 0;

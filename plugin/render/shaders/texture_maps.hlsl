@@ -4,7 +4,7 @@
 // スロットの順は core の TextureKind: 0 基本色, 1 金属感, 2 粗さ, 3 金属感・粗さ, 4 法線, 5 AO, 6 発光, 7 不透明度, 8 高さ
 struct TexSlot {
     float3 u; float strength;  // 画像の座標の行列 (core の UvMatrix) と強さ
-    float3 v; uint mode;       // bit 0-1 = チャンネル、bit 2 = 裏返す
+    float3 v; uint mode;       // bit 0-1 = チャンネル、bit 2 = 裏返す、bit 3 = 高さで形を彫ってある (視差なし。M2-29)
 };
 cbuffer Textures : register(b3) {
     TexSlot tex_slots[9];
@@ -133,7 +133,7 @@ float height_lod(TexCoord o) {
 
 // 視線が高さの面に当たる所まで、画像の座標をずらす (core の parallax_shift)。n: 視点側へ向けた法線、v: 視点への向き
 TexCoord parallax_coord(float3 n, float3 v, float3 px, float3 py, TexCoord c) {
-    [branch] if (tex_on(8u)) {
+    [branch] if (tex_on(8u) && (tex_slots[8].mode & 8u) == 0u) {
         TexCoord o = slot_coord(8u, c);
         float3 gu, gv;
         float span = tex_height_range.y - tex_height_range.x;
