@@ -62,7 +62,7 @@ TEST_CASE("質感の画像: 書いて読み戻せる。使っていないスロ�
 
 TEST_CASE("質感の画像: 知らないスロット・型の違う値は警告して読み飛ばす") {
     Scene s;
-    const auto r = parse_scene(R"({"format":6,"materials":[{"id":"m1","textures":{"height":{"file":{"path":"h.png"}},
+    const auto r = parse_scene(R"({"format":6,"materials":[{"id":"m1","textures":{"depth":{"file":{"path":"h.png"}},
         "normal":{"file":{"path":"n.png"},"scale":[1],"wrap":"tile"}}}]})", s);
     REQUIRE(r.ok);
     CHECK(r.warnings.size() == 3);
@@ -90,6 +90,12 @@ TEST_CASE("質感の画像: 描く値 (強さ・チャンネル・有効)") {
     maps = resolve_texture_maps(m);
     CHECK(maps[4].strength == Approx(2.0f));
     CHECK(maps[5].strength == Approx(0.3f));
+    // 高さの強さも質感の項目 (M1-11)。初めの値は 5%
+    m.texture(TextureKind::Height).file.path = "h.png";
+    m.texture(TextureKind::Height).strength = 0.5f;
+    CHECK(resolve_texture_maps(m)[8].strength == Approx(0.05f));
+    m.height_scale = 0.2f;
+    CHECK(resolve_texture_maps(m)[8].strength == Approx(0.2f));
     // 不透明度が画素ごとに変わるのは、切り抜き・半透明で基本色か不透明度の画像があるとき
     CHECK_FALSE(resolve_material(m).alpha_image);
     m.alpha_mode = AlphaMode::Mask;
@@ -123,7 +129,7 @@ TEST_CASE("質感の画像: ずらし・拡大率・回転・強さにキーを�
     CHECK(property_info(s, p + "rotation").dims == 1);
     CHECK(property_info(s, p + "strength").dims == 1);
     CHECK_FALSE(property_info(s, p + "offset").affects_shape);
-    CHECK(property_info(s, id + ".tex.height.offset").dims == 0);
+    CHECK(property_info(s, id + ".tex.depth.offset").dims == 0);
     CHECK(property_info(s, id + ".tex.base_color").dims == 0);
     const auto all = list_properties(s);
     CHECK(std::find(all.begin(), all.end(), p + "offset") != all.end());

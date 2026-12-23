@@ -33,6 +33,7 @@
 #include "text3d/gradient.hpp"
 #include "text3d/letter_material.hpp"
 #include "text3d/material_draw.hpp"
+#include "text3d/parallax.hpp"
 #include "text3d/iridescence.hpp"
 #include "text3d/text_glow.hpp"
 #include "text3d/ambient_occlusion.hpp"
@@ -563,6 +564,8 @@ private:
     struct BoundTextures {
         std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, kTextureKindCount> srvs;
         std::uint32_t bits = 0;  // 読めたスロット
+        HeightRange height;      // 高さの画像の値の範囲と大きさ (M1-11)
+        UINT height_w = 0, height_h = 0;
     };
     std::shared_ptr<TextureCache> texture_cache_;
     std::unordered_map<std::uint32_t, BoundTextures> texture_sets_;  // 組の番号 → 今のフレームの画像

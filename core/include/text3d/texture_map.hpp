@@ -12,7 +12,7 @@
 
 namespace text3d {
 
-// 画像のスロット。高さ (視差) は M1-11 で足す
+// 画像のスロット
 enum class TextureKind : std::uint8_t {
     BaseColor = 0,          // 基本色 (sRGB)。α は不透明度に掛ける (切り抜き・半透明のとき。glTF と同じ)
     Metallic = 1,           // 金属感 (リニア。channel のチャンネル)
@@ -22,8 +22,9 @@ enum class TextureKind : std::uint8_t {
     Occlusion = 5,          // AO (リニア。channel)
     Emission = 6,           // 発光 (sRGB)
     Opacity = 7,            // 不透明度 (リニア。channel)
+    Height = 8,             // 高さ (リニア。channel。明るいほど高い。invert なら深さの画像として読む)。式は parallax.hpp (M1-11)
 };
-inline constexpr int kTextureKindCount = 8;
+inline constexpr int kTextureKindCount = 9;
 // 色の画像 (sRGB) か。false はデータ (リニア)
 constexpr bool texture_is_color(TextureKind k) { return k == TextureKind::BaseColor || k == TextureKind::Emission; }
 
@@ -55,8 +56,9 @@ float wrap_coordinate(TextureWrap wrap, float t);
 struct TextureMap {
     bool on = false;         // 画像がある
     UvMatrix uv;
-    float strength = 1.0f;   // 0 = 効かない、1 = 画像どおり。法線は傾きの倍率 (質感の「法線の強さ」)、AO は質感の「AO」
-    int channel = 0;         // 0 R, 1 G, 2 B, 3 A (Metallic・Roughness・Occlusion・Opacity)
+    float strength = 1.0f;   // 0 = 効かない、1 = 画像どおり。法線は傾きの倍率 (質感の「法線の強さ」)、AO は質感の「AO」、
+                             // 高さは白と黒の差の深さ (質感の「高さの強さ」。画像 1 枚の大きさに対する割合)
+    int channel = 0;         // 0 R, 1 G, 2 B, 3 A (Metallic・Roughness・Occlusion・Opacity・Height)
     bool invert = false;     // 値を裏返す (1 - 値)。法線では緑を裏返す (DirectX 式)
     TextureWrap wrap = TextureWrap::Repeat;
 };

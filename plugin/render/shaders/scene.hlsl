@@ -122,7 +122,7 @@ cbuffer Range : register(b2) {
 Texture2D<float4> env_map : register(t0);
 SamplerState env_sampler : register(s0);  // 線形補間、U は折り返し、V は端で止める
 Texture2D<float4> env_mirror : register(t3);     // 鏡 (粗さ 0) の環境。ミップはふつうの縮小 (core の EnvMips::mirror_mips)
-SamplerState mirror_sampler : register(s11);     // 異方性フィルタ (core の kEnvAnisotropy)、U は折り返し、V は端で止める
+SamplerState mirror_sampler : register(s12);     // 異方性フィルタ (core の kEnvAnisotropy)、U は折り返し、V は端で止める
 Texture2DArray<float> shadow_map : register(t1);
 SamplerComparisonState shadow_cmp : register(s1);  // 比べて 2×2 を線形補間 (LESS_EQUAL、端で止める)
 SamplerState shadow_point : register(s2);          // 遮る物を探す (Gather、端で止める)
@@ -916,7 +916,11 @@ float4 psmain(VSOut i) : SV_Target {
     TexCoord tc = texture_coord(m.projection, i.uv, i.rest - proj_center, proj_inv_planar, proj_inv_box);
     bool own = lid == 0u && !((i.face & 0xffu) == 2u && ((i.face >> 8) & 0xffu) == 1u);
     float occlusion = 1.0;
+    float3 dpx = ddx(i.wpos), dpy = ddy(i.wpos);
     if (own) {
+        // 高さの画像 (M1-11): 見る向きに合わせて、全部の画像の座標をずらす
+        float3 view = normalize(eye_pos - i.wpos);
+        tc = parallax_coord(dot(N, view) < 0.0 ? -N : N, view, dpx, dpy, tc);
         float ta = 1.0;
         [branch] if (tex_on(0u)) {
             float4 t = lerp(float4(1, 1, 1, 1), TEX_SAMPLE(0, tc), tex_slots[0].strength);
@@ -974,7 +978,7 @@ float4 psmain(VSOut i) : SV_Target {
     if (dot(N, V) < 0.0) N = -N;  // 裏面カリングを切ったとき用 (両面)
 #ifdef TEXTURES
     float3 face_n = N;  // 画像で傾ける前の法線 (影を調べる・裏側の面を照らさない)
-    float3 bumped = mapped_normal(N, i.wpos, tc);
+    float3 bumped = height_normal(mapped_normal(N, i.wpos, tc), dpx, dpy, tc);
     if (own) N = bumped;
 #endif
     float alpha = face_alpha(i.face);
@@ -1018,7 +1022,7 @@ float4 psmain(VSOut i) : SV_Target {
         if (max(rad.r, max(rad.g, rad.b)) <= 0.0) continue;
 #ifdef TEXTURES
         float k = light_shadow(lights[li], i.wpos, face_n, noise);
-        if (tex_on(4u)) k *= saturate(dot(face_n, Ld) * 10.0);  // 法線マップで傾いても、光に背を向けた面は照らさない
+        if (tex_on(4u) || tex_on(8u)) k *= saturate(dot(face_n, Ld) * 10.0);  // 法線マップで傾いても、光に背を向けた面は照らさない
 #else
         float k = light_shadow(lights[li], i.wpos, N, noise);  // ライトの影 (S4-6)。暗さを掛けた届く割合
 #endif

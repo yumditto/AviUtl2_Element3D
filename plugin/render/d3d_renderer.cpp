@@ -182,13 +182,15 @@ struct TexturesConstants {
     float cutoff;
     std::uint32_t projection;
     std::uint32_t pad[3];
+    float height_range[2];  // 高さの画像の値の範囲 (反転の後。core の HeightRange。M1-11)
+    float height_size[2];   // 高さの画像の大きさ (px)
 };
-static_assert(sizeof(TexturesConstants) == 32 * kTextureKindCount + 32);
-static_assert(kTextureKindCount == 8, "texture_maps.hlsl の tex_slots[] の数と合わせる");
+static_assert(sizeof(TexturesConstants) == 32 * kTextureKindCount + 48);
+static_assert(kTextureKindCount == 9, "texture_maps.hlsl の tex_slots[] の数と合わせる");
 constexpr UINT kTexSrvFirst = 4;      // t4〜
 constexpr UINT kTexSamplerFirst = 3;  // s3〜
 constexpr UINT kTexSlots = static_cast<UINT>(kTextureKindCount);
-constexpr UINT kMirrorSampler = 11;     // s11 (鏡の環境。質感の画像の s3〜s10 の次)
+constexpr UINT kMirrorSampler = 12;     // s12 (鏡の環境。質感の画像の s3〜s11 の次)
 static_assert(kTexSamplerFirst + kTexSlots == kMirrorSampler);
 
 struct SceneConstants {
@@ -488,11 +490,11 @@ struct StateSnapshot {
     ComPtr<ID3D11Buffer> vs_cb0, ps_cb0, ps_cb1, ps_cb2;
     ComPtr<ID3D11ShaderResourceView> ps_srv0, ps_srv1, ps_srv2, ps_srv3;  // t0 = 環境マップ・HDR、t1 = ブルーム、t2 = グリント、t3 = 本体が使っていれば戻す
     ComPtr<ID3D11SamplerState> ps_sampler0, ps_sampler1, ps_sampler2;
-    // 質感の画像 (M1-5): b3・t4〜t11・s3〜s10
+    // 質感の画像 (M1-5): b3・t4〜t12・s3〜s11
     ComPtr<ID3D11Buffer> ps_cb3;
     ComPtr<ID3D11ShaderResourceView> tex_srvs[kTexSlots];
     ComPtr<ID3D11SamplerState> tex_samplers[kTexSlots];
-    ComPtr<ID3D11SamplerState> mirror_sampler;  // s11
+    ComPtr<ID3D11SamplerState> mirror_sampler;  // s12
     ComPtr<ID3D11RasterizerState> rs;
     UINT viewport_count = 0;
     D3D11_VIEWPORT viewport0{};
@@ -564,9 +566,9 @@ struct StateSnapshot {
         add(ps_sampler1 == o.ps_sampler1, L"PS_Sampler1");
         add(ps_sampler2 == o.ps_sampler2, L"PS_Sampler2");
         add(ps_cb3 == o.ps_cb3, L"PS_CB3");
-        add(std::equal(std::begin(tex_srvs), std::end(tex_srvs), std::begin(o.tex_srvs)), L"PS_SRV4-11");
-        add(std::equal(std::begin(tex_samplers), std::end(tex_samplers), std::begin(o.tex_samplers)), L"PS_Sampler3-10");
-        add(mirror_sampler == o.mirror_sampler, L"PS_Sampler11");
+        add(std::equal(std::begin(tex_srvs), std::end(tex_srvs), std::begin(o.tex_srvs)), L"PS_SRV4-12");
+        add(std::equal(std::begin(tex_samplers), std::end(tex_samplers), std::begin(o.tex_samplers)), L"PS_Sampler3-11");
+        add(mirror_sampler == o.mirror_sampler, L"PS_Sampler12");
         add(rs == o.rs, L"Rasterizer");
         add(viewport_count == o.viewport_count && viewport0.TopLeftX == o.viewport0.TopLeftX &&
                 viewport0.TopLeftY == o.viewport0.TopLeftY && viewport0.Width == o.viewport0.Width &&
@@ -1930,6 +1932,12 @@ bool Renderer::prepare_textures(const std::vector<ItemPlan>& plans, const FrameP
         BoundTextures& b = texture_sets_[set];
         b.srvs[k] = std::move(results[i].srv);
         b.bits |= 1u << k;
+        if (static_cast<TextureKind>(k) == TextureKind::Height) {
+            const TextureMap& map = params.textures[set - 1].maps[k];
+            b.height = height_range(results[i].ranges, map.channel, map.invert);
+            b.height_w = results[i].width;
+            b.height_h = results[i].height;
+        }
         ++report.textures;
     }
     return texture_sets_.empty() || ensure_texture_shaders(report);
@@ -1963,6 +1971,10 @@ bool Renderer::bind_textures(ID3D11DeviceContext* ctx, std::uint32_t set, const 
     c.opacity = m.opacity;
     c.cutoff = m.alpha_cutoff;
     c.projection = static_cast<std::uint32_t>(m.projection);
+    c.height_range[0] = it->second.height.lo;
+    c.height_range[1] = it->second.height.hi;
+    c.height_size[0] = static_cast<float>(it->second.height_w);
+    c.height_size[1] = static_cast<float>(it->second.height_h);
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(ctx->Map(textures_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
     std::memcpy(mapped.pData, &c, sizeof(c));

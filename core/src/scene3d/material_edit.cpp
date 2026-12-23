@@ -376,6 +376,7 @@ void set_texture_file(Material& m, TextureKind kind, AssetPath file) {
             break;
         case TextureKind::Normal:
         case TextureKind::Occlusion:
+        case TextureKind::Height:
             break;
     }
 }

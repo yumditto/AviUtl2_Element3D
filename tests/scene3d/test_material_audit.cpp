@@ -51,6 +51,7 @@ const std::vector<Field>& fields() {
             {"ior", true, [](Material& m) { m.ior = 1.9f; }},
             {"occlusion", true, [](Material& m) { m.occlusion = 0.35f; }},
             {"normal_scale", true, [](Material& m) { m.normal_scale = 2.5f; }},
+            {"height_scale", true, [](Material& m) { m.height_scale = 0.12f; }},
             {"transmission", true, [](Material& m) { m.transmission = 0.8f; }},
             {"refraction", true, [](Material& m) { m.refraction = 0.45f; }},
             {"dispersion", true, [](Material& m) { m.dispersion = 0.05f; }},
@@ -139,14 +140,14 @@ void check_everywhere(const Material& m) {
 
 TEST_CASE("質感の総点検: 項目を足したらこのテストに足す") {
     const Material m;
-    const auto& [id, name, preset, base_color, opacity, metallic, roughness, specular, ior, occlusion, normal_scale, transmission,
-                 refraction, dispersion, thickness, see_through, iridescence, film_thickness, emission, emission_strength,
+    const auto& [id, name, preset, base_color, opacity, metallic, roughness, specular, ior, occlusion, normal_scale, height_scale,
+                 transmission, refraction, dispersion, thickness, see_through, iridescence, film_thickness, emission, emission_strength,
                  emission_edge, alpha_mode, alpha_cutoff, double_sided, projection, textures] = m;
     CHECK(id.empty());
     const auto& [file, enabled, strength, scale_x, scale_y, offset_x, offset_y, rotation, wrap, channel, invert] = textures[0];
     CHECK(file.empty());
     // id・name・preset・textures のほかの項目が全部 fields() にある
-    CHECK(fields().size() == 26 - 4);
+    CHECK(fields().size() == 27 - 4);
 }
 
 TEST_CASE("質感の総点検: 全部の項目が、保存・描画・複製・コピー・プリセットで残る") {
@@ -217,8 +218,9 @@ TEST_CASE("質感の総点検: 画像の全部のスロットの設定が残り�
             Material m = base();
             set(m.texture(kind));
             CHECK((text_of(m) != text_of(base())));
-            // 法線・AO の強さは質感の項目 (normal_scale・occlusion) を使う
-            const bool unused = field == "strength" && (kind == TextureKind::Normal || kind == TextureKind::Occlusion);
+            // 法線・AO・高さの強さは質感の項目 (normal_scale・occlusion・height_scale) を使う
+            const bool unused = field == "strength" && (kind == TextureKind::Normal || kind == TextureKind::Occlusion ||
+                                                        kind == TextureKind::Height);
             CHECK((drawn(m) != drawn(base())) == !unused);
             check_everywhere(m);
 

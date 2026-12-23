@@ -209,7 +209,7 @@ TEST_CASE("質感 (版 5): 新しい項目にキーを打てる") {
     const std::string id = add_material(s, "ガラス");
     const std::vector<std::string> props = list_properties(s);
     for (const char* name : {"base_color", "opacity", "metallic", "roughness", "specular", "ior", "transmission", "refraction",
-                             "dispersion", "thickness", "see_through", "emission", "emission_strength", "emission_edge", "normal_scale", "occlusion"}) {
+                             "dispersion", "thickness", "see_through", "emission", "emission_strength", "emission_edge", "normal_scale", "height_scale", "occlusion"}) {
         const std::string target = id + "." + name;
         CHECK_MESSAGE(std::find(props.begin(), props.end(), target) != props.end(), target);
         CHECK_MESSAGE(property_info(s, target).dims == (std::string(name) == "base_color" || std::string(name) == "emission" ? 3 : 1),

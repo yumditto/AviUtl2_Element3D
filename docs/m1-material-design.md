@@ -230,7 +230,7 @@ struct Material {
 
 - PR を 2 本に分ける: 1 本目 = データ・保存・キー・読み込み・描画 (この章)、2 本目 = 右の設定のスロット (画像を選ぶ・外す・UV の変換・サムネイル・エラー表示)。
 - **スロットは 8 つ** (`text3d::TextureKind`): 基本色・金属感・粗さ・金属感と粗さのまとめ (B = 金属感・G = 粗さ)・法線・AO・発光・不透明度。
-  高さ (Height) は描けるようになる M1-11 で足す。
+  高さ (Height) は M1-11 で足した (4.21)。
 - **データ**: 質感の `textures` に、画像を入れたスロットだけを既定値と違う項目だけ書く (項目を足すだけなので版は 6 のまま。docs/scene-format.md)。
   プリセットを選んでも画像は変えない (投影と同じ)。キーは `<質感 id>.tex.<スロット>.offset / scale / rotation / strength` (流れる模様はずらしにキーを打つ)。
 - **値の決まり** (core の `text3d/texture_map.*` と `texture_maps.hlsl`。両方をそろえる)
@@ -547,6 +547,22 @@ struct Material {
   「どちらの値が効いているか」が見えにくくなる割に、できることが増えない。
 - 見た目のテスト `text_materials` (41 番)。
 
+### 4.21 M1-11 で決めたこと (1 本目: 高さの画像を描く)
+
+- PR を 2 本に分ける: 1 本目 = 高さのスロット・描画・保存・キー・設定画面 (この章)、2 本目 = PBR セットと OBJ の高さの画像の読み込み。
+- **スロット「高さ」** (`TextureKind::Height`、9 つ目) と質感の **「高さの強さ」** (`height_scale`、既定 5%、キーを打てる)。どちらも項目を足すだけなので版は 6 のまま。
+- **形は変えない** (5.5 の第一案の視差。Parallax Occlusion Mapping)。見る向きに合わせて **全部の画像** の座標をずらし、手前の出っ張りが奥を隠す。
+  式は core の `text3d/parallax.*` と `texture_maps.hlsl` の `parallax_coord` `height_normal` (両方をそろえる)。
+- **明るい = 高い**。画像の中の **一番明るい値を面の高さ** とし、そこから奥へへこませる。配布の高さの画像は真ん中の灰色が多く、白を面にすると
+  全体が沈んで、見る向きを変えたときに模様が輪郭から滑って見えるため (値の範囲は画像を読むときに 1 回だけ調べる)。「反転」で深さの画像も使える。
+- **強さは画像 1 枚の大きさに対する割合** (白と黒の差の深さ)。px にしないのは、大きさのキーや拡大率で物を大きくしても見え方が変わらず、
+  UV の拡大率で細かくすれば凹凸も一緒に浅くなり、単位がばらばらなモデルでも同じ値が使えるため。画像 1 枚の大きさ = 面の上での画像の面積の平方根。
+- **陰影**: 法線の画像があればそれを使う (配布の PBR セットは両方入っている)。無ければ高さの傾きから法線を作るので、高さの画像だけでも凹凸に見える。
+- **重さ**: 高さの画像がある質感だけ。画面でのずれの長さ (画素) だけ読むので (48 回まで)、遠くの物・浅い凹凸は軽く、ずれが 0.25 画素より小さければ読まない。
+- **限界** (仮定): 輪郭・ほかの物との前後・影の形は元の形のまま。凹凸がほかの凹凸に落とす影は無い。面の境目 (前面とベベルなど) では模様がずれて見えることがある。
+  切り抜きの影は、ずらす前の形で抜く。面をごく浅い角度 (約 8 度より寝た向き) で見るときは、ずれをそれ以上増やさない。
+- 見た目のテスト `materials_height` (42 番。画像は `assets/tex_height.png`)。
+
 ---
 
 ## 5. 描画の設計
@@ -590,7 +606,7 @@ struct Material {
 
 ### 5.5 Height / Displacement
 
-- 本物の変位はテッセレーションか形を細かく切って動かす必要があり重い。**視差 (Parallax Occlusion Mapping)** で見た目だけにするのを第一案にする (最後の PR)。
+- 本物の変位はテッセレーションか形を細かく切って動かす必要があり重い。**視差 (Parallax Occlusion Mapping)** で見た目だけにする (M1-11。4.21)。
 
 ---
 
@@ -672,7 +688,7 @@ struct Material {
 | Dispersion | 分散 |
 | Thickness | 厚み |
 | See Through | 透けて見える割合 |
-| Height / Displacement | 高さ |
+| Height / Displacement | 高さ (画像) / 高さの強さ |
 | Double Sided / Backface Culling | 両面 (オフ = 裏面カリング) |
 | Alpha Mode (Opaque / Mask / Blend) | 透明の扱い (不透明 / 切り抜き / 半透明) |
 | Alpha Cutoff | 切り抜きのしきい値 |
@@ -698,7 +714,7 @@ struct Material {
 | M1-8 | **プリセット**: 内蔵 (Gold・Silver・Chrome・Copper・Aluminum・Glass・Plastic・Rubber・Ceramic・Wood・Concrete・Emissive・Hologram ＋今のピンクゴールド・クリスタル・ダイヤ・カラーメタル) とユーザーの保存・読み込み | `materials_presets` |
 | M1-9 | **読み込みの質感** (4.14〜4.17): glTF の全テクスチャ・埋め込み画像・KHR (texture_transform・transmission・ior・emissive_strength・specular・dispersion・volume)・alpha mode、OBJ の map_* と PBR 拡張 (Pr Pm Ke map_Bump norm …)。読み込み時に作る・読み直し・差し替え | `model_textures` `model_mtl` `model_khr` |
 | M1-10 | **全オブジェクトへの適用の総点検**: 文字 (ダイアログ)・図形・押し出し・パス・回転体・スイープ・モデル・くり抜き・合体のすべてで 割り当て・描画・保存/読み込み・Undo・キー・変形・影。文字の効果と質感の関係の整理 (4.18〜4.20) | 全シーン ＋ `materials_all` `letters_cutout_fade` `text_materials` |
-| M1-11 | **Height**: 視差 (POM) | `materials_height` |
+| M1-11 | **Height**: 視差 (POM)。4.21 | `materials_height` |
 
 各 PR は「ビルド・CI 4 つ・見た目のテスト (既存差 0)」を通してから次へ。M1-1 は PR #33 (くり抜き・合体) と `scene.hpp` `scene_io.cpp` `editor.cpp` が重なるので、#33 が先にマージされればその上に作り直す。
 
