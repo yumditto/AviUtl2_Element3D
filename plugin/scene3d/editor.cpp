@@ -17,6 +17,7 @@
 #include <functional>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -200,6 +201,9 @@ struct Editor {
     int item_editing = -1;          // エディタで変えている項目 (変え終わって書くまで本体からの値で上書きしない)
     int item_pending = -1;          // 変え終わった項目 (選ぶ窓が閉じたらダイアログへ書く)
     std::vector<std::size_t> pending_items;  // 次の確定で、シーンデータと同じ操作でダイアログへ書く項目
+    std::wstring text_before_reset;                  // 次の書き込みで初めの値に置き換わる文字
+    std::map<std::wstring, std::string> raw_texts;   // 置き換えた複数行の文字と、本体での書き方 (元に戻すときに書く)
+    bool pending_items_reset = false;  // pending_items は 3Dテキストの追加で初めの値にするもの (本体がまだ描いていなくても書く)
     History history;
     bool request_shapes = true;  // 形を頼み直す
     bool pending_commit = false;
@@ -488,6 +492,9 @@ void close_document() {
     g.committed = Scene{};
     g.committed_host.reset();
     g.pending_items.clear();
+    g.pending_items_reset = false;
+    g.text_before_reset.clear();
+    g.raw_texts.clear();
     g.history.clear();
     g.has_host_time = false;
     g.host_time_version = 0;
@@ -648,7 +655,16 @@ ItemWrite write_items_in(EDIT_SECTION* es, EFFECT_HANDLE effect, const std::vect
             continue;
         }
         const char* current = es->get_effect_item_value ? es->get_effect_item_value(effect, name) : nullptr;
-        const std::string v = text_item_value_text(i, g.items.values[i], current);
+        if (infos[i].kind == ItemKind::Text) {
+            if (current && g.text_before_reset.find(L'\n') != std::wstring::npos) {
+                g.raw_texts[g.text_before_reset] = current;
+            }
+            g.text_before_reset.clear();
+        }
+        std::string v = text_item_value_text(i, g.items.values[i], current);
+        if (v.empty() && infos[i].kind == ItemKind::Text) {
+            if (const auto raw = g.raw_texts.find(g.items.values[i].str); raw != g.raw_texts.end()) v = raw->second;
+        }
         if (v.empty()) {
             bad(r.unsupported);
         } else if (es->set_effect_item_value(effect, name, v.c_str())) {
@@ -983,8 +999,9 @@ void push_to_host(bool live) {
     g.pending_place = 0;
     // エディタで変えた・元に戻したダイアログの文字の項目も、同じ操作で書く
     std::vector<std::size_t> items;
-    if (g.has_look) items.swap(g.pending_items);
+    if (g.has_look || g.pending_items_reset) items.swap(g.pending_items);
     g.pending_items.clear();
+    g.pending_items_reset = false;
     std::sort(items.begin(), items.end());
     items.erase(std::unique(items.begin(), items.end()), items.end());
     ItemWrite item_result;
@@ -1136,7 +1153,7 @@ bool undoable_item(std::size_t i) {
 // 操作に項目の値が無い (本体がまだ描いていなかった・項目を変えていない) なら false
 bool restore_host_state(const HostState& op, bool undo_step) {
     const ItemsStep* st = std::any_cast<ItemsStep>(&op);
-    if (!st || !g.has_look || !find_object(g.scene, kTextObjectId)) return false;
+    if (!st || !g.has_look) return false;  // 3Dテキストが無くても戻す (追加で初めの値にした項目。隠れているだけ)
     const TextItemValues& to = undo_step ? st->before : st->after;
     const TextItemValues& from = undo_step ? st->after : st->before;
     const HostState now_state = host_state_now();
@@ -2250,9 +2267,28 @@ void scene_row(const char* label, Selection which) {
     }
 }
 
+// 3Dテキストを足したとき: ダイアログの文字の項目を初めの値にする (次の確定で、シーンデータと同じ操作で書く)。
+// 項目の値は本体のオブジェクトに残っているので、前の版で置いた 3Dシーンや、一度消して足し直したときは、
+// 前の値 (前の版の初めの値 = 金・黒の縁取りなど) のまま出てしまうため (12/23 ゆむさん)
+void reset_text_items() {
+    const std::vector<TextItemInfo>& infos = text_item_infos();
+    const bool known = g.has_look && g.items.values.size() == infos.size();
+    if (!known) g.items.values.assign(infos.size(), ItemValue{});
+    for (std::size_t i = 0; i < infos.size(); ++i) {
+        // エディタの「元に戻す」で戻せる項目だけ (文字アニメはそのまま。グラデの色は書けないが、グラデーションがオフに戻る)
+        if (!undoable_item(i) || (known && g.items.values[i] == infos[i].initial)) continue;
+        if (known && infos[i].kind == ItemKind::Text) g.text_before_reset = g.items.values[i].str;
+        g.items.values[i] = infos[i].initial;
+        g.pending_items.push_back(i);
+    }
+    g.pending_items_reset = true;
+    if (known) apply_items_local();
+}
+
 void add_text_later() {
     later([] {
         if (!add_dialog_text(g.scene)) return;
+        reset_text_items();
         select_object(kTextObjectId);
         structure_changed();
     });
