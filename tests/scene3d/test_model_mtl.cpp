@@ -130,7 +130,7 @@ TEST_CASE("MTL: まとめ画像・光沢・法線の向き・高さ") {
     CHECK(!read("map_Ns a.png\n", nullptr, "# Blender 4.2.0 MTL File: 'a.blend'\n").texture(TextureKind::Roughness).invert);
     CHECK(read("map_Pr a_gloss.png\n").texture(TextureKind::Roughness).invert);
 
-    // map_Bump: 法線マップなら法線、高さなら使わずに知らせる
+    // map_Bump: 法線マップなら法線、高さなら「高さ」(M1-11)
     ModelFile f;
     CHECK((read("map_Bump -bm 0.5 a_normal.png\n", &f).texture(TextureKind::Normal).file.path == "a_normal.png"));
     CHECK(f.notes.empty());
@@ -138,8 +138,23 @@ TEST_CASE("MTL: まとめ画像・光沢・法線の向き・高さ") {
     CHECK(!read("map_bump a_n.tga\n").texture(TextureKind::Normal).file.empty());
     CHECK(!read("map_Bump wood.png\n", nullptr, "# Blender 4.2.0 MTL File: 'a.blend'\n").texture(TextureKind::Normal).file.empty());
     CHECK(read("map_Bump -bm 0.02 wood_bump.jpg\nmap_Ks spec.png\n", &f).texture(TextureKind::Normal).file.empty());
-    CHECK(has_note(f, "高さ (バンプ) の画像は使いません: wood_bump.jpg"));
+    CHECK(f.notes.size() == 1);
     CHECK(has_note(f, "map_Ks"));
+    const ModelMaterial bump = read("map_Bump -s 2 2 1 wood_bump.jpg\nnorm wood_n.png\n");
+    CHECK((bump.texture(TextureKind::Height).file.path == "wood_bump.jpg"));
+    CHECK(bump.texture(TextureKind::Height).scale_x == 2.0f);
+    CHECK((bump.texture(TextureKind::Normal).file.path == "wood_n.png"));  // 法線と両方使う
+    CHECK(bump.height_scale == doctest::Approx(0.02f));
+    CHECK(read("bump -bm 0.02 a_bump.jpg\n").height_scale == doctest::Approx(0.005f));  // -bm は 4 分の 1〜4 倍に収める
+    CHECK(read("bump -bm 100 a_bump.jpg\n").height_scale == doctest::Approx(0.08f));
+    CHECK(read("bump -bm 0 a_bump.jpg\n").height_scale == 0.0f);
+    CHECK(read("bump -bm -1 a_bump.jpg\n").texture(TextureKind::Height).invert);
+    // disp があればそちら。法線マップの map_Bump は法線のまま
+    const ModelMaterial disp = read("map_Bump a_normal.png\ndisp a_disp.png\n", &f);
+    CHECK((disp.texture(TextureKind::Height).file.path == "a_disp.png"));
+    CHECK(disp.height_scale == doctest::Approx(0.05f));
+    CHECK((disp.texture(TextureKind::Normal).file.path == "a_normal.png"));
+    CHECK(f.notes.empty());
 }
 
 TEST_CASE("MTL: 不透明度 (d・Tr・map_d)") {

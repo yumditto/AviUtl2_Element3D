@@ -844,6 +844,7 @@ Material material_from_model(const ModelMaterial& m, const AssetPath& file, floa
     out.alpha_cutoff = clamp01(m.alpha_cutoff);
     if (m.alpha_mode != AlphaMode::Opaque) out.opacity = clamp01(m.opacity);
     out.normal_scale = std::isfinite(m.normal_scale) ? m.normal_scale : 1.0f;
+    if (std::isfinite(m.height_scale)) out.height_scale = clamp01(m.height_scale);
     out.occlusion = clamp01(m.occlusion);
     for (std::size_t k = 0; k < m.textures.size(); ++k) {
         const TextureSlot& t = m.textures[k];

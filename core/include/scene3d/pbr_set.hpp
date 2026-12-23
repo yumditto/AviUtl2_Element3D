@@ -27,7 +27,7 @@ enum class PbrMap {
     Occlusion,
     Emission,
     Opacity,
-    Height,      // 高さ (まだ描かない。M1-11)
+    Height,      // 高さ (明るいほど高い。M1-11)
     Other,       // 使わない種類 (specular・translucency など)
 };
 

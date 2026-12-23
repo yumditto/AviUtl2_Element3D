@@ -133,6 +133,7 @@ TEST_CASE("PBR セット: 質感を作る (画像どおりに見える値・相�
     set.normal = "C:\\p\\tex\\w_NormalDX.png";
     set.normal_directx = true;
     set.opacity = "C:\\p\\tex\\w_Opacity.png";
+    set.height = "C:\\p\\tex\\w_Displacement.png";
     const std::string id = add_pbr_set(scene, set, "C:\\p\\movie.aup2");
     REQUIRE(scene.materials.size() == 1);
     const Material& m = scene.materials[0];
@@ -146,6 +147,8 @@ TEST_CASE("PBR セット: 質感を作る (画像どおりに見える値・相�
     CHECK(m.texture(TextureKind::Normal).invert);
     CHECK(m.alpha_mode == AlphaMode::Mask);
     CHECK(m.texture(TextureKind::Occlusion).file.empty());
+    CHECK(m.texture(TextureKind::Height).file.path == "tex\\w_Displacement.png");
+    CHECK(m.height_scale == Material{}.height_scale);
     // 保存して読み直しても同じ
     Scene back;
     const LoadResult loaded = parse_scene(write_scene(scene), back);

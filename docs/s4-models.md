@@ -9,7 +9,7 @@
 | 形式 | 使う部品 | 読むもの | 読まないもの (エディタに注意を出す) |
 |---|---|---|---|
 | glTF 2.0 (.gltf / .glb) | cgltf 1.15 (`third_party/cgltf`、MIT) | 既定のシーンのノード (親子の変形を 1 つの形に焼き込む)・三角形 (ストリップ・ファンも)・法線・UV・質感 (色・金属・粗さ・発光と強さ・両面・透明の扱い・画像・透過や屈折率などの KHR 拡張。M1-9)・.bin とデータ URI | スキン (止まった形で読む)・モーフ・アニメーション・Draco / meshopt の圧縮・線と点・KTX2 の画像 |
-| OBJ (+ .mtl) | 自前 | v / vt / vn / f (多角形は扇形に分ける・負の添字)・usemtl・mtllib (Kd・Ke・Ns・Pr・Pm・d・Tr・Ni・Tf と画像。M1-9) | 線と点・スペキュラーや高さの画像 |
+| OBJ (+ .mtl) | 自前 | v / vt / vn / f (多角形は扇形に分ける・負の添字)・usemtl・mtllib (Kd・Ke・Ns・Pr・Pm・d・Tr・Ni・Tf と画像。M1-9) | 線と点・スペキュラーの画像 |
 | SVG | NanoSVG (`third_party/nanosvg`、zlib) + Clipper2 | path・rect・circle・ellipse・line・polyline・polygon・変形・塗り (色・塗りの規則)・線 (幅・角・端)・paint-order | 文字 (text。アウトライン化して保存)・グラデーション (止まる点の平均の色 1 つ)・破線 (実線) |
 
 - 向き: glTF・OBJ は y 上・手前が +z なので、シーンの向き (x 右・y 下・z 奥) へ (x, -y, -z) にする (x 軸まわりの 180 度の回転。左右は反転しない)。

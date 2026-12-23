@@ -294,8 +294,7 @@ std::vector<PbrSet> find_pbr_sets(std::span<const std::string> paths) {
     }
     std::vector<PbrSet> out;
     for (const auto& g : groups) {
-        const std::size_t usable = g->best.size() - (g->set.height.empty() ? 0 : 1);
-        if (!g->set.base_color.empty() || usable >= 2) out.push_back(std::move(g->set));
+        if (!g->set.base_color.empty() || g->best.size() >= 2) out.push_back(std::move(g->set));
     }
     return out;
 }
@@ -343,6 +342,7 @@ std::string add_pbr_set(Scene& scene, const PbrSet& set, std::string_view projec
         }
     }
     if (!set.normal.empty()) put(TextureKind::Normal, set.normal, 0, set.normal_directx);
+    if (!set.height.empty()) put(TextureKind::Height, set.height);  // 深さは既定の「高さの強さ」
     if (!set.occlusion.empty()) {
         put(TextureKind::Occlusion, set.occlusion);
     } else if (!set.packed.empty()) {
