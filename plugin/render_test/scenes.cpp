@@ -1643,6 +1643,52 @@ TestScene model_khr(const std::string& assets_dir) {
                 frame_of(s, 0.0, nullptr));
 }
 
+// 38. モデルの「両面」(M1-9)。上 = 手前の開いた箱: 両面・片面 (内側が見えない)・両面のまま質感を金に・両面の半透明。
+//     下 = 両面の閉じた形: 半透明 (奥の面は表の面に隠れる)・ガラス・質感 40 個 (後ろの 3 個は半透明)。後ろに金の棒
+TestScene model_two_sided(const std::string& assets_dir) {
+    Scene s = make_default_stage(base_settings());
+    const auto add = [&](const char* file, float x, float y, float size, bool both) -> Object& {
+        Object& o = model(s, assets_dir, file, {x, y, 0.0f});
+        o.model.size = size;
+        o.model.double_sided = both;
+        o.transform.rotation = {-25.0f, 25.0f, 0.0f};
+        return o;
+    };
+    const auto mat = [&s](const std::string& id) -> Material& {
+        for (Material& m : s.materials) {
+            if (m.id == id) return m;
+        }
+        throw std::runtime_error("見た目のテスト: 質感が無い: " + id);
+    };
+    const auto blend = [](Material& m) {
+        m.alpha_mode = AlphaMode::Blend;
+        m.opacity = 0.4f;
+    };
+    add("open_box.obj", -420.0f, -150.0f, 170.0f, true);
+    add("open_box.obj", -140.0f, -150.0f, 170.0f, false);
+    apply_preset_values(mat(add("open_box.obj", 140.0f, -150.0f, 170.0f, true).model.materials.front()), MaterialPreset::Gold);
+    blend(mat(add("open_box.obj", 420.0f, -150.0f, 170.0f, true).model.materials.front()));
+    {
+        Object& o = add("gem.obj", -400.0f, 150.0f, 230.0f, true);
+        for (const std::string& id : o.model.materials) blend(mat(id));
+    }
+    {
+        Object& o = add("gem.obj", -80.0f, 150.0f, 230.0f, true);
+        for (const std::string& id : o.model.materials) apply_preset_values(mat(id), MaterialPreset::Crystal);
+    }
+    {
+        Object& o = add("many_materials.obj", 310.0f, 150.0f, 400.0f, true);
+        const std::size_t n = o.model.materials.size();
+        for (std::size_t i = n - 3; i < n; ++i) blend(mat(o.model.materials[i]));
+    }
+    for (const float y : {-150.0f, 150.0f}) {
+        shape(s, BasicShapeKind::Box, {0.0f, y, 260.0f}, MaterialPreset::Gold).shape.size = {1300.0f, 30.0f, 30.0f};
+    }
+    light(s, LightType::Directional, {-300.0f, -800.0f, -700.0f}, {0.0f, 0.0f, 0.0f});
+    light(s, LightType::Ambient, {0.0f, -400.0f, 0.0f}, {}).light.intensity = 0.3f;
+    return make("model_two_sided", "モデルの両面: 開いた箱 (両面・片面・金・半透明)、閉じた形 (半透明・ガラス・質感 40 個)", frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -1684,6 +1730,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(model_textures(assets_dir));
     v.push_back(model_mtl(assets_dir));
     v.push_back(model_khr(assets_dir));
+    v.push_back(model_two_sided(assets_dir));
     return v;
 }
 

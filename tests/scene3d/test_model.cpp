@@ -13,6 +13,7 @@
 #include "../test_helpers.hpp"
 #include "scene3d/animation.hpp"
 #include "scene3d/frame.hpp"
+#include "scene3d/boolean.hpp"
 #include "scene3d/model.hpp"
 #include "scene3d/material_edit.hpp"
 #include "scene3d/object_edit.hpp"
@@ -540,17 +541,22 @@ TEST_CASE("モデル: 形の作り置き (相対パスで探す・無ければ�
     CHECK(model_draw_bounds(o, missing->mesh->bounds).max.x == doctest::Approx(50.0f));  // 見た目は「大きさ」
 }
 
-TEST_CASE("モデル: 裏も見える面は裏向きの三角形を足す") {
+TEST_CASE("モデル: 裏も見える面は、三角形を足さずに裏からも描く") {
     TempDir tmp;
     const ModelFile f = parse_obj("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", (tmp.dir / "t.obj").string());
     Object o;
     o.type = ObjectType::Model;
-    CHECK(all_triangles(build_model_mesh(f, o)).size() == 3);
+    const text3d::TextMesh one = build_model_mesh(f, o);
+    CHECK(all_triangles(one).size() == 3);
+    CHECK_FALSE(is_closed_solid(one));
     o.model.double_sided = true;
-    const TriangleList t = all_triangles(build_model_mesh(f, o));
-    REQUIRE(t.size() == 6);
+    const text3d::TextMesh two = build_model_mesh(f, o);
+    const TriangleList t = all_triangles(two);
+    REQUIRE(t.size() == 3);
     text3d::test::check_triangle_winding(t);
-    CHECK(t[0].normal.z == doctest::Approx(-t[3].normal.z));
+    REQUIRE(two.glyphs.size() == 1);
+    CHECK(two.glyphs[0].double_sided);
+    CHECK_FALSE(is_closed_solid(two));  // 厚みが無い
 }
 
 TEST_CASE("モデル: 質感の一覧への読み替え・読み直し・描く質感・保存") {
@@ -720,15 +726,12 @@ TEST_CASE("モデル: 法線のある頂点は共有して番号で描く (S4-8�
         CHECK(v.rest.x == v.pos.x);
         CHECK(v.letter == text3d::kNoLetter);
     }
-    // 両面: 裏の頂点 (法線が逆) を足し、三角形は 2 倍
+    // 両面: 形は同じで、裏からも描く印だけが付く (M1-9。前は裏向きの三角形を足していた)
+    for (const auto& g : m.glyphs) CHECK_FALSE(g.double_sided);
     o.model.double_sided = true;
     const text3d::TextMesh two = build_model_mesh(f, o);
-    CHECK(two.triangle_count == m.triangle_count * 2);
-    const TriangleList t2 = all_triangles(two);
-    text3d::test::check_triangle_winding(t2);
-    std::size_t inward = 0;
-    for (const auto& v : t2) inward += text3d::dot(v.normal, v.pos) < 0.0f ? 1 : 0;
-    CHECK(inward == t.size());
+    CHECK(two.triangle_count == m.triangle_count);
+    for (const auto& g : two.glyphs) CHECK(g.double_sided);
     // 視点でクリックすると当たる (番号で描く形も三角形として見る)
     Scene s = make_default_stage(Settings{});
     Object& placed = s.objects.emplace_back(o);

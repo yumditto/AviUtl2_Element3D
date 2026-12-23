@@ -372,8 +372,8 @@ void finish_mesh(text3d::TextMesh& mesh) {
 // 三角形 first〜last (番号) を、頂点を共有する形 (ExtrudedGlyph::indices) で作る (S4-8)。
 // ファイルの頂点の番号を塊の中の番号に直し、使う頂点だけを持つ。面積の無い・座標の壊れた三角形は飛ばす (今まで通り)。
 // 法線の壊れた頂点があれば false (呼ぶ側が三角形ごとの形で作る: 面の向きを法線の代わりにするため)
-bool build_indexed(const ModelPart& p, std::size_t first, std::size_t last, float scale, Vec3 offset, bool two_sided,
-                   text3d::FaceId face, Vec3 box_lo, Vec3 box_hi, text3d::ExtrudedGlyph& out, text3d::Bounds& bounds) {
+bool build_indexed(const ModelPart& p, std::size_t first, std::size_t last, float scale, Vec3 offset, text3d::FaceId face,
+                   Vec3 box_lo, Vec3 box_hi, text3d::ExtrudedGlyph& out, text3d::Bounds& bounds) {
     const std::size_t n = p.positions.size();
     // 使う三角形のファイルの頂点の番号 (3 つずつ)
     std::vector<std::uint32_t> refs;
@@ -427,7 +427,7 @@ bool build_indexed(const ModelPart& p, std::size_t first, std::size_t last, floa
     const std::size_t count = order.size();
     text3d::TriangleList& verts = out.walls;
     verts.clear();
-    verts.reserve(two_sided ? count * 2 : count);
+    verts.reserve(count);
     text3d::MeshVertex base;
     base.face = face;
     base.glyph_lo_x = box_lo.x;
@@ -455,23 +455,8 @@ bool build_indexed(const ModelPart& p, std::size_t first, std::size_t last, floa
         verts.push_back(v);
     }
     std::vector<std::uint32_t>& indices = out.indices;
-    indices.reserve(two_sided ? refs.size() * 2 : refs.size());
+    indices.reserve(refs.size());
     for (const std::uint32_t r : refs) indices.push_back(local(r));
-    if (two_sided) {
-        // 裏の面: 法線を反対にした頂点を後ろに足し、頂点の順を逆にする
-        for (std::size_t i = 0; i < count; ++i) {
-            text3d::MeshVertex v = verts[i];
-            v.normal = -v.normal;
-            verts.push_back(v);
-        }
-        const auto c = static_cast<std::uint32_t>(count);
-        const std::size_t front = indices.size();
-        for (std::size_t t = 0; t + 2 < front; t += 3) {
-            indices.push_back(indices[t] + c);
-            indices.push_back(indices[t + 2] + c);
-            indices.push_back(indices[t + 1] + c);
-        }
-    }
     out.center = (lo + hi) * 0.5f;
     bounds = {lo, hi};
     return true;
@@ -563,18 +548,18 @@ void build_parts(const ModelFile& file, const Object& object, text3d::TextMesh& 
         const int slot = static_cast<int>(std::min<std::uint32_t>(blk.material, kMaxModelMaterials - 1));
         const text3d::FaceId face = model_material_face(slot);
         out[bi].material = blk.material;  // 質感の番号 (上限なし。描くときに質感ごとの範囲にする)
-        const bool two_sided =
+        // 裏からも描く (三角形は足さない。M1-9)
+        out[bi].double_sided =
             mp.double_sided || (p.material < file.materials.size() && file.materials[p.material].double_sided);
         const std::size_t n = p.positions.size();
         const bool has_normals = p.normals.size() == n;
         // 頂点を共有する形で作れればそれ (S4-8。頂点の数とメモリが約 1/3)。法線の無い・壊れた頂点がある塊は今まで通り
-        if (has_normals && build_indexed(p, blk.first, blk.last, scale, offset, two_sided, face, box_lo, box_hi, out[bi],
-                                         out_bounds[bi])) {
+        if (has_normals && build_indexed(p, blk.first, blk.last, scale, offset, face, box_lo, box_hi, out[bi], out_bounds[bi])) {
             out_any[bi] = out[bi].indices.empty() ? 0 : 1;
             return;
         }
         text3d::TriangleList& walls = out[bi].walls;
-        walls.reserve((blk.last - blk.first) * (two_sided ? 6 : 3));
+        walls.reserve((blk.last - blk.first) * 3);
         Vec3 lo{}, hi{};
         bool any = false;
         text3d::MeshVertex base;
@@ -614,14 +599,6 @@ void build_parts(const ModelFile& file, const Object& object, text3d::TextMesh& 
             walls.push_back(v[0]);
             walls.push_back(v[1]);
             walls.push_back(v[2]);
-            if (two_sided) {
-                // 裏の面: 頂点の順を逆にし、法線を反対へ
-                for (const int k : {0, 2, 1}) {
-                    text3d::MeshVertex r = v[k];
-                    r.normal = -r.normal;
-                    walls.push_back(r);
-                }
-            }
         }
         out[bi].center = (lo + hi) * 0.5f;
         out_bounds[bi] = {lo, hi};

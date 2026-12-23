@@ -954,6 +954,8 @@ bool Renderer::ensure_device(ID3D11Device* device, RenderReport& report) {
     rs.DepthClipEnable = TRUE;
     rs.MultisampleEnable = TRUE;
     if (SUCCEEDED(hr)) hr = device->CreateRasterizerState(&rs, &rs_cull_);
+    rs.CullMode = D3D11_CULL_FRONT;
+    if (SUCCEEDED(hr)) hr = device->CreateRasterizerState(&rs, &rs_back_);
     rs.CullMode = D3D11_CULL_NONE;
     if (SUCCEEDED(hr)) hr = device->CreateRasterizerState(&rs, &rs_nocull_);
     rs.MultisampleEnable = FALSE;
@@ -1367,7 +1369,10 @@ Renderer::ItemPlan Renderer::plan_item(const DrawItem& item, MeshBuffer& mb, con
         }
     }
     std::vector<DrawSegment> segs;
-    if (item.ranges && !item.ranges->empty() && item.range_materials && !item.range_materials->empty()) {
+    const bool by_range = item.ranges && !item.ranges->empty() && item.range_materials &&
+                          (!item.range_materials->empty() || std::any_of(item.ranges->begin(), item.ranges->end(),
+                                                                         [](const MaterialRange& r) { return r.double_sided; }));
+    if (by_range) {
         // 塊に質感の番号を持つ形 (読み込んだモデル): 塊の並びのまま質感ごとに
         segs = plan_range_segments(*item.ranges, *item.range_materials, kMeshMaterialSlots, plan.limit, states.front());
     } else if (slot_states_uniform(states) || plan.limit == 0) {
@@ -1390,7 +1395,7 @@ Renderer::ItemPlan Renderer::plan_item(const DrawItem& item, MeshBuffer& mb, con
         plan.any_hidden = plan.any_hidden || seg.state.pass == DrawPass::Hidden;
         plan.any_clip = plan.any_clip || seg.state.clip;
     }
-    plan.segments = order_segments(std::move(segs));
+    plan.segments = order_segments(std::move(segs), item.blend);
     return plan;
 }
 
@@ -2485,12 +2490,18 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
             const bool refract = plan.refract && seg.state.refract;
             if (refract && copies.needs_copy(screen_rect(params.view_proj, item.bounds, plan.refract_reach))) copy_scene(ctx, report);
             set_range(own ? &(*item.range_materials)[seg.material] : nullptr, refract);
-            ctx->RSSetState(seg.state.cull ? rs_default : rs_nocull_.Get());
             const bool blend = !refract && (item.blend || seg.state.pass == DrawPass::Blend);  // 屈折は混ぜた結果をシェーダが出す
+            const bool front_then_back = blend && seg.state.front_first && params.culling;
+            ctx->RSSetState(seg.state.cull || front_then_back ? rs_default : rs_nocull_.Get());
             ctx->OMSetBlendState(blend ? blend_premultiplied_.Get() : nullptr, nullptr, 0xffffffff);
             set_textured(params.view_mode == 0 && bind_textures(ctx, seg.state.textures, params));
             draw_segment(ctx, *mb, seg);
             report.triangles += seg.count / 3;
+            if (front_then_back) {
+                ctx->RSSetState(rs_back_.Get());
+                draw_segment(ctx, *mb, seg);
+                report.triangles += seg.count / 3;
+            }
             // 同じ物の屈折の範囲どうし (ガラスの前面と側面など) は、描く前の写しを共に読む
             if (refraction && !refract) copies.drawn(screen_rect(params.view_proj, item.bounds, 0.0f));
         }

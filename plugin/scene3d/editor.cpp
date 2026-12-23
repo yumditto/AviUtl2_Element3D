@@ -4517,7 +4517,7 @@ void draw_model_file_section(Object& o, const BuiltShape* shape) {
               : "ファイルの 1 単位 (glTF は 1m) をシーンのこの長さにします",
         &m.units, {0.1f, 0.001f, 100000.0f, "%.3f"}, svg ? 1.0f : 100.0f);
     ui::end_disabled();
-    check("両面", "裏からも見えるようにします (面の向きがそろっていないモデル・薄い板)。三角形が倍になります",
+    check("両面", "裏からも見えるようにします (面の向きがそろっていないモデル・薄い板)。ファイルで両面の質感は、オフでも裏から見えます",
           &m.double_sided);
 }
 
