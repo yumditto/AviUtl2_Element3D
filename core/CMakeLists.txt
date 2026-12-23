@@ -62,6 +62,7 @@ add_library(scene3d_core STATIC
   src/scene3d/frame.cpp
   src/scene3d/history.cpp
   src/scene3d/host_camera.cpp
+  src/scene3d/host_space.cpp
   src/scene3d/keyframe_edit.cpp
   src/scene3d/light.cpp
   src/scene3d/shadow.cpp

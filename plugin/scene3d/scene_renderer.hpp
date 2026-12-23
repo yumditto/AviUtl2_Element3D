@@ -14,10 +14,20 @@
 #include <vector>
 
 #include "d3d_renderer.hpp"
+#include "scene3d/deform.hpp"
 #include "scene3d/scene.hpp"
 #include "scene3d/shape.hpp"
 
 namespace scene3d::plugin {
+
+// 描いた物の形 (本体の 3D 空間へ置くとき、同じ形を本体にも描かせる。M2-18)。次の render() まで有効
+struct SceneGeometryItem {
+    const text3d::win::GpuVertices* vertices = nullptr;
+    const std::vector<std::uint32_t>* indices = nullptr;  // null・空なら 3 頂点ずつ
+    text3d::Mat4 world;
+    std::vector<DeformOp> deforms;  // 頂点シェーダで掛けた変形
+    bool two_sided = false;  // 裏からも見える質感がある
+};
 
 struct SceneRenderInput {
     const Scene* scene = nullptr;  // evaluate() 済み
@@ -30,6 +40,7 @@ struct SceneRenderInput {
     std::function<std::shared_ptr<const BuiltShape>(const Object&)> shape_of;
     text3d::win::StateGuard guard = text3d::win::StateGuard::Swap;
     bool measure_gpu = false;
+    std::vector<SceneGeometryItem>* geometry = nullptr;  // 描いた物の形を受け取る
     bool uv_checker = false;  // 質感の代わりに UV の市松模様で描く (エディタの視点の「UV チェッカー」。M1-4)
 };
 

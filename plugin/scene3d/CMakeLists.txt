@@ -6,6 +6,7 @@ scene3d_add_aux2(scene3d
   glyph_factory.cpp
   material_thumbs.cpp
   host_camera_module.cpp
+  host_space_gpu.cpp
   media_object.cpp
   plugin_main.cpp
   plugin_state.cpp
