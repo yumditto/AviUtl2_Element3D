@@ -5965,13 +5965,8 @@ void load_pbr_sets(const std::vector<PbrSet>& sets) {
         return;
     }
     std::string last;
-    bool height = false;
-    for (const PbrSet& set : sets) {
-        last = add_pbr_set(g.scene, set, project_file());
-        height = height || !set.height.empty();
-    }
+    for (const PbrSet& set : sets) last = add_pbr_set(g.scene, set, project_file());
     g.status = format(L"PBR セットから質感を %d 個作りました", static_cast<int>(sets.size()));
-    if (height) g.status += L" (高さの画像は今は使いません)";
     g.material_list = MaterialList::Scene;
     select_material(last);
     structure_changed();

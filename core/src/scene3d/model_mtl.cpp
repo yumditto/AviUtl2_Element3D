@@ -3,7 +3,7 @@
 // MTL には決まりがゆるい所が多いので、値は次のように決める (docs/m1-material-design.md 4.15):
 // - 画像があるとき、灰色の Kd と Pr・Pm は使わず画像どおりにする (書き出す側の既定の値が残っているだけのことが多い。
 //   Blender も画像があれば値を使わない)。色の付いた Kd・Ke は画像に掛ける
-// - map_Bump は、法線マップのことも白黒の高さのこともある。ファイルの名前と書き出した道具で見分け、高さは使わない (M1-11)
+// - map_Bump は、法線マップのことも白黒の高さのこともある。ファイルの名前と書き出した道具で見分ける (高さは M1-11)
 // - 画像の場所は .mtl のフォルダから。無ければ (ほかの PC の絶対パスなど) モデルのフォルダと textures フォルダを名前で探す。
 //   絶対パスも、同じ名前の画像がモデルの近くにあればそちらを使う (フォルダごと移せるように)
 #include <algorithm>
@@ -63,7 +63,7 @@ void each_line(std::string_view text, F&& f) {
 }
 
 // 画像の指定。使う物だけ
-enum class Map { Color, Emission, Roughness, Metallic, Exponent, Normal, Bump, Opacity, Occlusion, Orm, Rma, Count };
+enum class Map { Color, Emission, Roughness, Metallic, Exponent, Normal, Bump, Height, Opacity, Occlusion, Orm, Rma, Count };
 
 std::optional<Map> map_of(std::string_view key) {
     struct Key {
@@ -74,6 +74,7 @@ std::optional<Map> map_of(std::string_view key) {
         {"map_kd", Map::Color},     {"map_ke", Map::Emission},    {"map_emissive", Map::Emission}, {"map_pr", Map::Roughness},
         {"map_pm", Map::Metallic},  {"map_ns", Map::Exponent},    {"norm", Map::Normal},           {"map_norm", Map::Normal},
         {"map_kn", Map::Normal},    {"map_bump", Map::Bump},      {"bump", Map::Bump},             {"map_d", Map::Opacity},
+        {"disp", Map::Height},      {"map_disp", Map::Height},
         {"map_tr", Map::Opacity},   {"map_ao", Map::Occlusion},   {"map_orm", Map::Orm},           {"map_rma", Map::Rma},
     };
     for (const Key& k : kKeys) {
@@ -126,6 +127,10 @@ MapLine parse_map(std::string_view s) {
     set_slot_transform(m.slot, {scale[0], scale[1]}, 0.0f, {offset[0], 1.0f - scale[1] - offset[1]});
     return m;
 }
+
+// 高さの画像の深さ (Material::height_scale)。disp = 形を動かす画像、map_Bump = 陰影だけの浅い凹凸
+constexpr float kDispScale = 0.05f;
+constexpr float kBumpScale = 0.02f;
 
 // 法線マップか。白黒の高さなら false。blender = Blender の書き出し (map_Bump はいつも法線マップ)
 bool is_normal_map(std::string_view file, bool blender) {
@@ -281,22 +286,27 @@ private:
 
     void read_normal(Mtl& in, ModelMaterial& out) {
         const MapLine* m = nullptr;
-        if (in.has(Map::Normal)) {
-            m = &in.map(Map::Normal);
-        } else if (in.has(Map::Bump)) {
-            const MapLine& bump = in.map(Map::Bump);
-            if (is_normal_map(bump.file, blender_)) {
-                m = &bump;
-            } else if (notes_) {
-                add_note(*notes_, "高さ (バンプ) の画像は使いません: " + std::string(file_name(bump.file)) +
-                                      " (法線マップなら、質感の「法線」に入れてください)");
-            }
+        if (in.has(Map::Normal)) m = &in.map(Map::Normal);
+        const bool bump_is_normal = in.has(Map::Bump) && is_normal_map(in.map(Map::Bump).file, blender_);
+        if (!m && bump_is_normal) m = &in.map(Map::Bump);
+        // 高さ (M1-11): disp、無ければ白黒の map_Bump
+        if (in.has(Map::Height)) {
+            read_height(in.map(Map::Height), kDispScale, out);
+        } else if (in.has(Map::Bump) && !bump_is_normal) {
+            read_height(in.map(Map::Bump), kBumpScale, out);
         }
         if (!m) return;
         TextureSlot& t = put(out, TextureKind::Normal, *m);
         t.channel = 0;
         t.invert = kind_of(m->file) == PbrMap::NormalDx;
         out.normal_scale = m->strength.value_or(1.0f);
+    }
+
+    // 深さは scale × -bm。-bm の単位は道具でばらばら (0.02 も 1 も「ふつう」) なので、4 分の 1〜4 倍に収める。負なら裏返す
+    void read_height(const MapLine& m, float scale, ModelMaterial& out) {
+        put(out, TextureKind::Height, m).invert = m.strength.value_or(1.0f) < 0.0f;
+        const float amount = std::fabs(m.strength.value_or(1.0f));
+        out.height_scale = amount > 0.0f ? scale * std::clamp(amount, 0.25f, 4.0f) : 0.0f;
     }
 
     void read_transmission(Mtl& in, ModelMaterial& out) {
@@ -426,7 +436,7 @@ void read_mtl(const std::string& model_path, const std::string& mtl_name, std::v
             number(cur.illum);
         } else if (const std::optional<Map> m = map_of(key)) {
             cur.map(*m) = parse_map(s);
-        } else if (key != "map_ka" && (key.starts_with("map_") || key == "refl" || key == "disp" || key == "decal")) {
+        } else if (key != "map_ka" && (key.starts_with("map_") || key == "refl" || key == "decal")) {
             const std::string shown(next_word(line));
             if (std::find(unused.begin(), unused.end(), shown) == unused.end()) unused.push_back(shown);
         }

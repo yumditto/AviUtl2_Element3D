@@ -53,6 +53,7 @@ struct ModelMaterial {
     AlphaMode alpha_mode = AlphaMode::Opaque;
     float alpha_cutoff = 0.5f;
     float normal_scale = 1.0f;
+    float height_scale = 0.05f;       // 高さの画像の深さ (Material::height_scale と同じ。M1-11)
     float occlusion = 1.0f;
     float emission_strength = 1.0f;   // 発光色に掛ける (KHR_materials_emissive_strength)
     // 映り込み・透過 (glTF の KHR 拡張。M1-9)
