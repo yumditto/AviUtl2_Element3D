@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <ostream>  // MSVC: shared_ptr の比較を doctest が書き出すのに要る
 
 #include "text3d/atmosphere.hpp"
 
