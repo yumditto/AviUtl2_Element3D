@@ -561,6 +561,46 @@ bool move_among_siblings(Scene& scene, std::string_view id, int step) {
     return true;
 }
 
+bool move_objects(Scene& scene, std::span<const std::string> ids, std::string_view target_view, DropPlace place, double time,
+                  std::span<const float> controls) {
+    const std::string target(target_view);
+    const Object* at = find_object(scene, target);
+    if (!at) return false;
+    for (const std::string& id : ids) {
+        if (id == target || is_ancestor(scene, id, target)) return false;
+    }
+    const std::string parent = place == DropPlace::Into ? target : at->parent;
+    // 一覧の並びの順にまとめて動かす (親が別の物も混ざるので、木の並びで)
+    const std::vector<std::string> top = topmost(scene, ids);
+    std::vector<std::string> order;
+    for (const TreeRow& row : tree_rows(scene)) {
+        const std::string& id = scene.objects[row.index].id;
+        if (std::find(top.begin(), top.end(), id) != top.end()) order.push_back(id);
+    }
+    if (order.empty()) return false;
+    const auto layout = [&] {
+        std::vector<std::pair<std::string, std::string>> rows;  // 木の並びの (id, 親)
+        for (const TreeRow& row : tree_rows(scene)) rows.emplace_back(scene.objects[row.index].id, scene.objects[row.index].parent);
+        return rows;
+    };
+    const auto before = layout();
+    for (const std::string& id : order) {
+        if (find_object(scene, id)->parent != parent && !set_parent_keep_world(scene, id, parent, time, controls)) return false;
+    }
+    // 並び: 動かす物を抜いて、target の前・すぐ後ろ・(中なら) 一番後ろへ入れる
+    std::vector<Object> moved;
+    for (const std::string& id : order) {
+        const auto it = scene.objects.begin() + static_cast<std::ptrdiff_t>(index_of(scene, id));
+        moved.push_back(std::move(*it));
+        scene.objects.erase(it);
+    }
+    std::size_t to = scene.objects.size();
+    if (place != DropPlace::Into) to = index_of(scene, target) + (place == DropPlace::After ? 1 : 0);
+    scene.objects.insert(scene.objects.begin() + static_cast<std::ptrdiff_t>(to), std::make_move_iterator(moved.begin()),
+                         std::make_move_iterator(moved.end()));
+    return layout() != before;
+}
+
 std::vector<std::string> ungroup(Scene& scene, std::string_view group_view, double time, std::span<const float> controls) {
     const std::string group(group_view);
     const Object* g = find_object(scene, group);

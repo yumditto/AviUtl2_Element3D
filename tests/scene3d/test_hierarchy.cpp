@@ -417,6 +417,51 @@ TEST_CASE("一覧: 親子の線 (M2-14)") {
     CHECK(tree_guides({}).empty());
 }
 
+TEST_CASE("並べ替え: 前・後ろ・中へ、まとめて動かす (M2-15)") {
+    Scene s;
+    std::vector<std::string> id;
+    for (int i = 0; i < 4; ++i) id.push_back(add_shape(s, BasicShapeKind::Box));
+    const std::string group = add_group(s);
+    obj(s, group).transform.position = {100.0f, 0.0f, 0.0f};
+    const auto rows = [&] {
+        std::vector<std::string> out;
+        for (const TreeRow& r : tree_rows(s)) out.push_back(s.objects[r.index].id);
+        return out;
+    };
+    using V = std::vector<std::string>;
+    // 後ろの物を前へ / 前の物を後ろへ
+    CHECK(move_objects(s, V{id[3]}, id[0], DropPlace::Before, 0.0));
+    CHECK(rows() == V{id[3], id[0], id[1], id[2], group});
+    CHECK(move_objects(s, V{id[3]}, id[1], DropPlace::After, 0.0));
+    CHECK(rows() == V{id[0], id[1], id[3], id[2], group});
+    // 同じ所へ: 何も変わらない
+    CHECK_FALSE(move_objects(s, V{id[3]}, id[1], DropPlace::After, 0.0));
+    CHECK_FALSE(move_objects(s, V{id[3]}, id[2], DropPlace::Before, 0.0));
+    CHECK_FALSE(move_objects(s, V{id[3]}, id[3], DropPlace::Before, 0.0));
+    CHECK_FALSE(move_objects(s, V{id[3]}, "o999", DropPlace::Before, 0.0));
+    // グループの中へ 2 つ (渡す順ではなく今の並びの順)。見た目の場所はそのまま
+    const text3d::Vec4 zero{0.0f, 0.0f, 0.0f, 1.0f};
+    const text3d::Vec4 was = world_matrix(s, obj(s, id[2])) * zero;
+    CHECK(move_objects(s, V{id[2], id[0]}, group, DropPlace::Into, 0.0));
+    CHECK(rows() == V{id[1], id[3], group, id[0], id[2]});
+    CHECK(obj(s, id[2]).parent == group);
+    CHECK(obj(s, id[2]).transform.position.x == doctest::Approx(-100.0f));
+    CHECK((world_matrix(s, obj(s, id[2])) * zero).x == doctest::Approx(was.x));
+    // グループの中の物の前へ: 同じグループに入る
+    CHECK(move_objects(s, V{id[1]}, id[0], DropPlace::Before, 0.0));
+    CHECK(rows() == V{id[3], group, id[1], id[0], id[2]});
+    CHECK(obj(s, id[1]).parent == group);
+    // グループの前へ出す
+    CHECK(move_objects(s, V{id[0]}, group, DropPlace::Before, 0.0));
+    CHECK(rows() == V{id[3], id[0], group, id[1], id[2]});
+    CHECK(obj(s, id[0]).parent.empty());
+    // グループを自分の中身の前には動かせない。グループごと動かすと中身も付いてくる
+    CHECK_FALSE(move_objects(s, V{group}, id[1], DropPlace::Before, 0.0));
+    CHECK(move_objects(s, V{group, id[1]}, id[3], DropPlace::Before, 0.0));
+    CHECK(rows() == V{group, id[1], id[2], id[3], id[0]});
+    CHECK(validate(s).empty());
+}
+
 TEST_CASE("元に戻す: 親が変わる前のシーンの見た目を、変わった後のシーンで保つ値 (ダイアログの文字のため)") {
     std::string a, b, c;
     Scene before = three(&a, &b, &c);

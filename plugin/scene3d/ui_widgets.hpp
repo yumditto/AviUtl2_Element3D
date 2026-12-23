@@ -125,6 +125,16 @@ bool tree_toggle(const char* id, bool open, bool has_children);
 void drag_source(const char* type, const std::string& payload, const char* label);
 // 直前の行に type の物が落とされたら true (payload に中身)。落とせる行はアクセント色の枠で示す
 bool drop_target(const char* type, std::string* payload);
+// 並べ替え (M2-15): type の物を運んでいる間、mn〜mx の行のどこに乗っているか。上の端・下の端 = その前・後ろ、
+// into なら真ん中の半分 = 中へ。前・中は行の頭 (高さ head_h) だけで、その下は後ろ。落とされたら dropped = true (payload に中身)
+enum class DropSpot { None, Before, Into, After };
+DropSpot drop_spot(const char* id, const char* type, ImVec2 mn, ImVec2 mx, float head_h, bool into, std::string* payload,
+                   bool* dropped);
+// 入る場所の印: 行の間の線 / 中へ入る行の枠 (どちらもアクセント色)
+void drop_line(float x0, float x1, float y);
+void drop_frame(ImVec2 mn, ImVec2 mx);
+// type の物を運んでいる間、マウスが今の窓の上下の端に近ければ、窓をスクロールする
+void drag_scroll(const char* type);
 // type の物をドラッグしている間だけ出る、何も無い所へ落とすための行 (hint を薄く出す)。落とされたら true
 bool drop_space(const char* id, const char* type, const char* hint, std::string* payload);
 // 一覧の行の右に並べる小さな印
