@@ -103,6 +103,13 @@ std::string make_boolean_group(Scene& scene, std::span<const std::string> ids, B
 // 動かせなければ (端・無い id) false。くり抜き・合体の元を選ぶ (1 つめにする) のに使う
 bool move_among_siblings(Scene& scene, std::string_view id, int step);
 
+// 並べ替え (M2-15。タイムラインの名前のドラッグ): ids (topmost にしたもの) を target の前・後ろ (同じ親の中)、または
+// target の中 (一番後ろの子) へ、今の並びのまままとめて動かす。親が変わる物は見た目の場所を保つ (set_parent_keep_world)。
+// ids に target かその祖先が入っていれば動かさない。何か変わったら true
+enum class DropPlace { Before, After, Into };
+bool move_objects(Scene& scene, std::span<const std::string> ids, std::string_view target, DropPlace place, double time,
+                  std::span<const float> controls = {});
+
 // グループを解除する: 中身 (子) をグループの親へ移し (見た目の場所は変えない)、グループを消す。中身の id。
 // グループでなければ何もしない (空)
 std::vector<std::string> ungroup(Scene& scene, std::string_view group, double time, std::span<const float> controls = {});

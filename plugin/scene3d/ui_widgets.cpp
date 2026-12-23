@@ -612,6 +612,44 @@ bool drop_target(const char* type, std::string* payload) {
     return dropped;
 }
 
+DropSpot drop_spot(const char* id, const char* type, ImVec2 mn, ImVec2 mx, float head_h, bool into, std::string* payload,
+                   bool* dropped) {
+    *dropped = false;
+    if (!ImGui::BeginDragDropTargetCustom(ImRect(mn, mx), ImGui::GetID(id))) return DropSpot::None;
+    DropSpot spot = DropSpot::None;
+    const ImGuiPayload* p =
+        ImGui::AcceptDragDropPayload(type, ImGuiDragDropFlags_AcceptBeforeDelivery | ImGuiDragDropFlags_AcceptNoDrawDefaultRect);
+    if (p) {
+        const float t = (ImGui::GetIO().MousePos.y - mn.y) / std::max(head_h, 1.0f);
+        const float edge = into ? 0.25f : 0.5f;
+        spot = t < edge ? DropSpot::Before : t >= 1.0f - edge ? DropSpot::After : DropSpot::Into;
+        if (p->IsDelivery()) {
+            *dropped = true;
+            if (payload) payload->assign(static_cast<const char*>(p->Data), static_cast<std::size_t>(p->DataSize));
+        }
+    }
+    ImGui::EndDragDropTarget();
+    return spot;
+}
+
+void drop_line(float x0, float x1, float y) {
+    ImGui::GetWindowDrawList()->AddLine(ImVec2(x0, y), ImVec2(x1, y), color::accent, px(kLineBold));
+}
+void drop_frame(ImVec2 mn, ImVec2 mx) {
+    ImGui::GetWindowDrawList()->AddRect(mn, mx, color::accent, px(kRadiusFrame), 0, px(kLineBold));
+}
+
+void drag_scroll(const char* type) {
+    const ImGuiPayload* active = ImGui::GetDragDropPayload();
+    if (!active || !active->IsDataType(type)) return;
+    const ImVec2 mn = ImGui::GetWindowPos(), size = ImGui::GetWindowSize(), mouse = ImGui::GetIO().MousePos;
+    if (mouse.x < mn.x || mouse.x > mn.x + size.x) return;
+    const float edge = ImGui::GetFrameHeight();
+    const float step = edge * 12.0f * ImGui::GetIO().DeltaTime;  // 1 秒に 12 行
+    if (mouse.y < mn.y + edge) ImGui::SetScrollY(ImGui::GetScrollY() - step);
+    if (mouse.y > mn.y + size.y - edge) ImGui::SetScrollY(ImGui::GetScrollY() + step);
+}
+
 bool drop_space(const char* id, const char* type, const char* hint, std::string* payload) {
     const ImGuiPayload* active = ImGui::GetDragDropPayload();
     if (!active || !active->IsDataType(type)) return false;

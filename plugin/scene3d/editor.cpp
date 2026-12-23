@@ -1993,6 +1993,36 @@ void set_parent_later(std::vector<std::string> ids, std::string parent) {
     });
 }
 
+// タイムラインの名前のドラッグ (M2-15): ids を target の前・後ろ (同じ親の中) か、グループの中へまとめて動かす。見た目の場所は変えない
+void move_objects_later(std::vector<std::string> ids, std::string target, DropPlace place) {
+    later([ids = std::move(ids), target = std::move(target), place] {
+        const Object* at = find_object(g.scene, target);
+        if (!at) return;
+        const std::string parent = place == DropPlace::Into ? target : at->parent;
+        std::vector<std::string> free;
+        bool refused = false;
+        for (const std::string& id : topmost(g.scene, ids)) {
+            const Object* o = find_object(g.scene, id);
+            if (!o || id == target) continue;
+            // 同じ親の中の並べ替えはロック中でもできる (見た目は変わらない)
+            if (!can_set_parent(g.scene, id, parent) || (o->parent != parent && is_locked(g.scene, *o))) {
+                refused = true;
+                continue;
+            }
+            free.push_back(id);
+        }
+        const bool changed = !free.empty() && hierarchy_op([&](Scene& s) {
+            return move_objects(s, free, target, place, g.time, host_controls());
+        });
+        if (refused) {
+            g.status = L"ロック中のもの・自分の中 (子や孫) には移せません";
+        } else if (changed) {
+            g.status.clear();
+        }
+        if (changed && place == DropPlace::Into) g.collapsed.erase(target);  // 一覧でも、入れた先を開いて見せる
+    });
+}
+
 // 吸着・整列で使う形の外接直方体とワールド行列 (グループは中身全体。形の無いものはピボットの点)
 Body body_of(const Scene& scene, const Object& o);
 
@@ -8222,9 +8252,27 @@ void draw_timeline() {
         const ImVec2 name_at = ImGui::GetCursorScreenPos();
         const float name_w = std::max(area_x0 - ui::px(ui::space::xs) - name_at.x, 1.0f);
         ImGui::SetCursorScreenPos(ImVec2(name_at.x, row.y));
-        if (ImGui::InvisibleButton("##name", ImVec2(name_w, row_h))) select_timeline_group(gr);
-        timeline_name_help(gr, has ? "押すと選びます。左の三角で値ごとのキーの行を開く・閉じる" : "押すと選びます (キーはまだありません)");
         const std::string& name = cached_owner_label(gr.id);
+        if (ImGui::InvisibleButton("##name", ImVec2(name_w, row_h))) {
+            if (gr.object) {
+                click_select(gr.id, true);
+            } else {
+                select_timeline_group(gr);
+            }
+        }
+        // 名前をドラッグ: 並べ替え・グループへの出し入れ (M2-15)。選んでいる行なら選んでいるもの全部を運ぶ
+        if (gr.object) {
+            const std::vector<std::string> ids = picked ? picked_ids() : std::vector<std::string>{gr.id};
+            std::string payload;
+            for (const std::string& id : ids) payload += (payload.empty() ? "" : "\n") + id;
+            char label[64];
+            if (ids.size() > 1) std::snprintf(label, sizeof(label), "%zu 個", ids.size());
+            ui::drag_source(kDragObjects, payload, ids.size() > 1 ? label : name.c_str());
+        }
+        timeline_name_help(
+            gr, !gr.object ? "押すと選びます。左の三角で値ごとのキーの行を開く・閉じる"
+                : has      ? "押すと選びます。ドラッグで並べ替え (グループの上に置くと中へ)。左の三角で値ごとのキーの行を開く・閉じる"
+                           : "押すと選びます。ドラッグで並べ替え (グループの上に置くと中へ)");
         // くり抜き・合体の中の形: 右の端に組み合わせ方 (元・引く・足す・重なり)
         float name_right = area_x0 - ui::px(ui::space::xs);
         if (gr.badge) {
@@ -8271,6 +8319,42 @@ void draw_timeline() {
                 if (changed_keys) break;
             }
         }
+        // 並べ替えの行き先 (M2-15)
+        if (gr.object) {
+            const ImVec2 end(area_x0 + area_w, ImGui::GetCursorScreenPos().y - row_gap);
+            std::string payload;
+            bool dropped = false;
+            const ui::DropSpot spot =
+                ui::drop_spot("##drop", kDragObjects, row, end, row_h, kind_style(gr.kind).band != 0, &payload, &dropped);
+            std::size_t at = gi;
+            DropPlace place = DropPlace::Before;
+            float line_y = row.y - row_gap * 0.5f;
+            if (spot == ui::DropSpot::Into) {
+                place = DropPlace::Into;
+                ui::drop_frame(row, ImVec2(end.x, row.y + row_h));
+            } else if (spot == ui::DropSpot::After) {
+                line_y = end.y + row_gap * 0.5f;
+                // 次のオブジェクトの行 (文字アニメの行は飛ばす)
+                std::size_t next = gi + 1;
+                while (next < groups.size() && !groups[next].object && groups[next].depth > gr.depth) ++next;
+                const int next_depth = next < groups.size() && groups[next].object ? groups[next].depth : 0;
+                if (next_depth > gr.depth) {
+                    at = next;  // 開いた親のすぐ下 = 1 つめの子の前
+                } else {
+                    // 一番後ろの子の下: マウスを左へ寄せると、その親の後ろ (グループの外) へ
+                    place = DropPlace::After;
+                    const float mouse_x = ImGui::GetIO().MousePos.x;
+                    while (groups[at].depth > next_depth && mouse_x < row.x + indent_w * static_cast<float>(groups[at].depth)) {
+                        const int depth = groups[at].depth;
+                        while (at > 0 && groups[at].depth >= depth) --at;
+                    }
+                }
+            }
+            if (spot == ui::DropSpot::Before || spot == ui::DropSpot::After) {
+                ui::drop_line(row.x + indent_w * static_cast<float>(groups[at].depth), end.x, line_y);
+            }
+            if (dropped && spot != ui::DropSpot::None) move_objects_later(split_ids(payload), groups[at].id, place);
+        }
         // 親子の線 (M2-14): 親の三角の下から、子の行へ。グループ・くり抜き・合体は種類の色
         const float row_end = ImGui::GetCursorScreenPos().y;
         for (const TreeGuide& guide : guides[gi]) {
@@ -8285,7 +8369,25 @@ void draw_timeline() {
         }
         ImGui::PopID();
     }
+    // 行の下の空いた所へ: 一番上の段の一番後ろ (グループの外) へ (M2-15)
+    if (ImGui::GetDragDropPayload()) {
+        const ImVec2 mn = ImGui::GetCursorScreenPos();
+        const float bottom = std::max(ImGui::GetWindowPos().y + ImGui::GetWindowSize().y, mn.y + row_h);
+        std::size_t last = groups.size();
+        for (std::size_t i = 0; i < groups.size(); ++i) {
+            if (groups[i].object && groups[i].depth == 0) last = i;
+        }
+        std::string payload;
+        bool dropped = false;
+        if (last < groups.size() &&
+            ui::drop_spot("##drop_end", kDragObjects, mn, ImVec2(area_x0 + area_w, bottom), row_h, false, &payload, &dropped) !=
+                ui::DropSpot::None) {
+            ui::drop_line(mn.x, area_x0 + area_w, mn.y - row_gap * 0.5f);
+            if (dropped) move_objects_later(split_ids(payload), groups[last].id, DropPlace::After);
+        }
+    }
     ImGui::Dummy(ImVec2(1.0f, 1.0f));
+    ui::drag_scroll(kDragObjects);
     // キーのドラッグ: 選んだキーをマウスの時間へ。別のキーがある時間には置かない (飛び越えはする)
     if (g.key_dragging) {
         Track* dragged = find_track(g.scene, g.key_target);
