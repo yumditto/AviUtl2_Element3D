@@ -79,7 +79,7 @@ struct GpuLight {
     float radiance[3];
     std::uint32_t type;
     float position[3];
-    std::uint32_t flags;  // bit 0 = 円、bit 8〜 = 減衰
+    std::uint32_t flags;  // bit 0 = 円、bit 8〜15 = 減衰、bit 16〜 = 配光の番号 + 1
     float forward[3];
     float radius;
     float half_right[3];
@@ -208,8 +208,10 @@ static_assert(kTextureKindCount == 9, "texture_maps.hlsl の tex_slots[] の数�
 constexpr UINT kTexSrvFirst = 4;      // t4〜
 constexpr UINT kTexSamplerFirst = 3;  // s3〜
 constexpr UINT kTexSlots = static_cast<UINT>(kTextureKindCount);
+constexpr UINT kProfileSrv = 13;        // t13 (配光。質感の画像の t4〜t12 の次。M2-23)
 constexpr UINT kMirrorSampler = 12;     // s12 (鏡の環境。質感の画像の s3〜s11 の次)
 static_assert(kTexSamplerFirst + kTexSlots == kMirrorSampler);
+static_assert(kTexSrvFirst + kTexSlots == kProfileSrv);
 
 struct SceneConstants {
     float world_view_proj[16];
@@ -314,7 +316,7 @@ GpuLight to_gpu(const SceneLight& l) {
     put(g.radiance, l.radiance);
     g.type = static_cast<std::uint32_t>(l.type);
     put(g.position, l.position);
-    g.flags = (l.disc ? 1u : 0u) | (static_cast<std::uint32_t>(l.falloff) << 8);
+    g.flags = (l.disc ? 1u : 0u) | (static_cast<std::uint32_t>(l.falloff) << 8) | (static_cast<std::uint32_t>(l.profile + 1) << 16);
     put(g.forward, l.forward);
     g.radius = l.radius;
     put(g.half_right, l.half_right);
@@ -526,6 +528,7 @@ struct StateSnapshot {
     ComPtr<ID3D11ShaderResourceView> tex_srvs[kTexSlots];
     ComPtr<ID3D11SamplerState> tex_samplers[kTexSlots];
     ComPtr<ID3D11SamplerState> mirror_sampler;  // s12
+    ComPtr<ID3D11ShaderResourceView> profile_srv;  // t13
     ComPtr<ID3D11RasterizerState> rs;
     UINT viewport_count = 0;
     D3D11_VIEWPORT viewport0{};
@@ -562,6 +565,7 @@ struct StateSnapshot {
             ctx->PSGetSamplers(kTexSamplerFirst + i, 1, &tex_samplers[i]);
         }
         ctx->PSGetSamplers(kMirrorSampler, 1, &mirror_sampler);
+        ctx->PSGetShaderResources(kProfileSrv, 1, &profile_srv);
         ctx->RSGetState(&rs);
         viewport_count = 1;
         ctx->RSGetViewports(&viewport_count, &viewport0);
@@ -600,6 +604,7 @@ struct StateSnapshot {
         add(std::equal(std::begin(tex_srvs), std::end(tex_srvs), std::begin(o.tex_srvs)), L"PS_SRV4-12");
         add(std::equal(std::begin(tex_samplers), std::end(tex_samplers), std::begin(o.tex_samplers)), L"PS_Sampler3-11");
         add(mirror_sampler == o.mirror_sampler, L"PS_Sampler12");
+        add(profile_srv == o.profile_srv, L"PS_SRV13");
         add(rs == o.rs, L"Rasterizer");
         add(viewport_count == o.viewport_count && viewport0.TopLeftX == o.viewport0.TopLeftX &&
                 viewport0.TopLeftY == o.viewport0.TopLeftY && viewport0.Width == o.viewport0.Width &&
@@ -660,6 +665,8 @@ public:
         }
         ID3D11SamplerState* mirror_sampler = snap_.mirror_sampler.Get();
         ctx_->PSSetSamplers(kMirrorSampler, 1, &mirror_sampler);
+        ID3D11ShaderResourceView* profile_srv = snap_.profile_srv.Get();
+        ctx_->PSSetShaderResources(kProfileSrv, 1, &profile_srv);
         ctx_->RSSetState(snap_.rs.Get());
         ctx_->RSSetViewports(viewport_count_, viewports_);
         ctx_->RSSetScissorRects(scissor_count_, scissors_);
@@ -1554,6 +1561,50 @@ bool Renderer::ensure_environment(const EnvMips& env, RenderReport& report) {
     return true;
 }
 
+bool Renderer::ensure_light_profiles(const std::vector<LightProfileImage>& profiles, RenderReport& report) {
+    if (profiles.empty()) return true;  // 使わない間も持っておく (小さい)
+    std::vector<std::uint64_t> ids;
+    for (const LightProfileImage& p : profiles) ids.push_back(p.id);
+    if (profile_srv_ && ids == profile_ids_) return true;
+    profile_srv_.Reset();
+    profile_ids_.clear();
+    const int width = profiles.front().width, height = profiles.front().height;
+    std::vector<std::vector<std::uint16_t>> data;
+    std::vector<D3D11_SUBRESOURCE_DATA> init;
+    for (const LightProfileImage& p : profiles) {
+        const std::size_t n = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+        std::vector<std::uint16_t> half(n);
+        if (p.texels && p.width == width && p.height == height) std::transform(p.texels, p.texels + n, half.begin(), float_to_half);
+        data.push_back(std::move(half));
+        init.push_back({data.back().data(), static_cast<UINT>(width) * 2u, 0});
+    }
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = static_cast<UINT>(width);
+    td.Height = static_cast<UINT>(height);
+    td.MipLevels = 1;
+    td.ArraySize = static_cast<UINT>(profiles.size());
+    td.Format = DXGI_FORMAT_R16_FLOAT;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> tex;
+    HRESULT hr = device_->CreateTexture2D(&td, init.data(), &tex);
+    if (SUCCEEDED(hr)) {
+        D3D11_SHADER_RESOURCE_VIEW_DESC vd{};  // 1 枚でも配列として読む
+        vd.Format = td.Format;
+        vd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+        vd.Texture2DArray.MipLevels = 1;
+        vd.Texture2DArray.ArraySize = td.ArraySize;
+        hr = device_->CreateShaderResourceView(tex.Get(), &vd, &profile_srv_);
+    }
+    if (FAILED(hr)) {
+        report.error = hr_text(L"配光のテクスチャを作れません", hr);
+        return false;
+    }
+    profile_ids_ = std::move(ids);
+    return true;
+}
+
 bool Renderer::ensure_bloom(int levels, RenderReport& report) {
     const auto matches = [&](const std::vector<BloomLevel>& v, int count) {
         if (static_cast<int>(v.size()) != count) return false;
@@ -2441,6 +2492,8 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         ctx->PSSetSamplers(0, 3, scene_smp);
         ID3D11SamplerState* mirror_smp = env_mirror_sampler_.Get();
         ctx->PSSetSamplers(kMirrorSampler, 1, &mirror_smp);
+        ID3D11ShaderResourceView* profiles = params.light_profiles.empty() ? nullptr : profile_srv_.Get();
+        ctx->PSSetShaderResources(kProfileSrv, 1, &profiles);
     };
     bind_scene();
     // 範囲ごとの質感 (b2)。初めは使わない (頂点の面の枠の値)
@@ -2512,6 +2565,7 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         for (std::uint32_t li = 0; li < c.light_count; ++li) {
             c.lights[li] = to_gpu(params.lights[li]);
             if (!shadows || c.lights[li].shadow_first >= slice_count) c.lights[li].shadow_first = -1;
+            if (params.lights[li].profile >= static_cast<int>(params.light_profiles.size())) c.lights[li].flags &= 0xffffu;
         }
         const Vec2 sd = shine_direction(params.shine.angle_deg);
         c.shine_dir[0] = sd.x;
@@ -2735,6 +2789,7 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
     {
         ID3D11ShaderResourceView* none[3] = {nullptr, nullptr, nullptr};  // 屈折用の写し・鏡の環境も
         ctx->PSSetShaderResources(1, 3, none);
+        ctx->PSSetShaderResources(kProfileSrv, 1, none);
     }
 
     // 3. MSAA を解決
@@ -2831,6 +2886,7 @@ bool Renderer::render(ID3D11Texture2D* target, const std::vector<DrawItem>& item
         if (report.env_upload_ms >= 0.0)
             report.env_upload_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - te).count();
     }
+    if (!ensure_light_profiles(params.light_profiles, report)) return false;
 
     ComPtr<ID3D11DeviceContext> ctx;
     device->GetImmediateContext(&ctx);

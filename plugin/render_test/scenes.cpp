@@ -2476,6 +2476,36 @@ TestScene atmosphere_sunset() {
                 frame_of(s, 0.8, nullptr));
 }
 
+// 52. 配光 (IES。M2-23): 暗い部屋の壁と床。左 = 下向きのポイント (輪のある下向きの光)、中 = 同じ配光のスポット (コーン角で切る)、
+//     右 = 注視点で壁へ向けたポイント (5 枚の花びら。右の 1 枚だけ明るい = 向きが合っているか)。箱の影も配光の中に出る
+TestScene light_profile() {
+    Scene s = make_default_stage(base_settings());
+    s.environment.intensity = 0.12f;
+    shape(s, BasicShapeKind::Plane, {0.0f, 0.0f, 260.0f}, MaterialPreset::WhitePlastic).shape.size = {2600.0f, 1300.0f, 0.0f};
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 330.0f, 0.0f}, MaterialPreset::WhitePlastic);
+    floor.shape.size = {2600.0f, 1200.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    shape(s, BasicShapeKind::Box, {-560.0f, 260.0f, 60.0f}, MaterialPreset::Gold).shape.size = {110.0f, 140.0f, 110.0f};
+    const auto lamp = [&s](LightType type, Vec3 position, Vec3 target, const char* file) -> LightProps& {
+        light(s, type, position, target);
+        Object& o = s.objects.back();
+        o.transform.position = position;
+        o.light.type = type;
+        o.light.aim = true;
+        o.light.target = target;
+        o.light.casts_shadows = true;
+        o.light.intensity = 2.5f;
+        o.light.ies.path = file;
+        return o.light;
+    };
+    lamp(LightType::Point, {-560.0f, -330.0f, 120.0f}, {-560.0f, 330.0f, 121.0f}, "light_downlight.ies").color = {1.0f, 0.86f, 0.7f};
+    lamp(LightType::Spot, {-60.0f, -330.0f, 120.0f}, {-60.0f, 330.0f, 121.0f}, "light_downlight.ies").cone = 60.0f;
+    lamp(LightType::Point, {500.0f, 0.0f, -260.0f}, {500.0f, 0.0f, 260.0f}, "light_petals.ies").color = {0.7f, 0.85f, 1.0f};
+    set_camera(s, {0.0f, -60.0f, -1300.0f}, {0.0f, 0.0f, 0.0f});
+    return make("light_profile", "配光 (IES): 輪のある下向きの光のポイントとスポット、壁へ向けた花びらの光 (右の 1 枚だけ明るい)、箱の影",
+                frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -2534,6 +2564,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(atmosphere_sun());
     v.push_back(atmosphere_day());
     v.push_back(atmosphere_sunset());
+    v.push_back(light_profile());
     return v;
 }
 

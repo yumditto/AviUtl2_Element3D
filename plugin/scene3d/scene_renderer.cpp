@@ -176,6 +176,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     }
     // ライト (S4-5): 見えるライト (最大 8)。ライトが無ければ既定のキーライト
     const LightRig rig = resolve_lights(scene);
+    light_profiles_.clear();
     for (const ShadeLight& l : rig.lights) {
         text3d::win::SceneLight g;
         g.type = static_cast<int>(l.type);
@@ -192,6 +193,18 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         g.cos_inner = l.cos_inner;
         g.shadow_darkness = l.shadow_darkness;
         g.source_radius = l.source_radius;
+        if (const std::shared_ptr<const LightProfile> profile = load_light_profile(l.ies, project_file())) {  // 配光 (M2-23)
+            if (profile->ok()) {
+                auto it = std::find(light_profiles_.begin(), light_profiles_.end(), profile);
+                if (it == light_profiles_.end()) {
+                    p.light_profiles.push_back({profile->id, LightProfile::kColumns, LightProfile::kRows, profile->table.data()});
+                    it = light_profiles_.insert(it, profile);
+                }
+                g.profile = static_cast<int>(it - light_profiles_.begin());
+            } else {
+                report.light_error = from_utf8(profile->error + ": " + l.ies.path);
+            }
+        }
         p.lights.push_back(g);
     }
     p.ambient = rig.ambient;

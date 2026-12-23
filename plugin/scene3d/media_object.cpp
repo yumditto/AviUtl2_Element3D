@@ -574,6 +574,7 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         editor_notify_rendered(video->object->handle);
 
         if (!model_error.empty()) log_once(inst, L"[scene3d] モデルを読めません (代わりの箱で描きます): " + model_error, true);
+        if (!report.light_error.empty()) log_once(inst, L"[scene3d] 配光を読めません (配光なしで照らします): " + report.light_error, true);
         if (!report.env_error.empty()) log_once(inst, L"[scene3d] 環境の画像を読めません (スタジオで描きます): " + report.env_error, true);
         if (!report.texture_errors.empty()) {
             log_once(inst, L"[scene3d] 質感の画像を読めません (その画像なしで描きます): " + report.texture_error_text(scene), true);

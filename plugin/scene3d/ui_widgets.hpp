@@ -242,5 +242,7 @@ float splitter(const char* id, bool vertical, ImVec2 size);
 //---------------------------------------------------------------------
 // ◇ (filled なら ◆)
 void draw_diamond(ImDrawList* dl, ImVec2 c, float r, ImU32 col, bool filled);
+// 極座標のグラフ (配光曲線。M2-23)。幅いっぱいに置く。main・sub: 真下からの角度 (-π〜π。正 = 右) → 0〜1
+void polar_plot(const char* id, const std::function<float(float)>& main, const std::function<float(float)>& sub);
 
 }  // namespace scene3d::plugin::ui

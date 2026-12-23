@@ -4619,8 +4619,6 @@ void aim_light_at(Object& o, Vec3 target) {
     track(true);
 }
 
-bool light_has_direction(LightType t) { return t == LightType::Directional || t == LightType::Spot || t == LightType::Area; }
-
 // ライトの位置・向き (拡大率・ピボットは使わない)
 void draw_light_place_section(Object& o) {
     const std::string& id = o.id;
@@ -4630,9 +4628,9 @@ void draw_light_place_section(Object& o) {
              place_matters ? "ライトの場所 (親の座標。親が無ければ X 右・Y 下・Z 奥)"
                            : "視点に出る印の場所です (照らし方には関係しません)",
              &o.transform.position, {1.0f, 0.0f, 0.0f, "%.1f"}, Vec3{0.0f, 0.0f, 0.0f}, id + ".position");
-    const bool aims = light_has_direction(t);
+    const bool aims = light_has_direction(o.light);
     const bool aiming = aims && o.light.aim;
-    constexpr const char* kNoAim = "ポイントライト・環境光は向きが関係しません";
+    constexpr const char* kNoAim = "ポイントライト (配光なし)・環境光は向きが関係しません";
     ui::begin_disabled(!aims || aiming);
     vec3_key("回転",
              !aims     ? kNoAim
@@ -4728,6 +4726,61 @@ void draw_light_section(Object& o) {
     if (l.type == LightType::Ambient) ui::note("周りの景色の映り込み (HDRI) は「環境」で変えます");
 }
 
+// 3 桁ごとに , を入れる
+std::string with_commas(std::size_t n) {
+    std::string d = std::to_string(n);
+    for (int i = static_cast<int>(d.size()) - 3; i > 0; i -= 3) d.insert(static_cast<std::size_t>(i), ",");
+    return d;
+}
+
+// 配光 (IES ファイル。M2-23): ポイント・スポットの、向きごとの明るさ
+void choose_light_profile_later(const std::string& id) {
+    later([id] {
+        std::wstring chosen;
+        if (!choose_open_path(g.hwnd, L"配光 (IES ファイル)", L"IES ファイル (*.ies)\0*.ies\0すべてのファイル (*.*)\0*.*\0", chosen)) return;
+        for (Object& x : g.scene.objects) {
+            if (x.id == id) x.light.ies = make_asset_path(u8(chosen), project_file());
+        }
+        g.view_dirty = true;
+        g.pending_commit = true;
+    });
+}
+
+void draw_light_profile_section(Object& o) {
+    LightProps& l = o.light;
+    const bool has = !l.ies.empty();
+    ui::prop_row("IES ファイル", "照明器具の向きごとの明るさを測ったファイルです。プロジェクトファイルからの相対で持ちます (保存前に選んだものは絶対パス)");
+    ui::value_text(has ? asset_shown_path(l.ies).c_str() : "(なし)");
+    if (ui::button("ファイルを選択...", "照明のメーカーなどが配っている .ies を選びます。強さ 100% は、一番明るい向きの明るさになります")) {
+        choose_light_profile_later(o.id);
+    }
+    ImGui::SameLine();
+    ui::begin_disabled(!has);
+    if (ui::button("配光を解除", has ? "どの向きも同じ明るさに戻します" : "ファイルを選んでいません")) {
+        l.ies = {};
+        track(true);
+    }
+    ui::end_disabled();
+    const std::shared_ptr<const LightProfile> p = load_light_profile(l.ies, project_file());
+    if (!p) return;  // 選んでいない・今解除した
+    if (!p->ok()) {
+        ui::error((p->error + " (配光なしで照らしています)").c_str());
+        return;
+    }
+    char text[160];
+    std::snprintf(text, sizeof(text), "最大光度 %s cd・光束 %s lm・ビーム角 %.0f°",
+                  with_commas(static_cast<std::size_t>(p->max_candela + 0.5f)).c_str(),
+                  with_commas(static_cast<std::size_t>(p->lumens + 0.5f)).c_str(), static_cast<double>(p->beam_angle));
+    ui::note(text);
+    // 配光曲線: 下 = 照らす向き
+    constexpr float kPi = 3.14159265f;
+    const auto plane = [&p](float phi) {
+        return [&p, phi](float angle) { return p->at(std::fabs(angle), angle >= 0.0f ? phi : phi + kPi); };
+    };
+    ui::polar_plot("##profile", plane(0.0f), plane(kPi * 0.5f));
+    ui::note("配光曲線: 下が照らす向き。青 = 左右の面、灰色 = 上下の面");
+}
+
 // ライトの影 (S4-6。After Effects のライトの「シャドウを落とす・暗さ・拡散」と同じ)
 void draw_light_shadow_section(Object& o) {
     static const LightProps kDef;
@@ -4787,13 +4840,6 @@ bool select_row(const char* label, const char* help, int* value, const std::vect
     ImGui::PopID();
     track(changed);
     return changed;
-}
-
-// 3 桁ごとに , を入れる
-std::string with_commas(std::size_t n) {
-    std::string d = std::to_string(n);
-    for (int i = static_cast<int>(d.size()) - 3; i > 0; i -= 3) d.insert(static_cast<std::size_t>(i), ",");
-    return d;
 }
 
 // 質感の色 (sRGB で見せる。キーを打てる)
@@ -5655,6 +5701,7 @@ void draw_object_inspector() {
     if (o->type == ObjectType::Light) {
         if (ui::section("位置・向き")) draw_light_place_section(*o);
         if (ui::section("ライト")) draw_light_section(*o);
+        if ((o->light.type == LightType::Point || o->light.type == LightType::Spot) && ui::section("配光")) draw_light_profile_section(*o);
         if (ui::section("影")) draw_light_shadow_section(*o);
         ui::end_disabled();
         return;
@@ -6715,7 +6762,7 @@ std::vector<LightMark> light_marks(ImVec2 size) {
         m.type = o.light.type;
         if (!project(pos, m.at)) continue;
         const auto axis = [&](int c) { return text3d::normalize(Vec3{w.m[0][c], w.m[1][c], w.m[2][c]}); };
-        if (light_has_direction(m.type)) {
+        if (light_has_direction(o.light)) {
             // 画面でいつも同じくらいの長さに見えるよう、視点からの距離に合わせる
             const float k = text3d::length(pos - cam.eye) * ui::px(ui::kLightAim) / std::max(cam.focal_px, 1.0f);
             m.aim = project(pos + axis(2) * k, m.aim_to);

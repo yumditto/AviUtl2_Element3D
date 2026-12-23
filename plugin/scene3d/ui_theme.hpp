@@ -115,6 +115,7 @@ constexpr float kDragLabelOffset = 16.0f;     // ギズモのドラッグ中の�
 constexpr float kPopupWidth = 280.0f;         // 設定を並べる小さな窓 (スナップの刻みなど) の幅
 constexpr float kLightMark = 7.0f;            // 視点のライトの印の半径 (クリックで選べる範囲もこれの倍)
 constexpr float kLightAim = 48.0f;            // 視点のライトの向きの線の長さ
+constexpr float kPolarPlot = 72.0f;           // 配光曲線の半径
 constexpr float kPivotDot = 3.5f;             // ピボットの点の半径            // 一覧の行の小さな印 (表示・ロック) の大きさ
 constexpr float kMinArea = 48.0f;              // 窓が小さいときの、区画・グラフの最小の幅と高さ
 constexpr float kScrollbar = 12.0f;
