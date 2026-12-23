@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <memory>
 #include <mutex>
@@ -31,6 +32,7 @@ constexpr float kSkyGain = 2.3f;
 constexpr float kDisc = 60.0f;
 // 円盤が届ける光の上限 (太陽の光に対する割合)。光はライトとして別に届くので、大きな円盤ほど暗くして二重に照らさない
 constexpr float kDiscShare = 0.25f;
+constexpr float kSunRadius = 0.0047f;  // 本物の太陽の見かけの半径 (rad)
 constexpr float kSunAzimuth = 39.3f;  // 回転 0 での太陽の方位 (度。手前から左へ)。既定のキーライトと同じ
 
 // 太陽が低いときに明るくする倍率。本物は日の入りから夜までに桁違いに暗くなるので、目が慣れる分だけ持ち上げる
@@ -97,13 +99,16 @@ public:
         return a.air == params_.air && a.dust == params_.dust && a.ozone == params_.ozone && a.ground.x == params_.ground.x &&
                a.ground.y == params_.ground.y && a.ground.z == params_.ground.z;
     }
-    // 高さ h から、上向きとの cos が mu の太陽の光が届く割合。地平線に隠れれば 0
-    Vec3 sun(float h, float mu) const {
+    // 高さ h から、上向きとの cos が mu の太陽の光が届く割合。半径 radius (rad) の円盤が地平線に隠れていくほど減り、隠れれば 0
+    Vec3 sun(float h, float mu, float radius = kSunRadius) const {
+        const float over = mu - horizon_cos(h);
+        const float shown = smooth(-radius, radius, over);
+        return shown > 0.0f ? through(h, mu) * shown : Vec3{};
+    }
+    // 上と同じで、円盤が隠れる分は入れない (円盤を描く色)。地平線より下は地平線の値
+    Vec3 through(float h, float mu) const {
         const float lo = horizon_cos(h);
-        const float shown = smooth(-0.0047f, 0.0047f, mu - lo);  // 円盤が半分ずつ隠れる
-        if (shown <= 0.0f) return {};
-        const float x = std::sqrt(unit_clamp((mu - lo) / (1.0f - lo)));
-        return read(transmittance_, kTh, kTm, h, x) * shown;
+        return read(transmittance_, kTh, kTm, h, std::sqrt(unit_clamp((mu - lo) / (1.0f - lo))));
     }
     // 高さ h の点に、2 回目からあとに散らばって届く光 (太陽の光を 1 として。向きによらない)
     Vec3 multi(float h, float mu) const { return read(multi_, kMh, kMm, h, unit_clamp(mu * 0.5f + 0.5f)); }
@@ -224,14 +229,26 @@ Vec3 atmosphere_sun_direction(const Atmosphere& a) {
 
 Vec3 atmosphere_sun_light(const Atmosphere& in) {
     const Atmosphere a = sanitized(in);
-    return air_tables(a)->sun(kEye, std::sin(degrees_to_radians(a.sun_elevation))) * (kSun * adapted(a.sun_elevation));
+    const float radius = std::max(degrees_to_radians(a.sun_size) * 0.5f, kSunRadius);
+    return air_tables(a)->sun(kEye, std::sin(degrees_to_radians(a.sun_elevation)), radius) * (kSun * adapted(a.sun_elevation));
 }
 
-AtmosphereSky::AtmosphereSky(const Atmosphere& a) : params_(sanitized(a)) {
-    const std::shared_ptr<const AirTables> air = air_tables(params_);
-    sun_ = atmosphere_sun_direction(params_);
-    gain_ = kSun * kPi * kSkyGain * adapted(params_.sun_elevation);  // 太陽の光 (照度) = 明るさの単位 × π
-    const float sun_el = degrees_to_radians(params_.sun_elevation);
+AtmosphereSky::AtmosphereSky(const Atmosphere& in) {
+    static std::atomic<std::uint64_t> next_id{1};
+    id_ = next_id.fetch_add(1);
+    const Atmosphere params = sanitized(in);
+    const std::shared_ptr<const AirTables> air = air_tables(params);
+    const float strength = kSun * adapted(params.sun_elevation);
+    Drawing& d = drawing_;
+    d.sun = atmosphere_sun_direction(params);
+    d.sun_side = {-std::sin(degrees_to_radians(kSunAzimuth)), -std::cos(degrees_to_radians(kSunAzimuth))};
+    d.gain = strength * kPi * kSkyGain;  // 太陽の光 (照度) = 明るさの単位 × π
+    const float sun_el = degrees_to_radians(params.sun_elevation);
+    if (const float radius = degrees_to_radians(params.sun_size) * 0.5f; radius > 0.0f) {
+        const float solid_angle = 2.0f * kPi * (1.0f - std::cos(radius));
+        d.disc = air->through(kEye, std::sin(sun_el)) * (strength * std::min(kDisc, kDiscShare * kPi / std::max(solid_angle, 1e-6f)));
+        d.disc_radius = 2.0f * std::sin(radius * 0.5f);
+    }
     const float sun_up = std::sin(sun_el), sun_side = std::cos(sun_el);
     table_.resize(static_cast<std::size_t>(kRows * kColumns));
     constexpr float r = kGround + kEye;
@@ -250,7 +267,7 @@ AtmosphereSky::AtmosphereSky(const Atmosphere& a) : params_(sanitized(a)) {
                 const float mid = 0.5f * (before + end);
                 const float radius = std::sqrt(r * r + mid * mid + 2.0f * r * up * mid), h = radius - kGround;
                 const float mu = (along * mid * sun_side + (r + up * mid) * sun_up) / radius;
-                const Medium m = medium_at(params_, h);
+                const Medium m = medium_at(params, h);
                 const Vec3 step = exp3(m.extinction * -(end - before));
                 const Vec3 light = air->sun(h, mu), many = air->multi(h, mu);
                 const auto add = [&](float ray, float ex, float st, float ps, float li, float mu_many, float& er, float& em, float& eu) {
@@ -280,8 +297,8 @@ AtmosphereSky::AtmosphereSky(const Atmosphere& a) : params_(sanitized(a)) {
         }
     }
     sky_light = sky_light * (1.0f / static_cast<float>(kUp * kAround));  // = 照度 / π
-    ground_ = mul(params_.ground, atmosphere_sun_light(params_) * std::max(sun_up, 0.0f) + sky_light);
-    near_extinction_ = medium_at(params_, 0.0f).extinction;
+    d.ground = mul(params.ground, atmosphere_sun_light(params) * std::max(sun_up, 0.0f) + sky_light);
+    d.haze = medium_at(params, 0.0f).extinction * kEye;
 }
 
 AtmosphereSky::Row AtmosphereSky::row(float elevation) const {
@@ -298,7 +315,8 @@ AtmosphereSky::Row AtmosphereSky::row(float elevation) const {
 
 float AtmosphereSky::azimuth(Vec3 dir) const {
     if (dir.x == 0.0f && dir.z == 0.0f) return 0.0f;
-    return std::abs(std::remainder(std::atan2(dir.x, -dir.z) - std::atan2(sun_.x, -sun_.z), 2.0f * kPi));
+    const Vec2 s = drawing_.sun_side;
+    return std::atan2(std::abs(dir.x * s.y - dir.z * s.x), dir.x * s.x + dir.z * s.y);
 }
 
 Vec3 AtmosphereSky::sky(const Row& row, float azimuth, float cos_sun) const {
@@ -307,20 +325,44 @@ Vec3 AtmosphereSky::sky(const Row& row, float azimuth, float cos_sun) const {
     const float f = x - static_cast<float>(x0);
     const Entry &a = row[static_cast<std::size_t>(x0)], &b = row[static_cast<std::size_t>(x0 + 1)];
     return (lerp(a.rayleigh, b.rayleigh, f) * phase_rayleigh(cos_sun) + lerp(a.mie, b.mie, f) * phase_mie(cos_sun) +
-            lerp(a.multi, b.multi, f)) * gain_;
+            lerp(a.multi, b.multi, f)) * drawing_.gain;
 }
 
 // 地面は遠いほど (地平線に近いほど) 地平線の空の色にかすむ。down: 向きの下向きの成分
 Vec3 AtmosphereSky::ground(Vec3 horizon, float down) const {
-    const Vec3 seen = exp3(near_extinction_ * -(kEye / std::max(down, 1e-4f)));
-    return mul(ground_, seen) + mul(horizon, Vec3{1.0f, 1.0f, 1.0f} - seen);
+    const Vec3 seen = exp3(drawing_.haze * (-1.0f / std::max(down, 1e-4f)));
+    return mul(drawing_.ground, seen) + mul(horizon, Vec3{1.0f, 1.0f, 1.0f} - seen);
 }
 
 Vec3 AtmosphereSky::radiance(Vec3 dir) const {
     const float az = azimuth(dir);
-    if (dir.y <= 0.0f) return sky(row(std::asin(std::min(-dir.y, 1.0f))), az, std::clamp(dot(dir, sun_), -1.0f, 1.0f));
+    const Vec3 sun = drawing_.sun;
+    if (dir.y <= 0.0f) return sky(row(std::atan2(-dir.y, std::hypot(dir.x, dir.z))), az, std::clamp(dot(dir, sun), -1.0f, 1.0f));
     // 真横を見たときの太陽との角度
-    return ground(sky(row(0.0f), az, std::cos(az) * std::sqrt(sun_.x * sun_.x + sun_.z * sun_.z)), dir.y);
+    return ground(sky(row(0.0f), az, std::cos(az) * std::hypot(sun.x, sun.z)), dir.y);
+}
+
+float AtmosphereSky::disc_cover(float pixel) const {
+    const float r = drawing_.disc_radius / std::max(drawing_.disc_radius, pixel * 0.5f);
+    return r * r;
+}
+
+float AtmosphereSky::disc_edge(float away, float pixel) const {
+    const float half = std::max(drawing_.disc_radius, pixel * 0.5f);
+    return 1.0f - smooth(half - pixel * 0.5f, half + pixel * 0.5f, away);
+}
+
+Vec3 AtmosphereSky::pixel(Vec3 dir, float pixel, float scale) const {
+    pixel = std::max(pixel, 1e-6f);
+    scale = std::max(scale, 1e-3f);
+    const Vec3 sky = radiance(dir);
+    const float shown = disc_edge(length(dir - drawing_.sun), pixel) * unit_clamp(0.5f - dir.y / pixel);
+    if (shown <= 0.0f) return sky;
+    // 明るさを 0〜1 に縮めてから混ぜて戻す (1 画素の中の円盤の割合 = 画面に出る明るさの割合)
+    const auto peak = [](Vec3 c) { return std::max({c.x, c.y, c.z}); };
+    const auto fit = [&](Vec3 c) { return c * (scale / (1.0f + peak(c) * scale)); };
+    const Vec3 mixed = lerp(fit(sky), fit(sky + drawing_.disc * disc_cover(pixel)), shown);
+    return mixed * (1.0f / ((1.0f - peak(mixed)) * scale));
 }
 
 EnvImage AtmosphereSky::image(int width) const {
@@ -329,7 +371,8 @@ EnvImage AtmosphereSky::image(int width) const {
     img.height = img.width / 2;
     img.texels.resize(static_cast<std::size_t>(img.width) * static_cast<std::size_t>(img.height));
     const float texel = 2.0f * kPi / static_cast<float>(img.width);
-    const float sun_side = std::sqrt(sun_.x * sun_.x + sun_.z * sun_.z), sun_up = -sun_.y;
+    const Vec3 sun = drawing_.sun;
+    const float sun_side = std::hypot(sun.x, sun.z), sun_up = -sun.y;
     std::vector<float> azimuths(static_cast<std::size_t>(img.width));
     std::vector<Vec3> horizon(azimuths.size());
     const Row level = row(0.0f);
@@ -337,12 +380,10 @@ EnvImage AtmosphereSky::image(int width) const {
         azimuths[x] = azimuth(equirect_to_direction((static_cast<float>(x) + 0.5f) / static_cast<float>(img.width), 0.5f));
         horizon[x] = sky(level, azimuths[x], std::cos(azimuths[x]) * sun_side);
     }
-    const float radius = degrees_to_radians(params_.sun_size) * 0.5f;
-    const float solid_angle = 2.0f * kPi * (1.0f - std::cos(radius));
-    const Vec3 disc = atmosphere_sun_light(params_) * std::min(kDisc, kDiscShare * kPi / std::max(solid_angle, 1e-6f));
-    // 1 画素より小さい円盤は、覆う広さの分だけ暗くする
-    const float half = std::max(radius, texel * 0.5f), covered = radius < half ? (radius * radius) / (half * half) : 1.0f;
-    const float disc_cos = radius > 0.0f ? std::cos(std::min(half + texel * 0.5f, kPi)) : 2.0f;
+    // 円盤の縁 (向きの差の長さ) を cos にしたもの
+    const float edge = std::max(drawing_.disc_radius, texel * 0.5f) + texel * 0.5f;
+    const float disc_cos = drawing_.disc_radius > 0.0f ? 1.0f - 0.5f * edge * edge : 2.0f;
+    const Vec3 disc = drawing_.disc * disc_cover(texel);
     parallel_for(static_cast<std::size_t>(img.height), [&](std::size_t y) {
         const float elevation = (0.5f - (static_cast<float>(y) + 0.5f) / static_cast<float>(img.height)) * kPi;
         Vec3* out = &img.texels[y * static_cast<std::size_t>(img.width)];
@@ -355,7 +396,7 @@ EnvImage AtmosphereSky::image(int width) const {
         for (std::size_t x = 0; x < azimuths.size(); ++x) {
             const float c = std::clamp(up + side * std::cos(azimuths[x]), -1.0f, 1.0f);
             out[x] = sky(at, azimuths[x], c);
-            if (c > disc_cos) out[x] = out[x] + disc * (covered * (1.0f - smooth(half - texel * 0.5f, half + texel * 0.5f, std::acos(c))));
+            if (c > disc_cos) out[x] = out[x] + disc * disc_edge(std::sqrt(2.0f - 2.0f * c), texel);
         }
     });
     return img;
@@ -363,14 +404,12 @@ EnvImage AtmosphereSky::image(int width) const {
 
 EnvImage make_atmosphere_environment(const Atmosphere& a, int width) { return AtmosphereSky(a).image(width); }
 
-EnvMips atmosphere_environment(const Atmosphere& a) {
-    return prefilter_environment(make_atmosphere_environment(a, 1024), 6, 64, 128);
-}
+AtmosphereEnvironment::AtmosphereEnvironment(const Atmosphere& a) : sky(a), mips(prefilter_environment(sky.image(1024), 6, 64, 128)) {}
 
-std::shared_ptr<const EnvMips> shared_atmosphere_environment(const Atmosphere& in) {
+std::shared_ptr<const AtmosphereEnvironment> shared_atmosphere_environment(const Atmosphere& in) {
     struct Entry {
         Atmosphere params;
-        std::shared_ptr<const EnvMips> env;
+        std::shared_ptr<const AtmosphereEnvironment> env;
     };
     static std::mutex mutex;
     static std::vector<Entry> recent;  // 後ろほど新しい
@@ -380,7 +419,7 @@ std::shared_ptr<const EnvMips> shared_atmosphere_environment(const Atmosphere& i
     if (found != recent.end()) {
         std::rotate(found, found + 1, recent.end());
     } else {
-        auto env = std::make_shared<const EnvMips>(atmosphere_environment(a));
+        auto env = std::make_shared<const AtmosphereEnvironment>(a);
         if (recent.size() >= 4) recent.erase(recent.begin());
         recent.push_back({a, std::move(env)});
     }

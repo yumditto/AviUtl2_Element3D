@@ -2457,6 +2457,25 @@ TestScene atmosphere_sunset() {
                 frame_of(s, 0.8, nullptr));
 }
 
+// 63. 大気 (M2-22) の太陽を望遠 (画角 10 度) で: 半分沈んだ直径 2 度の太陽と地平線、傾けたカメラ。
+//     空は画像を引き伸ばさずに画素ごとに計算するので、太陽の縁と地平線がくっきりする
+TestScene atmosphere_sun() {
+    Scene s = make_default_stage(base_settings());
+    s.environment.preset = text3d::EnvPreset::Atmosphere;
+    s.environment.rotation = -141.0f;
+    s.environment.background.show = true;
+    s.environment.atmosphere.sky.sun_elevation = 0.3f;
+    s.environment.atmosphere.sky.sun_size = 2.0f;
+    shape(s, BasicShapeKind::Torus, {-420.0f, 40.0f, 0.0f}, MaterialPreset::Gold).shape.size = {300.0f, 300.0f, 80.0f};
+    set_camera(s, {0.0f, 0.0f, -6000.0f}, {0.0f, 0.0f, 0.0f});
+    for (Object& o : s.objects) {
+        if (o.type != ObjectType::Camera) continue;
+        o.camera.fov = 10.0f;
+        o.camera.roll = 10.0f;
+    }
+    return make("atmosphere_sun", "大気の太陽を望遠で: 半分沈んだ太陽の縁と地平線がくっきり (画角 10 度・傾き 10 度)", frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -2514,6 +2533,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(environment_adjust());
     v.push_back(atmosphere_day());
     v.push_back(atmosphere_sunset());
+    v.push_back(atmosphere_sun());
     return v;
 }
 

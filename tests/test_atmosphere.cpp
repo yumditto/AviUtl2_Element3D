@@ -137,6 +137,50 @@ TEST_CASE("大気: 画像は向きごとの明るさと同じで、太陽の所�
     }
 }
 
+TEST_CASE("大気: 画面の細かさで描く空は、太陽の円盤の縁と地平線がくっきり切れる") {
+    constexpr float kPixel = 0.00065f;  // 1080p・画角 40 度の 1 画素 (rad)
+    Atmosphere a = at_elevation(20.0f);
+    a.sun_size = 2.0f;
+    const AtmosphereSky sky(a);
+    const auto disc_at = [&](const AtmosphereSky& s, float elevation) {  // 太陽の方位で、円盤が足した明るさ / 円盤の明るさ
+        const Vec3 d = toward_sun(elevation);
+        return (s.pixel(d, kPixel).y - s.radiance(d).y) / s.drawing().disc.y;
+    };
+    CHECK(disc_at(sky, 20.0f) == doctest::Approx(1.0f).epsilon(0.001));
+    CHECK(disc_at(sky, 20.95f) == doctest::Approx(1.0f).epsilon(0.001));
+    CHECK(disc_at(sky, 21.0f) > 0.005f);  // 縁は、画面に出る明るさで半分ずつ
+    CHECK(disc_at(sky, 21.0f) < 0.2f);
+    CHECK(disc_at(sky, 21.05f) == doctest::Approx(0.0f));
+    CHECK(disc_at(sky, 18.95f) == doctest::Approx(0.0f));
+    CHECK(sky.pixel(kUp, kPixel).z == sky.radiance(kUp).z);
+    // 1 画素より小さい円盤は、覆う広さの分だけ暗い
+    a.sun_size = 0.01f;
+    CHECK(disc_at(AtmosphereSky(a), 20.0f) == doctest::Approx(0.0721f).epsilon(0.05));
+    // 半分沈んだ太陽は、地平線より上だけ見える
+    a = at_elevation(0.0f);
+    a.sun_size = 2.0f;
+    const AtmosphereSky half(a);
+    CHECK(disc_at(half, 0.5f) == doctest::Approx(1.0f).epsilon(0.001));
+    CHECK(disc_at(half, 0.0f) > 0.005f);
+    CHECK(disc_at(half, 0.0f) < 0.2f);
+    CHECK(disc_at(half, -0.05f) == doctest::Approx(0.0f));
+}
+
+TEST_CASE("大気: 大きな太陽は、沈みきるまで照らし、少しずつ弱くなる") {
+    Atmosphere a;
+    a.sun_size = 10.0f;
+    float before = 0.0f;
+    for (float el = -6.0f; el <= 6.0f; el += 0.5f) {
+        a.sun_elevation = el;
+        const float l = atmosphere_sun_light(a).x;
+        CAPTURE(el);
+        CHECK((l > 0.0f) == (el > -5.5f));
+        CHECK(l >= before);
+        CHECK(l - before < 0.2f);
+        before = l;
+    }
+}
+
 TEST_CASE("大気: 範囲の外・数でない値でも壊れない") {
     Atmosphere a;
     const float nan = std::numeric_limits<float>::quiet_NaN();
@@ -161,8 +205,8 @@ TEST_CASE("大気: 範囲の外・数でない値でも壊れない") {
 TEST_CASE("大気: 同じ値なら作り直さない") {
     const auto a = shared_atmosphere_environment(at_elevation(35.0f));
     REQUIRE(a);
-    CHECK(a->levels.size() == 6);
-    CHECK(a->levels.front().width == 1024);
+    CHECK(a->mips.levels.size() == 6);
+    CHECK(a->mips.levels.front().width == 1024);
     CHECK(shared_atmosphere_environment(at_elevation(20.0f)) != a);
     CHECK(shared_atmosphere_environment(at_elevation(35.0f)) == a);
 }

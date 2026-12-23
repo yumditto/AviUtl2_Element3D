@@ -102,7 +102,8 @@ private:
     std::uint64_t anim_version_ = 0;
     std::unordered_map<std::uint64_t, GpuMesh> meshes_;  // 形の版 → 頂点 (要素の場所は変わらない)
     std::uint64_t tick_ = 0;
-    std::shared_ptr<const text3d::EnvMips> env_;
+    std::shared_ptr<const text3d::EnvMips> env_;                       // 画像の環境 (それ以外なら null)
+    std::shared_ptr<const text3d::AtmosphereEnvironment> atmosphere_;  // 大気 (それ以外なら null)
 };
 
 // 用意してある環境を先に作っておく (最初の描画で数百 ms 止まらないように)

@@ -1671,7 +1671,7 @@ ID3D11ShaderResourceView* Renderer::run_bloom(ID3D11DeviceContext* ctx, const Fr
 
 static_assert(sizeof(Renderer::AoConstants) == 32, "ao.hlsl の cbuffer Ao と合わせる");
 static_assert(sizeof(Renderer::DofConstants) == 64, "dof.hlsl の cbuffer Dof と合わせる");
-static_assert(sizeof(Renderer::BackgroundConstants) == 96, "background.hlsl の cbuffer Background と合わせる");
+static_assert(sizeof(Renderer::BackgroundConstants) == 160, "background.hlsl の cbuffer Background と合わせる");
 
 // 環境を背景に描けるなら、描くための値を c に入れる
 bool Renderer::background_constants(const FrameParams& params, BackgroundConstants& c) const {
@@ -1701,7 +1701,51 @@ bool Renderer::background_constants(const FrameParams& params, BackgroundConstan
     put(c.tint, adjust.tint);
     c.saturation = adjust.saturation;
     c.colors = adjust.colors() ? 1u : 0u;
+    if (const AtmosphereSky* sky = params.background.sky; sky && sky_srv_ && sky_id_ == sky->id()) {
+        const AtmosphereSky::Drawing& d = sky->drawing();
+        c.sky = 1u;
+        c.sun_side[0] = d.sun_side.x;
+        c.sun_side[1] = d.sun_side.y;
+        put(c.sun, d.sun);
+        c.sky_gain = d.gain;
+        put(c.disc, d.disc);
+        c.disc_radius = d.disc_radius;
+        put(c.ground, d.ground);
+        put(c.haze, d.haze);
+    }
     return true;
+}
+
+// 大気の空の表を GPU へ送る (空気・もや・何度も散らばった光を横に並べた 1 枚)。作れなければ環境の画像を描く
+void Renderer::ensure_sky(const FrameParams& params) {
+    const AtmosphereSky* sky = params.background.opacity > 0.0f ? params.background.sky : nullptr;
+    if (!sky || (sky_srv_ && sky_id_ == sky->id())) return;
+    sky_srv_.Reset();
+    constexpr std::size_t kRows = AtmosphereSky::kRows, kColumns = AtmosphereSky::kColumns;
+    std::vector<float> data(kRows * kColumns * 3 * 4);
+    for (std::size_t i = 0; i < kRows * kColumns; ++i) {
+        const AtmosphereSky::Entry& e = sky->table()[i];
+        const Vec3 parts[3] = {e.rayleigh, e.mie, e.multi};
+        for (std::size_t k = 0; k < 3; ++k) {
+            float* to = &data[(i / kColumns * kColumns * 3 + k * kColumns + i % kColumns) * 4];
+            to[0] = parts[k].x;
+            to[1] = parts[k].y;
+            to[2] = parts[k].z;
+        }
+    }
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = static_cast<UINT>(kColumns * 3);
+    td.Height = static_cast<UINT>(kRows);
+    td.MipLevels = td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    const D3D11_SUBRESOURCE_DATA init{data.data(), td.Width * 16u, 0};
+    ComPtr<ID3D11Texture2D> tex;
+    if (SUCCEEDED(device_->CreateTexture2D(&td, &init, &tex)) && SUCCEEDED(device_->CreateShaderResourceView(tex.Get(), nullptr, &sky_srv_))) {
+        sky_id_ = sky->id();
+    }
 }
 
 // 今の描画先に描いてある絵の下に環境を敷く (深度は見ない・書かない)。シェーダ・定数・画像は、この後で描く物が付け直す
@@ -1722,8 +1766,8 @@ void Renderer::draw_background(ID3D11DeviceContext* ctx, const BackgroundConstan
     ctx->DSSetShader(nullptr, nullptr, 0);
     ID3D11Buffer* cb = background_cb_.Get();
     ctx->PSSetConstantBuffers(0, 1, &cb);
-    ID3D11ShaderResourceView* srvs[2] = {env_srv_.Get(), backdrop_srv_ ? backdrop_srv_.Get() : env_mirror_srv_.Get()};
-    ctx->PSSetShaderResources(0, 2, srvs);
+    ID3D11ShaderResourceView* srvs[3] = {env_srv_.Get(), backdrop_srv_ ? backdrop_srv_.Get() : env_mirror_srv_.Get(), sky_srv_.Get()};
+    ctx->PSSetShaderResources(0, 3, srvs);
     ID3D11SamplerState* smp[2] = {env_sampler_.Get(), env_mirror_sampler_.Get()};
     ctx->PSSetSamplers(0, 2, smp);
     ctx->Draw(3, 0);
@@ -2783,6 +2827,7 @@ bool Renderer::render(ID3D11Texture2D* target, const std::vector<DrawItem>& item
     {
         const auto te = std::chrono::steady_clock::now();
         if (!ensure_environment(params.environment ? *params.environment : default_environment(), report)) return false;
+        ensure_sky(params);
         if (report.env_upload_ms >= 0.0)
             report.env_upload_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - te).count();
     }
