@@ -150,6 +150,28 @@ TEST_CASE("環境マップ: 回転は縦軸まわりで、360 度で元に戻る
     CHECK(full.z == doctest::Approx(d.z).epsilon(1e-4));
 }
 
+TEST_CASE("環境を背景に: 画素の向きは、カメラで写した点の向きと同じ (M2-20)") {
+    const Vec3 eye{500.0f, -260.0f, -1250.0f};
+    const Mat4 view_proj = perspective_px(1920.0f, 1080.0f, 1600.0f, 1.0f, 100000.0f) * look_at(eye, {20.0f, 40.0f, 0.0f}, {0.1f, 1.0f, 0.0f});
+    ViewRays rays;
+    REQUIRE(view_rays(view_proj, 0.0f, rays));
+    ViewRays turned;
+    REQUIRE(view_rays(view_proj, 35.0f, turned));
+    for (const Vec3 p : {Vec3{0.0f, 0.0f, 0.0f}, Vec3{-460.0f, 200.0f, 90.0f}, Vec3{300.0f, -240.0f, -200.0f}}) {
+        const Vec4 c = view_proj * Vec4{p.x, p.y, p.z, 1.0f};
+        const Vec3 d = normalize(rays.at(c.x / c.w, -c.y / c.w)), want = normalize(p - eye);
+        CHECK(d.x == doctest::Approx(want.x).epsilon(1e-4));
+        CHECK(d.y == doctest::Approx(want.y).epsilon(1e-4));
+        CHECK(d.z == doctest::Approx(want.z).epsilon(1e-4));
+        const Vec3 t = normalize(turned.at(c.x / c.w, -c.y / c.w)), want_t = rotate_environment_direction(want, 35.0f);
+        CHECK(t.x == doctest::Approx(want_t.x).epsilon(1e-4));
+        CHECK(t.z == doctest::Approx(want_t.z).epsilon(1e-4));
+    }
+    Mat4 flat = view_proj;
+    for (float& v : flat.m[3]) v = 0.0f;
+    CHECK_FALSE(view_rays(flat, 0.0f, rays));
+}
+
 TEST_CASE("プリフィルタ: 一様な環境は一様のまま (明るさを保つ)") {
     const EnvMips mips = prefilter_environment(uniform_env(64, {2.0f, 1.0f, 0.5f}), 5, 32);
     REQUIRE(mips.levels.size() == 5);

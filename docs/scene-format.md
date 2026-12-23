@@ -27,7 +27,7 @@
 | `active_camera` | 描画カメラ (本体に出すカメラ) のオブジェクトの id。空・見つからなければ一覧の先頭のカメラ。カメラが 1 つも無ければ正面 1000 の既定のカメラで描く |
 | `cameras[]` | 版 5 以前だけ。`id` `name` `position` `target` `fov` `roll` `focus` `aperture` `focus_range` `focus_falloff`。読み込み時に `camera` のオブジェクト (id・名前・キー・コントロールはそのまま) にして一覧の最後に足す (M2-1) |
 | `lights[]` | 版 3 以前だけ。`id` `name` `type` (`directional` `point` `spot`) `color` `intensity` `position` `direction` `cone`。読み込み時に `light` のオブジェクトへ直す (docs/s4-lights.md) |
-| `environment` | `preset` (`studio` `warm` `neon` `sky` `dark`) `file` {`path` (プロジェクトのフォルダからの相対、できなければ絶対) `abs` (選んだときの絶対パス、`path` と同じなら書かない)}。版 1 の文字列も読む `resolution` (画像の横の細かさ 1024 / 2048 / 4096。1024 なら書かない。M1-5b) `intensity` `rotation` |
+| `environment` | `preset` (`studio` `warm` `neon` `sky` `dark`) `file` {`path` (プロジェクトのフォルダからの相対、できなければ絶対) `abs` (選んだときの絶対パス、`path` と同じなら書かない)}。版 1 の文字列も読む `resolution` (画像の横の細かさ 1024 / 2048 / 4096。1024 なら書かない。M1-5b) `intensity` `rotation` `background` {`show` `blur` `brightness` `opacity` (0〜1、`brightness` は倍率)} (背景に出す。初めの値なら書かない。M2-20) |
 | `effects` | `exposure` `bloom` {`intensity` `threshold` `scatter`} `glint` {`intensity` `threshold` `rays` `angle` `length` `spacing`} `ao` (すき間の陰り) {`strength` 0〜1 `radius`}。`shadow` (効果の影) は 12/13 に削除 (古いデータにあっても黙って捨てる) |
 | `render` | `preview` / `final` それぞれ {`msaa` `ssaa` `shadow_map` (影の解像度 1024 / 2048 / 4096。S4-6)} |
 | `animation[]` | `target` (`"<id>.<プロパティ>"`) `keys[]` {`t` (秒) `v` (値の配列。1 次元なら数でもよい) と動き方 (下の「イージング」)} |
@@ -43,7 +43,7 @@
 - ライト (オブジェクト): `position` `rotation` と `light.color` `light.intensity` `light.cone` `light.feather` `light.width` `light.height`
   `light.radius` `light.falloff_distance` `light.shadow_darkness` `light.shadow_diffusion` `light.target` (M2-3) (版 3 以前の `color` `intensity` `cone` `direction` は読み込み時に直す)
 - 質感: `base_color` `emission` `metallic` `roughness`、版 5 から `opacity` `specular` `ior` `transmission` `refraction` `dispersion` `thickness` `see_through` `emission_strength` `emission_edge` (M1-8) `normal_scale` `occlusion`、`iridescence` `film_thickness` `alpha_cutoff` (M1-10)、`height_scale` (M1-11)
-- 環境: `environment.intensity` `environment.rotation`
+- 環境: `environment.intensity` `environment.rotation` `environment.background.blur` `environment.background.brightness` `environment.background.opacity`
 - 文字アニメ: `position` `rotation` `scale` `opacity` `pivot`、登場・退場は `start` `duration` `overlap`、ディレイは `delay`
   (ディレイは変形のキーを、単位ごとに `delay` 秒ずつ遅れた時刻で読む)
 - 効果: `effects.exposure`、`effects.bloom.intensity` `effects.bloom.threshold` `effects.bloom.scatter`、`effects.glint.intensity` `effects.glint.threshold` `effects.glint.angle` `effects.glint.length` `effects.glint.spacing`、`effects.ao.strength` `effects.ao.radius`

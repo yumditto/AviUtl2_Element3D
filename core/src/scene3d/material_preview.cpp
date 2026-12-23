@@ -21,6 +21,7 @@ Scene make_material_preview_scene(const Scene& source, const Material& material,
     s.settings.duration = 0.0;
     // 映り込みと明るさは元のシーンと同じにする (同じ質感が視点と同じ見え方になるように)。ライトは既定のキーライト
     s.environment = source.environment;
+    s.environment.background = {};  // 小さな絵の背景は一覧の色のまま
     s.effects.exposure = source.effects.exposure;
     // 質感の値 (キーは持たない。呼び出し側がその時間の値を渡す)
     Material m = material;

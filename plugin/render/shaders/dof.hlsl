@@ -34,7 +34,7 @@ cbuffer Dof : register(b0) {
     uint factor;        // 縮小の倍率
     float2 dir;         // 広げの向き (1,0) / (0,1)
     int reach;          // 広げで調べる範囲 (縮小の画素)
-    float pad;
+    uint backdrop;      // 1 = 環境を背景に描いてある: 何もない所も一番奥の物としてぼかす (M2-20)
 };
 
 float4 vsmain(uint id : SV_VertexID) : SV_Position {
@@ -79,7 +79,7 @@ float4 psdofcoc(float4 pos : SV_Position) : SV_Target {
             int2 q = base + int2(i, j);
             if (q.x < isize.x && q.y < isize.y) {
                 float d = load_depth(q);
-                if (d < 1.0) {
+                if (d < 1.0 || backdrop != 0u) {
                     float z = view_z(d);
                     c = max(c, coc_of(z) * px_scale / (float)factor);
                     zz = min(zz, z);
@@ -164,7 +164,7 @@ float4 psdofapply(float4 pos : SV_Position) : SV_Target {
     float4 sharp = tex0.Load(int3(p, 0));
     float d = load_depth(p);
     float r_eff;
-    if (d < 1.0) {
+    if (d < 1.0 || backdrop != 0u) {
         r_eff = coc_of(view_z(d)) * px_scale / (float)factor;
     } else {
         r_eff = tex3.Load(int3(p / (int)factor, 0)).x;

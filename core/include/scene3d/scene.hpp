@@ -464,6 +464,15 @@ struct Camera {
     float focus_falloff = 200.0f; // ピントの範囲の端から、ぼけきるまでの奥行き。0 なら範囲の外はすぐぼける
 };
 
+// 環境を背景に描く (M2-20)。値は割合 (1 = 100%)
+struct EnvironmentBackground {
+    bool show = false;
+    float blur = 0.0f;        // 0 = くっきり、1 = 一番ぼかす (粗さ 1 の映り込みと同じぼけ)
+    float brightness = 1.0f;  // 環境の明るさに掛ける (映り込み・光は変えない)
+    float opacity = 1.0f;
+    friend bool operator==(const EnvironmentBackground&, const EnvironmentBackground&) = default;
+};
+
 // 環境光 (環境マップ)。file が空でなければ画像 (プロジェクトファイルからの相対パス)、空なら preset
 struct Environment {
     text3d::EnvPreset preset = text3d::EnvPreset::Studio;
@@ -471,6 +480,7 @@ struct Environment {
     int resolution = 1024;  // 画像の横の細かさ (1024 / 2048 / 4096。M1-5b)。用意された景色は 1024
     float intensity = 1.0f;
     float rotation = 0.0f;  // 度
+    EnvironmentBackground background;
 };
 
 // 画面全体の効果。ブルーム・グリントは text3d の部品 (core/include/text3d/bloom.hpp) の値をそのまま持つ

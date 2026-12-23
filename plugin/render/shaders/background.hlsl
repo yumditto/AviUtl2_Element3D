@@ -1,0 +1,87 @@
+// B方式: 環境 (周りの景色) を背景に描く (vsmain / psbackground)。M2-20
+//
+// 全画面三角形 1 枚 (頂点バッファなし、Draw(3))。描いてある物の下に敷く (混ぜ方は d3d_renderer.cpp の blend_under_)。
+// 画素の向き = center + right * x + down * y (x・y は画面の -1〜1)。CPU で作り、環境の回転も掛けてある (core の view_rays)。
+// ぼかしは粗さと同じ段で読む (core の EnvMips::sample と同じ段)。景色の画像は画面より粗いので、拡大になる所は
+// 双 3 次 (B スプライン) で読む (線形だけだと四角い模様が見える)。
+// env_uv・env_uv_gradient は scene.hlsl と同じもの。変えるときは両方をそろえる
+static const float PI = 3.14159265358979;
+
+Texture2D<float4> env_map : register(t0);     // ミップ i = 粗さ (i + 1) / max_level
+Texture2D<float4> env_mirror : register(t1);  // 粗さ 0 (縮小版つき)
+SamplerState env_sampler : register(s0);
+SamplerState mirror_sampler : register(s1);
+
+cbuffer Background : register(b0) {
+    float3 center; float level;    // level: ぼかしの段 (0 = くっきり 〜 max_level)
+    float3 right;  float scale;    // 明るさ (環境の明るさ × 背景の明るさ × 露出)
+    float3 down;   float opacity;
+    float2 size;   float2 pad;     // 描く大きさ (px)
+};
+
+float4 vsmain(uint id : SV_VertexID) : SV_Position {
+    float2 uv = float2((id << 1) & 2, id & 2);
+    return float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 1.0, 1.0);
+}
+
+float2 env_uv(float3 d) {
+    d = normalize(d);
+    float up = clamp(-d.y, -1.0, 1.0);
+    float az = (d.x == 0.0 && d.z == 0.0) ? 0.0 : atan2(d.x, -d.z);
+    return float2(az / (2.0 * PI) + 0.5, acos(up) / PI);
+}
+
+float2 env_uv_gradient(float3 d, float3 dd) {
+    float inv = rsqrt(max(d.x * d.x + d.z * d.z, 1e-6));
+    return float2((d.x * dd.z - d.z * dd.x) * inv * min(inv, 4.0) / (2.0 * PI), dd.y * inv / PI);
+}
+
+// 双 3 次 B スプライン (線形の 4 点で 16 画素)
+float3 bicubic(Texture2D<float4> t, float2 uv, uint mip) {
+    float w, h, n;
+    t.GetDimensions(mip, w, h, n);
+    float2 dim = float2(w, h);
+    float2 p = uv * dim - 0.5;
+    float2 f = frac(p);
+    p -= f;
+    float2 f2 = f * f, f3 = f2 * f;
+    float2 w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0;
+    float2 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+    float2 w2 = (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0;
+    float2 w3 = f3 / 6.0;
+    float2 g0 = w0 + w1, g1 = w2 + w3;
+    float2 a = (p - 0.5 + w1 / g0) / dim, b = (p + 1.5 + w3 / g1) / dim;
+    float lod = (float)mip;
+    return (t.SampleLevel(env_sampler, float2(a.x, a.y), lod).rgb * g0.x + t.SampleLevel(env_sampler, float2(b.x, a.y), lod).rgb * g1.x) * g0.y +
+           (t.SampleLevel(env_sampler, float2(a.x, b.y), lod).rgb * g0.x + t.SampleLevel(env_sampler, float2(b.x, b.y), lod).rgb * g1.x) * g1.y;
+}
+
+float4 psbackground(float4 pos : SV_Position) : SV_Target {
+    float2 s = pos.xy / size * 2.0 - 1.0;
+    float3 ray = center + right * s.x + down * s.y;
+    float inv = rsqrt(dot(ray, ray));
+    float3 d = ray * inv;
+    // 隣の画素との向きの差 (正規化の微分)
+    float3 rx = right * (2.0 / size.x), ry = down * (2.0 / size.y);
+    float3 dx = (rx - d * dot(d, rx)) * inv, dy = (ry - d * dot(d, ry)) * inv;
+    float2 uv = env_uv(d);
+    float3 c = float3(0.0, 0.0, 0.0);
+    [branch] if (level < 1.0) {
+        float w, h;
+        env_mirror.GetDimensions(w, h);
+        float2 gx = env_uv_gradient(d, dx), gy = env_uv_gradient(d, dy);
+        float texels = max(max(abs(gx.x), abs(gy.x)) * w, max(abs(gx.y), abs(gy.y)) * h);  // 1 画素が景色の画像の何画素か
+        float magnify = saturate(-log2(max(texels, 1e-6)));  // 1 = 2 倍以上の拡大
+        c = env_mirror.SampleGrad(mirror_sampler, uv, gx, gy).rgb;
+        [branch] if (magnify > 0.0) c = lerp(c, bicubic(env_mirror, uv, 0u), magnify);
+    }
+    [branch] if (level > 0.0) {
+        float lv = max(level - 1.0, 0.0);
+        uint lo = (uint)lv;
+        float3 r = bicubic(env_map, uv, lo);
+        float f = lv - (float)lo;
+        [branch] if (f > 0.0) r = lerp(r, bicubic(env_map, uv, lo + 1u), f);
+        c = lerp(c, r, saturate(level));
+    }
+    return float4(max(c, 0.0) * scale * opacity, opacity);
+}

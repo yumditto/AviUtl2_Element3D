@@ -345,6 +345,12 @@ int run() {
                     r.note += "文字の形を作れません (フォント " + o.text.font + ") ";
                 }
             }
+            if (pass_no == 1) {
+                // 描く先に前の絵が残っていても、全部上書きすることを確かめる (M2-20。エディタの視点・本体は同じ画像に描き続ける)
+                ComPtr<ID3D11RenderTargetView> rtv;
+                const float junk[4] = {1.0f, 0.0f, 1.0f, 1.0f};
+                if (SUCCEEDED(device->CreateRenderTargetView(target.Get(), nullptr, &rtv))) context->ClearRenderTargetView(rtv.Get(), junk);
+            }
             scene3d::plugin::SceneRenderReport report;
             if (!renderer.render(target.Get(), in, report)) {
                 r.note += "描けません: " + narrow(report.render.error) + " ";
@@ -395,13 +401,18 @@ int run() {
         r.stable = identical(first, second);
 
         // 質感の画像 (M1-5) の重さ: 同じシーンを画像あり / なしで描いた時間 (3 回の一番速いもの。WARP なので CPU の時間)
-        // 環境の解像度を上げたシーンは、同じように 1024 と比べる (M1-5b)
+        // 環境の解像度を上げたシーンは、同じように 1024 と比べる (M1-5b)。環境を背景に出すシーンは、出さないときと比べる (M2-20)
         const bool textures = std::any_of(t.scene.materials.begin(), t.scene.materials.end(),
                                           [](const scene3d::Material& m) { return scene3d::has_textures(m); });
-        if (textures || t.scene.environment.resolution != scene3d::Environment{}.resolution) {
+        const bool backdrop = t.scene.environment.background.show;
+        if (textures || backdrop || t.scene.environment.resolution != scene3d::Environment{}.resolution) {
             scene3d::Scene plain = t.scene;
-            for (scene3d::Material& m : plain.materials) m.textures = {};
-            plain.environment.resolution = scene3d::Environment{}.resolution;
+            if (backdrop) {
+                plain.environment.background.show = false;
+            } else {
+                for (scene3d::Material& m : plain.materials) m.textures = {};
+                plain.environment.resolution = scene3d::Environment{}.resolution;
+            }
             double best[2] = {1e9, 1e9};
             for (int k = 0; k < 6; ++k) {  // 3 回ずつ続けて描く (交互だと、環境を GPU へ送り直す時間が入る)
                 const int side = k / 3;
@@ -413,14 +424,17 @@ int run() {
                 if (!renderer.render(target.Get(), in, report) || !read_back(device.Get(), target.Get(), scratch, error)) break;
                 const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
                 best[side] = std::min(best[side], ms);
-                if (k == 5) {  // 比べる用に、画像なし (環境は 1024) の絵も成果物に残す
+                if (k == 5) {  // 比べる用に、画像なし (環境は 1024)・背景なしの絵も成果物に残す
                     std::wstring ignored;
                     scene3d::render_test::write_png((opt.out / (scene3d::plugin::from_utf8(t.name) + L".plain.png")).wstring(),
                                                     scratch, ignored);
                 }
             }
             char buf[96];
-            std::snprintf(buf, sizeof(buf), textures ? "画像あり %.0f ms / なし %.0f ms " : "環境の解像度あり %.0f ms / 1024 %.0f ms ", best[0], best[1]);
+            std::snprintf(buf, sizeof(buf), backdrop   ? "背景あり %.1f ms / なし %.1f ms "
+                                            : textures ? "画像あり %.0f ms / なし %.0f ms "
+                                                       : "環境の解像度あり %.0f ms / 1024 %.0f ms ",
+                          best[0], best[1]);
             r.note += buf;
         }
 
@@ -460,7 +474,18 @@ int run() {
                 }
             }
         }
-        if (!r.stable) r.note += "2 回描いて画素が違った (WARP が毎回同じでない) ";
+        if (!r.stable) {
+            const Diff twice = compare(second, first, t.tolerance);
+            if (!twice.same_size || twice.fraction > t.tolerance.fraction || twice.mean > t.tolerance.mean) {
+                r.status = "失敗";
+                r.failed = true;
+                r.note += "2 回目の絵が違う (前の絵か描く状態が残っている) ";
+                scene3d::render_test::write_png((opt.out / (scene3d::plugin::from_utf8(t.name) + L".second.png")).wstring(), second,
+                                                werror);
+            } else {
+                r.note += "2 回描いて画素が違った (WARP が毎回同じでない) ";
+            }
+        }
         results.push_back(std::move(r));
     }
 

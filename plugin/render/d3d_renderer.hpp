@@ -215,6 +215,13 @@ struct FrameParams {
     float exposure = 1.0f;
     float env_rotation_deg = 0.0f;
     float env_intensity = 1.0f;
+    // 環境を背景に描く (M2-20)。opacity 0 なら描かない。blur: 0 = くっきり〜1 = 粗さ 1 と同じぼけ、
+    // brightness: 環境の明るさに掛ける。質感 (view_mode 0) のときだけ
+    struct Background {
+        float blur = 0.0f;
+        float brightness = 1.0f;
+        float opacity = 0.0f;
+    } background;
     // ライト (最大 kMaxSceneLights。3Dシーンで変更: 3Dtext のキーライト 1 つの代わり) と環境光 (リニア、拡散に足す)。
     // 空なら直接の光なし (環境だけ)。既定のキーライトは呼ぶ側 (scene3d::resolve_lights) で入れる
     std::vector<SceneLight> lights;
@@ -416,7 +423,19 @@ public:
         std::uint32_t factor;
         float dir[2];
         std::int32_t reach;
-        float pad;
+        std::uint32_t backdrop;
+    };
+
+    // background.hlsl の cbuffer Background と同じ並び (64 バイト)
+    struct BackgroundConstants {
+        float center[3];
+        float level;
+        float right[3];
+        float scale;
+        float down[3];
+        float opacity;
+        float size[2];
+        float pad[2];
     };
 
     // ao.hlsl の cbuffer Ao と同じ並び (32 バイト)
@@ -445,6 +464,8 @@ private:
     void run_ao(ID3D11DeviceContext* ctx, const FrameParams& params, RenderReport& report);
     bool ensure_dof(UINT small_w, UINT small_h, RenderReport& report);
     void run_dof(ID3D11DeviceContext* ctx, const FrameParams& params, RenderReport& report);
+    bool background_constants(const FrameParams& params, BackgroundConstants& c) const;
+    void draw_background(ID3D11DeviceContext* ctx, const BackgroundConstants& c);
     std::size_t draw_translucent(ID3D11DeviceContext* ctx, const DrawItem& item, const MeshBuffer& mb, const ItemPlan& plan,
                                  const FrameParams& params, SceneCopyTracker& copies, RenderReport& report);
     // 後ろの物の屈折 (M1-6): 描いている途中の絵の写し
@@ -510,8 +531,13 @@ private:
     Microsoft::WRL::ComPtr<ID3D11PixelShader> dof_gather_ps_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> dof_tent_ps_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> dof_apply_ps_[2];
+    // 環境を背景に描く (M2-20)
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> background_vs_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> background_ps_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> background_cb_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> dof_cb_;
     Microsoft::WRL::ComPtr<ID3D11BlendState> blend_multiply_;  // AO を色に掛ける
+    Microsoft::WRL::ComPtr<ID3D11BlendState> blend_under_;     // 今ある絵の下に敷く (環境を背景に。M2-20)
     Microsoft::WRL::ComPtr<ID3D11SamplerState> border_zero_;     // グリントの筋 (画像の外は 0)
     Microsoft::WRL::ComPtr<ID3D11BlendState> blend_additive_;    // グリントの筋を足す
     // ライトの影 (S4-6): 奥行きだけを描くシェーダ・スライスごとの行列・全スライスの値 (scene.hlsl の cbuffer Shadows)

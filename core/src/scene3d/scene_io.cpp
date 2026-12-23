@@ -1069,6 +1069,13 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
             s.environment.resolution = s.environment.resolution >= 4096 ? 4096 : s.environment.resolution >= 2048 ? 2048 : 1024;
             er.read("intensity", s.environment.intensity);
             er.read("rotation", s.environment.rotation);
+            if (const json::Value* b = er.get("background")) {
+                Reader br(*b, "environment.background", w);
+                br.read("show", s.environment.background.show);
+                br.read("blur", s.environment.background.blur);
+                br.read("brightness", s.environment.background.brightness);
+                br.read("opacity", s.environment.background.opacity);
+            }
         }
         if (const json::Value* e = r.get("effects")) {
             Reader er(*e, "effects", w);
@@ -1472,6 +1479,14 @@ json::Value scene_to_json(const Scene& s) {
         if (s.environment.resolution != Environment{}.resolution) e.set("resolution", s.environment.resolution);
         e.set("intensity", s.environment.intensity);
         e.set("rotation", s.environment.rotation);
+        if (const EnvironmentBackground& bg = s.environment.background; bg != EnvironmentBackground{}) {
+            json::Value b;
+            b.set("show", bg.show);
+            b.set("blur", bg.blur);
+            b.set("brightness", bg.brightness);
+            b.set("opacity", bg.opacity);
+            e.set("background", std::move(b));
+        }
         root.set("environment", std::move(e));
     }
     {

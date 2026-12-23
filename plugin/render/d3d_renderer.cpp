@@ -390,7 +390,7 @@ bool compile(const char* src, size_t len, const char* entry, const char* target,
 struct ShaderBlobs {
     ComPtr<ID3DBlob> vs, ps, post_vs, post_ps, bloom_vs, bloom_pre, bloom_down, bloom_up, glint_bright, glint_rowmax,
         glint_select, glint_streak, ao_ps[2], ao_blur[2], ao_apply, dof_color, dof_coc[2], dof_dilate,
-        dof_gather, dof_tent, dof_apply[2], shadow_vs;
+        dof_gather, dof_tent, dof_apply[2], shadow_vs, background_vs, background_ps;
     std::wstring error;
     double compile_ms = 0.0;
 };
@@ -431,6 +431,8 @@ void compile_all(ShaderBlobs& b) {
         !compile(dof, dof_len, "psdoftent", "ps_5_0", b.dof_tent, b.error) ||
         !compile(dof, dof_len, "psdofapply", "ps_5_0", b.dof_apply[0], b.error) ||
         !compile(dof, dof_len, "psdofapply", "ps_5_0", b.dof_apply[1], b.error, dof_msaa) ||
+        !compile(shaders::k_background, sizeof(shaders::k_background) - 1, "vsmain", "vs_5_0", b.background_vs, b.error) ||
+        !compile(shaders::k_background, sizeof(shaders::k_background) - 1, "psbackground", "ps_5_0", b.background_ps, b.error) ||
         !compile(shaders::k_shadow, sizeof(shaders::k_shadow) - 1, "vsshadow", "vs_5_0", b.shadow_vs, b.error)) {
         return;
     }
@@ -921,6 +923,10 @@ bool Renderer::ensure_device(ID3D11Device* device, RenderReport& report) {
         make_ps(b.dof_coc[i].Get(), dof_coc_ps_[i]);
         make_ps(b.dof_apply[i].Get(), dof_apply_ps_[i]);
     }
+    make_ps(b.background_ps.Get(), background_ps_);
+    if (SUCCEEDED(hr))
+        hr = device->CreateVertexShader(b.background_vs->GetBufferPointer(), b.background_vs->GetBufferSize(), nullptr,
+                                        &background_vs_);
     if (SUCCEEDED(hr))
         hr = device->CreateVertexShader(b.shadow_vs->GetBufferPointer(), b.shadow_vs->GetBufferSize(), nullptr, &shadow_vs_);
     if (FAILED(hr)) {
@@ -961,6 +967,8 @@ bool Renderer::ensure_device(ID3D11Device* device, RenderReport& report) {
     if (SUCCEEDED(hr)) hr = device->CreateBuffer(&cb, nullptr, &ao_cb_);
     cb.ByteWidth = sizeof(DofConstants);
     if (SUCCEEDED(hr)) hr = device->CreateBuffer(&cb, nullptr, &dof_cb_);
+    cb.ByteWidth = sizeof(BackgroundConstants);
+    if (SUCCEEDED(hr)) hr = device->CreateBuffer(&cb, nullptr, &background_cb_);
     cb.ByteWidth = sizeof(ShadowPassConstants);  // shadow.hlsl の cbuffer ShadowPass
     if (SUCCEEDED(hr)) hr = device->CreateBuffer(&cb, nullptr, &shadow_pass_cb_);
     cb.ByteWidth = sizeof(ShadowsConstants);
@@ -1033,6 +1041,12 @@ bool Renderer::ensure_device(ID3D11Device* device, RenderReport& report) {
     rt.SrcBlendAlpha = D3D11_BLEND_ZERO;
     rt.DestBlendAlpha = D3D11_BLEND_ONE;
     if (SUCCEEDED(hr)) hr = device->CreateBlendState(&bd, &blend_multiply_);
+    // 今ある絵 (乗算済みα) の下に敷く: 今の絵 + 出力 × (1 − 今のα)
+    rt.SrcBlend = D3D11_BLEND_INV_DEST_ALPHA;
+    rt.DestBlend = D3D11_BLEND_ONE;
+    rt.SrcBlendAlpha = D3D11_BLEND_INV_DEST_ALPHA;
+    rt.DestBlendAlpha = D3D11_BLEND_ONE;
+    if (SUCCEEDED(hr)) hr = device->CreateBlendState(&bd, &blend_under_);
 
     D3D11_SAMPLER_DESC sd{};
     sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -1645,6 +1659,56 @@ ID3D11ShaderResourceView* Renderer::run_bloom(ID3D11DeviceContext* ctx, const Fr
 
 static_assert(sizeof(Renderer::AoConstants) == 32, "ao.hlsl の cbuffer Ao と合わせる");
 static_assert(sizeof(Renderer::DofConstants) == 64, "dof.hlsl の cbuffer Dof と合わせる");
+static_assert(sizeof(Renderer::BackgroundConstants) == 64, "background.hlsl の cbuffer Background と合わせる");
+
+// 環境を背景に描けるなら、描くための値を c に入れる
+bool Renderer::background_constants(const FrameParams& params, BackgroundConstants& c) const {
+    const auto unit = [](float v, float fallback) { return std::isfinite(v) ? std::clamp(v, 0.0f, 1.0f) : fallback; };
+    c = {};
+    c.opacity = unit(params.background.opacity, 0.0f);
+    ViewRays rays;
+    if (params.view_mode != 0 || c.opacity <= 0.0f || !view_rays(params.view_proj, params.env_rotation_deg, rays)) return false;
+    const auto put = [](float (&out)[3], Vec3 v) {
+        out[0] = v.x;
+        out[1] = v.y;
+        out[2] = v.z;
+    };
+    put(c.center, rays.center);
+    put(c.right, rays.right);
+    put(c.down, rays.down);
+    c.level = unit(params.background.blur, 0.0f) * env_max_level_;
+    const float bright = std::isfinite(params.background.brightness) ? std::max(params.background.brightness, 0.0f) : 1.0f;
+    c.scale = params.env_intensity * bright * params.exposure;
+    c.size[0] = static_cast<float>(width_);
+    c.size[1] = static_cast<float>(height_);
+    return true;
+}
+
+// 今の描画先に描いてある絵の下に環境を敷く (深度は見ない・書かない)。シェーダ・定数・画像は、この後で描く物が付け直す
+void Renderer::draw_background(ID3D11DeviceContext* ctx, const BackgroundConstants& c) {
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(ctx->Map(background_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return;
+    std::memcpy(mapped.pData, &c, sizeof(c));
+    ctx->Unmap(background_cb_.Get(), 0);
+    ctx->OMSetDepthStencilState(ds_off_.Get(), 0);
+    ctx->OMSetBlendState(blend_under_.Get(), nullptr, 0xffffffff);
+    ctx->RSSetState(rs_nocull_.Get());
+    ctx->IASetInputLayout(nullptr);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->VSSetShader(background_vs_.Get(), nullptr, 0);
+    ctx->PSSetShader(background_ps_.Get(), nullptr, 0);
+    ctx->GSSetShader(nullptr, nullptr, 0);
+    ctx->HSSetShader(nullptr, nullptr, 0);
+    ctx->DSSetShader(nullptr, nullptr, 0);
+    ID3D11Buffer* cb = background_cb_.Get();
+    ctx->PSSetConstantBuffers(0, 1, &cb);
+    ID3D11ShaderResourceView* srvs[2] = {env_srv_.Get(), env_mirror_srv_.Get()};
+    ctx->PSSetShaderResources(0, 2, srvs);
+    ID3D11SamplerState* smp[2] = {env_sampler_.Get(), env_mirror_sampler_.Get()};
+    ctx->PSSetSamplers(0, 2, smp);
+    ctx->Draw(3, 0);
+    ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);  // この後の後処理・書き出しは上書き
+}
 
 bool Renderer::ensure_dof(UINT small_w, UINT small_h, RenderReport& report) {
     constexpr std::size_t kCount = 6;
@@ -1698,6 +1762,8 @@ void Renderer::run_dof(ID3D11DeviceContext* ctx, const FrameParams& params, Rend
     c.px_scale = px_scale;
     c.factor = static_cast<std::uint32_t>(factor);
     c.reach = static_cast<std::int32_t>(std::ceil(c.blur * px_scale / static_cast<float>(factor)));
+    BackgroundConstants unused;
+    c.backdrop = background_constants(params, unused) ? 1u : 0u;
     auto upload = [&](float dx, float dy) {
         c.dir[0] = dx;
         c.dir[1] = dy;
@@ -2275,23 +2341,34 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
     ctx->ClearRenderTargetView(scene_rtv, clear);
     ctx->ClearDepthStencilView(dsv_.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
     ctx->OMSetRenderTargets(1, &scene_rtv, dsv_.Get());
-    ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
-    ctx->OMSetDepthStencilState(ds_test_.Get(), 0);
     const D3D11_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(width_), static_cast<float>(height_), 0.0f, 1.0f};
     ctx->RSSetViewports(1, &vp);
-    ctx->RSSetState(params.culling ? rs_cull_.Get() : rs_nocull_.Get());
-    ctx->IASetInputLayout(layout_.Get());
-    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    ctx->VSSetShader(scene_vs_.Get(), nullptr, 0);
-    ctx->PSSetShader(scene_ps_.Get(), nullptr, 0);
-    ctx->GSSetShader(nullptr, nullptr, 0);
-    ctx->HSSetShader(nullptr, nullptr, 0);
-    ctx->DSSetShader(nullptr, nullptr, 0);
-    ID3D11Buffer* cb = scene_cb_.Get();
-    ctx->VSSetConstantBuffers(0, 1, &cb);
-    ctx->PSSetConstantBuffers(0, 1, &cb);
-    ID3D11Buffer* shadows_cb = shadows_cb_.Get();
-    ctx->PSSetConstantBuffers(1, 1, &shadows_cb);
+    // 物を描く状態 (背景を敷いた後にも付け直す)
+    ID3D11ShaderResourceView* scene_srvs[4] = {env_srv_.Get(), shadows ? shadow_srv_.Get() : nullptr,
+                                               refraction ? copy_srv_.Get() : nullptr, env_mirror_srv_.Get()};
+    const auto bind_scene = [&] {
+        ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+        ctx->OMSetDepthStencilState(ds_test_.Get(), 0);
+        ctx->RSSetState(params.culling ? rs_cull_.Get() : rs_nocull_.Get());
+        ctx->IASetInputLayout(layout_.Get());
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->VSSetShader(scene_vs_.Get(), nullptr, 0);
+        ctx->PSSetShader(scene_ps_.Get(), nullptr, 0);
+        ctx->GSSetShader(nullptr, nullptr, 0);
+        ctx->HSSetShader(nullptr, nullptr, 0);
+        ctx->DSSetShader(nullptr, nullptr, 0);
+        ID3D11Buffer* cb = scene_cb_.Get();
+        ctx->VSSetConstantBuffers(0, 1, &cb);
+        ctx->PSSetConstantBuffers(0, 1, &cb);
+        ID3D11Buffer* shadows_cb = shadows_cb_.Get();
+        ctx->PSSetConstantBuffers(1, 1, &shadows_cb);
+        ctx->PSSetShaderResources(0, 4, scene_srvs);
+        ID3D11SamplerState* scene_smp[3] = {env_sampler_.Get(), shadow_cmp_.Get(), point_clamp_.Get()};
+        ctx->PSSetSamplers(0, 3, scene_smp);
+        ID3D11SamplerState* mirror_smp = env_mirror_sampler_.Get();
+        ctx->PSSetSamplers(kMirrorSampler, 1, &mirror_smp);
+    };
+    bind_scene();
     // 範囲ごとの質感 (b2)。初めは使わない (頂点の面の枠の値)
     // refract: 後ろの絵の写しを読む (M1-6)
     bool range_active = true;
@@ -2318,13 +2395,6 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
     ID3D11Buffer* range_cb = range_cb_.Get();
     ctx->PSSetConstantBuffers(2, 1, &range_cb);
     ID3D11RasterizerState* rs_default = params.culling ? rs_cull_.Get() : rs_nocull_.Get();
-    ID3D11ShaderResourceView* scene_srvs[4] = {env_srv_.Get(), shadows ? shadow_srv_.Get() : nullptr,
-                                               refraction ? copy_srv_.Get() : nullptr, env_mirror_srv_.Get()};
-    ctx->PSSetShaderResources(0, 4, scene_srvs);
-    ID3D11SamplerState* scene_smp[3] = {env_sampler_.Get(), shadow_cmp_.Get(), point_clamp_.Get()};
-    ctx->PSSetSamplers(0, 3, scene_smp);
-    ID3D11SamplerState* mirror_smp = env_mirror_sampler_.Get();
-    ctx->PSSetSamplers(kMirrorSampler, 1, &mirror_smp);
 
     // 1 フレームで同じ値 (カメラ・ライト・効果・文字の質感の効果) は先に 1 回だけ詰める (S4-8)。
     // 以前は物ごとに全部を詰め直していたので、物が多いと CPU の時間が物の数 × 約 7.6KB 分かかっていた。
@@ -2484,12 +2554,21 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         for (auto& gi : c.groove_info) gi[0] = 0u;
     }
     auto item_c = std::make_unique<SceneConstants>();
+    // 環境を背景に (M2-20)。描いてある絵の下に敷く: 影だけの床は後ろの物を隠してαだけを残すので、先に描くと背景まで消える。
+    // 屈折 (後ろの絵の写しを読む) があれば、その最初の物の前に敷く。物の順は不透明 → 透けて見える物なので、影だけの床はその前に済んでいる
+    BackgroundConstants backdrop;
+    bool backdrop_left = background_constants(params, backdrop);
 
     for (std::size_t item_index = 0; item_index < items.size(); ++item_index) {
         const DrawItem& item = items[item_index];
         const MeshBuffer* mb = buffers[item_index];
         if (!mb) continue;
         const ItemPlan& plan = plans[item_index];
+        if (backdrop_left && plan.refract) {
+            draw_background(ctx, backdrop);
+            bind_scene();
+            backdrop_left = false;
+        }
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (FAILED(ctx->Map(scene_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) continue;
         SceneConstants& c = *item_c;
@@ -2554,6 +2633,7 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         }
         ctx->RSSetState(rs_default);
     }
+    if (backdrop_left) draw_background(ctx, backdrop);
 
     // 影のスライスを外す (次のフレームで書き込むため)。質感の画像も外す (使わなくなったら捨てられるように)
     if (bound_textures_ != 0) {
@@ -2604,7 +2684,7 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         std::memcpy(mapped.pData, &pc, sizeof(pc));
         ctx->Unmap(post_cb_.Get(), 0);
     }
-    cb = post_cb_.Get();
+    ID3D11Buffer* cb = post_cb_.Get();
     ctx->PSSetConstantBuffers(0, 1, &cb);
     ID3D11ShaderResourceView* srvs[3] = {resolved_srv_.Get(), bloom_srv, glint_srv};
     ctx->PSSetShaderResources(0, 3, srvs);

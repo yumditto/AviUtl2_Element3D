@@ -97,6 +97,21 @@ Vec3 rotate_environment_direction(Vec3 d, float degrees) {
     return {c * d.x + s * d.z, d.y, -s * d.x + c * d.z};
 }
 
+bool view_rays(const Mat4& view_proj, float env_rotation_deg, ViewRays& out) {
+    // クリップ座標の x・y・w の行 (平行移動は向きに関係しない) を a・b・c とすると、(a·d, b·d, c·d) = (x, y, 1) になる d
+    // = [a b c] の逆行列 × (x, y, 1)。逆行列の列は外積で求まる
+    const auto row = [&](int r) { return Vec3{view_proj.m[r][0], view_proj.m[r][1], view_proj.m[r][2]}; };
+    const Vec3 a = row(0), b = row(1), c = row(3);
+    const float det = dot(a, cross(b, c));
+    if (!std::isfinite(det) || std::abs(det) < 1e-20f) return false;
+    const float k = 1.0f / det;
+    const auto turned = [&](Vec3 v) { return rotate_environment_direction(v * k, env_rotation_deg); };
+    out.right = turned(cross(b, c));
+    out.down = turned(cross(c, a)) * -1.0f;  // クリップ座標は上が正
+    out.center = turned(cross(a, b));
+    return true;
+}
+
 Vec3 studio_radiance(Vec3 dir) {
     const Vec3 d = normalize(dir);
     const float up = -d.y;                           // +1 = 真上

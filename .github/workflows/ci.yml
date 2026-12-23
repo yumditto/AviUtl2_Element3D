@@ -73,6 +73,7 @@ jobs:
           Write-Host "fxc: $($fxc.FullName)"
           $entries = @{
             "scene" = @(@("vsmain", "vs_5_0"), @("psmain", "ps_5_0"))
+            "background" = @(@("vsmain", "vs_5_0"), @("psbackground", "ps_5_0"))
             "post"  = @(@("vsmain", "vs_5_0"), @("psmain", "ps_5_0"))
             "bloom" = @(@("vsmain", "vs_5_0"), @("psprefilter", "ps_5_0"), @("psdown", "ps_5_0"), @("psup", "ps_5_0"), @("psglintbright", "ps_5_0"), @("psglintrowmax", "ps_5_0"), @("psglintselect", "ps_5_0"), @("psglintstreak", "ps_5_0"))
             "ao"    = @(@("vsmain", "vs_5_0"), @("psao", "ps_5_0"), @("psaoblur", "ps_5_0"), @("psaoapply", "ps_5_0"))

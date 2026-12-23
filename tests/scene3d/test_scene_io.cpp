@@ -85,6 +85,7 @@ TEST_CASE("シーン: 書いて読み戻すと同じ") {
     s.next_id = 3;
     s.environment.preset = text3d::EnvPreset::Neon;
     s.environment.rotation = 33.3f;
+    s.environment.background = {true, 0.25f, 0.6f, 0.8f};
     Track track;
     track.target = "c1.position";
     track.keys.push_back(Key{0.0, {0.0f, 0.0f, -1400.0f}, Ease::OutCubic, {}, {}});
@@ -120,6 +121,8 @@ TEST_CASE("シーン: 書いて読み戻すと同じ") {
     CHECK(ba->light.falloff == LightFalloff::Smooth);
     CHECK(ba->light.width == 123.0f);
     CHECK(back.environment.rotation == 33.3f);
+    CHECK(back.environment.background == EnvironmentBackground{true, 0.25f, 0.6f, 0.8f});
+    CHECK(write_scene(Scene{}).find("\"background\"") == std::string::npos);  // 初めの値なら書かない (前の版と同じ文字のまま)
     CHECK(back.animation[0].keys[1].ease == Ease::Bezier);
     CHECK(back.animation[0].keys[1].bezier[3] == 0.9f);
     REQUIRE(back.animation[0].keys[1].curve.size() == 1);

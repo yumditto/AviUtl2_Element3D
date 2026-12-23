@@ -3719,6 +3719,18 @@ void draw_environment_inspector() {
     num_key("明るさ", "環境からの光の強さ", &e.intensity, {0.01f, 0.0f, 16.0f, "%.2f"}, kDef.intensity, "environment.intensity");
     num_key("回転", "景色を左右に回します", &e.rotation, {0.5f, -3600.0f, 3600.0f, "%.1f", "°"}, kDef.rotation,
             "environment.rotation");
+    if (!ui::section("背景")) return;
+    EnvironmentBackground& bg = e.background;
+    check("背景に出す", "周りの景色を物の後ろに描きます。本体の画像は全面が埋まります (「3D配置」で本体の 3D 空間に置いている間は出ません)", &bg.show);
+    const auto help = [&bg](const char* text) { return bg.show ? text : "「背景に出す」をオンにすると使えます"; };
+    ui::begin_disabled(!bg.show);
+    num_key("ぼかし##bg", help("背景の景色だけをぼかします (映り込みは変わりません)"), &bg.blur, percent(0.5f, 0.0f, 100.0f),
+            kDef.background.blur, "environment.background.blur");
+    num_key("明るさ##bg", help("背景の景色だけの明るさ。100% で映り込みと同じ明るさ"), &bg.brightness, percent(0.5f, 0.0f, 1000.0f),
+            kDef.background.brightness, "environment.background.brightness");
+    num_key("不透明度##bg", help("下げると、下のレイヤーが透けて見えます"), &bg.opacity, percent(0.5f, 0.0f, 100.0f),
+            kDef.background.opacity, "environment.background.opacity");
+    ui::end_disabled();
 }
 
 void draw_settings_inspector() {
@@ -3897,6 +3909,9 @@ void property_label_parts(const Scene& s, const std::string& target, std::string
     if (id == "environment") {
         who = "環境";
         if (name == "intensity") what = "明るさ";
+        if (name == "background.blur") what = "背景のぼかし";
+        if (name == "background.brightness") what = "背景の明るさ";
+        if (name == "background.opacity") what = "背景の不透明度";
     } else if (id == "effects") {
         who = "効果";
     } else {

@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "text3d/camera.hpp"
 #include "text3d/math.hpp"
 #include "text3d/outline.hpp"
 
@@ -37,6 +38,18 @@ Vec3 equirect_to_direction(float u, float v);
 
 // 環境を縦軸 (y) まわりに回す。シェーダの環境の回転と同じ向き
 Vec3 rotate_environment_direction(Vec3 dir, float degrees);
+
+// 画面の位置 → 見ている向き (環境を背景に描くため。M2-20)。向き = center + right * x + down * y
+// (x・y は画面の -1〜1、左上が -1。長さは 1 ではない)
+struct ViewRays {
+    Vec3 center{0.0f, 0.0f, 1.0f};
+    Vec3 right{1.0f, 0.0f, 0.0f};
+    Vec3 down{0.0f, 1.0f, 0.0f};
+    Vec3 at(float x, float y) const { return center + right * x + down * y; }
+};
+// ワールド → クリップの行列から求める。env_rotation_deg だけ環境を回した座標で返す (そのまま環境マップを読める)。
+// 行列から向きが決まらなければ false (out は変えない)
+bool view_rays(const Mat4& view_proj, float env_rotation_deg, ViewRays& out);
 
 // 撮影スタジオ風の手続き的な環境 (ソフトボックス・ストリップライト・グラデーション板)。
 // 遊技文字の金属に、強い明暗の帯が映り込むように置いている
