@@ -255,6 +255,13 @@ PropertyRef find_property(Scene& scene, std::string_view target, const SceneIds*
         if (name == "color") return vec3_ref(scene.environment.adjust.tint);
         if (name == "saturation") return scalar_ref(scene.environment.adjust.saturation);
         if (name == "contrast") return scalar_ref(scene.environment.adjust.contrast);
+        if (name == "atmosphere.sun_elevation") return scalar_ref(scene.environment.atmosphere.sky.sun_elevation);
+        if (name == "atmosphere.sun_size") return scalar_ref(scene.environment.atmosphere.sky.sun_size);
+        if (name == "atmosphere.sun_intensity") return scalar_ref(scene.environment.atmosphere.sun_intensity);
+        if (name == "atmosphere.air") return scalar_ref(scene.environment.atmosphere.sky.air);
+        if (name == "atmosphere.dust") return scalar_ref(scene.environment.atmosphere.sky.dust);
+        if (name == "atmosphere.ozone") return scalar_ref(scene.environment.atmosphere.sky.ozone);
+        if (name == "atmosphere.ground") return vec3_ref(scene.environment.atmosphere.sky.ground);
         if (name == "background.blur") return scalar_ref(scene.environment.background.blur);
         if (name == "background.brightness") return scalar_ref(scene.environment.background.brightness);
         if (name == "background.opacity") return scalar_ref(scene.environment.background.opacity);
@@ -301,6 +308,10 @@ std::vector<std::string> list_properties(const Scene& scene) {
     };
     add("environment", {"intensity", "rotation", "tilt_x", "tilt_z", "reflection", "diffuse", "color", "saturation", "contrast",
                         "background.blur", "background.brightness", "background.opacity"});
+    if (scene.environment.uses_atmosphere()) {
+        add("environment", {"atmosphere.sun_elevation", "atmosphere.sun_size", "atmosphere.sun_intensity", "atmosphere.air",
+                            "atmosphere.dust", "atmosphere.ozone", "atmosphere.ground"});
+    }
     add("effects", {"exposure", "bloom.intensity", "bloom.threshold", "bloom.scatter", "glint.intensity",
                     "glint.threshold", "glint.angle", "glint.length", "glint.spacing", "ao.strength", "ao.radius"});
     for (const Material& m : scene.materials) {

@@ -5,11 +5,13 @@
 // くっきり (level 0): 画像のままの細かさ (backdrop) で読む。画面より粗くて拡大になる所は、双 3 次 (Catmull-Rom) で
 // 輪郭を保って読む (線形だけだと四角い模様が見え、B スプラインだと余計にぼける)。
 // ぼかし: 1 段目までは backdrop の縮小版を、そこから先は粗さと同じ段 (core の EnvMips::sample と同じ) を B スプラインで読む。
+// 大気 (sky != 0): 画像を引き伸ばさず、画素ごとに空と太陽を計算する (atmosphere。core の AtmosphereSky::pixel と同じ)。
 // env_uv・env_uv_gradient・adjust_env・fit_light は scene.hlsl と同じもの。変えるときは両方をそろえる
 static const float PI = 3.14159265358979;
 
 Texture2D<float4> env_map : register(t0);     // ミップ i = 粗さ (i + 1) / max_level
 Texture2D<float4> backdrop : register(t1);    // ぼかす前の景色 (縮小版つき)。環境の画像か、無ければ環境の粗さ 0
+Texture2D<float4> sky_table : register(t2);   // 大気の表: 行 = 高さ、列 = 太陽からの方位。横に 3 つ (空気・もや・何度も散らばった光)
 SamplerState env_sampler : register(s0);
 SamplerState backdrop_sampler : register(s1);
 
@@ -20,7 +22,11 @@ cbuffer Background : register(b0) {
     float2 size;                   // 描く大きさ (px)
     float inv_average; float contrast;  // 色の調節 (core の EnvAdjust。M2-21)。colors 0 なら掛けない
     float3 tint;   float saturation;
-    uint colors;   uint3 pad;
+    uint colors;   uint sky; float2 sun_side;  // sun_side: 太陽の方位 (x, z)。ここから下は大気 (core の AtmosphereSky::Drawing)
+    float3 sun;    float sky_gain;
+    float3 disc;   float disc_radius;
+    float3 ground; float pad0;
+    float3 haze;   float pad1;
 };
 
 float4 vsmain(uint id : SV_VertexID) : SV_Position {
@@ -106,6 +112,50 @@ float3 bicubic(Texture2D<float4> t, float2 uv, uint mip) {
            (t.SampleLevel(env_sampler, float2(a.x, b.y), lod).rgb * g0.x + t.SampleLevel(env_sampler, float2(b.x, b.y), lod).rgb * g1.x) * g1.y;
 }
 
+static const float2 SKY_SIZE = float2(33.0, 48.0);  // core の AtmosphereSky の kColumns・kRows
+
+// 大気の空 (地平線より上)。elevation・az: 高さと、太陽からの方位 (0〜π)、c: 太陽との角度の cos
+float3 sky_light(float elevation, float az, float c) {
+    float2 p = float2(saturate(az / PI), sqrt(saturate(elevation / (0.5 * PI)))) * (SKY_SIZE - 1.0);
+    int2 i = int2(min(p, SKY_SIZE - 2.0));
+    float2 f = p - float2(i);
+    float g = 1.64 - 1.6 * c;  // もやが前へ散らす強さ 0.8 (1 + 0.8² - 2 * 0.8 * c)
+    float3 phase = float3(3.0 / (16.0 * PI) * (1.0 + c * c), 3.0 / (8.0 * PI) * 0.36 * (1.0 + c * c) / (2.64 * g * sqrt(g)), 1.0);
+    float3 sum = float3(0.0, 0.0, 0.0);
+    [unroll] for (int k = 0; k < 3; ++k) {
+        int3 at = int3(i.x + k * (int)SKY_SIZE.x, i.y, 0);
+        float3 top = lerp(sky_table.Load(at).rgb, sky_table.Load(at + int3(1, 0, 0)).rgb, f.x);
+        float3 bottom = lerp(sky_table.Load(at + int3(0, 1, 0)).rgb, sky_table.Load(at + int3(1, 1, 0)).rgb, f.x);
+        sum += lerp(top, bottom, f.y) * phase[k];
+    }
+    return sum * sky_gain;
+}
+
+float3 to_unit(float3 c, float k) { return c * (k / (1.0 + peak(c) * k)); }  // 画面に出る明るさ (k 倍) を 0〜1 に縮める
+
+// 大気の空・地面・太陽の円盤。d: 景色の向き (長さ 1)、pixel: 1 画素の広さ (rad)、k: 画面に出すときに掛ける明るさ
+float3 atmosphere(float3 d, float pixel, float k) {
+    float level = length(d.xz);
+    float az = level > 0.0 ? atan2(abs(d.x * sun_side.y - d.z * sun_side.x), dot(d.xz, sun_side)) : 0.0;
+    float3 c;
+    [branch] if (d.y <= 0.0) {
+        c = sky_light(atan2(-d.y, level), az, clamp(dot(d, sun), -1.0, 1.0));
+    } else {
+        // 地面は遠いほど、地平線の空の色にかすむ
+        float3 seen = exp(-haze / max(d.y, 1e-4));
+        c = lerp(sky_light(0.0, az, cos(az) * length(sun.xz)), ground, seen);
+    }
+    float edge = max(disc_radius, pixel * 0.5);
+    float shown = (1.0 - smoothstep(edge - pixel * 0.5, edge + pixel * 0.5, length(d - sun))) * saturate(0.5 - d.y / pixel);
+    [branch] if (shown > 0.0) {
+        // 1 画素より小さい円盤は、覆う広さの分だけ暗くする。縁は、円盤が桁外れに明るくてもギザギザに見えないよう、画面に出る明るさでならす
+        float cover = disc_radius / edge;
+        float3 mixed = lerp(to_unit(c, k), to_unit(c + disc * (cover * cover), k), shown);
+        c = mixed / ((1.0 - peak(mixed)) * k);
+    }
+    return c;
+}
+
 float4 psbackground(float4 pos : SV_Position) : SV_Target {
     float2 s = pos.xy / size * 2.0 - 1.0;
     float3 ray = center + right * s.x + down * s.y;
@@ -120,7 +170,9 @@ float4 psbackground(float4 pos : SV_Position) : SV_Target {
     float2 gx = env_uv_gradient(d, dx), gy = env_uv_gradient(d, dy);
     float zoom = log2(max(max(max(abs(gx.x), abs(gy.x)) * w, max(abs(gx.y), abs(gy.y)) * h), 1e-6));  // 1 画素が画像の 2^zoom 画素
     float3 c = float3(0.0, 0.0, 0.0);
-    [branch] if (level < 0.125) {
+    [branch] if (level < 0.125 && sky != 0u) {
+        c = atmosphere(d, max(max(length(dx), length(dy)), 1e-6), max(scale, 1e-3));
+    } else if (level < 0.125) {
         c = backdrop.SampleGrad(backdrop_sampler, uv, gx, gy).rgb;
         [branch] if (zoom < 0.0) c = lerp(c, sharp_cubic(uv, max(scale, 1e-3)), saturate(-3.0 * zoom));
     }

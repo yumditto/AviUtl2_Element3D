@@ -86,6 +86,11 @@ TEST_CASE("シーン: 書いて読み戻すと同じ") {
     s.environment.preset = text3d::EnvPreset::Neon;
     s.environment.rotation = 33.3f;
     s.environment.background = {true, 0.25f, 0.6f, 0.8f};
+    s.environment.preset = text3d::EnvPreset::Atmosphere;
+    s.environment.atmosphere.sky = {4.5f, 2.0f, 1.5f, 3.0f, 0.5f, {0.25f, 0.5f, 0.75f}};
+    s.environment.atmosphere.sun_light = false;
+    s.environment.atmosphere.sun_intensity = 1.25f;
+    s.environment.atmosphere.sun_shadows = false;
     s.environment.adjust = {12.0f, -7.5f, 0.5f, 1.5f, {1.0f, 0.75f, 0.5f}, 0.25f, 1.75f};
     Track track;
     track.target = "c1.position";
@@ -125,6 +130,9 @@ TEST_CASE("シーン: 書いて読み戻すと同じ") {
     CHECK(back.environment.background == EnvironmentBackground{true, 0.25f, 0.6f, 0.8f});
     CHECK(back.environment.adjust == s.environment.adjust);
     CHECK(write_scene(Scene{}).find("\"adjust\"") == std::string::npos);
+    CHECK(back.environment.preset == text3d::EnvPreset::Atmosphere);
+    CHECK(back.environment.atmosphere == s.environment.atmosphere);
+    CHECK(write_scene(Scene{}).find("\"atmosphere\"") == std::string::npos);
     CHECK(write_scene(Scene{}).find("\"background\"") == std::string::npos);  // 初めの値なら書かない (前の版と同じ文字のまま)
     CHECK(back.animation[0].keys[1].ease == Ease::Bezier);
     CHECK(back.animation[0].keys[1].bezier[3] == 0.9f);

@@ -21,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include "text3d/atmosphere.hpp"
 #include "text3d/bloom.hpp"
 #include "text3d/camera.hpp"
 #include "text3d/environment.hpp"
@@ -225,6 +226,8 @@ struct FrameParams {
         // 環境の画像 (探す順)。あれば environment の解像度ではなく、画像のままの細かさ (横 kBackdropWidth まで) で描く。
         // 空か読めないときは environment を描く
         std::vector<std::wstring> files;
+        // 大気の空 (M2-22)。あれば、くっきり描く所は environment を引き伸ばさず、画面の細かさで計算する。render の間だけ使う
+        const AtmosphereSky* sky = nullptr;
     } background;
     // ライト (最大 kMaxSceneLights。3Dシーンで変更: 3Dtext のキーライト 1 つの代わり) と環境光 (リニア、拡散に足す)。
     // 空なら直接の光なし (環境だけ)。既定のキーライトは呼ぶ側 (scene3d::resolve_lights) で入れる
@@ -431,7 +434,7 @@ public:
         std::uint32_t backdrop;
     };
 
-    // background.hlsl の cbuffer Background と同じ並び (96 バイト)
+    // background.hlsl の cbuffer Background と同じ並び (160 バイト)
     struct BackgroundConstants {
         float center[3];
         float level;
@@ -445,7 +448,16 @@ public:
         float tint[3];
         float saturation;
         std::uint32_t colors;
-        std::uint32_t pad[3];
+        std::uint32_t sky;
+        float sun_side[2];
+        float sun[3];
+        float sky_gain;
+        float disc[3];
+        float disc_radius;
+        float ground[3];
+        float pad0;
+        float haze[3];
+        float pad1;
     };
 
     // ao.hlsl の cbuffer Ao と同じ並び (32 バイト)
@@ -475,6 +487,7 @@ private:
     bool ensure_dof(UINT small_w, UINT small_h, RenderReport& report);
     void run_dof(ID3D11DeviceContext* ctx, const FrameParams& params, RenderReport& report);
     bool background_constants(const FrameParams& params, BackgroundConstants& c) const;
+    void ensure_sky(const FrameParams& params);
     void draw_background(ID3D11DeviceContext* ctx, const BackgroundConstants& c);
     std::size_t draw_translucent(ID3D11DeviceContext* ctx, const DrawItem& item, const MeshBuffer& mb, const ItemPlan& plan,
                                  const FrameParams& params, SceneCopyTracker& copies, RenderReport& report);
@@ -572,6 +585,8 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Texture2D> env_mirror_tex_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> env_mirror_srv_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> backdrop_srv_;  // 背景に描く画像 (texture_cache_ のもの。無ければ env_mirror を描く)
+    std::uint64_t sky_id_ = 0;                                   // sky_srv_ の空 (AtmosphereSky::id)
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> sky_srv_;   // 大気の空の表 (背景に描く。M2-22)
     Microsoft::WRL::ComPtr<ID3D11Texture2D> env_tex_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> env_srv_;
 

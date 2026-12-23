@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "text3d/atmosphere.hpp"
 #include "text3d/bevel.hpp"
 #include "text3d/border.hpp"
 #include "text3d/environment.hpp"
@@ -473,6 +474,16 @@ struct EnvironmentBackground {
     friend bool operator==(const EnvironmentBackground&, const EnvironmentBackground&) = default;
 };
 
+// 大気 (M2-22)。環境が「大気」のときだけ使う。太陽の方位は環境の「回転」
+struct EnvironmentAtmosphere {
+    text3d::Atmosphere sky;      // 太陽の高さ・大きさ、空気の濃さなど。ground だけは sRGB の値で持つ (ライトの色と同じ)
+    bool sun_light = true;       // 太陽で物を照らす (ディレクショナルライトと同じ光を足す)
+    float sun_intensity = 1.0f;  // その強さ (倍率。1 = 空の明るさと釣り合う強さ)
+    bool sun_shadows = true;     // その影
+    EnvironmentAtmosphere() { sky.ground = {0.44f, 0.40f, 0.35f}; }
+    friend bool operator==(const EnvironmentAtmosphere&, const EnvironmentAtmosphere&) = default;
+};
+
 // 環境光 (環境マップ)。file が空でなければ画像 (プロジェクトファイルからの相対パス)、空なら preset
 struct Environment {
     text3d::EnvPreset preset = text3d::EnvPreset::Studio;
@@ -482,6 +493,11 @@ struct Environment {
     float rotation = 0.0f;  // 度
     text3d::EnvAdjust adjust;  // 詳しい調節 (M2-21)。tint だけは sRGB の値で持つ (ライトの色と同じ)
     EnvironmentBackground background;
+    EnvironmentAtmosphere atmosphere;
+    // 景色が大気か (画像を選んでいれば画像が先)
+    bool uses_atmosphere() const { return file.empty() && preset == text3d::EnvPreset::Atmosphere; }
+    // 空を作る値 (地面の色をリニアにしたもの)
+    text3d::Atmosphere sky() const;
 };
 
 // 画面全体の効果。ブルーム・グリントは text3d の部品 (core/include/text3d/bloom.hpp) の値をそのまま持つ

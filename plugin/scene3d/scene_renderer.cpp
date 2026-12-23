@@ -69,6 +69,7 @@ const text3d::EnvMips* SceneRenderer::environment(const Scene& scene, const std:
             const text3d::win::EnvFileResult r = text3d::win::load_environment_file(path, e.resolution);
             if (r.env) {
                 env_ = r.env;
+                atmosphere_.reset();
                 return env_.get();
             }
             // 見つかったが読めなかった理由を優先して出す
@@ -76,7 +77,13 @@ const text3d::EnvMips* SceneRenderer::environment(const Scene& scene, const std:
         }
         error = why.empty() ? L"ファイルが見つかりません: " + from_utf8(e.file.path) : why;
     }
+    if (e.preset == text3d::EnvPreset::Atmosphere) {  // 値から計算で作る (M2-22)。画像を読めなかったときも同じ
+        env_.reset();
+        atmosphere_ = text3d::shared_atmosphere_environment(e.sky());
+        return &atmosphere_->mips;
+    }
     env_.reset();
+    atmosphere_.reset();
     const int preset = std::clamp(static_cast<int>(e.preset), 0, text3d::kEnvPresetCount - 1);
     return &text3d::win::preset_environment(static_cast<text3d::EnvPreset>(preset));
 }
@@ -141,7 +148,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     p.env_adjust.tint = text3d::srgb_to_linear(scene.environment.adjust.tint);
     // 環境を背景に (M2-20)
     if (const EnvironmentBackground& bg = scene.environment.background; bg.show) {
-        p.background = {bg.blur, bg.brightness, bg.opacity, {}};
+        p.background = {bg.blur, bg.brightness, bg.opacity, {}, atmosphere_ ? &atmosphere_->sky : nullptr};
         if (env_) {  // 画像の環境 (用意してある環境なら、environment をそのまま描く)
             for (const std::string& f : asset_candidates(scene.environment.file, project_file())) p.background.files.push_back(from_utf8(f));
         }
@@ -429,6 +436,7 @@ void SceneRenderer::reset() {
     meshes_.clear();
     anims_.clear();
     env_.reset();
+    atmosphere_.reset();
 }
 
 }  // namespace scene3d::plugin

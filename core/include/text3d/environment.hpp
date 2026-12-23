@@ -64,6 +64,8 @@ EnvAdjust sanitized(const EnvAdjust& a);
 Mat3 environment_tilt(const EnvAdjust& a);
 // ワールドの向き → 環境マップを読む向き (回転と傾き)。シェーダの rotate_env と同じ
 Vec3 environment_direction(Vec3 dir, float rotation_deg, const EnvAdjust& a);
+// 上の逆: 景色の向き → ワールドの向き (大気の太陽の向きなど)
+Vec3 environment_world_direction(Vec3 dir, float rotation_deg, const EnvAdjust& a);
 // 読んだ景色の色に コントラスト・彩度・色 を掛ける。average: EnvMips::average。シェーダの adjust_env と同じ
 // (scene.hlsl と background.hlsl の両方にある)
 Vec3 adjust_environment_color(Vec3 c, const EnvAdjust& a, float average);
@@ -94,6 +96,7 @@ enum class EnvPreset {
     Neon = 2,    // ネオン (暗い部屋に桃・水色・紫のネオン管。遊技機の筐体の映り込み風)
     Sky = 3,     // 屋外 (青空・太陽・地面)
     Dark = 4,    // 黒バック (ほぼ黒に鋭い白い線だけ。クロームの明暗がくっきり)
+    Atmosphere = 5,  // 大気 (太陽の高さと空気の濃さから計算で作る空。atmosphere.hpp。ここでは初めの値で作る)
     Count,
 };
 inline constexpr int kEnvPresetCount = static_cast<int>(EnvPreset::Count);
@@ -148,6 +151,8 @@ struct EnvMips {
 
 // levels: 作るレベル数 (2 以上。src の幅を 2^(levels-1) で割り切れる範囲に丸める)
 // samples: 1 画素あたりのサンプル数
-EnvMips prefilter_environment(const EnvImage& src, int levels, int samples);
+// soft_width: 0 でなければ、粗さ 1 段目を横 soft_width、その次を半分… (32 まで) の大きさで計算してから、段の大きさに引き伸ばす。
+// なめらかな景色 (大気) を何度も作り直すときに速い。細かい光のある景色では、粗さの小さい所が少しぼける
+EnvMips prefilter_environment(const EnvImage& src, int levels, int samples, int soft_width = 0);
 
 }  // namespace text3d

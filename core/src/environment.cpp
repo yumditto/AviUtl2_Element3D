@@ -8,6 +8,7 @@
 #include <cstdint>
 
 #include "image_shrink.hpp"
+#include "text3d/atmosphere.hpp"
 #include "text3d/parallel.hpp"
 
 namespace text3d {
@@ -119,6 +120,10 @@ Mat3 environment_tilt(const EnvAdjust& a) { return transpose(rotation_xyz(a.tilt
 Vec3 environment_direction(Vec3 dir, float rotation_deg, const EnvAdjust& a) {
     const Vec3 d = rotate_environment_direction(dir, rotation_deg);
     return a.tilts() ? environment_tilt(a) * d : d;
+}
+
+Vec3 environment_world_direction(Vec3 dir, float rotation_deg, const EnvAdjust& a) {
+    return rotate_environment_direction(a.tilts() ? transpose(environment_tilt(a)) * dir : dir, -rotation_deg);
 }
 
 Vec3 adjust_environment_color(Vec3 c, const EnvAdjust& a, float average) {
@@ -268,6 +273,10 @@ Vec3 preset_radiance(EnvPreset preset, Vec3 dir) {
             return sky_radiance(dir);
         case EnvPreset::Dark:
             return dark_radiance(dir);
+        case EnvPreset::Atmosphere: {
+            static const AtmosphereSky sky{Atmosphere{}};
+            return sky.radiance(normalize(dir));
+        }
         case EnvPreset::Studio:
         case EnvPreset::Count:
             break;
@@ -276,6 +285,7 @@ Vec3 preset_radiance(EnvPreset preset, Vec3 dir) {
 }
 
 EnvImage make_preset_environment(EnvPreset preset, int width) {
+    if (preset == EnvPreset::Atmosphere) return make_atmosphere_environment({}, width);  // 太陽の円盤も描く
     EnvImage img;
     img.width = std::max(2, width & ~1);
     img.height = img.width / 2;
@@ -522,7 +532,39 @@ Vec3 EnvMips::sample(Vec3 dir, float roughness, const EnvFootprint& footprint) c
     return lerp(sharp, levels[1].sample_uv(uv.x, uv.y), lv);
 }
 
-EnvMips prefilter_environment(const EnvImage& src, int levels, int samples) {
+namespace {
+// バイリニアで引き伸ばす (sample_uv を並べて読むのと同じ)
+EnvImage stretched(const EnvImage& src, int width, int height) {
+    EnvImage out;
+    out.width = width;
+    out.height = height;
+    out.texels.resize(static_cast<size_t>(width) * static_cast<size_t>(height));
+    struct Column {
+        size_t a, b;
+        float t;
+    };
+    std::vector<Column> columns(static_cast<size_t>(width));
+    for (int x = 0; x < width; ++x) {
+        const float u = (static_cast<float>(x) + 0.5f) * static_cast<float>(src.width) / static_cast<float>(width) - 0.5f;
+        const int a = static_cast<int>(std::floor(u));
+        columns[static_cast<size_t>(x)] = {static_cast<size_t>((a + src.width) % src.width), static_cast<size_t>((a + 1) % src.width),
+                                           u - static_cast<float>(a)};
+    }
+    parallel_for(static_cast<size_t>(height), [&](size_t y) {
+        const float v = (static_cast<float>(y) + 0.5f) * static_cast<float>(src.height) / static_cast<float>(height) - 0.5f;
+        const int a = static_cast<int>(std::floor(v));
+        const auto row = [&src](int r) {
+            return &src.texels[static_cast<size_t>(std::clamp(r, 0, src.height - 1)) * static_cast<size_t>(src.width)];
+        };
+        const Vec3 *top = row(a), *bottom = row(a + 1);
+        Vec3* to = &out.texels[y * static_cast<size_t>(width)];
+        for (const Column& c : columns) *to++ = lerp(lerp(top[c.a], top[c.b], c.t), lerp(bottom[c.a], bottom[c.b], c.t), v - static_cast<float>(a));
+    });
+    return out;
+}
+}  // namespace
+
+EnvMips prefilter_environment(const EnvImage& src, int levels, int samples, int soft_width) {
     EnvMips out;
     if (src.empty()) return out;
     static std::atomic<std::uint64_t> next_id{1};
@@ -573,7 +615,8 @@ EnvMips prefilter_environment(const EnvImage& src, int levels, int samples) {
 
         EnvImage img;
         img.width = src.width >> level;
-        img.height = std::max(1, src.height >> level);
+        if (soft_width > 0) img.width = std::min(img.width, std::max(32, soft_width >> (level - 1)));
+        img.height = std::max(1, img.width * src.height / src.width);
         img.texels.resize(static_cast<size_t>(img.width) * static_cast<size_t>(img.height));
         parallel_for(static_cast<size_t>(img.height), [&](size_t row) {  // 行ごとに独立
             const int y = static_cast<int>(row);
@@ -598,7 +641,7 @@ EnvMips prefilter_environment(const EnvImage& src, int levels, int samples) {
                     weight > 0.0f ? sum * (1.0f / weight) : Vec3{};
             }
         });
-        out.levels.push_back(std::move(img));
+        out.levels.push_back(img.width == src.width >> level ? std::move(img) : stretched(img, src.width >> level, std::max(1, src.height >> level)));
     }
     // 鏡の縮小版。太陽のように桁外れに明るい点は、広い範囲の平均まで真っ白にして球の縁などに白い点を散らすので、先に抑える
     pyramid.erase(pyramid.begin());  // 元の大きさは levels[0]

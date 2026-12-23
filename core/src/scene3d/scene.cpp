@@ -25,6 +25,12 @@ const T* find_by_id(const std::vector<T>& list, std::string_view id) {
 }
 }  // namespace
 
+text3d::Atmosphere Environment::sky() const {
+    text3d::Atmosphere a = text3d::sanitized(atmosphere.sky);
+    a.ground = text3d::srgb_to_linear(a.ground);
+    return a;
+}
+
 std::string_view ease_name(Ease e) {
     const auto i = static_cast<std::size_t>(e);
     return i < std::size(kEaseNames) ? kEaseNames[i] : kEaseNames[0];

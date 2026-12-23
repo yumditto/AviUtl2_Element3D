@@ -98,6 +98,7 @@ private:
     };
 
     text3d::win::Renderer renderer_;
+    std::shared_ptr<const text3d::AtmosphereEnvironment> atmosphere_;  // 環境が大気のときだけ (画像なら env_)
     std::map<std::pair<const void*, std::string>, AnimMesh> anims_;  // (持ち主, オブジェクトの id) → 頂点
     std::uint64_t anim_version_ = 0;
     std::unordered_map<std::uint64_t, GpuMesh> meshes_;  // 形の版 → 頂点 (要素の場所は変わらない)
