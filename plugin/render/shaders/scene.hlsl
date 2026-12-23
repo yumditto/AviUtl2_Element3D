@@ -248,7 +248,7 @@ float3 rotate_env(float3 d) {
 float2 env_uv(float3 d) {
     d = normalize(d);
     float up = clamp(-d.y, -1.0, 1.0);
-    float az = atan2(d.x, -d.z);
+    float az = (d.x == 0.0 && d.z == 0.0) ? 0.0 : atan2(d.x, -d.z);  // 真上・真下は atan2(0, 0) = NaN になる
     return float2(az / (2.0 * PI) + 0.5, acos(up) / PI);
 }
 
