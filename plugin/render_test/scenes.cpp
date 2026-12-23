@@ -1831,6 +1831,81 @@ TestScene materials_all(const std::string& assets_dir) {
                 frame_of(s, 0.0, nullptr));
 }
 
+// 40. フェード中の文字の切り抜き (M1-10): 左の 2 文字はそのまま、右の 2 文字は不透明度 55%。文字ごとに見えない所と両面がそろうか。
+//     左上 = 前面が見えない (切り抜き・不透明度 0。側面と後ろの棒が見える)、右上 = 縁取りが見えない (半透明・不透明度 0)、
+//     左下 = 前面を画像で切り抜き、側面だけ両面 (穴から側面の内側は見え、青い背面は見えない)、右下 = 全部見えない縁取りと画像の前面。
+//     後ろの壁の影も同じ形に抜ける
+TestScene letters_cutout_fade() {
+    Scene s = make_default_stage(base_settings());
+    const auto material = [&s](Vec3 color, float metallic) {
+        Material m;
+        m.base_color = color;
+        m.metallic = metallic;
+        m.roughness = 0.35f;
+        return m;
+    };
+    const auto hidden = [&](AlphaMode mode) {
+        Material m = material({1.0f, 0.0f, 1.0f}, 0.0f);
+        m.opacity = 0.0f;
+        m.alpha_mode = mode;
+        return add_material(s, std::move(m));
+    };
+    const std::string gold = add_material(s, "金", MaterialPreset::Gold);
+    const std::string blue = add_material(s, material({0.05f, 0.2f, 0.9f}, 0.0f));
+    Material both = material({0.85f, 0.12f, 0.08f}, 0.0f);
+    both.double_sided = true;
+    const std::string red = add_material(s, std::move(both));
+    Material holes = material({0.2f, 0.75f, 0.3f}, 0.0f);
+    holes.alpha_mode = AlphaMode::Mask;
+    holes.texture(TextureKind::BaseColor).file.path = "tex_cutout.png";
+    const std::string cutout = add_material(s, std::move(holes));
+    const auto text = [&](Vec3 position, const FaceMaterialIds& faces, const std::string& border) {
+        Object t;
+        t.id = make_unique_id(s, "o");
+        t.name = "文字";
+        t.type = ObjectType::Text;
+        t.text.string = "BOBO";
+        t.text.font = "Arial";
+        t.text.size = 175.0f;
+        t.text.depth = 60.0f;
+        t.text.letter_spacing = 14.0f;
+        t.bevel.width = t.bevel.depth = 3.0f;
+        t.borders.push_back({});
+        t.borders.back().width = 10.0f;
+        t.borders.back().material = border;
+        t.materials = faces;
+        t.transform.position = position;
+        t.transform.rotation = {-14.0f, 20.0f, 0.0f};
+        s.objects.push_back(std::move(t));
+    };
+    text({-320.0f, -140.0f, 0.0f}, {hidden(AlphaMode::Mask), gold, gold, gold}, blue);
+    text({270.0f, -140.0f, 0.0f}, {gold, gold, gold, gold}, hidden(AlphaMode::Blend));
+    text({-320.0f, 140.0f, 0.0f}, {cutout, red, red, blue}, red);
+    text({270.0f, 140.0f, 0.0f}, {cutout, gold, gold, gold}, hidden(AlphaMode::Mask));
+    TextAnimator fade = make_text_animator(TextAnimKind::Range, "textanim1");
+    fade.range_start = 50.0f;
+    fade.range_end = 100.0f;
+    fade.position = fade.rotation = {0.0f, 0.0f, 0.0f};
+    fade.scale = 100.0f;
+    fade.range_shape = text3d::RangeShape::Square;
+    fade.opacity = 55.0f;
+    s.text_animators.push_back(fade);
+    for (const float y : {-140.0f, 140.0f}) {
+        shape(s, BasicShapeKind::Box, {0.0f, y, 150.0f}, MaterialPreset::RedMetal).shape.size = {1300.0f, 36.0f, 36.0f};
+    }
+    Object& wall = shape(s, BasicShapeKind::Plane, {0.0f, 0.0f, 260.0f}, MaterialPreset::WhitePlastic);
+    wall.shape.size = {1900.0f, 1200.0f, 0.0f};
+    Material matte = material({0.16f, 0.17f, 0.2f}, 0.0f);
+    matte.roughness = 0.9f;
+    assign_slot_material(s, wall, 0, add_material(s, std::move(matte)));
+    light(s, LightType::Directional, {-250.0f, -350.0f, -700.0f}, {0.0f, 0.0f, 0.0f});
+    light(s, LightType::Ambient, {0.0f, -400.0f, 0.0f}, {}).light.intensity = 0.2f;
+    remove_unused_materials(s);
+    return make("letters_cutout_fade",
+                "フェード中の文字 (各 4 文字の右 2 つ) と質感: 見えない前面・見えない縁取り・画像の切り抜きと側面だけ両面・両方。影も同じ形",
+                frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -1874,6 +1949,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(model_khr(assets_dir));
     v.push_back(model_two_sided(assets_dir));
     v.push_back(materials_all(assets_dir));
+    v.push_back(letters_cutout_fade());
     return v;
 }
 
