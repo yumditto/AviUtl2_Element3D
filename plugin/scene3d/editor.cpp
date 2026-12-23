@@ -612,21 +612,23 @@ void update_shown() {
     }
 }
 
-// このオブジェクトを本体のカメラ制御の対象から外す (本体のカメラで 2 回写されないように。本体の Undo に積まれる)
-void clear_camera_target() {
+// このオブジェクトを本体のカメラ制御の対象にする (3D配置)・対象から外す (本体のカメラで 2 回写されないように)。本体の Undo に積まれる
+void set_camera_target(bool on) {
     EDIT_HANDLE* edit = state().edit;
     if (!edit || !edit->call_edit_section_param || !g.object) return;
     struct Param {
         OBJECT_HANDLE object;
+        bool on;
         bool ok = false;
-    } p{g.object};
+    } p{g.object, on};
     const bool called = edit->call_edit_section_param(&p, [](void* param, EDIT_SECTION* es) {
         auto& q = *static_cast<Param*>(param);
         if (!es->set_object_flag) return;
-        es->set_object_flag(q.object, OBJECT_FLAG_TYPE::ENABLE_CAMERA, false);
+        const bool same = es->get_object_flag && es->get_object_flag(q.object, OBJECT_FLAG_TYPE::ENABLE_CAMERA) == q.on;
+        if (!same) es->set_object_flag(q.object, OBJECT_FLAG_TYPE::ENABLE_CAMERA, q.on);
         q.ok = true;
     });
-    if (!called || !p.ok) g.status = L"カメラ制御の対象を外せません (再生・出力中?)";
+    if (!called || !p.ok) g.status = L"カメラ制御の対象を変えられません (再生・出力中?)";
 }
 
 // ダイアログの文字の項目 index (text_item_infos の番号) に、エディタで変えた値を書く
@@ -1206,45 +1208,6 @@ void undo() { step_history(true); }
 void redo() { step_history(false); }
 
 // 選択中のオブジェクトが変わった・「エディタで開く」が押された・本体で何か変わった: そのシーンを開く
-// 置いたばかりの 3Dシーン を「カメラ制御の対象」から外す (本体のカメラは「3Dシーンのカメラ」効果で受け取るため。
-// 対象のままだと二重にかかる)。SDK に登録時の既定を決める項目が無いので、初めて選ばれたときに一度だけ
-// set_object_flag で外す。目印は内部データの flags。シーンデータが空で一度も描き直させていない (revision 0) ものだけ
-// = 古いプロジェクトの使っているオブジェクトは変えない。本体の Undo で戻されたら、このセッションではもうかけない
-void apply_new_object_defaults(OBJECT_HANDLE object, const std::string& data) {
-    static std::unordered_set<std::int64_t> applied;  // このセッションでかけたオブジェクト ID
-    EDIT_HANDLE* edit = state().edit;
-    if (!object || !data.empty() || !edit || !edit->call_read_section_param || !edit->call_edit_section_param) return;
-    struct Param {
-        OBJECT_HANDLE object;
-        std::int64_t id = 0;
-        bool fresh = false;
-        bool done = false;
-    } p{object};
-    edit->call_read_section_param(&p, [](void* param, EDIT_SECTION* es) {
-        auto& q = *static_cast<Param*>(param);
-        EFFECT_HANDLE effect = es->find_effect ? es->find_effect(q.object, kFilterName) : nullptr;
-        if (!effect || !es->get_effect_data_value) return;
-        if (es->get_object_id) q.id = es->get_object_id(q.object);
-        InternalData d;
-        if (!es->get_effect_data_value(effect, kItemInternal, &d, static_cast<int>(sizeof(d)))) d = InternalData{};
-        q.fresh = d.revision == 0 && (d.flags & kInternalFlagDefaultsApplied) == 0;
-    });
-    if (!p.fresh || p.id == 0 || applied.count(p.id)) return;
-    applied.insert(p.id);
-    edit->call_edit_section_param(&p, [](void* param, EDIT_SECTION* es) {
-        auto& q = *static_cast<Param*>(param);
-        EFFECT_HANDLE effect = es->find_effect ? es->find_effect(q.object, kFilterName) : nullptr;
-        if (!effect || !es->set_effect_data_value || !es->set_object_flag) return;
-        InternalData d;
-        if (es->get_effect_data_value) es->get_effect_data_value(effect, kItemInternal, &d, static_cast<int>(sizeof(d)));
-        d.version = 1;
-        d.flags |= kInternalFlagDefaultsApplied;
-        es->set_object_flag(q.object, OBJECT_FLAG_TYPE::ENABLE_CAMERA, false);
-        q.done = es->set_effect_data_value(effect, kItemInternal, &d, static_cast<int>(sizeof(d)));
-    });
-    if (p.done) log_info(L"[scene3d] 置いた 3Dシーン をカメラ制御の対象から外しました");
-}
-
 void follow_focus(bool forced, OBJECT_HANDLE forced_object) {
     refresh_focus();
     if (forced && forced_object && forced_object != g.focus) {
@@ -1269,7 +1232,6 @@ void follow_focus(bool forced, OBJECT_HANDLE forced_object) {
         }
     }
     if (g.focus && g.focus_is_ours) {
-        apply_new_object_defaults(g.focus, g.focus_data);
         open_document(g.focus, g.focus_data);
     }
     request_frame();
@@ -3034,15 +2996,21 @@ void draw_host_camera_section() {
         return;
     }
     const ObjectTime& h = g.host_time;
-    if (!h.link_camera) {
-        ui::note("ダイアログの「本体のカメラに合わせる」がオフです");
-    } else if (h.host_camera.valid) {
+    const bool target = h.camera_mode != static_cast<int>(CAMERA_MODE::OFF);
+    if (h.host_camera.valid) {
         char buf[128];
-        std::snprintf(buf, sizeof(buf), "本体のカメラで描いています (画角 %.1f°・傾き %.1f°)",
-                      static_cast<double>(h.host_camera.fov), static_cast<double>(h.host_camera.roll));
+        std::snprintf(buf, sizeof(buf), "%s (画角 %.1f°・傾き %.1f°)",
+                      h.host_space ? "3D配置: 本体の 3D 空間に置いています" : "本体のカメラで描いています",
+                      static_cast<double>(h.host_camera.fov), std::abs(h.host_camera.roll) < 0.05f ? 0.0 : static_cast<double>(h.host_camera.roll));
         ui::note(buf);
+    } else if (h.placement == HostPlacement::Off) {
+        ui::note("ダイアログの「3D配置」がオフです");
+    } else if (h.placement == HostPlacement::On || h.controlled) {
+        ui::warn("3D配置で描けませんでした (理由は本体のログ)");
+    } else if (target) {
+        ui::note("本体にカメラ制御を置くと、本体の 3D 空間に置きます");
     } else {
-        ui::note("本体のカメラに合わせるには、カメラ制御に「3Dシーンのカメラ」(カメラ効果) を付けてください");
+        ui::note("カメラ制御の対象でないため、シーンのカメラで描いています");
     }
     ui::begin_disabled(!h.host_camera.valid);
     if (option("本体のカメラで見る",
@@ -3052,9 +3020,12 @@ void draw_host_camera_section() {
         g.view_dirty = true;
     }
     ui::end_disabled();
-    if (h.host_camera.valid && h.camera_mode == static_cast<int>(CAMERA_MODE::ON)) {
+    if (!target && h.placement != HostPlacement::Off && (h.host_space || !h.host_camera.valid)) {
+        if (h.host_space) ui::warn("カメラ制御の対象でないため、本体のカメラでは動きません");
+        if (ui::button("カメラ制御の対象にする")) later([] { set_camera_target(true); });
+    } else if (!h.host_space && h.host_camera.valid && h.camera_mode == static_cast<int>(CAMERA_MODE::ON)) {
         ui::warn("このオブジェクトがカメラ制御の対象なので、2 回写されます");
-        if (ui::button("カメラ制御から除外")) later([] { clear_camera_target(); });
+        if (ui::button("カメラ制御から除外")) later([] { set_camera_target(false); });
     }
 }
 

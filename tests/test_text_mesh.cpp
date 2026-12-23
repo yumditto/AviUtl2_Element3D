@@ -2,7 +2,10 @@
 
 #include <atomic>
 #include <map>
+#include <mutex>
+#include <set>
 #include <stdexcept>
+#include <thread>
 #include <vector>
 
 #include "test_helpers.hpp"
@@ -309,4 +312,29 @@ TEST_CASE("parallel_for: すべての添字を 1 回ずつ行い、例外は投�
                         if (i == 17) throw std::runtime_error("x");
                     }),
                     std::runtime_error);
+}
+
+TEST_CASE("parallel_for: スレッドを作り直さず、入れ子でも別々のスレッドからでも全部行う") {
+    // 何度呼んでも、仕事をするスレッドは呼び出し元を含めてコア数まで
+    std::mutex mutex;
+    std::set<std::thread::id> ids;
+    for (int call = 0; call < 200; ++call) {
+        parallel_for(16, [&](size_t) {
+            const std::lock_guard lock(mutex);
+            ids.insert(std::this_thread::get_id());
+        });
+    }
+    CHECK(ids.size() <= std::max(1u, std::thread::hardware_concurrency()));
+    // 別々のスレッドから、入れ子で
+    std::atomic<int> total{0};
+    std::vector<std::thread> callers;
+    for (int t = 0; t < 3; ++t) {
+        callers.emplace_back([&] {
+            for (int call = 0; call < 50; ++call) {
+                parallel_for(8, [&](size_t) { parallel_for(8, [&](size_t) { ++total; }); });
+            }
+        });
+    }
+    for (std::thread& t : callers) t.join();
+    CHECK(total.load() == 3 * 50 * 64);
 }

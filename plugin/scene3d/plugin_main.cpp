@@ -18,6 +18,7 @@
 #include "media_object.hpp"
 #include "plugin_state.hpp"
 #include "scene_renderer.hpp"
+#include "text3d/parallel.hpp"
 
 namespace {
 
@@ -49,6 +50,7 @@ EXTERN_C __declspec(dllexport) void UninitializePlugin() {
     scene3d::plugin::editor_shutdown();
     scene3d::plugin::media_object_shutdown();
     scene3d::plugin::state().dwrite.Reset();
+    text3d::parallel_shutdown();  // 最後に (上の片付けの中で待つ処理も使うため)
 }
 
 EXTERN_C __declspec(dllexport) COMMON_PLUGIN_TABLE* GetCommonPluginTable(void) { return &common_plugin_table; }

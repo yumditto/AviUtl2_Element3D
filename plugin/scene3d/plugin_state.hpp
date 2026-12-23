@@ -29,7 +29,7 @@ struct InternalData {
     std::uint32_t flags = 0;  // kInternalFlag* (前は reserved[0]。古いデータでは 0)
     std::uint32_t reserved[5] = {};
 };
-// 置いた直後の初期値 (カメラ制御の対象から外す) を一度だけかけた
+// 置いた直後にカメラ制御の対象から外した印。M2-18 からは外さない (3D配置) ので付けないが、古いデータに残っている
 inline constexpr std::uint32_t kInternalFlagDefaultsApplied = 1u;
 
 struct PluginState {
@@ -70,6 +70,9 @@ struct LinkedCamera {
 LinkedCamera linked_camera_from(const Camera& c);
 void apply_linked_camera(const LinkedCamera& l, Camera& c);
 
+// ダイアログ「3D配置」: 本体の 3D 空間に置くか (M2-18)
+enum class HostPlacement { Auto = 0, On = 1, Off = 2 };  // 自動 = カメラ制御が効いているときだけ
+
 // メディアオブジェクトが最後に描いた時間 (エディタが本体のカーソルに合わせるため)
 inline constexpr std::size_t kControlCount = 4;
 struct ObjectTime {
@@ -86,6 +89,9 @@ struct ObjectTime {
     int layer = 0;
     // 本体のカメラ制御との連携
     bool link_camera = false;    // ダイアログ「本体のカメラに合わせる」
+    HostPlacement placement = HostPlacement::Auto;  // ダイアログ「3D配置」(M2-18)
+    bool host_space = false;     // 本体の 3D 空間に置いて描いた
+    bool controlled = false;     // 本体のカメラ制御が効いている
     int camera_mode = 0;         // 本体のカメラ制御の状態 (CAMERA_MODE: 0 = 対象外 / 1 = 対象 / 2 = 対象・編集用の視点)
     LinkedCamera host_camera;    // 本体のカメラで描いたとき、そのカメラ
     bool operator==(const ObjectTime&) const = default;

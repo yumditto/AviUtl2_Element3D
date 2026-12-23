@@ -1,26 +1,33 @@
 #include "media_object.hpp"
 
+#include <wrl/client.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "common.hpp"
 #include "glyph_factory.hpp"
+#include "host_space_gpu.hpp"
 #include "plugin_state.hpp"
 #include "scene3d/animation.hpp"
 #include "scene3d/camera_object.hpp"
 #include "scene3d/host_camera.hpp"
+#include "scene3d/host_space.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/shape.hpp"
 #include "scene3d/text_look.hpp"
 #include "scene_renderer.hpp"
 #include "scene_store.hpp"
+#include "text3d/parallel.hpp"
 #include "text_items.hpp"
 
 namespace scene3d::plugin {
@@ -44,6 +51,13 @@ FILTER_ITEM_SELECT::ITEM quality_list[] = {
     {nullptr, 0},
 };
 
+FILTER_ITEM_SELECT::ITEM placement_list[] = {
+    {L"自動 (カメラ制御のとき)", static_cast<int>(HostPlacement::Auto)},
+    {L"オン", static_cast<int>(HostPlacement::On)},
+    {L"オフ", static_cast<int>(HostPlacement::Off)},
+    {nullptr, 0},
+};
+
 void open_in_editor_clicked(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, LPCWSTR item);
 
 // シーン (カメラ・環境・効果など) を入れる見えない項目。エディタが書き換える
@@ -61,6 +75,9 @@ auto control4_item = FILTER_ITEM_TRACK(L"コントロール4", 0.0, -10000.0, 10
 auto camera_item = FILTER_ITEM_STRING(L"カメラ", L"");
 // 本体のカメラ制御に「3Dシーンのカメラ」スクリプトを付けていれば、そのカメラで描く
 auto link_camera_item = FILTER_ITEM_CHECK(L"本体のカメラに合わせる", true);
+// 本体の 3D 空間に置く (M2-18): 本体のカメラで描き、本体のオブジェクトと正しく重なり、交わる。スクリプトは要らない。
+// 「自動」は、カメラ制御が効いているときだけ置く (効いていなければ、シーンのカメラで描いた画像を出す)
+auto host_space_item = FILTER_ITEM_SELECT(L"3D配置", static_cast<int>(HostPlacement::Auto), placement_list);
 auto quality_item = FILTER_ITEM_SELECT(L"品質", static_cast<int>(QualityMode::Auto), quality_list);
 auto log_item = FILTER_ITEM_CHECK(L"ログ出力", false);
 FILTER_ITEM_DATA<InternalData> internal_item = {kItemInternal};
@@ -84,7 +101,7 @@ std::vector<void*> build_items() {
     append_text_items(items, hides);
     items.insert(items.end(), {&group_scene, &time_mode_item, &offset_item, &speed_item, &scene_time_item,
                                &control1_item, &control2_item, &control3_item, &control4_item, &camera_item,
-                               &link_camera_item,
+                               &link_camera_item, &host_space_item,
                                &quality_item, &log_item, &group_scene_end, &scene_data_item, &internal_item});
     items.insert(items.end(), hides.begin(), hides.end());
     items.push_back(nullptr);
@@ -205,6 +222,173 @@ bool use_final_quality() {
     return edit && edit->get_edit_state && edit->get_edit_state() == EDIT_HANDLE::EDIT_STATE_SAVE;
 }
 
+//---------------------------------------------------------------------
+//	本体の 3D 空間へ置く (M2-18)
+//---------------------------------------------------------------------
+constexpr wchar_t kHostImage[] = L"resource:scene3d_image";
+constexpr wchar_t kHostHalo[] = L"resource:scene3d_halo";
+struct HostSpace {
+    HostView view;
+    int width = 0, height = 0;  // 本体の描画先の大きさ
+    std::wstring note;  // できなかった理由
+    std::wstring log;
+};
+
+bool draw_poly(FILTER_PROC_VIDEO* video, const std::vector<HostVertex>& v, const wchar_t* image) {
+    static_assert(sizeof(HostVertex) == sizeof(VERTEX_TEXTURE) && offsetof(HostVertex, u) == offsetof(VERTEX_TEXTURE, u) &&
+                  offsetof(HostVertex, a) == offsetof(VERTEX_TEXTURE, a));
+    constexpr std::size_t kBatch = 3 * 100000;  // 1 回で渡す頂点の数 (上限は SDK に書かれていないので分ける)
+    for (std::size_t i = 0; i < v.size(); i += kBatch) {
+        const std::size_t n = std::min(kBatch, v.size() - i);
+        if (!video->draw_poly(VERTEX_TYPE::TRIANGLE_TEXTURE, v.data() + i, static_cast<int>(n), image)) return false;
+    }
+    return true;
+}
+
+// 本体のカメラ制御が、今このオブジェクトに効いているか (対象でも、カメラ制御のオブジェクトが無ければ効いていない)
+bool camera_controlled(FILTER_PROC_VIDEO* video, int camera_mode) {
+    if (camera_mode == static_cast<int>(CAMERA_MODE::EDIT_VIEW)) return true;
+    if (camera_mode != static_cast<int>(CAMERA_MODE::ON)) return false;
+    return !video->get_camera_control_object || video->get_camera_control_object() != nullptr;
+}
+
+// 本体の行列を読み、シーンのカメラを同じ写り方に置き換える
+bool begin_host_space(FILTER_PROC_VIDEO* video, Scene& scene, HostSpace& hs) {
+    if (!video->draw_poly || !video->get_framebuffer_texture2d || !video->create_image_resource ||
+        !video->get_image_resource_texture2d || !video->set_default_anchor || !video->set_sampler_mode) {
+        hs.note = L"本体の版が古く、必要な関数がありません";
+        return false;
+    }
+    ID3D11Texture2D* fb = video->get_framebuffer_texture2d();
+    if (!fb) {
+        hs.note = L"本体の描画先がありません";
+        return false;
+    }
+    D3D11_TEXTURE2D_DESC desc{};
+    fb->GetDesc(&desc);
+    hs.width = static_cast<int>(desc.Width);
+    hs.height = static_cast<int>(desc.Height);
+    // 見えない三角形を 1 度描かせて、このオブジェクトの行列を頂点シェーダの定数に入れさせる
+    const std::vector<HostVertex> probe = host_space_gpu::probe_vertices();
+    std::vector<VERTEX_COLOR> dots;
+    for (const HostVertex& p : probe) dots.push_back({p.x, p.y, p.z, 0.0f, 0.0f, 0.0f, 0.0f});
+    if (!video->draw_poly(VERTEX_TYPE::TRIANGLE_COLOR, dots.data(), static_cast<int>(dots.size()), nullptr)) {
+        hs.note = L"draw_poly が失敗しました";
+        return false;
+    }
+    Microsoft::WRL::ComPtr<ID3D11Device> device;
+    fb->GetDevice(&device);
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> ctx;
+    device->GetImmediateContext(&ctx);
+    const host_space_gpu::HostMatrix m = [&] {
+        const std::lock_guard lock(g_render_mutex);
+        return host_space_gpu::read_matrix(ctx.Get());
+    }();
+    const auto& r = m.matrix.m;
+    hs.log = format(L" 3D配置: 描画先=%dx%d 行列=%d 待ち%.2fms [%.6g %.6g %.6g %.6g][%.6g %.6g %.6g %.6g][%.6g %.6g %.6g %.6g][%.6g %.6g "
+                    L"%.6g %.6g]",
+                    hs.width, hs.height, m.ok, m.ms, r[0][0], r[0][1], r[0][2], r[0][3], r[1][0], r[1][1], r[1][2], r[1][3], r[2][0],
+                    r[2][1], r[2][2], r[2][3], r[3][0], r[3][1], r[3][2], r[3][3]) +
+             m.note;
+    if (video->param) {
+        const OBJECT_IMAGE_PARAM& p = *video->param;
+        hs.log += format(L" 相対=(%.2f,%.2f,%.2f)(%.2f,%.2f,%.2f)(%.3f,%.3f,%.3f)", p.x, p.y, p.z, p.rx, p.ry, p.rz, p.sx, p.sy, p.sz);
+    }
+    OBJECT_IMAGE_PARAM out{};
+    if (video->get_output_image_param && video->get_output_image_param(nullptr, 0.0, &out, static_cast<int>(sizeof(out)))) {
+        hs.log += format(L" 出力=(%.2f,%.2f,%.2f)(%.2f,%.2f,%.2f)(%.3f,%.3f,%.3f)中心(%.2f,%.2f,%.2f)a%.2f", out.x, out.y, out.z, out.rx,
+                         out.ry, out.rz, out.sx, out.sy, out.sz, out.cx, out.cy, out.cz, out.alpha);
+    }
+    if (!m.ok) {
+        hs.note = L"本体の行列を読めません:" + m.note;
+        return false;
+    }
+    const std::optional<HostView> view = host_view(m.matrix, static_cast<float>(hs.width), static_cast<float>(hs.height));
+    if (!view) {
+        hs.note = L"本体の行列がカメラのものではありません:" + hs.log;
+        return false;
+    }
+    hs.view = *view;
+    override_active_camera(scene, camera_from_host_view(*view, static_cast<float>(hs.height), active_camera(scene).value_or(Camera{})));
+    scene.settings.width = std::max(video->scene->width, 1);
+    scene.settings.height = std::max(video->scene->height, 1);
+    return true;
+}
+
+// 描いた絵を、同じ形に貼って本体に描かせる。形の外に出る絵 (縁・発光) は近くの形の奥行きの板で
+bool draw_host_space(FILTER_PROC_VIDEO* video, const Scene& scene, const std::vector<SceneGeometryItem>& items, HostSpace& hs) {
+    using Clock = std::chrono::steady_clock;
+    const auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+    const auto t0 = Clock::now();
+    // 頂点を本体の画面へ写し、三角形を決まった数の組に分けて集める (組は並べて行う。分け方は形だけで決まるので結果は毎回同じ)。
+    // スレッドを作る回数を減らすため、物ごとではなく全部の物をまとめて分ける。メモリは次のフレームでも使う (描画のロックの中)
+    static std::vector<HostGeometry::Point> points;
+    static HostGeometry g(hs.view, 1.0f, 1.0f);
+    static std::vector<HostGeometry> parts(8, g);
+    static std::vector<HostVertex> tris, halo;
+    const auto width = static_cast<float>(hs.width), height = static_cast<float>(hs.height);
+    g.reset(hs.view, width, height);
+    for (HostGeometry& part : parts) part.reset(hs.view, width, height);
+    std::vector<std::size_t> first_vertex{0}, first{0};  // 物ごとの、最初の頂点・三角形の通し番号
+    for (const SceneGeometryItem& it : items) {
+        first_vertex.push_back(first_vertex.back() + it.vertices->size());
+        first.push_back(first.back() + (it.indices && !it.indices->empty() ? it.indices->size() : it.vertices->size()) / 3);
+    }
+    points.resize(first_vertex.back());
+    const std::size_t kParts = parts.size();
+    text3d::parallel_for(kParts, [&](std::size_t part) {
+        const std::size_t begin = points.size() * part / kParts, end = points.size() * (part + 1) / kParts;
+        for (std::size_t n = 0; n < items.size(); ++n) {
+            const SceneGeometryItem& it = items[n];
+            for (std::size_t at = std::max(begin, first_vertex[n]); at < std::min(end, first_vertex[n + 1]); ++at) {
+                const auto& v = (*it.vertices)[at - first_vertex[n]];
+                text3d::Vec3 p{v.px, v.py, v.pz};
+                if (!it.deforms.empty()) p = deform_point(it.deforms, p);
+                const text3d::Vec4 w = it.world * text3d::Vec4{p.x, p.y, p.z, 1.0f};
+                points[at] = g.point({w.x, w.y, w.z});
+            }
+        }
+    });
+    text3d::parallel_for(kParts, [&](std::size_t part) {
+        const std::size_t begin = first.back() * part / kParts, end = first.back() * (part + 1) / kParts;
+        for (std::size_t n = 0; n < items.size(); ++n) {
+            const SceneGeometryItem& it = items[n];
+            const HostGeometry::Point* p = points.data() + first_vertex[n];
+            const std::uint32_t* idx = it.indices && !it.indices->empty() ? it.indices->data() : nullptr;
+            const std::size_t from = std::max(begin, first[n]), to = std::min(end, first[n + 1]);
+            for (std::size_t t = from; t < to; ++t) {
+                const std::size_t i = (t - first[n]) * 3;
+                if (idx) {
+                    parts[part].add(p[idx[i]], p[idx[i + 1]], p[idx[i + 2]], it.two_sided);
+                } else {
+                    parts[part].add(p[i], p[i + 1], p[i + 2], it.two_sided);
+                }
+            }
+        }
+    });
+    for (const HostGeometry& part : parts) g.append(part);
+    const auto t_collect = Clock::now();
+    g.triangles(tris);
+    // 発光・グリントは絵の全体へ広がる。無ければ、ぼけの半径と縁の画素の分だけ
+    const Effects& fx = scene.effects;
+    const bool glow = fx.bloom.intensity > 0.0f || fx.glint.intensity > 0.0f;
+    const std::optional<Camera> camera = active_camera(scene);
+    const float reach = glow ? static_cast<float>(std::max(hs.width, hs.height)) * 2.0f : (camera ? camera->aperture : 0.0f) + 2.0f;
+    g.halo(reach, halo);
+    const auto t1 = Clock::now();
+    ID3D11Texture2D* image = video->get_image_resource_texture2d(kHostImage);
+    if (!host_space_gpu::make_halo(image, video->get_image_resource_texture2d(kHostHalo), tris, hs.view.matrix, hs.note)) return false;
+    const auto t2 = Clock::now();
+    video->set_sampler_mode(SAMPLER_MODE::DOT);  // 絵の画素と画面の画素が 1 対 1 なので、補間しない
+    if (video->set_culling_state) video->set_culling_state(false);
+    const bool ok = draw_poly(video, tris, kHostImage) && draw_poly(video, halo, kHostHalo);
+    if (!ok) hs.note = L"draw_poly が失敗しました";
+    const auto t3 = Clock::now();
+    hs.log += format(L" 三角形=%zu→%zu 板=%zu 形%.2f+%.2f 板の絵%.2f 本体へ%.2fms", g.input_count(), g.triangle_count(), halo.size() / 3,
+                     ms(t0, t_collect), ms(t_collect, t1), ms(t1, t2), ms(t2, t3));
+    return ok;
+}
+
 bool func_proc_video(FILTER_PROC_VIDEO* video) {
     try {
         Instance local;
@@ -288,13 +472,22 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
                 }
             }
         }
-        // 本体のカメラ制御と連携: スクリプトが同じ描画の中で知らせたカメラがあれば、使うカメラをそれに置き換える
+        // 3D配置 (M2-18): 本体の行列で描くカメラを決める
         const int camera_mode = video->get_camera_mode ? static_cast<int>(video->get_camera_mode()) : 0;
+        const auto placement = static_cast<HostPlacement>(std::clamp(host_space_item.value, 0, 2));
+        const bool controlled = camera_controlled(video, camera_mode);
+        const bool want_host_space = placement == HostPlacement::On || (placement == HostPlacement::Auto && controlled);
+        HostSpace host_space;
+        const bool in_host_space = want_host_space && begin_host_space(video, scene, host_space);
+        if (want_host_space && !in_host_space) log_once(inst, L"[scene3d] 3D配置で描けません: " + host_space.note, true);
+        // 本体のカメラ制御と連携: スクリプトが同じ描画の中で知らせたカメラがあれば、使うカメラをそれに置き換える
         HostCamera host_cam;
-        const bool use_host_camera =
-            link_camera_item.value && find_host_camera(video->scene->id, video->scene->rendering_id, host_cam);
+        const bool use_host_camera = !in_host_space && link_camera_item.value &&
+                                     find_host_camera(video->scene->id, video->scene->rendering_id, host_cam);
         LinkedCamera linked;
-        if (use_host_camera) {
+        if (in_host_space) {
+            linked = linked_camera_from(active_camera(scene).value_or(Camera{}));
+        } else if (use_host_camera) {
             // 描画カメラ (無ければ既定のカメラ) のピントなどを残し、場所・向き・画角を本体の値にする
             const Camera before = active_camera(scene).value_or(Camera{});
             const Camera host = camera_from_host(host_cam, static_cast<float>(std::max(video->scene->height, 1)), before);
@@ -303,7 +496,7 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
             if (camera_mode == static_cast<int>(CAMERA_MODE::ON)) {
                 log_once(inst,
                          L"[scene3d] このオブジェクトがカメラ制御の対象になっているので、本体のカメラで 2 回写されます。"
-                         L"オブジェクトの「カメラ制御の対象」を外してください",
+                         L"「3D配置」を自動にするか、オブジェクトの「カメラ制御の対象」を外してください",
                          true);
             }
         } else if (link_camera_item.value && camera_mode != static_cast<int>(CAMERA_MODE::OFF) &&
@@ -315,15 +508,28 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
 
         if (publish_ot) {
             pending_ot.link_camera = link_camera_item.value;
+            pending_ot.placement = placement;
+            pending_ot.host_space = in_host_space;
+            pending_ot.controlled = controlled;
             pending_ot.camera_mode = camera_mode;
             pending_ot.host_camera = linked;
             publish_object_time(video->object->handle, pending_ot);
         }
 
-        const int width = std::clamp(scene.settings.width, 1, text3d::win::kMaxTextureSize);
-        const int height = std::clamp(scene.settings.height, 1, text3d::win::kMaxTextureSize);
-        video->set_image_data(nullptr, width, height);
-        ID3D11Texture2D* target = video->get_image_texture2d ? video->get_image_texture2d() : nullptr;
+        int width = std::clamp(scene.settings.width, 1, text3d::win::kMaxTextureSize);
+        int height = std::clamp(scene.settings.height, 1, text3d::win::kMaxTextureSize);
+        // 3D配置: 絵は本体の描画先と同じ大きさで別の画像に描く
+        ID3D11Texture2D* target = nullptr;
+        if (in_host_space) {
+            width = host_space.width;
+            height = host_space.height;
+            video->create_image_resource(kHostImage, nullptr, width, height);
+            video->create_image_resource(kHostHalo, nullptr, width, height);
+            target = video->get_image_resource_texture2d(kHostImage);
+        } else {
+            video->set_image_data(nullptr, width, height);
+            target = video->get_image_texture2d ? video->get_image_texture2d() : nullptr;
+        }
 
         // 形 (本番の形だけ。エディタが作った形が共有の作り置きにあればそれを使う)
         inst->glyphs.set_edit_section(video->edit);
@@ -338,6 +544,8 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         in.shape_of = [&](const Object& o) {
             return inst->shapes.get_in_scene(scene, o, ShapeQuality::Final, inst->glyphs, &scene_ids);
         };
+        std::vector<SceneGeometryItem> geometry;
+        if (in_host_space) in.geometry = &geometry;
         in.measure_gpu = log_item.value;  // ログ出力のときだけ GPU の完了を待って時間を測る (重さの比較用)
         const auto t_shapes = std::chrono::steady_clock::now();
         // 先に形を揃える (描画のロックの中で形を作らないように)
@@ -359,6 +567,7 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         {
             const std::lock_guard render_lock(g_render_mutex);
             ok = g_renderer.render(target, in, report);
+            if (ok && in_host_space) ok = draw_host_space(video, scene, geometry, host_space);
             if (inst == &local) g_renderer.forget(inst);
         }
         editor_notify_rendered(video->object->handle);
@@ -402,15 +611,21 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
                                host_cam.eye.x, host_cam.eye.y, host_cam.eye.z, host_cam.target.x, host_cam.target.y,
                                host_cam.target.z, host_cam.up.x, host_cam.up.y, host_cam.up.z, host_cam.tilt,
                                host_cam.screen_distance, linked.fov, linked.roll, camera_mode);
-            } else if (link_camera_item.value) {
+            } else if (link_camera_item.value && !in_host_space) {
                 line += format(L" 本体カメラ=なし mode=%d", camera_mode);
             }
+            if (want_host_space) line += host_space.log + format(L" カメラ制御=%d", camera_mode);
             if (report.render.shader_compile_ms >= 0.0) {
                 line += format(L" シェーダ待ち=%.1fms (コンパイル %.1fms)", report.render.shader_compile_ms,
                                report.render.shader_build_ms);
             }
             if (report.render.env_upload_ms >= 0.0) line += format(L" env=%.1fms", report.render.env_upload_ms);
             log_once(inst, line, false);
+        }
+        if (in_host_space) {
+            if (!host_space.note.empty()) log_once(inst, L"[scene3d] 3D配置の描画に失敗: " + host_space.note, true);
+            video->set_default_anchor(0, 0);
+            return false;  // 本体の 3D 空間へ自分で描いたので、オブジェクトの画像は出さない
         }
         return ok;
     } catch (...) {
@@ -452,6 +667,7 @@ FILTER_PLUGIN_TABLE* media_object_table() {
 void media_object_shutdown() {
     const std::lock_guard lock(g_render_mutex);
     g_renderer.reset();
+    host_space_gpu::reset();
 }
 
 }  // namespace scene3d::plugin

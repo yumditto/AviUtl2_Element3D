@@ -92,6 +92,20 @@ std::wstring SceneRenderReport::texture_error_text(const Scene& scene) const {
     return line;
 }
 
+namespace {
+// 裏からも見える質感があるか (描画が裏面カリングをしない所)
+bool has_two_sided(const FrameObject& fo, const std::vector<text3d::MaterialRange>* ranges) {
+    const auto face = [](const text3d::FaceMaterials& f) {
+        return f.front.double_sided || f.bevel.double_sided || f.side.double_sided || f.back.double_sided;
+    };
+    if (face(fo.materials.text) || std::any_of(fo.materials.borders.begin(), fo.materials.borders.end(), face)) return true;
+    if (std::any_of(fo.model_materials.begin(), fo.model_materials.end(), [](const text3d::PbrMaterial& m) { return m.double_sided; })) {
+        return true;
+    }
+    return ranges && std::any_of(ranges->begin(), ranges->end(), [](const text3d::MaterialRange& r) { return r.double_sided; });
+}
+}  // namespace
+
 bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& input, SceneRenderReport& report) {
     if (!target || !input.scene) {
         report.render.error = L"描く先かシーンがありません";
@@ -274,9 +288,10 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
             local = am.bounds;
         }
         // 変形 (S6-5): 範囲は変形する前の形の外接直方体で決め、頂点シェーダで掛ける。影の範囲は変形した外接直方体
+        std::vector<DeformOp> ops;
         if (!deforms.empty()) {
             const text3d::Bounds& rest = shape->mesh->bounds;
-            const std::vector<DeformOp> ops = resolve_deforms(deforms, rest);
+            ops = resolve_deforms(deforms, rest);
             item.deform_count = static_cast<int>(std::min<std::size_t>(ops.size(), text3d::win::kMaxMeshDeforms));
             item.deform_eps = deform_epsilon(rest);
             for (int k = 0; k < item.deform_count; ++k) {
@@ -308,6 +323,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         item.bounds = transform_bounds(local, fo.world);
         item_bounds.push_back(item.bounds);
         item_objects.push_back(fo.object);
+        if (input.geometry) input.geometry->push_back({item.vertices, item.indices, fo.world, std::move(ops), has_two_sided(fo, item.ranges)});
         items.push_back(item);
     }
     evict(tick);
