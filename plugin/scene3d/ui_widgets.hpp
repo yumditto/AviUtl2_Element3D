@@ -110,7 +110,8 @@ void note_inline(const char* fmt, ...) IM_FMTARGS(1);
 //	一覧 (左のオブジェクト一覧)
 //---------------------------------------------------------------------
 // 一覧の 1 行。right_space: 行の右に残す幅 (後に icon_toggle を並べる分)。押されたら true
-bool list_item(const char* label, bool selected, float right_space = 0.0f);
+// badge: 行の右の端に出す短い印 (名前が長ければ、その手前で切る)
+bool list_item(const char* label, bool selected, float right_space = 0.0f, const char* badge = nullptr, ImU32 badge_color = 0);
 // 一覧の 1 行で、右端に sub を薄く出すもの (メッシュの一覧の、割り当てた質感など)。長い名前は切って吹き出しに出す
 bool list_item_sub(const char* label, const char* sub, bool selected);
 // 行の多い一覧の枠: max_rows 行までの高さで、それより多ければ中で流れる。見えている行だけ row(番号) を呼ぶ
