@@ -1,40 +1,65 @@
 // B方式: 被写界深度 (DOF)。式は core の depth_of_field.cpp を写したもの。変えるときは両方をそろえる。
-//   psdofcolor : 色を factor × factor の平均で縮小 (乗算済みα)
-//   psdofcoc   : 深度から、縮小の画素ごとのぼけの半径 (x、縮小の画素) と一番手前の奥行き (y、何もないなら EMPTY_Z)
-//   psdofdilate: 「その画素まで届くぼけ」の最大 (dir = 横 / 縦)
-//   psdofgather: 円盤の輪の点を重みで集める
-//   psdoftent  : 3×3 のテント
-//   psdofapply : 元の大きさで、元の画像 (コピー) とぼかした画像を切り替える
-// DOF_MSAA を定義すると深度を Texture2DMS の 0 番の標本から読む。全画面三角形 1 枚 (Draw(3))
+//   psdofsplit : 縮小して、奥の層・手前の層・ピントの合った所に分ける (この後ミップを作る)
+//   psdoffar   : 奥のぼけと、手前の物を除いた絵 (この後ミップを作る)
+//   psdoftile  : 手前のぼけの半径の、タイルごとの最大
+//   psdofspread: タイルの半径を、届く範囲へ広げる (dir = 横 / 縦)
+//   psdofnear  : 手前のぼけの色と、後ろを隠す割合
+//   psdofapply : 元の大きさで、元の画像 → 奥のぼけ → 手前のぼけ の順に重ねる
+// DOF_MSAA を定義すると深度を Texture2DMS から読む。全画面三角形 1 枚 (Draw(3))
 #ifdef DOF_MSAA
 Texture2DMS<float> depth_tex : register(t1);
-float load_depth(int2 p) { return depth_tex.Load(p, 0); }
+// 縁の画素は色が混ざっているので、一番手前の標本の物とみなす。奥の物とみなすと、手前の物の色が奥の絵に点々と残り、
+// ピントの合った縁のなめらかさも失われる
+float load_depth(int2 p) {
+    uint w, h, samples;
+    depth_tex.GetDimensions(w, h, samples);
+    float d = 1.0;
+    [loop] for (uint i = 0; i < samples; ++i) d = min(d, depth_tex.Load(p, i));
+    return d;
+}
 #else
 Texture2D<float> depth_tex : register(t1);
 float load_depth(int2 p) { return depth_tex.Load(int3(p, 0)); }
 #endif
-Texture2D<float4> tex0 : register(t0);
-Texture2D<float4> tex2 : register(t2);
-Texture2D<float4> tex3 : register(t3);
+// 層: 色 × 重み と、x = 重み・y = 重み ÷ 半径
+Texture2D<float4> image_tex : register(t0);   // 元の画像のコピー
+// 数でない値 (NaN) は 0 にする (1 画素あるだけで、縮めた絵を通して広い範囲が黒くなる)
+float4 load_image(int2 p) { return min(max(image_tex.Load(int3(p, 0)), 0.0), 65504.0); }
+Texture2D<float4> far_color : register(t2);
+Texture2D<float2> far_data : register(t3);
+Texture2D<float4> near_color : register(t4);
+Texture2D<float2> near_data : register(t5);
+Texture2D<float4> focus_tex : register(t6);   // ピントの合った所の色 × 割合
+Texture2D<float4> far_blur : register(t7);
+Texture2D<float4> rest_color : register(t8);  // 手前の物を除いた絵
+Texture2D<float2> rest_weight : register(t9);  // x = 重み・y = 手前の物に隠れていない割合
+Texture2D<float> tile_tex : register(t10);
+Texture2D<float4> near_blur : register(t11);
+Texture2D<float> near_cover : register(t12);
 SamplerState linear_clamp : register(s0);
 
-#define EMPTY_Z 1e30
-#define MAX_RINGS 8
+#define MAX_RINGS 12
+#define TILE 8
+#define MIPS 7
+#define EPSILON 1e-4
+#define FOCUS_FILL 0.25  // core の kFocusFill
 
 cbuffer Dof : register(b0) {
     float2 full_size;   // 内部の大きさ (px)
-    float2 small_size;  // 縮小した大きさ
+    float2 small_size;  // 縮小した大きさ (端数あり。ここで折り返す)
+    float2 layer_size;  // 層の大きさ (small_size を切り上げたもの)
     float near_z;
     float far_z;
     float focus_z;      // 視点からピントまでの距離
     float blur;         // 一番ぼけた所の半径 (出力の px、0〜上限)
     float focus_range;
     float falloff;
-    float px_scale;     // 出力の 1px が内部の何画素か
+    float to_small;     // 出力の 1px が縮小の何画素か
     uint factor;        // 縮小の倍率
     float2 dir;         // 広げの向き (1,0) / (0,1)
-    int reach;          // 広げで調べる範囲 (縮小の画素)
+    int span;           // 広げで調べる範囲 (タイル)
     uint backdrop;      // 1 = 環境を背景に描いてある: 何もない所も一番奥の物としてぼかす (M2-20)
+    float2 pad;
 };
 
 float4 vsmain(uint id : SV_VertexID) : SV_Position {
@@ -44,135 +69,242 @@ float4 vsmain(uint id : SV_VertexID) : SV_Position {
 
 float view_z(float d) { return near_z / max(1.0 - d * (far_z - near_z) / far_z, 1e-7); }
 
-// core の dof_coc (出力の px)
-float coc_of(float z) {
+// ぼけの半径 (縮小の画素)。手前は負
+float radius_of(float d) {
+    if (d >= 1.0 && backdrop == 0u) return blur * to_small;  // 何もない所は、一番奥の透明な物
+    float z = view_z(d);
     float dz = abs(z - focus_z) - 0.5 * max(focus_range, 0.0);
     if (blur <= 0.0 || dz <= 0.0) return 0.0;
     float t = falloff > 0.0 ? saturate(dz / falloff) : 1.0;
-    return blur * t;
+    float c = blur * t * to_small;
+    return z < focus_z ? -c : c;
 }
 
-float4 psdofcolor(float4 pos : SV_Position) : SV_Target {
+float blur_weight(float radius) { return smoothstep(0.0, 1.0, saturate(radius - 0.5)); }
+float layer_radius(float2 data) { return data.x > EPSILON ? data.x / data.y : 0.0; }
+float2 mirror(float2 p) {
+    p = abs(p);
+    return clamp(p > small_size ? 2.0 * small_size - p : p, 0.0, small_size);
+}
+
+// ---- 縮小して分ける ----
+struct Split {
+    float4 far_color : SV_Target0;
+    float2 far_data : SV_Target1;
+    float4 near_color : SV_Target2;
+    float2 near_data : SV_Target3;
+    float4 focus : SV_Target4;
+};
+
+// 縮小の 1 画素に入る、1 つの層の画素 (core の Part)。小さくぼける画素ほど重く数える
+struct Part {
+    float4 color;
+    float weight, density, inverse;
+};
+void add_part(inout Part p, float4 c, float t, float radius) {
+    if (t <= 0.0) return;
+    float d = t / (radius * radius);
+    p.color += c * d;
+    p.weight += t;
+    p.density += d;
+    p.inverse += d / radius;
+}
+
+Split psdofsplit(float4 pos : SV_Position) {
     int2 base = int2(pos.xy) * (int)factor;
     int2 isize = int2(full_size);
-    float4 sum = float4(0.0, 0.0, 0.0, 0.0);
-    float n = 0.0;
+    Part far_part = (Part)0;
+    Part near_part = (Part)0;
+    float4 sharp = 0.0;
     [loop] for (int j = 0; j < (int)factor; ++j) {
         [loop] for (int i = 0; i < (int)factor; ++i) {
             int2 q = base + int2(i, j);
-            if (q.x < isize.x && q.y < isize.y) {
-                sum += tex0.Load(int3(q, 0));
-                n += 1.0;
-            }
+            q = q < isize ? q : max(2 * isize - 1 - q, 0);
+            float4 c = load_image(q);
+            float r = radius_of(load_depth(q));
+            float t = blur_weight(abs(r));
+            if (r < 0.0) add_part(near_part, c, t, -r);
+            else add_part(far_part, c, t, r);
+            sharp += c * (1.0 - t);
         }
     }
-    return sum / max(n, 1.0);
-}
-
-float4 psdofcoc(float4 pos : SV_Position) : SV_Target {
-    int2 base = int2(pos.xy) * (int)factor;
-    int2 isize = int2(full_size);
-    float c = 0.0;
-    float zz = EMPTY_Z;
-    [loop] for (int j = 0; j < (int)factor; ++j) {
-        [loop] for (int i = 0; i < (int)factor; ++i) {
-            int2 q = base + int2(i, j);
-            if (q.x < isize.x && q.y < isize.y) {
-                float d = load_depth(q);
-                if (d < 1.0 || backdrop != 0u) {
-                    float z = view_z(d);
-                    c = max(c, coc_of(z) * px_scale / (float)factor);
-                    zz = min(zz, z);
-                }
-            }
-        }
+    float inv = 1.0 / (float)(factor * factor);
+    Split o = (Split)0;
+    if (far_part.weight > 0.0) {
+        float s = far_part.weight * inv / far_part.density;
+        o.far_color = far_part.color * s;
+        o.far_data = float2(far_part.weight * inv, far_part.inverse * s);
     }
-    return float4(c, zz, 0.0, 0.0);
-}
-
-float4 psdofdilate(float4 pos : SV_Position) : SV_Target {
-    int2 p = int2(pos.xy);
-    int2 isize = int2(small_size);
-    int2 stp = int2(dir);
-    float m = 0.0;
-    [loop] for (int d = -reach; d <= reach; ++d) {
-        int2 q = p + stp * d;
-        if (all(q >= 0) && all(q < isize)) {
-            float c = tex0.Load(int3(q, 0)).x;
-            if (c >= (float)abs(d)) m = max(m, c);
-        }
+    if (near_part.weight > 0.0) {
+        float s = near_part.weight * inv / near_part.density;
+        o.near_color = near_part.color * s;
+        o.near_data = float2(near_part.weight * inv, near_part.inverse * s);
     }
-    return float4(m, 0.0, 0.0, 0.0);
+    o.focus = sharp * inv;
+    return o;
 }
 
-// t0 = 縮小した色、t2 = ぼけの半径と奥行き、t3 = 広げた半径
-float4 psdofgather(float4 pos : SV_Position) : SV_Target {
-    int2 p = int2(pos.xy);
-    int2 isize = int2(small_size);
-    float4 own = tex0.Load(int3(p, 0));
-    float r = tex3.Load(int3(p, 0)).x;
-    if (r < 0.5) return own;
-    float2 cz = tex2.Load(int3(p, 0)).xy;
-    bool covered = cz.y < EMPTY_Z;
-    float rc = covered ? cz.x : r;
-    float4 sum = own;
-    float wsum = 1.0;
-    int rings = clamp((int)ceil(r * 0.5), 1, MAX_RINGS);
+// ---- 円盤を集める (core の gather) ----
+struct Gathered {
+    float4 front, own;
+    float front_cover, own_cover;
+};
+
+// 点の受け持つ所のうち、半径 r のぼけの円盤が届く割合 ÷ 円盤の面積
+float disc_weight(float r, float inner2, float outer2, float area) {
+    return saturate((r * r - inner2) / (outer2 - inner2)) * area / (r * r);
+}
+
+// p = 縮小の画素の座標、own = この画素の半径 (この層に無ければ 0)
+Gathered gather(Texture2D<float4> colors, Texture2D<float2> datas, float2 p, float reach, float own, bool near_layer) {
+    Gathered g = (Gathered)0;
+    int rings = clamp((int)ceil(reach), 2, MAX_RINGS);
     [loop] for (int ring = 1; ring <= rings; ++ring) {
-        float len = ((float)ring - 0.5) / (float)rings;
-        float d = r * len;
-        int n = 8 * ring;
-        float offset = (ring & 1) ? 0.5 : 0.0;
-        [loop] for (int j = 0; j < n; ++j) {
-            float a = 6.28318530717959 * ((float)j + offset) / (float)n;
-            float2 o = float2(cos(a), sin(a)) * len * r;
-            int2 q = int2(floor((float2)p + 0.5 + o));
-            float w;
-            if (all(q >= 0) && all(q < isize)) {
-                float2 qs = tex2.Load(int3(q, 0)).xy;
-                if (qs.y < EMPTY_Z) {
-                    w = qs.y <= cz.y ? saturate(qs.x - d + 1.0) : saturate(min(qs.x, rc) - d + 1.0);
-                    sum += tex0.Load(int3(q, 0)) * w;
-                } else {
-                    w = saturate(rc - d + 1.0);
-                }
-            } else {
-                // 画像の外: 何もない (透明)。背景があるときは外にも景色が続くので数えない (数えると端が暗くなる)
-                w = backdrop == 0u ? saturate(rc - d + 1.0) : 0.0;
+        float t0 = (float)(ring - 1) / (float)rings, t1 = (float)ring / (float)rings;
+        float inner = t0 * sqrt(t0) * reach, outer = t1 * sqrt(t1) * reach;
+        float inner2 = inner * inner, outer2 = outer * outer;
+        float d = sqrt(0.5 * (inner2 + outer2));
+        int points = 4 * ring;
+        float area = (outer2 - inner2) / (float)points;
+        float level = log2(max(outer - inner, 1.0));
+        [loop] for (int j = 0; j < points; ++j) {
+            float s, c;
+            sincos(6.28318530717959 * ((float)j + ((ring & 1) ? 0.5 : 0.0)) / (float)points, s, c);
+            float2 uv = mirror(p + float2(c, s) * d) / layer_size;
+            float2 data = datas.SampleLevel(linear_clamp, uv, level);
+            float radius = layer_radius(data);
+            if (radius <= 0.0) continue;
+            float margin = 0.2 * max(own, 1.0);
+            float front = near_layer ? (own > 0.0 ? saturate((radius - own) / margin - 0.5) : 1.0)
+                                     : saturate((own - radius) / margin - 0.5);
+            float wf = front * disc_weight(radius, inner2, outer2, area);
+            float wo = (1.0 - front) * disc_weight(near_layer ? radius : min(radius, own), inner2, outer2, area);
+            float4 color = colors.SampleLevel(linear_clamp, uv, level);
+            // 縁を通して見える奥の物は、その物の半径でぼけた色 (粗い段) で見る
+            float coarse = near_layer ? 0.0 : log2(max((radius - own) * 0.5, 1.0));
+            if (coarse > level) {
+                float share = datas.SampleLevel(linear_clamp, uv, coarse).x;
+                if (share > EPSILON) color = colors.SampleLevel(linear_clamp, uv, coarse) * (data.x / share);
             }
-            wsum += w;
+            g.front += color * wf;
+            g.front_cover += data.x * wf;
+            g.own += color * wo;
+            g.own_cover += data.x * wo;
         }
     }
-    return sum / wsum;
+    return g;
 }
 
-float4 psdoftent(float4 pos : SV_Position) : SV_Target {
+// 強い光が広がった所は、不透明度を明るさまで上げる (何もない所の上で光が消えないように)
+float4 light_alpha(float4 c) { return float4(c.rgb, max(c.a, min(max(c.r, max(c.g, c.b)), 1.0))); }
+
+// ---- 奥のぼけ ----
+struct Far {
+    float4 blur : SV_Target0;
+    float4 rest : SV_Target1;
+    float2 rest_weight : SV_Target2;
+};
+
+Far psdoffar(float4 pos : SV_Position) {
+    int3 texel = int3(pos.xy, 0);
+    float own = 0.0;
+    [loop] for (int l = 0; l < 3 && own <= 0.0; ++l) {
+        own = layer_radius(far_data.SampleLevel(linear_clamp, pos.xy / layer_size, (float)l));
+    }
+    float4 result = 0.0;
+    if (own > 0.0) {
+        // 円盤の中に色が全く無ければ集めない (何もない所は多い)
+        float level = log2(max(own, 1.0));
+        float any_color = 0.0;
+        [loop] for (int k = 0; k < 9; ++k) {
+            float2 o = float2((float)(k % 3) - 1.0, (float)(k / 3) - 1.0) * own;
+            any_color += far_color.SampleLevel(linear_clamp, mirror(pos.xy + o) / layer_size, level).a;
+        }
+        if (any_color > 0.0) {
+            Gathered g = gather(far_color, far_data, pos.xy, own, own, false);
+            float fc = min(g.front_cover, 1.0);
+            if (g.own_cover > EPSILON) {
+                result = g.front * (fc / max(g.front_cover, EPSILON)) + g.own * ((1.0 - fc) / g.own_cover);
+            } else if (g.front_cover > EPSILON) {
+                result = g.front / g.front_cover;
+            }
+        }
+    }
+    result = light_alpha(result);
+    float far_share = far_data.Load(texel).x;
+    float near_share = near_data.Load(texel).x;
+    // 隠れた所を埋める絵: 奥にある物の方がありそうなので、ピントの合った所は軽く数える
+    float focus_share = max(1.0 - far_share - near_share, 0.0);
+    Far o;
+    o.blur = result;
+    o.rest = focus_tex.Load(texel) * FOCUS_FILL + result * far_share;
+    o.rest_weight = float2(focus_share * FOCUS_FILL + far_share, 1.0 - near_share);
+    return o;
+}
+
+// ---- 手前のぼけ ----
+float psdoftile(float4 pos : SV_Position) : SV_Target {
+    int2 base = int2(pos.xy) * TILE;
+    float m = 0.0;
+    [loop] for (int j = 0; j < TILE; ++j) {
+        [loop] for (int i = 0; i < TILE; ++i) {
+            m = max(m, layer_radius(near_data.Load(int3(base + int2(i, j), 0))));
+        }
+    }
+    return m;
+}
+
+float psdofspread(float4 pos : SV_Position) : SV_Target {
     int2 p = int2(pos.xy);
-    int2 last = int2(small_size) - 1;
-    float4 s = float4(0.0, 0.0, 0.0, 0.0);
-    [unroll] for (int j = -1; j <= 1; ++j) {
-        [unroll] for (int i = -1; i <= 1; ++i) {
-            float w = (float)((2 - abs(i)) * (2 - abs(j))) / 16.0;
-            s += tex0.Load(int3(clamp(p + int2(i, j), int2(0, 0), last), 0)) * w;
-        }
+    float m = 0.0;
+    [loop] for (int d = -span; d <= span; ++d) {
+        float r = tile_tex.Load(int3(p + int2(dir) * d, 0));  // 外は 0
+        if (r > 0.0 && r + 1.0 >= (float)((abs(d) - 1) * TILE)) m = max(m, r);
     }
-    return s;
+    return m;
 }
 
-// t0 = 元の画像のコピー、t2 = ぼかした画像 (縮小)、t3 = 広げた半径 (縮小)
+struct Near {
+    float4 color : SV_Target0;
+    float cover : SV_Target1;
+};
+
+Near psdofnear(float4 pos : SV_Position) {
+    int2 p = int2(pos.xy);
+    Near o = (Near)0;
+    float reach = tile_tex.Load(int3(p / TILE, 0));
+    if (reach <= 0.0) return o;
+    Gathered g = gather(near_color, near_data, pos.xy, reach, layer_radius(near_data.Load(int3(p, 0))), true);
+    float fs = 1.0 / max(g.front_cover, 1.0), os = 1.0 / max(g.own_cover, 1.0);
+    float open = 1.0 - g.front_cover * fs;
+    o.color = light_alpha(g.front * fs + g.own * (os * open));
+    o.cover = g.front_cover * fs + g.own_cover * os * open;
+    return o;
+}
+
+// ---- 重ねる ----
 float4 psdofapply(float4 pos : SV_Position) : SV_Target {
     int2 p = int2(pos.xy);
-    float4 sharp = tex0.Load(int3(p, 0));
-    float d = load_depth(p);
-    float r_eff;
-    if (d < 1.0 || backdrop != 0u) {
-        r_eff = coc_of(view_z(d)) * px_scale / (float)factor;
-    } else {
-        r_eff = tex3.Load(int3(p / (int)factor, 0)).x;
+    float4 base = load_image(p);
+    float r = radius_of(load_depth(p));
+    float t = blur_weight(abs(r));
+    float2 uv = pos.xy / (layer_size * (float)factor);
+    if (t > 0.0 && r > 0.0) {
+        base = lerp(base, far_blur.SampleLevel(linear_clamp, uv, 0), t);
+    } else if (t > 0.0) {
+        // 手前のぼけた物の裏: 細かい段から順に、見つかった分だけ重ねる
+        float4 fill = 0.0;
+        float have = 0.0;
+        [loop] for (int l = 0; l < MIPS && have < 0.99; ++l) {
+            float2 w = rest_weight.SampleLevel(linear_clamp, uv, (float)l);
+            if (w.x <= EPSILON) continue;
+            float add = w.y * (1.0 - have);
+            fill += rest_color.SampleLevel(linear_clamp, uv, (float)l) * (add / w.x);
+            have += add;
+        }
+        if (have > EPSILON) fill /= have;
+        base = lerp(base, fill, t);
     }
-    float s = smoothstep(0.0, 1.0, saturate(r_eff - 0.5));
-    if (s <= 0.0) return sharp;
-    float2 uv = ((float2)p + 0.5) / (small_size * (float)factor);
-    float4 b = tex2.SampleLevel(linear_clamp, uv, 0);
-    return lerp(sharp, b, s);
+    float4 o = near_blur.SampleLevel(linear_clamp, uv, 0) + base * (1.0 - near_cover.SampleLevel(linear_clamp, uv, 0));
+    return float4(o.rgb, min(o.a, 1.0));
 }

@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iterator>
+#include <initializer_list>
 #include <memory>
 #include <future>
 #include <mutex>
@@ -401,8 +402,8 @@ bool compile(const char* src, size_t len, const char* entry, const char* target,
 // 起動時に warm_up_shaders() で裏のスレッドで作り始め、最初の描画で待つ時間を減らす
 struct ShaderBlobs {
     ComPtr<ID3DBlob> vs, ps, post_vs, post_ps, bloom_vs, bloom_pre, bloom_down, bloom_up, glint_bright, glint_rowmax,
-        glint_select, glint_streak, ao_ps[2], ao_blur[2], ao_apply, dof_color, dof_coc[2], dof_dilate,
-        dof_gather, dof_tent, dof_apply[2], shadow_vs, background_vs, background_ps;
+        glint_select, glint_streak, ao_ps[2], ao_blur[2], ao_apply, dof_split[2], dof_far, dof_tile,
+        dof_spread, dof_near, dof_apply[2], shadow_vs, background_vs, background_ps;
     std::wstring error;
     double compile_ms = 0.0;
 };
@@ -435,12 +436,12 @@ void compile_all(ShaderBlobs& b) {
         !compile(ao, sizeof(shaders::k_ao) - 1, "psaoblur", "ps_5_0", b.ao_blur[0], b.error) ||
         !compile(ao, sizeof(shaders::k_ao) - 1, "psaoblur", "ps_5_0", b.ao_blur[1], b.error, ao_msaa) ||
         !compile(ao, sizeof(shaders::k_ao) - 1, "psaoapply", "ps_5_0", b.ao_apply, b.error) ||
-        !compile(dof, dof_len, "psdofcolor", "ps_5_0", b.dof_color, b.error) ||
-        !compile(dof, dof_len, "psdofcoc", "ps_5_0", b.dof_coc[0], b.error) ||
-        !compile(dof, dof_len, "psdofcoc", "ps_5_0", b.dof_coc[1], b.error, dof_msaa) ||
-        !compile(dof, dof_len, "psdofdilate", "ps_5_0", b.dof_dilate, b.error) ||
-        !compile(dof, dof_len, "psdofgather", "ps_5_0", b.dof_gather, b.error) ||
-        !compile(dof, dof_len, "psdoftent", "ps_5_0", b.dof_tent, b.error) ||
+        !compile(dof, dof_len, "psdofsplit", "ps_5_0", b.dof_split[0], b.error) ||
+        !compile(dof, dof_len, "psdofsplit", "ps_5_0", b.dof_split[1], b.error, dof_msaa) ||
+        !compile(dof, dof_len, "psdoffar", "ps_5_0", b.dof_far, b.error) ||
+        !compile(dof, dof_len, "psdoftile", "ps_5_0", b.dof_tile, b.error) ||
+        !compile(dof, dof_len, "psdofspread", "ps_5_0", b.dof_spread, b.error) ||
+        !compile(dof, dof_len, "psdofnear", "ps_5_0", b.dof_near, b.error) ||
         !compile(dof, dof_len, "psdofapply", "ps_5_0", b.dof_apply[0], b.error) ||
         !compile(dof, dof_len, "psdofapply", "ps_5_0", b.dof_apply[1], b.error, dof_msaa) ||
         !compile(shaders::k_background, sizeof(shaders::k_background) - 1, "vsmain", "vs_5_0", b.background_vs, b.error) ||
@@ -932,12 +933,12 @@ bool Renderer::ensure_device(ID3D11Device* device, RenderReport& report) {
         make_ps(b.ao_blur[i].Get(), ao_blur_ps_[i]);
     }
     make_ps(b.ao_apply.Get(), ao_apply_ps_);
-    make_ps(b.dof_color.Get(), dof_color_ps_);
-    make_ps(b.dof_dilate.Get(), dof_dilate_ps_);
-    make_ps(b.dof_gather.Get(), dof_gather_ps_);
-    make_ps(b.dof_tent.Get(), dof_tent_ps_);
+    make_ps(b.dof_far.Get(), dof_far_ps_);
+    make_ps(b.dof_tile.Get(), dof_tile_ps_);
+    make_ps(b.dof_spread.Get(), dof_spread_ps_);
+    make_ps(b.dof_near.Get(), dof_near_ps_);
     for (int i = 0; i < 2; ++i) {
-        make_ps(b.dof_coc[i].Get(), dof_coc_ps_[i]);
+        make_ps(b.dof_split[i].Get(), dof_split_ps_[i]);
         make_ps(b.dof_apply[i].Get(), dof_apply_ps_[i]);
     }
     make_ps(b.background_ps.Get(), background_ps_);
@@ -1722,7 +1723,7 @@ ID3D11ShaderResourceView* Renderer::run_bloom(ID3D11DeviceContext* ctx, const Fr
 }
 
 static_assert(sizeof(Renderer::AoConstants) == 32, "ao.hlsl の cbuffer Ao と合わせる");
-static_assert(sizeof(Renderer::DofConstants) == 64, "dof.hlsl の cbuffer Dof と合わせる");
+static_assert(sizeof(Renderer::DofConstants) == 80, "dof.hlsl の cbuffer Dof と合わせる");
 static_assert(sizeof(Renderer::BackgroundConstants) == 160, "background.hlsl の cbuffer Background と合わせる");
 
 // 環境を背景に描けるなら、描くための値を c に入れる
@@ -1826,21 +1827,44 @@ void Renderer::draw_background(ID3D11DeviceContext* ctx, const BackgroundConstan
     ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);  // この後の後処理・書き出しは上書き
 }
 
-bool Renderer::ensure_dof(UINT small_w, UINT small_h, RenderReport& report) {
-    constexpr std::size_t kCount = 6;
-    if (dof_.size() == kCount && dof_[0].width == small_w && dof_[0].height == small_h && dof_sharp_.width == width_ &&
-        dof_sharp_.height == height_) {
+// 被写界深度のテクスチャ (dof_ の並び)。層は段々に縮めた絵 (ミップ) を持つ
+enum DofTexture : std::size_t {
+    kDofFarColor,
+    kDofFarData,
+    kDofNearColor,
+    kDofNearData,
+    kDofFocus,
+    kDofFarBlur,
+    kDofRest,
+    kDofRestWeight,
+    kDofTile1,
+    kDofTile2,
+    kDofNearBlur,
+    kDofNearCover,
+    kDofTextures
+};
+
+bool Renderer::ensure_dof(UINT layer_w, UINT layer_h, UINT tile_w, UINT tile_h, RenderReport& report) {
+    if (dof_.size() == kDofTextures && dof_[0].width == layer_w && dof_[0].height == layer_h && dof_[kDofTile1].width == tile_w &&
+        dof_[kDofTile1].height == tile_h && dof_sharp_.width == width_ && dof_sharp_.height == height_) {
         return true;
     }
     dof_.clear();
     dof_sharp_ = BloomLevel{};
-    // 0 色・1 ぼけの半径と奥行き・2 広げ (横)・3 広げ (縦)・4 集めた色・5 テント。奥行きは 32 ビットで持つ
-    const DXGI_FORMAT formats[kCount] = {kColorFormat, DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32_FLOAT,
-                                         DXGI_FORMAT_R32G32_FLOAT, kColorFormat, kColorFormat};
+    struct Format {
+        DXGI_FORMAT format;
+        bool mips;
+    };
+    static constexpr DXGI_FORMAT kData = DXGI_FORMAT_R16G16_FLOAT, kOne = DXGI_FORMAT_R16_FLOAT;
+    static constexpr Format kFormats[kDofTextures] = {
+        {kColorFormat, true}, {kData, true}, {kColorFormat, true}, {kData, true}, {kColorFormat, false}, {kColorFormat, false},
+        {kColorFormat, true}, {kData, true}, {kOne, false},        {kOne, false}, {kColorFormat, false}, {kOne, false}};
     HRESULT hr = S_OK;
-    for (std::size_t i = 0; i < kCount && SUCCEEDED(hr); ++i) {
+    for (std::size_t i = 0; i < kDofTextures && SUCCEEDED(hr); ++i) {
+        const bool tile = i == kDofTile1 || i == kDofTile2;
         BloomLevel lv;
-        hr = create_level(small_w, small_h, formats[i], lv);
+        hr = create_level(tile ? tile_w : layer_w, tile ? tile_h : layer_h, kFormats[i].format, lv,
+                          kFormats[i].mips ? static_cast<UINT>(kDofMips) : 1u);
         dof_.push_back(std::move(lv));
     }
     if (SUCCEEDED(hr)) hr = create_level(width_, height_, kColorFormat, dof_sharp_);
@@ -1859,25 +1883,27 @@ void Renderer::run_dof(ID3D11DeviceContext* ctx, const FrameParams& params, Rend
     const DofParams& dp = params.dof;
     if (!(dp.blur > 0.0f) || !depth_srv_) return;
     const int factor = dof_downsample_factor(ssaa_);
-    const UINT sw = static_cast<UINT>(dof_small_size(static_cast<int>(width_), factor));
-    const UINT sh = static_cast<UINT>(dof_small_size(static_cast<int>(height_), factor));
-    if (!ensure_dof(sw, sh, report)) return;
+    const int sw = dof_small_size(static_cast<int>(width_), factor), sh = dof_small_size(static_cast<int>(height_), factor);
+    const UINT lw = static_cast<UINT>(dof_layer_size(sw)), lh = static_cast<UINT>(dof_layer_size(sh));
+    const UINT tw = static_cast<UINT>((sw + kDofTile - 1) / kDofTile), th = static_cast<UINT>((sh + kDofTile - 1) / kDofTile);
+    if (!ensure_dof(lw, lh, tw, th, report)) return;
     const int ms = msaa_ > 1 ? 1 : 0;
-    const float px_scale = static_cast<float>(ssaa_);
     DofConstants c{};
     c.full_size[0] = static_cast<float>(width_);
     c.full_size[1] = static_cast<float>(height_);
-    c.small_size[0] = static_cast<float>(sw);
-    c.small_size[1] = static_cast<float>(sh);
+    c.small_size[0] = c.full_size[0] / static_cast<float>(factor);
+    c.small_size[1] = c.full_size[1] / static_cast<float>(factor);
+    c.layer_size[0] = static_cast<float>(lw);
+    c.layer_size[1] = static_cast<float>(lh);
     c.near_z = params.proj_near;
     c.far_z = params.proj_far;
     c.focus_z = params.dof_focus_z;
     c.blur = std::clamp(dp.blur, 0.0f, kDofMaxBlur);
     c.focus_range = dp.focus_range;
     c.falloff = dp.falloff;
-    c.px_scale = px_scale;
+    c.to_small = static_cast<float>(ssaa_) / static_cast<float>(factor);
     c.factor = static_cast<std::uint32_t>(factor);
-    c.reach = static_cast<std::int32_t>(std::ceil(c.blur * px_scale / static_cast<float>(factor)));
+    c.span = static_cast<std::int32_t>(std::ceil((c.blur * c.to_small + 1.0f) / static_cast<float>(kDofTile))) + 1;
     BackgroundConstants unused;
     c.backdrop = background_constants(params, unused) ? 1u : 0u;
     auto upload = [&](float dx, float dy) {
@@ -1897,48 +1923,67 @@ void Renderer::run_dof(ID3D11DeviceContext* ctx, const FrameParams& params, Rend
     begin_glow_passes(ctx);
     ID3D11Buffer* cb = dof_cb_.Get();
     ctx->PSSetConstantBuffers(0, 1, &cb);
-    auto pass = [&](ID3D11PixelShader* ps, ID3D11RenderTargetView* rtv, UINT w, UINT h, ID3D11ShaderResourceView* t0,
-                    ID3D11ShaderResourceView* t2, ID3D11ShaderResourceView* t3) {
-        ID3D11ShaderResourceView* none[4] = {nullptr, nullptr, nullptr, nullptr};
-        ctx->PSSetShaderResources(0, 4, none);
-        ctx->OMSetRenderTargets(1, &rtv, nullptr);
+    // 読む絵 (dof.hlsl の t0〜t12) と書く絵を付けて 1 回描く。使わない所は空にする (書く絵を同時に読まないように)
+    constexpr UINT kSlots = 13;
+    struct Input {
+        UINT slot;
+        ID3D11ShaderResourceView* srv;
+    };
+    const auto srv = [&](DofTexture t) { return dof_[t].srv.Get(); };
+    const auto rtv = [&](DofTexture t) { return dof_[t].rtv.Get(); };
+    auto pass = [&](ID3D11PixelShader* ps, std::initializer_list<ID3D11RenderTargetView*> targets, UINT w, UINT h,
+                    std::initializer_list<Input> inputs) {
+        ID3D11ShaderResourceView* srvs[kSlots] = {};
+        ctx->PSSetShaderResources(0, kSlots, srvs);
+        ctx->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.begin(), nullptr);
         ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
         const D3D11_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h), 0.0f, 1.0f};
         ctx->RSSetViewports(1, &vp);
-        ID3D11ShaderResourceView* srvs[4] = {t0, depth_srv_.Get(), t2, t3};
-        ctx->PSSetShaderResources(0, 4, srvs);
+        for (const Input& in : inputs) srvs[in.slot] = in.srv;
+        ctx->PSSetShaderResources(0, kSlots, srvs);
         ctx->PSSetShader(ps, nullptr, 0);
         ctx->Draw(3, 0);
     };
-    pass(dof_color_ps_.Get(), dof_[0].rtv.Get(), sw, sh, dof_sharp_.srv.Get(), nullptr, nullptr);
-    pass(dof_coc_ps_[ms].Get(), dof_[1].rtv.Get(), sw, sh, nullptr, nullptr, nullptr);
-    pass(dof_dilate_ps_.Get(), dof_[2].rtv.Get(), sw, sh, dof_[1].srv.Get(), nullptr, nullptr);
+    const auto make_mips = [&](std::initializer_list<DofTexture> textures) {
+        ID3D11RenderTargetView* none[5] = {};
+        ctx->OMSetRenderTargets(5, none, nullptr);
+        for (const DofTexture t : textures) ctx->GenerateMips(srv(t));
+    };
+    pass(dof_split_ps_[ms].Get(), {rtv(kDofFarColor), rtv(kDofFarData), rtv(kDofNearColor), rtv(kDofNearData), rtv(kDofFocus)}, lw, lh,
+         {{0, dof_sharp_.srv.Get()}, {1, depth_srv_.Get()}});
+    make_mips({kDofFarColor, kDofFarData, kDofNearColor, kDofNearData});
+    pass(dof_far_ps_.Get(), {rtv(kDofFarBlur), rtv(kDofRest), rtv(kDofRestWeight)}, lw, lh,
+         {{2, srv(kDofFarColor)}, {3, srv(kDofFarData)}, {5, srv(kDofNearData)}, {6, srv(kDofFocus)}});
+    make_mips({kDofRest, kDofRestWeight});
+    pass(dof_tile_ps_.Get(), {rtv(kDofTile1)}, tw, th, {{5, srv(kDofNearData)}});
+    pass(dof_spread_ps_.Get(), {rtv(kDofTile2)}, tw, th, {{10, srv(kDofTile1)}});
     if (upload(0.0f, 1.0f)) {
-        pass(dof_dilate_ps_.Get(), dof_[3].rtv.Get(), sw, sh, dof_[2].srv.Get(), nullptr, nullptr);
-        pass(dof_gather_ps_.Get(), dof_[4].rtv.Get(), sw, sh, dof_[0].srv.Get(), dof_[1].srv.Get(), dof_[3].srv.Get());
-        pass(dof_tent_ps_.Get(), dof_[5].rtv.Get(), sw, sh, dof_[4].srv.Get(), nullptr, nullptr);
-        pass(dof_apply_ps_[ms].Get(), resolved_rtv_.Get(), width_, height_, dof_sharp_.srv.Get(), dof_[5].srv.Get(),
-             dof_[3].srv.Get());
+        pass(dof_spread_ps_.Get(), {rtv(kDofTile1)}, tw, th, {{10, srv(kDofTile2)}});
+        pass(dof_near_ps_.Get(), {rtv(kDofNearBlur), rtv(kDofNearCover)}, lw, lh,
+             {{4, srv(kDofNearColor)}, {5, srv(kDofNearData)}, {10, srv(kDofTile1)}});
+        pass(dof_apply_ps_[ms].Get(), {resolved_rtv_.Get()}, width_, height_,
+             {{0, dof_sharp_.srv.Get()}, {1, depth_srv_.Get()}, {7, srv(kDofFarBlur)}, {8, srv(kDofRest)}, {9, srv(kDofRestWeight)},
+              {11, srv(kDofNearBlur)}, {12, srv(kDofNearCover)}});
     }
-    ID3D11ShaderResourceView* none[4] = {nullptr, nullptr, nullptr, nullptr};
-    ctx->PSSetShaderResources(0, 4, none);
+    ID3D11ShaderResourceView* none[kSlots] = {};
+    ctx->PSSetShaderResources(0, kSlots, none);
     end_glow_passes(ctx);
 }
 
-// 描き込み・読み取りできる 1 枚のテクスチャ (縮小・ぼかしなどの作業用)
-HRESULT Renderer::create_level(UINT w, UINT h, DXGI_FORMAT format, BloomLevel& lv) {
+HRESULT Renderer::create_level(UINT w, UINT h, DXGI_FORMAT format, BloomLevel& lv, UINT mips) {
     lv = BloomLevel{};
     lv.width = w;
     lv.height = h;
     D3D11_TEXTURE2D_DESC td{};
     td.Width = w;
     td.Height = h;
-    td.MipLevels = 1;
+    td.MipLevels = mips;
     td.ArraySize = 1;
     td.Format = format;
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    td.MiscFlags = mips > 1 ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0;
     HRESULT hr = device_->CreateTexture2D(&td, nullptr, &lv.tex);
     if (SUCCEEDED(hr)) hr = device_->CreateRenderTargetView(lv.tex.Get(), nullptr, &lv.rtv);
     if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(lv.tex.Get(), nullptr, &lv.srv);
