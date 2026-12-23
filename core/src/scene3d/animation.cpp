@@ -165,6 +165,9 @@ PropertyRef material_property(Material& m, std::string_view name) {
     if (name == "dispersion") return scalar_ref(m.dispersion);
     if (name == "thickness") return scalar_ref(m.thickness);
     if (name == "see_through") return scalar_ref(m.see_through);
+    if (name == "iridescence") return scalar_ref(m.iridescence);
+    if (name == "film_thickness") return scalar_ref(m.film_thickness);
+    if (name == "alpha_cutoff") return scalar_ref(m.alpha_cutoff);
     if (name == "emission_strength") return scalar_ref(m.emission_strength);
     if (name == "emission_edge") return scalar_ref(m.emission_edge);
     if (name == "normal_scale") return scalar_ref(m.normal_scale);
@@ -286,7 +289,8 @@ std::vector<std::string> list_properties(const Scene& scene) {
                     "glint.threshold", "glint.angle", "glint.length", "glint.spacing", "ao.strength", "ao.radius"});
     for (const Material& m : scene.materials) {
         add(m.id, {"base_color", "emission", "metallic", "roughness", "opacity", "specular", "ior", "transmission", "refraction",
-                   "dispersion", "thickness", "see_through", "emission_strength", "emission_edge", "normal_scale", "occlusion"});
+                   "dispersion", "thickness", "see_through", "emission_strength", "emission_edge", "normal_scale", "occlusion",
+                   "iridescence", "film_thickness", "alpha_cutoff"});
         for (std::size_t i = 0; i < m.textures.size(); ++i) {
             if (m.textures[i].file.empty()) continue;
             const auto kind = static_cast<TextureKind>(i);

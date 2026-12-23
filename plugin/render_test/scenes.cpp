@@ -1689,6 +1689,148 @@ TestScene model_two_sided(const std::string& assets_dir) {
     return make("model_two_sided", "モデルの両面: 開いた箱 (両面・片面・金・半透明)、閉じた形 (半透明・ガラス・質感 40 個)", frame_of(s, 0.0, nullptr));
 }
 
+// 39. 質感の総点検 (M1-10): 形の種類 (列) × 質感の種類 (行)。形 = 文字 (縁取り付き)・図形 (ねじり)・押し出し (縁取り付き)・パス・
+//     回転体 (開いた線)・スイープ・OBJ・SVG・くり抜き (球で箱を引く。壁は同じ質感)。
+//     質感 = 画像 (基本色・法線)・半透明・画像の切り抜き (両面)・厚みのあるガラス・虹色とフレネルの発光。後ろの壁に影が落ちる
+TestScene materials_all(const std::string& assets_dir) {
+    Scene s = make_default_stage(base_settings());
+    enum Kind { Textured, Blend, Cutout, Glass, Film, Kinds };
+    std::array<std::string, Kinds> ids;
+    for (int k = 0; k < Kinds; ++k) {
+        Material m;
+        m.name = std::to_string(k);
+        m.metallic = 0.0f;
+        m.roughness = 0.3f;
+        switch (k) {
+            case Textured:
+                m.texture(TextureKind::BaseColor).file.path = "tex_color.png";
+                m.texture(TextureKind::Normal).file.path = "tex_normal.png";
+                break;
+            case Blend:
+                m.base_color = {0.9f, 0.15f, 0.1f};
+                m.opacity = 0.45f;
+                m.alpha_mode = AlphaMode::Blend;
+                break;
+            case Cutout:
+                m.base_color = {0.2f, 0.75f, 0.3f};
+                m.alpha_mode = AlphaMode::Mask;
+                m.double_sided = true;
+                m.projection = UvProjection::Box;
+                m.texture(TextureKind::BaseColor).file.path = "tex_cutout.png";
+                break;
+            case Glass:
+                apply_preset_values(m, MaterialPreset::Glass);
+                m.base_color = {0.3f, 0.7f, 0.95f};
+                break;
+            default:
+                m.base_color = {0.05f, 0.05f, 0.05f};
+                m.metallic = 1.0f;
+                m.iridescence = 1.0f;
+                m.film_thickness = 450.0f;
+                m.emission = {0.9f, 0.35f, 0.05f};
+                m.emission_edge = 1.0f;
+                break;
+        }
+        ids[static_cast<std::size_t>(k)] = add_material(s, std::move(m));
+    }
+    for (int k = 0; k < Kinds; ++k) {
+        const std::string& mat = ids[static_cast<std::size_t>(k)];
+        const float y = -270.0f + 135.0f * static_cast<float>(k);
+        int column = 0;
+        const auto place = [&](Object& o) {
+            o.transform.position = {-545.0f + 136.0f * static_cast<float>(column++), y, 0.0f};
+            o.transform.rotation = {-20.0f, 25.0f, 0.0f};
+        };
+        const auto paint = [&](Object& o) {
+            for (const int slot : material_slots_of(o)) assign_slot_material(s, o, slot, mat);
+        };
+        {
+            Object t;
+            t.id = make_unique_id(s, "o");
+            t.name = "文字";
+            t.type = ObjectType::Text;
+            t.text.string = "R";
+            t.text.font = "Arial";
+            t.text.size = 105.0f;
+            t.text.depth = 30.0f;
+            t.bevel.width = t.bevel.depth = 4.0f;
+            t.borders.push_back({});
+            t.borders.back().width = 6.0f;
+            t.borders.back().material = mat;
+            t.materials = {mat, mat, mat, mat};
+            place(t);
+            s.objects.push_back(std::move(t));
+        }
+        {
+            Object& o = object(s, add_shape(s, BasicShapeKind::Box));
+            o.shape.size = {60.0f, 95.0f, 60.0f};
+            Deformer d = make_deformer(DeformType::Twist);
+            d.id = "d1";
+            d.axis = DeformAxis::Y;
+            d.amount = 70.0f;
+            o.deforms.push_back(d);
+            place(o);
+            paint(o);
+        }
+        {
+            Object& o = object(s, add_extrude(s, ProfileKind::Star));
+            o.extrude.size = {100.0f, 100.0f, 30.0f};
+            o.borders.push_back({});
+            o.borders.back().width = 6.0f;
+            place(o);
+            paint(o);
+        }
+        {
+            Object& o = object(s, add_extrude(s, ProfileKind::Path));
+            o.transform.scale = {0.42f, 0.42f, 0.8f};
+            place(o);
+            paint(o);
+        }
+        {
+            Object& o = object(s, add_revolve(s));
+            o.transform.scale = {0.32f, 0.32f, 0.32f};
+            place(o);
+            paint(o);
+        }
+        {
+            Object& o = object(s, add_sweep(s));
+            o.transform.scale = {0.24f, 0.24f, 0.6f};
+            place(o);
+            paint(o);
+        }
+        for (const char* file : {"textured.obj", "star.svg"}) {
+            Object& o = model(s, assets_dir, file, {});
+            o.model.size = 115.0f;
+            place(o);
+            paint(o);
+        }
+        {
+            const std::string gid = add_boolean_group(s);
+            place(object(s, gid));
+            for (const bool hole : {false, true}) {
+                Object& o = object(s, add_shape(s, hole ? BasicShapeKind::Sphere : BasicShapeKind::Box));
+                const float size = hole ? 105.0f : 85.0f;
+                o.shape.size = {size, size, size};
+                o.parent = gid;
+                paint(o);
+            }
+        }
+    }
+    Object& wall = shape(s, BasicShapeKind::Plane, {0.0f, 0.0f, 130.0f}, MaterialPreset::WhitePlastic);
+    wall.shape.size = {1700.0f, 1000.0f, 0.0f};
+    Material matte;  // 半透明・ガラスが見分けられる、灰色のつや消し
+    matte.base_color = {0.16f, 0.17f, 0.2f};
+    matte.metallic = 0.0f;
+    matte.roughness = 0.9f;
+    assign_slot_material(s, wall, 0, add_material(s, std::move(matte)));
+    light(s, LightType::Directional, {-250.0f, -350.0f, -700.0f}, {0.0f, 0.0f, 0.0f});
+    light(s, LightType::Ambient, {0.0f, -400.0f, 0.0f}, {}).light.intensity = 0.2f;
+    remove_unused_materials(s);
+    return make("materials_all",
+                "質感の総点検: 文字・図形 (ねじり)・押し出し・パス・回転体・スイープ・OBJ・SVG・くり抜き × 画像・半透明・切り抜き・ガラス・虹色",
+                frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -1731,6 +1873,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(model_mtl(assets_dir));
     v.push_back(model_khr(assets_dir));
     v.push_back(model_two_sided(assets_dir));
+    v.push_back(materials_all(assets_dir));
     return v;
 }
 
