@@ -222,6 +222,9 @@ struct FrameParams {
         float blur = 0.0f;
         float brightness = 1.0f;
         float opacity = 0.0f;
+        // 環境の画像 (探す順)。あれば environment の解像度ではなく、画像のままの細かさ (横 kBackdropWidth まで) で描く。
+        // 空か読めないときは environment を描く
+        std::vector<std::wstring> files;
     } background;
     // ライト (最大 kMaxSceneLights。3Dシーンで変更: 3Dtext のキーライト 1 つの代わり) と環境光 (リニア、拡散に足す)。
     // 空なら直接の光なし (環境だけ)。既定のキーライトは呼ぶ側 (scene3d::resolve_lights) で入れる
@@ -302,6 +305,7 @@ struct RenderReport {
     // 質感の画像 (M1-5)
     int textures = 0;                 // 使った画像の数 (スロットの数)
     TextureStats texture_stats;       // 今回読んだ・送った数と時間
+    UINT backdrop_width = 0;          // 背景に描いた画像の横 (px)。背景に出していない・用意してある環境なら 0
     // 読めなかった画像: FrameParams::textures の番号・スロット・理由
     struct TextureError {
         std::size_t set = 0;
@@ -567,6 +571,7 @@ private:
     float env_inv_average_ = 1.0f;  // 1 / EnvMips::average (コントラストの中心。M2-21)
     Microsoft::WRL::ComPtr<ID3D11Texture2D> env_mirror_tex_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> env_mirror_srv_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> backdrop_srv_;  // 背景に描く画像 (texture_cache_ のもの。無ければ env_mirror を描く)
     Microsoft::WRL::ComPtr<ID3D11Texture2D> env_tex_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> env_srv_;
 

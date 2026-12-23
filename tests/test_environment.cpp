@@ -208,6 +208,19 @@ TEST_CASE("1 画素が映す範囲をならして読む: 範囲が 0 か、粗�
     }
 }
 
+TEST_CASE("鏡の縮小版: 太陽の強さが広い範囲を真っ白にしない") {
+    EnvImage img = make_preset_environment(EnvPreset::Dark, 64);
+    const EnvMips plain = prefilter_environment(img, 3, 8);
+    img.texels[64 * 10 + 20] = {140000.0f, 70000.0f, 0.0f};
+    const EnvMips env = prefilter_environment(img, 3, 8);
+    CHECK(env.levels[0].at(20, 10).x == 140000.0f);  // 元の大きさはそのまま
+    const Vec3 half = env.mirror_mips[0].at(10, 5);
+    CHECK(half.x == doctest::Approx(250.0f).epsilon(0.05));  // 4 画素の平均 (1000 で抑えてから)
+    CHECK(half.y / half.x == doctest::Approx(0.5f).epsilon(0.05));  // 色合いはそのまま
+    // 太陽の無い所は変わらない
+    for (int x = 12; x < 32; ++x) CHECK(length(env.mirror_mips[0].at(x, 5) - plain.mirror_mips[0].at(x, 5)) == 0.0f);
+}
+
 TEST_CASE("小さな鏡の球のちらつき: 1 画素が映す範囲をならすと、細かく描いて縮めた絵に近づく") {
     const EnvMips env = prefilter_environment(make_studio_environment(512), 6, 16);
     const auto reflected = [](float x, float y, float radius) {  // 手前 (-z) から見た球の映り込みの向き

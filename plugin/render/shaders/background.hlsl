@@ -2,15 +2,16 @@
 //
 // 全画面三角形 1 枚 (頂点バッファなし、Draw(3))。描いてある物の下に敷く (混ぜ方は d3d_renderer.cpp の blend_under_)。
 // 画素の向き = center + right * x + down * y (x・y は画面の -1〜1)。CPU で作り、環境の回転・傾きも掛けてある (core の view_rays)。
-// ぼかしは粗さと同じ段で読む (core の EnvMips::sample と同じ段)。景色の画像は画面より粗いので、拡大になる所は
-// 双 3 次 (B スプライン) で読む (線形だけだと四角い模様が見える)。
-// env_uv・env_uv_gradient・adjust_env は scene.hlsl と同じもの。変えるときは両方をそろえる
+// くっきり (level 0): 画像のままの細かさ (backdrop) で読む。画面より粗くて拡大になる所は、双 3 次 (Catmull-Rom) で
+// 輪郭を保って読む (線形だけだと四角い模様が見え、B スプラインだと余計にぼける)。
+// ぼかし: 1 段目までは backdrop の縮小版を、そこから先は粗さと同じ段 (core の EnvMips::sample と同じ) を B スプラインで読む。
+// env_uv・env_uv_gradient・adjust_env・fit_light は scene.hlsl と同じもの。変えるときは両方をそろえる
 static const float PI = 3.14159265358979;
 
 Texture2D<float4> env_map : register(t0);     // ミップ i = 粗さ (i + 1) / max_level
-Texture2D<float4> env_mirror : register(t1);  // 粗さ 0 (縮小版つき)
+Texture2D<float4> backdrop : register(t1);    // ぼかす前の景色 (縮小版つき)。環境の画像か、無ければ環境の粗さ 0
 SamplerState env_sampler : register(s0);
-SamplerState mirror_sampler : register(s1);
+SamplerState backdrop_sampler : register(s1);
 
 cbuffer Background : register(b0) {
     float3 center; float level;    // level: ぼかしの段 (0 = くっきり 〜 max_level)
@@ -48,6 +49,43 @@ float3 adjust_env(float3 c) {
     return c;
 }
 
+static const float LIGHT_MAX = 8192.0;
+float3 fit_light(float3 c) {
+    c = min(max(c, 0.0), 1e30);
+    return c * (LIGHT_MAX / max(max(c.r, max(c.g, c.b)), LIGHT_MAX));
+}
+
+float peak(float3 c) { return max(c.r, max(c.g, c.b)); }
+
+// 双 3 次 Catmull-Rom (16 画素)。桁外れに明るい太陽に引きずられないよう、画面に出る明るさ (k 倍) を 0〜1 に縮めてから混ぜ、
+// 輪郭に黒や白の縁が付かないよう、まわりの 4 画素の範囲に収める
+float3 sharp_cubic(float2 uv, float k) {
+    float w, h;
+    backdrop.GetDimensions(w, h);
+    float2 p = uv * float2(w, h) - 0.5;
+    int2 base = int2(floor(p));
+    float2 f = p - floor(p);
+    float2 f2 = f * f, f3 = f2 * f;
+    float2 wt[4] = {f2 - 0.5 * (f3 + f), 1.5 * f3 - 2.5 * f2 + 1.0, 2.0 * f2 + 0.5 * f - 1.5 * f3, 0.5 * (f3 - f2)};
+    int iw = (int)w, ih = (int)h;
+    float3 sum = float3(0.0, 0.0, 0.0), lo = float3(1.0, 1.0, 1.0), hi = sum;
+    [loop] for (int j = 0; j < 4; ++j) {
+        int y = clamp(base.y + j - 1, 0, ih - 1);
+        [loop] for (int i = 0; i < 4; ++i) {
+            int x = (base.x + i - 1 + iw) % iw;
+            float3 t = max(backdrop.Load(int3(x, y, 0)).rgb, 0.0) * k;
+            t /= 1.0 + peak(t);
+            sum += t * (wt[i].x * wt[j].y);
+            if ((i == 1 || i == 2) && (j == 1 || j == 2)) {
+                lo = min(lo, t);
+                hi = max(hi, t);
+            }
+        }
+    }
+    sum = min(clamp(sum, lo, hi), 0.9999);
+    return sum / ((1.0 - peak(sum)) * k);
+}
+
 // 双 3 次 B スプライン (線形の 4 点で 16 画素)
 float3 bicubic(Texture2D<float4> t, float2 uv, uint mip) {
     float w, h, n;
@@ -77,23 +115,29 @@ float4 psbackground(float4 pos : SV_Position) : SV_Target {
     float3 rx = right * (2.0 / size.x), ry = down * (2.0 / size.y);
     float3 dx = (rx - d * dot(d, rx)) * inv, dy = (ry - d * dot(d, ry)) * inv;
     float2 uv = env_uv(d);
+    float w, h, mips;
+    backdrop.GetDimensions(0, w, h, mips);
+    float2 gx = env_uv_gradient(d, dx), gy = env_uv_gradient(d, dy);
+    float zoom = log2(max(max(max(abs(gx.x), abs(gy.x)) * w, max(abs(gx.y), abs(gy.y)) * h), 1e-6));  // 1 画素が画像の 2^zoom 画素
     float3 c = float3(0.0, 0.0, 0.0);
-    [branch] if (level < 1.0) {
-        float w, h;
-        env_mirror.GetDimensions(w, h);
-        float2 gx = env_uv_gradient(d, dx), gy = env_uv_gradient(d, dy);
-        float texels = max(max(abs(gx.x), abs(gy.x)) * w, max(abs(gx.y), abs(gy.y)) * h);  // 1 画素が景色の画像の何画素か
-        float magnify = saturate(-log2(max(texels, 1e-6)));  // 1 = 2 倍以上の拡大
-        c = env_mirror.SampleGrad(mirror_sampler, uv, gx, gy).rgb;
-        [branch] if (magnify > 0.0) c = lerp(c, bicubic(env_mirror, uv, 0u), magnify);
+    [branch] if (level < 0.125) {
+        c = backdrop.SampleGrad(backdrop_sampler, uv, gx, gy).rgb;
+        [branch] if (zoom < 0.0) c = lerp(c, sharp_cubic(uv, max(scale, 1e-3)), saturate(-3.0 * zoom));
     }
-    [branch] if (level > 0.0) {
+    [branch] if (level > 0.0 && level < 1.0) {
+        // 横 64 画素の縮小版まで少しずつ粗くする (そこで 1 段目のぼけとほぼ同じになる)
+        float lod = clamp(max(zoom, level * log2(w / 64.0)), 0.0, mips - 1.0);
+        uint lo = (uint)lod;
+        float3 r = lerp(bicubic(backdrop, uv, lo), bicubic(backdrop, uv, min(lo + 1u, (uint)mips - 1u)), lod - (float)lo);
+        c = lerp(c, r, saturate(level * 8.0));
+    }
+    [branch] if (level > 0.5) {
         float lv = max(level - 1.0, 0.0);
         uint lo = (uint)lv;
         float3 r = bicubic(env_map, uv, lo);
         float f = lv - (float)lo;
         [branch] if (f > 0.0) r = lerp(r, bicubic(env_map, uv, lo + 1u), f);
-        c = lerp(c, r, saturate(level));
+        c = lerp(c, r, saturate(level * 2.0 - 1.0));
     }
-    return float4(adjust_env(max(c, 0.0)) * scale * opacity, opacity);
+    return float4(fit_light(adjust_env(max(c, 0.0)) * scale) * opacity, opacity);
 }

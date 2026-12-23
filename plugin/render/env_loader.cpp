@@ -29,18 +29,8 @@ CacheEntry load(const FileStamp& stamp, int width) try {
     CacheEntry e;
     e.stamp = stamp;
     e.width = width;
-    ImageReadOptions options;
-    options.shrink_width = width;
-    ImageData data;
-    if (!read_image_file(stamp.path, options, data, e.error)) return e;
     EnvImage img;
-    if (auto* hdr = std::get_if<EnvImage>(&data)) {
-        e.hdr = true;
-        img = std::move(*hdr);
-    } else if (const auto* rgba = std::get_if<Rgba8Image>(&data)) {
-        img = environment_from_srgb8(rgba->pixels.data(), rgba->width, rgba->height, rgba->width * 4);
-        expand_ldr_highlights(img, kLdrHighlightGain);
-    }
+    if (!read_environment_image(stamp.path, width, img, e.hdr, e.error)) return e;
     e.env = environment_from_image(img, width);
     if (!e.env) e.error = L"画像が空です";
     return e;
@@ -54,6 +44,21 @@ CacheEntry load(const FileStamp& stamp, int width) try {
 }
 
 }  // namespace
+
+bool read_environment_image(const std::wstring& path, int shrink_width, EnvImage& out, bool& high_dynamic_range, std::wstring& error) {
+    ImageReadOptions options;
+    options.shrink_width = shrink_width;
+    ImageData data;
+    if (!read_image_file(path, options, data, error)) return false;
+    high_dynamic_range = std::holds_alternative<EnvImage>(data);
+    if (auto* hdr = std::get_if<EnvImage>(&data)) {
+        out = std::move(*hdr);
+    } else if (const auto* rgba = std::get_if<Rgba8Image>(&data)) {
+        out = environment_from_srgb8(rgba->pixels.data(), rgba->width, rgba->height, rgba->width * 4);
+        expand_ldr_highlights(out, kLdrHighlightGain);
+    }
+    return true;
+}
 
 EnvFileResult load_environment_file(const std::wstring& path, int width) {
     EnvFileResult r;

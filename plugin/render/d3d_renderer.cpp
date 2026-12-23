@@ -1507,9 +1507,10 @@ bool Renderer::ensure_environment(const EnvMips& env, RenderReport& report) {
             const EnvImage& lv = *images[i];
             data[i].resize(lv.texels.size() * 4);
             for (size_t k = 0; k < lv.texels.size(); ++k) {
-                data[i][k * 4 + 0] = float_to_half(lv.texels[k].x);
-                data[i][k * 4 + 1] = float_to_half(lv.texels[k].y);
-                data[i][k * 4 + 2] = float_to_half(lv.texels[k].z);
+                const Vec3 c = fit_half_range(lv.texels[k]);
+                data[i][k * 4 + 0] = float_to_half(c.x);
+                data[i][k * 4 + 1] = float_to_half(c.y);
+                data[i][k * 4 + 2] = float_to_half(c.z);
                 data[i][k * 4 + 3] = float_to_half(1.0f);
             }
             init[i].pSysMem = data[i].data();
@@ -1721,7 +1722,7 @@ void Renderer::draw_background(ID3D11DeviceContext* ctx, const BackgroundConstan
     ctx->DSSetShader(nullptr, nullptr, 0);
     ID3D11Buffer* cb = background_cb_.Get();
     ctx->PSSetConstantBuffers(0, 1, &cb);
-    ID3D11ShaderResourceView* srvs[2] = {env_srv_.Get(), env_mirror_srv_.Get()};
+    ID3D11ShaderResourceView* srvs[2] = {env_srv_.Get(), backdrop_srv_ ? backdrop_srv_.Get() : env_mirror_srv_.Get()};
     ctx->PSSetShaderResources(0, 2, srvs);
     ID3D11SamplerState* smp[2] = {env_sampler_.Get(), env_mirror_sampler_.Get()};
     ctx->PSSetSamplers(0, 2, smp);
@@ -2012,7 +2013,11 @@ bool Renderer::prepare_textures(const std::vector<ItemPlan>& plans, const FrameP
             for (const SegmentState& st : plan.states) use(st.textures);
         }
     }
-    if (sets.empty() && !texture_cache_) return true;
+    // 背景に描く景色 (M2-20)
+    backdrop_srv_.Reset();
+    BackgroundConstants unused;
+    const bool backdrop = !params.background.files.empty() && background_constants(params, unused);
+    if (sets.empty() && !backdrop && !texture_cache_) return true;
     if (!texture_cache_) texture_cache_ = TextureCache::for_device(device_.Get());
 
     std::vector<TextureRequest> requests;
@@ -2025,8 +2030,14 @@ bool Renderer::prepare_textures(const std::vector<ItemPlan>& plans, const FrameP
             where.emplace_back(set, k);
         }
     }
+    if (backdrop) requests.push_back({.paths = params.background.files, .backdrop = true});
     // 使う画像が無くても呼ぶ (使わなくなった画像を捨てるため)
     std::vector<TextureResult> results = texture_cache_->get(requests, report.texture_stats);
+    if (backdrop) {
+        backdrop_srv_ = std::move(results.back().srv);
+        if (backdrop_srv_) report.backdrop_width = results.back().width;
+        results.pop_back();
+    }
     for (std::size_t i = 0; i < results.size(); ++i) {
         const auto [set, k] = where[i];
         if (!results[i].srv) {

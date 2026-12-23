@@ -127,5 +127,5 @@ float4 psglintstreak(float4 pos : SV_Position) : SV_Target {
         float w = pow(max(streak_atten, 0.0), streak_step * i) * streak_gain;
         s += src.SampleLevel(border_zero, uv - d * i, 0) * w;
     }
-    return s;
+    return min(s, 65504.0);  // streak_gain は最後のパスだけなので、途中で足した結果が無限大になりうる
 }

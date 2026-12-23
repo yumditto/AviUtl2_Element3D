@@ -47,6 +47,51 @@ TEST_CASE("半精度: 代表値の往復と丸め") {
     CHECK(half_to_float(0x3555) == doctest::Approx(0.33325f).epsilon(1e-4));
 }
 
+TEST_CASE("半精度: 範囲を超える明るさは、色合いを保って収める") {
+    // 範囲の中はそのまま (今までの絵を変えない)
+    const Vec3 same = fit_half_range({0.25f, 65504.0f, 3.0f});
+    CHECK(same.x == 0.25f);
+    CHECK(same.y == 65504.0f);
+    CHECK(same.z == 3.0f);
+    // HDRI の太陽: 赤だけ・緑だけが無限大になって色が変わるのを防ぐ
+    const Vec3 sun = fit_half_range({140000.0f, 118000.0f, 60000.0f});
+    CHECK(sun.x == doctest::Approx(65504.0f));
+    CHECK(sun.y / sun.x == doctest::Approx(118.0f / 140.0f));
+    CHECK(sun.z / sun.x == doctest::Approx(60.0f / 140.0f));
+    // 数でない値・負の値・無限大
+    const float inf = std::numeric_limits<float>::infinity();
+    const Vec3 bad = fit_half_range({std::numeric_limits<float>::quiet_NaN(), -2.0f, inf});
+    CHECK(bad.x == 0.0f);
+    CHECK(bad.y == 0.0f);
+    CHECK(bad.z == doctest::Approx(65504.0f));
+    for (const Vec3 c : {Vec3{inf, inf, inf}, Vec3{1e30f, 1.0f, 0.0f}, Vec3{65520.0f, 65519.0f, 65505.0f}}) {
+        const Vec3 f = fit_half_range(c);
+        for (const float v : {f.x, f.y, f.z}) CHECK((float_to_half(v) & 0x7c00) != 0x7c00);  // 無限大・NaN にならない
+    }
+}
+
+TEST_CASE("RGB9E5: 往復の誤差と、範囲の外") {
+    CHECK(pack_rgb9e5({0.0f, 0.0f, 0.0f}) == 0u);
+    CHECK(pack_rgb9e5({1.0f, 1.0f, 1.0f}) == ((16u << 27) | (256u << 18) | (256u << 9) | 256u));  // 仕様の値
+    for (int i = -40; i <= 31; ++i) {
+        const float peak = std::exp2(static_cast<float>(i) * 0.5f) * 1.37f;
+        for (const Vec3 c : {Vec3{peak, peak * 0.4f, 0.0f}, Vec3{peak * 0.01f, peak, peak * 0.999f}}) {
+            const Vec3 r = unpack_rgb9e5(pack_rgb9e5(c));
+            const float step = std::max(peak, 6.2e-5f) / 256.0f;  // 一番明るい成分の 1/512 以内 (小さすぎる値は決まった刻み)
+            CHECK(std::abs(r.x - c.x) <= step * 0.51f);
+            CHECK(std::abs(r.y - c.y) <= step * 0.51f);
+            CHECK(std::abs(r.z - c.z) <= step * 0.51f);
+        }
+    }
+    // 丸めで桁が上がる値・上限を超える値・数でない値
+    CHECK(unpack_rgb9e5(pack_rgb9e5({1.9999f, 0.0f, 0.0f})).x == doctest::Approx(2.0f));
+    CHECK(unpack_rgb9e5(pack_rgb9e5({65408.0f, 0.0f, 0.0f})).x == 65408.0f);
+    const Vec3 sun = unpack_rgb9e5(pack_rgb9e5({140000.0f, 118000.0f, 60000.0f}));
+    CHECK(sun.x == doctest::Approx(65408.0f));
+    CHECK(sun.y / sun.x == doctest::Approx(118.0f / 140.0f).epsilon(0.01));
+    CHECK(pack_rgb9e5({std::numeric_limits<float>::quiet_NaN(), -1.0f, 0.0f}) == 0u);
+}
+
 TEST_CASE("材質: 金属の F0 は基本色、非金属は 4%") {
     const PbrMaterial gold = preset_material(MaterialPreset::Gold);
     const Vec3 f0 = specular_f0(gold);

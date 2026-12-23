@@ -114,6 +114,8 @@ EnvImage resample_equirect(const EnvImage& src, int width);
 
 // 縦横半分に縮める (2×2 の平均)
 EnvImage downsample(const EnvImage& src);
+// 一番明るい成分が peak を超える色を、色合いを保って peak まで下げる。1 画素でも変えたら true
+bool limit_peak(EnvImage& img, float peak);
 
 // 1 画素が映す環境の範囲: 隣の画素での向きとの差 (右・下。シェーダの ddx / ddy)
 struct EnvFootprint {
@@ -125,9 +127,12 @@ struct EnvFootprint {
 Vec2 equirect_gradient(Vec3 dir, Vec3 d);
 inline constexpr int kEnvAnisotropy = 4;  // 細長い範囲を、長い方に沿って何点まで読むか (GPU の異方性フィルタの上限)
 
+inline constexpr float kMirrorMipPeak = 1000.0f;  // 鏡の縮小版に入れる明るさの上限
+
 struct EnvMips {
     std::vector<EnvImage> levels;  // [0] = 鏡 (粗さ 0) … [n-1] = 粗さ 1
-    // levels[0] を半分ずつ縮めたもの ([0] = 1/2、[1] = 1/4 …)。粗さとは別で、小さな鏡面のちらつきを抑えるために読む
+    // levels[0] を半分ずつ縮めたもの ([0] = 1/2、[1] = 1/4 …)。粗さとは別で、小さな鏡面のちらつきを抑えるために読む。
+    // 縮める前に、一番明るい成分を kMirrorMipPeak で抑える (色合いはそのまま)
     std::vector<EnvImage> mirror_mips;
     float average = 1.0f;          // 全方向の平均の明るさ (輝度。コントラストの中心。M2-21)
     std::uint64_t id = 0;          // 作るたびに違う番号 (GPU へ送り直すかの判定用。prefilter_environment が付ける)

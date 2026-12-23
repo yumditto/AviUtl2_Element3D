@@ -19,6 +19,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <set>
 #include <span>
@@ -322,6 +323,7 @@ struct Editor {
     bool recent_env_loaded = false;
     std::vector<ComPtr<ID3D11ShaderResourceView>> texture_used;  // このフレームの画面に出す絵 (画面を描き終わるまで放さない)
     std::uint64_t texture_revision = 0;
+    int backdrop_width = 0;  // 視点の背景に描いた環境の画像の横 (px)。描いていなければ 0
     std::wstring texture_errors;  // 視点で最後に知らせた、読めない画像
     int texture_open = -1;  // 設定を開いているスロット (TextureKind。-1 = なし)
 
@@ -1359,6 +1361,10 @@ void render_view() {
     SceneRenderReport report;
     if (!g.renderer.render(g.view_tex.Get(), in, report)) {
         g.status = L"描画に失敗: " + report.render.error;
+    }
+    if (const int width = static_cast<int>(report.render.backdrop_width); width != g.backdrop_width) {
+        g.backdrop_width = width;
+        g.extra_frames = std::max(g.extra_frames, 2);  // 右の設定の知らせ (draw_backdrop_note) を出し直す
     }
     // 読めない質感の画像は、変わったときに 1 回だけ知らせる (詳しくは右の設定のスロット)
     if (std::wstring bad = report.texture_error_text(g.shown); bad != g.texture_errors) {
@@ -3643,6 +3649,23 @@ std::string current_environment_file(const Environment& e) {
     return found;
 }
 
+// 背景の画像が画面よりずっと粗い (ぼかし 0 でもぼやける) ときに、理由と要る細かさを知らせる
+void draw_backdrop_note() {
+    constexpr float kEnough = 2.5f;  // この倍率までの引き伸ばしなら、くっきり見える
+    if (g.backdrop_width <= 0) return;
+    const float w = static_cast<float>(std::max(g.shown.settings.width, 1)), h = static_cast<float>(std::max(g.shown.settings.height, 1));
+    const float full = 2.0f * std::numbers::pi_v<float> * make_frame_camera(active_camera(g.shown), w, h, h).focal_px;  // 画面と同じ細かさになる、1 周の画素の数
+    if (static_cast<float>(g.backdrop_width) * kEnough >= full) return;
+    char text[160];
+    if (g.backdrop_width >= text3d::win::kBackdropWidth) {
+        std::snprintf(text, sizeof(text), "画角が狭いため、背景はぼやけます (画像の横は %d px まで使います)", text3d::win::kBackdropWidth);
+    } else {
+        std::snprintf(text, sizeof(text), "画像の横が %d px のため、背景はぼやけます (この画角では %s以上の画像がおすすめ)", g.backdrop_width,
+                      full > 4096.0f * kEnough ? "8K" : full > 2048.0f * kEnough ? "4K" : "2K");
+    }
+    ui::note(text);
+}
+
 void draw_environment_grid(Environment& e) {
     const std::string current = current_environment_file(e);
     // 今の画像が一覧に無ければ (ほかの PC で作ったプロジェクトなど) 先頭に出す
@@ -3715,7 +3738,8 @@ void draw_environment_grid(Environment& e) {
         int index = e.resolution >= 4096 ? 2 : e.resolution >= 2048 ? 1 : 0;
         ui::prop_row("解像度", "画像を何 px の幅で使うか。大きいほど、鏡のような面 (粗さが 0 に近い金属) の映り込みが細かくなります。"
                                "変えたときの読み込みとメモリが増えます (4096 は 1024 の約 16 倍)。"
-                               "小さな物や曲がりの強い面では、細かい映り込みがちらつきやすくなります");
+                               "小さな物や曲がりの強い面では、細かい映り込みがちらつきやすくなります。"
+                               "背景に出す景色はこの設定に関係なく、画像のままの細かさ (横 8192 px まで) で描きます");
         const ui::Edit c = ui::combo("##env_resolution", &index, kNames, 3);
         if (c.changed) e.resolution = 1024 << index;
         track(c);
@@ -3750,6 +3774,7 @@ void draw_environment_inspector() {
     if (!ui::section("背景")) return;
     EnvironmentBackground& bg = e.background;
     check("背景に出す", "周りの景色を物の後ろに描きます。本体の画像は全面が埋まります (「3D配置」で本体の 3D 空間に置いている間は出ません)", &bg.show);
+    if (bg.show) draw_backdrop_note();
     const auto help = [&bg](const char* text) { return bg.show ? text : "「背景に出す」をオンにすると使えます"; };
     ui::begin_disabled(!bg.show);
     num_key("ぼかし##bg", help("背景の景色だけをぼかします (映り込みは変わりません)"), &bg.blur, percent(0.5f, 0.0f, 100.0f),

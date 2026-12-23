@@ -287,6 +287,14 @@ float3 adjust_env(float3 c) {
     return c;
 }
 
+// 描く先 (16 ビット浮動小数点) に入る明るさにする: 数でない値は 0、上限を超える色は 3 色を同じ割合で下げる。
+// 上限は、半透明の面が何枚か重なって足されても無限大 (65504 の上) にならない大きさ (background.hlsl と同じ)
+static const float LIGHT_MAX = 8192.0;
+float3 fit_light(float3 c) {
+    c = min(max(c, 0.0), 1e30);
+    return c * (LIGHT_MAX / max(max(c.r, max(c.g, c.b)), LIGHT_MAX));
+}
+
 // 一番ぼかした環境 (拡散の周りの光)
 float3 sample_env_diffuse(float3 d) {
     return adjust_env(env_map.SampleLevel(env_sampler, env_uv(rotate_env(d)), env_max_level - 1.0).rgb) * (env_intensity * env_diffuse);
@@ -1124,7 +1132,7 @@ float4 psmain(VSOut i) : SV_Target {
     color += shine_light(i.opos, slot);  // シャイン
     // 乗算済み: 透けて見える分は色を足していないので、αだけ下げる。半透明の質感は不透明度を色とαに掛ける (M1-2)
     float shown = alpha * m.opacity;
-    float4 result = float4(color * exposure, tt.a);
+    float4 result = float4(fit_light(color * exposure), tt.a);
     if (range_refract == 0u) return result * shown;
     // 写しを読む範囲は混ぜずに上書きする。厚みのある面の後ろの物は曲げて足したので、まっすぐの絵は薄くする分だけ残す
     float4 straight = scene_copy.Load(int3(i.pos.xy, 0));

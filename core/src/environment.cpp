@@ -437,6 +437,17 @@ EnvImage resample_equirect(const EnvImage& src, int width) {
     return out;
 }
 
+bool limit_peak(EnvImage& img, float peak) {
+    bool changed = false;
+    for (Vec3& c : img.texels) {
+        const float p = std::max(c.x, std::max(c.y, c.z));
+        if (!(p > peak)) continue;
+        c = c * (peak / p);
+        changed = true;
+    }
+    return changed;
+}
+
 EnvImage downsample(const EnvImage& src) {
     EnvImage dst;
     dst.width = std::max(1, src.width / 2);
@@ -589,7 +600,11 @@ EnvMips prefilter_environment(const EnvImage& src, int levels, int samples) {
         });
         out.levels.push_back(std::move(img));
     }
+    // 鏡の縮小版。太陽のように桁外れに明るい点は、広い範囲の平均まで真っ白にして球の縁などに白い点を散らすので、先に抑える
     pyramid.erase(pyramid.begin());  // 元の大きさは levels[0]
+    if (EnvImage limited = src; limit_peak(limited, kMirrorMipPeak)) {
+        for (EnvImage& mip : pyramid) limited = mip = downsample(limited);
+    }
     out.mirror_mips = std::move(pyramid);
     // 全方向の平均: 一番ぼかした段を、上下の端ほど狭い分を割り引いて足す
     const EnvImage& soft = out.levels.back();
