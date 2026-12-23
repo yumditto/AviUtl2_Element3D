@@ -15,6 +15,7 @@
 #include "scene3d/object_edit.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/shape.hpp"
+#include "scene3d/text_look.hpp"
 #include "text3d/extrude.hpp"
 
 using namespace scene3d;
@@ -71,11 +72,17 @@ TEST_CASE("質感の窓: 当たった面の枠 (押し出し・図形・回転�
     CHECK(material_slot_at(model, face(FaceGroup::Front), 7) == -1);                    // 無い質感
     CHECK(material_slots_of(model) == std::vector<int>{kSlotModel, kSlotModel + 1, kSlotModel + 2});
 
-    // ダイアログの文字・ライト・グループには割り当てない (文字の質感はダイアログの項目から作る)
+    // ダイアログの文字は押し出しと同じ枠 (M1-10)。縁取りの枠は reserve_text_borders で増やす
     REQUIRE(add_dialog_text(s));
-    CHECK_FALSE(accepts_materials(object_of(s, std::string(kTextObjectId))));
-    CHECK(material_slot_at(object_of(s, std::string(kTextObjectId)), face(FaceGroup::Front), none) == -1);
-    CHECK(material_slots_of(object_of(s, std::string(kTextObjectId))).empty());
+    Object& text = object_of(s, std::string(kTextObjectId));
+    CHECK(accepts_materials(text));
+    CHECK(material_slot_at(text, face(FaceGroup::FrontBevel), none) == kSlotBevel);
+    CHECK(material_slots_of(text) == std::vector<int>{kSlotFront, kSlotBevel, kSlotSide, kSlotBack});
+    reserve_text_borders(text, 2);
+    reserve_text_borders(text, 1);  // 減らさない
+    CHECK(material_slots_of(text) ==
+          std::vector<int>{kSlotFront, kSlotBevel, kSlotSide, kSlotBack, kSlotBorder, kSlotBorder + 1});
+    // ライト・グループには割り当てない
     Object light;
     light.type = ObjectType::Light;
     CHECK_FALSE(accepts_materials(light));
@@ -117,8 +124,10 @@ TEST_CASE("質感の窓: 一覧の質感・プリセットを落として割り�
 
     // 無い質感・割り当てられない物・無い枠では何もしない (プリセットの質感も作らない)
     CHECK(drop_material(s, object_of(s, ex_id), side, "m999").empty());
-    REQUIRE(add_dialog_text(s));
-    CHECK(drop_material(s, object_of(s, std::string(kTextObjectId)), side, {}, &gold_values).empty());
+    Object light;
+    light.id = "light";
+    light.type = ObjectType::Light;
+    CHECK(drop_material(s, light, side, {}, &gold_values).empty());
     const int no_border[] = {kSlotBorder + 3};
     CHECK(drop_material(s, object_of(s, ex_id), no_border, {}, &gold_values).empty());
     CHECK(s.materials.size() == count + 1);

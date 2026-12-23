@@ -198,11 +198,12 @@ bool accepts_materials(const Object& o) {
         case ObjectType::Extrude:
         case ObjectType::Revolve:
         case ObjectType::Sweep:
+        case ObjectType::Text:  // ダイアログの文字も (M1-10)
             return true;
         case ObjectType::Model:
             return !o.model.materials.empty();
         default:
-            return false;  // ダイアログの文字 (Text)・ライト・グループ
+            return false;  // ライト・カメラ・グループ
     }
 }
 
@@ -218,6 +219,7 @@ std::vector<int> material_slots_of(const Object& o) {
             out = {kSlotFront, kSlotBack, kSlotSide};
             break;
         case ObjectType::Extrude:
+        case ObjectType::Text:
             out = {kSlotFront, kSlotBevel, kSlotSide, kSlotBack};
             for (std::size_t i = 0; i < o.borders.size(); ++i) out.push_back(kSlotBorder + static_cast<int>(i));
             break;
@@ -241,7 +243,8 @@ int material_slot_at(const Object& o, text3d::FaceId face, std::uint32_t glyph_m
             if (face.group == text3d::FaceGroup::Back) return kSlotBack;
             if (face.group == text3d::FaceGroup::Side) return kSlotSide;
             return kSlotFront;
-        case ObjectType::Extrude: {
+        case ObjectType::Extrude:
+        case ObjectType::Text: {
             if (face.layer > 0) {
                 const std::size_t border = face.layer - 1u;
                 return border < o.borders.size() ? kSlotBorder + static_cast<int>(border) : -1;

@@ -1,11 +1,13 @@
 #include <doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <map>
 #include <numbers>
 #include <cmath>
 
 #include "camera_helpers.hpp"
+#include "scene3d/material_edit.hpp"
 #include "scene3d/animation.hpp"
 #include "scene3d/frame.hpp"
 #include "scene3d/scene_io.hpp"
@@ -122,6 +124,129 @@ TEST_CASE("ダイアログの文字: シーンデータの項目 (_text) の並�
     CHECK(t.transform.position.x == sample_look().transform.position.x);
     CHECK(t.text.string == sample_look().text.string);  // 文字はダイアログから
     CHECK(validate(s).empty());
+}
+
+TEST_CASE("ダイアログの文字: 一覧の質感を割り当てた枠はダイアログの質感より優先する (M1-10)") {
+    const TextLook look = sample_look();
+    Scene stage = test::stage_without_camera();
+    add_dialog_text(stage);
+    const auto add = [&](float red) {
+        Material m;
+        m.base_color = {red, 0.0f, 0.0f};
+        return add_material(stage, std::move(m));
+    };
+    const std::string a = add(0.1f), b = add(0.2f), c = add(0.3f);
+    const auto slot = [&]() -> Object& { return stage.objects.front(); };
+    REQUIRE(slot().id == kTextObjectId);
+    const auto faces = [&] {
+        const Scene s = compose_text_scene(stage, look);
+        CHECK(validate(s).empty());
+        return object_materials(s, *find_object(s, kTextObjectId));
+    };
+    const text3d::MeshMaterials dialog = faces();
+
+    // 縁取り 2 だけ: ほかはダイアログのまま
+    reserve_text_borders(slot(), look.border_count);
+    REQUIRE(assign_slot_material(stage, slot(), kSlotBorder + 1, c));
+    text3d::MeshMaterials m = faces();
+    CHECK(m.borders[1].side.base_color.x == 0.3f);
+    CHECK(m.borders[1].side.emission.x == 0.0f);  // ダイアログの縁取りの発光・色は掛けない
+    CHECK(m.borders[0].front.base_color.x == dialog.borders[0].front.base_color.x);
+    CHECK(m.text.front.base_color.x == dialog.text.front.base_color.x);
+    CHECK(m.text.side.base_color.x == dialog.text.side.base_color.x);
+
+    // 側面だけ: 背面は側面と同じ、前面・ベベルはダイアログのまま
+    REQUIRE(assign_slot_material(stage, slot(), kSlotSide, b));
+    m = faces();
+    CHECK(m.text.side.base_color.x == 0.2f);
+    CHECK(m.text.back.base_color.x == 0.2f);
+    CHECK(m.text.bevel.base_color.x == dialog.text.bevel.base_color.x);
+
+    // 前面: 割り当てていないベベルも同じになる。側面を空に戻すと側面・背面も前面と同じ
+    REQUIRE(assign_slot_material(stage, slot(), kSlotFront, a));
+    m = faces();
+    CHECK(m.text.front.base_color.x == 0.1f);
+    CHECK(m.text.bevel.base_color.x == 0.1f);
+    CHECK(m.text.side.base_color.x == 0.2f);
+    REQUIRE(assign_slot_material(stage, slot(), kSlotSide, {}));
+    m = faces();
+    CHECK(m.text.side.base_color.x == 0.1f);
+    CHECK(m.text.back.base_color.x == 0.1f);
+
+    // 保存して読み戻せる (割り当てた枠だけ書く)。使用中に数え、キーの一覧に縁取りの太さは出ない
+    REQUIRE(assign_slot_material(stage, slot(), kSlotBack, b));
+    Scene back;
+    const LoadResult r = parse_scene(write_scene(stage), back);
+    REQUIRE(r.ok);
+    CHECK(r.warnings.empty());
+    const Object& loaded = *find_object(back, kTextObjectId);
+    CHECK(loaded.materials.front == a);
+    CHECK(loaded.materials.bevel.empty());
+    CHECK(loaded.materials.back == b);
+    REQUIRE(loaded.borders.size() == 2);
+    CHECK(loaded.borders[0].material.empty());
+    CHECK(loaded.borders[1].material == c);
+    CHECK((write_scene(back) == write_scene(stage)));
+    CHECK(material_use_counts(back).at(c) == 1);
+    CHECK(unused_materials(back).empty());
+    for (const std::string& p : list_properties(back)) CHECK(p.find("_text.borders") == std::string::npos);
+
+    // 質感のキーも効く
+    Scene keyed = stage;
+    Track t;
+    t.target = a + ".base_color";
+    t.keys = {Key(0.0, {0.0f, 0.0f, 0.0f}), Key(1.0, {1.0f, 0.0f, 0.0f})};
+    keyed.animation.push_back(t);
+    const Scene half = compose_text_scene(evaluate(keyed, 0.5), look);
+    CHECK(object_materials(half, *find_object(half, kTextObjectId)).text.front.base_color.x == doctest::Approx(0.5f));
+
+    // ダイアログの縁取りを減らしても、増やし直せば割り当てが残っている
+    TextLook fewer = look;
+    fewer.border_count = 1;
+    CHECK(find_object(compose_text_scene(stage, fewer), kTextObjectId)->borders.size() == 1);
+
+    // 質感を消すとダイアログの質感に戻る。割り当てが無ければ何も書かない
+    CHECK(delete_material(stage, a));
+    CHECK(delete_material(stage, b));
+    CHECK(delete_material(stage, c));
+    m = faces();
+    CHECK(m.text.front.base_color.x == dialog.text.front.base_color.x);
+    CHECK(m.borders[1].side.emission.x == dialog.borders[1].side.emission.x);
+    const std::string text = write_scene_compact(stage);
+    CHECK(text.find("\"borders\"") == std::string::npos);
+    CHECK(text.find("\"front\"") == std::string::npos);
+}
+
+TEST_CASE("ダイアログの文字: ダイアログの質感から一覧の質感を作っても見た目は同じ (M1-10)") {
+    const TextLook look = sample_look();
+    Scene stage = test::stage_without_camera();
+    add_dialog_text(stage);
+    const Scene before = compose_text_scene(stage, look);
+    reserve_text_borders(stage.objects.front(), look.border_count);
+    for (const int slot : material_slots_of(stage.objects.front())) {
+        const std::optional<Material> m = text_look_material(look, slot);
+        REQUIRE(m);
+        CHECK(m->id.empty());
+        CHECK(m->name.rfind("3Dテキスト ", 0) == 0);
+        const std::vector<int> one{slot};
+        REQUIRE_FALSE(drop_material(stage, stage.objects.front(), one, {}, &*m).empty());
+    }
+    CHECK_FALSE(text_look_material(look, kSlotBorder + look.border_count).has_value());
+    const Scene after = compose_text_scene(stage, look);
+    const text3d::MeshMaterials x = object_materials(before, *find_object(before, kTextObjectId));
+    const text3d::MeshMaterials y = object_materials(after, *find_object(after, kTextObjectId));
+    for (int i = 0; i < text3d::kMeshMaterialSlots; ++i) {
+        constexpr std::array groups{text3d::FaceGroup::Front, text3d::FaceGroup::FrontBevel, text3d::FaceGroup::Side,
+                                    text3d::FaceGroup::Back};
+        const text3d::FaceId face{groups[static_cast<std::size_t>(i % 4)], 0, static_cast<std::uint8_t>(i / 4)};
+        const text3d::PbrMaterial& p = text3d::mesh_material(x, face);
+        const text3d::PbrMaterial& q = text3d::mesh_material(y, face);
+        CAPTURE(i);
+        CHECK(p.base_color.x == q.base_color.x);
+        CHECK(p.roughness == q.roughness);
+        CHECK(p.emission.x == q.emission.x);
+        CHECK(p.metallic == q.metallic);
+    }
 }
 
 TEST_CASE("ダイアログの文字: 質感の値だけ変えても形の鍵は同じ") {

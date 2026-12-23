@@ -365,6 +365,7 @@ std::vector<std::string> list_properties(const Scene& scene) {
         } else {
             continue;
         }
+        if (o.id == kTextObjectId) continue;  // ダイアログの文字の縁取りは質感の割り当てだけ (太さはダイアログ。M1-10)
         for (std::size_t i = 0; i < o.borders.size(); ++i) {
             out.push_back(o.id + ".borders." + std::to_string(i) + ".width");
         }

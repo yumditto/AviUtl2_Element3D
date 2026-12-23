@@ -17,6 +17,7 @@
 #include "scene3d/material_preview.hpp"
 #include "scene3d/model.hpp"
 #include "scene3d/material_edit.hpp"
+#include "scene3d/material_preset.hpp"
 #include "scene3d/object_edit.hpp"
 #include "scene3d/pbr_set.hpp"
 #include "scene3d/shape.hpp"
@@ -1906,6 +1907,69 @@ TestScene letters_cutout_fade() {
                 frame_of(s, 0.0, nullptr));
 }
 
+// 41. 3Dテキストへ割り当てた一覧の質感と、文字の効果の重なり (M1-10)。ダイアログの文字 1 つ:
+//     前面 = 画像 (基本色・法線) + グラデーション (乗算) とシャイン、ベベル = 前面と同じ、側面 = 木目、背面 = 側面と同じ、
+//     縁取り 1 = 虹色の金属 + 厚みの分割 (底は 1 つ内側 = 文字の側面の質感。画像は付かない)、縁取り 2 = ガラス、
+//     縁取り 3 = 割り当てなし (ダイアログの質感・色)
+TestScene text_materials() {
+    Scene s = make_default_stage(base_settings());
+    add_dialog_text(s);
+    TextLook look = text_look("Gg3");
+    look.text.size = 420.0f;
+    look.text.letter_spacing = 60.0f;
+    look.text.depth = 110.0f;
+    look.border_count = 3;
+    // 外の縁ほど薄く、奥にずらす (文字と縁取り 1 の側面も見えるように)
+    look.borders[0].width = 14.0f;
+    look.borders[0].thickness = 60.0f;
+    look.borders[0].step_back = 26.0f;
+    look.borders[0].splits = 2;
+    look.borders[0].split_width = 10.0f;
+    look.borders[0].split_depth = 100.0f;
+    look.borders[1].width = 14.0f;
+    look.borders[1].thickness = 14.0f;
+    look.borders[1].step_back = 42.0f;
+    look.borders[2].width = 8.0f;
+    look.borders[2].thickness = 14.0f;
+    look.borders[2].material = MaterialPreset::ColorMetal;
+    look.borders[2].color = {0.1f, 0.35f, 0.9f};
+    look.gradient.enabled = true;
+    look.gradient.count = 2;
+    look.gradient.stops[0] = {{1.0f, 1.0f, 1.0f}, 0.3f};
+    look.gradient.stops[1] = {{1.0f, 0.1f, 0.05f}, 1.0f};
+    look.gradient.blend = text3d::GradientBlend::Multiply;
+    look.shine.strength = 0.8f;
+    look.shine.position = 0.5f;
+    look.transform.position = {-60.0f, 10.0f, 0.0f};
+    look.transform.rotation = {-16.0f, 34.0f, 0.0f};
+
+    Material picture;
+    picture.metallic = 0.0f;
+    picture.roughness = 0.3f;
+    picture.texture(TextureKind::BaseColor).file.path = "tex_color.png";
+    picture.texture(TextureKind::Normal).file.path = "tex_normal.png";
+    Material film;
+    film.base_color = {0.7f, 0.7f, 0.7f};
+    film.metallic = 1.0f;
+    film.iridescence = 1.0f;
+    film.film_thickness = 520.0f;
+    const auto assign = [&s](int slot, Material m) {
+        for (Object& o : s.objects) {
+            if (o.id == kTextObjectId) assign_slot_material(s, o, slot, add_material(s, std::move(m)));
+        }
+    };
+    for (Object& o : s.objects) {
+        if (o.id == kTextObjectId) reserve_text_borders(o, look.border_count);
+    }
+    assign(kSlotFront, picture);
+    assign(kSlotSide, make_named_preset(MaterialPreset::Wood));
+    assign(kSlotBorder, film);
+    assign(kSlotBorder + 1, make_named_preset(MaterialPreset::Glass));
+    return make("text_materials",
+                "3Dテキストへ割り当てた質感と文字の効果: 前面 = 画像 × グラデ + シャイン、側面 = 木目、縁取り = 虹色 (溝の底は内側の側面)・ガラス・ダイアログの質感",
+                frame_of(s, 0.0, &look));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -1950,6 +2014,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(model_two_sided(assets_dir));
     v.push_back(materials_all(assets_dir));
     v.push_back(letters_cutout_fade());
+    v.push_back(text_materials());
     return v;
 }
 

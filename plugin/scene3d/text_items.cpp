@@ -172,14 +172,14 @@ auto bevel_quality_item = FILTER_ITEM_SELECT(L"ベベルの精度", static_cast<
 auto bevel_segments_hide = FILTER_ITEM_HIDE_RULE(L"ベベルの段数", kItemBevelProfile, FILTER_ITEM_HIDE_RULE::OPERATOR::GREATER,
                                                  kNoSegmentsValue - 1);
 
-auto group_material = FILTER_ITEM_GROUP(L"質感");
+auto group_material = FILTER_ITEM_GROUP(kGroupTextMaterial);
 // 前面・ベベル・側面で 1 つ (12/09 ゆむさんの要望で統合)
 auto material_item = FILTER_ITEM_SELECT(kItemMaterial, static_cast<int>(MaterialPreset::Gold), material_list);
-auto material_color_item = FILTER_ITEM_COLOR(L"質感の色", 0xd02020);
+auto material_color_item = FILTER_ITEM_COLOR(kItemMaterialColor, 0xd02020);
 // 質感の色は「カラーメタル」のときだけ出す
-auto material_color_hide = FILTER_ITEM_HIDE_RULE(L"質感の色", kItemMaterial, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL,
+auto material_color_hide = FILTER_ITEM_HIDE_RULE(kItemMaterialColor, kItemMaterial, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL,
                                                  static_cast<int>(MaterialPreset::ColorMetal));
-auto roughness_item = FILTER_ITEM_TRACK(L"粗さの倍率(%)", 100.0, 0.0, 400.0, 1.0);
+auto roughness_item = FILTER_ITEM_TRACK(kItemRoughnessScale, 100.0, 0.0, 400.0, 1.0);
 
 // 文字のグラデーション: チェックで項目を出す。色は本体の色リスト (「＋」で 8 色まで増やせる、位置つき。text3d_b と同じ)
 auto group_gradient = FILTER_ITEM_GROUP(L"文字のグラデーション", false);

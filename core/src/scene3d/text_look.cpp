@@ -7,6 +7,8 @@
 
 #include "scene3d/animation.hpp"
 #include "scene3d/kerning.hpp"
+#include "scene3d/material_edit.hpp"
+#include "scene3d/object_edit.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/shape.hpp"
 
@@ -338,6 +340,49 @@ std::string text_effects_key(const TextEffects& e) {
     return out;
 }
 
+namespace {
+
+// 項目 slot に割り当てた一覧の質感を、描く文字 text の枠に入れる (M1-10)。無い質感・予約の id は使わない
+void apply_text_materials(Object& text, const Object& slot, const Scene& scene) {
+    const auto assigned = [&](const std::string& id) {
+        return !id.empty() && !is_reserved_material(id) && find_material(scene, id) != nullptr;
+    };
+    const FaceMaterialIds& from = slot.materials;
+    FaceMaterialIds& to = text.materials;
+    if (assigned(from.front)) to.front = to.bevel = to.side = to.back = from.front;  // ほかの面は前面と同じ
+    if (assigned(from.bevel)) to.bevel = from.bevel;
+    if (assigned(from.side)) to.side = to.back = from.side;
+    if (assigned(from.back)) to.back = from.back;
+    for (std::size_t i = 0; i < text.borders.size() && i < slot.borders.size(); ++i) {
+        if (assigned(slot.borders[i].material)) text.borders[i].material = slot.borders[i].material;
+    }
+}
+
+}  // namespace
+
+void reserve_text_borders(Object& slot, int count) {
+    const auto n = static_cast<std::size_t>(std::clamp(count, 0, text3d::kMaxBorderLayers));
+    if (slot.borders.size() < n) slot.borders.resize(n);
+}
+
+std::optional<Material> text_look_material(const TextLook& look, int slot) {
+    std::vector<Material> all = make_text_materials(look);  // 前面・側面・縁取り 1〜
+    std::size_t index = 0;
+    std::string label = "前面";
+    if (slot == kSlotSide || slot == kSlotBack) {
+        index = 1;
+        label = "側面";
+    } else if (slot >= kSlotBorder) {
+        index = 2 + static_cast<std::size_t>(slot - kSlotBorder);
+        label = "縁取り" + std::to_string(slot - kSlotBorder + 1);
+    }
+    if (index >= all.size()) return std::nullopt;
+    Material m = std::move(all[index]);
+    m.id.clear();
+    m.name = "3Dテキスト " + label;
+    return m;
+}
+
 Scene compose_text_scene(Scene stage, const TextLook& look) {
     Scene s = std::move(stage);
     // ダイアログの文字: シーンデータに項目 (_text) があればその場所に (名前・親・表示はそちらのもの)。
@@ -357,6 +402,7 @@ Scene compose_text_scene(Scene stage, const TextLook& look) {
     // 文字ごとのカーニングもシーンデータのもの (M2-10)。番号はダイアログの今の文字列に合わせる
     text.kerning = it->kerning;
     if (!text.kerning.empty()) remap_kerning(text.kerning, display_text(text.text.string));
+    apply_text_materials(text, *it, s);  // 一覧の質感を割り当てた枠 (M1-10)
     *it = std::move(text);
     for (Material& m : make_text_materials(look)) s.materials.push_back(std::move(m));
     return s;

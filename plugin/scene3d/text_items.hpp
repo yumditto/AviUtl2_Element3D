@@ -15,7 +15,10 @@ namespace scene3d::plugin {
 // オフのときは文字の項目をすべて隠す (12/14 ゆむさん)
 inline constexpr wchar_t kItemTextEnabled[] = L"3Dテキスト";
 // エディタから書き戻す項目の名前
+inline constexpr wchar_t kGroupTextMaterial[] = L"質感";
 inline constexpr wchar_t kItemMaterial[] = L"文字の質感";
+inline constexpr wchar_t kItemMaterialColor[] = L"質感の色";
+inline constexpr wchar_t kItemRoughnessScale[] = L"粗さの倍率(%)";
 inline constexpr wchar_t kItemBevelProfile[] = L"ベベルの形";
 inline constexpr wchar_t kItemBevelNotch[] = L"ベベルのくびれ";
 // 文字の配置 (エディタのギズモ・ピボットで書き戻す)。並びは X・Y・Z・X軸回転・Y軸回転・Z軸回転・拡大率

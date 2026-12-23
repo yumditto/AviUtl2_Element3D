@@ -7,6 +7,7 @@
 // ここはダイアログの値 (windows.h なしの素の値) からシーンの Object と Material を作る部分。
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -158,6 +159,17 @@ std::vector<text3d::AnimTransform> typewriter_transforms(const TextAnimator& a, 
 
 // 文字アニメ (ダイアログのもの → エディタのものを上から順に) を重ねてかけた、描く並び
 text3d::AnimatedTextMesh animate_text(const text3d::TextMesh& mesh, std::u32string_view text, const TextAnimation& anim);
+
+// ---- 一覧の質感の割り当て (M1-10。docs/m1-material-design.md 4.20) ----
+// 項目 _text の materials と borders[i].material に、エディタで割り当てた一覧の質感を持つ (borders のほかの値は使わない)。
+// 割り当てた枠はダイアログの質感より優先する。割り当てていない枠: 前面・縁取り = ダイアログの質感、
+// ベベル・側面 = 前面と同じ、背面 = 側面と同じ (押し出しと同じ決まり。ダイアログの質感は全部の面で 1 つなので見た目も同じ)
+
+// 項目 slot の borders を、ダイアログの縁取りの数 count まで増やす (枠に割り当てられるように)。減らしはしない
+// (ダイアログの数をいったん減らしても割り当てが残る)
+void reserve_text_borders(Object& slot, int count);
+// ダイアログの質感 (枠 slot = MaterialSlot の番号) と同じ値の質感 (id は空)。「ダイアログの質感から作る」。無い枠なら空
+std::optional<Material> text_look_material(const TextLook& look, int slot);
 
 // シーン (文字以外) にダイアログの文字を入れたシーン。項目 _text の名前・親・表示・ロック・ピボットはシーンのもの。
 // シーンの中の文字のオブジェクトは使わない
