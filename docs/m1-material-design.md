@@ -446,8 +446,38 @@ struct Material {
 - **MTL の場所**: mtllib のとおり → 同じ名前をモデルのフォルダから → OBJ と同じ名前の .mtl (mtllib が無くても usemtl があれば。Blender と同じ)。
 - **質感を読み直し**: OBJ は MTL だけを読み直す (`current_model_materials`)。形の作り置きは OBJ の更新時刻で見ているので、
   前は MTL だけ書き直しても入らなかった。
-- 屈折率 (Ni)・透過 (Tf・illum) は 3 本目で glTF の値と一緒に入れる。
+- 屈折率 (Ni)・透過 (Tf・illum) は 3 本目 (4.16)。
 - 見た目のテスト `model_mtl` (36 番)。
+
+### 4.16 M1-9 で決めたこと (3 本目: glTF の KHR 拡張の値)
+
+- glTF の拡張 → 質感の項目:
+
+  | 拡張 | 項目 |
+  |---|---|
+  | KHR_materials_emissive_strength | 発光の強さ (前は発光色に掛けていた。見た目は同じ) |
+  | KHR_materials_ior | 屈折率 (1 より小さい特別な値 0 は 1.5) |
+  | KHR_materials_specular | スペキュラー = 強さ × F0 の色の平均 (色は付けられない) |
+  | KHR_materials_transmission | 透過。透けて見える割合はファイルに無いので 95% (ガラスのプリセットと同じ) |
+  | KHR_materials_volume | 厚み・基本色 (下) |
+  | KHR_materials_dispersion | 分散 = (屈折率 - 1) × 0.025 × 値 (拡張の式) |
+  | KHR_materials_iridescence | 虹色・膜の厚さ (厚さの最大 × 膜の屈折率 ÷ 1.8。シーンの膜の屈折率は 1.8 なので、同じ色になる厚さに直す) |
+  | KHR_materials_unlit | 照らさない質感 = 黒い面を基本色 (画像も) で光らせる。基本色の画像はαのために残す |
+
+- **厚み** は px なので、読み込んだときのモデルの大きさ (「大きさ」か「1 単位」) とノードの拡大で直す。あとで大きさを変えても質感の値は
+  変わらない (4.10 の仮定と同じ)。「質感を読み直し」で今の大きさに合わせ直す。
+  - 減衰の色と距離 (Beer-Lambert) は、**厚みいっぱいに進んだ光の色が同じ** になる基本色に直す (シーンの質感は 100px ごとに基本色が 1 回掛かる)。
+    50px より薄い・200px より厚いときは、何乗もした色が黒や白に寄りすぎないように 50px・200px で計算する。
+  - 拡張が無ければ厚み 0 = 薄い板 (glTF の決まりと同じ。後ろは曲がらない)。
+- **透過の画像** があるものは、質感の一部だけがガラス。画像は使えないので、全部を透かさず不透明で読んで知らせる (仮定)。
+  スペキュラー・厚み・虹色の画像は使わず、値だけを読んで知らせる。クリアコート・布のつや・異方性は項目が無いので知らせる。
+- **OBJ**: Ni (1 より大きいとき) → 屈折率。Tf は PBR 拡張 (Pr・Pm) のある書き出しのときだけ透過にする (不透明でも `Tf 1 1 1` と書く道具がある)。
+  d = 0 でガラスの illum (4・6・7・9) なら透過 100%。
+- 発光色が 1 を超えるもの (OBJ の Ke など) は、発光色と「発光の強さ」に分ける (項目の発光色は 1 まで)。
+- **質感の「虹色」「膜の厚さ」を描く**: M1-3 で項目を出したが、シェーダは文字の効果の虹色だけを見ていて、質感の値は描画に効いていなかった
+  (core の `iridescent_f0` は見ていた)。質感の定数 (`GpuMaterial`) の空きに入れて描く。文字の効果の虹色があれば、その面はそちら。
+  プリセットは全部 0 なので、虹色を 0 より大きくした質感だけ見た目が変わる。
+- 見た目のテスト `model_khr` (37 番)。
 
 ---
 
@@ -598,7 +628,7 @@ struct Material {
 | M1-6 | **透過・屈折の整理**: Transmission・IOR・Refraction・Dispersion・Thickness・See Through を項目として編集でき、プリセットの値と同じに描ける。4.10 | `materials_glass` |
 | M1-7 | **割り当て**: モデルのメッシュ / 質感スロットに一覧の質感、複数に一括、スロットの追加・削除・解除 | — |
 | M1-8 | **プリセット**: 内蔵 (Gold・Silver・Chrome・Copper・Aluminum・Glass・Plastic・Rubber・Ceramic・Wood・Concrete・Emissive・Hologram ＋今のピンクゴールド・クリスタル・ダイヤ・カラーメタル) とユーザーの保存・読み込み | `materials_presets` |
-| M1-9 | **読み込みの質感** (4.14・4.15): glTF の全テクスチャ・埋め込み画像・KHR (texture_transform・transmission・ior・emissive_strength・specular・dispersion・volume)・alpha mode、OBJ の map_* と PBR 拡張 (Pr Pm Ke map_Bump norm …)。読み込み時に作る・読み直し・差し替え | `model_textures` `model_mtl` ほか |
+| M1-9 | **読み込みの質感** (4.14〜4.17): glTF の全テクスチャ・埋め込み画像・KHR (texture_transform・transmission・ior・emissive_strength・specular・dispersion・volume)・alpha mode、OBJ の map_* と PBR 拡張 (Pr Pm Ke map_Bump norm …)。読み込み時に作る・読み直し・差し替え | `model_textures` `model_mtl` `model_khr` |
 | M1-10 | **全オブジェクトへの適用の総点検**: 文字 (ダイアログ)・図形・押し出し・パス・回転体・スイープ・モデル・くり抜き・合体のすべてで 割り当て・描画・保存/読み込み・Undo・キー・変形・影。文字の効果と質感の関係の整理 | 全シーン ＋ `materials_all` |
 | M1-11 | **Height**: 視差 (POM) | `materials_height` |
 

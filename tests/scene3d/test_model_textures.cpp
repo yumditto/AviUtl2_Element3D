@@ -12,12 +12,19 @@
 #include "scene3d/model_image.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/user_preset.hpp"
+#include "text3d/pbr.hpp"
 #include "temp_dir.hpp"
 
 using namespace scene3d;
 using scene3d::test::TempDir;
 
 namespace {
+
+ModelProps props_of(AssetPath file) {
+    ModelProps p;
+    p.file = std::move(file);
+    return p;
+}
 
 // 三角形 1 枚 (位置 36 バイト・UV 0 = 全部 0・UV 1 = (0,0) (1,0) (0,1)、各 24 バイト)
 std::string triangle_bin() {
@@ -161,7 +168,7 @@ TEST_CASE("glTF の画像: 不透明なら基本色のαは使わない、古い
     const Material opaque = model_file_material(f, 0, {});
     CHECK((opaque.alpha_mode == AlphaMode::Opaque));
     CHECK(opaque.opacity == 1.0f);
-    const Material gloss = model_file_material(f, 1, {"a.gltf", {}});
+    const Material gloss = model_file_material(f, 1, props_of({"a.gltf", {}}));
     CHECK(gloss.metallic == 0.0f);
     CHECK((gloss.texture(TextureKind::BaseColor).file.path == "sg.png"));
     // 粗さ = 1 - つや (画像のα 0.6 × 0.75)
@@ -180,7 +187,7 @@ TEST_CASE("glTF の画像: KHR_texture_transform は同じ座標になるスロ�
     d.samplers = R"({"wrapS":33071,"wrapT":33071})";
     const ModelFile f = load(tmp, d);
     const auto uv_of = [&](std::size_t i, text3d::Vec2 uv) {
-        return text3d::transform_uv(resolve_texture_maps(model_file_material(f, i, {"a.gltf", {}}))[0].uv, uv);
+        return text3d::transform_uv(resolve_texture_maps(model_file_material(f, i, props_of({"a.gltf", {}})))[0].uv, uv);
     };
     const float c = std::cos(0.6f), s = std::sin(0.6f);
     for (const text3d::Vec2 uv : {text3d::Vec2{0, 0}, {1, 0}, {0.2f, 0.9f}}) {
@@ -242,6 +249,100 @@ TEST_CASE("glTF の画像: 読めない形式は知らせる") {
     CHECK(f.materials[0].texture(TextureKind::BaseColor) == TextureSlot{});
     CHECK((f.materials[0].texture(TextureKind::Normal).file.path == "a.png"));  // 予備の PNG があれば使う
     CHECK(has_note(f, "KTX2"));
+}
+
+TEST_CASE("glTF の拡張: 発光の強さ・屈折率・スペキュラー・透過・分散・虹色") {
+    TempDir tmp;
+    Doc d;
+    d.materials = R"({"name":"a","emissiveFactor":[1,0.5,0],"extensions":{"KHR_materials_emissive_strength":{"emissiveStrength":4},
+"KHR_materials_ior":{"ior":1.8},"KHR_materials_specular":{"specularFactor":0.5,"specularColorFactor":[1,0.5,0.6]},
+"KHR_materials_transmission":{"transmissionFactor":0.7},"KHR_materials_dispersion":{"dispersion":2},
+"KHR_materials_iridescence":{"iridescenceFactor":0.8,"iridescenceIor":1.44,"iridescenceThicknessMaximum":550}}},
+{"name":"b","extensions":{"KHR_materials_transmission":{"transmissionFactor":1,"transmissionTexture":{"index":0}},
+"KHR_materials_ior":{"ior":0},"KHR_materials_clearcoat":{"clearcoatFactor":1}}},{"name":"c"})";
+    d.textures = R"({"source":0})";
+    d.images = R"({"uri":"a.png"})";
+    const ModelFile f = load(tmp, d);
+    REQUIRE(f.materials.size() == 3);
+    const Material a = model_file_material(f, 0, {});
+    CHECK(a.emission.y == doctest::Approx(0.5f));
+    CHECK(a.emission_strength == doctest::Approx(4.0f));
+    CHECK(a.ior == doctest::Approx(1.8f));
+    CHECK(a.specular == doctest::Approx(0.35f));
+    CHECK(a.transmission == doctest::Approx(0.7f));
+    CHECK(a.see_through > 0.9f);
+    CHECK(a.thickness == 0.0f);  // KHR_materials_volume が無ければ薄い板
+    CHECK(a.dispersion == doctest::Approx(0.8f * 0.025f * 2.0f));
+    CHECK(a.iridescence == doctest::Approx(0.8f));
+    CHECK(a.film_thickness == doctest::Approx(440.0f));  // 550 × 1.44 / 1.8
+    // 透過の画像 (一部だけガラス) は透かさない。屈折率 0 は既定に
+    const Material b = model_file_material(f, 1, {});
+    CHECK(b.transmission == 0.0f);
+    CHECK(b.see_through == 0.0f);
+    CHECK(b.ior == 1.5f);
+    CHECK(has_note(f, "透過の画像"));
+    CHECK(has_note(f, "クリアコート"));
+    // 何も書いていなければ今までと同じ
+    const Material c = model_file_material(f, 2, {});
+    const Material def;
+    CHECK(c.emission_strength == 1.0f);
+    CHECK(c.ior == def.ior);
+    CHECK(c.specular == def.specular);
+    CHECK(c.film_thickness == def.film_thickness);
+}
+
+TEST_CASE("glTF の拡張: 厚みはモデルの大きさで px に直し、厚みいっぱいに進んだ光の色が同じ") {
+    TempDir tmp;
+    Doc d;
+    // 三角形は 1 単位、ノードで 2 倍。厚み 0.25 → 0.5 単位、距離 0.5 → 1 単位
+    d.materials = R"({"pbrMetallicRoughness":{"baseColorFactor":[1,0.9,1,1]},"extensions":{"KHR_materials_transmission":{"transmissionFactor":1},
+"KHR_materials_volume":{"thicknessFactor":0.25,"attenuationColor":[0.2,0.5,1],"attenuationDistance":0.5}}},
+{"extensions":{"KHR_materials_transmission":{"transmissionFactor":1},"KHR_materials_volume":{"thicknessFactor":0.25}}})";
+    std::string json = gltf(d);
+    json.replace(json.find("{\"mesh\":0}"), 10, "{\"mesh\":0,\"scale\":[2,2,2]}");
+    tmp.write("tri.bin", triangle_bin());
+    const ModelFile f = load_model_file(tmp.write("m.gltf", json));
+    REQUIRE(f.ok());
+    ModelProps p;
+    p.file.path = "m.gltf";
+    p.size = 400.0f;  // 2 単位 = 400px → 0.5 単位 = 100px
+    const Material m = model_file_material(f, 0, p);
+    CHECK(m.thickness == doctest::Approx(100.0f));
+    text3d::PbrMaterial pbr;
+    pbr.base_color = m.base_color;
+    pbr.ior = m.ior;
+    pbr.thickness = m.thickness;
+    const Vec3 through = text3d::volume_absorption(pbr, {0, 0, -1}, {0, 0, -1});
+    CHECK(through.x == doctest::Approx(std::pow(0.2f, 0.5f)));
+    CHECK(through.y == doctest::Approx(0.9f * std::pow(0.5f, 0.5f)));
+    CHECK(through.z == doctest::Approx(1.0f));
+    // 大きく読み込めば厚みも大きく、色は同じ
+    p.size = 800.0f;
+    const Material big = model_file_material(f, 0, p);
+    CHECK(big.thickness == doctest::Approx(200.0f));
+    pbr.base_color = big.base_color;
+    pbr.thickness = big.thickness;
+    CHECK(text3d::volume_absorption(pbr, {0, 0, -1}, {0, 0, -1}).x == doctest::Approx(std::pow(0.2f, 0.5f)));
+    p.fit = false;
+    p.units = 10.0f;
+    CHECK(model_file_material(f, 0, p).thickness == doctest::Approx(5.0f));
+}
+
+TEST_CASE("glTF の拡張: 照らさない質感 (unlit) は基本色で光る黒い面") {
+    TempDir tmp;
+    Doc d;
+    d.materials = R"({"pbrMetallicRoughness":{"baseColorFactor":[0.5,1,1,1],"baseColorTexture":{"index":0}},"alphaMode":"MASK",
+"normalTexture":{"index":0},"extensions":{"KHR_materials_unlit":{}}})";
+    d.textures = R"({"source":0})";
+    d.images = R"({"uri":"a.png"})";
+    const Material m = model_file_material(load(tmp, d), 0, props_of({"m.gltf", {}}));
+    CHECK(m.emission.x == doctest::Approx(0.5f));
+    CHECK((m.texture(TextureKind::Emission).file.path == "a.png"));
+    CHECK((m.texture(TextureKind::BaseColor).file.path == "a.png"));  // 切り抜きのα
+    CHECK(m.texture(TextureKind::Normal).file.empty());
+    CHECK(m.base_color.x == 0.0f);
+    CHECK(m.specular == 0.0f);
+    CHECK((m.alpha_mode == AlphaMode::Mask));
 }
 
 TEST_CASE("埋め込みの画像: GLB・.bin・データ URI から中身を取り出す") {

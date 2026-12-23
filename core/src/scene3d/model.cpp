@@ -493,6 +493,13 @@ BaseTransform base_transform(const ModelFile& file, const ModelProps& mp) {
     return t;
 }
 
+// 形の座標 → オブジェクトの座標の倍率 (model_draw_scale)
+float draw_scale(const ModelProps& mp) {
+    if (model_format_of(mp.file.path) == ModelFormat::Svg) return 1.0f;
+    const float s = mp.fit ? finite_or(mp.size, kModelBaseSize) / kModelBaseSize : finite_or(mp.units, kModelBaseUnits) / kModelBaseUnits;
+    return std::max(s, 1e-6f);  // 0 にすると行列が戻せなくなるので、ごく小さくする
+}
+
 // 塊 (同じ部品・同じ質感の番号の、続いた三角形)
 constexpr std::size_t kTrisPerBlock = std::size_t{1} << 16;
 struct Block {
@@ -654,10 +661,7 @@ void append_float(std::string& k, float v) {
 }  // namespace
 
 float model_draw_scale(const Object& object) {
-    if (object.type != ObjectType::Model || model_format_of(object.model.file.path) == ModelFormat::Svg) return 1.0f;
-    const ModelProps& mp = object.model;
-    const float s = mp.fit ? finite_or(mp.size, kModelBaseSize) / kModelBaseSize : finite_or(mp.units, kModelBaseUnits) / kModelBaseUnits;
-    return std::max(s, 1e-6f);  // 0 にすると行列が戻せなくなるので、ごく小さくする
+    return object.type == ObjectType::Model ? draw_scale(object.model) : 1.0f;
 }
 
 text3d::Bounds model_draw_bounds(const Object& object, const text3d::Bounds& mesh_bounds) {
@@ -818,7 +822,27 @@ std::string model_shape_key(const Object& object, const std::optional<FileStamp>
 //---------------------------------------------------------------------
 namespace {
 
-Material material_from_model(const ModelMaterial& m, const AssetPath& file) {
+// 透過する質感の「透けて見える割合」(ファイルには無い値。ガラスのプリセットと同じ。残りは屈折した環境が映る)
+constexpr float kFileSeeThrough = 0.95f;
+
+// 厚みのあるガラス (KHR_materials_volume)。シーンの質感は「厚み 100px ごとに基本色が 1 回掛かる」(volume_absorption) なので、
+// 厚みいっぱいに進んだ光の色 (基本色 × 減衰の色 ^ (厚み ÷ 減衰の距離)) が同じになる基本色に直す。
+// とても薄い・厚いときは、何乗もした色が黒や白に寄りすぎないように止める (その分は濃さが変わる)
+void set_volume(Material& out, const ModelMaterial& m, float unit_px) {
+    const float t = m.thickness * unit_px;
+    if (!std::isfinite(t) || t <= 0.0f || out.transmission <= 0.0f) return;
+    out.thickness = std::min(t, 10000.0f);
+    const float depth = std::isfinite(m.attenuation_distance) && m.attenuation_distance > 0.0f ? m.thickness / m.attenuation_distance : 0.0f;
+    const float per_100px = text3d::kAbsorptionDistance / std::clamp(t, 50.0f, 200.0f);
+    const auto tint = [&](float base, float attenuation) {
+        return std::pow(base * std::pow(std::clamp(attenuation, 0.0f, 1.0f), depth), per_100px);
+    };
+    out.base_color = {tint(out.base_color.x, m.attenuation_color.x), tint(out.base_color.y, m.attenuation_color.y),
+                      tint(out.base_color.z, m.attenuation_color.z)};
+}
+
+// unit_px = ファイルの 1 単位が何 px か
+Material material_from_model(const ModelMaterial& m, const AssetPath& file, float unit_px) {
     Material out;
     out.preset.reset();
     const auto clamp01 = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.0f, 1.0f) : 0.0f; };
@@ -826,7 +850,19 @@ Material material_from_model(const ModelMaterial& m, const AssetPath& file) {
     out.metallic = clamp01(m.metallic);
     out.roughness = clamp01(m.roughness);
     const auto pos = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.0f, 1000.0f) : 0.0f; };
+    // 発光色は 1 まで、超えた分は「発光の強さ」に
     out.emission = {pos(m.emission.x), pos(m.emission.y), pos(m.emission.z)};
+    const float peak = std::max({out.emission.x, out.emission.y, out.emission.z, 1.0f});
+    out.emission = out.emission * (1.0f / peak);
+    out.emission_strength = pos(m.emission_strength) * peak;
+    out.specular = clamp01(m.specular);
+    out.ior = std::isfinite(m.ior) && m.ior >= 1.0f ? std::min(m.ior, 3.0f) : 1.5f;
+    out.transmission = clamp01(m.transmission);
+    if (out.transmission > 0.0f) out.see_through = kFileSeeThrough;
+    out.dispersion = std::isfinite(m.dispersion) ? std::clamp(m.dispersion, 0.0f, 0.3f) : 0.0f;
+    set_volume(out, m, unit_px);
+    out.iridescence = clamp01(m.iridescence);
+    if (std::isfinite(m.film_thickness) && m.film_thickness > 0.0f) out.film_thickness = m.film_thickness;
     out.alpha_mode = m.alpha_mode;
     out.alpha_cutoff = clamp01(m.alpha_cutoff);
     if (m.alpha_mode != AlphaMode::Opaque) out.opacity = clamp01(m.opacity);
@@ -870,8 +906,9 @@ bool material_without_uv(const ModelFile& model, std::size_t i) {
 }
 
 // materials = ファイルの質感の今の値
-Material file_material(const ModelFile& model, const std::vector<ModelMaterial>& materials, std::size_t i, const AssetPath& file) {
-    Material m = material_from_model(i < materials.size() ? materials[i] : ModelMaterial{}, file);
+Material file_material(const ModelFile& model, const std::vector<ModelMaterial>& materials, std::size_t i, const ModelProps& props) {
+    const float unit_px = base_transform(model, props).scale * draw_scale(props);  // SVG には厚みが無い
+    Material m = material_from_model(i < materials.size() ? materials[i] : ModelMaterial{}, props.file, unit_px);
     if (material_without_uv(model, i)) m.projection = UvProjection::Box;  // 三面投影なら UV が無くても画像を貼れる (M1-4)
     return m;
 }
@@ -888,8 +925,8 @@ std::vector<ModelMaterial> current_model_materials(const ModelFile& model) {
     return out;
 }
 
-Material model_file_material(const ModelFile& model, std::size_t i, const AssetPath& file) {
-    return file_material(model, current_model_materials(model), i, file);
+Material model_file_material(const ModelFile& model, std::size_t i, const ModelProps& props) {
+    return file_material(model, current_model_materials(model), i, props);
 }
 
 std::string add_model(Scene& scene, const AssetPath& file, const ModelFile& model) {
@@ -901,7 +938,7 @@ std::string add_model(Scene& scene, const AssetPath& file, const ModelFile& mode
     if (model.format == ModelFormat::Svg) o.model.units = 1.0f;  // SVG の 1px = シーンの 1
     const std::vector<ModelMaterial> materials = current_model_materials(model);
     for (std::size_t i = 0; i < material_count(model); ++i) {
-        Material m = file_material(model, materials, i, file);
+        Material m = file_material(model, materials, i, o.model);
         m.id = make_unique_id(scene, "m");
         m.name = material_name(model, i, o.name);
         o.model.materials.push_back(m.id);
@@ -917,7 +954,7 @@ void reload_model_materials(Scene& scene, Object& object, const ModelFile& model
     std::vector<std::string>& ids = object.model.materials;
     const std::vector<ModelMaterial> materials = current_model_materials(model);
     for (std::size_t i = 0; i < n; ++i) {
-        Material m = file_material(model, materials, i, object.model.file);
+        Material m = file_material(model, materials, i, object.model);
         m.name = material_name(model, i, object.name);
         Material* existing = nullptr;
         if (i < ids.size()) {

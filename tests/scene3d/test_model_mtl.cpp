@@ -14,6 +14,12 @@ using scene3d::test::TempDir;
 
 namespace {
 
+ModelProps props_of(AssetPath file) {
+    ModelProps p;
+    p.file = std::move(file);
+    return p;
+}
+
 // 質感 name の四角 1 枚の OBJ
 std::string quad_obj(const std::string& mtllib = "mtllib m.mtl\n", const std::string& name = "A") {
     return mtllib + "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nusemtl " + name + "\nf 1/1 2/2 3/3 4/4\n";
@@ -157,6 +163,28 @@ TEST_CASE("MTL: 不透明度 (d・Tr・map_d)") {
     CHECK(same.texture(TextureKind::Opacity).file.empty());
 }
 
+TEST_CASE("MTL: 屈折率 (Ni)・ガラス (Tf・illum)・明るい発光") {
+    CHECK(read("Ni 1.45\n").ior == doctest::Approx(1.45f));
+    CHECK(read("Ni 1.0\n").ior == doctest::Approx(1.5f));  // 書き出しの既定。そのままだと映り込みが消える
+    const ModelMaterial blender = read("Pr 0.1\nPm 0\nd 1\nillum 2\nTf 0.8 0.8 0.8\n");
+    CHECK(blender.transmission == doctest::Approx(0.8f));
+    CHECK((blender.alpha_mode == AlphaMode::Opaque));
+    CHECK(read("Ns 10\nTf 1 1 1\nillum 2\n").transmission == 0.0f);  // 3ds Max は不透明でも Tf 1 1 1
+    ModelFile f;
+    const ModelMaterial glass = read("d 0\nillum 7\n", &f);
+    CHECK(glass.transmission == 1.0f);
+    CHECK((glass.alpha_mode == AlphaMode::Opaque));
+    CHECK(f.notes.empty());
+    CHECK(read("d 0.4\nillum 9\n").transmission == 0.0f);  // 半透明
+
+    // 1 を超える発光は、色と「発光の強さ」に分ける
+    (void)read("Ke 8 4 0\n", &f);
+    const Material m = model_file_material(f, 0, {});
+    CHECK(m.emission.x == doctest::Approx(1.0f));
+    CHECK(m.emission.y == doctest::Approx(0.5f));
+    CHECK(m.emission_strength == doctest::Approx(8.0f));
+}
+
 TEST_CASE("MTL: 画像の場所 (.mtl のフォルダから・ほかの PC の絶対パス・textures フォルダ)") {
     TempDir tmp;
     tmp.write("model/mat/m.mtl",
@@ -174,7 +202,7 @@ TEST_CASE("MTL: 画像の場所 (.mtl のフォルダから・ほかの PC の�
     CHECK((m.texture(TextureKind::Normal).file.path == "../textures/lib.png"));
 
     // シーンの質感ではモデルのフォルダからの場所になる
-    const Material s = model_file_material(f, 0, make_asset_path("C:\\work\\model\\m.obj", "C:\\work\\a.aup2"));
+    const Material s = model_file_material(f, 0, props_of(make_asset_path("C:\\work\\model\\m.obj", "C:\\work\\a.aup2")));
     CHECK((s.texture(TextureKind::BaseColor).file.path == "model\\mat\\here.png"));
     CHECK((s.texture(TextureKind::Metallic).file.path == "model\\up.png"));
     CHECK((s.texture(TextureKind::Normal).file.absolute == "C:\\work\\textures\\lib.png"));

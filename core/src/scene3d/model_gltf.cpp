@@ -14,8 +14,11 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
+#include <unordered_set>
 
 #include "model_internal.hpp"
+#include "text3d/pbr.hpp"
 
 namespace scene3d {
 
@@ -139,14 +142,71 @@ struct MaterialReader {
             out.roughness = 1.0f;
         }
         if (put(TextureKind::Normal, m.normal_texture)) out.normal_scale = m.normal_texture.scale;
-        const float strength = m.has_emissive_strength ? m.emissive_strength.emissive_strength : 1.0f;
-        out.emission = Vec3{m.emissive_factor[0], m.emissive_factor[1], m.emissive_factor[2]} * strength;
+        out.emission = {m.emissive_factor[0], m.emissive_factor[1], m.emissive_factor[2]};
+        if (m.has_emissive_strength) out.emission_strength = m.emissive_strength.emissive_strength;
         put(TextureKind::Emission, m.emissive_texture);
         if (put(TextureKind::Occlusion, m.occlusion_texture)) out.occlusion = m.occlusion_texture.scale;
         out.alpha_cutoff = m.alpha_cutoff;
         out.alpha_mode = m.alpha_mode == cgltf_alpha_mode_mask    ? AlphaMode::Mask
                          : m.alpha_mode == cgltf_alpha_mode_blend ? AlphaMode::Blend
                                                                   : AlphaMode::Opaque;
+        read_extensions(m);
+        if (m.unlit) make_unlit();
+    }
+
+private:
+    // 映り込み・透過の拡張 (KHR_materials_*)。画像は使えないので値だけを読み、知らせる
+    void read_extensions(const cgltf_material& m) {
+        bool images = false;
+        if (m.has_ior && m.ior.ior >= 1.0f) out.ior = m.ior.ior;
+        if (m.has_specular) {
+            const cgltf_specular& s = m.specular;
+            // F0 の色は灰色の倍率にする
+            out.specular = s.specular_factor * (s.specular_color_factor[0] + s.specular_color_factor[1] + s.specular_color_factor[2]) / 3.0f;
+            images = images || s.specular_texture.texture || s.specular_color_texture.texture;
+        }
+        if (m.has_transmission) {
+            // 画像があるものは質感の一部だけがガラスなので、全部を透かすより透かさないほうが近い
+            if (m.transmission.transmission_texture.texture) {
+                add_note(file, "透過の画像は使えないので、質感「" + out.name + "」は透かさずに読みます");
+            } else {
+                out.transmission = m.transmission.transmission_factor;
+            }
+        }
+        if (m.has_volume) {
+            const cgltf_volume& v = m.volume;
+            out.thickness = v.thickness_factor;
+            out.attenuation_color = {v.attenuation_color[0], v.attenuation_color[1], v.attenuation_color[2]};
+            out.attenuation_distance = v.attenuation_distance < std::numeric_limits<float>::max() ? v.attenuation_distance : 0.0f;
+            images = images || v.thickness_texture.texture;
+        }
+        // 屈折率の広がり (KHR_materials_dispersion の式)。赤・青は真ん中からこの半分ずつ
+        if (m.has_dispersion) out.dispersion = (out.ior - 1.0f) * 0.025f * m.dispersion.dispersion;
+        if (m.has_iridescence) {
+            out.iridescence = m.iridescence.iridescence_factor;
+            // 画像が無いときの厚さ = 最大。色は 膜の屈折率 × 厚さ で決まるので、シーンの膜の屈折率で同じ色になる厚さに直す
+            out.film_thickness = m.iridescence.iridescence_thickness_max * std::max(m.iridescence.iridescence_ior, 1.0f) / text3d::kFilmIor;
+            images = images || m.iridescence.iridescence_texture.texture || m.iridescence.iridescence_thickness_texture.texture;
+        }
+        if (images) add_note(file, "映り込み・厚み・虹色の画像は使いません (値だけを読みます)");
+        const auto unused = [&](bool has, const char* name) {
+            if (has) add_note(file, std::string(name) + "は読みません");
+        };
+        unused(m.has_clearcoat && m.clearcoat.clearcoat_factor > 0.0f, "クリアコート");
+        unused(m.has_sheen, "布のつや (sheen)");
+        unused(m.has_anisotropy && m.anisotropy.anisotropy_strength > 0.0f, "異方性の映り込み");
+    }
+
+    // KHR_materials_unlit: 照らさずに基本色のまま出す = 黒い面を基本色で光らせる。基本色の画像は切り抜き・半透明のαのために残す
+    void make_unlit() {
+        out.emission = out.base_color;
+        out.emission_strength = 1.0f;
+        out.texture(TextureKind::Emission) = out.texture(TextureKind::BaseColor);
+        out.base_color = {0.0f, 0.0f, 0.0f};
+        out.metallic = 0.0f;
+        out.roughness = 1.0f;
+        out.specular = 0.0f;
+        for (const TextureKind k : {TextureKind::MetallicRoughness, TextureKind::Normal, TextureKind::Occlusion}) out.texture(k) = {};
     }
 };
 
@@ -154,6 +214,12 @@ struct MaterialReader {
 Vec3 transform_point(const float* m, Vec3 p) {
     return {m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12], m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13],
             m[2] * p.x + m[6] * p.y + m[10] * p.z + m[14]};
+}
+
+// 変形の拡大率 (体積の 3 乗根)
+float scale_of(const float* m) {
+    const float det = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[4] * (m[1] * m[10] - m[2] * m[9]) + m[8] * (m[1] * m[6] - m[2] * m[5]);
+    return std::cbrt(std::abs(det));
 }
 
 struct Mat3c {
@@ -207,6 +273,7 @@ struct Loader {
     ModelFile& file;
     const std::vector<int>& uv_sets;  // [質感の番号] 使う UV の組 (TEXCOORD_n)
     std::vector<ModelPart> parts;  // [質感の番号]
+    std::unordered_set<std::uint32_t> scaled;  // 厚みをファイルの単位に直した質感
     std::uint32_t default_material = 0xffffffffu;
     detail::MeshNames names;
 
@@ -284,6 +351,12 @@ struct Loader {
         part.positions.resize(count);
         if (has_n) part.normals.resize(count);
         if (has_uv) part.uvs.resize(count);
+        // 厚み・減衰の距離はノードの中の長さなので、ノードの拡大を掛ける (同じ質感を違う大きさのノードで使っていれば最初のもの)
+        if (material < file.materials.size() && scaled.insert(material).second) {
+            ModelMaterial& m = file.materials[material];
+            m.thickness *= scale_of(world);
+            m.attenuation_distance *= scale_of(world);
+        }
         for (std::size_t i = 0; i < count; ++i) {
             const Vec3 p = transform_point(world, {pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]});
             part.positions[i] = {p.x, -p.y, -p.z};  // y 上・手前 +z → シーンの向き
@@ -367,7 +440,7 @@ ModelFile parse_gltf(const void* bytes, std::size_t size, const std::string& pat
         file.materials.push_back(std::move(reader.out));
         uv_sets.push_back(std::max(reader.uv_set, 0));
     }
-    Loader loader{data, file, uv_sets, {}, 0xffffffffu, {}};
+    Loader loader{data, file, uv_sets, {}, {}, 0xffffffffu, {}};
     const cgltf_scene* scene = data->scene ? data->scene : (data->scenes_count > 0 ? &data->scenes[0] : nullptr);
     if (scene) {
         for (cgltf_size i = 0; i < scene->nodes_count; ++i) loader.visit(scene->nodes[i], 0);

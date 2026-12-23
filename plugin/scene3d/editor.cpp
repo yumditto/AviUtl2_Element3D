@@ -4742,7 +4742,7 @@ void draw_model_material_sections(Object& o, const BuiltShape* shape) {
         if (select_row("種類", "ファイルの値のままか、プリセットの質感に替えます", &current, presets)) {
             Material n;
             if (current < 0) {
-                n = model_file_material(file ? *file : ModelFile{}, i, o.model.file);
+                n = model_file_material(file ? *file : ModelFile{}, i, o.model);
             } else {
                 const auto preset = static_cast<text3d::MaterialPreset>(current);
                 // カラーメタルは今の色を引き継ぐ (白い金属に色を掛ける)
