@@ -126,6 +126,23 @@ struct GpuDeform {
 static_assert(sizeof(GpuDeform) == 80);
 static_assert(kMaxMeshDeforms == 4, "scene.hlsl / shadow.hlsl の deforms[] の数と合わせる");
 
+// グループの座標で掛ける変形 (M2-17) の行列 (scene.hlsl / shadow.hlsl の deform_to・deform_from)。行ごと、4 行目は (0, 0, 0, 1) なので持たない
+struct GpuDeformSpace {
+    float to[3][4];
+    float from[3][4];
+};
+static_assert(sizeof(GpuDeformSpace) == 96);
+
+void put_deform_space(const DrawItem& item, GpuDeformSpace& out, std::uint32_t& in_group) {
+    in_group = item.deform_count > 0 && item.deform_in_group ? 1u : 0u;
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            out.to[r][c] = item.deform_to.m[r][c];
+            out.from[r][c] = item.deform_from.m[r][c];
+        }
+    }
+}
+
 // 変形 (DrawItem) を定数に写す
 void put_deforms(const DrawItem& item, GpuDeform (&out)[kMaxMeshDeforms], std::uint32_t& count, float& eps) {
     const auto put = [](float* dst, Vec3 v) {
@@ -163,9 +180,10 @@ struct ShadowPassConstants {
     float proj_inv_planar;
     float proj_inv_box;
     float proj_center[3];
-    float pad;
+    std::uint32_t deform_in_group;  // グループの座標で変形する (M2-17)
+    GpuDeformSpace deform_space;
 };
-static_assert(sizeof(ShadowPassConstants) == 64 + 80 * kMaxMeshDeforms + 32);
+static_assert(sizeof(ShadowPassConstants) == 64 + 80 * kMaxMeshDeforms + 32 + sizeof(GpuDeformSpace));
 
 // texture_maps.hlsl の cbuffer Textures (b3。M1-5)
 struct GpuTexSlot {
@@ -258,7 +276,8 @@ struct SceneConstants {
     float proj_inv_planar;
     float proj_inv_box;
     float proj_center[3];
-    float proj_pad;
+    std::uint32_t deform_in_group;  // グループの座標で変形する (M2-17)
+    GpuDeformSpace deform_space;
     // 後ろの物の屈折 (M1-6)
     float view_proj[16];
     float copy_info[4];  // 1 / 写しの大きさ、一番粗いミップの段、写しの幅
@@ -269,7 +288,7 @@ static_assert(kMaxGradientStops == 8, "scene.hlsl の grad_stops[] の数と合�
 static_assert(kMaxSceneLights == 32, "scene.hlsl の lights[] の数と合わせる");
 static_assert(sizeof(SceneConstants) == 176 + 96 * kMaxSceneLights + sizeof(GpuMaterial) * kMeshMaterialSlots + 48 + 32 * kMaxSurfacePatterns + 16 * kMaxGradientStops + 48 + 32 + 32 + (16 * 3 + sizeof(GpuMaterial)) * (kEffectBorderLayers + 1) +
               16 * kMaxGradientStops * kEffectBorderLayers + 48 * kEffectBorderLayers + sizeof(GpuMaterial) * 4 * kMaxLetterMaterials + 16 +
-              4 * (kMaxLetterMaterialLetters / 8) + 80 * kMaxMeshDeforms + 32 + 80);
+              4 * (kMaxLetterMaterialLetters / 8) + 80 * kMaxMeshDeforms + 32 + sizeof(GpuDeformSpace) + 80);
 static_assert(kEffectBorderLayers == 4, "scene.hlsl の bgrad_*・groove_range の数と合わせる");
 static_assert(kMaxLetterMaterials == 3 && kMaxLetterMaterialLetters == 1024, "scene.hlsl の letter_* の数と合わせる");
 static_assert(offsetof(SceneConstants, letter_ids) % 16 == 0);
@@ -2138,6 +2157,7 @@ void Renderer::draw_shadow_maps(ID3D11DeviceContext* ctx, const std::vector<Draw
             ShadowPassConstants sc{};
             copy_matrix(sc.slice_world_view_proj, slice.view_proj * item.world);
             put_deforms(item, sc.deforms, sc.deform_count, sc.deform_eps);
+            put_deform_space(item, sc.deform_space, sc.deform_in_group);
             sc.proj_inv_planar = item.projection.inv_planar;
             sc.proj_inv_box = item.projection.inv_box;
             sc.proj_center[0] = item.projection.center.x;
@@ -2479,6 +2499,7 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         // 影だけのものはいつも影を受ける
         c.item_flags = (item.receive_shadows || item.shadow_only ? 1u : 0u) | (item.shadow_only ? 2u : 0u);
         put_deforms(item, c.deforms, c.deform_count, c.deform_eps);
+        put_deform_space(item, c.deform_space, c.deform_in_group);
         c.proj_inv_planar = item.projection.inv_planar;
         c.proj_inv_box = item.projection.inv_box;
         c.proj_center[0] = item.projection.center.x;

@@ -4,6 +4,7 @@
 // 字形の取得 (DirectWrite など) は GlyphSource として外から渡す。コアは Windows に依存しない
 #include <array>
 #include <cstddef>
+#include <optional>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
@@ -57,6 +58,9 @@ struct TextMesh {
     // 縁ごと ([0] = 文字、[1〜] = 縁取り) の全頂点の外接直方体。頂点が無ければ 0。
     // 縁取りのグラデーション (gradient.hpp の GradientSet) の範囲に使う
     std::array<Bounds, kMaxBorderLayers + 1> layer_bounds{};
+    // くり抜き・合体 (scene3d の S6-6) で残った面のとき、組み合わせた形全体の外接直方体 (グループの座標)。
+    // グループの変形 (M2-17) の範囲に使う
+    std::optional<Bounds> group_bounds;
     TextLayout layout;
     std::size_t triangle_count = 0;
     std::size_t failed_glyphs = 0;      // アウトラインはあるのに三角形分割できなかった文字の数

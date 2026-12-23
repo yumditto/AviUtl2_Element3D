@@ -280,6 +280,15 @@ std::optional<Transform> local_in(const Scene& e, std::string_view id, std::stri
 
 bool is_group(const Object& object) { return object.type == ObjectType::Empty; }
 
+std::optional<text3d::Mat4> inverse_transform(const text3d::Mat4& m) {
+    const D4 d = from_mat4(m);
+    const auto& a = d.m;
+    const double det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) +
+                       a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+    if (!(std::abs(det) > 1e-18)) return std::nullopt;  // inverse_affine と同じ下限
+    return to_mat4(inverse_affine(d));
+}
+
 bool is_ancestor(const Scene& scene, std::string_view ancestor, std::string_view id) {
     if (ancestor.empty()) return false;
     const Object* cur = find_object(scene, id);

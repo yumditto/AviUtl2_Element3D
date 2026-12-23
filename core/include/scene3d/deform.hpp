@@ -23,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include "text3d/camera.hpp"
 #include "text3d/math.hpp"
 #include "text3d/mesh.hpp"
 #include "text3d/text_mesh.hpp"
@@ -84,6 +85,24 @@ float deform_epsilon(const text3d::Bounds& rest);
 // 変形した box (形の座標) を囲む外接直方体 (面の上の点を細かく変形して、少し広げる。影の範囲・選んだものの枠に使う)
 text3d::Bounds deformed_bounds(std::span<const DeformOp> ops, const text3d::Bounds& box);
 
+// 描くときに形に掛ける変形 (shape.hpp の draw_deform が作る)。描画・当たり判定・外接直方体で使う。
+// ふつうは形の座標で掛ける。くり抜き・合体のグループの変形 (M2-17) はグループの座標で掛けるので、形の点を to で移して
+// 変形し、from で形の座標へ戻す (残った面は子ごとに分かれていて、それぞれ子の座標のまま描くため)
+struct DrawDeform {
+    std::vector<DeformOp> ops;
+    float eps = 1.0f;  // 法線を求めるときにずらす距離 (掛ける座標)
+    bool in_group = false;
+    text3d::Mat4 to, from;  // in_group のとき: 形の座標 → グループの座標、その逆
+    bool empty() const { return ops.empty(); }
+    text3d::Vec3 point(text3d::Vec3 p) const;  // 変形した点 (形の座標 → 形の座標)
+    // 変形した box (形の座標) を囲む外接直方体。掛ける座標で返すので、行列 box_matrix(形の行列) と組で使う
+    // (形の座標へ戻すと回転の分だけ大きくなるため)
+    text3d::Bounds box(const text3d::Bounds& shape_box) const;
+    text3d::Mat4 box_matrix(const text3d::Mat4& shape_matrix) const { return in_group && !ops.empty() ? shape_matrix * from : shape_matrix; }
+    // box を形の座標で囲んだもの (box_matrix を使えない所で)
+    text3d::Bounds shape_box(const text3d::Bounds& shape_box) const;
+};
+
 // 変形のために形を切る細かさ。count[軸] = 外接直方体をその軸の向きに何等分するか (0 なら切らない)
 struct SlicePlan {
     std::array<int, 3> count{};
@@ -100,6 +119,9 @@ void append_slice_key(std::string& key, const SlicePlan& plan);
 // 形を軸に垂直な面で切る (三角形を面ごとの多角形に分けて扇に分ける)。隣り合う三角形の同じ辺は同じ点で切るので、すき間はできない。
 // 頂点の値 (位置・法線・rest など) は辺の上で補間する。頂点を共有する形は共有したまま切る
 text3d::TextMesh slice_mesh(const text3d::TextMesh& mesh, const SlicePlan& plan);
+// 同じく、形の座標 → 切る座標 (plan.bounds の座標) の行列 to で移した所で切る (グループの変形 M2-17)。結果は形の座標
+text3d::TextMesh slice_mesh(const text3d::TextMesh& mesh, const SlicePlan& plan, const text3d::Mat4& to,
+                            const text3d::Mat4& from);
 
 // 変形を CPU で形に掛けた写し (くり抜き・合体 S6-6 で、変形した形どうしを組み合わせるため)。範囲は mesh.bounds (変形する前)。
 // 位置と法線だけを動かす (rest は動かさないので模様・グラデーションは形に貼り付いたまま)。bounds は変形した後のもの

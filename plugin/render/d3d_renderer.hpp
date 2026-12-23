@@ -165,6 +165,9 @@ struct DrawItem {
     std::array<MeshDeform, kMaxMeshDeforms> deforms{};
     int deform_count = 0;
     float deform_eps = 1.0f;
+    // くり抜き・合体のグループの変形 (M2-17): 形の座標でなく、deform_to で移した座標で変形し、deform_from で戻す
+    bool deform_in_group = false;
+    Mat4 deform_to, deform_from;
     ProjectionFrame projection;  // 平面・三面投影の範囲 (M1-4。形の座標)
     Bounds bounds;  // 動かした・変形した後の外接直方体 (ワールド)。後ろの物の屈折で写しを取り直すか決める (M1-6)
 };

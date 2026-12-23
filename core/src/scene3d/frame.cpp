@@ -371,9 +371,9 @@ std::optional<SurfaceHit> pick_surface(const Scene& scene, const FrameCamera& ca
         const text3d::TextMesh* mesh = mesh_of ? mesh_of(*fo.object) : nullptr;
         if (!mesh || mesh->empty()) continue;
         const text3d::Mat4 m = camera.view_proj * fo.world;
-        // 変形 (S6-5): 描くときと同じく頂点を動かして当てる (くり抜き・合体の中の形は形に焼き込み済み)
-        const std::vector<DeformOp> ops = resolve_deforms(draw_deforms(scene, *fo.object, &ids), mesh->bounds);
-        if (!bounds_may_hit(m, deformed_bounds(ops, mesh->bounds), width, height, x, y)) continue;
+        // 変形 (S6-5): 描くときと同じく頂点を動かして当てる
+        const DrawDeform deform = draw_deform(scene, *fo.object, *mesh, &ids);
+        if (!bounds_may_hit(deform.box_matrix(m), deform.box(mesh->bounds), width, height, x, y)) continue;
         float best = nearest;
         text3d::FaceId face;
         std::uint32_t material = text3d::kNoGlyphMaterial;
@@ -384,9 +384,9 @@ std::optional<SurfaceHit> pick_surface(const Scene& scene, const FrameCamera& ca
         };
         text3d::TriangleList moved;
         const auto deformed = [&](const text3d::TriangleList& list) -> const text3d::TriangleList& {
-            if (ops.empty()) return list;
+            if (deform.empty()) return list;
             moved = list;
-            for (text3d::MeshVertex& v : moved) v.pos = deform_point(ops, v.pos);
+            for (text3d::MeshVertex& v : moved) v.pos = deform.point(v.pos);
             return moved;
         };
         for (const auto* list : {&mesh->glyphs, &mesh->borders}) {
@@ -419,13 +419,13 @@ int pick_letter(const Scene& scene, const Object& object, const text3d::TextMesh
     if (mesh.glyphs.empty()) return -1;
     const SceneIds ids(scene);
     const text3d::Mat4 m = camera.view_proj * world_matrix(scene, object, &ids);
-    const std::vector<DeformOp> ops = resolve_deforms(draw_deforms(scene, object, &ids), mesh.bounds);
-    if (!bounds_may_hit(m, deformed_bounds(ops, mesh.bounds), width, height, x, y)) return -1;
+    const DrawDeform deform = draw_deform(scene, object, mesh, &ids);
+    if (!bounds_may_hit(deform.box_matrix(m), deform.box(mesh.bounds), width, height, x, y)) return -1;
     text3d::TriangleList moved;
     const auto deformed = [&](const text3d::TriangleList& list) -> const text3d::TriangleList& {
-        if (ops.empty()) return list;
+        if (deform.empty()) return list;
         moved = list;
-        for (text3d::MeshVertex& v : moved) v.pos = deform_point(ops, v.pos);
+        for (text3d::MeshVertex& v : moved) v.pos = deform.point(v.pos);
         return moved;
     };
     int hit = -1;

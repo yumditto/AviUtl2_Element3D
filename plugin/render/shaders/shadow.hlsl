@@ -17,7 +17,10 @@ cbuffer ShadowPass : register(b0) {
     uint deform_count;   float deform_eps;
     // 切り抜きの影 (M1-5): 平面・三面投影の範囲 (scene.hlsl と同じ)
     float proj_inv_planar; float proj_inv_box;
-    float3 proj_center;  float pass_pad;
+    float3 proj_center;
+    uint deform_in_group;  // くり抜き・合体のグループの変形 (M2-17。scene.hlsl と同じ)
+    float4 deform_to[3];
+    float4 deform_from[3];
 };
 
 float3 deform_point(float3 p) {
@@ -53,8 +56,20 @@ float3 deform_point(float3 p) {
     return p;
 }
 
+// くり抜き・合体のグループの変形 (M2-17): 形の座標 ↔ 変形する座標
+float3 to_deform_space(float3 p) {
+    float4 q = float4(p, 1.0);
+    return deform_in_group != 0u ? float3(dot(deform_to[0], q), dot(deform_to[1], q), dot(deform_to[2], q)) : p;
+}
+float3 from_deform_space(float3 p) {
+    float4 q = float4(p, 1.0);
+    return deform_in_group != 0u ? float3(dot(deform_from[0], q), dot(deform_from[1], q), dot(deform_from[2], q)) : p;
+}
+
+float3 deformed(float3 p) { return from_deform_space(deform_point(to_deform_space(p))); }
+
 float4 vsshadow(float3 pos : POSITION) : SV_Position {
-    return mul(slice_world_view_proj, float4(deform_point(pos), 1.0));
+    return mul(slice_world_view_proj, float4(deformed(pos), 1.0));
 }
 
 // 切り抜き・半透明の画像がある質感の影 (M1-5): 画像の不透明度が足りない画素は影を落とさない
@@ -79,7 +94,7 @@ struct MaskOut {
 
 MaskOut vsshadowmask(MaskIn i) {
     MaskOut o;
-    o.pos = mul(slice_world_view_proj, float4(deform_point(i.pos), 1.0));
+    o.pos = mul(slice_world_view_proj, float4(deformed(i.pos), 1.0));
     o.rest = i.rest;
     o.uv = i.uv;
     return o;

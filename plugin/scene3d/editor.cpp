@@ -5586,6 +5586,7 @@ void draw_object_inspector() {
     }
     // くり抜き・合体 (S6-6): グループのオン・オフと中の形の一覧 / 中の形の組み合わせ方
     if (is_group(*o) && ui::section("くり抜き・合体")) draw_boolean_group_section(*o);
+    if (is_boolean_group(*o) && ui::section("変形")) draw_deform_section(*o);  // 組み合わせた形全体に掛ける (M2-17)
     if (is_boolean_operand(g.eval, *o) && ui::section("くり抜き・合体")) draw_boolean_operand_section(*o);
     if (o->type == ObjectType::Shape) {
         if (ui::section("形")) draw_shape_section(*o);
@@ -6950,11 +6951,16 @@ Body body_of(const Scene& scene, const Object& o) {
     if (is_group(o)) {
         std::deque<text3d::Bounds> keep;  // 調べ終わるまで外接直方体を持っておく
         const std::optional<text3d::Bounds> box = subtree_bounds(scene, o, [&](const Object& x) -> const text3d::Bounds* {
+            // 変形したくり抜き・合体 (M2-17) は、グループの座標で変形した外接直方体 (中の形ごとに囲むと回転の分だけ大きくなる)
+            const auto group_box = [](const Object* gr) -> std::optional<text3d::Bounds> {
+                if (!gr || !is_boolean_group(*gr) || gr->deforms.empty() || !g.worker) return std::nullopt;
+                return deformed_group_bounds(*gr, g.worker->boolean(gr->id).get());
+            };
+            if (const auto b2 = group_box(&x)) return &keep.emplace_back(*b2);
+            if (is_boolean_operand(scene, x) && group_box(find_object(scene, x.parent))) return nullptr;
             std::shared_ptr<const BuiltShape> sh = g.worker ? g.worker->shape(x.id) : nullptr;
             if (!sh || !sh->mesh || sh->mesh->empty()) return nullptr;
-            const text3d::Bounds& rest = sh->mesh->bounds;
-            const std::span<const Deformer> list = draw_deforms(scene, x);  // くり抜き・合体の中は焼き込み済み
-            const text3d::Bounds moved = list.empty() ? rest : deformed_bounds(resolve_deforms(list, rest), rest);
+            const text3d::Bounds moved = draw_deform(scene, x, *sh->mesh).shape_box(sh->mesh->bounds);
             return &keep.emplace_back(model_draw_bounds(x, moved));  // モデルは見た目の大きさにする
         });
         b.bounds = box ? *box : text3d::Bounds{o.transform.pivot, o.transform.pivot};
@@ -6963,9 +6969,7 @@ Body body_of(const Scene& scene, const Object& o) {
     const std::shared_ptr<const BuiltShape> shape = g.worker ? g.worker->shape(o.id) : nullptr;
     if (shape && shape->mesh && !shape->mesh->empty()) {
         // 変形 (S6-5) したものは変形した形を囲む
-        const text3d::Bounds& rest = shape->mesh->bounds;
-        const std::span<const Deformer> list = draw_deforms(scene, o);  // くり抜き・合体の中は焼き込み済み
-        const text3d::Bounds box = list.empty() ? rest : deformed_bounds(resolve_deforms(list, rest), rest);
+        const text3d::Bounds box = draw_deform(scene, o, *shape->mesh).shape_box(shape->mesh->bounds);
         b.bounds = model_draw_bounds(o, box);  // モデルは見た目の大きさにする (形は基準の大きさ)
     } else {
         b.bounds = {o.transform.pivot, o.transform.pivot};
