@@ -97,7 +97,40 @@ Vec3 rotate_environment_direction(Vec3 d, float degrees) {
     return {c * d.x + s * d.z, d.y, -s * d.x + c * d.z};
 }
 
-bool view_rays(const Mat4& view_proj, float env_rotation_deg, ViewRays& out) {
+namespace {
+float luminance(Vec3 c) { return 0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z; }
+}  // namespace
+
+EnvAdjust sanitized(const EnvAdjust& a) {
+    const auto number = [](float v, float fallback, float lo, float hi) { return std::isfinite(v) ? std::clamp(v, lo, hi) : fallback; };
+    EnvAdjust o;
+    o.tilt_x = std::isfinite(a.tilt_x) ? a.tilt_x : 0.0f;
+    o.tilt_z = std::isfinite(a.tilt_z) ? a.tilt_z : 0.0f;
+    o.reflection = number(a.reflection, 1.0f, 0.0f, 100.0f);
+    o.diffuse = number(a.diffuse, 1.0f, 0.0f, 100.0f);
+    o.tint = {number(a.tint.x, 1.0f, 0.0f, 100.0f), number(a.tint.y, 1.0f, 0.0f, 100.0f), number(a.tint.z, 1.0f, 0.0f, 100.0f)};
+    o.saturation = number(a.saturation, 1.0f, 0.0f, 10.0f);
+    o.contrast = number(a.contrast, 1.0f, 0.0f, 10.0f);
+    return o;
+}
+
+Mat3 environment_tilt(const EnvAdjust& a) { return transpose(rotation_xyz(a.tilt_x, 0.0f, a.tilt_z)); }
+
+Vec3 environment_direction(Vec3 dir, float rotation_deg, const EnvAdjust& a) {
+    const Vec3 d = rotate_environment_direction(dir, rotation_deg);
+    return a.tilts() ? environment_tilt(a) * d : d;
+}
+
+Vec3 adjust_environment_color(Vec3 c, const EnvAdjust& a, float average) {
+    if (!a.colors()) return c;
+    const float ratio = std::max(luminance(c), 1e-4f) / std::max(average, 1e-4f);
+    c = c * std::min(std::pow(ratio, a.contrast - 1.0f), kEnvContrastGain);
+    const float l = luminance(c);
+    c = lerp(Vec3{l, l, l}, c, a.saturation);
+    return {std::max(c.x, 0.0f) * a.tint.x, std::max(c.y, 0.0f) * a.tint.y, std::max(c.z, 0.0f) * a.tint.z};
+}
+
+bool view_rays(const Mat4& view_proj, float env_rotation_deg, const EnvAdjust& adjust, ViewRays& out) {
     // クリップ座標の x・y・w の行 (平行移動は向きに関係しない) を a・b・c とすると、(a·d, b·d, c·d) = (x, y, 1) になる d
     // = [a b c] の逆行列 × (x, y, 1)。逆行列の列は外積で求まる
     const auto row = [&](int r) { return Vec3{view_proj.m[r][0], view_proj.m[r][1], view_proj.m[r][2]}; };
@@ -105,7 +138,7 @@ bool view_rays(const Mat4& view_proj, float env_rotation_deg, ViewRays& out) {
     const float det = dot(a, cross(b, c));
     if (!std::isfinite(det) || std::abs(det) < 1e-20f) return false;
     const float k = 1.0f / det;
-    const auto turned = [&](Vec3 v) { return rotate_environment_direction(v * k, env_rotation_deg); };
+    const auto turned = [&](Vec3 v) { return environment_direction(v * k, env_rotation_deg, adjust); };
     out.right = turned(cross(b, c));
     out.down = turned(cross(c, a)) * -1.0f;  // クリップ座標は上が正
     out.center = turned(cross(a, b));
@@ -558,6 +591,15 @@ EnvMips prefilter_environment(const EnvImage& src, int levels, int samples) {
     }
     pyramid.erase(pyramid.begin());  // 元の大きさは levels[0]
     out.mirror_mips = std::move(pyramid);
+    // 全方向の平均: 一番ぼかした段を、上下の端ほど狭い分を割り引いて足す
+    const EnvImage& soft = out.levels.back();
+    double total = 0.0, area = 0.0;
+    for (int y = 0; y < soft.height; ++y) {
+        const double w = std::sin((y + 0.5) / soft.height * static_cast<double>(kPi));
+        for (int x = 0; x < soft.width; ++x) total += w * static_cast<double>(luminance(soft.at(x, y)));
+        area += w * soft.width;
+    }
+    out.average = area > 0.0 ? static_cast<float>(total / area) : 1.0f;
     return out;
 }
 

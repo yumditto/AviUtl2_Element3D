@@ -248,6 +248,13 @@ PropertyRef find_property(Scene& scene, std::string_view target, const SceneIds*
     if (id == "environment") {
         if (name == "intensity") return scalar_ref(scene.environment.intensity);
         if (name == "rotation") return scalar_ref(scene.environment.rotation);
+        if (name == "tilt_x") return scalar_ref(scene.environment.adjust.tilt_x);
+        if (name == "tilt_z") return scalar_ref(scene.environment.adjust.tilt_z);
+        if (name == "reflection") return scalar_ref(scene.environment.adjust.reflection);
+        if (name == "diffuse") return scalar_ref(scene.environment.adjust.diffuse);
+        if (name == "color") return vec3_ref(scene.environment.adjust.tint);
+        if (name == "saturation") return scalar_ref(scene.environment.adjust.saturation);
+        if (name == "contrast") return scalar_ref(scene.environment.adjust.contrast);
         if (name == "background.blur") return scalar_ref(scene.environment.background.blur);
         if (name == "background.brightness") return scalar_ref(scene.environment.background.brightness);
         if (name == "background.opacity") return scalar_ref(scene.environment.background.opacity);
@@ -292,7 +299,8 @@ std::vector<std::string> list_properties(const Scene& scene) {
             out.push_back(std::move(t));
         }
     };
-    add("environment", {"intensity", "rotation", "background.blur", "background.brightness", "background.opacity"});
+    add("environment", {"intensity", "rotation", "tilt_x", "tilt_z", "reflection", "diffuse", "color", "saturation", "contrast",
+                        "background.blur", "background.brightness", "background.opacity"});
     add("effects", {"exposure", "bloom.intensity", "bloom.threshold", "bloom.scatter", "glint.intensity",
                     "glint.threshold", "glint.angle", "glint.length", "glint.spacing", "ao.strength", "ao.radius"});
     for (const Material& m : scene.materials) {

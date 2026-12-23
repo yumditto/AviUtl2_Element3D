@@ -215,6 +215,7 @@ struct FrameParams {
     float exposure = 1.0f;
     float env_rotation_deg = 0.0f;
     float env_intensity = 1.0f;
+    EnvAdjust env_adjust;  // 環境の詳しい調節 (M2-21)
     // 環境を背景に描く (M2-20)。opacity 0 なら描かない。blur: 0 = くっきり〜1 = 粗さ 1 と同じぼけ、
     // brightness: 環境の明るさに掛ける。質感 (view_mode 0) のときだけ
     struct Background {
@@ -426,7 +427,7 @@ public:
         std::uint32_t backdrop;
     };
 
-    // background.hlsl の cbuffer Background と同じ並び (64 バイト)
+    // background.hlsl の cbuffer Background と同じ並び (96 バイト)
     struct BackgroundConstants {
         float center[3];
         float level;
@@ -435,7 +436,12 @@ public:
         float down[3];
         float opacity;
         float size[2];
-        float pad[2];
+        float inv_average;
+        float contrast;
+        float tint[3];
+        float saturation;
+        std::uint32_t colors;
+        std::uint32_t pad[3];
     };
 
     // ao.hlsl の cbuffer Ao と同じ並び (32 バイト)
@@ -558,6 +564,7 @@ private:
     const EnvMips* env_source_ = nullptr;
     std::uint64_t env_id_ = 0;
     float env_max_level_ = 0.0f;
+    float env_inv_average_ = 1.0f;  // 1 / EnvMips::average (コントラストの中心。M2-21)
     Microsoft::WRL::ComPtr<ID3D11Texture2D> env_mirror_tex_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> env_mirror_srv_;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> env_tex_;

@@ -102,6 +102,11 @@ cbuffer Scene : register(b0) {
     // 後ろの物の屈折 (M1-6)
     row_major float4x4 view_proj;
     float4 copy_info;  // xy: 1 / 写しの大きさ、z: 一番粗いミップの段、w: 写しの幅
+    // 環境の詳しい調節 (core の EnvAdjust。M2-21)
+    float4 env_tilt[3];    // 傾きの行列の行 (core の environment_tilt)
+    float3 env_tint;       float env_saturation;
+    float env_contrast;    float env_inv_average; float env_reflection; float env_diffuse;
+    uint env_flags;        uint3 env_pad;  // bit 0 傾きあり、bit 1 色の調節あり
 };
 
 // ライトの影のスライス (core の scene3d::ShadowSlice)。flags: bit 0 正射影、bit 1 何も写らない (影なし)
@@ -256,10 +261,12 @@ uint mesh_material_slot(uint face) {
     return layer * 4 + material_slot(face & 0xff);
 }
 
-// 環境の回転 (縦軸まわり、core の rotate_environment_direction と同じ)
+// 環境の回転 (縦軸まわり、core の rotate_environment_direction と同じ) と傾き (core の environment_direction)
 float3 rotate_env(float3 d) {
     float s = sin(env_rotation), c = cos(env_rotation);
-    return float3(c * d.x + s * d.z, d.y, -s * d.x + c * d.z);
+    d = float3(c * d.x + s * d.z, d.y, -s * d.x + c * d.z);
+    [branch] if ((env_flags & 1u) != 0u) d = float3(dot(env_tilt[0].xyz, d), dot(env_tilt[1].xyz, d), dot(env_tilt[2].xyz, d));
+    return d;
 }
 
 // 向き → 正距円筒図法の座標 (core の direction_to_equirect と同じ)
@@ -270,9 +277,19 @@ float2 env_uv(float3 d) {
     return float2(az / (2.0 * PI) + 0.5, acos(up) / PI);
 }
 
+// 読んだ景色の コントラスト → 彩度 → 色 (core の adjust_environment_color。background.hlsl にも同じものがある)
+float3 adjust_env(float3 c) {
+    [branch] if ((env_flags & 2u) != 0u) {
+        const float3 w = float3(0.2126, 0.7152, 0.0722);
+        c *= min(pow(max(dot(c, w), 1e-4) * env_inv_average, env_contrast - 1.0), 16.0);
+        c = max(lerp(dot(c, w).xxx, c, env_saturation), 0.0) * env_tint;
+    }
+    return c;
+}
+
 // 一番ぼかした環境 (拡散の周りの光)
 float3 sample_env_diffuse(float3 d) {
-    return env_map.SampleLevel(env_sampler, env_uv(rotate_env(d)), env_max_level - 1.0).rgb * env_intensity;
+    return adjust_env(env_map.SampleLevel(env_sampler, env_uv(rotate_env(d)), env_max_level - 1.0).rgb) * (env_intensity * env_diffuse);
 }
 
 // 向き d が dd だけ変わるときの env_uv の変化 (core の equirect_gradient)
@@ -292,7 +309,7 @@ float3 sample_env_footprint(float3 d, float3 dx, float3 dy, float rough) {
         float2 gx = env_uv_gradient(d, rotate_env(dx)), gy = env_uv_gradient(d, rotate_env(dy));
         c = lerp(env_mirror.SampleGrad(mirror_sampler, uv, gx, gy).rgb, c, lv);
     }
-    return c * env_intensity;
+    return adjust_env(c) * env_intensity;
 }
 
 // Karis の環境 BRDF 近似 (core の env_brdf_approx と同じ)
@@ -1030,7 +1047,7 @@ float4 psmain(VSOut i) : SV_Target {
     float3 brdf = env_brdf_approx(f0, rough, n_dot_v);
     float e = max(env_brdf_approx(float3(1, 1, 1), rough, n_dot_v).x, 1e-3);
     float3 comp = 1.0 + f0 * (1.0 / e - 1.0);
-    float3 color = sample_env_footprint(R, ddx(R), ddy(R), rough) * brdf * comp;
+    float3 color = sample_env_footprint(R, ddx(R), ddy(R), rough) * env_reflection * brdf * comp;
 #ifdef TEXTURES
     color *= occlusion;  // AO は周りから来る光だけを減らす
 #endif

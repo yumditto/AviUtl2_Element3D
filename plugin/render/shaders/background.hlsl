@@ -1,10 +1,10 @@
 // B方式: 環境 (周りの景色) を背景に描く (vsmain / psbackground)。M2-20
 //
 // 全画面三角形 1 枚 (頂点バッファなし、Draw(3))。描いてある物の下に敷く (混ぜ方は d3d_renderer.cpp の blend_under_)。
-// 画素の向き = center + right * x + down * y (x・y は画面の -1〜1)。CPU で作り、環境の回転も掛けてある (core の view_rays)。
+// 画素の向き = center + right * x + down * y (x・y は画面の -1〜1)。CPU で作り、環境の回転・傾きも掛けてある (core の view_rays)。
 // ぼかしは粗さと同じ段で読む (core の EnvMips::sample と同じ段)。景色の画像は画面より粗いので、拡大になる所は
 // 双 3 次 (B スプライン) で読む (線形だけだと四角い模様が見える)。
-// env_uv・env_uv_gradient は scene.hlsl と同じもの。変えるときは両方をそろえる
+// env_uv・env_uv_gradient・adjust_env は scene.hlsl と同じもの。変えるときは両方をそろえる
 static const float PI = 3.14159265358979;
 
 Texture2D<float4> env_map : register(t0);     // ミップ i = 粗さ (i + 1) / max_level
@@ -16,7 +16,10 @@ cbuffer Background : register(b0) {
     float3 center; float level;    // level: ぼかしの段 (0 = くっきり 〜 max_level)
     float3 right;  float scale;    // 明るさ (環境の明るさ × 背景の明るさ × 露出)
     float3 down;   float opacity;
-    float2 size;   float2 pad;     // 描く大きさ (px)
+    float2 size;                   // 描く大きさ (px)
+    float inv_average; float contrast;  // 色の調節 (core の EnvAdjust。M2-21)。colors 0 なら掛けない
+    float3 tint;   float saturation;
+    uint colors;   uint3 pad;
 };
 
 float4 vsmain(uint id : SV_VertexID) : SV_Position {
@@ -34,6 +37,15 @@ float2 env_uv(float3 d) {
 float2 env_uv_gradient(float3 d, float3 dd) {
     float inv = rsqrt(max(d.x * d.x + d.z * d.z, 1e-6));
     return float2((d.x * dd.z - d.z * dd.x) * inv * min(inv, 4.0) / (2.0 * PI), dd.y * inv / PI);
+}
+
+float3 adjust_env(float3 c) {
+    [branch] if (colors != 0u) {
+        const float3 w = float3(0.2126, 0.7152, 0.0722);
+        c *= min(pow(max(dot(c, w), 1e-4) * inv_average, contrast - 1.0), 16.0);
+        c = max(lerp(dot(c, w).xxx, c, saturation), 0.0) * tint;
+    }
+    return c;
 }
 
 // 双 3 次 B スプライン (線形の 4 点で 16 画素)
@@ -83,5 +95,5 @@ float4 psbackground(float4 pos : SV_Position) : SV_Target {
         [branch] if (f > 0.0) r = lerp(r, bicubic(env_map, uv, lo + 1u), f);
         c = lerp(c, r, saturate(level));
     }
-    return float4(max(c, 0.0) * scale * opacity, opacity);
+    return float4(adjust_env(max(c, 0.0)) * scale * opacity, opacity);
 }

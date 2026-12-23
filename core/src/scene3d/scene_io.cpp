@@ -1069,6 +1069,17 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
             s.environment.resolution = s.environment.resolution >= 4096 ? 4096 : s.environment.resolution >= 2048 ? 2048 : 1024;
             er.read("intensity", s.environment.intensity);
             er.read("rotation", s.environment.rotation);
+            if (const json::Value* a = er.get("adjust")) {
+                Reader ar(*a, "environment.adjust", w);
+                text3d::EnvAdjust& ad = s.environment.adjust;
+                ar.read("tilt_x", ad.tilt_x);
+                ar.read("tilt_z", ad.tilt_z);
+                ar.read("reflection", ad.reflection);
+                ar.read("diffuse", ad.diffuse);
+                ar.read("color", ad.tint);
+                ar.read("saturation", ad.saturation);
+                ar.read("contrast", ad.contrast);
+            }
             if (const json::Value* b = er.get("background")) {
                 Reader br(*b, "environment.background", w);
                 br.read("show", s.environment.background.show);
@@ -1479,6 +1490,17 @@ json::Value scene_to_json(const Scene& s) {
         if (s.environment.resolution != Environment{}.resolution) e.set("resolution", s.environment.resolution);
         e.set("intensity", s.environment.intensity);
         e.set("rotation", s.environment.rotation);
+        if (const text3d::EnvAdjust& ad = s.environment.adjust; ad != text3d::EnvAdjust{}) {
+            json::Value a;
+            a.set("tilt_x", ad.tilt_x);
+            a.set("tilt_z", ad.tilt_z);
+            a.set("reflection", ad.reflection);
+            a.set("diffuse", ad.diffuse);
+            a.set("color", vec3(ad.tint));
+            a.set("saturation", ad.saturation);
+            a.set("contrast", ad.contrast);
+            e.set("adjust", std::move(a));
+        }
         if (const EnvironmentBackground& bg = s.environment.background; bg != EnvironmentBackground{}) {
             json::Value b;
             b.set("show", bg.show);

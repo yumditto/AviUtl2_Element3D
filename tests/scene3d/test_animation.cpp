@@ -150,6 +150,8 @@ TEST_CASE("アニメ: プロパティの一覧") {
     CHECK(property_info(s, "c1.fov").dims == 1);
     CHECK(property_info(s, "m1.base_color").dims == 3);
     CHECK(property_info(s, "environment.rotation").dims == 1);
+    CHECK(property_info(s, "environment.tilt_x").dims == 1);
+    CHECK(property_info(s, "environment.color").dims == 3);
     CHECK(property_info(s, "c1").dims == 0);
     CHECK(property_info(s, ".fov").dims == 0);
     CHECK(property_info(s, "").dims == 0);

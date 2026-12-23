@@ -137,6 +137,8 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     p.environment = environment(scene, project_file(), report.env_error);
     p.env_intensity = std::max(scene.environment.intensity, 0.0f);
     p.env_rotation_deg = scene.environment.rotation;
+    p.env_adjust = scene.environment.adjust;
+    p.env_adjust.tint = text3d::srgb_to_linear(scene.environment.adjust.tint);
     // 環境を背景に (M2-20)
     if (const EnvironmentBackground& bg = scene.environment.background; bg.show) {
         p.background = {bg.blur, bg.brightness, bg.opacity};

@@ -1445,6 +1445,18 @@ bool num_key(const char* label, const char* help, float* v, const ui::Num& n, fl
     track(e);
     return e.changed;
 }
+// 色 (sRGB で持つ値。初めは白。キーを打てる)
+void srgb_key(const char* label, const char* help, Vec3* v, const std::string& target) {
+    key_row(label, help, target);
+    ImGui::PushID(label);
+    float rgb[3] = {v->x, v->y, v->z};
+    const float white[3] = {1.0f, 1.0f, 1.0f};
+    const ui::Edit e = ui::color_edit("##v", rgb, white);
+    if (e.changed) *v = {rgb[0], rgb[1], rgb[2]};
+    ImGui::PopID();
+    end_key_row();
+    track(e);
+}
 // X・Y・Z (キーを打てる)
 // link: 値の左にリンクのアイコン (オンなら 3 つが同じ比率で動く)
 bool vec3_key(const char* label, const char* help, Vec3* v, const ui::Num& n, Vec3 reset, const std::string& target,
@@ -3719,6 +3731,22 @@ void draw_environment_inspector() {
     num_key("明るさ", "環境からの光の強さ", &e.intensity, {0.01f, 0.0f, 16.0f, "%.2f"}, kDef.intensity, "environment.intensity");
     num_key("回転", "景色を左右に回します", &e.rotation, {0.5f, -3600.0f, 3600.0f, "%.1f", "°"}, kDef.rotation,
             "environment.rotation");
+    if (ui::section("詳細##env", false)) {
+        text3d::EnvAdjust& a = e.adjust;
+        const text3d::EnvAdjust& def = kDef.adjust;
+        num_key("映り込みの強さ", "物に映り込む景色だけの強さ (拡散と背景は変わりません)", &a.reflection, percent(0.5f, 0.0f, 1000.0f), def.reflection,
+                "environment.reflection");
+        num_key("拡散の強さ", "金属でない面を照らす、周りの光だけの強さ (映り込みと背景は変わりません)", &a.diffuse,
+                percent(0.5f, 0.0f, 1000.0f), def.diffuse, "environment.diffuse");
+        srgb_key("色", "景色に掛ける色。白で元のまま", &a.tint, "environment.color");
+        num_key("彩度", "0% で白黒になります", &a.saturation, percent(0.5f, 0.0f, 300.0f), def.saturation, "environment.saturation");
+        num_key("コントラスト", "景色の平均の明るさを中心に、明暗の差を変えます", &a.contrast, percent(0.5f, 0.0f, 300.0f), def.contrast,
+                "environment.contrast");
+        num_key("傾き X", "景色を前後に傾けます (回転より先に掛かります)", &a.tilt_x, {0.5f, -3600.0f, 3600.0f, "%.1f", "°"}, def.tilt_x,
+                "environment.tilt_x");
+        num_key("傾き Z", "景色を左右に傾けます (回転より先に掛かります)", &a.tilt_z, {0.5f, -3600.0f, 3600.0f, "%.1f", "°"}, def.tilt_z,
+                "environment.tilt_z");
+    }
     if (!ui::section("背景")) return;
     EnvironmentBackground& bg = e.background;
     check("背景に出す", "周りの景色を物の後ろに描きます。本体の画像は全面が埋まります (「3D配置」で本体の 3D 空間に置いている間は出ません)", &bg.show);
@@ -3909,6 +3937,12 @@ void property_label_parts(const Scene& s, const std::string& target, std::string
     if (id == "environment") {
         who = "環境";
         if (name == "intensity") what = "明るさ";
+        if (name == "tilt_x") what = "傾き X";
+        if (name == "tilt_z") what = "傾き Z";
+        if (name == "reflection") what = "映り込みの強さ";
+        if (name == "diffuse") what = "拡散の強さ";
+        if (name == "saturation") what = "彩度";
+        if (name == "contrast") what = "コントラスト";
         if (name == "background.blur") what = "背景のぼかし";
         if (name == "background.brightness") what = "背景の明るさ";
         if (name == "background.opacity") what = "背景の不透明度";
@@ -4595,15 +4629,7 @@ void draw_light_section(Object& o) {
         for (int t = 0; t < kLightTypeCount; ++t) kTypes[t] = light_type_label(static_cast<LightType>(t));
     }
     combo_enum("種類", "照らし方の種類", &l.type, kTypes, kLightTypeCount);
-    key_row("色", "光の色", id + ".light.color");
-    ImGui::PushID("light_color");
-    float rgb[3] = {l.color.x, l.color.y, l.color.z};
-    const float white[3] = {1.0f, 1.0f, 1.0f};
-    const ui::Edit e = ui::color_edit("##v", rgb, white);
-    if (e.changed) l.color = {rgb[0], rgb[1], rgb[2]};
-    ImGui::PopID();
-    end_key_row();
-    track(e);
+    srgb_key("色", "光の色", &l.color, id + ".light.color");
     num_key("強さ",
             l.type == LightType::Ambient ? "影の部分も含めて、全体を底上げする明るさ"
                                          : "光の強さ。100% で既定のキーライトと同じ明るさ",
