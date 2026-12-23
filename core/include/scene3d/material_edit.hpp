@@ -70,7 +70,8 @@ std::string make_slot_material_unique(Scene& scene, Object& object, int slot);
 
 // ---- 質感の窓 (M1-3。docs/m1-material-design.md 6 章) ----
 
-// 一覧の質感を割り当てられる物か (形のあるオブジェクト。ダイアログの文字は質感をダイアログの項目から毎回作るので除く)
+// 一覧の質感を割り当てられる物か (形のあるオブジェクト)。ダイアログの文字 (_text) の縁取りの枠は、シーンデータの項目では
+// 割り当てた所までしか無いので、割り当てる前に reserve_text_borders で増やす (M1-10)
 bool accepts_materials(const Object& o);
 // オブジェクトの質感の枠を全部 (Shift を押しながら落としたとき)。文字・押し出し: 前面・ベベル・側面・背面・縁取り、
 // 図形: 前面、回転体・スイープ: 表・裏・切り口、モデル: kSlotModel + i。割り当てられない物は空

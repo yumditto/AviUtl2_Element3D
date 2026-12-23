@@ -1207,12 +1207,33 @@ json::Value scene_to_json(const Scene& s) {
             v.set("kerning", std::move(kv));
         }
         if (o.id == kTextObjectId) {
-            // ダイアログの文字: 並び・名前・親・表示とピボットだけ (位置や文字はダイアログのもの)
+            // ダイアログの文字: 並び・名前・親・表示・ピボットと質感の割り当てだけ (位置や文字はダイアログのもの)
             const Vec3& pv = o.transform.pivot;
             if (pv.x != 0.0f || pv.y != 0.0f || pv.z != 0.0f) {
                 json::Value t;
                 t.set("pivot", vec3(pv));
                 v.set("transform", std::move(t));
+            }
+            // 割り当てた一覧の質感 (M1-10)。割り当てた枠だけ書く
+            json::Value faces;
+            const auto face = [&](const char* key, const std::string& id) {
+                if (!id.empty()) faces.set(key, id);
+            };
+            face("front", o.materials.front);
+            face("bevel", o.materials.bevel);
+            face("side", o.materials.side);
+            face("back", o.materials.back);
+            if (faces.is_object()) v.set("materials", std::move(faces));
+            std::size_t used = o.borders.size();
+            while (used > 0 && o.borders[used - 1].material.empty()) --used;
+            if (used > 0) {
+                json::Array list;
+                for (std::size_t i = 0; i < used; ++i) {
+                    json::Value one;
+                    one.set("material", o.borders[i].material);
+                    list.push_back(std::move(one));
+                }
+                v.set("borders", std::move(list));
             }
             objects.push(std::move(v));
             continue;
