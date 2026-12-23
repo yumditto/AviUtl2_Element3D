@@ -2,6 +2,7 @@
 
 #include <cmath>
 
+#include "text3d/gradient.hpp"
 #include "text3d/pbr.hpp"
 #include "text3d/side_groove.hpp"
 
@@ -86,4 +87,30 @@ TEST_CASE("側面の溝: 底まで切ると底は平らで別の質感、壁だ�
     CHECK(inlay == 1.0f);
     apply_side_groove(p, 2, 10.0f, Vec2{0.0f, 20.0f}, n, &inlay);  // 当てない面
     CHECK(inlay == 0.0f);
+}
+
+TEST_CASE("側面の溝: 底が 1 つ内側と同じなら、内側の縁の側面の質感・グラデーション・発光 (M2-19)") {
+    CHECK(groove_inner_slot(2) == -1);   // 文字の側面には内側が無い
+    CHECK(groove_inner_slot(6) == 2);    // 縁取り 1 の側面 → 文字の側面
+    CHECK(groove_inner_slot(10) == 6);   // 縁取り 2 の側面 → 縁取り 1 の側面
+    CHECK(groove_inner_slot(kMeshMaterialSlots) == -1);
+
+    // 縁取り 1 = 赤 → 青のグラデーションで光る。縁取り 2 の溝の底は、縁取り 1 の範囲でその色になる
+    GradientSet s;
+    ColorGradient& g = s.borders[0];
+    g.enabled = true;
+    g.count = 2;
+    g.stops[0] = {{1.0f, 0.0f, 0.0f}, 0.0f};
+    g.stops[1] = {{0.0f, 0.0f, 1.0f}, 1.0f};
+    g.blend = GradientBlend::Replace;
+    g.slot_mask = border_gradient_slot_mask(1, GradientTarget::TextWithSide);
+    s.border_glow[0] = 2.0f;
+    PbrMaterial own, bottom;
+    const Vec2 lo{0.0f, 0.0f}, hi{100.0f, 100.0f};
+    apply_gradients(s, 10, {50.0f, 100.0f, 5.0f}, lo, hi, lo, hi, own);
+    CHECK(own.emission.z == 0.0f);  // 縁取り 2 自身は光らない
+    apply_gradients(s, groove_inner_slot(10), {50.0f, 100.0f, 5.0f}, lo, hi, lo, hi, bottom);
+    CHECK(bottom.base_color.z == doctest::Approx(1.0f));
+    CHECK(bottom.base_color.x == doctest::Approx(0.0f));
+    CHECK(bottom.emission.z == doctest::Approx(2.0f));
 }

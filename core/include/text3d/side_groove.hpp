@@ -30,11 +30,15 @@ struct SideGrooveParams {
     bool cut = false;        // 底まで切る: 溝の底を別の質感にし、壁だけ傾ける
 };
 
-// 底まで切った溝の底の質感。from_inner なら 1 つ内側の縁 (縁取り 1 なら文字) の側面と同じ
+// 底まで切った溝の底の質感。from_inner なら 1 つ内側の縁 (縁取り 1 なら文字) の側面と同じ (グラデーション・発光も。M2-19)
 struct SideGrooveInlay {
     bool from_inner = true;
     PbrMaterial material;
 };
+
+// 底が「1 つ内側と同じ」のとき、質感・グラデーション・発光を借りる面 = 1 つ内側の縁の側面 (縁取り 1 なら文字の側面)。
+// 内側の縁が無い (文字の面) なら -1
+int groove_inner_slot(int slot);
 
 // 溝 k 番目 (1〜本数) の奥行きの範囲 {手前の端, 奥の端}。側面の範囲 z0〜z1 を本数 + 1 に等分した所が中心、
 // 幅は間隔より広くならない。side_groove_shade と同じ置き方 (縁取りの段 SideStepParams もこれで帯を置く)

@@ -2245,6 +2245,53 @@ TestScene boolean_deforms() {
                 frame_of(s, 0.0, &look));
 }
 
+// 46. 厚みの分割の底「1 つ内側と同じ」に、内側の縁のグラデーション・発光も出る (M2-19)。ダイアログの文字 1 つ:
+//     文字 = 前面・ベベル・側面のグラデーション (上が黄、下が緑)
+//     縁取り 1 = 赤 → 青のグラデーションで光る + 底まで切った溝 (底は文字の側面 = 黄 → 緑)
+//     縁取り 2 = 灰色の縁 + 底まで切った溝 (底は縁取り 1 = 赤 → 青で光る)
+//     縁取り 3 = 白い縁 + 外へ出した段の帯 (底は縁取り 2 = 灰色のまま、光らない)
+TestScene text_groove_inner() {
+    Scene s = make_default_stage(base_settings());
+    add_dialog_text(s);
+    TextLook look = text_look("G3");
+    look.text.size = 420.0f;
+    look.text.letter_spacing = 90.0f;
+    look.text.depth = 200.0f;
+    look.side_material = MaterialPreset::WhitePlastic;
+    look.border_count = 3;
+    const auto border = [&look](int i, float thickness, float step_back, Vec3 color) -> BorderLook& {
+        BorderLook& b = look.borders[static_cast<std::size_t>(i)];
+        b.width = 16.0f;
+        b.thickness = thickness;
+        b.step_back = step_back;
+        b.material = MaterialPreset::WhitePlastic;
+        b.color = color;
+        b.splits = 2;
+        b.split_width = 18.0f;
+        b.split_depth = 100.0f;
+        return b;
+    };
+    BorderLook& b1 = border(0, 150.0f, 14.0f, {1.0f, 0.03f, 0.02f});
+    b1.gradient = true;
+    b1.gradient_color = {0.02f, 0.06f, 1.0f};
+    b1.glow = 0.5f;
+    border(1, 110.0f, 72.0f, {0.18f, 0.2f, 0.22f});
+    BorderLook& b3 = border(2, 45.0f, 62.0f, {0.7f, 0.7f, 0.7f});
+    b3.splits = 1;
+    b3.split_height = 8.0f;
+    look.gradient.enabled = true;
+    look.gradient.count = 2;
+    look.gradient.stops[0] = {{1.0f, 0.75f, 0.05f}, 0.2f};
+    look.gradient.stops[1] = {{0.05f, 0.7f, 0.2f}, 0.8f};
+    look.gradient.blend = text3d::GradientBlend::Replace;
+    look.gradient.target = text3d::GradientTarget::TextWithSide;
+    look.transform.position = {-60.0f, 0.0f, 0.0f};
+    look.transform.rotation = {-16.0f, 56.0f, 0.0f};
+    return make("text_groove_inner",
+                "厚みの分割の底「1つ内側と同じ」: 縁取り 1 の底 = 文字のグラデ、縁取り 2 の底 = 縁取り 1 のグラデと発光、縁取り 3 の帯 = 縁取り 2 の灰色",
+                frame_of(s, 0.0, &look));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -2294,6 +2341,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(materials_unassigned());
     v.push_back(helix_coil());
     v.push_back(boolean_deforms());
+    v.push_back(text_groove_inner());
     return v;
 }
 
