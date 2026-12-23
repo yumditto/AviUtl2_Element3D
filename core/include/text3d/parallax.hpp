@@ -30,7 +30,8 @@ UvGradient uv_gradient(Vec3 n, Vec3 px, Vec3 py, Vec2 uvx, Vec2 uvy);
 float height_depth(const UvGradient& g, float scale);
 
 inline constexpr int kParallaxMaxSteps = 48;       // 視線をたどる回数の上限
-inline constexpr float kParallaxMinCos = 0.15f;    // 面をこれより浅い角度で見るときは、ずれをそれ以上増やさない
+// 面をこれより浅い角度 (約 17 度) で見るときは、浅いほどずれを 0 へ減らす (球の輪郭や寝た面が 1 画素ごとにざらつくのを防ぐ)
+inline constexpr float kParallaxFadeCos = 0.3f;
 inline constexpr float kParallaxMinPixels = 0.25f; // ずれが画面でこれより小さければ何もしない (遠くの物は重くならない)
 
 // 視線が高さの面に当たる所までの、画像の座標のずれ。v = 面から視点への向き (長さ 1。n と同じ側)、

@@ -31,8 +31,9 @@ Vec2 parallax_shift(Vec3 n, Vec3 v, Vec3 px, Vec3 py, const UvGradient& g, float
     const float span = range.hi - range.lo;
     if (!g.valid || !(depth > 0.0f) || !(span > 1e-4f)) return {};
     // 一番深い所 (range.lo) まで進んだときのずれ
-    const float nv = std::max(dot(n, v), kParallaxMinCos);
-    const float reach = depth * span / nv;
+    const float nv = dot(n, v);
+    if (!(nv > 0.0f)) return {};
+    const float reach = depth * span * std::min(1.0f / nv, nv / (kParallaxFadeCos * kParallaxFadeCos));
     const Vec2 full{-dot(g.u, v) * reach, -dot(g.v, v) * reach};
     // 画面での長さ (画素) だけたどる
     const float pixel = std::sqrt(std::fabs(dot(cross(px, py), n)) * nv);

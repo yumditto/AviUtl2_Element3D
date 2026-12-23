@@ -109,7 +109,7 @@ float3 mapped_normal(float3 N, float3 P, TexCoord c) {
 
 // ---- 高さの画像 (M1-11。core の text3d/parallax.*) ----
 static const float PARALLAX_MAX_STEPS = 48.0;   // core の kParallaxMaxSteps
-static const float PARALLAX_MIN_COS = 0.15;     // core の kParallaxMinCos
+static const float PARALLAX_FADE_COS = 0.3;     // core の kParallaxFadeCos
 static const float PARALLAX_MIN_PIXELS = 0.25;  // core の kParallaxMinPixels
 
 // 画像の u・v が、面の上を 1 px 動いたときに変わる速さ (core の uv_gradient)。座標が変わらない面なら false
@@ -139,8 +139,8 @@ TexCoord parallax_coord(float3 n, float3 v, float3 px, float3 py, TexCoord c) {
         float span = tex_height_range.y - tex_height_range.x;
         bool valid = uv_gradient(n, px, py, o.dx, o.dy, gu, gv);
         float depth = valid ? tex_slots[8].strength / sqrt(length(cross(gu, gv))) : 0.0;  // core の height_depth
-        float nv = max(dot(n, v), PARALLAX_MIN_COS);
-        float reach = depth * span / nv;  // 一番深い所まで進んだときの、面に沿ったずれ (px) = reach × 面に沿った視線
+        float nv = max(dot(n, v), 1e-4);
+        float reach = depth * span * min(1.0 / nv, nv / (PARALLAX_FADE_COS * PARALLAX_FADE_COS));  // 一番深い所まで進んだときの、面に沿ったずれ (px) = reach × 面に沿った視線
         float pixel = sqrt(abs(dot(cross(px, py), n)) * nv);
         float pixels = reach * length(v - n * dot(n, v)) * nv / max(pixel, 1e-12);
         [branch] if (span > 1e-4 && pixels > PARALLAX_MIN_PIXELS) {

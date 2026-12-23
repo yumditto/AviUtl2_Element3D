@@ -82,12 +82,23 @@ TEST_CASE("視差: 手前の出っ張りが奥を隠す") {
     CHECK(0.7f + floor.x == Approx(0.6f).epsilon(0.01));  // 底 (20 px 奥) に届く
 }
 
-TEST_CASE("視差: 浅い角度でもずれが増え続けず、遠くの物では何もしない") {
+TEST_CASE("視差: 浅い角度ではずれを減らし、遠くの物では何もしない") {
     const UvGradient g = flat();
     const float depth = height_depth(g, 0.05f);  // 10 px
     const auto black = [](Vec2) { return 0.0f; };
-    const Vec2 s = parallax_shift(kN, view(1000.0f), kPx, kPy, g, depth, {}, {0.5f, 0.5f}, black);
-    CHECK(std::fabs(s.x) <= 10.0f / kParallaxMinCos / 200.0f + 1e-4f);
+    // cos = 1 / sqrt(1 + tan^2)。境目 (0.3) までは正しいずれ、その先は 0 へ減る
+    float last = 0.0f;
+    for (const float tan : {0.5f, 1.0f, 2.0f, 3.1f}) {
+        const Vec2 s = parallax_shift(kN, view(tan), kPx, kPy, g, depth, {}, {0.5f, 0.5f}, black);
+        CHECK(s.x == Approx(-tan * 10.0f / 200.0f).epsilon(0.001));
+        last = std::fabs(s.x);
+    }
+    for (const float tan : {4.0f, 8.0f, 30.0f, 1000.0f}) {
+        const Vec2 s = parallax_shift(kN, view(tan), kPx, kPy, g, depth, {}, {0.5f, 0.5f}, black);
+        CHECK(std::fabs(s.x) < last);
+        last = std::fabs(s.x);
+    }
+    CHECK(last < 0.001f);
     // 1 画素が 100 px を映すほど遠い: 深さ 10 px は見えないので、画像を読まない
     const Vec3 px{100.0f, 0.0f, 0.0f}, py{0.0f, 100.0f, 0.0f};
     int reads = 0;
