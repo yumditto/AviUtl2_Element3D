@@ -86,6 +86,13 @@ struct RailSample {
     float s = 0.0f;
     Vec2 tin, tout;
     bool has_in = false, has_out = false;
+    // 巻く半径を変えたとき (M2-16) だけ使う
+    float z = 0.0f;    // 奥行き
+    float len = 0.0f;  // レールの始めからの 3D の長さ
+    float slope_in = 0.0f, slope_out = 0.0f;  // 入る・出る区間の傾き (平面の長さあたりの奥行き)
+    float rate_in = 1.0f, rate_out = 1.0f;    // 同じく、s 1px あたりの 3D の長さ
+    float roll = 0.0f;    // 向きが変わることで断面が回る割合 (rad / s 1px)
+    bool corner = false;  // レールの角
 };
 
 // レールの線 1 本の折れ線と範囲から、点を並べる。wrap: 閉じた輪を一周 (最後の点から最初の点へもつなぐ)
@@ -94,19 +101,158 @@ struct RailRun {
     bool wrap = false;
     float length = 0.0f;  // 線の全体の長さ (範囲で切る前。巻き数があれば 1 周の長さ × 巻き数)
     float lap = 0.0f;     // 1 周 (開いた線は全体) の長さ。奥行きはこの長さで depth だけ進む (12/22 螺旋)
+    bool coiled = false;  // 巻く半径を変えた (M2-16)。samples の s は縮める前のレールの長さのまま
 };
 
+// 奥行きのあるレール: 平面の進む向き t と、平面の長さあたりの奥行き m から、3D の進む向きと up (断面の y の向き)。
+// 奥行きは長さに比例するので、どこでも同じ傾き (t, m) / √(1 + m²)。up = (-t m, 1) / √(1 + m²) (進む向きと横に垂直)
+Vec3 spiral_forward(Vec2 t, float m) {
+    const float k = 1.0f / std::sqrt(1.0f + m * m);
+    return {t.x * k, t.y * k, m * k};
+}
+Vec3 spiral_up(Vec2 t, float m) {
+    const float k = 1.0f / std::sqrt(1.0f + m * m);
+    return {-t.x * m * k, -t.y * m * k, k};
+}
+
+// 輪の中心 (巻く半径を縮める先)。囲む面積の重心。面積がほとんど無い輪 (8 の字など) は外接する四角の中心
+Vec2 loop_center(const Contour& pts) {
+    Vec2 lo = pts.front(), hi = pts.front();
+    double area = 0.0, cx = 0.0, cy = 0.0;
+    const Vec2 o = pts.front();
+    for (std::size_t i = 0; i < pts.size(); ++i) {
+        const Vec2 a = pts[i] - o, b = pts[(i + 1) % pts.size()] - o;
+        const double w = static_cast<double>(a.x) * b.y - static_cast<double>(a.y) * b.x;
+        area += w;
+        cx += w * (static_cast<double>(a.x) + b.x);
+        cy += w * (static_cast<double>(a.y) + b.y);
+        lo = {std::min(lo.x, pts[i].x), std::min(lo.y, pts[i].y)};
+        hi = {std::max(hi.x, pts[i].x), std::max(hi.y, pts[i].y)};
+    }
+    const double box = static_cast<double>(hi.x - lo.x) * (hi.y - lo.y);
+    if (!(std::abs(area) * 0.5 > box * 0.05)) return (lo + hi) * 0.5f;
+    return o + Vec2{static_cast<float>(cx / (3.0 * area)), static_cast<float>(cy / (3.0 * area))};
+}
+
+bool coil_active(const SweepParams& p) { return p.coil_start != 100.0f || p.coil_end != 100.0f; }
+float coil_range(float percent) { return std::clamp(finite_or(percent, 50.0f), kMinSweepCoilRange, 100.0f) * 0.01f; }
+float coil_scale(float percent) { return std::clamp(finite_or(percent, 100.0f), 0.0f, kMaxSweepCoil) * 0.01f; }
+
+// 巻く半径を変えたレール (M2-16)。並べ直した折れ線 pts (長さ cum、使うのは total まで) の点を中心 center から縮め、
+// 奥行き (s 1px あたり rise) を付けた 3D の折れ線。s は縮める前の長さのまま (範囲・ねじり・奥行きは巻いた角度に合う)
+struct CoiledRail {
+    Contour pts;
+    std::vector<float> s, z, len, roll;
+    std::vector<bool> corner;
+    std::vector<Vec2> dir;       // 区間の平面の向き
+    std::vector<float> slope;    // 区間の傾き (平面の長さあたりの奥行き)
+    std::vector<float> rate;     // 区間の s 1px あたりの 3D の長さ
+};
+
+// 折れる所 (bisector_cos: 曲がる角の半分の cos) で断面を角の二等分の面に置いたとき、内側が区間へはみ出す長さ (半径 × tan(曲がる角 / 2))。
+// 1.5: 触れて面が重ならないように余裕
+float corner_reach(float bisector_cos, float section_radius) {
+    const float m = std::min(1.0f / std::max(bisector_cos, 1e-6f), kMaxSweepMiter);
+    return section_radius * std::sqrt(std::max(m * m - 1.0f, 0.0f)) * 1.5f;
+}
+
+CoiledRail coil_rail(const Contour& pts, const std::vector<float>& cum, const std::vector<Vec2>& dir, float total,
+                     Vec2 center, float rise, const SweepParams& p, float section_radius, float tol) {
+    CoiledRail r;
+    const auto factor = [&](float s) { return sweep_coil_factor(p, s / total); };
+    const auto push = [&](Vec2 q, float s, bool corner) {
+        r.pts.push_back(center + (q - center) * factor(s));
+        r.s.push_back(s);
+        r.corner.push_back(corner);
+    };
+    const float cos_limit = std::cos(kSweepSmoothAngle * kPi / 180.0f);
+    // 倍率の変わり方が折れる所 (変わり終わる・変わり始める所と、巻き終わり)
+    float breaks[3] = {coil_range(p.coil_start_range) * total, (1.0f - coil_range(p.coil_end_range)) * total, total};
+    std::sort(std::begin(breaks), std::end(breaks));
+    const auto is_corner = [&](std::size_t i) {
+        return i > 0 && i < dir.size() && text3d::dot(dir[i - 1], dir[i]) < cos_limit;
+    };
+    // 角の近くには点を置かない (置くと内側が折り返して面が裏返る)。s は縮める前の長さなので、縮めた分だけ長く取る
+    const auto keep_out = [&](std::size_t i) {
+        if (!is_corner(i)) return 0.0f;
+        const float half = std::sqrt(std::max((1.0f + text3d::dot(dir[i - 1], dir[i])) * 0.5f, 0.0f));
+        return corner_reach(half, section_radius) / std::max(factor(cum[i]), 1e-3f);
+    };
+    for (std::size_t i = 0; i + 1 < pts.size(); ++i) {
+        push(pts[i], cum[i], is_corner(i));
+        const float l = cum[i + 1] - cum[i];
+        const float lo = cum[i] + std::max(keep_out(i), kMinRailLength);
+        const float hi = cum[i + 1] - std::max(keep_out(i + 1), kMinRailLength);
+        const auto at = [&](float s) { return pts[i] + (pts[i + 1] - pts[i]) * ((s - cum[i]) / l); };
+        // まっすぐな区間も縮めると曲がる (中心からの点 × 倍率。どちらも長さに比例 = 2 次の曲線)。弦のずれは
+        // 区間の長さ × 倍率の変わり ÷ 4 なので、それが tol 以下になるように分ける
+        const auto divide = [&](float s0, float s1) {
+            const float bend = (s1 - s0) * std::abs(factor(s1) - factor(s0)) * 0.25f;
+            const int k = std::clamp(static_cast<int>(std::ceil(std::sqrt(bend / tol))), 1, 256);
+            for (int j = 1; j < k; ++j) {
+                const float s = s0 + (s1 - s0) * static_cast<float>(j) / static_cast<float>(k);
+                if (s > lo && s < hi) push(at(s), s, false);
+            }
+        };
+        float from = cum[i];
+        for (const float b : breaks) {
+            if (b <= from + kMinRailLength || b <= lo || b >= hi) continue;
+            divide(from, b);
+            push(at(b), b, false);
+            from = b;
+        }
+        divide(from, cum[i + 1]);
+    }
+    push(pts.back(), cum.back(), false);
+
+    const std::size_t n = r.pts.size();
+    r.z.resize(n);
+    r.len.assign(n, 0.0f);
+    r.roll.assign(n, 0.0f);
+    r.dir.resize(n - 1);
+    r.slope.resize(n - 1);
+    r.rate.resize(n - 1);
+    for (std::size_t i = 0; i < n; ++i) r.z[i] = rise * r.s[i];
+    for (std::size_t i = 0; i + 1 < n; ++i) {
+        const Vec2 d = r.pts[i + 1] - r.pts[i];
+        const float l = text3d::length(d), dz = r.z[i + 1] - r.z[i];
+        const bool flat = l > 1e-6f;  // 中心で真奥へ進む区間は、前の区間の向きのまま
+        r.dir[i] = flat ? d * (1.0f / l) : i > 0 ? r.dir[i - 1] : Vec2{1.0f, 0.0f};
+        r.slope[i] = std::clamp(dz / std::max(l, 1e-6f), -1e6f, 1e6f);
+        const float l3 = std::sqrt(l * l + dz * dz);
+        r.rate[i] = l3 / std::max(r.s[i + 1] - r.s[i], 1e-6f);
+        r.len[i + 1] = r.len[i] + l3;
+    }
+    // 向きが変わると、断面の横 (いつも平面の上) と縦の組が進む向きのまわりに回る: 平面で曲がる角 × 傾きの sin
+    for (std::size_t i = 1; i + 1 < n; ++i) {
+        if (r.corner[i]) continue;
+        const Vec2 a = r.dir[i - 1], b = r.dir[i];
+        const float turn = std::atan2(a.x * b.y - a.y * b.x, text3d::dot(a, b));
+        const float m = (r.slope[i - 1] + r.slope[i]) * 0.5f;
+        r.roll[i] = turn * m / std::sqrt(1.0f + m * m) / std::max((r.s[i + 1] - r.s[i - 1]) * 0.5f, 1e-6f);
+    }
+    if (n > 2) {
+        r.roll.front() = r.roll[1];
+        r.roll.back() = r.roll[n - 2];
+    }
+    return r;
+}
+
 // section_radius: 断面の原点から一番遠い点 (大きさを含む。ねじりの分け方に使う)。
-// unroll: 閉じた輪を laps 周ぶん開いた線に並べ直す (奥行き・巻き数のある螺旋。輪としてはつながない。12/22)
+// unroll: 閉じた輪を laps 周ぶん開いた線に並べ直す (奥行き・巻き数のある螺旋。輪としてはつながない。12/22)。
+// 巻く半径 (M2-16) があれば、並べ直した線を縮めて 3D の折れ線にする (depth: 1 周の奥行き、tol: そのときのずれの上限)
 bool make_run(Contour pts, bool closed, const SweepParams& p, float twist_rad, float twist_step, float scale_end,
-              float section_radius, bool unroll, float laps, RailRun& run) {
+              float section_radius, bool unroll, float laps, float depth, float tol, RailRun& run) {
     if (pts.size() < 2) return false;
     if (closed) {
         if (pts.size() < 3) closed = false;
         else pts.push_back(pts.front());
     }
     float limit = -1.0f;  // 並べ直したときの長さ (1 周の長さ × 巻き数)
+    Vec2 center{};
     if (closed && unroll) {
+        run.coiled = coil_active(p);
+        if (run.coiled) center = loop_center(pts);
         float lap = 0.0f;
         for (std::size_t i = 0; i + 1 < pts.size(); ++i) lap += text3d::length(pts[i + 1] - pts[i]);
         const int k = std::max(static_cast<int>(std::ceil(laps - 1e-4f)), 1);
@@ -116,7 +262,7 @@ bool make_run(Contour pts, bool closed, const SweepParams& p, float twist_rad, f
         limit = lap * laps;
         run.lap = lap;
     }
-    const std::size_t nseg = pts.size() - 1;
+    std::size_t nseg = pts.size() - 1;
     std::vector<float> cum(pts.size(), 0.0f);
     std::vector<Vec2> dir(nseg);
     for (std::size_t i = 0; i < nseg; ++i) {
@@ -129,6 +275,29 @@ bool make_run(Contour pts, bool closed, const SweepParams& p, float twist_rad, f
     if (!(total > kMinRailLength)) return false;
     run.length = total;
     if (!(run.lap > 0.0f)) run.lap = total;
+    CoiledRail coil;
+    if (run.coiled) {
+        coil = coil_rail(pts, cum, dir, total, center, depth / run.lap, p, section_radius, tol);
+        pts = coil.pts;
+        cum = coil.s;
+        dir = coil.dir;
+        nseg = pts.size() - 1;
+    }
+    // 区間 seg の中の長さ s の点に、巻く半径のときの値を入れる (向きは入る区間 in・出る区間 out)
+    const auto fill = [&](RailSample& q, std::size_t seg, std::size_t in, std::size_t out) {
+        if (!run.coiled) return;
+        const float l = cum[seg + 1] - cum[seg];
+        const float t = l > 0.0f ? std::clamp((q.s - cum[seg]) / l, 0.0f, 1.0f) : 0.0f;
+        const auto mix = [t](float a, float b) { return a + (b - a) * t; };
+        q.z = mix(coil.z[seg], coil.z[seg + 1]);
+        q.len = mix(coil.len[seg], coil.len[seg + 1]);
+        q.roll = mix(coil.roll[seg], coil.roll[seg + 1]);
+        q.slope_in = coil.slope[in];
+        q.slope_out = coil.slope[out];
+        q.rate_in = coil.rate[in];
+        q.rate_out = coil.rate[out];
+        q.corner = in != out && coil.corner[out];
+    };
     const float a = std::clamp(finite_or(p.start, 0.0f), 0.0f, 100.0f) * 0.01f * total;
     const float b = std::clamp(finite_or(p.end, 100.0f), 0.0f, 100.0f) * 0.01f * total;
     if (!(b - a > kMinRailLength)) return false;
@@ -151,18 +320,26 @@ bool make_run(Contour pts, bool closed, const SweepParams& p, float twist_rad, f
             return pts[seg] + (pts[seg + 1] - pts[seg]) * t;
         };
         out.push_back({at(i0, a), a, dir[i0], dir[i0], false, true});
+        fill(out.back(), i0, i0, i0);
         // 間の点 (範囲の中の折れ線の点)
         std::size_t seg = i0;
         for (std::size_t k = i0 + 1; k < nseg && cum[k] < b; ++k) {
             seg = k;
             if (cum[k] <= a + kMinRailLength * 0.5f) {
                 out.back().tout = dir[k];  // 始めが折れ線の点の上
+                if (run.coiled) {
+                    out.back().slope_out = coil.slope[k];
+                    out.back().rate_out = coil.rate[k];
+                }
                 continue;
             }
             out.push_back({pts[k], cum[k], dir[k - 1], dir[k], true, true});
+            fill(out.back(), k, k - 1, k);
         }
         RailSample last{at(seg, b), b, dir[seg], dir[seg], true, false};
-        if (text3d::length(last.p - out.back().p) <= kMinRailLength * 0.5f) {
+        fill(last, seg, seg, seg);
+        const float gap = run.coiled ? last.len - out.back().len : text3d::length(last.p - out.back().p);
+        if (gap <= kMinRailLength * 0.5f) {
             // 終わりが最後の点と重なる (長さ 0 の区間) ときは、その点を終わりにする
             out.back().has_out = false;
             if (out.size() == 1) return false;
@@ -177,9 +354,12 @@ bool make_run(Contour pts, bool closed, const SweepParams& p, float twist_rad, f
         const float step_len = total * twist_step / std::abs(twist_rad);
         const auto reach = [&](const RailSample& q) {
             if (!q.has_in || !q.has_out || (q.tin.x == q.tout.x && q.tin.y == q.tout.y)) return 0.0f;
-            const Vec2 tb = normalized(q.tin + q.tout);
-            const float m = std::min(1.0f / std::max(text3d::dot(tb, q.tin), 1e-6f), kMaxSweepMiter);
-            return section_radius * std::sqrt(std::max(m * m - 1.0f, 0.0f)) * 1.5f;  // 1.5: 触れて面が重ならないように余裕
+            const float plan = corner_reach(text3d::dot(normalized(q.tin + q.tout), q.tin), section_radius);
+            if (!run.coiled) return plan;
+            // 巻く半径を変えると傾きも区間ごとに変わるので、3D の曲がる角でも見る。ごく小さい角は丸めの誤差の分だけ空ける
+            const Vec3 in = spiral_forward(q.tin, q.slope_in), way = in + spiral_forward(q.tout, q.slope_out);
+            const float space = corner_reach(text3d::length(way) > 1e-3f ? text3d::dot(text3d::normalize(way), in) : 0.0f, section_radius);
+            return std::max({plan, space, section_radius * 2e-3f});
         };
         std::vector<RailSample> fine;
         fine.reserve(out.size());
@@ -192,7 +372,9 @@ bool make_run(Contour pts, bool closed, const SweepParams& p, float twist_rad, f
             const RailSample& v = out[(i + 1) % n];
             const float s1 = run.wrap && i + 1 == n ? total : v.s;
             const float len = s1 - u.s;
-            const float lo = std::min(reach(u), len), hi = std::max(len - reach(v), 0.0f);
+            // 巻く半径を変えたときの s は縮める前の長さなので、はみ出す長さを s に直す
+            const float shrink = run.coiled ? std::max(text3d::length(v.p - u.p) / std::max(len, 1e-6f), 1e-6f) : 1.0f;
+            const float lo = std::min(reach(u) / shrink, len), hi = std::max(len - reach(v) / shrink, 0.0f);
             if (!(hi > lo)) continue;
             const int k = std::min(static_cast<int>(std::ceil((hi - lo) / step_len)), 4096);
             for (int j = 0; j <= k; ++j) {
@@ -204,6 +386,11 @@ bool make_run(Contour pts, bool closed, const SweepParams& p, float twist_rad, f
                 m.s = u.s + d;
                 m.tin = m.tout = u.tout;
                 m.has_in = m.has_out = true;
+                m.z = u.z + (v.z - u.z) * t;
+                m.len = u.len + (v.len - u.len) * t;
+                m.roll = u.roll + (v.roll - u.roll) * t;
+                m.slope_in = m.slope_out = u.slope_out;
+                m.rate_in = m.rate_out = u.rate_out;
                 fine.push_back(m);
             }
         }
@@ -226,6 +413,9 @@ struct Ring {
     bool spiral = false;
     float z = 0.0f;
     Vec3 up{0.0f, 0.0f, 1.0f};
+    float slope = 0.0f;    // 法線の向きに使う傾き (平面の長さあたりの奥行き。t と組)
+    float stretch = 1.0f;  // レールの長さ s → 3D の長さ
+    float roll = 0.0f;     // 断面の組が回る割合 (rad / s。巻く半径を変えたときだけ。M2-16)
 };
 
 Vec2 right_of(Vec2 t) { return {-t.y, t.x}; }  // y 下の画面で、進む向きを時計回りに 90 度
@@ -237,18 +427,26 @@ Vec3 place(const Ring& r, Vec2 q) {
     return {xy.x + r.up.x * qr.y, xy.y + r.up.y * qr.y, r.z + r.up.z * qr.y};
 }
 
-// 奥行きのあるレール: 平面の進む向き t と、平面の長さあたりの奥行き m から、3D の進む向きと up (断面の y の向き)。
-// 奥行きは長さに比例するので、どこでも同じ傾き (t, m) / √(1 + m²)。up = (-t m, 1) / √(1 + m²) (進む向きと横に垂直)
-Vec3 spiral_forward(Vec2 t, float m) {
-    const float k = 1.0f / std::sqrt(1.0f + m * m);
-    return {t.x * k, t.y * k, m * k};
-}
-Vec3 spiral_up(Vec2 t, float m) {
-    const float k = 1.0f / std::sqrt(1.0f + m * m);
-    return {-t.x * m * k, -t.y * m * k, k};
+// first 番目からの三角形の並び順を、法線に合う方へまとめてそろえる。巻く半径を中心まで縮めると、管が中心に重なって
+// 折り返す三角形が出る。1 枚ずつ法線に合わせると (add_triangle) そこで辺の向きが食い違い、閉じた立体でなくなる
+void orient_together(std::vector<std::uint32_t>& idx, std::size_t first, const std::vector<MeshVertex>& v) {
+    double agree = 0.0;
+    for (std::size_t i = first; i + 2 < idx.size(); i += 3) {
+        const MeshVertex &a = v[idx[i]], &b = v[idx[i + 1]], &c = v[idx[i + 2]];
+        agree += text3d::dot(text3d::cross(b.pos - a.pos, c.pos - a.pos), a.normal + b.normal + c.normal);
+    }
+    if (agree <= 0.0) return;
+    for (std::size_t i = first; i + 2 < idx.size(); i += 3) std::swap(idx[i + 1], idx[i + 2]);
 }
 
 }  // namespace
+
+float sweep_coil_factor(const SweepParams& p, float u) {
+    const float a = std::clamp(u / coil_range(p.coil_start_range), 0.0f, 1.0f);
+    const float b = std::clamp((1.0f - u) / coil_range(p.coil_end_range), 0.0f, 1.0f);
+    const float start = coil_scale(p.coil_start), end = coil_scale(p.coil_end);
+    return (start + (1.0f - start) * a) * (end + (1.0f - end) * b);
+}
 
 text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance) {
     using namespace Clipper2Lib;
@@ -344,16 +542,20 @@ text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance) {
     base.letter = text3d::kNoLetter;  // 文字ではない (文字ごとの質感を当てない)
 
     for (const PathContour& rc : params.rail) {
-        Contour pts = flatten_path_contour(rc, rail_tol);
+        // 巻く半径 (M2-16) で広げるときは、その分だけ細かくする
+        const bool coiled = rc.closed && coil_active(params);
+        const float line_tol =
+            coiled ? std::max(rail_tol / std::max({1.0f, coil_scale(params.coil_start), coil_scale(params.coil_end)}), 0.001f) : rail_tol;
+        Contour pts = flatten_path_contour(rc, line_tol);
         if (pts.size() >= 2) {
-            const PathD simple = SimplifyPath(to_path(pts), static_cast<double>(rail_tol) * 0.5, rc.closed);
+            const PathD simple = SimplifyPath(to_path(pts), static_cast<double>(line_tol) * 0.5, rc.closed);
             if (simple.size() >= 2) pts = from_path(simple);
         }
         RailRun run;
-        // 奥行き・巻き数 (12/22 螺旋)。どちらも初めの値なら今まで通り (平面のレール)
-        const bool spiral = depth != 0.0f || (rc.closed && turns != 1.0f);
+        // 奥行き・巻き数 (12/22 螺旋)・巻く半径。どれも初めの値なら今まで通り (平面のレール)
+        const bool spiral = depth != 0.0f || (rc.closed && turns != 1.0f) || coiled;
         if (!make_run(std::move(pts), rc.closed, params, twist_rad, twist_step, scale_end, radius * std::max(1.0f, scale_end),
-                      spiral, turns, run)) {
+                      spiral, turns, depth, rail_tol, run)) {
             continue;
         }
         const float dk = (scale_end - 1.0f) / run.length;  // 長さあたりの大きさの変わり
@@ -372,6 +574,13 @@ text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance) {
                 r.spiral = true;
                 r.z = slope * sm.s;
                 r.s_len = sm.s * stretch;
+                r.slope = slope;
+                r.stretch = stretch;
+            }
+            if (run.coiled) {
+                r.z = sm.z;
+                r.s_len = sm.len;
+                r.roll = sm.roll;
             }
             const float f = sm.s / run.length;
             r.c = std::cos(twist_rad * f);
@@ -379,27 +588,52 @@ text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance) {
             r.k = 1.0f + (scale_end - 1.0f) * f;
             const Vec2 t_in = sm.has_in ? sm.tin : sm.tout;
             const Vec2 t_out = sm.has_out ? sm.tout : sm.tin;
+            const float m_in = !run.coiled ? slope : sm.has_in ? sm.slope_in : sm.slope_out;
+            const float m_out = !run.coiled ? slope : sm.has_out ? sm.slope_out : sm.slope_in;
+            float mb = m_out;  // tb と組の傾き
             Vec2 tb = t_out;  // 端・まっすぐな所はそのままの向き (切り口と同じ位置になるように、計算で丸めない)
             if (t_in.x != t_out.x || t_in.y != t_out.y) {
                 tb = normalized(t_in + t_out);
                 if (text3d::length(tb) < 0.5f) tb = t_out;  // 折り返し (180 度)
+                if (run.coiled) {
+                    // 傾きが区間ごとに違うので、3D の進む向きの真ん中を取る
+                    const Vec3 mid = spiral_forward(t_in, m_in) + spiral_forward(t_out, m_out);
+                    const float l = std::sqrt(mid.x * mid.x + mid.y * mid.y);
+                    if (l > 1e-5f) {
+                        tb = {mid.x / l, mid.y / l};
+                        mb = std::clamp(mid.z / l, -1e6f, 1e6f);
+                    }
+                }
                 r.miter = std::min(1.0f / std::max(text3d::dot(tb, t_in), 1e-6f), kMaxSweepMiter);
             }
             r.pos_n = right_of(tb);
-            if (spiral) r.up = spiral_up(tb, slope);
-            if (text3d::dot(t_in, t_out) >= cos_limit) {
+            if (spiral) r.up = spiral_up(tb, mb);
+            // 角かどうかは描いたレールで決める (巻く半径を縮めた中心の近くは、なめらかな曲線でも急に曲がる)
+            if (run.coiled ? !sm.corner : text3d::dot(t_in, t_out) >= cos_limit) {
                 r.t = tb;
                 r.n = r.pos_n;
+                if (run.coiled) {
+                    r.slope = mb;
+                    r.stretch = std::max((sm.rate_in + sm.rate_out) * 0.5f, 1e-6f);
+                }
                 rings.push_back(r);
                 ring_in.push_back(static_cast<std::uint32_t>(rings.size() - 1));
                 ring_out.push_back(ring_in.back());
             } else {
                 r.t = t_in;
                 r.n = right_of(t_in);
+                if (run.coiled) {
+                    r.slope = m_in;
+                    r.stretch = std::max(sm.rate_in, 1e-6f);
+                }
                 rings.push_back(r);
                 ring_in.push_back(static_cast<std::uint32_t>(rings.size() - 1));
                 r.t = t_out;
                 r.n = right_of(t_out);
+                if (run.coiled) {
+                    r.slope = m_out;
+                    r.stretch = std::max(sm.rate_out, 1e-6f);
+                }
                 rings.push_back(r);
                 ring_out.push_back(static_cast<std::uint32_t>(rings.size() - 1));
             }
@@ -436,12 +670,13 @@ text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance) {
                         // 断面の法線を回して置き、ねじり・大きさの変わりで進む向きへ傾ける
                         const Vec2 n2 = rotate(row.n, r.c, r.s);
                         const Vec2 q = rotate(row.p, r.c, r.s);
-                        const Vec2 dq = q * dk + Vec2{-q.y, q.x} * (r.k * dtheta);  // 長さあたりの断面の点の動き
+                        // 長さあたりの断面の点の動き
+                        const Vec2 dq = q * dk + Vec2{-q.y, q.x} * (r.k * (r.spiral ? dtheta + r.roll : dtheta));
                         const float tilt = text3d::dot(n2, dq);
                         if (r.spiral) {
                             // 3D: 横 (r.n, 0)・up・進む向き。傾きは 3D の長さあたりにする
-                            const Vec3 f = spiral_forward(r.t, slope), u = spiral_up(r.t, slope);
-                            const float tl = tilt / stretch;
+                            const Vec3 f = spiral_forward(r.t, r.slope), u = spiral_up(r.t, r.slope);
+                            const float tl = tilt / r.stretch;
                             const Vec3 n3{r.n.x * n2.x + u.x * n2.y - f.x * tl, r.n.y * n2.x + u.y * n2.y - f.y * tl,
                                           u.z * n2.y - f.z * tl};
                             v.normal = text3d::normalize(n3) * flip;
@@ -456,12 +691,18 @@ text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance) {
                 const auto at = [&](std::uint32_t ring, std::uint32_t row) {
                     return static_cast<std::uint32_t>(first + static_cast<std::size_t>(ring) * nrows + row);
                 };
+                const std::size_t first_index = idx.size();
                 for (const auto& [ra, rb] : sr.segs) {
                     for (const auto& [u, w] : spans) {
+                        if (run.coiled) {
+                            idx.insert(idx.end(), {at(u, ra), at(w, ra), at(w, rb), at(u, ra), at(w, rb), at(u, rb)});
+                            continue;
+                        }
                         add_triangle(idx, verts, at(u, ra), at(w, ra), at(w, rb));
                         add_triangle(idx, verts, at(u, ra), at(w, rb), at(u, rb));
                     }
                 }
+                if (run.coiled) orient_together(idx, first_index, verts);
             }
         }
 
@@ -477,8 +718,8 @@ text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance) {
             const float step = 2.0f * std::acos(std::clamp(1.0f - tol / big, -1.0f, 1.0f));
             const int m = std::clamp(static_cast<int>(std::ceil(0.5f * kPi / std::max(step, 1e-3f))), 3, 64);
             // 進む向き (奥行きがあれば 3D。t は平面の向きで、終わりは +・始めは -)
-            const Vec3 t3 = r.spiral ? spiral_forward(t, way * slope) : Vec3{t.x, t.y, 0.0f};
-            const Vec3 up3 = r.spiral ? spiral_up(r.t, slope) : Vec3{0.0f, 0.0f, 1.0f};
+            const Vec3 t3 = r.spiral ? spiral_forward(t, way * r.slope) : Vec3{t.x, t.y, 0.0f};
+            const Vec3 up3 = r.spiral ? spiral_up(r.t, r.slope) : Vec3{0.0f, 0.0f, 1.0f};
             base.face.group = text3d::FaceGroup::Front;
             const std::size_t first = verts.size();
             for (int j = 0; j <= m; ++j) {
@@ -520,7 +761,7 @@ text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance) {
             for (int end = 0; end < 2; ++end) {
                 const Ring& r = rings[end == 0 ? 0 : rings.size() - 1];  // 端は進む向きに垂直 (角の広げなし)
                 const Vec2 t = end == 0 ? r.t * -1.0f : r.t;
-                cap.normal = r.spiral ? spiral_forward(t, end == 0 ? -slope : slope) : Vec3{t.x, t.y, 0.0f};
+                cap.normal = r.spiral ? spiral_forward(t, end == 0 ? -r.slope : r.slope) : Vec3{t.x, t.y, 0.0f};
                 for (std::size_t i = 0; i + 2 < region.cap_indices.size(); i += 3) {
                     MeshVertex tv[3] = {cap, cap, cap};
                     for (int k = 0; k < 3; ++k) {
@@ -577,6 +818,13 @@ void append_sweep_key(std::string& key, const SweepParams& p) {
     if (p.depth != 0.0f || p.turns != 1.0f) {
         // 奥行き・巻き数 (12/22 螺旋)。使わないときは前と同じ鍵
         std::snprintf(buf, sizeof(buf), "Z%.9g|%.9g|", static_cast<double>(p.depth), static_cast<double>(p.turns));
+        key += buf;
+    }
+    if (coil_active(p)) {
+        // 巻く半径 (M2-16)。使わないときは前と同じ鍵 (範囲だけ変えても形は変わらない)
+        std::snprintf(buf, sizeof(buf), "O%.9g|%.9g|%.9g|%.9g|", static_cast<double>(p.coil_start),
+                      static_cast<double>(p.coil_end), static_cast<double>(p.coil_start_range),
+                      static_cast<double>(p.coil_end_range));
         key += buf;
     }
     const auto add = [&key](const void* data, std::size_t size) { key.append(static_cast<const char*>(data), size); };

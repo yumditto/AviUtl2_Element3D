@@ -2109,6 +2109,50 @@ TestScene materials_unassigned() {
                 frame_of(s, 0.0, &look));
 }
 
+// 44. 巻く半径 (M2-16。始めの半径・終わりの半径): 左 = 円すい (終わり 0%・長さ 100%)、中の左 = 両端が細い形 (始め・終わり 0%・
+//     端を丸める)、中の右 = 平らなうずまき (奥行き 0・終わり 8%)、右 = 四角いレールと四角い断面 (終わり 30%。角・まっすぐな辺)
+TestScene helix_coil() {
+    Scene s = make_default_stage(base_settings());
+    const auto coil = [&](Vec3 position, Vec3 rotation, float scale, MaterialPreset preset) -> Object& {
+        Object& o = object(s, add_helix(s));
+        o.transform.position = position;
+        o.transform.rotation = rotation;
+        o.transform.scale = {scale, scale, scale};
+        set_slot_material(s, o, kSlotFront, preset, {1.0f, 1.0f, 1.0f});
+        return o;
+    };
+    Object& cone = coil({-480.0f, 130.0f, 0.0f}, {70.0f, 0.0f, 0.0f}, 0.9f, MaterialPreset::Gold);
+    cone.sweep.turns = 5.0f;
+    cone.sweep.depth = 60.0f;
+    cone.sweep.coil_end = 0.0f;
+    cone.sweep.coil_end_range = 100.0f;
+    Object& spindle = coil({-160.0f, 180.0f, 0.0f}, {80.0f, 0.0f, 0.0f}, 0.8f, MaterialPreset::Silver);
+    spindle.sweep.turns = 8.0f;
+    spindle.sweep.depth = 56.0f;
+    spindle.sweep.coil_start = 0.0f;
+    spindle.sweep.coil_end = 0.0f;
+    spindle.sweep.round_ends = true;
+    Object& flat = coil({160.0f, 0.0f, 0.0f}, {-20.0f, 25.0f, 0.0f}, 0.9f, MaterialPreset::RedMetal);
+    flat.sweep.depth = 0.0f;
+    flat.sweep.coil_end = 8.0f;
+    flat.sweep.coil_end_range = 100.0f;
+    flat.sweep.round_ends = true;
+    Object& square = coil({470.0f, 90.0f, 0.0f}, {65.0f, 0.0f, 20.0f}, 0.7f, MaterialPreset::Gold);
+    square.sweep.section_kind = SweepSectionKind::Path;
+    const auto box = [](float r) {
+        PathContour c;
+        c.closed = true;
+        for (const text3d::Vec2 p : {text3d::Vec2{-r, -r}, {r, -r}, {r, r}, {-r, r}}) c.points.push_back({p, {}, {}, false});
+        return ProfilePath{c};
+    };
+    square.sweep.section = box(14.0f);
+    square.sweep.rail = box(140.0f);
+    square.sweep.depth = 70.0f;
+    square.sweep.coil_end = 30.0f;
+    square.sweep.coil_end_range = 100.0f;
+    return make("helix_coil", "巻く半径: 円すい・両端が細い螺旋・平らなうずまき・四角いレール", frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -2156,6 +2200,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(text_materials());
     v.push_back(materials_height());
     v.push_back(materials_unassigned());
+    v.push_back(helix_coil());
     return v;
 }
 

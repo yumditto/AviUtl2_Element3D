@@ -273,6 +273,13 @@ struct SweepProps {
     // turns: 閉じたレールを何周するか (1〜。開いた線では使わない)。円のレール + 巻き数 + 奥行き = 螺旋 (バネ)
     float depth = 0.0f;
     float turns = 1.0f;
+    // 巻く半径 (M2-16。閉じたレールだけ)。coil_start・coil_end: 巻き始め・巻き終わりのレールの大きさ (%。レールの中心から。
+    // 100 = 描いたまま、0 = 中心まで)。*_range: 描いた大きさとの間で変わる長さ (巻いた全体の %)。
+    // scale (終わりの大きさ) は断面の大きさなので別の値
+    float coil_start = 100.0f;
+    float coil_end = 100.0f;
+    float coil_start_range = 50.0f;
+    float coil_end_range = 50.0f;
 };
 
 struct TextShape {
