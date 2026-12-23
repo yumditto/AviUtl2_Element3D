@@ -21,6 +21,9 @@ namespace scene3d {
 // グループ (形の無いオブジェクト)
 bool is_group(const Object& object);
 
+// 行列 (拡大率・回転・移動) の逆。拡大率 0 などで逆が無ければ nullopt
+std::optional<text3d::Mat4> inverse_transform(const text3d::Mat4& m);
+
 // ancestor が id の親・親の親… か (自分自身は含めない)
 bool is_ancestor(const Scene& scene, std::string_view ancestor, std::string_view id);
 

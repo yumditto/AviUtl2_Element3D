@@ -13,6 +13,7 @@
 #include <list>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -120,7 +121,8 @@ struct BuiltShape {
     std::string error;  // 形を作れなかった理由 (モデルのファイルが無いなど)。空なら無し
 };
 
-// くり抜き・合体 (S6-6) の結果。operands と同じ順に、残った面の形 (それぞれの子の形の座標。子の変形は焼き込んである)
+// くり抜き・合体 (S6-6) の結果。operands と同じ順に、残った面の形 (それぞれの子の形の座標。子の変形は焼き込んである)。
+// 各部分の mesh->group_bounds は、組み合わせた形全体の外接直方体 (グループの座標。グループの変形の範囲。M2-17)
 struct BooleanShapes {
     std::string key;
     std::vector<std::string> ids;                           // 子の id
@@ -160,7 +162,8 @@ public:
     // (変形そのものは描くときに掛ける。外接直方体 mesh->bounds は変形する前のもの)
     std::shared_ptr<const BuiltShape> get(const Object& object, ShapeQuality quality, GlyphSourceFactory& factory);
     // くり抜き・合体 (S6-6): group の中の形 operands (boolean_operands の順) を、それぞれの形 bases (get で作ったもの) で組み合わせる。
-    // 値 (形・変形・位置・組み合わせ方) が前回と同じなら前回のもの、共有の作り置きにあればそれ。形を閉じた立体にしたものは子ごとに作り置く
+    // 値 (形・変形・位置・組み合わせ方) が前回と同じなら前回のもの、共有の作り置きにあればそれ。形を閉じた立体にしたものは子ごとに作り置く。
+    // グループに変形 (M2-17) があれば、残った面を変形の軸に垂直な面で切ったもの (変形そのものは描くときに掛ける。draw_deform)
     std::shared_ptr<const BooleanShapes> combine(const Object& group, std::span<const Object* const> operands,
                                                  std::span<const std::shared_ptr<const BuiltShape>> bases);
     // object の描く形。くり抜き・合体のグループの中の形なら、組み合わせた後の残った面。ほかは get と同じ
@@ -206,6 +209,9 @@ private:
     std::shared_ptr<const BuiltShape> get_revolve(const Object& object, ShapeQuality quality);
     std::shared_ptr<const BuiltShape> get_sweep(const Object& object, ShapeQuality quality);
     ModelFileCache& models() { return shared_ ? shared_->models : local_models_; }
+    // グループの変形のために切る前の、組み合わせた形
+    std::shared_ptr<const BooleanShapes> combine_uncut(const Object& group, std::span<const Object* const> operands,
+                                                       std::span<const std::shared_ptr<const BuiltShape>> bases);
 
     // くり抜き・合体のグループごとの作り置き
     struct SolidSlot {
@@ -215,6 +221,7 @@ private:
     };
     struct BooleanEntry {
         std::shared_ptr<const BooleanShapes> result;
+        std::shared_ptr<const BooleanShapes> cut;  // グループの変形のために切ったもの (M2-17)。鍵 = result の鍵 + 切り方
         std::unordered_map<std::string, SolidSlot> solids;  // 子の id + 品質 → 閉じた立体
     };
 
@@ -235,8 +242,11 @@ inline bool is_boolean_group(const Object& o) { return o.type == ObjectType::Emp
 std::vector<const Object*> boolean_operands(std::span<const Object> objects, const Object& group);
 // くり抜き・合体のグループの中で組み合わせる形か (描くのは残った面。変形は形に焼き込んである)
 bool is_boolean_operand(const Scene& scene, const Object& object, const SceneIds* ids = nullptr);
-// 描くときに頂点シェーダで掛ける変形 (くり抜き・合体の中の形は形に焼き込んであるので無し)
-std::span<const Deformer> draw_deforms(const Scene& scene, const Object& object, const SceneIds* ids = nullptr);
+// 描くときに頂点シェーダで掛ける変形。mesh: object の描く形 (get_in_scene。範囲をその外接直方体で決める)。
+// くり抜き・合体の中の形は、自分の変形は形に焼き込んであるので掛けず、グループの変形 (M2-17) をグループの座標で掛ける
+DrawDeform draw_deform(const Scene& scene, const Object& object, const text3d::TextMesh& mesh, const SceneIds* ids = nullptr);
+// くり抜き・合体のグループの変形した外接直方体 (グループの座標)。変形が無い・まだ形が無いなら nullopt
+std::optional<text3d::Bounds> deformed_group_bounds(const Object& group, const BooleanShapes* shapes);
 
 // 粗い形 (ドラッグ中) を作る種類か (文字・押し出し・回転体・スイープ・SVG のモデル)
 bool has_draft_shape(const Object& o);

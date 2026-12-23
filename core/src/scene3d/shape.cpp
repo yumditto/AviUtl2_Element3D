@@ -8,6 +8,7 @@
 #include <unordered_set>
 
 #include "scene3d/frame.hpp"
+#include "scene3d/hierarchy.hpp"
 #include "scene3d/kerning.hpp"
 
 #include "text3d/bevel.hpp"
@@ -687,11 +688,6 @@ bool is_boolean_operand(const Scene& scene, const Object& object, const SceneIds
     return parent && is_boolean_group(*parent);
 }
 
-std::span<const Deformer> draw_deforms(const Scene& scene, const Object& object, const SceneIds* ids) {
-    if (object.deforms.empty() || is_boolean_operand(scene, object, ids)) return {};
-    return object.deforms;
-}
-
 const std::shared_ptr<const BuiltShape>* BooleanShapes::find(std::string_view id) const {
     for (std::size_t i = 0; i < ids.size() && i < parts.size(); ++i) {
         if (ids[i] == id) return &parts[i];
@@ -736,10 +732,121 @@ void append_deform_key(std::string& k, const Object& o) {
     }
 }
 
+// 残った面全部の外接直方体 (グループの座標)
+std::optional<text3d::Bounds> bounds_in_group(std::span<const text3d::TextMesh* const> meshes,
+                                              std::span<const text3d::Mat4> matrices) {
+    std::optional<text3d::Bounds> out;
+    for (std::size_t i = 0; i < meshes.size(); ++i) {
+        if (!meshes[i]) continue;
+        for (const auto* list : {&meshes[i]->glyphs, &meshes[i]->borders}) {
+            for (const text3d::ExtrudedGlyph& g : *list) {
+                for (const auto* tris : {&g.walls, &g.caps}) {
+                    for (const text3d::MeshVertex& v : *tris) {
+                        const text3d::Vec4 q = matrices[i] * text3d::Vec4{v.pos.x, v.pos.y, v.pos.z, 1.0f};
+                        if (!out) out = text3d::Bounds{{q.x, q.y, q.z}, {q.x, q.y, q.z}};
+                        out->min = {std::min(out->min.x, q.x), std::min(out->min.y, q.y), std::min(out->min.z, q.z)};
+                        out->max = {std::max(out->max.x, q.x), std::max(out->max.y, q.y), std::max(out->max.z, q.z)};
+                    }
+                }
+            }
+        }
+    }
+    return out;
+}
+
 }  // namespace
+
+DrawDeform draw_deform(const Scene& scene, const Object& object, const text3d::TextMesh& mesh, const SceneIds* ids) {
+    DrawDeform d;
+    if (!is_boolean_operand(scene, object, ids)) {
+        if (object.deforms.empty()) return d;
+        d.ops = resolve_deforms(object.deforms, mesh.bounds);
+        d.eps = deform_epsilon(mesh.bounds);
+        return d;
+    }
+    const Object* group = find_object(scene, object.parent, ids);
+    if (!group || group->deforms.empty() || !mesh.group_bounds) return d;
+    d.to = operand_matrix(object);
+    const std::optional<text3d::Mat4> from = inverse_transform(d.to);
+    if (!from) return d;  // 拡大率 0: 見えない
+    d.from = *from;
+    d.in_group = true;
+    d.ops = resolve_deforms(group->deforms, *mesh.group_bounds);
+    d.eps = deform_epsilon(*mesh.group_bounds);
+    return d;
+}
+
+std::optional<text3d::Bounds> deformed_group_bounds(const Object& group, const BooleanShapes* shapes) {
+    if (!is_boolean_group(group) || !shapes) return std::nullopt;
+    for (const auto& p : shapes->parts) {
+        if (!p || !p->mesh || !p->mesh->group_bounds) continue;
+        const std::vector<DeformOp> ops = resolve_deforms(group.deforms, *p->mesh->group_bounds);
+        if (ops.empty()) return std::nullopt;
+        return deformed_bounds(ops, *p->mesh->group_bounds);
+    }
+    return std::nullopt;
+}
 
 std::shared_ptr<const BooleanShapes> ShapeBuilder::combine(const Object& group, std::span<const Object* const> operands,
                                                            std::span<const std::shared_ptr<const BuiltShape>> bases) {
+    const std::shared_ptr<const BooleanShapes> base = combine_uncut(group, operands, bases);
+    BooleanEntry& entry = booleans_[group.id];
+    const text3d::Bounds* box = nullptr;
+    bool draft = false, shareable = shared_ != nullptr;
+    for (std::size_t i = 0; i < base->parts.size(); ++i) {
+        const auto& p = base->parts[i];
+        if (!p || !p->mesh) continue;
+        if (p->mesh->group_bounds) box = &*p->mesh->group_bounds;
+        draft = draft || p->quality == ShapeQuality::Draft;
+        shareable = shareable && i < bases.size() && bases[i] && bases[i]->ok && !bases[i]->key.empty();
+    }
+    const SlicePlan plan = box && !group.deforms.empty() ? slice_plan(group.deforms, *box, draft) : SlicePlan{};
+    if (plan.empty()) {
+        entry.cut = nullptr;
+        return base;
+    }
+    std::string key = base->key;
+    append_slice_key(key, plan);
+    // 元の部分の版も見る (同じ鍵でも作り直したら切り直す)
+    std::string local_key = key;
+    for (const auto& p : base->parts) local_key += "#" + std::to_string(p ? p->version : 0);
+    if (entry.cut && entry.cut->key == local_key) return entry.cut;
+    shareable = shareable && !draft;
+
+    const auto t0 = std::chrono::steady_clock::now();
+    auto out = std::make_shared<BooleanShapes>(*base);
+    out->key = local_key;
+    out->triangles = 0;
+    for (std::size_t i = 0; i < out->parts.size() && i < operands.size(); ++i) {
+        const auto& p = base->parts[i];
+        if (!p || !p->mesh) continue;
+        const std::string part_key = key + "#" + std::to_string(i);
+        if (shareable) {
+            if (auto hit = shared_->find(part_key)) {
+                ++shared_hits;
+                out->triangles += hit->mesh->triangle_count;
+                out->parts[i] = std::move(hit);
+                continue;
+            }
+        }
+        const text3d::Mat4 to = operand_matrix(*operands[i]);
+        const std::optional<text3d::Mat4> from = inverse_transform(to);
+        if (!from) continue;
+        auto part = std::make_shared<BuiltShape>(*p);
+        part->mesh = std::make_shared<const text3d::TextMesh>(slice_mesh(*p->mesh, plan, to, *from));
+        part->key = part_key;
+        part->version = next_shape_version();
+        out->triangles += part->mesh->triangle_count;
+        if (shareable) shared_->put(part);
+        out->parts[i] = std::move(part);
+    }
+    out->build_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    entry.cut = out;
+    return entry.cut;
+}
+
+std::shared_ptr<const BooleanShapes> ShapeBuilder::combine_uncut(const Object& group, std::span<const Object* const> operands,
+                                                                 std::span<const std::shared_ptr<const BuiltShape>> bases) {
     BooleanEntry& entry = booleans_[group.id];
     const std::size_t n = std::min(operands.size(), bases.size());
     // 鍵: 子ごとに 形の鍵 + 変形 + 組み合わせ方 + 位置 (行列)
@@ -828,6 +935,15 @@ std::shared_ptr<const BooleanShapes> ShapeBuilder::combine(const Object& group, 
         it = used.count(it->first) ? std::next(it) : entry.solids.erase(it);
     }
     BooleanResult r = boolean_meshes(inputs);
+    std::vector<const text3d::TextMesh*> part_meshes(n, nullptr);
+    std::vector<text3d::Mat4> part_matrices(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!bases[i] || !bases[i]->mesh) continue;
+        part_meshes[i] = &r.parts[i].mesh;
+        part_matrices[i] = operand_matrix(*operands[i]);
+    }
+    const std::optional<text3d::Bounds> group_bounds = bounds_in_group(part_meshes, part_matrices);
+    for (std::size_t i = 0; i < n; ++i) r.parts[i].mesh.group_bounds = group_bounds;
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     out->ok = r.ok;
     out->triangles = r.triangles;

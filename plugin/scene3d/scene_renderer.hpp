@@ -25,7 +25,7 @@ struct SceneGeometryItem {
     const text3d::win::GpuVertices* vertices = nullptr;
     const std::vector<std::uint32_t>* indices = nullptr;  // null・空なら 3 頂点ずつ
     text3d::Mat4 world;
-    std::vector<DeformOp> deforms;  // 頂点シェーダで掛けた変形
+    DrawDeform deform;  // 頂点シェーダで掛けた変形
     bool two_sided = false;  // 裏からも見える質感がある
 };
 

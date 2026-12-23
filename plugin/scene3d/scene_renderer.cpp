@@ -263,7 +263,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         // 文字アニメ: 動いている間は文字ごとに動かした頂点 (半透明の文字は後ろに並べて奥から描く)
         // (くり抜き・合体の中の文字は動かす前の形で組み合わせるので動かさない。S6-6)
         const TextAnimation& anim = fo.object->effects.anim;
-        const std::span<const Deformer> deforms = draw_deforms(scene, *fo.object, &scene_ids);
+        const DrawDeform deform = draw_deform(scene, *fo.object, *shape->mesh, &scene_ids);
         const bool operand = is_boolean_operand(scene, *fo.object, &scene_ids);
         if (fo.object->type == ObjectType::Text && !text_anim_at_rest(anim) && !operand) {
             AnimMesh& am = anims_[{input.owner, fo.object->id}];
@@ -288,14 +288,14 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
             local = am.bounds;
         }
         // 変形 (S6-5): 範囲は変形する前の形の外接直方体で決め、頂点シェーダで掛ける。影の範囲は変形した外接直方体
-        std::vector<DeformOp> ops;
-        if (!deforms.empty()) {
-            const text3d::Bounds& rest = shape->mesh->bounds;
-            ops = resolve_deforms(deforms, rest);
-            item.deform_count = static_cast<int>(std::min<std::size_t>(ops.size(), text3d::win::kMaxMeshDeforms));
-            item.deform_eps = deform_epsilon(rest);
+        if (!deform.empty()) {
+            item.deform_count = static_cast<int>(std::min<std::size_t>(deform.ops.size(), text3d::win::kMaxMeshDeforms));
+            item.deform_eps = deform.eps;
+            item.deform_in_group = deform.in_group;  // くり抜き・合体のグループの変形 (M2-17)
+            item.deform_to = deform.to;
+            item.deform_from = deform.from;
             for (int k = 0; k < item.deform_count; ++k) {
-                const DeformOp& op = ops[static_cast<std::size_t>(k)];
+                const DeformOp& op = deform.ops[static_cast<std::size_t>(k)];
                 text3d::win::MeshDeform& d = item.deforms[static_cast<std::size_t>(k)];
                 d.type = op.type;
                 d.axis = op.axis;
@@ -310,7 +310,6 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
                 d.freq = op.freq;
                 d.phase = op.phase;
             }
-            local = deformed_bounds(ops, local);
         }
         item.projection = text3d::projection_frame(text3d::projection_bounds(*shape->mesh));  // 動かす・変形する前の形 (M1-4)
         item.world = fo.world;
@@ -320,10 +319,10 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         // ライトの影 (S4-6)。影だけのものは自分を描かず、受けた影だけを出す
         item.receive_shadows = fo.object->shadow.receive;
         item.shadow_only = fo.object->shadow.only;
-        item.bounds = transform_bounds(local, fo.world);
+        item.bounds = transform_bounds(deform.box(local), deform.box_matrix(fo.world));
         item_bounds.push_back(item.bounds);
         item_objects.push_back(fo.object);
-        if (input.geometry) input.geometry->push_back({item.vertices, item.indices, fo.world, std::move(ops), has_two_sided(fo, item.ranges)});
+        if (input.geometry) input.geometry->push_back({item.vertices, item.indices, fo.world, deform, has_two_sided(fo, item.ranges)});
         items.push_back(item);
     }
     evict(tick);

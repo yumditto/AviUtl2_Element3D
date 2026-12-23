@@ -2153,6 +2153,98 @@ TestScene helix_coil() {
     return make("helix_coil", "巻く半径: 円すい・両端が細い螺旋・平らなうずまき・四角いレール", frame_of(s, 0.0, nullptr));
 }
 
+// 45. くり抜き・合体したグループの変形 (M2-17): 溝を彫った文字のアーチ (縁取り・切り口も一緒に曲がる)・穴の開いた柱のねじり・
+//     回したグループの中で曲げた子と一緒に先細り・合体した棒の波打ち。平行ライトの影 (影だけの床)
+TestScene boolean_deforms() {
+    Scene s = make_default_stage(base_settings());
+    add_dialog_text(s);
+    TextLook look = text_look("GROOVE");
+    look.text.size = 200.0f;
+    look.text.depth = 60.0f;
+    look.bevel.width = 5.0f;
+    look.bevel.depth = 5.0f;
+    look.border_count = 1;
+    look.borders[0].width = 8.0f;
+    look.borders[0].material = MaterialPreset::Silver;
+    const auto group = [&s](Vec3 position, Vec3 rotation) {
+        const std::string id = add_boolean_group(s);
+        Object& g = object(s, id);
+        g.transform.position = position;
+        g.transform.rotation = rotation;
+        return id;
+    };
+    const auto member = [&s](const std::string& gid, BasicShapeKind kind, Vec3 position, Vec3 size, MaterialPreset preset,
+                             BooleanOp op) -> Object& {
+        Object& o = shape(s, kind, position, preset);
+        o.shape.size = size;
+        o.parent = gid;
+        o.boolean_op = op;
+        return o;
+    };
+    const auto deform = [&s](const std::string& id, DeformType type, DeformAxis axis, float amount, float base) -> Deformer& {
+        Object& o = object(s, id);
+        Deformer d = make_deformer(type);
+        d.id = next_deformer_id(o.deforms);
+        d.axis = axis;
+        d.amount = amount;
+        d.base = base;
+        o.deforms.push_back(std::move(d));
+        return o.deforms.back();
+    };
+    // 文字の横の溝 (切り口は赤) ごとアーチにする
+    {
+        const std::string gid = group({0.0f, -170.0f, 0.0f}, {0.0f, 0.0f, 0.0f});
+        object(s, kTextObjectId).parent = gid;
+        member(gid, BasicShapeKind::Box, {0.0f, 0.0f, -40.0f}, {1200.0f, 30.0f, 60.0f}, MaterialPreset::RedMetal,
+               BooleanOp::Subtract);
+        deform(gid, DeformType::Bend, DeformAxis::X, -70.0f, 50.0f);
+    }
+    // 前から 3 つ穴を開けた柱を 90 度ねじる
+    {
+        const std::string gid = group({-450.0f, 170.0f, 0.0f}, {-10.0f, 20.0f, 0.0f});
+        member(gid, BasicShapeKind::Box, {0.0f, 0.0f, 0.0f}, {110.0f, 300.0f, 110.0f}, MaterialPreset::Gold,
+               BooleanOp::Subtract);
+        for (const float y : {-90.0f, 0.0f, 90.0f}) {
+            Object& hole = member(gid, BasicShapeKind::Cylinder, {0.0f, y, 0.0f}, {60.0f, 300.0f, 60.0f},
+                                  MaterialPreset::Chrome, BooleanOp::Subtract);
+            hole.transform.rotation = {90.0f, 0.0f, 0.0f};
+        }
+        deform(gid, DeformType::Twist, DeformAxis::Y, 90.0f, 50.0f);
+    }
+    // 自分で曲げた円柱 (形に焼き込む) で彫った板を、グループの変形で先細りにする
+    {
+        const std::string gid = group({-90.0f, 180.0f, 0.0f}, {-25.0f, 25.0f, 10.0f});
+        member(gid, BasicShapeKind::Box, {0.0f, 0.0f, 0.0f}, {260.0f, 260.0f, 80.0f}, MaterialPreset::BlueMetal,
+               BooleanOp::Subtract);
+        Object& rod = member(gid, BasicShapeKind::Cylinder, {0.0f, 0.0f, -40.0f}, {50.0f, 360.0f, 50.0f},
+                             MaterialPreset::Gold, BooleanOp::Subtract);
+        deform(rod.id, DeformType::Bend, DeformAxis::Y, 120.0f, 50.0f);
+        deform(gid, DeformType::Taper, DeformAxis::Y, 60.0f, 100.0f);
+    }
+    // 球と 2 本の棒の合体を波打たせる (子は回転・拡大率つき)
+    {
+        const std::string gid = group({350.0f, 170.0f, 0.0f}, {-20.0f, -20.0f, 0.0f});
+        Object& ball = member(gid, BasicShapeKind::Sphere, {0.0f, 0.0f, 0.0f}, {100.0f, 100.0f, 100.0f},
+                              MaterialPreset::PinkGold, BooleanOp::Subtract);
+        ball.transform.scale = {1.4f, 1.4f, 1.4f};
+        for (const float y : {-26.0f, 26.0f}) {
+            Object& bar = member(gid, BasicShapeKind::Cylinder, {0.0f, y, 0.0f}, {36.0f, 460.0f, 36.0f},
+                                 MaterialPreset::Silver, BooleanOp::Union);
+            bar.transform.rotation = {0.0f, 0.0f, 90.0f};
+        }
+        Deformer& wave = deform(gid, DeformType::Wave, DeformAxis::X, 30.0f, 0.0f);
+        wave.wavelength = 230.0f;
+    }
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 340.0f, 100.0f}, MaterialPreset::WhitePlastic);
+    floor.shape.size = {2400.0f, 1600.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    floor.shadow.only = true;
+    light(s, LightType::Directional, {-300.0f, -800.0f, -400.0f}, {0.0f, 150.0f, 100.0f});
+    light(s, LightType::Ambient, {0.0f, -400.0f, 0.0f}, {}).light.intensity = 0.3f;
+    return make("boolean_deforms", "くり抜き・合体の変形: 溝のある文字のアーチ・穴の開いた柱のねじり・曲げた溝と先細り・合体の波打ち・影",
+                frame_of(s, 0.0, &look));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -2201,6 +2293,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(materials_height());
     v.push_back(materials_unassigned());
     v.push_back(helix_coil());
+    v.push_back(boolean_deforms());
     return v;
 }
 

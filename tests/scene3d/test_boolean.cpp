@@ -2,13 +2,18 @@
 #include <doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <initializer_list>
+#include <map>
 #include <stdexcept>
+#include <utility>
 
 #include "../test_helpers.hpp"
+#include "scene3d/animation.hpp"
 #include "scene3d/basic_shape.hpp"
 #include "scene3d/boolean.hpp"
+#include "scene3d/frame.hpp"
 #include "scene3d/hierarchy.hpp"
 #include "scene3d/object_edit.hpp"
 #include "scene3d/scene_io.hpp"
@@ -398,14 +403,14 @@ TEST_CASE("くり抜き・合体のグループ: 中の形の変形は形に焼�
     d.amount = 60.0f;
     t.find_object_mut(t.cyl).deforms.push_back(d);
     const Object& cyl = *find_object(t.scene, t.cyl);
-    CHECK(draw_deforms(t.scene, cyl).empty());
+    NoGlyphs f;
+    ShapeBuilder b;
+    CHECK(draw_deform(t.scene, cyl, *b.get_in_scene(t.scene, cyl, ShapeQuality::Final, f)->mesh).empty());
     Scene alone;
     Object free_cyl = cyl;
     free_cyl.parent.clear();
     alone.objects.push_back(free_cyl);
-    CHECK(draw_deforms(alone, alone.objects[0]).size() == 1);
-    NoGlyphs f;
-    ShapeBuilder b;
+    CHECK(draw_deform(alone, alone.objects[0], *ShapeBuilder().get(alone.objects[0], ShapeQuality::Final, f)->mesh).ops.size() == 1);
     const auto straight = BoxMinusCylinder();
     ShapeBuilder b2;
     const auto bent_wall = b.get_in_scene(t.scene, cyl, ShapeQuality::Final, f);
@@ -415,6 +420,154 @@ TEST_CASE("くり抜き・合体のグループ: 中の形の変形は形に焼�
     // 曲げた円柱の壁は、まっすぐな円柱の壁より横に広がる
     const auto width = [](const BuiltShape& s) { return s.mesh->bounds.max.x - s.mesh->bounds.min.x; };
     CHECK(width(*bent_wall) > width(*straight_wall) + 1.0f);
+}
+
+namespace {
+
+// 縦に長い箱から、回した円柱を引いたグループに、縦の軸の曲げを掛けたシーン (M2-17)
+struct BentGroup : BoxMinusCylinder {
+    BentGroup() {
+        find_object_mut(box).shape.size = {120.0f, 600.0f, 120.0f};
+        find_object_mut(cyl).shape.size = {60.0f, 300.0f, 60.0f};
+        find_object_mut(cyl).transform.rotation = {90.0f, 0.0f, 20.0f};
+        find_object_mut(cyl).transform.position = {0.0f, 40.0f, 10.0f};
+        find_object_mut(cyl).transform.scale = {1.0f, 1.0f, 1.5f};
+        Deformer d = make_deformer(DeformType::Bend);
+        d.id = "d1";
+        d.axis = DeformAxis::Y;
+        d.amount = 120.0f;
+        find_object_mut(group).deforms.push_back(d);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("くり抜き・合体のグループの変形: 残った面をまとめてグループの座標で曲げる (すき間なし)") {
+    BentGroup t;
+    NoGlyphs f;
+    ShapeBuilder b;
+    const Object& group = *find_object(t.scene, t.group);
+    std::map<std::pair<std::array<int, 3>, std::array<int, 3>>, int> edges;
+    text3d::Bounds bent{{1e9f, 1e9f, 1e9f}, {-1e9f, -1e9f, -1e9f}};
+    float longest = 0.0f;
+    for (const std::string& id : {t.box, t.cyl}) {
+        const Object& o = *find_object(t.scene, id);
+        const auto shape = b.get_in_scene(t.scene, o, ShapeQuality::Final, f);
+        REQUIRE(shape.get() != nullptr);
+        REQUIRE(shape->mesh->group_bounds);
+        // 範囲は組み合わせた形全体 (子ごとの範囲でない)
+        CHECK(shape->mesh->group_bounds->min.y == doctest::Approx(-300.0f));
+        CHECK(shape->mesh->group_bounds->max.y == doctest::Approx(300.0f));
+        const DrawDeform d = draw_deform(t.scene, o, *shape->mesh);
+        REQUIRE(d.ops.size() == 1);
+        CHECK(d.in_group);
+        const text3d::Mat4 to_group = transform_matrix(o.transform);
+        const auto ops = resolve_deforms(group.deforms, *shape->mesh->group_bounds);
+        const text3d::TriangleList tris = text3d::concat_triangles(*shape->mesh);
+        REQUIRE_FALSE(tris.empty());
+        for (std::size_t i = 0; i < tris.size(); i += 3) {
+            std::array<int, 3> k[3];
+            for (std::size_t j = 0; j < 3; ++j) {
+                const text3d::Vec3 flat = apply(to_group, tris[i + j].pos);
+                const text3d::Vec3 p = apply(to_group, d.point(tris[i + j].pos));
+                CHECK(text3d::length(p - deform_point(ops, flat)) < 0.01f);
+                const text3d::Vec3 next = apply(to_group, tris[i + (j + 1) % 3].pos);
+                longest = std::max(longest, std::abs(next.y - flat.y));
+                bent.min = {std::min(bent.min.x, p.x), std::min(bent.min.y, p.y), std::min(bent.min.z, p.z)};
+                bent.max = {std::max(bent.max.x, p.x), std::max(bent.max.y, p.y), std::max(bent.max.z, p.z)};
+                k[j] = {static_cast<int>(std::lround(p.x * 20.0f)), static_cast<int>(std::lround(p.y * 20.0f)),
+                        static_cast<int>(std::lround(p.z * 20.0f))};
+            }
+            for (std::size_t j = 0; j < 3; ++j) ++edges[{k[j], k[(j + 1) % 3]}];
+        }
+    }
+    // 曲げの軸 (グループの縦) に垂直な面で切ってある: 600 の 64 等分より長い辺は無い
+    CHECK(longest <= 600.0f / 64.0f + 0.01f);
+    // 端の丸めで 1 目盛りずれる点があるので、対にならない辺はごく少しだけ許す
+    std::size_t open = 0;
+    for (const auto& [e, n] : edges) {
+        if (e.first == e.second) continue;
+        const auto it = edges.find({e.second, e.first});
+        if (it == edges.end() || it->second != n) ++open;
+    }
+    CHECK(open * 100 < edges.size());
+    // 外接直方体 (選んだものの枠・影の範囲) は曲げた形を囲む
+    std::vector<std::shared_ptr<const BuiltShape>> bases;
+    const auto operands = boolean_operands(t.scene.objects, group);
+    for (const Object* o : operands) bases.push_back(b.get(*o, ShapeQuality::Final, f));
+    const auto box = deformed_group_bounds(group, b.combine(group, operands, bases).get());
+    REQUIRE(box);
+    CHECK(box->min.x <= bent.min.x);
+    CHECK(box->max.x >= bent.max.x);
+    CHECK(box->min.y <= bent.min.y);
+    CHECK(box->max.y >= bent.max.y);
+    CHECK(box->max.y - box->min.y < (bent.max.y - bent.min.y) * 1.25f);  // 囲む範囲は広すぎない
+}
+
+TEST_CASE("くり抜き・合体のグループの変形: 値を動かしても組み合わせ直さない・切り直さない。共有の作り置き・消したとき") {
+    BentGroup t;
+    NoGlyphs f;
+    SharedShapeCache shared;
+    ShapeBuilder b(&shared);
+    const auto get = [&](ShapeBuilder& sb) { return sb.get_in_scene(t.scene, *find_object(t.scene, t.box), ShapeQuality::Final, f); };
+    const auto first = get(b);
+    const int built = b.built;
+    t.find_object_mut(t.group).deforms[0].amount = 30.0f;
+    CHECK(get(b).get() == first.get());
+    CHECK(b.built == built);
+    // メディアオブジェクトは、切った形も共有の作り置きから使う
+    ShapeBuilder media(&shared);
+    CHECK(get(media).get() == first.get());
+    // 軸を変えると切り直すが、組み合わせ直さない
+    t.find_object_mut(t.group).deforms[0].axis = DeformAxis::X;
+    const auto other = get(b);
+    CHECK(other.get() != first.get());
+    CHECK(b.built == built);
+    // 変形を消す・使わないと、切らない形に戻る
+    t.find_object_mut(t.group).deforms[0].enabled = false;
+    const auto plain = get(b);
+    CHECK(plain->mesh->triangle_count < first->mesh->triangle_count);
+    CHECK(draw_deform(t.scene, *find_object(t.scene, t.box), *plain->mesh).empty());
+    // ふつうのグループでは使わない
+    t.find_object_mut(t.group).deforms[0].enabled = true;
+    t.find_object_mut(t.group).boolean = false;
+    CHECK(draw_deform(t.scene, *find_object(t.scene, t.box), *get(b)->mesh).empty());
+}
+
+TEST_CASE("くり抜き・合体のグループの変形: 曲げた所でクリックが当たる・拡大率 0 の子・シーンファイル・キー") {
+    BentGroup t;
+    NoGlyphs f;
+    ShapeBuilder b;
+    const auto mesh_of = [&](const Object& o) -> const text3d::TextMesh* {
+        const auto s = b.get_in_scene(t.scene, o, ShapeQuality::Final, f);
+        return s ? s->mesh.get() : nullptr;
+    };
+    // 縦 600 の箱を 120 度曲げると、両端は横 (右) へ動く。元の上の端 (0, -280) には何も無い
+    const Object& box = *find_object(t.scene, t.box);
+    const DrawDeform d = draw_deform(t.scene, box, *mesh_of(box));
+    const text3d::Vec3 top = apply(world_matrix(t.scene, box), d.point({0.0f, -280.0f, 0.0f}));
+    CHECK(top.x > 60.0f);
+    FrameCamera camera;
+    camera.view_proj = text3d::perspective_px(1920.0f, 1080.0f, 1000.0f, 10.0f, 10000.0f) *
+                       text3d::look_at({0.0f, 0.0f, -1000.0f}, {0.0f, 0.0f, 0.0f});
+    const auto at = [&](text3d::Vec3 p) {
+        const text3d::ScreenPoint s = text3d::project_to_screen(camera.view_proj, p, 1920.0f, 1080.0f);
+        return pick_object(t.scene, camera, 1920.0f, 1080.0f, s.x, s.y, mesh_of);
+    };
+    CHECK(at(top) == t.box);
+    CHECK(at({-40.0f, -280.0f, 0.0f}).empty());
+
+    Scene back;
+    REQUIRE(parse_scene(write_scene(t.scene), back).ok);
+    REQUIRE(find_object(back, t.group)->deforms.size() == 1);
+    CHECK(find_object(back, t.group)->deforms[0].amount == 120.0f);
+    const std::vector<std::string> props = list_properties(back);
+    CHECK(std::find(props.begin(), props.end(), t.group + ".deform.d1.amount") != props.end());
+    CHECK_FALSE(property_info(back, t.group + ".deform.d1.amount").affects_shape);
+
+    t.find_object_mut(t.cyl).transform.scale = {0.0f, 1.0f, 1.0f};
+    const Object& cyl = *find_object(t.scene, t.cyl);
+    if (const text3d::TextMesh* m = mesh_of(cyl)) CHECK(draw_deform(t.scene, cyl, *m).empty());
 }
 
 TEST_CASE("くり抜き・合体のグループ: 裏で形を作るときも残った面を出す") {

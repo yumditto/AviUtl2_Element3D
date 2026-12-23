@@ -6,6 +6,8 @@
 #include <limits>
 #include <unordered_map>
 
+#include "scene3d/shadow.hpp"
+
 namespace scene3d {
 
 using text3d::Bounds;
@@ -267,6 +269,29 @@ Bounds deformed_bounds(std::span<const DeformOp> ops, const Bounds& box) {
     return out;
 }
 
+namespace {
+Vec3 transformed(const text3d::Mat4& m, Vec3 p) {
+    const text3d::Vec4 q = m * text3d::Vec4{p.x, p.y, p.z, 1.0f};
+    return {q.x, q.y, q.z};
+}
+}  // namespace
+
+Vec3 DrawDeform::point(Vec3 p) const {
+    if (ops.empty()) return p;
+    if (!in_group) return deform_point(ops, p);
+    return transformed(from, deform_point(ops, transformed(to, p)));
+}
+
+Bounds DrawDeform::box(const Bounds& shape_box) const {
+    if (ops.empty()) return shape_box;
+    return deformed_bounds(ops, in_group ? transform_bounds(shape_box, to) : shape_box);
+}
+
+Bounds DrawDeform::shape_box(const Bounds& shape_box) const {
+    const Bounds b = box(shape_box);
+    return in_group && !ops.empty() ? transform_bounds(b, from) : b;
+}
+
 //---------------------------------------------------------------------
 //	形を切る
 //---------------------------------------------------------------------
@@ -513,6 +538,25 @@ text3d::TextMesh slice_mesh(const text3d::TextMesh& mesh, const SlicePlan& plan)
         for (const text3d::ExtrudedGlyph& g : *list) tris += text3d::triangle_count(g);
     }
     out.triangle_count = tris;
+    return out;
+}
+
+text3d::TextMesh slice_mesh(const text3d::TextMesh& mesh, const SlicePlan& plan, const text3d::Mat4& to,
+                            const text3d::Mat4& from) {
+    const auto move = [](text3d::TextMesh& m, const text3d::Mat4& t) {
+        for (auto* list : {&m.glyphs, &m.borders}) {
+            for (text3d::ExtrudedGlyph& g : *list) {
+                for (auto* tris : {&g.walls, &g.caps}) {
+                    for (MeshVertex& v : *tris) v.pos = transformed(t, v.pos);
+                }
+            }
+        }
+    };
+    text3d::TextMesh out = mesh;
+    if (plan.empty()) return out;
+    move(out, to);
+    out = slice_mesh(out, plan);
+    move(out, from);
     return out;
 }
 

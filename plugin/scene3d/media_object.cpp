@@ -343,7 +343,7 @@ bool draw_host_space(FILTER_PROC_VIDEO* video, const Scene& scene, const std::ve
             for (std::size_t at = std::max(begin, first_vertex[n]); at < std::min(end, first_vertex[n + 1]); ++at) {
                 const auto& v = (*it.vertices)[at - first_vertex[n]];
                 text3d::Vec3 p{v.px, v.py, v.pz};
-                if (!it.deforms.empty()) p = deform_point(it.deforms, p);
+                if (!it.deform.empty()) p = it.deform.point(p);
                 const text3d::Vec4 w = it.world * text3d::Vec4{p.x, p.y, p.z, 1.0f};
                 points[at] = g.point({w.x, w.y, w.z});
             }

@@ -95,7 +95,10 @@ cbuffer Scene : register(b0) {
     uint deform_count;   float deform_eps;
     // 平面・三面投影の範囲 (core の ProjectionFrame。M1-4)
     float proj_inv_planar; float proj_inv_box;
-    float3 proj_center;  float proj_pad;
+    float3 proj_center;
+    uint deform_in_group;  // くり抜き・合体のグループの変形 (M2-17): deform_to で移した座標で変形し、deform_from で戻す
+    float4 deform_to[3];
+    float4 deform_from[3];
     // 後ろの物の屈折 (M1-6)
     row_major float4x4 view_proj;
     float4 copy_info;  // xy: 1 / 写しの大きさ、z: 一番粗いミップの段、w: 写しの幅
@@ -198,12 +201,27 @@ float3 deform_normal(float3 p, float3 n, float3 p0) {
     return len > 1e-12 ? c / len : n;
 }
 
+// くり抜き・合体のグループの変形 (M2-17): 形の座標 ↔ 変形する座標
+float3 to_deform_space(float3 p) {
+    float4 q = float4(p, 1.0);
+    return deform_in_group != 0u ? float3(dot(deform_to[0], q), dot(deform_to[1], q), dot(deform_to[2], q)) : p;
+}
+float3 from_deform_space(float3 p) {
+    float4 q = float4(p, 1.0);
+    return deform_in_group != 0u ? float3(dot(deform_from[0], q), dot(deform_from[1], q), dot(deform_from[2], q)) : p;
+}
+
 VSOut vsmain(VSIn i) {
     VSOut o;
     float3 pos = i.pos, nrm = i.nrm;
     if (deform_count > 0u) {
-        pos = deform_point(i.pos);
-        nrm = deform_normal(i.pos, normalize(i.nrm), pos);
+        float3 p = to_deform_space(i.pos), n = i.nrm;
+        // 法線は面に垂直なまま移す (行列 A で移した点の法線は、A の逆行列を転置したもので移る)
+        if (deform_in_group != 0u) n = deform_from[0].xyz * n.x + deform_from[1].xyz * n.y + deform_from[2].xyz * n.z;
+        pos = deform_point(p);
+        nrm = deform_normal(p, normalize(n), pos);
+        if (deform_in_group != 0u) nrm = normalize(deform_to[0].xyz * nrm.x + deform_to[1].xyz * nrm.y + deform_to[2].xyz * nrm.z);
+        pos = from_deform_space(pos);
     }
     o.pos  = mul(world_view_proj, float4(pos, 1.0));
     o.wpos = mul(world, float4(pos, 1.0)).xyz;
