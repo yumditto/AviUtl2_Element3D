@@ -911,6 +911,34 @@ void migrate_text_slot(Scene& s) {
     s.objects.insert(s.objects.begin(), std::move(text));
 }
 
+// 版 6 以前 → 7。質感を割り当てていない前面 (表) は金で描いていた。版 7 からは白 (非金属) なので、金の質感を 1 つ作って
+// 割り当て、見た目を保つ (ダイアログの文字 _text の空の枠はダイアログの質感なので、そのまま)。モデルはファイルの 1 つ目の質感の枠
+void migrate_unassigned_materials(Scene& s) {
+    std::string gold;
+    for (Object& o : s.objects) {
+        if (o.id == kTextObjectId) continue;
+        std::string* front = nullptr;
+        switch (o.type) {
+            case ObjectType::Text:
+            case ObjectType::Shape:
+            case ObjectType::Extrude:
+            case ObjectType::Revolve:
+            case ObjectType::Sweep: front = &o.materials.front; break;
+            case ObjectType::Model: front = o.model.materials.empty() ? nullptr : &o.model.materials.front(); break;
+            default: break;
+        }
+        if (!front || find_material(s, *front)) continue;
+        if (gold.empty()) {
+            Material m;
+            m.id = gold = make_unique_id(s, "m");
+            m.name = "金";
+            apply_preset_values(m, text3d::MaterialPreset::Gold);
+            s.materials.push_back(std::move(m));
+        }
+        *front = gold;
+    }
+}
+
 // 版 3 以前 → 4。ライトを lights[] からオブジェクト (type light) へ。id はそのままにし、キーとコントロールの
 // 結び付けの名前を直す (color → light.color など)。向き (direction) は回転 (rotation) にする。
 // 版 3 以前は減衰が無かった (描くのは最初の平行光源だけ) ので、減衰はなしにする
@@ -1085,6 +1113,7 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
     // next_id は今ある id の番号より大きくする (手で書いたファイルや古い版のため)
     s.next_id = std::max(s.next_id, smallest_free_serial(s));
     for (std::string& problem : validate(s)) w.push_back(std::move(problem));
+    if (from_version < 7) migrate_unassigned_materials(s);  // 無い質感の警告を出した後に
     // 無い親・輪になった親子は外す (警告は validate で出した。S4-4)
     repair_parents(s);
     out = std::move(s);

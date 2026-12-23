@@ -48,7 +48,12 @@ using text3d::Vec3;
 //           版 4 以前は preset の全部の値 (透過・屈折率など) から始めて書かれた値で上書きし、版 5 の値に直す
 // 6 (M2-1): カメラはオブジェクト (type "camera") にする。版 5 以前の cameras[] は読み込み時にオブジェクトへ直す
 //           (id・キー・コントロールの行き先はそのまま)
-inline constexpr int kSceneFormat = 6;
+// 7 (M2-12): 質感を割り当てていない前面 (表) は白 (非金属)。版 6 以前は金だったので、読み込み時に金の質感を割り当てる
+inline constexpr int kSceneFormat = 7;
+
+// 質感を割り当てていない前面 (表) = 「なし」の見た目 (12/23 ゆむさん)。新しいオブジェクトはこの状態で追加する。
+// ダイアログの文字の質感「なし」も同じ
+inline constexpr text3d::MaterialPreset kUnassignedLook = text3d::MaterialPreset::WhitePlastic;
 
 // ダイアログの文字の id (いつも同じ)。シーンデータにはこの id の項目に並び・親子・表示だけを持ち、
 // 文字そのもの (文字列・形・質感) はダイアログから毎回作る (compose_text_scene)

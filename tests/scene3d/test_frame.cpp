@@ -2,6 +2,7 @@
 
 #include <cmath>
 
+#include "material_helpers.hpp"
 #include "scene3d/frame.hpp"
 
 using namespace scene3d;
@@ -93,8 +94,11 @@ TEST_CASE("描く値: 面ごとの質感 (空は前面と同じ、無い id は�
     CHECK(m.borders[0].front.base_color.z == doctest::Approx(1.0f));
     CHECK(m.borders[1].front.base_color.x == doctest::Approx(1.0f));  // 空 → 文字の前面
     o.materials.front = "none";
-    const text3d::PbrMaterial gold = text3d::preset_material(text3d::MaterialPreset::Gold);
-    CHECK(object_materials(s, o).text.front.base_color.x == doctest::Approx(gold.base_color.x));
+    // 無い質感・割り当てなし (なし): 白 (非金属) (M2-12)
+    const text3d::PbrMaterial white = text3d::preset_material(text3d::MaterialPreset::WhitePlastic);
+    CHECK(test::same_look(object_materials(s, o).text.front, white));
+    o.materials.front.clear();
+    CHECK(test::same_look(object_materials(s, o).text.front, white));
 }
 
 TEST_CASE("描く値: カメラ (画角は出力の高さで決まり、描く大きさを変えても写り方は同じ)") {

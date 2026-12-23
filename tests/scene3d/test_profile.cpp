@@ -5,6 +5,7 @@
 
 #include "../test_helpers.hpp"
 #include "shape_string_maker.hpp"
+#include "material_helpers.hpp"
 #include "scene3d/animation.hpp"
 #include "scene3d/material_edit.hpp"
 #include "scene3d/object_edit.hpp"
@@ -276,7 +277,7 @@ TEST_CASE("押し出し: 形の鍵と作り置き (奥行きだけ変えたら 2
 
 TEST_CASE("押し出し: シーンデータに書いて読み戻せる・キーを打てる") {
     Scene scene;
-    const std::string id = add_extrude(scene, ProfileKind::Polygon);
+    const std::string id = test::golden(scene, add_extrude(scene, ProfileKind::Polygon));
     Object* o = nullptr;
     for (Object& x : scene.objects) {
         if (x.id == id) o = &x;
@@ -323,7 +324,7 @@ TEST_CASE("押し出し: シーンデータに書いて読み戻せる・キー�
 
 TEST_CASE("押し出し: 面ごとの質感は「前面と同じ」に戻すと枠が空になる (質感は未使用に残る。M1-1)") {
     Scene scene;
-    const std::string id = add_extrude(scene, ProfileKind::Star);
+    const std::string id = test::golden(scene, add_extrude(scene, ProfileKind::Star));
     Object& o = scene.objects.back();
     set_slot_material(scene, o, kSlotSide, text3d::MaterialPreset::Chrome, {1.0f, 1.0f, 1.0f});
     const std::string side = o.materials.side;

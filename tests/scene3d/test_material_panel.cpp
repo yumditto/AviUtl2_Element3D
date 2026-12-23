@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "material_helpers.hpp"
 #include "scene3d/basic_shape.hpp"
 #include "scene3d/frame.hpp"
 #include "scene3d/material_edit.hpp"
@@ -39,7 +40,7 @@ text3d::FaceId face(text3d::FaceGroup g, int layer = 0) {
 
 TEST_CASE("質感の窓: 当たった面の枠 (押し出し・図形・回転体・スイープ・モデル)") {
     Scene s = make_default_stage(Settings{});
-    Object& ex = object_of(s, add_extrude(s, ProfileKind::Star));
+    Object& ex = object_of(s, test::golden(s, add_extrude(s, ProfileKind::Star)));
     ex.borders.resize(2);
     using text3d::FaceGroup;
     constexpr std::uint32_t none = text3d::kNoGlyphMaterial;
@@ -53,11 +54,11 @@ TEST_CASE("質感の窓: 当たった面の枠 (押し出し・図形・回転�
     CHECK(material_slot_at(ex, face(FaceGroup::Front, 3), none) == -1);  // 無い縁取り
     CHECK(material_slots_of(ex) == std::vector<int>{kSlotFront, kSlotBevel, kSlotSide, kSlotBack, kSlotBorder, kSlotBorder + 1});
 
-    Object& box = object_of(s, add_shape(s, BasicShapeKind::Box));
+    Object& box = object_of(s, test::golden(s, add_shape(s, BasicShapeKind::Box)));
     CHECK(material_slot_at(box, face(FaceGroup::Side), none) == kSlotFront);  // 図形は全部前面
     CHECK(material_slots_of(box) == std::vector<int>{kSlotFront});
 
-    Object& rev = object_of(s, add_revolve(s));
+    Object& rev = object_of(s, test::golden(s, add_revolve(s)));
     CHECK(material_slot_at(rev, face(FaceGroup::Front), none) == kSlotFront);
     CHECK(material_slot_at(rev, face(FaceGroup::Back), none) == kSlotBack);
     CHECK(material_slot_at(rev, face(FaceGroup::Side), none) == kSlotSide);
@@ -90,7 +91,7 @@ TEST_CASE("質感の窓: 当たった面の枠 (押し出し・図形・回転�
 
 TEST_CASE("質感の窓: 一覧の質感・プリセットを落として割り当てる") {
     Scene s = make_default_stage(Settings{});
-    const std::string ex_id = add_extrude(s, ProfileKind::Star);
+    const std::string ex_id = test::golden(s, add_extrude(s, ProfileKind::Star));
     const std::string front_before = object_of(s, ex_id).materials.front;
     const std::string silver = add_material(s, "銀", text3d::MaterialPreset::Silver);
     const std::size_t count = s.materials.size();
@@ -156,7 +157,7 @@ TEST_CASE("質感の窓: 不透明度を下げたら半透明にする") {
 
 TEST_CASE("質感の窓: 視点で当たった面を返す (pick_surface)") {
     Scene s = make_default_stage(Settings{});
-    const std::string id = add_extrude(s, ProfileKind::Rectangle);
+    const std::string id = test::golden(s, add_extrude(s, ProfileKind::Rectangle));
     Object& o = object_of(s, id);
     o.transform.rotation = {0.0f, 0.0f, 0.0f};
     const auto mesh = std::make_shared<text3d::TextMesh>(build_extrude_mesh(make_extrude_shape_request(o, ShapeQuality::Final)));
@@ -242,6 +243,6 @@ TEST_CASE("質感の窓: サムネイル・プレビューのシーン") {
     // シーンの別の値 (オブジェクト・効果のブルーム) は鍵に入らない (描き直さない)
     src2 = src;
     src2.effects.bloom.intensity = 0.0f;
-    add_shape(src2, BasicShapeKind::Box);
+    test::golden(src2, add_shape(src2, BasicShapeKind::Box));
     CHECK(key == material_preview_key(make_material_preview_scene(src2, *find_material(src2, id), PreviewShape::Sphere)));
 }

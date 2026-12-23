@@ -45,9 +45,16 @@ Object& object(Scene& s, const std::string& id) {
     throw std::runtime_error("見た目のテスト: オブジェクトが無い: " + id);
 }
 
+// 足したオブジェクトに金の質感を付ける (M2-12 からは質感なし = 白で足すので、前からのシーンの見た目を保つ)
+Object& golden(Scene& s, const std::string& id) {
+    Object& o = object(s, id);
+    shape_material(s, o);
+    return o;
+}
+
 // 基本図形を足して置く (エディタの「オブジェクトを追加」と同じ add_shape)
 Object& shape(Scene& s, BasicShapeKind kind, Vec3 position, MaterialPreset preset, Vec3 color = {1.0f, 1.0f, 1.0f}) {
-    Object& o = object(s, add_shape(s, kind));
+    Object& o = golden(s, add_shape(s, kind));
     o.transform.position = position;
     set_shape_material(s, o, preset, color);
     return o;
@@ -297,7 +304,7 @@ TestScene text_anims() {
 TestScene extrudes() {
     Scene s = make_default_stage(base_settings());
     const auto add = [&](ProfileKind kind, Vec3 position, MaterialPreset preset) -> Object& {
-        Object& o = object(s, add_extrude(s, kind));
+        Object& o = golden(s, add_extrude(s, kind));
         o.transform.position = position;
         o.transform.rotation = {-15.0f, 25.0f, 0.0f};
         set_slot_material(s, o, kSlotFront, preset, {1.0f, 1.0f, 1.0f});
@@ -356,7 +363,7 @@ PathContour path_circle(float cx, float cy, float r) {
 TestScene paths() {
     Scene s = make_default_stage(base_settings());
     const auto add = [&](ProfilePath path, Vec3 position, MaterialPreset preset) -> Object& {
-        Object& o = object(s, add_extrude(s, ProfileKind::Path));
+        Object& o = golden(s, add_extrude(s, ProfileKind::Path));
         o.extrude.path = std::move(path);
         o.transform.position = position;
         o.transform.rotation = {-15.0f, 25.0f, 0.0f};
@@ -401,7 +408,7 @@ TestScene paths() {
 TestScene revolves() {
     Scene s = make_default_stage(base_settings());
     const auto add = [&](ProfilePath path, Vec3 position, Vec3 rotation, MaterialPreset preset) -> Object& {
-        Object& o = object(s, add_revolve(s));
+        Object& o = golden(s, add_revolve(s));
         if (!path.empty()) o.revolve.path = std::move(path);
         o.transform.position = position;
         o.transform.rotation = rotation;
@@ -451,7 +458,7 @@ TestScene revolves() {
 TestScene sweeps() {
     Scene s = make_default_stage(base_settings());
     const auto add = [&](ProfilePath section, ProfilePath rail, Vec3 position, Vec3 rotation, MaterialPreset preset) -> Object& {
-        Object& o = object(s, add_sweep(s));
+        Object& o = golden(s, add_sweep(s));
         if (!section.empty()) o.sweep.section = std::move(section);
         if (!rail.empty()) o.sweep.rail = std::move(rail);
         o.transform.position = position;
@@ -670,7 +677,7 @@ TestScene booleans() {
 TestScene sweep_round() {
     Scene s = make_default_stage(base_settings());
     const auto add = [&](Vec3 position, Vec3 rotation, MaterialPreset preset) -> Object& {
-        Object& o = object(s, add_sweep(s));
+        Object& o = golden(s, add_sweep(s));
         o.transform.position = position;
         o.transform.rotation = rotation;
         set_slot_material(s, o, kSlotFront, preset, {1.0f, 1.0f, 1.0f});
@@ -749,7 +756,7 @@ TestScene materials_basic(const std::string& assets_dir) {
         mat(ball.materials.front).specular = spec;
     }
     // 下の段: 側面だけ半透明の星の押し出し (前面は金・ベベルは赤)
-    Object& star = object(s, add_extrude(s, ProfileKind::Star));
+    Object& star = golden(s, add_extrude(s, ProfileKind::Star));
     star.transform.position = {-460.0f, 190.0f, 0.0f};
     star.transform.rotation = {-15.0f, 25.0f, 0.0f};
     star.extrude.size = {220.0f, 220.0f, 70.0f};
@@ -797,7 +804,7 @@ TestScene materials_basic(const std::string& assets_dir) {
 TestScene border_back() {
     Scene s = make_default_stage(base_settings());
     const auto add = [&](ProfileKind kind, Vec3 position, Vec3 rotation, text3d::BevelSides sides) -> Object& {
-        Object& o = object(s, add_extrude(s, kind));
+        Object& o = golden(s, add_extrude(s, kind));
         o.transform.position = position;
         o.transform.rotation = rotation;
         o.extrude.size = {240.0f, 240.0f, 40.0f};
@@ -952,10 +959,10 @@ TestScene uv_checker() {
     look.borders[0].width = 10.0f;
     look.transform.position = {-440.0f, 160.0f, 0.0f};
     look.transform.rotation = {-15.0f, 20.0f, 0.0f};
-    Object& vase = object(s, add_revolve(s));
+    Object& vase = golden(s, add_revolve(s));
     place(vase, {-130.0f, 160.0f, 0.0f});
     vase.transform.scale = {0.65f, 0.65f, 0.65f};
-    Object& tube = object(s, add_sweep(s));
+    Object& tube = golden(s, add_sweep(s));
     place(tube, {150.0f, 160.0f, 0.0f});
     tube.transform.scale = {0.45f, 0.45f, 0.45f};
     const std::string gid = add_boolean_group(s);
@@ -1003,7 +1010,7 @@ TestScene uv_projection(const std::string& assets_dir) {
         d.amount = 90.0f;
         rod.deforms.push_back(std::move(d));
         finish(rod, p, {240.0f, y, 0.0f});
-        Object& star = object(s, add_extrude(s, ProfileKind::Star));
+        Object& star = golden(s, add_extrude(s, ProfileKind::Star));
         star.extrude.size = {200.0f, 200.0f, 60.0f};
         star.bevel.width = 12.0f;
         star.bevel.depth = 12.0f;
@@ -1018,12 +1025,12 @@ TestScene uv_projection(const std::string& assets_dir) {
 //     真ん中 = 2.5 周で終わりの大きさ 30% (細くなる螺旋)・端を丸める。右 = 開いた S 字のレールを奥へ 400 (奥へ流れる管)
 TestScene helix() {
     Scene s = make_default_stage(base_settings());
-    Object& spring = object(s, add_helix(s));
+    Object& spring = golden(s, add_helix(s));
     spring.transform.position = {-420.0f, 0.0f, 0.0f};
     spring.transform.rotation = {-15.0f, 60.0f, 0.0f};
     spring.transform.scale = {0.8f, 0.8f, 0.8f};
     set_slot_material(s, spring, kSlotFront, MaterialPreset::Gold, {1.0f, 1.0f, 1.0f});
-    Object& cone = object(s, add_helix(s));
+    Object& cone = golden(s, add_helix(s));
     cone.transform.position = {0.0f, -70.0f, 0.0f};
     cone.transform.rotation = {-70.0f, 0.0f, 0.0f};
     cone.transform.scale = {0.8f, 0.8f, 0.8f};
@@ -1032,7 +1039,7 @@ TestScene helix() {
     cone.sweep.scale = 30.0f;
     cone.sweep.round_ends = true;
     set_slot_material(s, cone, kSlotFront, MaterialPreset::Silver, {1.0f, 1.0f, 1.0f});
-    Object& flow = object(s, add_sweep(s));
+    Object& flow = golden(s, add_sweep(s));
     flow.transform.position = {420.0f, 0.0f, 0.0f};
     flow.transform.rotation = {-25.0f, 50.0f, 0.0f};
     flow.transform.scale = {0.5f, 0.5f, 0.5f};
@@ -1124,7 +1131,7 @@ TestScene materials_textures() {
         put(m, TextureKind::Emission, "tex_glow.hdr").scale_x = 2.0f;
     }
     {
-        Object& star = object(s, add_extrude(s, ProfileKind::Star));
+        Object& star = golden(s, add_extrude(s, ProfileKind::Star));
         star.transform.position = {180.0f, 110.0f, 0.0f};
         star.transform.rotation = {-15.0f, 25.0f, 0.0f};
         star.extrude.size = {200.0f, 200.0f, 50.0f};
@@ -1321,7 +1328,7 @@ TestScene materials_glass() {
         glass(mat(plate.materials.front), blue, thickness, 0.85f);
         x += 235.0f;
     }
-    Object& heart = object(s, add_extrude(s, ProfileKind::Heart));
+    Object& heart = golden(s, add_extrude(s, ProfileKind::Heart));
     heart.transform.position = {330.0f, -150.0f, 0.0f};
     heart.transform.rotation = {-8.0f, -14.0f, 0.0f};
     heart.extrude.size = {240.0f, 220.0f, 60.0f};
@@ -1350,7 +1357,7 @@ TestScene materials_glass() {
     Material& half = ball(MaterialPreset::Crystal);
     glass(half, {0.2f, 0.8f, 0.45f}, 100.0f, 0.85f);
     half.transmission = 0.5f;
-    Object& star = object(s, add_extrude(s, ProfileKind::Star));
+    Object& star = golden(s, add_extrude(s, ProfileKind::Star));
     star.transform.position = {x, 150.0f, 0.0f};
     star.transform.rotation = {-10.0f, -18.0f, 0.0f};
     star.extrude.size = {190.0f, 190.0f, 50.0f};
@@ -1399,7 +1406,7 @@ TestScene glass_refraction() {
         bar.shape.size = {1800.0f, 30.0f, 20.0f};
     }
     const Vec3 clear{1.0f, 1.0f, 1.0f}, blue{0.55f, 0.8f, 1.0f};
-    Object& star = object(s, add_extrude(s, ProfileKind::Star));
+    Object& star = golden(s, add_extrude(s, ProfileKind::Star));
     star.transform.position = {-430.0f, -140.0f, 0.0f};
     star.transform.rotation = {-6.0f, 12.0f, 0.0f};
     star.extrude.size = {280.0f, 280.0f, 60.0f};
@@ -1539,7 +1546,7 @@ TestScene materials_presets() {
         box.shape.roundness = 8.0f;
         box.transform.rotation = tilt;
     }
-    Object& star = object(s, add_extrude(s, ProfileKind::Star));
+    Object& star = golden(s, add_extrude(s, ProfileKind::Star));
     star.transform.position = {-235.0f, 130.0f, 0.0f};
     star.transform.rotation = {-12.0f, 24.0f, 0.0f};
     star.extrude.size = {220.0f, 220.0f, 60.0f};
@@ -1579,7 +1586,7 @@ TestScene materials_hologram() {
         }
     }
     shape(s, BasicShapeKind::Box, {0.0f, 150.0f, 180.0f}, MaterialPreset::Gold).shape.size = {1250.0f, 40.0f, 40.0f};
-    Object& star = object(s, add_extrude(s, ProfileKind::Star));
+    Object& star = golden(s, add_extrude(s, ProfileKind::Star));
     star.transform.position = {-380.0f, 150.0f, 0.0f};
     star.transform.rotation = {-12.0f, 24.0f, 0.0f};
     star.extrude.size = {280.0f, 280.0f, 70.0f};
@@ -1763,7 +1770,7 @@ TestScene materials_all(const std::string& assets_dir) {
             s.objects.push_back(std::move(t));
         }
         {
-            Object& o = object(s, add_shape(s, BasicShapeKind::Box));
+            Object& o = golden(s, add_shape(s, BasicShapeKind::Box));
             o.shape.size = {60.0f, 95.0f, 60.0f};
             Deformer d = make_deformer(DeformType::Twist);
             d.id = "d1";
@@ -1774,7 +1781,7 @@ TestScene materials_all(const std::string& assets_dir) {
             paint(o);
         }
         {
-            Object& o = object(s, add_extrude(s, ProfileKind::Star));
+            Object& o = golden(s, add_extrude(s, ProfileKind::Star));
             o.extrude.size = {100.0f, 100.0f, 30.0f};
             o.borders.push_back({});
             o.borders.back().width = 6.0f;
@@ -1782,19 +1789,19 @@ TestScene materials_all(const std::string& assets_dir) {
             paint(o);
         }
         {
-            Object& o = object(s, add_extrude(s, ProfileKind::Path));
+            Object& o = golden(s, add_extrude(s, ProfileKind::Path));
             o.transform.scale = {0.42f, 0.42f, 0.8f};
             place(o);
             paint(o);
         }
         {
-            Object& o = object(s, add_revolve(s));
+            Object& o = golden(s, add_revolve(s));
             o.transform.scale = {0.32f, 0.32f, 0.32f};
             place(o);
             paint(o);
         }
         {
-            Object& o = object(s, add_sweep(s));
+            Object& o = golden(s, add_sweep(s));
             o.transform.scale = {0.24f, 0.24f, 0.6f};
             place(o);
             paint(o);
@@ -1809,7 +1816,7 @@ TestScene materials_all(const std::string& assets_dir) {
             const std::string gid = add_boolean_group(s);
             place(object(s, gid));
             for (const bool hole : {false, true}) {
-                Object& o = object(s, add_shape(s, hole ? BasicShapeKind::Sphere : BasicShapeKind::Box));
+                Object& o = golden(s, add_shape(s, hole ? BasicShapeKind::Sphere : BasicShapeKind::Box));
                 const float size = hole ? 105.0f : 85.0f;
                 o.shape.size = {size, size, size};
                 o.parent = gid;
@@ -2019,7 +2026,7 @@ TestScene materials_height() {
         height(m, 1.0f, 0.08f);
     }
     {
-        Object& star = object(s, add_extrude(s, ProfileKind::Star));
+        Object& star = golden(s, add_extrude(s, ProfileKind::Star));
         star.transform.position = {-20.0f, 100.0f, 0.0f};
         star.transform.rotation = {-24.0f, 38.0f, 0.0f};
         star.extrude.size = {240.0f, 240.0f, 50.0f};
@@ -2076,6 +2083,32 @@ TestScene materials_height() {
                 frame_of(s, 0.0, &look));
 }
 
+// 43. 質感「なし」(M2-12): 足したままのオブジェクトと、新しい 3Dテキストの初めの状態 (縁取り・ベベル・質感なし) は白 (非金属)
+TestScene materials_unassigned() {
+    Scene s = make_default_stage(base_settings());
+    const auto place = [&](const std::string& id, Vec3 position, Vec3 rotation) -> Object& {
+        Object& o = object(s, id);
+        o.transform.position = position;
+        o.transform.rotation = rotation;
+        return o;
+    };
+    place(add_shape(s, BasicShapeKind::Box), {-430.0f, -180.0f, 0.0f}, {-15.0f, 30.0f, 0.0f});
+    place(add_extrude(s, ProfileKind::Star), {-140.0f, -180.0f, 0.0f}, {-15.0f, 25.0f, 0.0f});
+    place(add_revolve(s), {150.0f, -180.0f, 0.0f}, {-20.0f, 0.0f, 0.0f});
+    // 側面だけ割り当てると、前面は「なし」のまま
+    Object& heart = place(add_extrude(s, ProfileKind::Heart), {430.0f, -180.0f, 0.0f}, {-15.0f, -40.0f, 0.0f});
+    set_slot_material(s, heart, kSlotSide, MaterialPreset::Gold, {1.0f, 1.0f, 1.0f});
+    add_dialog_text(s);
+    TextLook look = text_look("Text");
+    look.text.size = 300.0f;
+    look.bevel.width = 0.0f;
+    look.face_material = look.side_material = kUnassignedLook;
+    look.transform.position = {0.0f, 170.0f, 0.0f};
+    look.transform.rotation = {-10.0f, 20.0f, 0.0f};
+    return make("materials_unassigned", "質感「なし」: 足したままの箱・星・回転体、側面だけ金のハート、初めの状態の 3Dテキスト",
+                frame_of(s, 0.0, &look));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -2122,6 +2155,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(letters_cutout_fade());
     v.push_back(text_materials());
     v.push_back(materials_height());
+    v.push_back(materials_unassigned());
     return v;
 }
 

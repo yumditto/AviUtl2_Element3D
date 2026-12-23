@@ -4,6 +4,7 @@
 #include <algorithm>
 
 #include "camera_helpers.hpp"
+#include "material_helpers.hpp"
 #include "scene3d/animation.hpp"
 #include "scene3d/camera_object.hpp"
 #include "scene3d/frame.hpp"
@@ -43,9 +44,9 @@ const Track* track_of(const Scene& s, const std::string& target) {
 
 TEST_CASE("カット: 出す範囲の外は描かない (子も・始めは含み終わりは含まない) (M2-5)") {
     Scene s = test::stage_without_camera();
-    const std::string a = add_shape(s, BasicShapeKind::Box);
+    const std::string a = test::golden(s, add_shape(s, BasicShapeKind::Box));
     const std::string g = add_group(s);
-    const std::string child = add_shape(s, BasicShapeKind::Sphere);
+    const std::string child = test::golden(s, add_shape(s, BasicShapeKind::Sphere));
     obj(s, child).parent = g;
     obj(s, a).time_in = 1.0f;
     obj(s, a).time_out = 2.0f;
@@ -87,8 +88,8 @@ TEST_CASE("カット: 範囲の外のライトは照らさない・描画カメ�
 
 TEST_CASE("カット: 範囲はシーンデータに書いて読み戻せる (既定なら書かない)・画面の値を戻しても範囲の判定は残らない (M2-5)") {
     Scene s = test::stage_without_camera();
-    const std::string a = add_shape(s, BasicShapeKind::Box);
-    const std::string b = add_shape(s, BasicShapeKind::Box);
+    const std::string a = test::golden(s, add_shape(s, BasicShapeKind::Box));
+    const std::string b = test::golden(s, add_shape(s, BasicShapeKind::Box));
     std::string text = write_scene(s);
     CHECK(text.find("time_in") == std::string::npos);
     CHECK(text.find("time_out") == std::string::npos);
@@ -112,7 +113,7 @@ TEST_CASE("カット: 範囲はシーンデータに書いて読み戻せる (�
 
 TEST_CASE("カット: 今の時間で 2 つに分ける (前は今まで・後ろのコピーは今から・名前とキーは同じ) (M2-5)") {
     Scene s = test::stage_without_camera();
-    const std::string a = add_shape(s, BasicShapeKind::Box);
+    const std::string a = test::golden(s, add_shape(s, BasicShapeKind::Box));
     obj(s, a).name = "箱";
     obj(s, a).time_out = 3.0f;
     s.animation.push_back(Track{a + ".position", {Key(0.0, {0.0f, 0.0f, 0.0f}), Key(2.0, {100.0f, 0.0f, 0.0f})}});
@@ -143,7 +144,7 @@ TEST_CASE("カット: 今の時間で 2 つに分ける (前は今まで・後�
 TEST_CASE("端のキー: 端と同じ時間のキーが端についていく・子も・ほかの時間と質感のキーはそのまま (12/22)") {
     Scene s = test::stage_without_camera();
     const std::string g = add_group(s);
-    const std::string a = add_shape(s, BasicShapeKind::Box);
+    const std::string a = test::golden(s, add_shape(s, BasicShapeKind::Box));
     obj(s, a).parent = g;
     const float p0[3] = {0.0f, 0.0f, 0.0f}, p1[3] = {100.0f, 0.0f, 0.0f};
     set_key(s, a + ".position", 1.0, p0, 1e-6);
@@ -173,7 +174,7 @@ TEST_CASE("分割の端のキー: 両方の端に今の時間のキー・範囲�
     for (const int kind : {0, 1, 2}) {
         CAPTURE(kind);
         Scene s = test::stage_without_camera();
-        const std::string a = add_shape(s, BasicShapeKind::Box);
+        const std::string a = test::golden(s, add_shape(s, BasicShapeKind::Box));
         obj(s, a).time_out = 4.0f;
         Key k0(0.0, {0.0f, 0.0f, 0.0f});
         if (kind >= 1) {
@@ -204,7 +205,7 @@ TEST_CASE("分割の端のキー: 両方の端に今の時間のキー・範囲�
 
 TEST_CASE("分割の端のキー: キーの無い値には足さない・質感のキーは分けない・最後のキーの後でも値が続く (12/22)") {
     Scene s = test::stage_without_camera();
-    const std::string a = add_shape(s, BasicShapeKind::Box);
+    const std::string a = test::golden(s, add_shape(s, BasicShapeKind::Box));
     const std::string m = obj(s, a).materials.front;
     s.animation.push_back(Track{a + ".rotation", {Key(0.0, {0.0f, 0.0f, 0.0f}), Key(1.0, {0.0f, 90.0f, 0.0f})}});
     s.animation.push_back(Track{m + ".metallic", {Key(0.0, {0.0f}), Key(3.0, {1.0f})}});
@@ -226,7 +227,7 @@ TEST_CASE("分割の端のキー: キーの無い値には足さない・質感�
 TEST_CASE("ずらす: 出す範囲とキーをまとめて動かす・子も一緒・質感のキーは動かさない (12/22)") {
     Scene s = test::stage_without_camera();
     const std::string g = add_group(s);
-    const std::string a = add_shape(s, BasicShapeKind::Box);
+    const std::string a = test::golden(s, add_shape(s, BasicShapeKind::Box));
     obj(s, a).parent = g;
     obj(s, g).time_in = 1.0f;
     obj(s, g).time_out = 3.0f;
@@ -260,8 +261,8 @@ TEST_CASE("ずらす: 出す範囲とキーをまとめて動かす・子も一�
 
 TEST_CASE("ずらす: 3Dテキスト・無い id は動かさない。ほかのオブジェクトのキーはそのまま (12/22)") {
     Scene s = test::stage_without_camera();
-    const std::string a = add_shape(s, BasicShapeKind::Box);
-    const std::string b = add_shape(s, BasicShapeKind::Sphere);
+    const std::string a = test::golden(s, add_shape(s, BasicShapeKind::Box));
+    const std::string b = test::golden(s, add_shape(s, BasicShapeKind::Sphere));
     const float p0[3] = {0.0f, 0.0f, 0.0f};
     set_key(s, b + ".position", 1.0, p0, 1e-6);
     const std::vector<std::string> none{std::string(kTextObjectId), "nothing"};
