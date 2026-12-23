@@ -62,6 +62,31 @@ TEST_CASE("描き分け: 使っている枠の描き方が同じなら全体を 
     CHECK_FALSE(segs[0].sorted);
 }
 
+TEST_CASE("描き分け: フェード中の文字は、画像・見えない枠・両面の混ざりがあるときだけ枠ごとに描く (M1-10)") {
+    MeshMaterials mm;
+    mm.text = uniform_face_materials(preset_material(MaterialPreset::Gold));
+    for (auto& b : mm.borders) b = mm.text;
+    CHECK_FALSE(letters_need_slots(slot_states(mm)));
+    mm.borders[0].side = blend(0.5f);  // 半透明が混ざるだけなら 1 回 (文字全体を 1 枚の板のように薄くする)
+    CHECK_FALSE(letters_need_slots(slot_states(mm)));
+
+    MeshMaterials hidden = mm;
+    hidden.text.front = blend(0.0f);
+    CHECK(letters_need_slots(slot_states(hidden)));
+    MeshMaterials both = mm;
+    both.text.side.double_sided = true;
+    CHECK(letters_need_slots(slot_states(both)));
+    MeshMaterials image = mm;
+    image.text.front.textures = 1;
+    CHECK(letters_need_slots(slot_states(image)));
+
+    const SegmentState solid = draw_state(mm.text.front);
+    CHECK(same_letter_group(solid, draw_state(mm.borders[0].side)));  // 不透明と半透明はまとめる
+    CHECK_FALSE(same_letter_group(solid, draw_state(hidden.text.front)));
+    CHECK_FALSE(same_letter_group(solid, draw_state(both.text.side)));
+    CHECK_FALSE(same_letter_group(solid, draw_state(image.text.front)));
+}
+
 TEST_CASE("描き分け: 枠の順の並べ替え (数え上げ) と描き方ごとの範囲") {
     const std::vector<std::uint8_t> tri_slots = {2, 0, 2, 1, 0, 3, 200};  // 200 は最後の枠 (35)
     const SlotSort sort = sort_triangles_by_slot(tri_slots);
