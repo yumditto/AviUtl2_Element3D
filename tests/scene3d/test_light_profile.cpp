@@ -65,11 +65,24 @@ TEST_CASE("配光: 向きによらない光・余弦の光の光束と開き") {
     CHECK(lambert.sample(std::sin(60 * kRad), 0.0f, std::cos(60 * kRad)) == doctest::Approx(0.5f).epsilon(0.01));
     CHECK(lambert.sample(0.0f, std::sin(60 * kRad), std::cos(60 * kRad)) == doctest::Approx(0.5f).epsilon(0.01));
     CHECK(lambert.sample(0.0f, 0.0f, -1.0f) == 0.0f);  // 測っていない上側は光らない
+
+    // 上にも光る器具: 上向きの光は開きに入れない
+    const LightProfile both = parse_ies(make_ies(1, steps(0, 180, 2.5), {0}, [](double v, double) {
+        return (v <= 90 ? 200.0 : 150.0) * std::abs(std::cos(v * 3.14159265 / 180.0));
+    }));
+    REQUIRE(both.ok());
+    CHECK(both.beam_angle == doctest::Approx(120.0f).epsilon(0.01));
 }
 
 TEST_CASE("配光: 倍率・安定器の係数・TILT の表・区切りのカンマ") {
     const auto one = [](double, double) { return 10.0; };
     CHECK(parse_ies(make_ies(1, {0, 90}, {0}, one, "TILT=NONE", "2.5", "0.8 0.5 100")).max_candela == doctest::Approx(10.0f));
+    // 2019 年の版の 2 つめはファイルの作り方の番号なので掛けない。0 と書かれた係数は使わない
+    std::string y2019 = make_ies(1, {0, 90}, {0}, one, "TILT=NONE", "1", "0.5 1.1 100");
+    CHECK(parse_ies(y2019).max_candela == doctest::Approx(5.5f));
+    y2019.replace(0, y2019.find('\r'), "IES:LM-63-2019");
+    CHECK(parse_ies(y2019).max_candela == doctest::Approx(5.0f));
+    CHECK(parse_ies(make_ies(1, {0, 90}, {0}, one, "TILT=NONE", "1", "0 0 100")).max_candela == doctest::Approx(10.0f));
     const LightProfile tilted = parse_ies(make_ies(1, {0, 90}, {0}, one, "TILT=INCLUDE\r\n1\r\n3\r\n0 45 90\r\n1.0 0.9 0.8"));
     REQUIRE(tilted.error == "");
     CHECK(tilted.max_candela == doctest::Approx(10.0f));

@@ -112,6 +112,9 @@ LightProfile failed(std::string why) {
     return p;
 }
 
+// LM-63-2019 の見出し (1 行目が IES:LM-63-2019)
+bool is_2019(std::string_view text) { return text.substr(0, std::min(text.find('\n'), text.size())).find("LM-63-2019") != std::string_view::npos; }
+
 }  // namespace
 
 float LightProfile::at(float theta, float phi) const {
@@ -175,11 +178,17 @@ LightProfile parse_ies(std::string_view text) {
     const std::size_t nv = count(), nh = count();
     const double type = number();
     for (int i = 0; i < 4; ++i) number();  // 単位・光る面の幅・長さ・高さ
-    scale *= number();                     // 安定器の係数
-    scale *= number();                     // 1986・1991 年の版ではランプの係数、今は 1
-    number();                              // 消費電力
+    // 安定器の係数と、ランプの係数 (1986・1991 年の版。1995・2002 年は 1)。0 と書くファイルがあるので 0 以下は使わない。
+    // 2019 年の版の 2 つめは係数ではなく、ファイルの作り方の番号 (1.00001・1.1 など)
+    const double ballast = number(), lamp = number();
+    if (ballast > 0.0) scale *= ballast;
+    if (lamp > 0.0 && !is_2019(text)) scale *= lamp;
+    number();  // 消費電力
     if (broken) return failed("IES ファイルの数が読めません");
     if (type != 1.0 && type != 2.0 && type != 3.0) return failed("IES ファイルの測り方の種類が正しくありません");
+
+    // 数 1 つに 1 文字は要る。大きすぎる個数で表の場所を取らない
+    if (nv * nh > text.size()) return failed("IES ファイルが途中で終わっているか、数でない文字があります");
 
     Measured m;
     m.type = static_cast<int>(type);
@@ -218,12 +227,19 @@ LightProfile parse_ies(std::string_view text) {
         flux += ring * (2.0 * kPi / LightProfile::kColumns) * (std::cos(lo) - std::cos(hi));
     }
     p.lumens = static_cast<float>(flux);
-    // 開き: 両側で、明るさが半分以上の一番外の角度
+    // 開き: 両側で、一番明るい角度から外へ見て、明るさが半分以上の続く所まで (反対側の光 = 上下に光る器具の上向きは入れない)
     for (const double side : {1.0, -1.0}) {
-        double widest = 0.0;
+        const auto value = [&](double a) { return m.toward(side * std::sin(a / kDeg), 0.0, std::cos(a / kDeg)); };
+        double widest = 0.0, top = 0.0;
         for (double a = 0.0; a <= 180.0; a += 0.25) {
-            if (m.toward(side * std::sin(a / kDeg), 0.0, std::cos(a / kDeg)) >= 0.5 * peak) widest = a;
+            const double c = value(a);
+            if (c > top * (1.0 + 1e-9)) {
+                top = c;
+                widest = a;
+            }
         }
+        if (top < 0.5 * peak) continue;
+        while (widest < 180.0 && value(widest + 0.25) >= 0.5 * peak) widest += 0.25;
         p.beam_angle += static_cast<float>(widest);
     }
     return p;
