@@ -518,9 +518,19 @@ void note_inline(const char* fmt, ...) {
     pop_font();
 }
 
-bool list_item(const char* label, bool selected, float right_space) {
+bool list_item(const char* label, bool selected, float right_space, const char* badge, ImU32 badge_color) {
     const float w = std::max(ImGui::GetContentRegionAvail().x - right_space, px(kMinArea));
-    return ImGui::Selectable(label, selected, ImGuiSelectableFlags_AllowOverlap, ImVec2(w, 0.0f));
+    if (!badge) return ImGui::Selectable(label, selected, ImGuiSelectableFlags_AllowOverlap, ImVec2(w, 0.0f));
+    const bool pressed = ImGui::Selectable("##row", selected, ImGuiSelectableFlags_AllowOverlap, ImVec2(w, 0.0f));
+    const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+    const float y = mn.y + (mx.y - mn.y - ImGui::GetTextLineHeight()) * 0.5f, x = ImGui::GetStyle().ItemSpacing.x * 0.5f;
+    const float badge_x = mx.x - x - ImGui::CalcTextSize(badge).x;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->PushClipRect(mn, ImVec2(std::max(badge_x - px(space::s), mn.x), mx.y), true);
+    dl->AddText(ImVec2(mn.x + x, y), color::text, label);
+    dl->PopClipRect();
+    dl->AddText(ImVec2(badge_x, y), badge_color, badge);
+    return pressed;
 }
 
 bool list_item_sub(const char* label, const char* sub, bool selected) {

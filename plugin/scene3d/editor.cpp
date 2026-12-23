@@ -2236,6 +2236,81 @@ const char* object_label(const Object& o) {
     return is_group(o) ? "グループ" : "(名前なし)";
 }
 
+// 種類ごとの色 (バー・選んだときのバー・まとまりの帯) と名前 (M2-14)
+struct KindStyle {
+    ImU32 bar, picked, band;  // band: 0 ならまとまりにしない
+    const char* label;
+};
+const KindStyle& kind_style(ObjectKind kind) {
+    static const KindStyle kSolid{ui::color::kind_solid, ui::color::kind_solid_picked, 0, "立体物"};
+    static const KindStyle kCamera{ui::color::kind_camera, ui::color::kind_camera_picked, 0, "カメラ"};
+    static const KindStyle kLight{ui::color::kind_light, ui::color::kind_light_picked, 0, "ライト"};
+    static const KindStyle kGroup{ui::color::kind_group, ui::color::kind_group_picked, ui::color::kind_group_band, "グループ"};
+    static const KindStyle kBoolean{ui::color::kind_boolean, ui::color::kind_boolean_picked, ui::color::kind_boolean_band,
+                                    "くり抜き・合体"};
+    switch (kind) {
+        case ObjectKind::Camera: return kCamera;
+        case ObjectKind::Light: return kLight;
+        case ObjectKind::Group: return kGroup;
+        case ObjectKind::BooleanGroup: return kBoolean;
+        default: return kSolid;
+    }
+}
+
+// くり抜き・合体の中の形の、組み合わせ方 (元・引く・足す・重なり)。scene の id を指す
+std::unordered_map<std::string_view, const char*> boolean_badges(const Scene& scene) {
+    std::unordered_map<std::string_view, const char*> out;
+    for (const Object& o : scene.objects) {
+        const std::vector<const Object*> ops = boolean_operands(scene.objects, o);
+        for (std::size_t i = 0; i < ops.size(); ++i) out[ops[i]->id] = i == 0 ? "元" : boolean_op_label(ops[i]->boolean_op);
+    }
+    return out;
+}
+
+// 一覧・タイムラインのまとまりの見せ方 (M2-14)。木の並びの行ごとに、背景に重ねる帯 (外側のまとまりから) と、親子の線。
+// グループ・くり抜き・合体のグループの行と中身の行に、種類の色を薄く重ねる (グループの中のグループは重なって少し濃くなる)
+struct TreeLook {
+    struct Row {
+        int depth = 0;
+        const KindStyle* kind = nullptr;  // オブジェクトの行だけ
+    };
+    struct Band {
+        std::size_t group;  // まとまりの行の番号
+        ImU32 color;
+        bool ends;  // この行で終わる
+    };
+    std::vector<Row> rows;
+    std::vector<std::vector<Band>> bands;
+    std::vector<std::vector<TreeGuide>> guides;
+
+    explicit TreeLook(std::vector<Row> list) : rows(std::move(list)), bands(rows.size()) {
+        std::vector<int> depths;
+        for (const Row& r : rows) depths.push_back(r.depth);
+        guides = tree_guides(depths);
+        std::vector<Band> inside;  // 今の行を含むまとまり
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            while (!inside.empty() && rows[inside.back().group].depth >= rows[i].depth) inside.pop_back();
+            if (rows[i].kind && rows[i].kind->band != 0) inside.push_back({i, rows[i].kind->band, false});
+            bands[i] = inside;
+            const int next = i + 1 < rows.size() ? rows[i + 1].depth : 0;
+            for (Band& b : bands[i]) b.ends = next <= rows[b.group].depth;
+        }
+    }
+    // 行 i の親子の線: 親の三角の下から、子の行へ。グループ・くり抜き・合体は種類の色。x0: 段 0 の三角の左、step: 1 段の字下げ、
+    // top〜bottom: 行の上 (前の行とのすき間も) から下まで、mid: 行の真ん中、x1: 横の線の右の端
+    void draw_guides(ImDrawList* dl, std::size_t i, float x0, float step, float top, float mid, float bottom, float x1) const {
+        for (const TreeGuide& guide : guides[i]) {
+            const Row& up = rows[guide.ancestor];
+            const bool colored = up.kind && up.kind->band != 0;
+            const ImU32 col = colored ? up.kind->picked : ui::color::border;
+            const float line = ui::px(colored ? ui::kLineBold : ui::kLine);
+            const float x = std::floor(x0 + step * static_cast<float>(up.depth) + ui::icon_width() * 0.5f);
+            dl->AddLine(ImVec2(x, top), ImVec2(x, guide.continues ? bottom : mid), col, line);
+            if (guide.joins) dl->AddLine(ImVec2(x, mid), ImVec2(x1, mid), col, line);
+        }
+    }
+};
+
 // 一覧のドラッグで運ぶもの (id を改行でつなぐ)
 constexpr char kDragObjects[] = "scene3d_objects";
 
@@ -2252,8 +2327,9 @@ std::vector<std::string> split_ids(const std::string& s) {
     return out;
 }
 
-// 一覧の 1 行: 開く・閉じる・名前・表示・ロック。行をドラッグして別の行に落とすと、その子にする
-void object_row(Object& o, float right, const TreeRow& row) {
+// 一覧の 1 行: 開く・閉じる・名前・表示・ロック。行をドラッグして別の行に落とすと、その子にする。
+// badge: くり抜き・合体の中の形の組み合わせ方 (名前の右の端に出す。無ければ null)
+void object_row(Object& o, float right, const TreeRow& row, const char* badge) {
     ImGui::PushID(o.id.c_str());
     const bool selected = is_picked(o.id);
     const char* name = object_label(o);
@@ -2265,7 +2341,7 @@ void object_row(Object& o, float right, const TreeRow& row) {
             g.collapsed.erase(o.id);
         }
     }
-    if (ui::list_item(name, selected, right)) click_select(o.id, true);
+    if (ui::list_item(name, selected, right, badge, ui::color::kind_boolean_picked)) click_select(o.id, true);
     {
         // 選んでいる行なら選んでいるもの全部を運ぶ
         const std::vector<std::string> ids = selected ? picked_ids() : std::vector<std::string>{o.id};
@@ -2277,6 +2353,7 @@ void object_row(Object& o, float right, const TreeRow& row) {
         std::string dropped;
         if (ui::drop_target(kDragObjects, &dropped)) set_parent_later(split_ids(dropped), o.id);
     }
+    if (badge) ui::help((std::string("「") + badge + "」は、くり抜き・合体での組み合わせ方 (一番上の形が元)").c_str());
     if (ui::begin_item_menu("##menu")) {
         if (!selected) select_object(o.id);  // 選んでいない行なら、その行だけを選ぶ
         object_menu();
@@ -2467,23 +2544,53 @@ void draw_add_tools() {
     if (ui::tool_icon("##add_model", ui::ToolIcon::Model, "モデルを追加 (glTF・OBJ・SVG)", true, true) == 1) add_model_later();
 }
 
+// 一覧のオブジェクトの行。グループ・くり抜き・合体のまとまりは、タイムラインと同じ帯と線で見せる (12/23 ゆむさん)
+void draw_object_rows(float right) {
+    const std::vector<TreeRow> list = outliner_rows();
+    const std::unordered_map<std::string_view, const char*> badges = boolean_badges(g.eval);
+    std::vector<TreeLook::Row> looks;
+    for (const TreeRow& row : list) {
+        const Object& o = g.eval.objects[row.index];
+        looks.push_back({row.depth, &kind_style(object_kind(o))});
+        if (o.id == kTextObjectId) looks.push_back({row.depth + 1, nullptr});  // 文字アニメの行
+    }
+    const TreeLook look(std::move(looks));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float x0 = ImGui::GetCursorScreenPos().x, x1 = x0 + ImGui::GetContentRegionAvail().x;
+    const float step = ImGui::GetStyle().IndentSpacing, gap = ImGui::GetStyle().ItemSpacing.y;
+    std::size_t at = 0;
+    // 次の行の帯と線を描く (行の上下のすき間の半分ずつも塗って、つながって見せる)。toggle: 三角のある行
+    const auto back = [&](bool toggle) {
+        const float y = ImGui::GetCursorScreenPos().y, h = ImGui::GetTextLineHeight();
+        const float top = std::floor(y - gap * 0.5f), bottom = std::floor(y + h + gap * 0.5f);
+        for (const TreeLook::Band& b : look.bands[at]) dl->AddRectFilled(ImVec2(x0, top), ImVec2(x1, bottom), b.color);
+        const float left = x0 + step * static_cast<float>(look.rows[at].depth);
+        look.draw_guides(dl, at, x0, step, top, std::floor(y + h * 0.5f), bottom, left + (toggle ? 0.0f : ui::icon_width() * 0.6f));
+        ++at;
+    };
+    for (const TreeRow& row : list) {
+        Object& o = g.eval.objects[row.index];
+        for (int i = 0; i < row.depth; ++i) ui::begin_indent();
+        back(row.has_children);
+        const auto badge = badges.find(o.id);
+        object_row(o, right, row, badge != badges.end() ? badge->second : nullptr);
+        if (o.id == kTextObjectId) {
+            ui::begin_indent();
+            back(true);  // 三角の場所が無いので、線は名前の手前まで
+            scene_row("文字アニメ", Selection::TextAnim);
+            ui::end_indent();
+        }
+        for (int i = 0; i < row.depth; ++i) ui::end_indent();
+    }
+}
+
 void draw_outliner() {
     g.outliner_focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
     draw_add_tools();
     if (ui::section("オブジェクト")) {
         const float right = (ui::icon_width() + ui::px(ui::space::xs)) * 2.0f;
         if (g.eval.objects.empty()) ui::note("右クリック → オブジェクトを追加、または上のアイコンで追加");
-        for (const TreeRow& row : outliner_rows()) {
-            Object& o = g.eval.objects[row.index];
-            for (int i = 0; i < row.depth; ++i) ui::begin_indent();
-            object_row(o, right, row);
-            if (o.id == kTextObjectId) {
-                ui::begin_indent();
-                scene_row("文字アニメ", Selection::TextAnim);
-                ui::end_indent();
-            }
-            for (int i = 0; i < row.depth; ++i) ui::end_indent();
-        }
+        draw_object_rows(right);
         std::string dropped;
         if (ui::drop_space("##drop_top", kDragObjects, "ここに置くと一番上へ", &dropped)) set_parent_later(split_ids(dropped), "");
     }
@@ -7795,27 +7902,6 @@ struct TimelineGroup {
     std::vector<std::size_t> tracks;
 };
 
-// 種類ごとの色 (バー・選んだときのバー・まとまりの帯) と名前 (M2-14)
-struct KindStyle {
-    ImU32 bar, picked, band;  // band: 0 ならまとまりにしない
-    const char* label;
-};
-const KindStyle& kind_style(ObjectKind kind) {
-    static const KindStyle kSolid{ui::color::kind_solid, ui::color::kind_solid_picked, 0, "立体物"};
-    static const KindStyle kCamera{ui::color::kind_camera, ui::color::kind_camera_picked, 0, "カメラ"};
-    static const KindStyle kLight{ui::color::kind_light, ui::color::kind_light_picked, 0, "ライト"};
-    static const KindStyle kGroup{ui::color::kind_group, ui::color::kind_group_picked, ui::color::kind_group_band, "グループ"};
-    static const KindStyle kBoolean{ui::color::kind_boolean, ui::color::kind_boolean_picked, ui::color::kind_boolean_band,
-                                    "くり抜き・合体"};
-    switch (kind) {
-        case ObjectKind::Camera: return kCamera;
-        case ObjectKind::Light: return kLight;
-        case ObjectKind::Group: return kGroup;
-        case ObjectKind::BooleanGroup: return kBoolean;
-        default: return kSolid;
-    }
-}
-
 std::vector<TimelineGroup> timeline_groups() {
     std::unordered_map<std::string, std::vector<std::size_t>> by_owner;
     std::vector<std::string> order;  // キーのある持ち主 (出てきた順)
@@ -7837,12 +7923,7 @@ std::vector<TimelineGroup> timeline_groups() {
         placed.insert(id);
         out.push_back(std::move(gr));
     };
-    // くり抜き・合体の中の形の組み合わせ方 (M2-14)
-    std::unordered_map<std::string_view, const char*> badges;
-    for (const Object& o : g.scene.objects) {
-        const std::vector<const Object*> ops = boolean_operands(g.scene.objects, o);
-        for (std::size_t i = 0; i < ops.size(); ++i) badges[ops[i]->id] = i == 0 ? "元" : boolean_op_label(ops[i]->boolean_op);
-    }
+    const std::unordered_map<std::string_view, const char*> badges = boolean_badges(g.scene);
     for (const TreeRow& row : tree_rows(g.scene)) {
         const Object& o = g.scene.objects[row.index];
         take(o.id, row.depth, true);
@@ -8125,22 +8206,16 @@ void draw_timeline() {
         ui::note("キーはまだありません。右の設定の ◇ を押すと、今の時間にキーを打てます。");
     }
     bool changed_keys = false;
-    // まとまりの帯 (M2-14): グループ・くり抜き・合体のグループの行と中身の行の背景に、種類の色を薄く重ねる。
-    // 行の間のすき間も塗って 1 つの帯に見せる (グループの中のグループは重なって少し濃くなる)
-    struct Band {
-        std::size_t group;  // まとまりの行の番号
-        ImU32 color;
-        bool ends;  // この持ち主の行 (と値の行) で終わる
-    };
+    // まとまりの帯 (M2-14)。行の間のすき間も塗って 1 つの帯に見せる
     const float row_gap = ui::px(ui::space::xs);
-    const auto draw_bands = [&](ImVec2 row, const std::vector<Band>& bands, bool last_row) {
-        for (const Band& b : bands) {
+    const auto draw_bands = [&](ImVec2 row, const std::vector<TreeLook::Band>& bands, bool last_row) {
+        for (const TreeLook::Band& b : bands) {
             const float bottom = row.y + row_h + (b.ends && last_row ? 0.0f : row_gap);
             rdl->AddRectFilled(row, ImVec2(area_x0 + area_w, bottom), b.color);
         }
     };
     // 値 1 つの行 (キーの ◆。indent: 名前の字下げ px)
-    const auto track_row = [&](std::size_t ti, float indent, const std::vector<Band>& bands, bool last_row) {
+    const auto track_row = [&](std::size_t ti, float indent, const std::vector<TreeLook::Band>& bands, bool last_row) {
         Track& tr = g.scene.animation[ti];
         ImGui::PushID(static_cast<int>(ti));
         const ImVec2 row = ImGui::GetCursorScreenPos();
@@ -8215,19 +8290,9 @@ void draw_timeline() {
     // 持ち主の行 (M2-4。AE のレイヤーのように、開くと値ごとのキーの行が出る。閉じているときはキーの時間をまとめて出す)
     const float indent_w = ui::icon_width();
     const std::vector<TimelineGroup> groups = timeline_groups();
-    std::vector<int> depths;
-    for (const TimelineGroup& gr : groups) depths.push_back(gr.depth);
-    const std::vector<std::vector<TreeGuide>> guides = tree_guides(depths);
-    std::vector<std::vector<Band>> bands(groups.size());  // 行ごとの、自分と祖先のまとまり (外側から)
-    std::vector<Band> inside;                             // 今の行を含むまとまり
-    for (std::size_t i = 0; i < groups.size(); ++i) {
-        while (!inside.empty() && groups[inside.back().group].depth >= groups[i].depth) inside.pop_back();
-        const ImU32 color = groups[i].object ? kind_style(groups[i].kind).band : 0;
-        if (color != 0) inside.push_back({i, color, false});
-        bands[i] = inside;
-        const int next = i + 1 < groups.size() ? groups[i + 1].depth : 0;
-        for (Band& b : bands[i]) b.ends = next <= groups[b.group].depth;
-    }
+    std::vector<TreeLook::Row> looks;
+    for (const TimelineGroup& gr : groups) looks.push_back({gr.depth, gr.object ? &kind_style(gr.kind) : nullptr});
+    const TreeLook look(std::move(looks));
     for (std::size_t gi = 0; gi < groups.size(); ++gi) {
         const TimelineGroup& gr = groups[gi];
         if (changed_keys) break;
@@ -8238,7 +8303,7 @@ void draw_timeline() {
         const bool picked = gr.object ? is_picked(gr.id) : timeline_group_selected(gr.id);
         const float indent = indent_w * static_cast<float>(gr.depth);
         rdl->AddRectFilled(ImVec2(area_x0, row.y), ImVec2(area_x0 + area_w, row.y + row_h), ui::color::bg);
-        draw_bands(row, bands[gi], !open);
+        draw_bands(row, look.bands[gi], !open);
         if (picked) rdl->AddRectFilled(row, ImVec2(area_x0 - ui::px(ui::space::xs), row.y + row_h), ui::color::frame);
         // 開く・閉じる三角と名前 (名前を押すと一覧・右の設定でそれを選ぶ)
         ImGui::SetCursorScreenPos(ImVec2(row.x + indent, row.y + (row_h - ImGui::GetTextLineHeight()) * 0.5f));
@@ -8315,7 +8380,7 @@ void draw_timeline() {
         ImGui::SetCursorScreenPos(ImVec2(row.x, row.y + row_h + ui::px(ui::space::xs)));
         if (open) {
             for (const std::size_t ti : gr.tracks) {
-                track_row(ti, indent + indent_w * 2.0f, bands[gi], ti == gr.tracks.back());
+                track_row(ti, indent + indent_w * 2.0f, look.bands[gi], ti == gr.tracks.back());
                 if (changed_keys) break;
             }
         }
@@ -8355,18 +8420,8 @@ void draw_timeline() {
             }
             if (dropped && spot != ui::DropSpot::None) move_objects_later(split_ids(payload), groups[at].id, place);
         }
-        // 親子の線 (M2-14): 親の三角の下から、子の行へ。グループ・くり抜き・合体は種類の色
-        const float row_end = ImGui::GetCursorScreenPos().y;
-        for (const TreeGuide& guide : guides[gi]) {
-            const TimelineGroup& up = groups[guide.ancestor];
-            const bool colored = up.object && kind_style(up.kind).band != 0;
-            const ImU32 col = colored ? kind_style(up.kind).picked : ui::color::border;
-            const float line = ui::px(colored ? ui::kLineBold : ui::kLine);
-            const float x = std::floor(row.x + indent_w * (static_cast<float>(up.depth) + 0.5f));
-            const float mid = std::floor(row.y + row_h * 0.5f);
-            rdl->AddLine(ImVec2(x, row.y - row_gap), ImVec2(x, guide.continues ? row_end - row_gap : mid), col, line);
-            if (guide.joins) rdl->AddLine(ImVec2(x, mid), ImVec2(row.x + indent + (has ? 0.0f : indent_w * 0.6f), mid), col, line);
-        }
+        look.draw_guides(rdl, gi, row.x, indent_w, row.y - row_gap, std::floor(row.y + row_h * 0.5f),
+                         ImGui::GetCursorScreenPos().y - row_gap, row.x + indent + (has ? 0.0f : indent_w * 0.6f));
         ImGui::PopID();
     }
     // 行の下の空いた所へ: 一番上の段の一番後ろ (グループの外) へ (M2-15)
