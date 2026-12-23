@@ -3880,6 +3880,8 @@ void property_label_parts(const Scene& s, const std::string& target, std::string
         {"range_end", "終わり"}, {"range_offset", "オフセット"}, {"type_speed", "速さ"},
         {"sweep.start", "始め"}, {"sweep.end", "終わり"}, {"sweep.twist", "ねじり"}, {"sweep.scale", "終わりの大きさ"},
         {"sweep.radius", "半径"}, {"sweep.depth", "奥行き"}, {"sweep.turns", "巻き数"},
+        {"sweep.coil_start", "始めの半径"}, {"sweep.coil_start_range", "始めの長さ"},
+        {"sweep.coil_end", "終わりの半径"}, {"sweep.coil_end_range", "終わりの長さ"},
         // 質感 (版 5)
         {"specular", "スペキュラー"}, {"ior", "屈折率"}, {"transmission", "透過"}, {"refraction", "屈折"},
         {"dispersion", "分散"}, {"thickness", "厚み"}, {"see_through", "透けて見える割合"},
@@ -5210,6 +5212,20 @@ void draw_sweep_shape_section(Object& o) {
             &w.depth, {1.0f, -1000000.0f, 1000000.0f, "%.1f", "px"}, 0.0f, id + ".sweep.depth");
     num_key("巻き数", "閉じたレール (輪) を何周するか (1〜100。半端な数なら途中で終わる)。開いた線では使いません", &w.turns,
             {0.01f, 1.0f, kMaxSweepTurns, "%.2f", "周"}, 1.0f, id + ".sweep.turns");
+    // 巻く半径 (M2-16)。閉じたレールだけ
+    const bool open_rail = std::none_of(w.rail.begin(), w.rail.end(), [](const PathContour& c) { return c.closed; });
+    static const char* const kOpenRail = "閉じたレール (輪) だけで使います。今のレールは開いた線です";
+    const auto help = [open_rail](const char* text) { return open_rail ? kOpenRail : text; };
+    ui::begin_disabled(open_rail);
+    num_key("始めの半径", help("巻き始めの輪の大きさ。100% = 描いたレールのまま、0% = 輪の中心。断面の太さは変わりません"),
+            &w.coil_start, {0.5f, 0.0f, kMaxSweepCoil, "%.1f", "%"}, 100.0f, id + ".sweep.coil_start");
+    num_key("始めの長さ", help("始めの半径から描いた大きさになるまでの長さ (巻いた全体の %)"), &w.coil_start_range,
+            {0.2f, kMinSweepCoilRange, 100.0f, "%.1f", "%"}, 50.0f, id + ".sweep.coil_start_range");
+    num_key("終わりの半径", help("巻き終わりの輪の大きさ。100% = 描いたレールのまま、0% = 輪の中心。断面の太さは変わりません"),
+            &w.coil_end, {0.5f, 0.0f, kMaxSweepCoil, "%.1f", "%"}, 100.0f, id + ".sweep.coil_end");
+    num_key("終わりの長さ", help("描いた大きさから終わりの半径になるまでの長さ (巻いた全体の %)。100% で全体が円すいになります"),
+            &w.coil_end_range, {0.2f, kMinSweepCoilRange, 100.0f, "%.1f", "%"}, 50.0f, id + ".sweep.coil_end_range");
+    ui::end_disabled();
     const std::shared_ptr<const BuiltShape> shape = g.worker ? g.worker->shape(id) : nullptr;
     if (shape && !shape->error.empty()) ui::warn(shape->error.c_str());
 }

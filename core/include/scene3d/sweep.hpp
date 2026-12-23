@@ -27,6 +27,8 @@ inline constexpr float kSweepTwistStep = 4.0f;     // ねじるときの 1 区�
 inline constexpr float kMinSweepTwistStep = 1.0f;  // 同じく下限 (度。細い断面でも細かくしすぎない)
 inline constexpr float kMinSweepRadius = 0.1f;     // 円の断面の半径の下限 (px)
 inline constexpr float kMaxSweepTurns = 100.0f;    // 巻き数の上限 (12/22 螺旋)
+inline constexpr float kMaxSweepCoil = 1000.0f;    // 巻き始め・巻き終わりの半径の上限 (%。M2-16)
+inline constexpr float kMinSweepCoilRange = 1.0f;  // 半径が変わる長さの下限 (%)
 
 struct SweepParams {
     ProfilePath section;
@@ -40,11 +42,21 @@ struct SweepParams {
     bool round_ends = false;  // 端を丸める (M2-7)
     float depth = 0.0f;  // レール 1 周 (開いた線は全体) で奥へ進む量 (px。12/22 螺旋)
     float turns = 1.0f;  // 閉じたレールを何周するか (開いた線では使わない)
+    // 巻く半径 (M2-16。閉じたレールだけ。どれも %): 始め・終わりの半径と、そこから描いた大きさに戻るまでの長さ
+    float coil_start = 100.0f;
+    float coil_end = 100.0f;
+    float coil_start_range = 50.0f;
+    float coil_end_range = 50.0f;
 };
 
 // スイープの形。tolerance: 曲線を折れ線にするときの最大のずれ (px)。
 // 断面かレールが無い・範囲が空 (start >= end) なら空
 text3d::TextMesh build_sweep_mesh(const SweepParams& params, float tolerance);
+
+// 巻く半径の倍率 (M2-16)。u: 巻いた全体のどこか (0〜1)。閉じたレールを中心からこの倍率で縮める (広げる)。
+// 巻き始めの値から coil_start_range % の所で 1 になり、終わりの coil_end_range % で巻き終わりの値になる (間は比例)。
+// 2 つの範囲が重なる所は掛け合わせる
+float sweep_coil_factor(const SweepParams& params, float u);
 
 // 形の鍵に足す (値が同じなら同じ形)
 void append_sweep_key(std::string& key, const SweepParams& params);

@@ -452,6 +452,10 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         sr.read("round_ends", sp.round_ends);
         sr.read("depth", sp.depth);
         sr.read("turns", sp.turns);
+        sr.read("coil_start", sp.coil_start);
+        sr.read("coil_end", sp.coil_end);
+        sr.read("coil_start_range", sp.coil_start_range);
+        sr.read("coil_end_range", sp.coil_end_range);
     }
     if (const json::Value* mv = r.get("model")) {
         Reader mr(*mv, r.at("model"), w);
@@ -1350,6 +1354,12 @@ json::Value scene_to_json(const Scene& s) {
             // 奥行き・巻き数 (12/22 螺旋)。初めの値でなければ書く
             if (sp.depth != 0.0f) sv.set("depth", sp.depth);
             if (sp.turns != 1.0f) sv.set("turns", sp.turns);
+            // 巻く半径 (M2-16)。同じく初めの値でなければ書く
+            const SweepProps initial;
+            if (sp.coil_start != initial.coil_start) sv.set("coil_start", sp.coil_start);
+            if (sp.coil_end != initial.coil_end) sv.set("coil_end", sp.coil_end);
+            if (sp.coil_start_range != initial.coil_start_range) sv.set("coil_start_range", sp.coil_start_range);
+            if (sp.coil_end_range != initial.coil_end_range) sv.set("coil_end_range", sp.coil_end_range);
             v.set("sweep", std::move(sv));
             json::Value m;
             m.set("front", o.materials.front);
