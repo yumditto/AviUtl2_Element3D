@@ -399,6 +399,15 @@ int run() {
                     r.note += format("1 回 %.0f ms ", report.render.ray_pass_ms);
                 }
             }
+            // クリスタル (M2-35)。シェーダを作れずに表面だけの描き方に戻ったら失敗
+            if (t.quality.crystal != scene3d::CrystalQuality::Light) {
+                if (!report.render.crystal_error.empty() || report.render.crystals == 0) {
+                    r.note += "クリスタルの中の光を描けません: " + narrow(report.render.crystal_error) + " ";
+                    ok = false;
+                    break;
+                }
+                if (pass_no == 0) r.note += format("クリスタル %d 個 ", report.render.crystals);
+            }
             std::string error;
             if (t.view_grid && !scene3d::render_test::overlay_view_grid(device.Get(), context.Get(), target.Get(), renderer,
                                                                         t.scene, error)) {

@@ -652,6 +652,14 @@ enum class DofQuality {
 };
 inline constexpr int kDofQualityCount = 3;
 
+// クリスタルなど、光が通る質感の描き方 (M2-35。docs/m2-crystal.md)
+enum class CrystalQuality {
+    Light,     // 表面だけから計算する (M2-35 より前の描き方。無い古いシーンデータはこれ)
+    Standard,  // 中の屈折・反射をたどる
+    High,      // 細かくたどり、分散の虹も出す
+};
+inline constexpr int kCrystalQualityCount = 3;
+
 // 描画の品質。プレビュー用と出力用の 2 組を持つ (効果の細かい設定は S3 で足す)
 struct RenderQuality {
     int msaa = 4;
@@ -663,6 +671,7 @@ struct RenderQuality {
     // レイトレーシング (M2-34。試作): 光線で描いて平均する回数 (text3d::kRayPassCounts のどれか)。0 なら使わない。
     // エディタでは出力用だけに出す
     int ray_passes = 0;
+    CrystalQuality crystal = CrystalQuality::Light;
 };
 struct RenderSettings {
     RenderQuality preview{4, 1, 2048};
@@ -914,6 +923,9 @@ Scene make_default_scene(const Settings& settings);
 // 文字を置かないシーン (カメラ 1 台・スタジオの環境)。文字はメディアオブジェクトのダイアログで作るので、
 // 本体から新しく作るシーンファイルはこれから始める
 Scene make_default_stage(const Settings& settings);
+
+// 本体で新しく作ったシーン: 上に、初めから使う描画の品質を入れる (上のままの値は、項目が無い古いシーンデータの読み替えと同じ)
+Scene make_new_scene(const Settings& settings);
 
 // 新しい id を作る (prefix + 番号)。番号は scene.next_id から取り、使ったら進める (消した id は使い回さない)
 std::string make_unique_id(Scene& scene, std::string_view prefix);

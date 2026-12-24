@@ -127,7 +127,7 @@ cbuffer Shadows : register(b1) {
 cbuffer Range : register(b2) {
     Material range_mat;
     uint range_use;
-    uint range_refract;  // 1 = 後ろの絵の写し (scene_copy) を読み、混ぜた結果をそのまま書く (M1-6)
+    uint range_refract;  // 1 = 後ろの絵の写し (scene_copy) を読み、混ぜた結果をそのまま書く (M1-6)、2 = 中を通る光は crystal_light を読む (M2-35)
     uint2 range_pad;
     Style range_style;
 };
@@ -158,6 +158,7 @@ Texture2DArray<float> shadow_map : register(t1);
 SamplerComparisonState shadow_cmp : register(s1);  // 比べて 2×2 を線形補間 (LESS_EQUAL、端で止める)
 SamplerState shadow_point : register(s2);          // 遮る物を探す (Gather、端で止める)
 Texture2DArray<float> light_profiles : register(t13);  // 配光 (IES。core の LightProfile::table。横 = まわりの角度、縦 = 中心からの角度)
+Texture2D<float4> crystal_light : register(t19);  // クリスタルの中を通る光 (crystal.hlsl の結果。M2-35)
 Texture2D<float4> scene_copy : register(t2);  // ここまでに描いた絵の写し (乗算済み・露出済み、ミップ付き。M1-6)
 
 #ifdef TEXTURES
@@ -483,6 +484,20 @@ float4 scene_behind(float3 P, float3 V, float3 N, Material m, float ior, float l
         sum += scene_copy.SampleLevel(env_sampler, clamp(at, copy_info.xy * 0.5, 1.0 - copy_info.xy * 0.5), lod);
     }
     return sum * 0.25;
+}
+
+// クリスタルの中を通ってこの画素から出てくる光 (M2-35)。縁の画素は真ん中が外れていることがあるので、隣の写っている画素を使う
+float4 crystal_seen(float2 px) {
+    float2 size;
+    crystal_light.GetDimensions(size.x, size.y);
+    int2 at = int2(px * copy_info.xy * size);
+    float4 c = crystal_light.Load(int3(at, 0));
+    [loop] for (uint k = 0u; k < 8u && c.a < 0.0; ++k) {
+        int2 step = int2(int(k % 3u) - 1, int(k / 3u) - 1);
+        if (k == 4u) step = int2(1, 1);
+        c = crystal_light.Load(int3(clamp(at + step, 0, int2(size) - 1), 0));
+    }
+    return c.a < 0.0 ? float4(0.0, 0.0, 0.0, 0.0) : c;
 }
 
 // ---- 傷や模様 (core/src/surface_pattern.cpp と同じ式。変えるときは両方をそろえる) ----
@@ -1585,7 +1600,8 @@ float4 psmain(VSOut i) : SV_Target {
     // クリスタル: 屈折した向きの環境 (赤・緑・青で屈折率をずらす)。透けて見える分はαを下げる
     // 厚みのある質感は、後ろに描いた物も曲げて見せる (写しは露出を掛けた後の色なので、最後に足す)
     float4 behind = float4(0.0, 0.0, 0.0, 0.0);
-    bool volume = range_refract != 0u && m.thickness > 0.0 && m.transmission > 0.0 && metal < 1.0;
+    bool volume = range_refract == 1u && m.thickness > 0.0 && m.transmission > 0.0 && metal < 1.0;
+    bool crystal = range_refract == 2u && m.transmission > 0.0 && metal < 1.0;
     [branch] if (volume) {
         if ((item_flags & 4u) != 0u) {
             float4 c = mul(view_proj, float4(i.wpos, 1.0));
@@ -1604,6 +1620,12 @@ float4 psmain(VSOut i) : SV_Target {
     float3 tdx = ddx(through), tdy = ddy(through);
     float3 scene_color;
     float4 tt = transmission_terms(m, N, V, behind.a, scene_color);
+    [branch] if (crystal) {
+        behind = crystal_seen(i.pos.xy);
+        float enter = saturate(m.transmission) * (1.0 - metal) * (1.0 - (d0 + (1.0 - d0) * pow(1.0 - saturate(dot(N, V)), 5.0)));
+        scene_color = float3(enter, enter, enter);
+        tt = float4(0.0, 0.0, 0.0, 1.0 - enter * behind.a);
+    }
 #ifdef RAYS
     if (traced) {
         float in_side = saturate(m.transmission) * (1.0 - metal);
@@ -1693,9 +1715,12 @@ float4 psmain(VSOut i) : SV_Target {
     // 写しを読む範囲は混ぜずに上書きする。厚みのある面の後ろの物は曲げて足したので、まっすぐの絵は薄くする分だけ残す
     float4 straight = scene_copy.Load(int3(i.pos.xy, 0));
     result.rgb += behind.rgb * scene_color;
-    return result * shown + straight * (volume ? 1.0 - shown : 1.0 - result.a * shown);
+    return result * shown + straight * (volume || crystal ? 1.0 - shown : 1.0 - result.a * shown);
 }
 
-#ifdef RAYS
+#if defined(RAYS) || defined(CRYSTAL)
 #include "raytrace.hlsl"
+#endif
+#ifdef CRYSTAL
+#include "crystal.hlsl"
 #endif

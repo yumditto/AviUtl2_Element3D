@@ -243,6 +243,7 @@ bool RayScene::update(ID3D11Device* device, ID3D11DeviceContext* ctx, std::span<
     std::vector<const Shape*> placed;     // 物ごとの形
     std::vector<Bounds> boxes;
     std::vector<RayInstance> instances;
+    std::vector<std::size_t> from;  // instances の i 番目 = objects の何番目か
     for (const Object& object : objects) {
         const DrawItem& item = *object.item;
         const auto [it, inserted] = shapes_.try_emplace(shape_key(object));
@@ -270,6 +271,7 @@ bool RayScene::update(ID3D11Device* device, ID3D11DeviceContext* ctx, std::span<
         boxes.push_back(transform_bounds(item.world, shape.mesh.bounds));
         instances.push_back(instance);
         placed.push_back(&shape);
+        from.push_back(static_cast<std::size_t>(&object - objects.data()));
     }
     evict();
     // 2. 物の木と、つないだ形のバッファ
@@ -279,7 +281,9 @@ bool RayScene::update(ID3D11Device* device, ID3D11DeviceContext* ctx, std::span<
     // 3. 物 (木の葉の順) と質感
     std::vector<RayInstance> ordered;
     ordered.reserve(top.order.size());
+    instance_of_.assign(objects.size(), kNoInstance);
     for (const std::uint32_t i : top.order) {
+        instance_of_[from[i]] = static_cast<std::uint32_t>(ordered.size());
         RayInstance& instance = ordered.emplace_back(instances[i]);
         instance.node_base = placed[i]->node_base;
         instance.triangle_base = placed[i]->triangle_base;

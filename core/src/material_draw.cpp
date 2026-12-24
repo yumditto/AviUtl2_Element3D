@@ -7,7 +7,7 @@
 
 namespace text3d {
 
-SegmentState draw_state(const PbrMaterial& m) {
+SegmentState draw_state(const PbrMaterial& m, bool crystal) {
     SegmentState s;
     s.cull = !m.double_sided;
     const float a = material_alpha(m);
@@ -17,20 +17,20 @@ SegmentState draw_state(const PbrMaterial& m) {
         s.pass = DrawPass::Blend;
     }
     s.textures = m.textures;
-    s.refract = refracts_scene(m);
+    s.refract = crystal ? light_passes(m) : refracts_scene(m);
     s.clip = m.textures != 0 && m.alpha_image && m.alpha_mode != AlphaMode::Opaque;
     return s;
 }
 
-SlotStates slot_states(const MeshMaterials& m) {
+SlotStates slot_states(const MeshMaterials& m, bool crystal) {
     SlotStates out{};
     for (int layer = 0; layer <= kMaxBorderLayers; ++layer) {
         const FaceMaterials& fm = layer == 0 ? m.text : m.borders[static_cast<std::size_t>(layer - 1)];
         const std::size_t at = static_cast<std::size_t>(layer) * 4;
-        out[at + 0] = draw_state(fm.front);
-        out[at + 1] = draw_state(fm.bevel);
-        out[at + 2] = draw_state(fm.side);
-        out[at + 3] = draw_state(fm.back);
+        out[at + 0] = draw_state(fm.front, crystal);
+        out[at + 1] = draw_state(fm.bevel, crystal);
+        out[at + 2] = draw_state(fm.side, crystal);
+        out[at + 3] = draw_state(fm.back, crystal);
     }
     return out;
 }
@@ -134,14 +134,14 @@ std::vector<DrawSegment> plan_slot_segments(const SlotStates& states, std::uint3
 }
 
 std::vector<DrawSegment> plan_range_segments(std::span<const MaterialRange> ranges, std::span<const PbrMaterial> materials,
-                                             std::uint32_t slot_materials, std::uint32_t limit, SegmentState fallback) {
+                                             std::uint32_t slot_materials, std::uint32_t limit, SegmentState fallback, bool crystal) {
     std::vector<DrawSegment> out;
     for (const MaterialRange& r : ranges) {
         if (r.first >= limit || r.count == 0) continue;
         const std::uint32_t count = std::min(r.count, limit - r.first);
         DrawSegment seg{r.first, count, kSlotMaterial, fallback, false};
         if (r.material < materials.size()) {
-            seg.state = draw_state(materials[r.material]);
+            seg.state = draw_state(materials[r.material], crystal);
             if (r.material >= slot_materials) seg.material = r.material;
         }
         if (r.double_sided && seg.state.cull) {

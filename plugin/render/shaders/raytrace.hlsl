@@ -146,10 +146,12 @@ float3 ray_inverse(float3 d) {
 #define RAY_LEAVE 0xffffffffu
 #define RAY_END 0xfffffffeu
 
+static uint ray_root = 0u;  // 木をたどり始める所 (0 = 全部の物、RAY_LEAF | 番号 = その物だけ)
+
 RayHit trace_ray(float3 origin, float3 direction, float t_min, float t_max, bool shadow) {
     uint stack[RAY_STACK];
     stack[0] = RAY_END;
-    uint sp = 1u, link = 0u;
+    uint sp = 1u, link = ray_root;
     uint inside = RAY_NONE, node_base = 0u, triangle_base = 0u;
     RayHit best;
     best.t = t_max;
@@ -248,6 +250,7 @@ void ray_to_light(Light l, float3 p, float2 u, out float3 d, out float far_t) {
     if (l.type != 0u) far_t = len * 0.9999;
 }
 
+#ifdef RAYS
 // 見えている面 p にライトの光が届くか (psmain から呼ぶ)。面の本当の向きから見て裏にあるライトは、なめらかにした法線の分だけの
 // わずかな光なので遮られないことにする (曲面の明暗の境目に、三角形の形の影が出ないように)
 float ray_light_visibility(Light l, float3 p) {
@@ -258,6 +261,7 @@ float ray_light_visibility(Light l, float3 p) {
     return trace_ray(p + ray_ng * ray_offset(p), d, 0.0, far_t, true).instance == RAY_NONE ? 1.0 : 0.0;
 }
 float ray_lottery(uint use) { return ray_random(ray_seed(ray_pixel, use)).x; }
+#endif
 
 // ---- 見えている面を書く ----
 float2 pack_oct(float3 n) {
@@ -272,6 +276,7 @@ float3 unpack_oct(float2 p) {
     return normalize(n);
 }
 
+#ifdef RAYS
 struct RayTargets {
     float4 color : SV_Target0;     // ライトの直接の光・発光 (露出済み) とα
     float4 position : SV_Target1;  // 位置、屈折率
@@ -299,6 +304,8 @@ RayTargets psrays(VSOut i) {
     o.base = float4(pack_oct(ray_lobes.base_n), 0.0, 0.0);
     return o;
 }
+
+#endif
 
 // ---- 光線の先の面 ----
 struct RaySurface {
@@ -390,6 +397,7 @@ float3 ray_pick_light(RaySurface s, float3 n, float3 v, float3 f0, float rough, 
     return got * sum;
 }
 
+#ifdef RAYS
 // ---- 光を集める (M2-36) ----
 // 画素ごとに 2 本 (0 = 鏡の向き、1 = 拡散か屈折) の光線を追う。はね返るうちに終わる光線と続く光線が混ざるので、最後まで 1 度に追うと、
 // GPU は続く光線を待って遊んでしまう。そこで少し進めるごとに、続きのある光線だけを詰め直す (d3d_renderer の trace_rays)
@@ -799,3 +807,4 @@ float4 psraymix(float4 pos : SV_Position) : SV_Target {
     float4 light = ray_light0.Load(at) + ray_light1.Load(at);
     return float4(fit_light(seen.rgb + fit_light(light.rgb * exposure)), saturate(seen.a - light.a));
 }
+#endif

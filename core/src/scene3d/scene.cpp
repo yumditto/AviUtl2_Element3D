@@ -399,6 +399,13 @@ Scene make_default_stage(const Settings& settings) {
     return s;
 }
 
+Scene make_new_scene(const Settings& settings) {
+    Scene s = make_default_stage(settings);
+    s.render.preview.crystal = CrystalQuality::Standard;
+    s.render.final.crystal = CrystalQuality::High;
+    return s;
+}
+
 std::string make_unique_id(Scene& scene, std::string_view prefix) {
     std::set<std::string> used;
     for (const auto& m : scene.materials) used.insert(m.id);

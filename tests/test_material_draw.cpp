@@ -113,6 +113,24 @@ TEST_CASE("描き分け: 枠の順の並べ替え (数え上げ) と描き方ご
     CHECK(segs[3] == DrawSegment{9, 6, kSlotMaterial, SegmentState{DrawPass::Blend, true}, true});
 }
 
+TEST_CASE("描き分け: 中を通る光を追うときは、光が通る質感を全部、屈折として描く") {
+    MeshMaterials mm;
+    mm.text = uniform_face_materials(preset_material(MaterialPreset::Gold));
+    for (auto& b : mm.borders) b = mm.text;
+    mm.text.front = preset_material(MaterialPreset::Crystal);
+    mm.text.front.thickness = 0.0f;  // 厚みが無くても
+    CHECK_FALSE(slot_states(mm)[0].refract);
+    const SlotStates st = slot_states(mm, true);
+    CHECK(st[0].refract);
+    CHECK_FALSE(st[1].refract);  // ベベルは金
+    const std::vector<MaterialRange> ranges = {{0, 6, 0}, {6, 3, 1}};
+    const std::vector<PbrMaterial> mats = {mm.text.front, mm.text.bevel};
+    const auto segs = plan_range_segments(ranges, mats, kMeshMaterialSlots, 9, {}, true);
+    REQUIRE(segs.size() == 2);
+    CHECK(segs[0].state.refract);
+    CHECK_FALSE(segs[1].state.refract);
+}
+
 TEST_CASE("描き分け: 見えない範囲は描かない") {
     std::vector<DrawSegment> segs = {{0, 6, kSlotMaterial, {DrawPass::Hidden, true}, true},
                                      {6, 3, kSlotMaterial, {DrawPass::Opaque, true}, true}};

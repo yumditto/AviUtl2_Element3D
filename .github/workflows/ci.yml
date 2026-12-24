@@ -118,6 +118,11 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit 1 }
             Write-Host ("scene.{0} (RAYS): {1:N0} ms" -f $e[0], $sw.Elapsed.TotalMilliseconds)
           }
+          # クリスタルの中を通る光 (M2-35)。使うときだけコンパイルする
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          & $fxc.FullName /nologo /O3 /D CRYSTAL=1 /E pscrystal /T ps_5_0 /Fo "$env:RUNNER_TEMP\scene.pscrystal.cso" "plugin/render/shaders/scene.hlsl"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Write-Host ("scene.pscrystal (CRYSTAL): {0:N0} ms" -f $sw.Elapsed.TotalMilliseconds)
           # AO・被写界深度は深度が MSAA のときの版も
           foreach ($e in @("psao", "psaoblur")) {
             & $fxc.FullName /nologo /O3 /D AO_MSAA=1 /E $e /T ps_5_0 /Fo "$env:RUNNER_TEMP\ao.$e.msaa.cso" "plugin/render/shaders/ao.hlsl"

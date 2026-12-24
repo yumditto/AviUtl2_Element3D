@@ -104,6 +104,9 @@ void warm_up_shaders();
 void warm_up_style_shaders();
 // レイトレーシング (M2-34) のシェーダのコンパイルを裏のスレッドで始める (プロセスで 1 回。数秒かかるので、使うシーンを開いたときに呼ぶ)
 void warm_up_ray_shaders();
+// クリスタルの中を通る光 (M2-35) のシェーダも同じ。ready: 作り終えたか (まだ始めていなければ始める)
+void warm_up_crystal_shaders();
+bool crystal_shaders_ready();
 
 // 半透明の文字 1 つ分の頂点の範囲。描くときに奥から順に並べ、文字ごとに「深度だけ → 色」の 2 回描く
 struct TranslucentRange {
@@ -299,6 +302,11 @@ struct FrameParams {
     // レイトレーシング (M2-34。docs/m2-raytracing.md): 光線で描いて平均する回数。0 なら今までの描き方。質感 (view_mode 0) のときだけ。
     // 描くたびに縁もずらすので ssaa は 1 にすること。被写界深度があれば、dof_views の代わりにこの回数でレンズの位置をずらす
     int ray_passes = 0;
+    // クリスタルの中を通る光 (M2-35。docs/m2-crystal.md): 0 = 表面だけから計算、1 = 標準、2 = 高品質。質感 (view_mode 0) で、
+    // ray_passes が 0 のときだけ
+    int crystal = 0;               // core の kCrystalOff など
+    bool crystal_moving = false;   // エディタで動かしている途中 (軽くする)
+    bool wait_crystal = true;      // シェーダができるまで待つか。false なら、できるまで表面だけから計算する (RenderReport::crystal_pending)
     // 側面の溝 (core/include/text3d/side_groove.hpp)。[縁の番号 (0 = 文字, 1〜4 = 縁取り。5 本目からは 4 と同じ)]。
     // count 0 ならなし。底まで切った溝 (cut) の底は groove_inlays の質感。side_z は TextMesh::side_z (縁ごとの側面の奥行きの範囲)
     std::array<SideGrooveParams, kEffectBorderLayers + 1> side_grooves{};
@@ -344,6 +352,10 @@ struct RenderReport {
     double ray_trace_ms = -1.0;
     RayScene::Stats ray_scene;        // 光線で調べる形
     std::wstring ray_error;           // 使えずに今までの描き方で描いた理由
+    // クリスタルの中を通る光 (M2-35)。使えないときは表面だけから計算した絵になる
+    int crystals = 0;                 // 光を追った回数 (物の数 × 描いた絵の数)
+    bool crystal_pending = false;     // シェーダを作っている途中 (wait_crystal が false のとき)
+    std::wstring crystal_error;       // 使えなかった理由
     // 質感の画像 (M1-5)
     int textures = 0;                 // 使った画像の数 (スロットの数)
     TextureStats texture_stats;       // 今回読んだ・送った数と時間
@@ -592,6 +604,12 @@ private:
                       const std::vector<MeshBuffer*>& buffers, RenderReport& report);
     bool put_ray_constants(ID3D11DeviceContext* ctx, const FrameParams& params, const RayPass& ray);
     void trace_rays(ID3D11DeviceContext* ctx, const FrameParams& params);
+    // クリスタルの中を通る光 (M2-35)
+    static bool traces_crystals(const FrameParams& params);
+    bool ensure_crystal(const FrameParams& params, RenderReport& report);
+    void release_crystal();
+    // 物 1 つ (items の index 番目) の写る所の光を crystal_light_ に書き、t19 に置く。描く先・シェーダは変わったままになる
+    void trace_crystal(ID3D11DeviceContext* ctx, std::size_t index, const DrawItem& item, const FrameParams& params, RenderReport& report);
     void wait_for_gpu(ID3D11DeviceContext* ctx, ID3D11Query* query) const;
     // 粒が消えた画素を早く終える (M2-36。ray_stop.hlsl の cbuffer RayStop)
     struct RayStopConstants {
@@ -728,6 +746,13 @@ private:
     std::array<Microsoft::WRL::ComPtr<ID3D11Query>, 3> ray_times_;  // 1 回の内訳を計る時刻: 初め・見える面の後・光の後
     BloomLevel ray_first_;                 // 前に見たときの、足した絵
     std::array<BloomLevel, 2> ray_stop_;   // 終えた画素 = 足した重みの逆数、続けている画素 = 0。[0] が今の値
+    // クリスタルの中を通る光 (M2-35)。使うときだけ作り、使わなくなって kRayKeepRenders 回描いたら放す
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> crystal_ps_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> crystal_cb_, crystal_scene_cb_;  // b7、b0 (文字の質感の効果も入った値)
+    BloomLevel crystal_light_;          // 結果 (出力の大きさ)
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> crystal_depth_;  // 絵の写しと同じときの深度
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> crystal_depth_srv_;
+    std::vector<std::size_t> ray_objects_;  // items の番号 → ray_scene_ に渡した番号
     UINT instances_ = 1;                // 物を描く回数 (奥行きの区切りの数)
     Microsoft::WRL::ComPtr<ID3D11BlendState> blend_multiply_;  // AO を色に掛ける
     Microsoft::WRL::ComPtr<ID3D11BlendState> blend_under_;     // 今ある絵の下に敷く (環境を背景に。M2-20)
