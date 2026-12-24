@@ -146,6 +146,30 @@ TEST_CASE("被写界深度: 奥の壁より前にある光も、真ん中だけ�
     }
 }
 
+TEST_CASE("被写界深度: ピントの合った物の縁に近い光も、元の位置だけ明るくならない") {
+    // 光 (半径 40 px にぼける) の 12 px 右から先は、ピントの合った黒い物に隠れている
+    DofParams p;
+    p.blur = 62.0f;
+    p.focus_range = 0.0f;
+    p.falloff = 6200.0f;
+    for (const float wall : {0.0f, 7200.0f}) {
+        HdrImage img(320, 320);
+        std::vector<float> depth(img.pixels.size());
+        for (int y = 0; y < 320; ++y) {
+            for (int x = 0; x < 320; ++x) {
+                const bool light = std::hypot(static_cast<float>(x) - 159.5f, static_cast<float>(y) - 159.5f) < 5.0f, black = x >= 172;
+                img.at(x, y) = black ? Vec4{0.0f, 0.0f, 0.0f, 1.0f} : light ? Vec4{30.0f, 0.0f, 0.0f, 1.0f} : wall > 0.0f ? Vec4{0.1f, 0.1f, 0.1f, 1.0f} : Vec4{};
+                depth[static_cast<std::size_t>(y * 320 + x)] = black ? depth_of(1000.0f) : light ? depth_of(5000.0f) : wall > 0.0f ? depth_of(wall) : 1.0f;
+            }
+        }
+        apply_depth_of_field(img, depth, kNear, kFar, 1000.0f, p, 1.0f, 2);
+        const float around = img.at(140, 160).x;
+        CHECK(img.at(160, 160).x < 1.25f * around);
+        CHECK(img.at(160, 160).x > 0.75f * around);
+        CHECK(img.at(200, 160).x < 0.01f);
+    }
+}
+
 TEST_CASE("被写界深度: 三角形のぼけ。奥は角が上、手前は上下が逆になる") {
     DofParams p;
     p.blur = 40.0f;

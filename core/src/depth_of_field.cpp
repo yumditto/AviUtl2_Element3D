@@ -13,6 +13,7 @@ namespace {
 constexpr float kTau = 6.28318530717959f;
 constexpr float kEpsilon = 1e-4f;
 constexpr float kMaxLight = 1024.0f, kSolidLight = 0.1f, kEmptyLight = 0.005f;  // 半径の平均に使う明るさの上限・物がある所と全部の下駄
+constexpr float kHiddenSame = 0.05f;  // 隠れた所を埋めるときの、自分と同じ近さの物の重み (奥の物が見えていれば、ほとんど使わない)
 constexpr float kFocusFill = 0.25f;  // 手前のぼけた物の裏を埋めるときの、ピントの合った所の重み
 
 Vec4 add4(Vec4 a, Vec4 b) { return {a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w}; }
@@ -104,6 +105,8 @@ Vec4 light_alpha(Vec4 c) {
 struct Gathered {
     Vec4 front{}, own{};
     float front_cover = 0.0f, own_cover = 0.0f;
+    Vec4 behind{};              // own のうち、自分より奥の物 (奥の層だけ)
+    float behind_cover = 0.0f;
     float blocked = 0.0f;  // 自分のぼけの円盤のうち、自分より手前の物が占める割合 (手前の層だけ)
 };
 
@@ -159,6 +162,11 @@ Gathered gather(const Layer& layer, const Kernel& kernel, float x, float y, floa
             g.front_cover += data.x * wf;
             g.own = add4(g.own, mul4(color, wo));
             g.own_cover += data.x * wo;
+            if (!near_layer) {
+                const float wb = wo * dof_saturate((c - own) / margin - 0.5f);
+                g.behind = add4(g.behind, mul4(color, wb));
+                g.behind_cover += data.x * wb;
+            }
         }
     }
     return g;
@@ -368,7 +376,13 @@ void apply_depth_of_field(HdrImage& img, const std::vector<float>& depth, float 
                     const Gathered g = gather(far_layer, kernel, cx, cy, fw, fh, own, own, false);
                     const float fc = std::min(g.front_cover, 1.0f);
                     if (g.own_cover > kEpsilon) {
-                        out = add4(mul4(g.front, fc / std::max(g.front_cover, kEpsilon)), mul4(g.own, (1.0f - fc) / g.own_cover));
+                        // 隠れていて分からない所 (ピントの合った物の裏など) は、見えている一番奥の物と同じとみなす。
+                        // 自分も入れて引き伸ばすと、物の縁に近い小さな光の、元の位置だけが明るくなる
+                        const float same = kHiddenSame * (g.own_cover - g.behind_cover);
+                        const Vec4 fill = mul4(add4(mul4(g.own, kHiddenSame), mul4(g.behind, 1.0f - kHiddenSame)), 1.0f / (g.behind_cover + same));
+                        const float seen = std::min(g.own_cover, 1.0f), scale = seen / g.own_cover;
+                        const Vec4 rest_of = add4(mul4(g.own, scale), mul4(fill, 1.0f - seen));
+                        out = add4(mul4(g.front, fc / std::max(g.front_cover, kEpsilon)), mul4(rest_of, 1.0f - fc));
                     } else if (g.front_cover > kEpsilon) {
                         out = mul4(g.front, 1.0f / g.front_cover);
                     }

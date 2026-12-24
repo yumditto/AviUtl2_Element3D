@@ -42,6 +42,7 @@ SamplerState linear_clamp : register(s0);
 #define MIPS 7
 #define EPSILON 1e-4
 #define FOCUS_FILL 0.25  // core の kFocusFill
+#define HIDDEN_SAME 0.05  // core の kHiddenSame
 #define MAX_LIGHT 1024.0  // core の kMaxLight・kSolidLight・kEmptyLight
 #define SOLID_LIGHT 0.1
 #define EMPTY_LIGHT 0.005
@@ -170,6 +171,8 @@ Split psdofsplit(float4 pos : SV_Position) {
 struct Gathered {
     float4 front, own;
     float front_cover, own_cover;
+    float4 behind;  // own のうち、自分より奥の物 (奥の層だけ)
+    float behind_cover;
     float blocked;  // 自分のぼけの円盤のうち、自分より手前の物が占める割合 (手前の層だけ)
 };
 
@@ -219,6 +222,9 @@ Gathered gather(Texture2D<float4> colors, Texture2D<float4> datas, float2 p, flo
             g.front_cover += data.x * wf;
             g.own += color * wo;
             g.own_cover += data.x * wo;
+            float wb = near_layer ? 0.0 : wo * saturate((radius - own) / margin - 0.5);
+            g.behind += color * wb;
+            g.behind_cover += data.x * wb;
         }
     }
     return g;
@@ -253,7 +259,11 @@ Far psdoffar(float4 pos : SV_Position) {
             Gathered g = gather(far_color, far_data, pos.xy, own, own, false);
             float fc = min(g.front_cover, 1.0);
             if (g.own_cover > EPSILON) {
-                result = g.front * (fc / max(g.front_cover, EPSILON)) + g.own * ((1.0 - fc) / g.own_cover);
+                // 隠れていて分からない所は、見えている一番奥の物と同じとみなす (理由は core)
+                float4 fill = (g.own * HIDDEN_SAME + g.behind * (1.0 - HIDDEN_SAME)) /
+                              (g.behind_cover + HIDDEN_SAME * (g.own_cover - g.behind_cover));
+                float seen = min(g.own_cover, 1.0);
+                result = g.front * (fc / max(g.front_cover, EPSILON)) + (g.own * (seen / g.own_cover) + fill * (1.0 - seen)) * (1.0 - fc);
             } else if (g.front_cover > EPSILON) {
                 result = g.front / g.front_cover;
             }
