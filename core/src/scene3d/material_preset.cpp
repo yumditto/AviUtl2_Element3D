@@ -123,6 +123,11 @@ void apply_preset_values(Material& m, MaterialPreset preset) {
     m.toon = d.toon;
     m.fresnel = d.fresnel;
     m.velvet = d.velvet;
+    m.clearcoat = d.clearcoat;
+    m.hairline = d.hairline;
+    m.glitter = d.glitter;
+    m.subsurface = d.subsurface;
+    m.halftone = d.halftone;
     // 画像 (M1-8)
     clear_builtin_images(m);
     if (preset == MaterialPreset::Wood) {

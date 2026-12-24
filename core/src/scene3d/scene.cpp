@@ -210,27 +210,53 @@ Object* active_camera_object(Scene& scene) {
 static void resolve_shader(const Material& m, text3d::PbrMaterial& p) {
     p.shader = m.shader;
     const auto finite = [](float v, float lo, float hi, float def) { return std::isfinite(v) ? std::clamp(v, lo, hi) : def; };
+    const auto unit = [&](float v) { return finite(v, 0.0f, 1.0f, 0.0f); };
+    const auto radians = [&](float deg) { return std::fmod(finite(deg, -1e6f, 1e6f, 0.0f), 360.0f) * (3.14159265358979f / 180.0f); };
     switch (m.shader) {
-        case ShaderType::Standard: return;
-        case ShaderType::Toon:
-            p.shader_color = m.toon.shadow_color;
-            p.shader_params = {static_cast<float>(std::clamp(m.toon.steps, text3d::kMinToonSteps, text3d::kMaxToonSteps)),
-                               finite(m.toon.border, 0.001f, 1000.0f, 0.5f), finite(m.toon.softness, 0.0f, 1.0f, 0.0f),
-                               finite(m.toon.highlight, 0.0f, 1.0f, 0.0f)};
+        case ShaderType::Standard:
+        case ShaderType::Flat: break;
+        case ShaderType::Clearcoat:
+            p.shader_color = m.clearcoat.color;
+            p.shader_params = {unit(m.clearcoat.strength), unit(m.clearcoat.roughness), 0.0f, 0.0f};
             break;
-        case ShaderType::Fresnel:
-            p.shader_color = m.fresnel.color * finite(m.fresnel.brightness, 0.0f, 1000.0f, 1.0f);
-            p.shader_params = {finite(m.fresnel.strength, 0.0f, 1.0f, 0.0f), finite(m.fresnel.power, 0.01f, 100.0f, 3.0f), 0.0f, 0.0f};
-            return;  // 標準の絵に重ねるので、ほかの項目は全部使う
+        case ShaderType::Hairline:
+            p.shader_color = {static_cast<float>(m.hairline.shape), 0.0f, 0.0f};  // 色は無いので、筋の形を入れる
+            p.shader_params = {unit(m.hairline.anisotropy),
+                               m.hairline.shape == text3d::HairlineShape::Straight ? radians(m.hairline.angle) : 0.0f,
+                               unit(m.hairline.streak), finite(m.hairline.size, 0.1f, 10000.0f, 2.0f)};
+            break;
+        case ShaderType::Glitter:
+            p.shader_color = m.glitter.color;
+            p.shader_params = {unit(m.glitter.density), finite(m.glitter.size, 0.1f, 10000.0f, 6.0f),
+                               finite(m.glitter.strength, 0.0f, 100.0f, 0.0f), unit(m.glitter.spread)};
+            break;
         case ShaderType::Velvet:
             p.shader_color = m.velvet.color;
             p.shader_params = {finite(m.velvet.strength, 0.0f, 100.0f, 0.0f), finite(m.velvet.roughness, 0.0f, 1.0f, 0.4f), 0.0f, 0.0f};
-            p.metallic = 0.0f;
             break;
-        case ShaderType::Flat: break;
+        case ShaderType::Subsurface:
+            p.shader_color = m.subsurface.color;
+            p.shader_params = {unit(m.subsurface.strength), unit(m.subsurface.spread), finite(m.subsurface.through, 0.0f, 100.0f, 0.0f), 0.0f};
+            break;
+        case ShaderType::Fresnel:
+            p.shader_color = m.fresnel.color * finite(m.fresnel.brightness, 0.0f, 1000.0f, 1.0f);
+            p.shader_params = {unit(m.fresnel.strength), finite(m.fresnel.power, 0.01f, 100.0f, 3.0f), 0.0f, 0.0f};
+            break;
+        case ShaderType::Toon:
+            p.shader_color = m.toon.shadow_color;
+            p.shader_params = {static_cast<float>(std::clamp(m.toon.steps, text3d::kMinToonSteps, text3d::kMaxToonSteps)),
+                               finite(m.toon.border, 0.001f, 1000.0f, 0.5f), unit(m.toon.softness), unit(m.toon.highlight)};
+            break;
+        case ShaderType::Halftone:
+            p.shader_color = m.halftone.color;
+            p.shader_params = {finite(m.halftone.size, 1.0f, 10000.0f, 12.0f), radians(m.halftone.angle),
+                               finite(m.halftone.border, 0.001f, 1000.0f, 1.0f), unit(m.halftone.highlight)};
+            break;
     }
-    p.transmission = p.see_through = p.thickness = 0.0f;
-    p.iridescence = 0.0f;
+    const text3d::ShaderUses uses = text3d::shader_uses(m.shader);
+    if (!uses.metallic) p.metallic = 0.0f;
+    if (!uses.transmission) p.transmission = p.see_through = p.thickness = 0.0f;
+    if (!uses.iridescence) p.iridescence = 0.0f;
 }
 
 text3d::PbrMaterial resolve_material(const Material& m) {

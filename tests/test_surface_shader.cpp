@@ -2,7 +2,9 @@
 #include <doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <utility>
 
 #include "text3d/lighting.hpp"
 #include "text3d/surface_shader.hpp"
@@ -197,4 +199,201 @@ TEST_CASE("フラット: 光が変わっても基本色のまま。発光は足�
     }
     m.emission = {1.0f, 0.0f, 0.0f};
     CHECK(shade_surface(m, kFront, kFront, even_env(1.0f), lights(1.0f)).x == doctest::Approx(1.2f));
+}
+
+// ---- M2-27 ----
+
+namespace {
+
+PbrMaterial of(ShaderType type, Vec3 base, float metallic, float roughness, Vec3 color, std::array<float, 4> params) {
+    PbrMaterial m;
+    m.base_color = base;
+    m.metallic = metallic;
+    m.roughness = roughness;
+    m.shader = type;
+    m.shader_color = color;
+    m.shader_params = params;
+    return m;
+}
+PbrMaterial standard(PbrMaterial m) {
+    m.shader = ShaderType::Standard;
+    return m;
+}
+Vec3 tilted(float deg) {  // 視線 (kFront) から deg 度傾いた法線
+    const float a = deg * 3.14159265f / 180.0f;
+    return {std::sin(a), 0.0f, -std::cos(a)};
+}
+
+}  // namespace
+
+TEST_CASE("クリアコート: 強さ 0 なら標準と同じ。膜の色と映り込みが重なり、同じ明るさの中では光を増やさない") {
+    const EnvMips env = even_env(1.0f);
+    const Vec3 white{1.0f, 1.0f, 1.0f};
+    for (float deg : {0.0f, 40.0f, 75.0f}) {
+        CAPTURE(deg);
+        const Vec3 n = tilted(deg);
+        const PbrMaterial off = of(ShaderType::Clearcoat, {0.7f, 0.2f, 0.1f}, 1.0f, 0.5f, {0.1f, 0.5f, 0.9f}, {0.0f, 0.1f, 0.0f, 0.0f});
+        check_vec(shade_surface(off, n, kFront, env, lights(1.0f)), shade_surface(standard(off), n, kFront, env, lights(1.0f)));
+        // 白い金属 (全部返す) に透明な膜: 1 を大きく超えない
+        const PbrMaterial mirror = of(ShaderType::Clearcoat, white, 1.0f, 0.4f, white, {1.0f, 0.0f, 0.0f, 0.0f});
+        const float all = shade_surface(mirror, n, kFront, env, lights(0.0f)).x;
+        CHECK(all > 0.9f);
+        CHECK(all < 1.06f);
+        // 黒い下地なら膜の映り込みだけ。斜めほど強い
+        const PbrMaterial black = of(ShaderType::Clearcoat, {0.0f, 0.0f, 0.0f}, 1.0f, 1.0f, white, {1.0f, 0.0f, 0.0f, 0.0f});
+        CHECK(shade_surface(black, n, kFront, env, lights(0.0f)).x > shade_surface(standard(black), n, kFront, env, lights(0.0f)).x);
+    }
+    const PbrMaterial candy = of(ShaderType::Clearcoat, white, 1.0f, 0.4f, {0.9f, 0.1f, 0.05f}, {1.0f, 0.0f, 0.0f, 0.0f});
+    check_vec(coat_tint(candy, 1.0f), candy.shader_color);
+    CHECK(coat_tint(candy, 0.1f).y < 0.08f);  // 斜めに見る所ほど濃い
+    CHECK(coat_reflectance(candy, 1.0f) == doctest::Approx(kCoatF0));
+    CHECK(coat_reflectance(candy, 0.0f) == doctest::Approx(1.0f));
+    // 膜の粗さは下の粗さと別: 粗い下地でも、膜の鋭いハイライトが出る
+    const PbrMaterial matte = of(ShaderType::Clearcoat, {0.2f, 0.2f, 0.2f}, 0.0f, 1.0f, white, {1.0f, 0.1f, 0.0f, 0.0f});
+    const EnvMips dark = even_env(0.0f);
+    CHECK(shade_surface(matte, kFront, kFront, dark, lights(1.0f)).x >
+          shade_surface(standard(matte), kFront, kFront, dark, lights(1.0f)).x + 1.0f);
+}
+
+TEST_CASE("ヘアライン: 筋の向きは面に沿い、正面と側面のきまりどおり") {
+    const float deg = 3.14159265f / 180.0f;
+    for (const HairlineShape shape : {HairlineShape::Straight, HairlineShape::CircleZ, HairlineShape::CircleY}) {
+        for (int i = 0; i < 400; ++i) {
+            const float t = static_cast<float>(i);
+            const Vec3 n = normalize(Vec3{std::sin(t * 1.7f), std::cos(t * 2.3f), std::sin(t * 0.61f + 1.0f)});
+            const HairlineFrame f = hairline_frame(n, {std::cos(t) * 50.0f, std::sin(t * 1.3f) * 50.0f, t - 200.0f}, t * 0.1f, shape);
+            CHECK(std::fabs(dot(f.along, n)) < 1e-3f);
+            CHECK(std::fabs(dot(f.across, n)) < 1e-3f);
+            CHECK(std::fabs(dot(f.along, f.across)) < 1e-3f);
+            CHECK(dot(f.along, f.along) == doctest::Approx(1.0f).epsilon(1e-3));
+        }
+    }
+    // 直線: 正面は画面の横を角度だけ回した向き (y は下なので正で時計回り)
+    check_vec(hairline_frame(kFront, {}, 0.0f, HairlineShape::Straight).along, {1.0f, 0.0f, 0.0f});
+    check_vec(hairline_frame(kFront, {}, 90.0f * deg, HairlineShape::Straight).along, {0.0f, 1.0f, 0.0f});
+    // 側面: 0 度は輪郭に沿う向き、90 度は奥行き
+    CHECK(std::fabs(hairline_frame({1.0f, 0.0f, 0.0f}, {}, 0.0f, HairlineShape::Straight).along.y) == doctest::Approx(1.0f));
+    CHECK(std::fabs(hairline_frame({0.0f, 1.0f, 0.0f}, {}, 0.0f, HairlineShape::Straight).along.x) == doctest::Approx(1.0f));
+    CHECK(std::fabs(hairline_frame({0.6f, 0.8f, 0.0f}, {}, 90.0f * deg, HairlineShape::Straight).along.z) == doctest::Approx(1.0f));
+    // 円: 中心から離れる向きに直角。縦の軸は、円柱の上の面でも側面でも軸のまわり
+    CHECK(std::fabs(hairline_frame(kFront, {30.0f, 0.0f, 0.0f}, 0.0f, HairlineShape::CircleZ).along.y) == doctest::Approx(1.0f));
+    CHECK(std::fabs(hairline_frame({0.0f, -1.0f, 0.0f}, {30.0f, 0.0f, 0.0f}, 0.0f, HairlineShape::CircleY).along.z) == doctest::Approx(1.0f));
+    CHECK(std::fabs(hairline_frame({1.0f, 0.0f, 0.0f}, {30.0f, 9.0f, 0.0f}, 0.0f, HairlineShape::CircleY).along.z) == doctest::Approx(1.0f));
+}
+
+TEST_CASE("ヘアライン: 異方性の分布は光を増やさず、筋に直角な向きへだけ伸びる") {
+    // 分布 × cos を半球で足すと 1 (GGX と同じ決まり)
+    for (const auto& [ax, ay] : {std::pair{0.1f, 0.1f}, std::pair{0.1f, 0.6f}, std::pair{0.3f, 0.9f}}) {
+        double sum = 0.0;
+        constexpr int kTheta = 1200, kPhi = 240;
+        for (int i = 0; i < kTheta; ++i) {
+            const double t = (i + 0.5) / kTheta * 1.5707963;
+            for (int k = 0; k < kPhi; ++k) {
+                const double p = (k + 0.5) / kPhi * 6.2831853;
+                sum += static_cast<double>(anisotropic_ggx(static_cast<float>(std::sin(t) * std::cos(p)), static_cast<float>(std::sin(t) * std::sin(p)),
+                                                           static_cast<float>(std::cos(t)), ax, ay)) *
+                       std::cos(t) * std::sin(t);
+            }
+        }
+        CHECK(sum * (1.5707963 / kTheta) * (6.2831853 / kPhi) == doctest::Approx(1.0).epsilon(0.02));
+    }
+    // 同じ α なら ggx_distribution と同じ
+    const float h = 0.2f, c = std::sqrt(1.0f - h * h);
+    CHECK(anisotropic_ggx(h, 0.0f, c, 0.25f, 0.25f) == doctest::Approx(ggx_distribution(c, 0.5f)).epsilon(1e-3));
+    // 強さ 0 なら標準と同じ
+    const EnvMips env = even_env(0.6f);
+    const PbrMaterial off = of(ShaderType::Hairline, {0.9f, 0.8f, 0.6f}, 1.0f, 0.4f, {}, {0.0f, 0.0f, 0.5f, 2.0f});
+    check_vec(shade_surface(off, tilted(20.0f), kFront, env, lights(1.0f)), shade_surface(standard(off), tilted(20.0f), kFront, env, lights(1.0f)), 5e-3f);
+    // 横の筋 (0 度): 法線を上下に傾けても明るく、左右に傾けると暗くなる
+    const EnvMips dark = even_env(0.0f);
+    const PbrMaterial line = of(ShaderType::Hairline, {0.9f, 0.9f, 0.9f}, 1.0f, 0.3f, {}, {0.8f, 0.0f, 0.0f, 2.0f});
+    const Vec3 side = tilted(25.0f), up{0.0f, -side.x, side.z};
+    CHECK(shade_surface(line, up, kFront, dark, lights(1.0f)).x > 5.0f * shade_surface(line, side, kFront, dark, lights(1.0f)).x);
+    // 一様な明るさの中では、伸ばしても明るさがほとんど変わらない
+    const PbrMaterial white = of(ShaderType::Hairline, {1.0f, 1.0f, 1.0f}, 1.0f, 0.3f, {}, {1.0f, 0.0f, 0.0f, 2.0f});
+    CHECK(shade_surface(white, kFront, kFront, even_env(1.0f), lights(0.0f)).x == doctest::Approx(1.0f).epsilon(0.03));
+}
+
+TEST_CASE("光る面の補正: 同じ粗さなら同じ値、鋭い膜ほど強く割る") {
+    const float a = 0.5f * 0.5f, wide = a / (a + 0.2f);
+    CHECK(area_highlight_scale(wide * wide, 0.5f, a) == doctest::Approx(wide * wide).epsilon(1e-3));
+    const float sharp = 0.01f / 0.21f;
+    CHECK(area_highlight_scale(wide * wide, 0.5f, 0.01f) == doctest::Approx(sharp * sharp).epsilon(1e-2));
+    CHECK(area_highlight_scale(1.0f, 0.5f, 0.01f) == doctest::Approx(1.0f).epsilon(1e-3));  // 点の光
+}
+
+TEST_CASE("ラメ: 量 0 なら標準と同じ。透ける質感でも粒は透けない") {
+    const EnvMips env = even_env(0.8f);
+    PbrMaterial m = of(ShaderType::Glitter, {0.1f, 0.1f, 0.5f}, 0.0f, 0.4f, {1.0f, 1.0f, 1.0f}, {0.0f, 6.0f, 1.0f, 0.5f});
+    check_vec(shade_surface(m, kFront, kFront, env, lights(1.0f)), shade_surface(standard(m), kFront, kFront, env, lights(1.0f)));
+    m.transmission = 1.0f;
+    m.see_through = 1.0f;
+    const float clear = surface_coverage(m, kFront, kFront);
+    m.shader_params[kGlitterDensity] = 1.0f;
+    CHECK(surface_coverage(m, kFront, kFront) > clear + 0.2f);
+    CHECK(glitter_coverage(0.0f) == 0.0f);
+    CHECK(glitter_coverage(1.0f) < 0.6f);
+    CHECK(glitter_coverage(0.5f) > glitter_coverage(0.2f));
+}
+
+TEST_CASE("サブサーフェス: 影の側へ色が付いてにじみ、全体の明るさは増やさない") {
+    PbrMaterial m = of(ShaderType::Subsurface, {1.0f, 1.0f, 1.0f}, 0.0f, 0.6f, {1.0f, 0.2f, 0.0f}, {1.0f, 0.6f, 0.0f, 0.0f});
+    const Vec3 dusk = subsurface_light(m, -0.1f, 0.0f, 1.0f);  // 光の横を少し過ぎた面
+    CHECK(dusk.x > 0.1f);
+    CHECK(dusk.x > dusk.y * 3.0f);
+    CHECK(dusk.z == 0.0f);
+    // 球の全部の面で足すと、ふつうの拡散 (4 分の 1) と同じ
+    double sum[3] = {0.0, 0.0, 0.0};
+    constexpr int kSteps = 4000;
+    for (int i = 0; i < kSteps; ++i) {
+        const Vec3 k = subsurface_light(m, -1.0f + (static_cast<float>(i) + 0.5f) * 2.0f / kSteps, 0.0f, 1.0f);
+        sum[0] += static_cast<double>(k.x) / kSteps;
+        sum[1] += static_cast<double>(k.y) / kSteps;
+        sum[2] += static_cast<double>(k.z) / kSteps;
+    }
+    for (double v : sum) CHECK(v == doctest::Approx(0.25).epsilon(0.01));
+    // 影は光の側の面にだけ掛かり、裏側の面へなめらかにつながる
+    CHECK(subsurface_light(m, 0.8f, 0.0f, 0.0f).x == 0.0f);
+    check_vec(subsurface_light(m, 0.0f, 0.0f, 0.0f), subsurface_light(m, 0.0f, 0.0f, 1.0f));
+    // 裏からの光: 光へ向かって見たときだけ
+    m.shader_params[kScatterThrough] = 1.0f;
+    CHECK(subsurface_light(m, -0.9f, 1.0f, 1.0f).x == doctest::Approx(1.0f));
+    CHECK(subsurface_light(m, -0.9f, -1.0f, 1.0f).x == 0.0f);
+    // 強さ 0・裏からの光 0 なら標準の拡散
+    m.shader_params = {0.0f, 0.6f, 0.0f, 0.0f};
+    const EnvMips env = even_env(0.5f);
+    for (float deg : {0.0f, 50.0f}) {
+        check_vec(shade_surface(m, tilted(deg), kFront, env, lights(1.0f)), shade_surface(standard(m), tilted(deg), kFront, env, lights(1.0f)));
+    }
+}
+
+TEST_CASE("ハーフトーン: 暗さと塗る面積がそろい、明るい所には点が出ない") {
+    for (float darkness : {0.0f, 0.1f, 0.3f, 0.5f, 0.8f, 1.0f}) {
+        CAPTURE(darkness);
+        double sum = 0.0;
+        constexpr int kSide = 200;
+        for (int y = 0; y < kSide; ++y) {
+            for (int x = 0; x < kSide; ++x) {
+                const float p = halftone_pattern((static_cast<float>(x) + 0.5f) / kSide, (static_cast<float>(y) + 0.5f) / kSide);
+                CHECK_FALSE((p < 0.0f || p > 1.0f));
+                sum += static_cast<double>(halftone_ink(p, darkness, 0.02f));
+            }
+        }
+        CHECK(sum / (kSide * kSide) == doctest::Approx(static_cast<double>(darkness)).epsilon(0.03));
+    }
+    CHECK(halftone_ink(1.0f, 0.0f, 0.5f) == 0.0f);  // 点の真ん中でも塗らない
+    CHECK(halftone_ink(0.0f, 1.0f, 0.5f) == 1.0f);
+    const PbrMaterial m = of(ShaderType::Halftone, {0.9f, 0.6f, 0.1f}, 0.0f, 1.0f, {0.0f, 0.0f, 0.2f}, {12.0f, 0.8f, 1.0f, 0.0f});
+    check_vec(halftone_color(m, {2.0f, 2.0f, 2.0f}, {}, 1.0f, 0.1f), m.base_color);                 // 明るい
+    check_vec(halftone_color(m, {0.0f, 0.0f, 0.0f}, {}, 0.0f, 0.1f), {0.0f, 0.0f, 0.1f * 0.2f});  // 真っ暗
+}
+
+TEST_CASE("種類が使わない項目の表") {
+    for (int i = 0; i < kShaderTypeCount; ++i) {
+        const ShaderUses u = shader_uses(static_cast<ShaderType>(i));
+        if (!u.specular) CHECK_FALSE(u.transmission);  // 映り込まない種類は透けない
+    }
+    CHECK(shader_uses(ShaderType::Standard).transmission);
+    CHECK_FALSE(shader_uses(ShaderType::Flat).occlusion);
+    CHECK(shader_uses(ShaderType::Halftone).metallic);
 }

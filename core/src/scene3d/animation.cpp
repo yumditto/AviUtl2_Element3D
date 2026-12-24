@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <type_traits>
 
 #include "scene3d/light.hpp"
+#include "scene3d/shader_fields.hpp"
 
 namespace scene3d {
 
@@ -20,6 +22,15 @@ PropertyRef make_ref(bool affects_shape, std::initializer_list<float*> component
 }
 PropertyRef vec3_ref(Vec3& v) { return make_ref(false, {&v.x, &v.y, &v.z}); }
 PropertyRef scalar_ref(float& f, bool affects_shape = false) { return make_ref(affects_shape, {&f}); }
+// シェーダーの種類の値 (shader_fields.hpp)。数値と色だけキーを打てる
+template <class T>
+constexpr bool kShaderKeyable = std::is_same_v<T, float> || std::is_same_v<T, Vec3>;
+template <class T>
+PropertyRef shader_ref(T& value) {
+    if constexpr (std::is_same_v<T, float>) return scalar_ref(value);
+    else if constexpr (std::is_same_v<T, Vec3>) return vec3_ref(value);
+    else return {};
+}
 
 PropertyRef camera_property(CameraProps& c, std::string_view name);
 
@@ -188,17 +199,15 @@ PropertyRef material_property(Material& m, std::string_view name) {
     if (name == "height_scale") return scalar_ref(m.height_scale);
     if (name == "occlusion") return scalar_ref(m.occlusion);
     // シェーダーの種類の値 (M2-26)
-    if (name == "toon.border") return scalar_ref(m.toon.border);
-    if (name == "toon.softness") return scalar_ref(m.toon.softness);
-    if (name == "toon.highlight") return scalar_ref(m.toon.highlight);
-    if (name == "toon.shadow_color") return vec3_ref(m.toon.shadow_color);
-    if (name == "fresnel.color") return vec3_ref(m.fresnel.color);
-    if (name == "fresnel.brightness") return scalar_ref(m.fresnel.brightness);
-    if (name == "fresnel.strength") return scalar_ref(m.fresnel.strength);
-    if (name == "fresnel.power") return scalar_ref(m.fresnel.power);
-    if (name == "velvet.color") return vec3_ref(m.velvet.color);
-    if (name == "velvet.strength") return scalar_ref(m.velvet.strength);
-    if (name == "velvet.roughness") return scalar_ref(m.velvet.roughness);
+    for (std::size_t i = 0; i < kShaderTypeNames.size(); ++i) {
+        const std::string_view type = kShaderTypeNames[i];
+        if (name.size() <= type.size() || name.substr(0, type.size()) != type || name[type.size()] != '.') continue;
+        PropertyRef ref;
+        for_each_shader_field(m, static_cast<ShaderType>(i), [&](std::string_view key, auto& value) {
+            if (key == name.substr(type.size() + 1)) ref = shader_ref(value);
+        });
+        return ref;
+    }
     // 画像 (M1-5): tex.<スロット>.offset など。流れる模様は offset にキーを打つ
     if (constexpr std::string_view kTex = "tex."; name.substr(0, kTex.size()) == kTex) {
         const std::string_view rest = name.substr(kTex.size());
@@ -341,11 +350,10 @@ std::vector<std::string> list_properties(const Scene& scene) {
                    "dispersion", "thickness", "see_through", "emission_strength", "emission_edge", "normal_scale", "occlusion",
                    "iridescence", "film_thickness", "alpha_cutoff", "height_scale"});
         // シェーダーの種類の値は、選んでいる種類のものだけ (M2-26)
-        if (m.shader == ShaderType::Toon) add(m.id, {"toon.border", "toon.softness", "toon.highlight", "toon.shadow_color"});
-        if (m.shader == ShaderType::Fresnel) {
-            add(m.id, {"fresnel.color", "fresnel.brightness", "fresnel.strength", "fresnel.power"});
-        }
-        if (m.shader == ShaderType::Velvet) add(m.id, {"velvet.color", "velvet.strength", "velvet.roughness"});
+        for_each_shader_field(m, m.shader, [&](std::string_view key, const auto& value) {
+            if (!kShaderKeyable<std::remove_cvref_t<decltype(value)>>) return;
+            out.push_back(m.id + "." + std::string(kShaderTypeNames[static_cast<std::size_t>(m.shader)]) + "." + std::string(key));
+        });
         for (std::size_t i = 0; i < m.textures.size(); ++i) {
             if (m.textures[i].file.empty()) continue;
             const auto kind = static_cast<TextureKind>(i);

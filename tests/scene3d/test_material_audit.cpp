@@ -87,6 +87,29 @@ const std::vector<Field>& fields() {
             {"velvet.color", true, [](Material& m) { m.velvet.color = {0.9f, 0.3f, 0.5f}; }, ShaderType::Velvet},
             {"velvet.strength", true, [](Material& m) { m.velvet.strength = 2.0f; }, ShaderType::Velvet},
             {"velvet.roughness", true, [](Material& m) { m.velvet.roughness = 0.9f; }, ShaderType::Velvet},
+            // M2-27
+            {"clearcoat.color", true, [](Material& m) { m.clearcoat.color = {0.8f, 0.1f, 0.2f}; }, ShaderType::Clearcoat},
+            {"clearcoat.strength", true, [](Material& m) { m.clearcoat.strength = 0.4f; }, ShaderType::Clearcoat},
+            {"clearcoat.roughness", true, [](Material& m) { m.clearcoat.roughness = 0.3f; }, ShaderType::Clearcoat},
+            {"hairline.anisotropy", true, [](Material& m) { m.hairline.anisotropy = 0.35f; }, ShaderType::Hairline},
+            {"hairline.angle", true, [](Material& m) { m.hairline.angle = 30.0f; }, ShaderType::Hairline},
+            {"hairline.streak", true, [](Material& m) { m.hairline.streak = 0.9f; }, ShaderType::Hairline},
+            {"hairline.size", true, [](Material& m) { m.hairline.size = 7.5f; }, ShaderType::Hairline},
+            {"hairline.shape", false, [](Material& m) { m.hairline.shape = text3d::HairlineShape::CircleY; }, ShaderType::Hairline},
+            {"glitter.color", true, [](Material& m) { m.glitter.color = {1.0f, 0.8f, 0.2f}; }, ShaderType::Glitter},
+            {"glitter.density", true, [](Material& m) { m.glitter.density = 0.8f; }, ShaderType::Glitter},
+            {"glitter.size", true, [](Material& m) { m.glitter.size = 12.5f; }, ShaderType::Glitter},
+            {"glitter.strength", true, [](Material& m) { m.glitter.strength = 3.0f; }, ShaderType::Glitter},
+            {"glitter.spread", true, [](Material& m) { m.glitter.spread = 0.2f; }, ShaderType::Glitter},
+            {"subsurface.color", true, [](Material& m) { m.subsurface.color = {0.2f, 0.9f, 0.4f}; }, ShaderType::Subsurface},
+            {"subsurface.strength", true, [](Material& m) { m.subsurface.strength = 0.6f; }, ShaderType::Subsurface},
+            {"subsurface.spread", true, [](Material& m) { m.subsurface.spread = 0.9f; }, ShaderType::Subsurface},
+            {"subsurface.through", true, [](Material& m) { m.subsurface.through = 1.75f; }, ShaderType::Subsurface},
+            {"halftone.color", true, [](Material& m) { m.halftone.color = {0.4f, 0.0f, 0.1f}; }, ShaderType::Halftone},
+            {"halftone.size", true, [](Material& m) { m.halftone.size = 20.0f; }, ShaderType::Halftone},
+            {"halftone.angle", true, [](Material& m) { m.halftone.angle = 15.0f; }, ShaderType::Halftone},
+            {"halftone.border", true, [](Material& m) { m.halftone.border = 2.5f; }, ShaderType::Halftone},
+            {"halftone.highlight", true, [](Material& m) { m.halftone.highlight = 0.25f; }, ShaderType::Halftone},
         };
         return f;
     }();
@@ -159,7 +182,8 @@ TEST_CASE("質感の総点検: 項目を足したらこのテストに足す") {
     const Material m;
     const auto& [id, name, preset, base_color, opacity, metallic, roughness, specular, ior, occlusion, normal_scale, height_scale,
                  transmission, refraction, dispersion, thickness, see_through, iridescence, film_thickness, emission, emission_strength,
-                 emission_edge, alpha_mode, alpha_cutoff, double_sided, projection, textures, shader, toon, fresnel, velvet] = m;
+                 emission_edge, alpha_mode, alpha_cutoff, double_sided, projection, textures, shader, toon, fresnel, velvet,
+                 clearcoat, hairline, glitter, subsurface, halftone] = m;
     CHECK(id.empty());
     const auto& [file, enabled, strength, scale_x, scale_y, offset_x, offset_y, rotation, wrap, channel, invert] = textures[0];
     CHECK(file.empty());
@@ -167,9 +191,15 @@ TEST_CASE("質感の総点検: 項目を足したらこのテストに足す") {
     const auto& [rim_color, brightness, rim_strength, power] = fresnel;
     const auto& [fuzz_color, fuzz_strength, fuzz_roughness] = velvet;
     CHECK(shader == ShaderType::Standard);
-    CHECK((steps > 0 && brightness > 0.0f && fuzz_strength > 0.0f));
+    const auto& [coat_color, coat_strength, coat_roughness] = clearcoat;
+    const auto& [anisotropy, hair_angle, streak, hair_size, hair_shape] = hairline;
+    const auto& [flake_color, density, flake_size, flake_strength, spread] = glitter;
+    const auto& [scatter_color, scatter_strength, scatter_spread, through] = subsurface;
+    const auto& [dot_color, dot_size, dot_angle, dot_border, dot_highlight] = halftone;
+    CHECK((steps > 0 && brightness > 0.0f && fuzz_strength > 0.0f && coat_strength > 0.0f && anisotropy > 0.0f && density > 0.0f &&
+           scatter_strength > 0.0f && dot_size > 0.0f));
     // id・name・preset・textures のほかの項目と、シェーダーの種類の値が全部 fields() にある
-    CHECK(fields().size() == (31 - 4 - 3) + (5 + 4 + 3));
+    CHECK(fields().size() == (36 - 4 - 8) + (5 + 4 + 3) + (3 + 5 + 5 + 4 + 5));
 }
 
 TEST_CASE("質感の総点検: 全部の項目が、保存・描画・複製・コピー・プリセットで残る") {

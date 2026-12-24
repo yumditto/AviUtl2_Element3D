@@ -6,12 +6,14 @@
 #include <initializer_list>
 #include <optional>
 #include <set>
+#include <type_traits>
 
 #include "scene3d/animation.hpp"
 #include "scene3d/hierarchy.hpp"
 #include "scene3d/kerning.hpp"
 #include "scene3d/light.hpp"
 #include "scene3d/model.hpp"
+#include "scene3d/shader_fields.hpp"
 
 namespace scene3d {
 
@@ -64,7 +66,6 @@ static_assert(kEnvNames.size() == static_cast<std::size_t>(text3d::kEnvPresetCou
 static_assert(kMaterialPresetNames.size() == static_cast<std::size_t>(text3d::kMaterialPresetCount));
 constexpr std::array<std::string_view, kAlphaModeCount> kAlphaModeNames = {"opaque", "mask", "blend"};
 constexpr std::array<std::string_view, text3d::kUvProjectionCount> kUvProjectionNames = {"uv", "planar", "box"};
-constexpr std::array<std::string_view, text3d::kShaderTypeCount> kShaderTypeNames = {"standard", "toon", "fresnel", "velvet", "flat"};
 constexpr std::array<std::string_view, text3d::kTextureWrapCount> kTextureWrapNames = {"repeat", "mirror", "clamp"};
 constexpr std::array<std::string_view, 4> kChannelNames = {"r", "g", "b", "a"};
 
@@ -308,28 +309,22 @@ json::Value texture_json(const TextureSlot& t) {
 }
 
 // シェーダーの種類と、種類ごとの値 (M2-26)
+constexpr std::array<std::string_view, text3d::kHairlineShapeCount> kHairlineShapeNames = {"straight", "circle_z", "circle_y"};
+template <class T>
+void read_shader_value(Reader& r, std::string_view key, T& value) {
+    if constexpr (std::is_enum_v<T>) r.read_enum(key, kHairlineShapeNames, value);
+    else r.read(key, value);
+}
 void read_shader(Reader& r, Material& m, std::vector<std::string>& w) {
     r.read_enum("shader", kShaderTypeNames, m.shader);
-    if (const json::Value* t = r.get("toon")) {
-        Reader tr(*t, r.at("toon"), w);
-        tr.read("steps", m.toon.steps);
-        tr.read("border", m.toon.border);
-        tr.read("softness", m.toon.softness);
-        tr.read("highlight", m.toon.highlight);
-        tr.read("shadow_color", m.toon.shadow_color);
-    }
-    if (const json::Value* f = r.get("fresnel")) {
-        Reader fr(*f, r.at("fresnel"), w);
-        fr.read("color", m.fresnel.color);
-        fr.read("brightness", m.fresnel.brightness);
-        fr.read("strength", m.fresnel.strength);
-        fr.read("power", m.fresnel.power);
-    }
-    if (const json::Value* c = r.get("velvet")) {
-        Reader cr(*c, r.at("velvet"), w);
-        cr.read("color", m.velvet.color);
-        cr.read("strength", m.velvet.strength);
-        cr.read("roughness", m.velvet.roughness);
+    for (int i = 0; i < text3d::kShaderTypeCount; ++i) {
+        const std::string_view name = kShaderTypeNames[static_cast<std::size_t>(i)];
+        bool any = false;  // 値の無い種類 (標準・フラット) の名前は、知らない項目として扱う
+        for_each_shader_field(m, static_cast<ShaderType>(i), [&](std::string_view, auto&) { any = true; });
+        const json::Value* values = any ? r.get(name) : nullptr;
+        if (!values) continue;
+        Reader vr(*values, r.at(name), w);
+        for_each_shader_field(m, static_cast<ShaderType>(i), [&](std::string_view key, auto& value) { read_shader_value(vr, key, value); });
     }
 }
 
@@ -893,37 +888,25 @@ void write_ease_curve(json::Value& v, const EaseCurve& c) {
 
 json::Value vec3(const Vec3& v) { return json::Array{json::Value(v.x), json::Value(v.y), json::Value(v.z)}; }
 
+json::Value shader_value(const Vec3& v) { return vec3(v); }
+json::Value shader_value(const text3d::HairlineShape& v) { return name_of(kHairlineShapeNames, v); }
+template <class T>
+json::Value shader_value(const T& v) {
+    return json::Value(v);
+}
 void write_shader(json::Value& v, const Material& m) {
     // 標準でないとき・種類の値を初めの値から変えたときだけ書く (種類を切り替えて戻しても値が残るように、使っていない種類の値も書く)
     if (m.shader != ShaderType::Standard) v.set("shader", name_of(kShaderTypeNames, m.shader));
-    const Material d;
-    const auto same = [](Vec3 a, Vec3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
-    if (m.toon.steps != d.toon.steps || m.toon.border != d.toon.border || m.toon.softness != d.toon.softness ||
-        m.toon.highlight != d.toon.highlight || !same(m.toon.shadow_color, d.toon.shadow_color)) {
-        json::Value t;
-        t.set("steps", m.toon.steps);
-        t.set("border", m.toon.border);
-        t.set("softness", m.toon.softness);
-        t.set("highlight", m.toon.highlight);
-        t.set("shadow_color", vec3(m.toon.shadow_color));
-        v.set("toon", std::move(t));
-    }
-    if (!same(m.fresnel.color, d.fresnel.color) || m.fresnel.brightness != d.fresnel.brightness ||
-        m.fresnel.strength != d.fresnel.strength || m.fresnel.power != d.fresnel.power) {
-        json::Value f;
-        f.set("color", vec3(m.fresnel.color));
-        f.set("brightness", m.fresnel.brightness);
-        f.set("strength", m.fresnel.strength);
-        f.set("power", m.fresnel.power);
-        v.set("fresnel", std::move(f));
-    }
-    if (!same(m.velvet.color, d.velvet.color) || m.velvet.strength != d.velvet.strength ||
-        m.velvet.roughness != d.velvet.roughness) {
-        json::Value c;
-        c.set("color", vec3(m.velvet.color));
-        c.set("strength", m.velvet.strength);
-        c.set("roughness", m.velvet.roughness);
-        v.set("velvet", std::move(c));
+    const Material def;
+    const auto values = [](const Material& from, ShaderType type) {
+        json::Value out;
+        for_each_shader_field(from, type, [&](std::string_view key, const auto& value) { out.set(key, shader_value(value)); });
+        return out;
+    };
+    for (int i = 0; i < text3d::kShaderTypeCount; ++i) {
+        const auto type = static_cast<ShaderType>(i);
+        json::Value now = values(m, type);
+        if (json::write(now) != json::write(values(def, type))) v.set(kShaderTypeNames[static_cast<std::size_t>(i)], std::move(now));
     }
 }
 

@@ -132,6 +132,39 @@ struct VelvetShader {
     float strength = 1.0f;         // 毛足の光の強さ
     float roughness = 0.4f;        // 毛足の粗さ (0 = 輪郭だけ、1 = 正面まで広がる)
 };
+// ここから M2-27
+struct ClearcoatShader {
+    Vec3 color{1.0f, 1.0f, 1.0f};  // 膜の色 (リニア。下の絵に掛かる。白 = 透明)
+    float strength = 1.0f;         // 膜の強さ (0〜1)
+    float roughness = 0.05f;       // 膜の粗さ (下の粗さとは別)
+};
+struct HairlineShader {
+    float anisotropy = 0.8f;  // 映り込みを筋に直角な向きへ伸ばす強さ (0〜1)
+    float angle = 0.0f;       // 筋の向き (度。0 = 横、正で時計回り。直線のときだけ)
+    float streak = 0.5f;      // 筋の濃さ (0〜1)
+    float size = 2.0f;        // 筋の太さ (px)
+    text3d::HairlineShape shape = text3d::HairlineShape::Straight;  // 筋の形
+};
+struct GlitterShader {
+    Vec3 color{1.0f, 1.0f, 1.0f};  // 粒の色 (リニア)
+    float density = 0.3f;          // 粒の量 (0〜1)
+    float size = 6.0f;             // 粒の間隔 (px)
+    float strength = 1.0f;         // 粒の明るさ
+    float spread = 0.5f;           // 粒の向きのばらつき (0 = 面と同じ向き、1 = ばらばら)
+};
+struct SubsurfaceShader {
+    Vec3 color{1.0f, 0.25f, 0.12f};  // 中で散った光の色 (リニア。明るい色ほど広くにじむ)
+    float strength = 1.0f;           // にじみの強さ (0〜1。0 = 標準の拡散)
+    float spread = 0.5f;             // にじみの広さ (0〜1)
+    float through = 0.5f;            // 裏からの光が透ける強さ
+};
+struct HalftoneShader {
+    Vec3 color{0.05f, 0.05f, 0.10f};  // 点の色 (リニア。基本色に掛ける)
+    float size = 12.0f;               // 点の間隔 (px。画面の高さを 1080 としたとき)
+    float angle = 45.0f;              // 点の並ぶ向き (度)
+    float border = 1.0f;              // しきい値: 点が無くなる明るさ (トゥーンの border と同じ単位)
+    float highlight = 1.0f;           // ハイライトの強さ
+};
 
 // 素材としての質感 (版 5。docs/m1-material-design.md 4.1)。値はすべてここに持つ (preset は作ったときのプリセットの表示用)。
 struct Material {
@@ -172,6 +205,11 @@ struct Material {
     ToonShader toon;
     FresnelShader fresnel;
     VelvetShader velvet;
+    ClearcoatShader clearcoat;
+    HairlineShader hairline;
+    GlitterShader glitter;
+    SubsurfaceShader subsurface;
+    HalftoneShader halftone;
     TextureSlot& texture(TextureKind k) { return textures[static_cast<std::size_t>(k)]; }
     const TextureSlot& texture(TextureKind k) const { return textures[static_cast<std::size_t>(k)]; }
 };

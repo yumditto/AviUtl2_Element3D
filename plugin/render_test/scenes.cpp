@@ -2810,6 +2810,98 @@ TestScene shader_dof_high(const std::string& assets_dir) {
     return t;
 }
 
+// 57. シェーダーの種類の 2 本目 (M2-27)。列 = クリアコート (赤いメタル)・ヘアライン (銀、斜め)・ヘアライン (金、円に沿う)・ラメ (青)・
+// サブサーフェス・ハーフトーン。上 = 球、下 = 板・円盤・輪。左手前からの光と、右奥からの光 (サブサーフェスの透け)
+TestScene shader_layers() {
+    Scene s = make_default_stage(base_settings());
+    s.environment.intensity = 0.8f;
+    const auto front = [&s](const Object& o) -> Material& {
+        return *std::find_if(s.materials.begin(), s.materials.end(), [&](const Material& v) { return v.id == o.materials.front; });
+    };
+    Object& wall = shape(s, BasicShapeKind::Plane, {0.0f, 0.0f, 220.0f}, MaterialPreset::Plastic);
+    wall.shape.size = {2600.0f, 1400.0f, 0.0f};
+    front(wall).base_color = {0.06f, 0.07f, 0.10f};
+    struct Look {
+        MaterialPreset preset;
+        ShaderType shader;
+        Vec3 color;
+        float roughness;
+        BasicShapeKind below;
+    };
+    const Look looks[] = {
+        {MaterialPreset::RedMetal, ShaderType::Clearcoat, {0.80f, 0.04f, 0.03f}, 0.5f, BasicShapeKind::Torus},
+        {MaterialPreset::Silver, ShaderType::Hairline, {0.92f, 0.93f, 0.95f}, 0.25f, BasicShapeKind::Box},
+        {MaterialPreset::Gold, ShaderType::Hairline, {1.0f, 0.766f, 0.336f}, 0.25f, BasicShapeKind::Cylinder},
+        {MaterialPreset::Plastic, ShaderType::Glitter, {0.02f, 0.05f, 0.35f}, 0.3f, BasicShapeKind::Box},
+        {MaterialPreset::Plastic, ShaderType::Subsurface, {0.30f, 0.20f, 0.15f}, 0.35f, BasicShapeKind::Torus},
+        {MaterialPreset::Plastic, ShaderType::Halftone, {0.95f, 0.75f, 0.10f}, 0.4f, BasicShapeKind::Box},
+    };
+    for (int row = 0; row < 2; ++row) {
+        for (int i = 0; i < static_cast<int>(std::size(looks)); ++i) {
+            const Look& look = looks[i];
+            const BasicShapeKind kind = row == 0 ? BasicShapeKind::Sphere : look.below;
+            const Vec3 at{-425.0f + 170.0f * static_cast<float>(i), row == 0 ? -110.0f : 110.0f, 0.0f};
+            Object& o = shape(s, kind, at, look.preset);
+            o.shape.size = {160.0f, 160.0f, 160.0f};
+            if (kind == BasicShapeKind::Torus) o.shape.size = {170.0f, 170.0f, 56.0f};
+            if (kind == BasicShapeKind::Box) {
+                o.shape.size = {140.0f, 140.0f, 50.0f};
+                o.transform.rotation = {-14.0f, 24.0f, 0.0f};
+            }
+            if (kind == BasicShapeKind::Cylinder) {
+                o.shape.size = {150.0f, 50.0f, 150.0f};
+                o.transform.rotation = {70.0f, 0.0f, 0.0f};  // 平らな面をこちらへ
+            }
+            Material& m = front(o);
+            m.shader = look.shader;
+            m.base_color = look.color;
+            m.roughness = look.roughness;
+            m.hairline.angle = 30.0f;
+            m.hairline.size = m.glitter.size = 5.0f;
+            m.halftone.size = 28.0f;
+            m.halftone.border = row == 0 ? 1.0f : 2.0f;
+            if (i == 2) m.hairline.shape = text3d::HairlineShape::CircleY;
+        }
+    }
+    light(s, LightType::Directional, {-600.0f, -500.0f, -700.0f}, {0.0f, 0.0f, 0.0f}).light.intensity = 0.8f;
+    light(s, LightType::Directional, {900.0f, -300.0f, 500.0f}, {0.0f, 0.0f, 0.0f}).light.intensity = 1.0f;
+    set_camera(s, {0.0f, 0.0f, -820.0f}, {0.0f, 0.0f, 0.0f});
+    return make("shader_layers",
+                "シェーダーの種類: クリアコート・ヘアライン (斜め / 円)・ラメ・サブサーフェス・ハーフトーン。右奥からの光つき",
+                frame_of(s, 0.0, nullptr));
+}
+
+// 文字のヘアライン・ラメ・クリアコート (M2-27)。文字ごとに回る動きの途中でも、筋と粒が文字に貼り付いて一緒に回る
+TestScene shader_text() {
+    Scene s = make_default_stage(base_settings());
+    light(s, LightType::Directional, {-300.0f, -600.0f, -500.0f}, {0.0f, 0.0f, 0.0f});
+    add_dialog_text(s);
+    TextAnimator swing = make_text_animator(TextAnimKind::Wiggle, "textanim1");
+    swing.rotation = {0.0f, 25.0f, 40.0f};
+    s.text_animators.push_back(swing);
+    TextLook look = text_look("777");
+    look.text.size = 480.0f;
+    look.text.letter_spacing = 40.0f;
+    look.face_material = MaterialPreset::Gold;
+    look.border_count = 2;
+    look.borders[0].width = 12.0f;
+    look.borders[0].material = MaterialPreset::RedMetal;
+    look.borders[1].width = 12.0f;
+    look.borders[1].material = MaterialPreset::ColorMetal;
+    look.borders[1].color = {0.02f, 0.05f, 0.30f};
+    look.transform.rotation = {-8.0f, 20.0f, 0.0f};
+    Scene shown = frame_of(s, 0.6, &look);
+    Object& text = object(shown, kTextObjectId);
+    const std::string face = text.materials.front, inner = text.borders.at(0).material, outer = text.borders.at(1).material;
+    for (Material& m : shown.materials) {
+        if (m.id == face) m.shader = ShaderType::Hairline;
+        if (m.id == inner) m.shader = ShaderType::Clearcoat;
+        if (m.id == outer) m.shader = ShaderType::Glitter;
+    }
+    return make("shader_text", "シェーダーの種類: 文字の前面ヘアライン・内側の縁クリアコート・外側の縁ラメ。文字ごとに回っている途中",
+                std::move(shown));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -2877,6 +2969,8 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(dof_high());
     v.push_back(shader_types());
     v.push_back(shader_objects(assets_dir));
+    v.push_back(shader_layers());
+    v.push_back(shader_text());
     v.push_back(shader_dof_high(assets_dir));
     return v;
 }
