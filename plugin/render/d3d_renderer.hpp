@@ -347,6 +347,9 @@ struct RenderReport {
     int ray_passes = 0;               // 描いて平均した回数 (使わなければ 0)
     int ray_tiles = 0;                // 1 回を何枚に分けて GPU へ渡したか
     double ray_pass_ms = -1.0;        // 最初の 1 回にかかった時間 (GPU の完了まで)
+    double ray_mean_passes = -1.0;    // 物のある画素 1 つあたりの、実際に描いた回数の平均 (measure_gpu のときだけ。M2-36)
+    double ray_surface_ms = -1.0;     // 2 回目の 1 回の内訳: 見える面を描く・光を集める (measure_gpu のときだけ。GPU の時間)
+    double ray_trace_ms = -1.0;
     RayScene::Stats ray_scene;        // 光線で調べる形
     std::wstring ray_error;           // 使えずに今までの描き方で描いた理由
     // クリスタルの中を通る光 (M2-35)。使えないときは表面だけから計算した絵になる
@@ -544,7 +547,7 @@ public:
 private:
     static constexpr std::size_t kGlintTextures = 6;  // 明るい所・横の最大・間引いた光源・作業 2 枚・筋の合計
     // mips > 1 なら、書いた後に GenerateMips で段々に縮めた絵を作れる
-    HRESULT create_level(UINT w, UINT h, DXGI_FORMAT format, BloomLevel& lv, UINT mips = 1);
+    HRESULT create_level(UINT w, UINT h, DXGI_FORMAT format, BloomLevel& lv, UINT mips = 1, UINT bind = 0);
     bool ensure_bloom(int levels, RenderReport& report);
     bool ensure_glint(RenderReport& report);
     void begin_glow_passes(ID3D11DeviceContext* ctx);
@@ -575,9 +578,27 @@ private:
         int passes = 1;
         int tiles = 1;            // 光を集める所を、縦横それぞれ何枚に分けて GPU へ渡すか
         int band = 0, bands = 1;  // 見える面を描く所を、横長の帯に分けたときの今の帯と数
+        ID3D11ShaderResourceView* hide = nullptr;  // もう描かない画素 (0 より大きい所。M2-36)。無ければ全部描く
+        ID3D11Query* hidden = nullptr;             // この回で、描かない画素の数を数える
+        bool timed = false;                        // この回で、内訳の時間を計る
     };
     bool ensure_ray_shaders(std::wstring& error);
     bool ensure_ray_targets(std::wstring& error);
+    // 光線を詰め直しながら追うための入れ物 (M2-36。raytrace.hlsl の csraylist・csraytrace)
+    struct RayQueue {  // 光線の並び。size = DispatchIndirect の引数 (4 × 3 バイト) と、並んだ数
+        Microsoft::WRL::ComPtr<ID3D11Buffer> list, size;
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> list_srv, size_srv;
+        Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> list_uav, size_uav;
+    };
+    struct RayQueues {
+        std::array<RayQueue, 2> queue;
+        Microsoft::WRL::ComPtr<ID3D11Buffer> paths;  // 途中まで追った光線 (1 本 64 バイト)
+        Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> paths_uav;
+        UINT capacity = 0;  // paths に入る数
+        std::array<BloomLevel, 2> light;  // 集めた光。[0] = 鏡の向き、[1] = 拡散か屈折
+        std::array<Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView>, 2> light_uav;
+    };
+    bool ensure_ray_queues(std::wstring& error);
     // 光線で調べる形と質感を用意する
     bool prepare_rays(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items, const FrameParams& params,
                       const std::vector<MeshBuffer*>& buffers, RenderReport& report);
@@ -590,6 +611,21 @@ private:
     // 物 1 つ (items の index 番目) の写る所の光を crystal_light_ に書き、t19 に置く。描く先・シェーダは変わったままになる
     void trace_crystal(ID3D11DeviceContext* ctx, std::size_t index, const DrawItem& item, const FrameParams& params, RenderReport& report);
     void wait_for_gpu(ID3D11DeviceContext* ctx, ID3D11Query* query) const;
+    // 粒が消えた画素を早く終える (M2-36。ray_stop.hlsl の cbuffer RayStop)
+    struct RayStopConstants {
+        float first_inverse = 0.0f;
+        float rest_inverse = 0.0f;
+        float noise_scale = 0.0f;
+        float noise_limit = 0.0f;
+        float all_inverse = 0.0f;
+        std::uint32_t tonemap = 0;
+        std::int32_t size[2] = {0, 0};
+    };
+    bool ensure_ray_stop(std::size_t checks, std::wstring& error);
+    void ray_stop_pass(ID3D11DeviceContext* ctx, ID3D11PixelShader* ps, std::initializer_list<ID3D11ShaderResourceView*> inputs,
+                       ID3D11RenderTargetView* to, ID3D11BlendState* blend, float weight, const RayStopConstants& c);
+    // 粒の残りを確かめて、終える画素を決める。count があれば、物のある画素の数を数える
+    void check_ray_noise(ID3D11DeviceContext* ctx, RayStopConstants c, ID3D11Query* count);
     // 物が通る奥行きの区切り (最初の番号, 数)
     static std::pair<UINT, UINT> lens_slabs_of(const LensDraw& lens, const FrameParams& params, const DrawItem& item);
     // 物を描き、MSAA を解決し、すき間の陰りと被写界深度を掛ける (結果は resolved_)
@@ -692,13 +728,24 @@ private:
     static constexpr std::size_t kRayQueue = 8;    // GPU へ先に積んでおく回数の上限
     RayPass* ray_ = nullptr;            // 今描いている回 (draw_lens_views の間だけ)
     RayScene ray_scene_;
-    Microsoft::WRL::ComPtr<ID3D11PixelShader> ray_surface_ps_, ray_trace_ps_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> ray_surface_ps_, ray_mix_ps_;
+    Microsoft::WRL::ComPtr<ID3D11ComputeShader> ray_list_cs_, ray_trace_cs_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> ray_round_cb_;
+    RayQueues ray_queues_;
     Microsoft::WRL::ComPtr<ID3D11RasterizerState> rs_ray_cull_, rs_ray_nocull_;  // 帯に分けて描く (シザー)
     Microsoft::WRL::ComPtr<ID3D11Buffer> rays_cb_;
     std::array<Microsoft::WRL::ComPtr<ID3D11Query>, kRayQueue> ray_done_;
     std::array<BloomLevel, kRayTargets> ray_targets_;  // 最初に見える面
     int ray_tiles_ = 8;                 // RayPass::tiles。前のフレームの 1 回の重さから決める (初めは一番細かく)
     int ray_idle_ = 0;                  // レイトレーシングを使わずに描いた回数 (続いたら GPU のメモリを放す)
+    // 粒が消えた画素を早く終える (M2-36)。回数が 16 より多いときだけ作る
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> ray_noise_ps_, ray_stop_ps_, ray_hide_ps_, ray_add_ps_, ray_mean_ps_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> ray_stop_cb_;
+    Microsoft::WRL::ComPtr<ID3D11DepthStencilState> ds_ray_hide_;  // いつも書く
+    std::vector<Microsoft::WRL::ComPtr<ID3D11Query>> ray_counts_;  // [0] = 物のある画素、[1 + i] = i 番目に見た後の、描かない画素
+    std::array<Microsoft::WRL::ComPtr<ID3D11Query>, 3> ray_times_;  // 1 回の内訳を計る時刻: 初め・見える面の後・光の後
+    BloomLevel ray_first_;                 // 前に見たときの、足した絵
+    std::array<BloomLevel, 2> ray_stop_;   // 終えた画素 = 足した重みの逆数、続けている画素 = 0。[0] が今の値
     // クリスタルの中を通る光 (M2-35)。使うときだけ作り、使わなくなって kRayKeepRenders 回描いたら放す
     Microsoft::WRL::ComPtr<ID3D11PixelShader> crystal_ps_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> crystal_cb_, crystal_scene_cb_;  // b7、b0 (文字の質感の効果も入った値)

@@ -304,6 +304,11 @@ void RayScene::bind(ID3D11DeviceContext* ctx) const {
     ctx->PSSetShaderResources(kRaySrvFirst, kRaySrvs, srvs);
 }
 
+void RayScene::bind_compute(ID3D11DeviceContext* ctx) const {
+    ID3D11ShaderResourceView* srvs[kRaySrvs] = {nodes_.srv.Get(), triangles_.srv.Get(), corners_.srv.Get(), instances_.srv.Get(), materials_.srv.Get()};
+    ctx->CSSetShaderResources(kRaySrvFirst, kRaySrvs, srvs);
+}
+
 void RayScene::unbind(ID3D11DeviceContext* ctx) {
     ID3D11ShaderResourceView* none[kRaySrvs] = {};
     ctx->PSSetShaderResources(kRaySrvFirst, kRaySrvs, none);

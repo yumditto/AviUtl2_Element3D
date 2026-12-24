@@ -5,6 +5,7 @@
 // raytrace.hlsl はここの式を写したもの。変えるときは両方をそろえる。
 #include <array>
 #include <cstdint>
+#include <vector>
 
 #include "text3d/math.hpp"
 #include "text3d/outline.hpp"
@@ -27,6 +28,24 @@ std::uint32_t ray_index_mask(int passes);
 Vec2 ray_random(std::uint32_t index, std::uint32_t mask, std::uint32_t seed);
 // pass 回目の画素の中の位置 (真ん中から −0.5〜0.5 px)。平均すると縁がなめらかになる。1 回だけなら真ん中
 Vec2 ray_pixel_offset(int pass, int passes);
+
+// ---- 粒が消えた画素を早く終える (M2-36) ----
+
+// at 回描いた後に、since 回目までの平均と、その後の平均を画素ごとに比べる。差が小さければ、その画素はもう描かない。
+// 番号を 2 の累乗個ずつ区切った組はそれぞれ平らに散らばるので、途中でやめても残りの回数に偏りは出ない
+struct RayCheck {
+    int at = 0;
+    int since = 0;
+    bool operator==(const RayCheck&) const = default;
+};
+// passes 回描くときに見る所 (16・24・32・48・64・96… 回の後)。16 回以下なら無い = 全部の画素を同じ回数だけ描く
+std::vector<RayCheck> ray_checks(int passes);
+// first と rest (それぞれの重みの合計) の平均の差に掛けると、全部の平均のずれの見積もりになる値
+float ray_noise_scale(float first, float rest);
+// 終えてよい粒の大きさ (表示の色の 0〜255 の段)。なめらかな所は 128 回で 2。選んだ回数が多いほど小さい (回数を 4 倍にすると半分)
+float ray_noise_limit(int passes);
+// 細かい模様の中の粒は目につかないので、まわり 5 × 5 画素の明るさのばらつき (標準偏差。0〜255 の段) に応じて、上の値を 3 倍まで上げる
+float ray_noise_masking(float contrast);
 
 // ---- 向き ----
 

@@ -50,6 +50,7 @@ public:
                 std::span<const std::byte> materials, UINT stride, Stats& stats, std::wstring& error);
     // ピクセルシェーダの t14〜t18 に置く / 外す
     void bind(ID3D11DeviceContext* ctx) const;
+    void bind_compute(ID3D11DeviceContext* ctx) const;  // 計算シェーダへ
     static void unbind(ID3D11DeviceContext* ctx);
     // update に渡した objects の何番目かから、raytrace.hlsl の ray_instances の番号へ (木に入っていない物は kNoInstance)
     static constexpr std::uint32_t kNoInstance = 0xffffffffu;

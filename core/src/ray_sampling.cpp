@@ -69,6 +69,23 @@ Vec2 ray_pixel_offset(int pass, int passes) {
     return {u.x - 0.5f, u.y - 0.5f};
 }
 
+std::vector<RayCheck> ray_checks(int passes) {
+    std::vector<RayCheck> out;
+    int since = 8;
+    for (int at = 16; at < std::min(passes, kMaxRayPasses);) {
+        out.push_back({at, since});
+        since = at;
+        at += (at & (at - 1)) == 0 ? at / 2 : at / 3;  // 16 → 24 → 32 → 48 → 64 …
+    }
+    return out;
+}
+
+float ray_noise_scale(float first, float rest) { return std::sqrt(std::max(first * rest, 0.0f)) / std::max(first + rest, 1e-6f); }
+
+float ray_noise_limit(int passes) { return 2.0f * std::sqrt(128.0f / static_cast<float>(std::clamp(passes, 1, kMaxRayPasses))); }
+
+float ray_noise_masking(float contrast) { return std::clamp(1.0f + (contrast - 3.0f) * 0.1f, 1.0f, 3.0f); }
+
 void ray_frame(Vec3 n, Vec3& t, Vec3& b) {
     // Duff ほか 2017。z が -1 に近くても 0 で割らない
     const float s = n.z < 0.0f ? -1.0f : 1.0f;

@@ -1,6 +1,7 @@
 // レイトレーシング (M2-34。docs/m2-raytracing.md)。scene.hlsl の RAYS の版だけが #include する
 //   psrays  : 物を描き、最初に見える面の位置・向き・「どの向きの光をどれだけ返すか」を 8 枚の絵に書く (陰影は psmain と同じ)
-//   pstrace : その面へ周りから来る光を、光線で追って集める (全画面三角形 1 枚。結果は乗算済みα・露出済み)
+//   csraylist・csraytrace : その面へ周りから来る光を、光線で追って集める
+//   psraymix : 集めた光と、見えている面の光を足す (全画面三角形 1 枚。結果は乗算済みα・露出済み)
 // 同じ絵を何十回も描いて平均する。1 回 (ray_index) ごとに、画素の中の位置・はね返る向き・波長を変える。
 //
 // 木をたどる手順 (trace_ray) は core の bvh.cpp、くじ・向きの決め方・ガラスの境目の式は core の ray_sampling.cpp を
@@ -397,7 +398,12 @@ float3 ray_pick_light(RaySurface s, float3 n, float3 v, float3 f0, float rough, 
 }
 
 #ifdef RAYS
-// ---- 光を集める ----
+// ---- 光を集める (M2-36) ----
+// 画素ごとに 2 本 (0 = 鏡の向き、1 = 拡散か屈折) の光線を追う。はね返るうちに終わる光線と続く光線が混ざるので、最後まで 1 度に追うと、
+// GPU は続く光線を待って遊んでしまう。そこで少し進めるごとに、続きのある光線だけを詰め直す (d3d_renderer の trace_rays)
+//   csraylist  : 光線を出す画素を並べる
+//   csraytrace : 並んだ光線を ray_steps 回ぶん進める。続きがあれば ray_paths に残して、次の並びに入れる
+//   psraymix   : 2 本の光を足す
 Texture2D<float4> ray_g_color : register(t4);
 Texture2D<float4> ray_g_position : register(t5);
 Texture2D<float4> ray_g_normals : register(t6);
@@ -406,139 +412,213 @@ Texture2D<float4> ray_g_diffused : register(t8);
 Texture2D<float4> ray_g_through : register(t9);
 Texture2D<float4> ray_g_tint : register(t10);
 Texture2D<float4> ray_g_base : register(t11);
+StructuredBuffer<uint> ray_list : register(t19);  // 初めは画素 (x | y << 14 | 何本目 << 28)、その後は ray_paths の番号
+ByteAddressBuffer ray_list_size : register(t20);  // DispatchIndirect の引数 (0〜11 バイト目) と、並んだ数 (12〜)
+// psraymix だけが読む。集めた光 (露出前) と、後ろが透けて見える割合
+Texture2D<float4> ray_light0 : register(t5);
+Texture2D<float4> ray_light1 : register(t6);
 
+cbuffer RayRound : register(b7) {
+    uint4 ray_tile;     // csraylist: 描く所の左上と大きさ (画素)
+    uint ray_begin;     // csraytrace: 1 = 並びは画素 (見えている面から光線を出す)
+    uint ray_steps;     // 何回ぶん進めるか
+    uint ray_capacity;  // ray_paths に入る数
+    uint ray_round_pad;
+};
+
+#define RAY_GROUP 64u    // d3d_renderer の trace_rays と同じ
 #define RAY_REFLECT 0u  // 今の光線の出方: 鏡の向き
 #define RAY_DIFFUSE 1u  // 拡散
 #define RAY_GLASS 2u    // 屈折
 #define RAY_BOUNCES 10u  // 面に当たる回数の上限 (その先は環境の光で済ませる)
-#define RAY_STEPS 56u    // 光線 (影も) の数の上限。鏡の向き・拡散か屈折の 2 本の合計
+#define RAY_STEPS 56u    // 1 本を追う回数 (影の光線も) の上限
 static const float RAY_BLUR = 0.5;    // 拡散した先の映り込みの粗さの下限 (小さな明るい点が粒になるのを防ぐ)
 static const float RAY_TAIL = 0.9;    // 光沢の裾を切る: 鏡の向きから遠くへ外れる 1 割のくじは使わない (まれに明るい物に当たって粒になる)
 static const float RAY_KEEP = 25.0;   // 割合がこの逆数 (4%) を切った光線は、くじで打ち切る
 static const float RAY_LIMIT = 12.0;  // 拡散した先の光 1 つの明るさの上限 (露出済み)
 
-float4 pstrace(float4 pos : SV_Position) : SV_Target {
-    int3 at = int3(pos.xy, 0);
-    float4 seen = ray_g_color.Load(at);
-    [branch] if (!(seen.a > 0.0)) return float4(0.0, 0.0, 0.0, 0.0);
+// 途中まで追った光線 1 本
+struct RayWalk {
+    float3 o, d;
+    float3 weight;   // 先の光に掛ける色
+    float3 total;    // 今までに集めた光
+    float spread;    // 受け持つ立体角
+    float blur;      // 今までの粗さ (映り込みの下限)
+    float4 medium;   // 今通っているガラスの色と、距離で染まるか
+    uint kind, bounce, seed;
+    bool clear;      // 屈折だけで来た
+    bool split;      // 波長を分けた (分散)
+    bool alive;
+    float see;       // 後ろ (AviUtl2 の下のレイヤー) が透けて見える割合
+};
+
+// 次の詰め直しまで置いておく形 (64 バイト)
+struct RayPath {
+    float3 o; uint pixel;
+    float3 d; uint seed;
+    float3 weight; float spread;
+    uint total_rg, total_b_blur, medium_rg, medium_b_bits;
+};
+RWTexture2D<float4> ray_light0_out : register(u0);
+RWTexture2D<float4> ray_light1_out : register(u1);
+RWStructuredBuffer<uint> ray_next : register(u2);
+RWByteAddressBuffer ray_next_size : register(u3);
+RWStructuredBuffer<RayPath> ray_paths : register(u4);
+
+uint ray_pack2(float a, float b) { return f32tof16(a) | (f32tof16(b) << 16); }
+
+void ray_save(uint at, uint pixel, RayWalk w) {
+    RayPath p;
+    p.o = w.o;
+    p.pixel = pixel;
+    p.d = w.d;
+    p.seed = w.seed;
+    p.weight = w.weight;
+    p.spread = w.spread;
+    p.total_rg = ray_pack2(w.total.r, w.total.g);
+    p.total_b_blur = ray_pack2(w.total.b, w.blur);
+    p.medium_rg = ray_pack2(w.medium.r, w.medium.g);
+    p.medium_b_bits = f32tof16(w.medium.b) | (w.kind << 16) | (w.bounce << 18) | (w.clear ? 1u << 22 : 0u) | (w.split ? 1u << 23 : 0u) |
+                      (w.medium.a > 0.0 ? 1u << 24 : 0u);
+    ray_paths[at] = p;
+}
+RayWalk ray_load(RayPath p) {
+    RayWalk w;
+    w.o = p.o;
+    w.d = p.d;
+    w.weight = p.weight;
+    w.seed = p.seed;
+    w.spread = p.spread;
+    float2 total_b_blur = ray_unpack_half2(p.total_b_blur);
+    w.total = float3(ray_unpack_half2(p.total_rg), total_b_blur.x);
+    w.blur = total_b_blur.y;
+    uint bits = p.medium_b_bits;
+    w.medium = float4(ray_unpack_half2(p.medium_rg), f16tof32(bits & 0xffffu), float((bits >> 24) & 1u));
+    w.kind = (bits >> 16) & 3u;
+    w.bounce = (bits >> 18) & 15u;
+    w.clear = ((bits >> 22) & 1u) != 0u;
+    w.split = ((bits >> 23) & 1u) != 0u;
+    w.alive = true;
+    w.see = 0.0;
+    return w;
+}
+
+// 見えている面から出る光線: path 0 = 鏡の向き、1 = 拡散か屈折 (返す割合に比例したくじ)
+RayWalk ray_start(int3 at, uint path) {
     float4 g_position = ray_g_position.Load(at), g_normals = ray_g_normals.Load(at), g_reflected = ray_g_reflected.Load(at);
     float4 g_diffused = ray_g_diffused.Load(at), g_through = ray_g_through.Load(at);
-    float3 g_tint = ray_g_tint.Load(at).rgb, g_base = unpack_oct(ray_g_base.Load(at).xy);
     float3 view = normalize(eye_pos - g_position.xyz), face_n = unpack_oct(g_normals.zw);
     float first_offset = ray_offset(g_position.xyz);
-    uint pixel = ray_pixel_seed(pos.xy);
+    RayWalk w;
+    w.seed = ray_seed(ray_pixel_seed(float2(at.xy)), 100u + path);
+    float2 u = ray_random(w.seed);
+    float wd = ray_peak(g_diffused.rgb), wt = g_through.x;
+    bool glass = path == 1u && ray_random(ray_seed(w.seed, 7u)).x * (wd + wt) < wt;
+    float rough = path == 0u ? g_reflected.a : g_diffused.a, alpha = ray_alpha(rough);
+    float3 n = path == 0u ? unpack_oct(g_normals.xy) : unpack_oct(ray_g_base.Load(at).xy);
+    float3 h = ray_ggx_normal(n, view, alpha, float2(u.x, u.y * RAY_TAIL));
+    w.total = float3(0.0, 0.0, 0.0);
+    w.bounce = 0u;
+    w.blur = 0.0;
+    w.spread = 0.0;
+    w.medium = float4(1.0, 1.0, 1.0, 0.0);
+    w.clear = glass;
+    w.split = glass && g_through.w > 0.0;
+    w.see = 0.0;
+    if (glass) {
+        float cos_i = saturate(dot(view, h)), cos_t;
+        float unused = ray_fresnel(cos_i, 1.0 / g_position.w, cos_t);
+        w.d = ray_refract(-view, h, 1.0 / g_position.w, cos_i, cos_t);
+        if (dot(w.d, face_n) >= 0.0) w.d = -view;
+        w.weight = float3(1.0, 1.0, 1.0) * (wd + wt);
+        float3 tint = ray_g_tint.Load(at).rgb;
+        if (g_through.z > 0.0) w.medium = float4(tint, 1.0);
+        else w.weight *= tint;
+        w.kind = RAY_GLASS;
+        w.o = g_position.xyz - face_n * first_offset;
+    } else {
+        if (path == 0u) {
+            w.d = reflect(-view, h);
+            w.weight = g_reflected.rgb;
+            w.spread = ray_share / max(ray_ggx_density(max(dot(n, view), 1e-4), saturate(dot(n, h)), alpha), 1e-6);
+            w.blur = rough;
+            w.kind = RAY_REFLECT;
+        } else {
+            w.d = ray_cosine(n, u);
+            w.weight = g_diffused.rgb * (wd > 0.0 ? (wd + wt) / wd : 0.0);
+            w.spread = ray_share * PI / max(dot(n, w.d), 0.05);
+            w.blur = RAY_BLUR;
+            w.kind = RAY_DIFFUSE;
+        }
+        float below = dot(w.d, face_n);
+        if (below <= 0.0) w.d -= face_n * (2.0 * below - 1e-3);
+        w.d = normalize(w.d);
+        w.o = g_position.xyz + face_n * first_offset;
+    }
+    w.alive = ray_peak(w.weight) > 0.0;
+    return w;
+}
 
-    float3 total = float3(0.0, 0.0, 0.0);
-    float see = 0.0;  // 後ろ (AviUtl2 の下のレイヤー) が透けて見える割合
+// 何にも当たらずに抜けた: 環境の光
+void ray_leave(int3 at, inout RayWalk w) {
+    float3 sky = ray_environment(w.d, w.spread) * (w.split ? ray_weight : float3(1.0, 1.0, 1.0));
+    [branch] if (w.kind == RAY_DIFFUSE) {
+        w.total += w.weight * (sky * env_diffuse + ambient);
+    } else if (w.kind == RAY_REFLECT) {
+        w.total += w.weight * sky * env_reflection;
+    } else {
+        // ガラスを抜けた先: 曲がらずに抜けた所は後ろの映像を透かす (αを下げる)。αは色ごとに変えられないので、
+        // 一番染まる色の割合だけ透かし、ほかの色の残りは環境の光で補う (transmission_terms と同じ考え)。
+        // 環境を背景に敷いていれば、後ろに見えるものが分かっているので、曲がった先の背景をそのまま見せる
+        float bend = length(w.d + normalize(eye_pos - ray_g_position.Load(at).xyz));
+        float lost = saturate((bend - CRYSTAL_BEND_START) / (CRYSTAL_BEND_FULL - CRYSTAL_BEND_START));
+        float window = w.clear ? saturate(ray_g_through.Load(at).y) : 0.0;
+        float straight = window * (1.0 - lost * lost * (3.0 - 2.0 * lost));
+        float least = min(w.weight.r, min(w.weight.g, w.weight.b));
+        float3 over_empty = sky * (w.weight * (1.0 - straight) + (w.weight - least) * straight);
+        float3 over_backdrop = sky * w.weight * lerp(1.0, ray_backdrop_gain, window);
+        w.total += lerp(over_empty, over_backdrop, ray_backdrop);
+        w.see = straight * least * (1.0 - ray_backdrop);
+    }
+}
 
-    // 今の光線
-    float3 o = g_position.xyz, d = view, weight = float3(0.0, 0.0, 0.0), spectrum = float3(1.0, 1.0, 1.0);
-    float far_t = RAY_FAR, spread = 0.0, blur = 0.0;
-    uint kind = RAY_REFLECT, bounce = 0u, path = 0u, seed = 0u;
-    bool alive = false, clear = false;  // clear: 屈折だけで来た
-    float4 medium = float4(1.0, 1.0, 1.0, 0.0);  // 今通っているガラスの色と、距離で染まるか
+// steps 回ぶん進める (1 回 = 次の面まで。影の光線があればそれも)
+void ray_walk(int3 at, inout RayWalk w, uint steps) {
     // 影の光線を調べている間に覚えておく、続きの光線
     bool shadow = false, next_alive = false;
-    float3 pending = float3(0.0, 0.0, 0.0), next_o = o, next_d = d;
-    float next_far = RAY_FAR;
-
-    [loop] for (uint step_no = 0u; step_no < RAY_STEPS; ++step_no) {
-        [branch] if (!alive) {
-            // 見えている面から出る光線: 0 = 鏡の向き、1 = 拡散か屈折 (返す割合に比例したくじ)
-            if (path >= 2u) break;
-            seed = ray_seed(pixel, 100u + path);
-            float2 u = ray_random(seed);
-            float wd = ray_peak(g_diffused.rgb), wt = g_through.x;
-            bool glass = path == 1u && ray_random(ray_seed(seed, 7u)).x * (wd + wt) < wt;
-            float rough = path == 0u ? g_reflected.a : g_diffused.a, alpha = ray_alpha(rough);
-            float3 n = path == 0u ? unpack_oct(g_normals.xy) : g_base;
-            float3 h = ray_ggx_normal(n, view, alpha, float2(u.x, u.y * RAY_TAIL));
-            bounce = 0u;
-            blur = 0.0;
-            spread = 0.0;
-            spectrum = float3(1.0, 1.0, 1.0);
-            medium = float4(1.0, 1.0, 1.0, 0.0);
-            clear = glass;
-            far_t = RAY_FAR;
-            if (glass) {
-                float cos_i = saturate(dot(view, h)), cos_t;
-                float unused = ray_fresnel(cos_i, 1.0 / g_position.w, cos_t);
-                d = ray_refract(-view, h, 1.0 / g_position.w, cos_i, cos_t);
-                if (dot(d, face_n) >= 0.0) d = -view;
-                weight = float3(1.0, 1.0, 1.0) * (wd + wt);
-                if (g_through.z > 0.0) medium = float4(g_tint, 1.0);
-                else weight *= g_tint;
-                if (g_through.w > 0.0) spectrum = ray_weight;
-                kind = RAY_GLASS;
-                o = g_position.xyz - face_n * first_offset;
-            } else {
-                if (path == 0u) {
-                    d = reflect(-view, h);
-                    weight = g_reflected.rgb;
-                    spread = ray_share / max(ray_ggx_density(max(dot(n, view), 1e-4), saturate(dot(n, h)), alpha), 1e-6);
-                    blur = rough;
-                    kind = RAY_REFLECT;
-                } else {
-                    d = ray_cosine(n, u);
-                    weight = g_diffused.rgb * (wd > 0.0 ? (wd + wt) / wd : 0.0);
-                    spread = ray_share * PI / max(dot(n, d), 0.05);
-                    blur = RAY_BLUR;
-                    kind = RAY_DIFFUSE;
-                }
-                float below = dot(d, face_n);
-                if (below <= 0.0) d -= face_n * (2.0 * below - 1e-3);
-                d = normalize(d);
-                o = g_position.xyz + face_n * first_offset;
-            }
-            ++path;
-            alive = ray_peak(weight) > 0.0;
-            if (!alive) continue;
+    float3 pending = float3(0.0, 0.0, 0.0), next_o = w.o, next_d = w.d;
+    float far_t = 0.0;
+    uint done = 0u;
+    [loop] for (uint guard = 0u; guard < RAY_STEPS && w.alive && (shadow || done < steps); ++guard) {
+        if (!shadow) {
+            ++done;
+            far_t = w.bounce < RAY_BOUNCES ? RAY_FAR : 0.0;  // 上限まではね返ったら、もう当たらずに環境へ抜ける
         }
-
-        RayHit hit = trace_ray(o, d, 0.0, far_t, shadow);
+        RayHit hit = trace_ray(w.o, w.d, 0.0, far_t, shadow);
         [branch] if (shadow) {
-            if (hit.instance == RAY_NONE) total += pending;
+            if (hit.instance == RAY_NONE) w.total += pending;
             shadow = false;
-            alive = next_alive;
-            o = next_o;
-            d = next_d;
-            far_t = next_far;
+            w.alive = next_alive;
+            w.o = next_o;
+            w.d = next_d;
             continue;
         }
         [branch] if (hit.instance == RAY_NONE) {
-            // 何にも当たらずに抜けた: 環境の光
-            float3 sky = ray_environment(d, spread) * spectrum;
-            if (kind == RAY_DIFFUSE) {
-                total += weight * (sky * env_diffuse + ambient);
-            } else if (kind == RAY_REFLECT) {
-                total += weight * sky * env_reflection;
-            } else {
-                // ガラスを抜けた先: 曲がらずに抜けた所は後ろの映像を透かす (αを下げる)。αは色ごとに変えられないので、
-                // 一番染まる色の割合だけ透かし、ほかの色の残りは環境の光で補う (transmission_terms と同じ考え)。
-                // 環境を背景に敷いていれば、後ろに見えるものが分かっているので、曲がった先の背景をそのまま見せる
-                float bend = length(d + view);
-                float lost = saturate((bend - CRYSTAL_BEND_START) / (CRYSTAL_BEND_FULL - CRYSTAL_BEND_START));
-                float window = clear ? saturate(g_through.y) : 0.0;
-                float straight = window * (1.0 - lost * lost * (3.0 - 2.0 * lost));
-                float least = min(weight.r, min(weight.g, weight.b));
-                float3 over_empty = sky * (weight * (1.0 - straight) + (weight - least) * straight);
-                float3 over_backdrop = sky * weight * lerp(1.0, ray_backdrop_gain, window);
-                total += lerp(over_empty, over_backdrop, ray_backdrop);
-                see += straight * least * (1.0 - ray_backdrop);
-            }
-            alive = false;
+            ray_leave(at, w);
+            w.alive = false;
             continue;
         }
 
-        RaySurface s = ray_surface(hit, o, d);
-        if (medium.a > 0.0) weight *= pow(max(medium.rgb, 1e-6), hit.t / ABSORPTION_DISTANCE);
+        float3 spectrum = w.split ? ray_weight : float3(1.0, 1.0, 1.0);
+        RaySurface s = ray_surface(hit, w.o, w.d);
+        if (w.medium.a > 0.0) w.weight *= pow(max(w.medium.rgb, 1e-6), hit.t / ABSORPTION_DISTANCE);
         float offset = ray_offset(s.p);
-        bool back = dot(d, s.ng) > 0.0;  // 裏から当たった (ガラスの中から外へ)
-        float3 ng = back ? -s.ng : s.ng, n = back ? -s.n : s.n, v = -d;
-        seed = ray_seed(seed, 11u);
+        bool back = dot(w.d, s.ng) > 0.0;  // 裏から当たった (ガラスの中から外へ)
+        float3 ng = back ? -s.ng : s.ng, n = back ? -s.n : s.n, v = -w.d;
+        w.seed = ray_seed(w.seed, 11u);
         // 半透明: 不透明度のくじに外れたら、そのまま通り抜ける
-        if (s.m.opacity < 1.0 && ray_random(ray_seed(seed, 1u)).x >= s.m.opacity) {
-            o = s.p - ng * offset;
+        if (s.m.opacity < 1.0 && ray_random(ray_seed(w.seed, 1u)).x >= s.m.opacity) {
+            w.o = s.p - ng * offset;
             continue;
         }
         float facing = dot(n, v);
@@ -546,12 +626,12 @@ float4 pstrace(float4 pos : SV_Position) : SV_Target {
         float n_dot_v = max(dot(n, v), 1e-4);
 
         float edge = 1.0 - saturate(n_dot_v);
-        float3 glow = weight * spectrum * s.m.emission * (1.0 + s.m.emission_edge * (edge * edge - 1.0));
-        float keep = blur > 0.0 ? RAY_LIMIT / max(max(ray_peak(glow) * exposure, RAY_LIMIT), 1e-6) : 1.0;
-        total += glow * keep;
+        float3 glow = w.weight * spectrum * s.m.emission * (1.0 + s.m.emission_edge * (edge * edge - 1.0));
+        float keep = w.blur > 0.0 ? RAY_LIMIT / max(max(ray_peak(glow) * exposure, RAY_LIMIT), 1e-6) : 1.0;
+        w.total += glow * keep;
 
         // 返す割合: 鏡の向き・拡散・屈折
-        float rough = max(saturate(s.m.roughness), blur), alpha = ray_alpha(rough);
+        float rough = max(saturate(s.m.roughness), w.blur), alpha = ray_alpha(rough);
         float metal = saturate(s.m.metallic);
         float trans = saturate(s.m.transmission) * (1.0 - metal);
         float d0 = dielectric_specular_f0(s.m);
@@ -561,7 +641,7 @@ float4 pstrace(float4 pos : SV_Position) : SV_Target {
         w_reflect *= 1.0 + f0 * (1.0 / e - 1.0);
         float3 w_diffuse = s.m.base_color * ((1.0 - metal) * (1.0 - saturate(s.m.transmission)));
         float w_through = 0.0, eta = 1.0, cos_i = 1.0, cos_t = 1.0;
-        float3 h = ray_ggx_normal(n, v, trans > 0.0 ? ray_alpha(saturate(s.m.roughness)) : alpha, ray_random(ray_seed(seed, 2u)) * float2(1.0, RAY_TAIL));
+        float3 h = ray_ggx_normal(n, v, trans > 0.0 ? ray_alpha(saturate(s.m.roughness)) : alpha, ray_random(ray_seed(w.seed, 2u)) * float2(1.0, RAY_TAIL));
         if (trans > 0.0) {
             float ior = ray_ior(s.m);
             eta = back ? ior : 1.0 / ior;
@@ -578,79 +658,153 @@ float4 pstrace(float4 pos : SV_Position) : SV_Target {
 
         // ライトの光 (ガラスの中では見ない)
         bool lit = false;
-        float3 to_light = d;
+        float3 to_light = w.d;
         float light_far = RAY_FAR;
         [branch] if (light_count > 0u && !(back && trans > 0.0)) {
             uint li;
-            float3 got = weight * spectrum * ray_pick_light(s, n, v, f0, rough, w_diffuse, ray_random(ray_seed(seed, 3u)).x, li);
+            float3 got = w.weight * spectrum * ray_pick_light(s, n, v, f0, rough, w_diffuse, ray_random(ray_seed(w.seed, 3u)).x, li);
             [branch] if (li != RAY_NONE) {
                 got *= RAY_LIMIT / max(ray_peak(got) * exposure, RAY_LIMIT);
                 Light l = lights[li];
-                ray_to_light(l, s.p, ray_random(ray_seed(seed, 4u)), to_light, light_far);
+                ray_to_light(l, s.p, ray_random(ray_seed(w.seed, 4u)), to_light, light_far);
                 bool hidden = (s.flags & RAY_RECEIVES_SHADOW) != 0u && l.shadow_first >= 0 && dot(to_light, ng) > 0.0;
                 float dark = hidden ? saturate(l.shadow_darkness) : 0.0;
-                total += got * (1.0 - dark);
+                w.total += got * (1.0 - dark);
                 pending = got * dark;
                 lit = dark > 0.0;
             }
         }
 
         // 次の向きを、返す割合に比例したくじで選ぶ
-        ++bounce;
+        ++w.bounce;
         float pr = ray_peak(w_reflect), pd = ray_peak(w_diffuse), sum = pr + pd + w_through;
-        float pick = ray_random(ray_seed(seed, 5u)).x * sum;
+        float pick = ray_random(ray_seed(w.seed, 5u)).x * sum;
         next_alive = sum > 0.0;
-        next_far = RAY_FAR;
         if (pick < pr) {
-            next_d = reflect(d, h);
-            weight *= w_reflect * (sum / pr);
-            spread = max(spread, ray_share / max(ray_ggx_density(n_dot_v, saturate(dot(n, h)), alpha), 1e-6));
-            if (trans <= 0.0) blur = max(blur, rough);
-            kind = RAY_REFLECT;
-            clear = false;
+            next_d = reflect(w.d, h);
+            w.weight *= w_reflect * (sum / pr);
+            w.spread = max(w.spread, ray_share / max(ray_ggx_density(n_dot_v, saturate(dot(n, h)), alpha), 1e-6));
+            if (trans <= 0.0) w.blur = max(w.blur, rough);
+            w.kind = RAY_REFLECT;
+            w.clear = false;
         } else if (pick < pr + w_through) {
-            next_d = ray_refract(d, h, eta, cos_i, cos_t);
-            weight *= sum;
+            next_d = ray_refract(w.d, h, eta, cos_i, cos_t);
+            w.weight *= sum;
             if (!back) {
-                if (s.m.thickness <= 0.0) weight *= saturate(s.m.base_color);
-                if (s.m.dispersion > 0.0 && all(spectrum == 1.0)) spectrum = ray_weight;
+                if (s.m.thickness <= 0.0) w.weight *= saturate(s.m.base_color);
+                if (s.m.dispersion > 0.0) w.split = true;
             }
-            medium = !back && s.m.thickness > 0.0 ? float4(saturate(s.m.base_color), 1.0) : float4(1.0, 1.0, 1.0, 0.0);
-            kind = RAY_GLASS;
+            w.medium = !back && s.m.thickness > 0.0 ? float4(saturate(s.m.base_color), 1.0) : float4(1.0, 1.0, 1.0, 0.0);
+            w.kind = RAY_GLASS;
         } else {
-            float2 u = ray_random(ray_seed(seed, 6u));
+            float2 u = ray_random(ray_seed(w.seed, 6u));
             next_d = ray_cosine(n, u);
-            weight *= w_diffuse * (sum / max(pd, 1e-6));
-            spread = max(spread, ray_share * PI / max(dot(n, next_d), 0.05));
-            blur = max(blur, RAY_BLUR);
-            kind = RAY_DIFFUSE;
-            clear = false;
+            w.weight *= w_diffuse * (sum / max(pd, 1e-6));
+            w.spread = max(w.spread, ray_share * PI / max(dot(n, next_d), 0.05));
+            w.blur = max(w.blur, RAY_BLUR);
+            w.kind = RAY_DIFFUSE;
+            w.clear = false;
         }
         // 面の反対側へ行かないようにする (屈折は反対側へ、ほかは同じ側へ)
-        float3 side = kind == RAY_GLASS ? -ng : ng;
+        float3 side = w.kind == RAY_GLASS ? -ng : ng;
         float below = dot(next_d, side);
         if (below <= 0.0) next_d = normalize(next_d - side * (2.0 * below - 1e-3));
         next_o = s.p + side * offset;
-        if (bounce >= RAY_BOUNCES) next_far = 0.0;  // もう当たらずに環境へ抜ける
         // 絵にほとんど効かなくなった光線は、くじで打ち切る。残った光線を明るくして補うので、まだ効くうちに切ると粒になる
         // (暗い床は 1 回で 5% ほどになる)
-        float survive = ray_peak(weight) * RAY_KEEP;
+        float survive = ray_peak(w.weight) * RAY_KEEP;
         if (survive < 1.0) {
-            if (ray_random(ray_seed(seed, 8u)).x >= survive) next_alive = false;
-            else weight /= survive;
+            if (ray_random(ray_seed(w.seed, 8u)).x >= survive) next_alive = false;
+            else w.weight /= survive;
         }
         if (lit) {
             shadow = true;
-            o = s.p + ng * offset;
-            d = to_light;
+            w.o = s.p + ng * offset;
+            w.d = to_light;
             far_t = light_far;
         } else {
-            alive = next_alive;
-            o = next_o;
-            d = next_d;
-            far_t = next_far;
+            w.alive = next_alive;
+            w.o = next_o;
+            w.d = next_d;
         }
     }
-    return float4(fit_light(seen.rgb + fit_light(total * exposure)), saturate(seen.a - see));
+}
+
+// 並びに count 個ぶんの場所を取り、初めの番号を返す。room を超えた分は計算しない (DispatchIndirect の数に入れない)
+uint ray_reserve(uint count, uint room) {
+    uint base;
+    ray_next_size.InterlockedAdd(12u, count, base);
+    if (count > 0u) ray_next_size.InterlockedMax(0u, (min(base + count, room) + RAY_GROUP - 1u) / RAY_GROUP);
+    return base;
+}
+// 組の中で続きのある光線の数と、その並びの初めの番号 (並びの数え方を組ごとに 1 回で済ませる)
+groupshared uint ray_group_count;
+groupshared uint ray_group_base;
+
+[numthreads(8, 8, 1)]
+void csraylist(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
+    if (index == 0u) ray_group_count = 0u;
+    GroupMemoryBarrierWithGroupSync();
+    uint2 px = ray_tile.xy + id.xy;
+    uint path = group.z, at = 0u;
+    int3 where = int3(px, 0);
+    bool use = all(id.xy < ray_tile.zw) && ray_g_color.Load(where).a > 0.0;
+    if (use) use = path == 0u ? ray_peak(ray_g_reflected.Load(where).rgb) > 0.0 : ray_peak(ray_g_diffused.Load(where).rgb) + ray_g_through.Load(where).x > 0.0;
+    if (use) InterlockedAdd(ray_group_count, 1u, at);
+    GroupMemoryBarrierWithGroupSync();
+    if (index == 0u) ray_group_base = ray_reserve(ray_group_count, 0xffffffffu - RAY_GROUP);
+    GroupMemoryBarrierWithGroupSync();
+    if (use) ray_next[ray_group_base + at] = px.x | (px.y << 14) | (path << 28);
+}
+
+[numthreads(RAY_GROUP, 1, 1)]
+void csraytrace(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
+    if (index == 0u) ray_group_count = 0u;
+    uint item = 0u, pixel = 0u;
+    RayWalk w = (RayWalk)0;
+    bool use = id.x < (ray_begin != 0u ? ray_list_size.Load(12) : min(ray_list_size.Load(12), ray_capacity));
+    [branch] if (use) {
+        item = pixel = ray_list[id.x];
+        [branch] if (ray_begin != 0u) {
+            w = ray_start(int3(pixel & 16383u, (pixel >> 14) & 16383u, 0), pixel >> 28);
+        } else {
+            RayPath p = ray_paths[item];
+            pixel = p.pixel;
+            w = ray_load(p);
+        }
+    }
+    int3 at = int3(pixel & 16383u, (pixel >> 14) & 16383u, 0);
+    // 2 周目は、ray_paths に入り切らなかった光線を最後まで追う (ふつうは無い)
+    [loop] for (uint turn = 0u; turn < 2u; ++turn) {
+        ray_walk(at, w, turn == 0u ? ray_steps : RAY_STEPS);
+        if (turn == 0u) {
+            uint next = 0u;
+            GroupMemoryBarrierWithGroupSync();
+            if (w.alive) InterlockedAdd(ray_group_count, 1u, next);
+            GroupMemoryBarrierWithGroupSync();
+            if (index == 0u) ray_group_base = ray_reserve(ray_group_count, ray_capacity);
+            GroupMemoryBarrierWithGroupSync();
+            next += ray_group_base;
+            if (w.alive && next < ray_capacity) {
+                uint to = ray_begin != 0u ? next : item;
+                ray_save(to, pixel, w);
+                ray_next[next] = to;
+                w.alive = false;
+                use = false;
+            }
+        }
+    }
+    if (use) {
+        if ((pixel >> 28) == 0u) ray_light0_out[at.xy] = float4(w.total, w.see);
+        else ray_light1_out[at.xy] = float4(w.total, w.see);
+    }
+}
+
+float4 psraymix(float4 pos : SV_Position) : SV_Target {
+    int3 at = int3(pos.xy, 0);
+    float4 seen = ray_g_color.Load(at);
+    [branch] if (!(seen.a > 0.0)) return float4(0.0, 0.0, 0.0, 0.0);
+    float4 light = ray_light0.Load(at) + ray_light1.Load(at);
+    return float4(fit_light(seen.rgb + fit_light(light.rgb * exposure)), saturate(seen.a - light.a));
 }
 #endif

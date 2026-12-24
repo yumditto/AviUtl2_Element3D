@@ -48,6 +48,33 @@ TEST_CASE("光線のくじ: 画素の中の位置は真ん中のまわりに散�
     CHECK(std::abs(sum.y) < 0.01f);
 }
 
+TEST_CASE("レイトレーシング: 粒を見る回と、終えてよい粒の大きさ") {
+    CHECK(ray_checks(16).empty());  // 見た目のテストの 16 回は、全部の画素を最後まで描く
+    CHECK(ray_checks(1).empty());
+    CHECK(ray_checks(64) == std::vector<RayCheck>{{16, 8}, {24, 16}, {32, 24}, {48, 32}});
+    const std::vector<RayCheck> most = ray_checks(1024);
+    CHECK(most.back() == RayCheck{768, 512});
+    for (std::size_t i = 1; i < most.size(); ++i) CHECK(most[i].since == most[i - 1].at);
+    // 同じ重さの 2 つなら、全体の平均のずれは差の半分。片方だけなら比べられない
+    CHECK(ray_noise_scale(0.25f, 0.25f) == doctest::Approx(0.5f));
+    CHECK(ray_noise_scale(0.2f, 0.1f) == doctest::Approx(std::sqrt(2.0f) / 3.0f));
+    CHECK(ray_noise_scale(0.0f, 0.5f) == 0.0f);
+    CHECK(ray_noise_limit(128) == doctest::Approx(2.0f));
+    CHECK(ray_noise_limit(32) == doctest::Approx(4.0f));
+    CHECK(ray_noise_masking(0.0f) == 1.0f);
+    CHECK(ray_noise_masking(13.0f) == doctest::Approx(2.0f));
+    CHECK(ray_noise_masking(200.0f) == 3.0f);
+    // 途中でやめても偏らない: 見る回までの番号の組が、それぞれ 2 × 2 のますに同じ数ずつ入る
+    for (std::uint32_t seed = 0; seed < 20; ++seed) {
+        int cell[4] = {};
+        for (std::uint32_t i = 0; i < 16; ++i) {
+            const Vec2 u = ray_random(i, ray_index_mask(128), seed);
+            ++cell[(u.x < 0.5f ? 0 : 1) + (u.y < 0.5f ? 0 : 2)];
+        }
+        for (const int n : cell) CHECK(n == 4);
+    }
+}
+
 TEST_CASE("拡散の向き: 余弦に比例する") {
     const Vec3 n = normalize(Vec3{0.3f, -0.8f, -0.4f});
     Vec3 t, b;

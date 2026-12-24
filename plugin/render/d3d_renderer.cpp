@@ -231,6 +231,14 @@ constexpr UINT kProfileSrv = 13;        // t13 (配光。質感の画像の t4�
 constexpr UINT kLensCb = 5;             // b5 (頂点シェーダ。被写界深度の高品質。M2-25d)
 constexpr UINT kMirrorSampler = 12;     // s12 (鏡の環境。質感の画像の s3〜s11 の次)
 constexpr UINT kRaysCb = 6;             // b6 (レイトレーシング。M2-34)
+constexpr UINT kRayRoundCb = 7;         // b7 (光線を詰め直しながら追う。計算シェーダだけ。M2-36)
+constexpr UINT kRayListSrv = 19;        // t19・t20 (光線の並びと数。計算シェーダだけ)
+constexpr UINT kRayLightSrv = 5;        // t5・t6 (集めた光。最後に足すときだけ)
+constexpr UINT kRayUavs = 5;            // u0〜u4 (raytrace.hlsl の計算シェーダが書く所)
+constexpr UINT kRayGroup = 64;          // raytrace.hlsl の RAY_GROUP
+// 詰め直すまでに進める回数 (raytrace.hlsl の ray_steps)。最後 (RAY_STEPS) は残りの全部。はね返るほど続く光線は減るので、後の方はまとめる
+// (RTX 3080 で 9 通り計った。1 回ごとに 6 段まで分けても 1% しか変わらない。docs/m2-raytracing.md の「重さ」)
+constexpr std::uint32_t kRayRounds[] = {1, 1, 2, 56};
 constexpr UINT kCrystalCb = 7;          // b7 (クリスタルの中を通る光。M2-35)
 constexpr UINT kCrystalSrvFirst = 19;   // t19 = その光 (scene.hlsl が読む)、t20・t21 = 絵の写しと同じときの深度 (crystal.hlsl が読む)
 constexpr UINT kCrystalSrvs = 3;
@@ -258,6 +266,15 @@ struct RaysConstants {
 };
 static_assert(sizeof(RaysConstants) == 48);
 
+// raytrace.hlsl の cbuffer RayRound (b7。M2-36)
+struct RayRoundConstants {
+    std::uint32_t tile[4] = {0, 0, 0, 0};
+    std::uint32_t begin = 0;
+    std::uint32_t steps = 0;
+    std::uint32_t capacity = 0;
+    std::uint32_t pad = 0;
+};
+static_assert(sizeof(RayRoundConstants) == 32);
 // crystal.hlsl の cbuffer Crystal (b7。M2-35)
 struct CrystalConstants {
     float dir[3];
@@ -656,7 +673,8 @@ std::shared_future<std::shared_ptr<const StyleBlobs>> style_blobs_future() {
 
 // レイトレーシング (M2-34) のシェーダ。使うときだけ作る (10 秒前後かかるので、2 つを並べて)
 struct RayBlobs {
-    ComPtr<ID3DBlob> surface_ps, trace_ps;
+    ComPtr<ID3DBlob> surface_ps, list_cs, trace_cs, mix_ps;
+    ComPtr<ID3DBlob> noise_ps, stop_ps, hide_ps, add_ps, mean_ps;  // 粒が消えた画素を早く終える (M2-36)
     std::wstring error;
 };
 std::shared_future<std::shared_ptr<const RayBlobs>> g_ray_blobs;
@@ -669,10 +687,19 @@ std::shared_future<std::shared_ptr<const RayBlobs>> ray_blobs_future() {
                           auto b = std::make_shared<RayBlobs>();
                           std::wstring trace_error;
                           std::future<bool> trace = std::async(std::launch::async, [&] {
-                              return compile(shaders::k_scene, "pstrace", "ps_5_0", b->trace_ps, trace_error, defines);
+                              return compile(shaders::k_scene, "csraytrace", "cs_5_0", b->trace_cs, trace_error, defines) &&
+                                     compile(shaders::k_scene, "csraylist", "cs_5_0", b->list_cs, trace_error, defines) &&
+                                     compile(shaders::k_scene, "psraymix", "ps_5_0", b->mix_ps, trace_error, defines);
                           });
                           compile(shaders::k_scene, "psrays", "ps_5_0", b->surface_ps, b->error, defines);
                           if (!trace.get() && b->error.empty()) b->error = trace_error;
+                          if (b->error.empty()) {
+                              for (const auto& [entry, blob] : std::initializer_list<std::pair<const char*, ComPtr<ID3DBlob>*>>{
+                                       {"psraynoise", &b->noise_ps}, {"psraystop", &b->stop_ps}, {"psrayhide", &b->hide_ps},
+                                       {"psrayadd", &b->add_ps}, {"psraymean", &b->mean_ps}}) {
+                                  if (!compile(shaders::k_ray_stop, entry, "ps_5_0", *blob, b->error)) break;
+                              }
+                          }
                           return std::shared_ptr<const RayBlobs>(std::move(b));
                       }).share();
     }
@@ -747,6 +774,13 @@ struct StateSnapshot {
     ComPtr<ID3D11ShaderResourceView> profile_srv;  // t13
     ComPtr<ID3D11Buffer> rays_cb;                  // b6・t14〜t18 (レイトレーシング。M2-34)
     ComPtr<ID3D11ShaderResourceView> ray_srvs[kRaySrvs];
+    // 計算シェーダ (M2-36): b0・b6・b7、t3〜t20、s0、u0〜u4
+    ComPtr<ID3D11ComputeShader> cs;
+    ComPtr<ID3D11Buffer> cs_cbs[3];
+    ComPtr<ID3D11ShaderResourceView> cs_srvs[kRayListSrv + 2];
+    ComPtr<ID3D11SamplerState> cs_sampler;
+    ComPtr<ID3D11UnorderedAccessView> cs_uavs[kRayUavs];
+    static constexpr UINT kComputeCbs[3] = {0, kRaysCb, kRayRoundCb};
     ComPtr<ID3D11Buffer> crystal_cb;               // b7・t19〜t21 (クリスタルの中を通る光。M2-35)
     ComPtr<ID3D11ShaderResourceView> crystal_srvs[kCrystalSrvs];
     ComPtr<ID3D11RasterizerState> rs;
@@ -790,6 +824,11 @@ struct StateSnapshot {
         ctx->PSGetShaderResources(kProfileSrv, 1, &profile_srv);
         ctx->PSGetConstantBuffers(kRaysCb, 1, &rays_cb);
         for (UINT i = 0; i < kRaySrvs; ++i) ctx->PSGetShaderResources(kRaySrvFirst + i, 1, &ray_srvs[i]);
+        ctx->CSGetShader(&cs, nullptr, nullptr);
+        for (UINT i = 0; i < std::size(kComputeCbs); ++i) ctx->CSGetConstantBuffers(kComputeCbs[i], 1, &cs_cbs[i]);
+        for (UINT i = 0; i < std::size(cs_srvs); ++i) ctx->CSGetShaderResources(i, 1, &cs_srvs[i]);
+        ctx->CSGetSamplers(0, 1, &cs_sampler);
+        for (UINT i = 0; i < kRayUavs; ++i) ctx->CSGetUnorderedAccessViews(i, 1, &cs_uavs[i]);
         ctx->PSGetConstantBuffers(kCrystalCb, 1, &crystal_cb);
         for (UINT i = 0; i < kCrystalSrvs; ++i) ctx->PSGetShaderResources(kCrystalSrvFirst + i, 1, &crystal_srvs[i]);
         ctx->RSGetState(&rs);
@@ -835,6 +874,11 @@ struct StateSnapshot {
         add(profile_srv == o.profile_srv, L"PS_SRV13");
         add(rays_cb == o.rays_cb, L"PS_CB6");
         add(std::equal(std::begin(ray_srvs), std::end(ray_srvs), std::begin(o.ray_srvs)), L"PS_SRV14-18");
+        add(cs == o.cs, L"CS");
+        add(std::equal(std::begin(cs_cbs), std::end(cs_cbs), std::begin(o.cs_cbs)), L"CS_CB");
+        add(std::equal(std::begin(cs_srvs), std::end(cs_srvs), std::begin(o.cs_srvs)), L"CS_SRV");
+        add(cs_sampler == o.cs_sampler, L"CS_Sampler0");
+        add(std::equal(std::begin(cs_uavs), std::end(cs_uavs), std::begin(o.cs_uavs)), L"CS_UAV");
         add(crystal_cb == o.crystal_cb, L"PS_CB7");
         add(std::equal(std::begin(crystal_srvs), std::end(crystal_srvs), std::begin(o.crystal_srvs)), L"PS_SRV19-21");
         add(rs == o.rs, L"Rasterizer");
@@ -907,6 +951,21 @@ public:
             ID3D11ShaderResourceView* srv = snap_.ray_srvs[i].Get();
             ctx_->PSSetShaderResources(kRaySrvFirst + i, 1, &srv);
         }
+        ctx_->CSSetShader(snap_.cs.Get(), nullptr, 0);
+        for (UINT i = 0; i < std::size(StateSnapshot::kComputeCbs); ++i) {
+            ID3D11Buffer* compute_cb = snap_.cs_cbs[i].Get();
+            ctx_->CSSetConstantBuffers(StateSnapshot::kComputeCbs[i], 1, &compute_cb);
+        }
+        for (UINT i = 0; i < kRayUavs; ++i) {
+            ID3D11UnorderedAccessView* uav = snap_.cs_uavs[i].Get();
+            ctx_->CSSetUnorderedAccessViews(i, 1, &uav, nullptr);
+        }
+        for (UINT i = 0; i < std::size(snap_.cs_srvs); ++i) {
+            ID3D11ShaderResourceView* srv = snap_.cs_srvs[i].Get();
+            ctx_->CSSetShaderResources(i, 1, &srv);
+        }
+        ID3D11SamplerState* compute_sampler = snap_.cs_sampler.Get();
+        ctx_->CSSetSamplers(0, 1, &compute_sampler);
         ID3D11Buffer* crystal_cb = snap_.crystal_cb.Get();
         ctx_->PSSetConstantBuffers(kCrystalCb, 1, &crystal_cb);
         for (UINT i = 0; i < kCrystalSrvs; ++i) {
@@ -2341,7 +2400,7 @@ void Renderer::run_dof(ID3D11DeviceContext* ctx, const FrameParams& params, cons
     end_glow_passes(ctx);
 }
 
-HRESULT Renderer::create_level(UINT w, UINT h, DXGI_FORMAT format, BloomLevel& lv, UINT mips) {
+HRESULT Renderer::create_level(UINT w, UINT h, DXGI_FORMAT format, BloomLevel& lv, UINT mips, UINT bind) {
     lv = BloomLevel{};
     lv.width = w;
     lv.height = h;
@@ -2353,7 +2412,7 @@ HRESULT Renderer::create_level(UINT w, UINT h, DXGI_FORMAT format, BloomLevel& l
     td.Format = format;
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
-    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE | bind;
     td.MiscFlags = mips > 1 ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0;
     HRESULT hr = device_->CreateTexture2D(&td, nullptr, &lv.tex);
     if (SUCCEEDED(hr)) hr = device_->CreateRenderTargetView(lv.tex.Get(), nullptr, &lv.rtv);
@@ -3047,6 +3106,18 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
         if (ray_->band == 0) {
             ctx->ClearRenderTargetView(targets[0], clear);
             ctx->ClearDepthStencilView(dsv_.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
+            if (ray_->hide) {  // 粒が消えた画素は、奥行きを一番手前にしておくと何も描かれず、光線も出ない (αが 0 のまま)
+                begin_glow_passes(ctx);
+                ctx->OMSetRenderTargets(0, nullptr, dsv_.Get());
+                ctx->OMSetDepthStencilState(ds_ray_hide_.Get(), 0);
+                const D3D11_VIEWPORT whole{0.0f, 0.0f, static_cast<float>(width_), static_cast<float>(height_), 0.0f, 1.0f};
+                ctx->RSSetViewports(1, &whole);
+                ctx->PSSetShaderResources(2, 1, &ray_->hide);
+                ctx->PSSetShader(ray_hide_ps_.Get(), nullptr, 0);
+                if (ray_->hidden) ctx->Begin(ray_->hidden);
+                ctx->Draw(3, 0);
+                if (ray_->hidden) ctx->End(ray_->hidden);
+            }
         }
         ctx->OMSetRenderTargets(static_cast<UINT>(kRayTargets), targets, dsv_.Get());
         const LONG top = static_cast<LONG>(height_) * ray_->band / ray_->bands, bottom = static_cast<LONG>(height_) * (ray_->band + 1) / ray_->bands;
@@ -3488,11 +3559,14 @@ void Renderer::draw_view(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& 
                          const std::vector<MeshBuffer*>& buffers, const std::vector<ItemPlan>& plans, bool shadows, bool refraction,
                          const DofParams& dof, const DofLensView* view, RenderReport& report) {
     if (ray_) {
+        if (ray_->timed) ctx->End(ray_times_[0].Get());
         for (ray_->band = 0; ray_->band < ray_->bands; ++ray_->band) {
             draw_items(ctx, items, params, buffers, plans, shadows, false, report);
             if (ray_->bands > 1) ctx->Flush();
         }
+        if (ray_->timed) ctx->End(ray_times_[1].Get());
         trace_rays(ctx, params);
+        if (ray_->timed) ctx->End(ray_times_[2].Get());
         if (BackgroundConstants backdrop; background_constants(params, backdrop)) draw_background(ctx, backdrop);
         ID3D11RenderTargetView* none = nullptr;
         ctx->OMSetRenderTargets(1, &none, nullptr);
@@ -3638,12 +3712,28 @@ void Renderer::draw_lens_views(ID3D11DeviceContext* ctx, const std::vector<DrawI
     ray.passes = static_cast<int>(views.size());
     std::size_t ahead = 1;  // GPU へ先に積んでおく回数
     if (rays) ray_ = &ray;
+    // 粒が消えた画素を早く終える (M2-36): checks の回の後に見て、終えた画素は次の回から描かない。
+    // 被写界深度があるときは使わない (ぼけた光の粒は、レンズの位置によって初めて届くので、途中では終わったかが分からない)
+    std::vector<RayCheck> checks = rays && !blurred ? ray_checks(ray.passes) : std::vector<RayCheck>{};
+    if (!checks.empty() && !ensure_ray_stop(checks.size(), report.ray_error)) checks.clear();  // 作れなければ全部の画素を最後まで
+    std::size_t checked = 0;
+    float added = 0.0f, first = 0.0f;  // 今までに足した重み、そのうち前に見たときまでの分
+    if (!checks.empty()) ctx->ClearRenderTargetView(ray_stop_[0].rtv.Get(), clear);
+    const double all_pixels = static_cast<double>(width_) * static_cast<double>(height_);
+    const auto count_of = [&](ID3D11Query* query, bool wait) {  // 数え終わっていなければ -1
+        UINT64 n = 0;
+        if (wait) wait_for_gpu(ctx, query);
+        return ctx->GetData(query, &n, sizeof(n), wait ? 0 : D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK ? static_cast<double>(n) : -1.0;
+    };
     for (std::size_t index = 0; index < views.size(); ++index) {
         const DofLensView& view = views[index];
         const auto t0 = std::chrono::steady_clock::now();
         ray.index = static_cast<int>(index);
         ray.tiles = index == 0 ? std::max(ray_tiles_, kRayTilesFirst) : ray_tiles_;
         ray.bands = std::max(ray.tiles / 2, 1);
+        ray.timed = rays && params.measure_gpu && index == 1;
+        ray.hide = checked == 0 ? nullptr : ray_stop_[0].srv.Get();
+        ray.hidden = checked > 0 && static_cast<int>(index) == checks[checked - 1].at ? ray_counts_[checked].Get() : nullptr;
         draw.at = {view.at.x * px, view.at.y * py};
         draw.jitter = {view.jitter.x * px, view.jitter.y * py};
         c.at[0] = draw.at.x;
@@ -3656,7 +3746,29 @@ void Renderer::draw_lens_views(ID3D11DeviceContext* ctx, const std::vector<DrawI
         ctx->Unmap(lens_cb_.Get(), 0);
         if (rays && !put_ray_constants(ctx, params, ray)) continue;
         draw_view(ctx, items, params, buffers, plans, shadows, refraction, dof_view_params(params.dof, view), &view, report);
-        pass(dof_add_ps_.Get(), resolved_srv_.Get(), lens_sum_.rtv.Get(), blend_weighted_.Get(), view.weight);
+        if (checked > 0) {
+            ray_stop_pass(ctx, ray_add_ps_.Get(), {resolved_srv_.Get(), nullptr, ray_stop_[0].srv.Get()}, lens_sum_.rtv.Get(),
+                          blend_weighted_.Get(), view.weight, {});
+        } else {
+            pass(dof_add_ps_.Get(), resolved_srv_.Get(), lens_sum_.rtv.Get(), blend_weighted_.Get(), view.weight);
+        }
+        added += view.weight;
+        const int drawn = static_cast<int>(index) + 1;
+        if (checked < checks.size() && drawn == checks[checked].at) {
+            RayStopConstants stop;
+            stop.first_inverse = 1.0f / std::max(first, 1e-6f);
+            stop.rest_inverse = 1.0f / std::max(added - first, 1e-6f);
+            stop.all_inverse = 1.0f / std::max(added, 1e-6f);
+            stop.noise_scale = ray_noise_scale(first, added - first);
+            stop.noise_limit = ray_noise_limit(ray.passes);
+            stop.tonemap = params.tonemap ? 1u : 0u;
+            check_ray_noise(ctx, stop, checked == 0 ? ray_counts_[0].Get() : nullptr);
+            ++checked;
+        }
+        if (checked < checks.size() && drawn == checks[checked].since) {
+            pass(dof_add_ps_.Get(), lens_sum_.srv.Get(), ray_first_.rtv.Get(), nullptr, 1.0f);
+            first = added;
+        }
         ID3D11Query* done = rays ? ray_done_[index % kRayQueue].Get() : nullptr;
         if (done) ctx->End(done);
         ctx->Flush();  // 1 枚ごとに GPU へ渡す (まとめると 1 回が長くなり、Windows に止められることがある)
@@ -3664,7 +3776,7 @@ void Renderer::draw_lens_views(ID3D11DeviceContext* ctx, const std::vector<DrawI
             ++report.dof_views;
             continue;
         }
-        ++report.ray_passes;
+        report.ray_passes = ray.passes;
         if (index == 0) {
             // 最初の 1 回の時間から、1 度に渡す仕事が長くなりすぎない分け方と、先に積む回数を決める
             wait_for_gpu(ctx, done);
@@ -3675,10 +3787,109 @@ void Renderer::draw_lens_views(ID3D11DeviceContext* ctx, const std::vector<DrawI
         } else if (index >= ahead) {
             wait_for_gpu(ctx, ray_done_[(index - ahead) % kRayQueue].Get());
         }
+        // 全部の画素が終わったら、残りの回は描かない
+        if (checked > 0 && drawn > checks[checked - 1].at && count_of(ray_counts_[checked].Get(), false) >= all_pixels) break;
     }
     lens_ = nullptr;
     ray_ = nullptr;
-    pass(dof_mean_ps_.Get(), lens_sum_.srv.Get(), resolved_rtv_.Get(), nullptr, 1.0f);
+    if (checked > 0) {
+        ray_stop_pass(ctx, ray_mean_ps_.Get(), {lens_sum_.srv.Get(), nullptr, ray_stop_[0].srv.Get()}, resolved_rtv_.Get(), nullptr, 1.0f, {});
+    } else {
+        pass(dof_mean_ps_.Get(), lens_sum_.srv.Get(), resolved_rtv_.Get(), nullptr, 1.0f);
+    }
+    if (rays && params.measure_gpu) {
+        // 物のある画素 1 つあたりの、描いた回数の平均
+        report.ray_mean_passes = static_cast<double>(ray.passes);
+        if (checked > 0) {
+            const double lit = std::max(count_of(ray_counts_[0].Get(), true), 1.0);
+            double drawn = lit * checks[0].at;
+            for (std::size_t i = 1; i <= checked; ++i) {
+                const double hidden = count_of(ray_counts_[i].Get(), true);
+                drawn += std::max(all_pixels - hidden, 0.0) * ((i < checked ? checks[i].at : ray.passes) - checks[i - 1].at);
+            }
+            report.ray_mean_passes = drawn / lit;
+        }
+    }
+}
+
+// 粒が消えた画素を早く終えるための絵・シェーダ (1 画素 16 バイト)
+bool Renderer::ensure_ray_stop(std::size_t checks, std::wstring& error) {
+    HRESULT hr = S_OK;
+    if (!ray_stop_cb_) {
+        const std::shared_ptr<const RayBlobs> b = ray_blobs_future().get();
+        for (const auto& [blob, ps] : std::initializer_list<std::pair<ID3DBlob*, ComPtr<ID3D11PixelShader>*>>{
+                 {b->noise_ps.Get(), &ray_noise_ps_}, {b->stop_ps.Get(), &ray_stop_ps_}, {b->hide_ps.Get(), &ray_hide_ps_},
+                 {b->add_ps.Get(), &ray_add_ps_}, {b->mean_ps.Get(), &ray_mean_ps_}}) {
+            if (SUCCEEDED(hr)) hr = device_->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, ps->ReleaseAndGetAddressOf());
+        }
+        D3D11_DEPTH_STENCIL_DESC ds{};
+        ds.DepthEnable = TRUE;
+        ds.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+        ds.DepthFunc = D3D11_COMPARISON_ALWAYS;
+        if (SUCCEEDED(hr)) hr = device_->CreateDepthStencilState(&ds, ds_ray_hide_.ReleaseAndGetAddressOf());
+        D3D11_BUFFER_DESC cb{};
+        cb.Usage = D3D11_USAGE_DYNAMIC;
+        cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        cb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        cb.ByteWidth = sizeof(RayStopConstants);
+        if (SUCCEEDED(hr)) hr = device_->CreateBuffer(&cb, nullptr, &ray_stop_cb_);
+    }
+    D3D11_QUERY_DESC q{};
+    q.Query = D3D11_QUERY_OCCLUSION;
+    while (SUCCEEDED(hr) && ray_counts_.size() < checks + 1) {
+        ComPtr<ID3D11Query> query;
+        hr = device_->CreateQuery(&q, &query);
+        if (SUCCEEDED(hr)) ray_counts_.push_back(std::move(query));
+    }
+    const auto level = [&](BloomLevel& lv, DXGI_FORMAT format) {
+        if (SUCCEEDED(hr) && (!lv.tex || lv.width != width_ || lv.height != height_)) hr = create_level(width_, height_, format, lv);
+    };
+    level(ray_first_, kColorFormat);
+    level(ray_stop_[0], DXGI_FORMAT_R32_FLOAT);
+    level(ray_stop_[1], DXGI_FORMAT_R32_FLOAT);
+    if (SUCCEEDED(hr)) return true;
+    error = hr_text(L"粒が消えた画素を早く終える準備に失敗 (全部の画素を最後まで描きます)", hr);
+    ray_stop_cb_.Reset();
+    ray_first_ = BloomLevel{};
+    ray_stop_ = {};
+    return false;
+}
+
+// 全画面の 1 回: ray_stop.hlsl の t0〜 に inputs を置いて、to へ描く
+void Renderer::ray_stop_pass(ID3D11DeviceContext* ctx, ID3D11PixelShader* ps, std::initializer_list<ID3D11ShaderResourceView*> inputs,
+                             ID3D11RenderTargetView* to, ID3D11BlendState* blend, float weight, const RayStopConstants& c) {
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(ctx->Map(ray_stop_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return;
+    std::memcpy(mapped.pData, &c, sizeof(c));
+    ctx->Unmap(ray_stop_cb_.Get(), 0);
+    begin_glow_passes(ctx);
+    ctx->OMSetRenderTargets(1, &to, nullptr);
+    const float factor[4] = {weight, weight, weight, weight};
+    ctx->OMSetBlendState(blend, factor, 0xffffffff);
+    const D3D11_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(width_), static_cast<float>(height_), 0.0f, 1.0f};
+    ctx->RSSetViewports(1, &vp);
+    ID3D11Buffer* cb = ray_stop_cb_.Get();
+    ctx->PSSetConstantBuffers(0, 1, &cb);
+    ctx->PSSetShaderResources(0, static_cast<UINT>(inputs.size()), inputs.begin());
+    ctx->PSSetShader(ps, nullptr, 0);
+    ctx->Draw(3, 0);
+    ID3D11ShaderResourceView* none[4] = {};
+    ctx->PSSetShaderResources(0, static_cast<UINT>(std::size(none)), none);
+    end_glow_passes(ctx);
+}
+
+void Renderer::check_ray_noise(ID3D11DeviceContext* ctx, RayStopConstants c, ID3D11Query* count) {
+    c.size[0] = static_cast<std::int32_t>(width_);
+    c.size[1] = static_cast<std::int32_t>(height_);
+    // 見える面の絵は、次の回で描き直すまで空いているので、途中の計算に使う (R16G16B16A16_FLOAT の 1 枚)
+    const BloomLevel& work = ray_targets_[6];
+    const float clear[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    ctx->ClearRenderTargetView(work.rtv.Get(), clear);
+    if (count) ctx->Begin(count);
+    ray_stop_pass(ctx, ray_noise_ps_.Get(), {lens_sum_.srv.Get(), ray_first_.srv.Get(), ray_stop_[0].srv.Get()}, work.rtv.Get(), nullptr, 1.0f, c);
+    if (count) ctx->End(count);
+    ray_stop_pass(ctx, ray_stop_ps_.Get(), {lens_sum_.srv.Get(), nullptr, ray_stop_[0].srv.Get(), work.srv.Get()}, ray_stop_[1].rtv.Get(), nullptr, 1.0f, c);
+    std::swap(ray_stop_[0], ray_stop_[1]);
 }
 
 // ---- レイトレーシング (M2-34。docs/m2-raytracing.md) ----
@@ -3691,7 +3902,9 @@ bool Renderer::ensure_ray_shaders(std::wstring& error) {
         return false;
     }
     HRESULT hr = device_->CreatePixelShader(b->surface_ps->GetBufferPointer(), b->surface_ps->GetBufferSize(), nullptr, &ray_surface_ps_);
-    if (SUCCEEDED(hr)) hr = device_->CreatePixelShader(b->trace_ps->GetBufferPointer(), b->trace_ps->GetBufferSize(), nullptr, &ray_trace_ps_);
+    if (SUCCEEDED(hr)) hr = device_->CreatePixelShader(b->mix_ps->GetBufferPointer(), b->mix_ps->GetBufferSize(), nullptr, &ray_mix_ps_);
+    if (SUCCEEDED(hr)) hr = device_->CreateComputeShader(b->list_cs->GetBufferPointer(), b->list_cs->GetBufferSize(), nullptr, &ray_list_cs_);
+    if (SUCCEEDED(hr)) hr = device_->CreateComputeShader(b->trace_cs->GetBufferPointer(), b->trace_cs->GetBufferSize(), nullptr, &ray_trace_cs_);
     D3D11_RASTERIZER_DESC rs{};
     if (SUCCEEDED(hr)) {
         rs_cull_->GetDesc(&rs);
@@ -3705,12 +3918,18 @@ bool Renderer::ensure_ray_shaders(std::wstring& error) {
     for (auto& query : ray_done_) {
         if (SUCCEEDED(hr)) hr = device_->CreateQuery(&q, &query);
     }
+    q.Query = D3D11_QUERY_TIMESTAMP;
+    for (auto& query : ray_times_) {
+        if (SUCCEEDED(hr)) hr = device_->CreateQuery(&q, query.ReleaseAndGetAddressOf());
+    }
     D3D11_BUFFER_DESC cb{};
     cb.Usage = D3D11_USAGE_DYNAMIC;
     cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     cb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     cb.ByteWidth = sizeof(RaysConstants);
     if (SUCCEEDED(hr)) hr = device_->CreateBuffer(&cb, nullptr, &rays_cb_);
+    cb.ByteWidth = sizeof(RayRoundConstants);
+    if (SUCCEEDED(hr)) hr = device_->CreateBuffer(&cb, nullptr, &ray_round_cb_);
     if (FAILED(hr)) {
         error = hr_text(L"レイトレーシングの準備に失敗", hr);
         rays_cb_.Reset();
@@ -3738,7 +3957,7 @@ bool Renderer::ensure_ray_targets(std::wstring& error) {
 
 bool Renderer::prepare_rays(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items, const FrameParams& params,
                             const std::vector<MeshBuffer*>& buffers, RenderReport& report) {
-    if (ray_traced(params) && !ensure_ray_targets(report.ray_error)) return false;
+    if (ray_traced(params) && (!ensure_ray_targets(report.ray_error) || !ensure_ray_queues(report.ray_error))) return false;
     ray_objects_.assign(items.size(), std::numeric_limits<std::size_t>::max());
     std::vector<RayScene::Object> objects;
     std::vector<GpuMaterial> table;  // 並びは raytrace.hlsl の ray_materials
@@ -3773,40 +3992,139 @@ bool Renderer::prepare_rays(ID3D11DeviceContext* ctx, const std::vector<DrawItem
                              report.ray_error);
 }
 
+// 光線を詰め直しながら追うための入れ物。1 画素 16 バイトの絵 + 16 バイトの並び + 32 バイトの途中の光線
+bool Renderer::ensure_ray_queues(std::wstring& error) {
+    if (ray_queues_.light[0].width == width_ && ray_queues_.light[0].height == height_) return true;
+    ray_queues_ = RayQueues{};
+    RayQueues q;
+    const UINT pixels = width_ * height_;
+    q.capacity = std::max(pixels / 2, 65536u);
+    HRESULT hr = S_OK;
+    const auto make = [&](UINT stride, UINT count, UINT misc, ComPtr<ID3D11Buffer>& buffer, ComPtr<ID3D11ShaderResourceView>* srv,
+                          ComPtr<ID3D11UnorderedAccessView>& uav) {
+        D3D11_BUFFER_DESC d{};
+        d.ByteWidth = stride * count;
+        d.Usage = D3D11_USAGE_DEFAULT;
+        d.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+        if (srv) d.BindFlags |= D3D11_BIND_SHADER_RESOURCE;
+        d.MiscFlags = misc;
+        const bool raw = (misc & D3D11_RESOURCE_MISC_BUFFER_STRUCTURED) == 0;
+        d.StructureByteStride = raw ? 0u : stride;
+        if (SUCCEEDED(hr)) hr = device_->CreateBuffer(&d, nullptr, &buffer);
+        D3D11_UNORDERED_ACCESS_VIEW_DESC u{};
+        u.Format = raw ? DXGI_FORMAT_R32_TYPELESS : DXGI_FORMAT_UNKNOWN;
+        u.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+        u.Buffer.NumElements = count;
+        if (raw) u.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+        if (SUCCEEDED(hr)) hr = device_->CreateUnorderedAccessView(buffer.Get(), &u, &uav);
+        if (!srv) return;
+        D3D11_SHADER_RESOURCE_VIEW_DESC v{};
+        v.Format = u.Format;
+        v.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
+        v.BufferEx.NumElements = count;
+        if (raw) v.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
+        if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(buffer.Get(), &v, &*srv);
+    };
+    for (std::size_t i = 0; i < 2; ++i) {
+        // 初めの並びは 1 画素に 2 本まで、次からは paths に入る数まで。[1] は初めの並びにはならない
+        make(4, i == 0 ? std::max(pixels * 2, q.capacity) : q.capacity, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, q.queue[i].list, &q.queue[i].list_srv, q.queue[i].list_uav);
+        make(4, 4, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS | D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS, q.queue[i].size, &q.queue[i].size_srv, q.queue[i].size_uav);
+        if (SUCCEEDED(hr)) hr = create_level(width_, height_, kColorFormat, q.light[i], 1, D3D11_BIND_UNORDERED_ACCESS);
+        if (SUCCEEDED(hr)) hr = device_->CreateUnorderedAccessView(q.light[i].tex.Get(), nullptr, &q.light_uav[i]);
+    }
+    make(64, q.capacity, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, q.paths, nullptr, q.paths_uav);
+    if (FAILED(hr)) {
+        error = hr_text(L"光線を追うためのメモリの確保に失敗", hr);
+        return false;
+    }
+    ray_queues_ = std::move(q);
+    return true;
+}
+
 // 見えている面へ周りから来る光を集め、resolved_ に書く。長い仕事を 1 度に渡すと Windows に止められるので、何枚かに分けて渡す
 void Renderer::trace_rays(ID3D11DeviceContext* ctx, const FrameParams& params) {
+    ID3D11RenderTargetView* no_rtv = nullptr;
+    ctx->OMSetRenderTargets(1, &no_rtv, nullptr);
+    ID3D11Buffer* cbs[2] = {scene_cb_.Get(), rays_cb_.Get()};
+    ctx->CSSetConstantBuffers(0, 1, &cbs[0]);
+    ctx->CSSetConstantBuffers(kRaysCb, 1, &cbs[1]);
+    ID3D11Buffer* round_cb = ray_round_cb_.Get();
+    ctx->CSSetConstantBuffers(kRayRoundCb, 1, &round_cb);
+    ID3D11SamplerState* sampler = env_sampler_.Get();
+    ctx->CSSetSamplers(0, 1, &sampler);
+    ID3D11ShaderResourceView* mirror = env_mirror_srv_.Get();
+    ctx->CSSetShaderResources(3, 1, &mirror);
+    ID3D11ShaderResourceView* seen[kRayTargets];
+    for (std::size_t i = 0; i < kRayTargets; ++i) seen[i] = ray_targets_[i].srv.Get();
+    ctx->CSSetShaderResources(kTexSrvFirst, static_cast<UINT>(kRayTargets), seen);
+    ID3D11ShaderResourceView* profiles = params.light_profiles.empty() ? nullptr : profile_srv_.Get();
+    ctx->CSSetShaderResources(kProfileSrv, 1, &profiles);
+    ray_scene_.bind_compute(ctx);
+
+    RayQueues& q = ray_queues_;
+    const float black[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    for (const auto& uav : q.light_uav) ctx->ClearUnorderedAccessViewFloat(uav.Get(), black);
+    ID3D11UnorderedAccessView* fixed[2] = {q.light_uav[0].Get(), q.light_uav[1].Get()};
+    ctx->CSSetUnorderedAccessViews(0, 2, fixed, nullptr);
+    ID3D11UnorderedAccessView* paths = q.paths_uav.Get();
+    ctx->CSSetUnorderedAccessViews(4, 1, &paths, nullptr);
+    RayRoundConstants round;
+    round.capacity = q.capacity;
+    // from の並びを読んで、続きを to に並べる
+    const auto run = [&](ID3D11ComputeShader* cs, const RayQueue* from, const RayQueue& to) {
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(ctx->Map(ray_round_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return;
+        std::memcpy(mapped.pData, &round, sizeof(round));
+        ctx->Unmap(ray_round_cb_.Get(), 0);
+        const std::uint32_t empty[4] = {0, 1, 1, 0};
+        ctx->UpdateSubresource(to.size.Get(), 0, nullptr, empty, 0, 0);
+        ID3D11UnorderedAccessView* out[2] = {to.list_uav.Get(), to.size_uav.Get()};
+        ctx->CSSetUnorderedAccessViews(2, 2, out, nullptr);
+        ID3D11ShaderResourceView* in[2] = {from ? from->list_srv.Get() : nullptr, from ? from->size_srv.Get() : nullptr};
+        ctx->CSSetShaderResources(kRayListSrv, 2, in);
+        ctx->CSSetShader(cs, nullptr, 0);
+        if (from) ctx->DispatchIndirect(from->size.Get(), 0);
+        else ctx->Dispatch((round.tile[2] + 7) / 8, (round.tile[3] + 7) / 8, 2);
+    };
+    // 1 度の Dispatch は 65535 組まで
+    UINT n = static_cast<UINT>(ray_->tiles);
+    while (static_cast<std::uint64_t>(width_ / n + 1) * (height_ / n + 1) * 2 > 65535ull * kRayGroup) ++n;
+    for (UINT i = 0; i < n * n; ++i) {
+        const UINT x0 = width_ * (i % n) / n, x1 = width_ * (i % n + 1) / n, y0 = height_ * (i / n) / n, y1 = height_ * (i / n + 1) / n;
+        if (x0 == x1 || y0 == y1) continue;
+        round.tile[0] = x0;
+        round.tile[1] = y0;
+        round.tile[2] = x1 - x0;
+        round.tile[3] = y1 - y0;
+        run(ray_list_cs_.Get(), nullptr, q.queue[0]);
+        for (std::size_t k = 0; k < std::size(kRayRounds); ++k) {
+            round.begin = k == 0 ? 1u : 0u;
+            round.steps = kRayRounds[k];
+            run(ray_trace_cs_.Get(), &q.queue[k % 2], q.queue[(k + 1) % 2]);
+        }
+        if (n > 1) ctx->Flush();
+    }
+    ID3D11UnorderedAccessView* no_uav[kRayUavs] = {};
+    ctx->CSSetUnorderedAccessViews(0, kRayUavs, no_uav, nullptr);
+    ID3D11ShaderResourceView* none[kRayListSrv + 2] = {};
+    ctx->CSSetShaderResources(0, static_cast<UINT>(std::size(none)), none);
+    ctx->CSSetShader(nullptr, nullptr, 0);
+
+    // 2 本の光と、見えている面の光を足す
     begin_glow_passes(ctx);
     ID3D11RenderTargetView* rtv = resolved_rtv_.Get();
     ctx->OMSetRenderTargets(1, &rtv, nullptr);
     ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
-    ctx->PSSetShader(ray_trace_ps_.Get(), nullptr, 0);
-    ID3D11Buffer* cb = scene_cb_.Get();
-    ctx->PSSetConstantBuffers(0, 1, &cb);
-    ID3D11SamplerState* sampler = env_sampler_.Get();
-    ctx->PSSetSamplers(0, 1, &sampler);
-    ID3D11ShaderResourceView* mirror = env_mirror_srv_.Get();
-    ctx->PSSetShaderResources(3, 1, &mirror);
-    ID3D11ShaderResourceView* seen[kRayTargets];
-    for (std::size_t i = 0; i < kRayTargets; ++i) seen[i] = ray_targets_[i].srv.Get();
-    ctx->PSSetShaderResources(kTexSrvFirst, static_cast<UINT>(kRayTargets), seen);
-    ID3D11ShaderResourceView* profiles = params.light_profiles.empty() ? nullptr : profile_srv_.Get();
-    ctx->PSSetShaderResources(kProfileSrv, 1, &profiles);
-    ray_scene_.bind(ctx);
-    const auto n = static_cast<UINT>(ray_->tiles);
-    for (UINT i = 0; i < n * n; ++i) {
-        const UINT x0 = width_ * (i % n) / n, x1 = width_ * (i % n + 1) / n, y0 = height_ * (i / n) / n, y1 = height_ * (i / n + 1) / n;
-        if (x0 == x1 || y0 == y1) continue;
-        const D3D11_VIEWPORT vp{static_cast<float>(x0), static_cast<float>(y0), static_cast<float>(x1 - x0), static_cast<float>(y1 - y0), 0.0f, 1.0f};
-        ctx->RSSetViewports(1, &vp);
-        ctx->Draw(3, 0);
-        if (n > 1) ctx->Flush();
-    }
     const D3D11_VIEWPORT whole{0.0f, 0.0f, static_cast<float>(width_), static_cast<float>(height_), 0.0f, 1.0f};
     ctx->RSSetViewports(1, &whole);
-    ID3D11ShaderResourceView* none[1 + kRayTargets] = {};
-    ctx->PSSetShaderResources(3, static_cast<UINT>(std::size(none)), none);
-    ctx->PSSetShaderResources(kProfileSrv, 1, none);
-    RayScene::unbind(ctx);
+    ctx->PSSetConstantBuffers(0, 1, &cbs[0]);
+    ID3D11ShaderResourceView* light[2] = {q.light[0].srv.Get(), q.light[1].srv.Get()};
+    ctx->PSSetShaderResources(kRayLightSrv, 2, light);
+    ctx->PSSetShaderResources(kTexSrvFirst, 1, seen);
+    ctx->PSSetShader(ray_mix_ps_.Get(), nullptr, 0);
+    ctx->Draw(3, 0);
+    ctx->PSSetShaderResources(kRayLightSrv, 2, none);
+    ctx->PSSetShaderResources(kTexSrvFirst, 1, none);
 }
 
 bool Renderer::put_ray_constants(ID3D11DeviceContext* ctx, const FrameParams& params, const RayPass& ray) {
@@ -4016,6 +4334,9 @@ bool Renderer::render(ID3D11Texture2D* target, const std::vector<DrawItem>& item
         ray_idle_ = 0;
     } else if ((ray_targets_[0].tex || crystal_light_.tex) && ++ray_idle_ > kRayKeepRenders) {
         ray_targets_ = {};
+        ray_queues_ = RayQueues{};
+        ray_first_ = BloomLevel{};
+        ray_stop_ = {};
         ray_scene_ = RayScene{};
         release_crystal();
     }
@@ -4094,7 +4415,15 @@ bool Renderer::render(ID3D11Texture2D* target, const std::vector<DrawItem>& item
         if (hr == S_OK && !disjoint.Disjoint && disjoint.Frequency > 0 &&
             ctx->GetData(q_begin_.Get(), &t0, sizeof(t0), 0) == S_OK &&
             ctx->GetData(q_end_.Get(), &t1, sizeof(t1), 0) == S_OK && t1 >= t0) {
-            report.gpu_ms = static_cast<double>(t1 - t0) * 1000.0 / static_cast<double>(disjoint.Frequency);
+            const double to_ms = 1000.0 / static_cast<double>(disjoint.Frequency);
+            report.gpu_ms = static_cast<double>(t1 - t0) * to_ms;
+            UINT64 at[3] = {};
+            bool timed = report.ray_passes > 1;
+            for (std::size_t i = 0; timed && i < ray_times_.size(); ++i) timed = ctx->GetData(ray_times_[i].Get(), &at[i], sizeof(at[i]), 0) == S_OK;
+            if (timed && at[1] >= at[0] && at[2] >= at[1]) {
+                report.ray_surface_ms = static_cast<double>(at[1] - at[0]) * to_ms;
+                report.ray_trace_ms = static_cast<double>(at[2] - at[1]) * to_ms;
+            }
         }
         report.wait_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_submitted).count();
     }
