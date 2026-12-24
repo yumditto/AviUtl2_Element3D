@@ -133,7 +133,7 @@ void photon_travel(PhotonBeam& b, float t, Vec3 face_n) {
 std::array<Vec3, 3> photon_bend(const PhotonBeam& b, const RayInstance& instance, const RayTriangle& triangle, const RayCorners& corners, float u, float v,
                                 float side) {
     std::array<Vec3, 3> out{};
-    const auto row = [&](int r) { return Vec3{instance.to_object[r][0], instance.to_object[r][1], instance.to_object[r][2]}; };
+    const auto row = [&](std::size_t r) { return Vec3{instance.to_object[r][0], instance.to_object[r][1], instance.to_object[r][2]}; };
     const Vec3 rx = row(0), ry = row(1), rz = row(2);
     const Vec3 a = unpack_direction(corners.normal[0]), n1 = unpack_direction(corners.normal[1]) - a, n2 = unpack_direction(corners.normal[2]) - a;
     const auto to_world = [&](Vec3 n) { return rx * n.x + ry * n.y + rz * n.z; };
