@@ -57,6 +57,7 @@
 #include "scene3d/material_preview.hpp"
 #include "scene3d/object_edit.hpp"
 #include "text3d/builtin_image.hpp"
+#include "text3d/ray_sampling.hpp"
 #include "text3d/surface_shader.hpp"
 #include "text3d/tessellate.hpp"
 #include "scene3d/scene_io.hpp"
@@ -1373,6 +1374,7 @@ void render_view(bool moving) {
     in.owner = &g;
     in.quality = g.shown.render.preview;
     in.quality.ssaa = 1;  // エディタは表示の大きさで描くので、高品質の縮小はしない
+    in.quality.ray_passes = 0;  // レイトレーシングは出力だけ (M2-34)
     // 何十回も描く被写界深度の「高品質」は、止まってから描く。動かしている間は「標準」
     g.view_light = moving && in.quality.dof == DofQuality::High;
     if (g.view_light) in.quality.dof = DofQuality::Standard;
@@ -4204,31 +4206,54 @@ void draw_settings_inspector() {
     static const char* const kMsaaNames[] = {"なし", "2倍", "4倍", "8倍"};
     static const int kMsaaValues[] = {1, 2, 4, 8};
     static const char* const kSsaaNames[] = {"なし", "2×2", "3×3"};
-    const auto quality = [](RenderQuality& q) {
+    // rays: レイトレーシングを選べるか (出力だけ。M2-34)
+    const auto quality = [](RenderQuality& q, bool rays) {
+        if (rays) {
+            static const char* const kRayNames[] = {"なし", "16回", "32回", "64回", "128回", "256回"};  // なし + kRayPassCounts の順
+            constexpr auto& kPasses = text3d::kRayPassCounts;
+            static_assert(std::size(kRayNames) == kPasses.size() + 1);
+            const auto passes_of = [](int i) { return i == 0 ? 0 : text3d::kRayPassCounts[static_cast<std::size_t>(i - 1)]; };
+            int at = 0;
+            while (at < static_cast<int>(kPasses.size()) && passes_of(at) < q.ray_passes) ++at;
+            ui::prop_row("レイトレーシング",
+                         "光線を追って描きます (試作)。物どうしの映り込み、ガラスの屈折、光の回り込みが本物に近くなります。\n"
+                         "回数が多いほど粒が消え、その分だけ重くなります");
+            const ui::Edit r = ui::combo("##ray_passes", &at, kRayNames, static_cast<int>(std::size(kRayNames)));
+            if (r.changed) {
+                q.ray_passes = passes_of(at);
+                if (at > 0) text3d::win::warm_up_ray_shaders();  // 初めて描くときに待たないように
+            }
+            track(r);
+        }
+        // レイトレーシングは縁・影・ぼけも光線で描くので、下の設定は使わない
+        const bool raster = !rays || q.ray_passes <= 0;
+        const char* const kRasterOnly = "レイトレーシングが「なし」のときに使います";
+        ui::begin_disabled(!raster);
         int idx = 0;
         for (int i = 0; i < 4; ++i) {
             if (kMsaaValues[i] == q.msaa) idx = i;
         }
-        ui::prop_row("アンチエイリアス", "縁のギザギザを減らします。倍率を上げると重くなります");
+        ui::prop_row("アンチエイリアス", unless(raster, kRasterOnly, "縁のギザギザを減らします。倍率を上げると重くなります"));
         const ui::Edit a = ui::combo("##msaa", &idx, kMsaaNames, 4);
         if (a.changed) q.msaa = kMsaaValues[idx];
         track(a);
         int ss = std::clamp(q.ssaa, 1, 3) - 1;
-        ui::prop_row("高品質の縮小", "大きく描いてから縮小して、細かい所をきれいにします。とても重くなります");
+        ui::prop_row("高品質の縮小", unless(raster, kRasterOnly, "大きく描いてから縮小して、細かい所をきれいにします。とても重くなります"));
         const ui::Edit b = ui::combo("##ssaa", &ss, kSsaaNames, 3);
         if (b.changed) q.ssaa = ss + 1;
         track(b);
         static const char* const kShadowNames[] = {"1024", "2048", "4096"};
         int sm = q.shadow_map <= 1024 ? 0 : (q.shadow_map <= 2048 ? 1 : 2);
-        ui::prop_row("影の解像度", "ライトの影の細かさ (px)。上げると縁がきれいになり、GPU のメモリを多く使います");
+        ui::prop_row("影の解像度", unless(raster, kRasterOnly, "ライトの影の細かさ (px)。上げると縁がきれいになり、GPU のメモリを多く使います"));
         const ui::Edit c = ui::combo("##shadow_map", &sm, kShadowNames, 3);
         if (c.changed) q.shadow_map = 1024 << sm;
         track(c);
         static const char* const kDofNames[] = {"軽い", "標準", "高品質"};  // DofQuality の順
         combo_enum("被写界深度",
+                   unless(raster, kRasterOnly,
                    "ぼけの描き方。「軽い」は約半分の重さで、大きくぼけた光に輪の模様が少し出ます。\n"
                    "「高品質」はレンズの位置をずらして何十回も描いて平均します。手前のぼけの裏や、重なった物の縁が正しくなります。\n"
-                   "描く回数だけ重くなるので、出力向きです。エディタで動かしている間は「標準」で描きます (縁もなめらかになるので、アンチエイリアスと高品質の縮小は使いません)",
+                   "描く回数だけ重くなるので、出力向きです。エディタで動かしている間は「標準」で描きます (縁もなめらかになるので、アンチエイリアスと高品質の縮小は使いません)"),
                    &q.dof, kDofNames, kDofQualityCount);
         if (q.dof == DofQuality::High) {
             static const char* const kViewNames[] = {"19回", "37回", "61回", "91回"};  // kDofLensViewCounts の順
@@ -4241,15 +4266,16 @@ void draw_settings_inspector() {
             if (d.changed) q.dof_views = kViews[static_cast<std::size_t>(at)];
             track(d);
         }
+        ui::end_disabled();
     };
     if (ui::section("プレビューの品質", false)) {
         ImGui::PushID("preview");
-        quality(g.eval.render.preview);
+        quality(g.eval.render.preview, false);
         ImGui::PopID();
     }
     if (ui::section("出力の品質", false)) {
         ImGui::PushID("final");
-        quality(g.eval.render.final);
+        quality(g.eval.render.final, true);
         ImGui::PopID();
     }
 }

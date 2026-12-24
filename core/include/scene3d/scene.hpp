@@ -660,6 +660,9 @@ struct RenderQuality {
     int shadow_map = 2048;
     DofQuality dof = DofQuality::Standard;
     int dof_views = 37;  // High のときの描く回数 (text3d::kDofLensViewCounts のどれか)
+    // レイトレーシング (M2-34。試作): 光線で描いて平均する回数 (text3d::kRayPassCounts のどれか)。0 なら使わない。
+    // エディタでは出力用だけに出す
+    int ray_passes = 0;
 };
 struct RenderSettings {
     RenderQuality preview{4, 1, 2048};

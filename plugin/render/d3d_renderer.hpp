@@ -41,6 +41,7 @@
 #include "text3d/depth_of_field.hpp"
 #include "text3d/text_animator.hpp"
 #include "text3d/texture_map.hpp"
+#include "ray_scene.hpp"
 #include "texture_cache.hpp"
 
 namespace text3d::win {
@@ -101,6 +102,8 @@ void warm_up_shaders();
 // シェーダーの種類 (M2-26。トゥーンなど) も描く版のコンパイルを裏のスレッドで始める (プロセスで 1 回)。
 // 標準だけのプロジェクトで無駄に作らないよう、エディタを開いたときに呼ぶ (呼ばなくても、使うときに作る)
 void warm_up_style_shaders();
+// レイトレーシング (M2-34) のシェーダのコンパイルを裏のスレッドで始める (プロセスで 1 回。数秒かかるので、使うシーンを開いたときに呼ぶ)
+void warm_up_ray_shaders();
 
 // 半透明の文字 1 つ分の頂点の範囲。描くときに奥から順に並べ、文字ごとに「深度だけ → 色」の 2 回描く
 struct TranslucentRange {
@@ -175,6 +178,8 @@ struct DrawItem {
     // くり抜き・合体のグループの変形 (M2-17): 形の座標でなく、deform_to で移した座標で変形し、deform_from で戻す
     bool deform_in_group = false;
     Mat4 deform_to, deform_from;
+    // 同じ変形を CPU で頂点に掛けるもの (位置と法線を書き換える)。レイトレーシングで描き、変形があるときに入れる (M2-34)
+    std::function<void(Vec3&, Vec3&)> deform_vertex;
     ProjectionFrame projection;  // 平面・三面投影の範囲 (M1-4。形の座標)
     Bounds bounds;  // 動かした・変形した後の外接直方体 (ワールド)。後ろの物の屈折で写しを取り直すか決める (M1-6)
 };
@@ -291,6 +296,9 @@ struct FrameParams {
     // 高品質 (M2-25d): レンズの位置をずらして何回描くか (core の dof_lens_views)。1 以下なら 1 回だけ描いて深度からぼかす。
     // 2 以上のときは絵ごとに縁もずらすので、msaa・ssaa は 1 でよい
     int dof_views = 0;
+    // レイトレーシング (M2-34。docs/m2-raytracing.md): 光線で描いて平均する回数。0 なら今までの描き方。質感 (view_mode 0) のときだけ。
+    // 描くたびに縁もずらすので ssaa は 1 にすること。被写界深度があれば、dof_views の代わりにこの回数でレンズの位置をずらす
+    int ray_passes = 0;
     // 側面の溝 (core/include/text3d/side_groove.hpp)。[縁の番号 (0 = 文字, 1〜4 = 縁取り。5 本目からは 4 と同じ)]。
     // count 0 ならなし。底まで切った溝 (cut) の底は groove_inlays の質感。side_z は TextMesh::side_z (縁ごとの側面の奥行きの範囲)
     std::array<SideGrooveParams, kEffectBorderLayers + 1> side_grooves{};
@@ -327,6 +335,12 @@ struct RenderReport {
     std::size_t shadow_triangles = 0; // 影のスライスに描いた三角形の数
     int scene_copies = 0;             // 後ろの物の屈折のために絵の写しを取った回数 (M1-6)
     int dof_views = 0;                // 被写界深度の高品質で描いた回数 (使わなければ 0。M2-25d)
+    // レイトレーシング (M2-34)
+    int ray_passes = 0;               // 描いて平均した回数 (使わなければ 0)
+    int ray_tiles = 0;                // 1 回を何枚に分けて GPU へ渡したか
+    double ray_pass_ms = -1.0;        // 最初の 1 回にかかった時間 (GPU の完了まで)
+    RayScene::Stats ray_scene;        // 光線で調べる形
+    std::wstring ray_error;           // 使えずに今までの描き方で描いた理由
     // 質感の画像 (M1-5)
     int textures = 0;                 // 使った画像の数 (スロットの数)
     TextureStats texture_stats;       // 今回読んだ・送った数と時間
@@ -543,6 +557,21 @@ private:
     void draw_lens_views(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items, const FrameParams& params,
                          const std::vector<MeshBuffer*>& buffers, const std::vector<ItemPlan>& plans, bool shadows, bool refraction,
                          RenderReport& report);
+    // レイトレーシング (M2-34): 今描いている 1 回
+    struct RayPass {
+        int index = 0;
+        int passes = 1;
+        int tiles = 1;            // 光を集める所を、縦横それぞれ何枚に分けて GPU へ渡すか
+        int band = 0, bands = 1;  // 見える面を描く所を、横長の帯に分けたときの今の帯と数
+    };
+    bool ensure_ray_shaders(std::wstring& error);
+    bool ensure_ray_targets(std::wstring& error);
+    // 光線で調べる形と質感を用意する
+    bool prepare_rays(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items, const FrameParams& params,
+                      const std::vector<MeshBuffer*>& buffers, RenderReport& report);
+    bool put_ray_constants(ID3D11DeviceContext* ctx, const FrameParams& params, const RayPass& ray);
+    void trace_rays(ID3D11DeviceContext* ctx, const FrameParams& params);
+    void wait_for_gpu(ID3D11DeviceContext* ctx, ID3D11Query* query) const;
     // 物が通る奥行きの区切り (最初の番号, 数)
     static std::pair<UINT, UINT> lens_slabs_of(const LensDraw& lens, const FrameParams& params, const DrawItem& item);
     // 物を描き、MSAA を解決し、すき間の陰りと被写界深度を掛ける (結果は resolved_)
@@ -640,6 +669,17 @@ private:
     Microsoft::WRL::ComPtr<ID3D11BlendState> blend_weighted_;  // 今の絵 + 出力 × 重み (blend factor)
     BloomLevel lens_sum_;               // 重みを掛けて足した絵 (元の大きさ)
     const LensDraw* lens_ = nullptr;    // 今描いている絵 (draw_items の間だけ)
+    // レイトレーシング (M2-34)。使うときだけ作る
+    static constexpr std::size_t kRayTargets = 8;  // raytrace.hlsl の RayTargets
+    static constexpr std::size_t kRayQueue = 8;    // GPU へ先に積んでおく回数の上限
+    RayPass* ray_ = nullptr;            // 今描いている回 (draw_lens_views の間だけ)
+    RayScene ray_scene_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> ray_surface_ps_, ray_trace_ps_;
+    Microsoft::WRL::ComPtr<ID3D11RasterizerState> rs_ray_cull_, rs_ray_nocull_;  // 帯に分けて描く (シザー)
+    Microsoft::WRL::ComPtr<ID3D11Buffer> rays_cb_;
+    std::array<Microsoft::WRL::ComPtr<ID3D11Query>, kRayQueue> ray_done_;
+    std::array<BloomLevel, kRayTargets> ray_targets_;  // 最初に見える面
+    int ray_tiles_ = 8;                 // RayPass::tiles。前のフレームの 1 回の重さから決める (初めは一番細かく)
     UINT instances_ = 1;                // 物を描く回数 (奥行きの区切りの数)
     Microsoft::WRL::ComPtr<ID3D11BlendState> blend_multiply_;  // AO を色に掛ける
     Microsoft::WRL::ComPtr<ID3D11BlendState> blend_under_;     // 今ある絵の下に敷く (環境を背景に。M2-20)
@@ -711,6 +751,7 @@ private:
         std::uint32_t bits = 0;  // 読めたスロット
         HeightRange height;      // 高さの画像の値の範囲と大きさ (M1-11)
         UINT height_w = 0, height_h = 0;
+        Texels average{};        // 画像全体の平均 (光線の先の面に使う。M2-34)
     };
     std::shared_ptr<TextureCache> texture_cache_;
     std::unordered_map<std::uint32_t, BoundTextures> texture_sets_;  // 組の番号 → 今のフレームの画像

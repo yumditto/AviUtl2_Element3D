@@ -811,6 +811,7 @@ RenderQuality read_quality(const json::Value& v, const std::string& path, std::v
     r.read("shadow_map", q.shadow_map);
     r.read_enum("dof", kDofQualityNames, q.dof);
     r.read("dof_views", q.dof_views);
+    r.read("ray_passes", q.ray_passes);
     return q;
 }
 
@@ -1704,6 +1705,7 @@ json::Value scene_to_json(const Scene& s) {
             v.set("shadow_map", q.shadow_map);
             if (q.dof != DofQuality::Standard) v.set("dof", name_of(kDofQualityNames, q.dof));
             if (q.dof_views != RenderQuality{}.dof_views) v.set("dof_views", q.dof_views);
+            if (q.ray_passes != 0) v.set("ray_passes", q.ray_passes);
             return v;
         };
         json::Value r;

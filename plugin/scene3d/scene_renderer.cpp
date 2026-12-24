@@ -13,6 +13,7 @@
 #include "scene3d/relief.hpp"
 #include "scene3d/shadow.hpp"
 #include "scene3d/text_look.hpp"
+#include "text3d/ray_sampling.hpp"
 #include "text3d/supersample.hpp"
 
 namespace scene3d::plugin {
@@ -152,8 +153,10 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     if (input.uv_checker) dof.blur = 0.0f;
     // 高品質 (M2-25d): レンズの位置と一緒に縁もずらして何十回も描くので、アンチエイリアスと高品質の縮小は要らない
     const bool lens = input.quality.dof == DofQuality::High && text3d::dof_max_radius(dof) >= 1.0f;
+    // レイトレーシング (M2-34) も同じように、縁をずらして何十回も描く
+    const int rays = input.uv_checker ? 0 : std::clamp(input.quality.ray_passes, 0, text3d::kMaxRayPasses);
     // 高品質の縮小: 内部は縦横 k 倍で描く (大きすぎるときは core が k を下げる)
-    const int ssaa = lens ? 1 : text3d::supersample_scale(input.quality.ssaa, out_w, out_h, text3d::win::kMaxTextureSize);
+    const int ssaa = lens || rays > 0 ? 1 : text3d::supersample_scale(input.quality.ssaa, out_w, out_h, text3d::win::kMaxTextureSize);
     const FrameCamera cam = make_frame_camera(view, static_cast<float>(out_w * ssaa),
                                               static_cast<float>(out_h * ssaa), scene_h,
                                               view_scale * static_cast<float>(ssaa));
@@ -262,6 +265,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     }
     p.msaa = lens ? 1 : input.quality.msaa;
     p.ssaa = ssaa;
+    p.ray_passes = rays;
     p.guard = input.guard;
     p.measure_gpu = input.measure_gpu;
 
@@ -348,6 +352,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
             item.deform_in_group = deform.in_group;  // くり抜き・合体のグループの変形 (M2-17)
             item.deform_to = deform.to;
             item.deform_from = deform.from;
+            if (rays > 0) item.deform_vertex = [deform](text3d::Vec3& at, text3d::Vec3& n) { deform.vertex(at, n); };
             for (int k = 0; k < item.deform_count; ++k) {
                 const DeformOp& op = deform.ops[static_cast<std::size_t>(k)];
                 text3d::win::MeshDeform& d = item.deforms[static_cast<std::size_t>(k)];

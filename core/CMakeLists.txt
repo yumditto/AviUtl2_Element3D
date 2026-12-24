@@ -7,6 +7,7 @@ add_library(text3d_core STATIC
   src/bloom.cpp
   src/border.cpp
   src/builtin_image.cpp
+  src/bvh.cpp
   src/camera.cpp
   src/environment.cpp
   src/extrude.cpp
@@ -24,6 +25,7 @@ add_library(text3d_core STATIC
   src/surface_shader.cpp
   src/noise.cpp
   src/preset_file.cpp
+  src/ray_sampling.cpp
   src/refraction.cpp
   src/rich_text.cpp
   src/shine.cpp

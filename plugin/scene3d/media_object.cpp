@@ -542,6 +542,7 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         in.scene = &scene;
         in.owner = inst;
         in.quality = use_final_quality() ? scene.render.final : scene.render.preview;
+        if (scene.render.final.ray_passes > 0) text3d::win::warm_up_ray_shaders();  // 出力の初めで待たないように (M2-34)
         // くり抜き・合体 (S6-6) の中の形は、組み合わせた後の残った面
         const SceneIds scene_ids(scene);
         in.shape_of = [&](const Object& o) {
@@ -582,6 +583,9 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         if (!report.texture_errors.empty()) {
             log_once(inst, L"[scene3d] 質感の画像を読めません (その画像なしで描きます): " + report.texture_error_text(scene), true);
         }
+        if (!report.render.ray_error.empty()) {
+            log_once(inst, L"[scene3d] レイトレーシングで描けません (今までの描き方で描きます): " + report.render.ray_error, true);
+        }
         if (!ok) {
             log_once(inst, L"[scene3d] 描画に失敗: " + report.render.error, true);
         } else if (log_item.value) {
@@ -591,6 +595,13 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
                                        report.objects, report.render.triangles, report.render.msaa_used);
             if (report.render.ssaa_used > 1) line += format(L" ssaa=%dx%d", report.render.ssaa_used, report.render.ssaa_used);
             if (report.render.dof_views > 0) line += format(L" 被写界深度=%d回", report.render.dof_views);
+            if (report.render.ray_passes > 0) {
+                const auto& rays = report.render.ray_scene;
+                line += format(L" レイトレーシング=%d回 (最初の1回 %.1fms、%d枚に分割、%zu三角形 %.1fMB", report.render.ray_passes,
+                               report.render.ray_pass_ms, report.render.ray_tiles, rays.triangles, static_cast<double>(rays.bytes) / 1048576.0);
+                if (rays.built > 0) line += format(L"、木%d個 %.1fms", rays.built, rays.build_ms);
+                line += L")";
+            }
             if (built > 0) line += format(L" 形の作り直し=%d (%.1fms)", built, build_ms);
             if (report.meshes_converted > 0) line += format(L" 頂点=%d (%.1fms)", report.meshes_converted, report.convert_ms);
             if (report.anims_built > 0) line += format(L" 文字アニメ=%.1fms", report.anim_ms);
