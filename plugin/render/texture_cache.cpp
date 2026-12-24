@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <future>
 #include <list>
@@ -214,6 +215,22 @@ void make_thumb(ID3D11Device* device, const DecodedTexture& d, bool color, Textu
     if (SUCCEEDED(device->CreateTexture2D(&td, &init, &tex))) device->CreateShaderResourceView(tex.Get(), nullptr, &out.thumb);
 }
 
+// 画像全体の平均 (一番小さい段 = 1×1 の画素。色はリニアに直す)
+Texel average_of(const DecodedTexture& d, bool color) {
+    const std::vector<std::uint8_t>& px = d.levels.back().bytes;
+    if (d.kind == PixelKind::Rgb9e5) return {};
+    const auto value = [&](std::size_t i) {
+        if (d.kind == PixelKind::Unorm8) {
+            const float v = static_cast<float>(px[i]) / 255.0f;
+            return color && i != 3 ? srgb_to_linear(v) : v;
+        }
+        std::uint16_t raw = 0;
+        std::memcpy(&raw, px.data() + i * 2, 2);
+        return d.kind == PixelKind::Half ? half_to_float(raw) : static_cast<float>(raw) / 65535.0f;
+    };
+    return {value(0), value(1), value(2), value(3)};
+}
+
 bool upload(ID3D11Device* device, const DecodedTexture& d, bool color, TextureResult& out) {
     std::vector<D3D11_SUBRESOURCE_DATA> init(d.levels.size());
     const UINT pixel = d.kind == PixelKind::Unorm8 || d.kind == PixelKind::Rgb9e5 ? 4u : 8u;
@@ -245,6 +262,7 @@ bool upload(ID3D11Device* device, const DecodedTexture& d, bool color, TextureRe
     out.width = td.Width;
     out.height = td.Height;
     out.ranges = d.ranges;
+    out.average = average_of(d, color);
     make_thumb(device, d, color, out);
     return true;
 }

@@ -147,6 +147,9 @@ inline constexpr int kDofViewRings = 6;   // 小さなぼけの輪の数の上�
 // 絞りの形 shape を約 count 個 (1 + 3 m (m + 1) 個のうち count を超えない最大) に等しい面積で分ける。
 // 外側から並べ、最後が真ん中 (ずれが無いので、深度はふつうに描いたときと同じになる)
 std::vector<DofLensView> dof_lens_views(const DofShape& shape, int count);
+// レイトレーシング (M2-34) で passes 回描くときの、レンズの区切りの数。同じ区切りを passes ÷ 区切りの数 (切り捨て) 回ずつ描く。
+// 回数の 85% 以上を使える分け方のうち、一番細かいもの (16 回なら 7 × 2、64 回なら 61 × 1)
+int dof_ray_lens_count(int passes);
 // 区切りの中の小さなぼけの設定
 DofParams dof_view_params(const DofParams& p, const DofLensView& view);
 

@@ -350,6 +350,19 @@ Vec3 DrawDeform::point(Vec3 p) const {
     return transformed(from, deform_point(ops, transformed(to, p)));
 }
 
+void DrawDeform::vertex(Vec3& p, Vec3& n) const {
+    if (ops.empty()) return;
+    // 行列 a で移した点の法線は、a の逆行列 (b) を転置したもので移る
+    const auto turned = [](const text3d::Mat4& b, Vec3 v) {
+        return text3d::normalize(Vec3{b.m[0][0] * v.x + b.m[1][0] * v.y + b.m[2][0] * v.z, b.m[0][1] * v.x + b.m[1][1] * v.y + b.m[2][1] * v.z,
+                                      b.m[0][2] * v.x + b.m[1][2] * v.y + b.m[2][2] * v.z});
+    };
+    const Vec3 at = in_group ? transformed(to, p) : p;
+    n = deform_normal(ops, at, in_group ? turned(from, n) : text3d::normalize(n), eps);
+    if (in_group) n = turned(to, n);
+    p = point(p);
+}
+
 void DrawDeform::move(text3d::TriangleList& list) const {
     if (ops.empty()) return;
     each_block(list.size(), [&](std::size_t i) { list[i].pos = point(list[i].pos); });

@@ -106,6 +106,7 @@ struct DrawDeform {
     text3d::Mat4 to, from;  // in_group のとき: 形の座標 → グループの座標、その逆
     bool empty() const { return ops.empty(); }
     text3d::Vec3 point(text3d::Vec3 p) const;  // 変形した点 (形の座標 → 形の座標)
+    void vertex(text3d::Vec3& p, text3d::Vec3& n) const;  // 頂点の位置と法線を変形する (頂点シェーダ vsmain と同じ)
     void move(text3d::TriangleList& list) const;  // 頂点の位置を全部変形する (法線はそのまま。多いときは並べて計算する)
     // 変形した box (形の座標) を囲む外接直方体。掛ける座標で返すので、行列 box_matrix(形の行列) と組で使う
     // (形の座標へ戻すと回転の分だけ大きくなるため)

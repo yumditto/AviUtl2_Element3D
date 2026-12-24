@@ -110,6 +110,13 @@ jobs:
           & $fxc.FullName /nologo /O3 /D LENS=1 /E vsmain /T vs_5_0 /Fo "$env:RUNNER_TEMP\scene.vsmain.lens.cso" "plugin/render/shaders/scene.hlsl"
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Write-Host ("scene.vsmain (LENS): {0:N0} ms" -f $sw.Elapsed.TotalMilliseconds)
+          # レイトレーシング (M2-34)。使うときだけコンパイルする
+          foreach ($e in @("psrays", "pstrace")) {
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            & $fxc.FullName /nologo /O3 /D TEXTURES=1 /D STYLES=1 /D RAYS=1 /E $e /T ps_5_0 /Fo "$env:RUNNER_TEMP\scene.$e.cso" "plugin/render/shaders/scene.hlsl"
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            Write-Host ("scene.{0} (RAYS): {1:N0} ms" -f $e, $sw.Elapsed.TotalMilliseconds)
+          }
           # AO・被写界深度は深度が MSAA のときの版も
           foreach ($e in @("psao", "psaoblur")) {
             & $fxc.FullName /nologo /O3 /D AO_MSAA=1 /E $e /T ps_5_0 /Fo "$env:RUNNER_TEMP\ao.$e.msaa.cso" "plugin/render/shaders/ao.hlsl"

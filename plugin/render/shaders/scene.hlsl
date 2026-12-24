@@ -13,6 +13,8 @@
 // (見た目も速さも前と同じ。切り抜きの clip があると GPU が奥の画素を先に捨てられないので分ける)。
 // STYLES も定義すると、シェーダーの種類 (M2-26。トゥーンなど) も描く版になる。式は core の surface_shader.cpp を写したもの。
 // 標準だけの物は今までの版で描く (コンパイルの時間も描く速さも変えない)
+// RAYS も定義すると、レイトレーシング (M2-34) で最初に見える面を描く版になる: 周りから来る光は足さずに、返す割合だけを
+// 求める (光は raytrace.hlsl が光線で集める)。ライトの影も、影のスライスでなく光線で調べる
 struct Material {
     float3 base_color;  float metallic;
     float roughness;    float3 emission;  // 発光 (リニア HDR。core の PbrMaterial::emission)
@@ -160,6 +162,25 @@ Texture2D<float4> scene_copy : register(t2);  // ここまでに描いた絵の�
 
 #ifdef TEXTURES
 #include "texture_maps.hlsl"
+#endif
+
+#ifdef RAYS
+// 最初に見える面が、周りから来る光をどれだけ返すか (psmain が求め、raytrace.hlsl の psrays が絵に書く)
+struct RayLobes {
+    float3 reflected;  // 鏡の向きから来る光に掛ける色と、映り込む面の向き・粗さ
+    float3 reflect_n;
+    float reflect_rough;
+    float3 diffused;   // まわりじゅうから来る光に掛ける色と、その面の向き
+    float3 base_n;
+    float rough;
+    float through;     // 屈折して中へ入る割合
+    Material glass;    // 中へ入った先の質感
+};
+static RayLobes ray_lobes;
+static float3 ray_ng;   // 面の本当の向き (視点側)
+static uint ray_pixel;  // 画素ごとのくじの種
+float ray_light_visibility(Light l, float3 p);  // ライトの光が届くか (1 か 0)
+float ray_lottery(uint use);                    // くじ (0 以上 1 未満)。use: 使い道ごとの番号
 #endif
 
 struct VSIn {
@@ -959,7 +980,11 @@ float shadow_visibility(Light l, float3 P, float3 N, float noise) {
 // 影の暗さを掛けた、光が届く割合 (影を受けないものは 1)
 float light_shadow(Light l, float3 P, float3 N, float noise) {
     if ((item_flags & 1u) == 0u || l.shadow_first < 0) return 1.0;
+#ifdef RAYS
+    return lerp(1.0, ray_light_visibility(l, P), saturate(l.shadow_darkness));
+#else
     return lerp(1.0, shadow_visibility(l, P, N, noise), saturate(l.shadow_darkness));
+#endif
 }
 
 // GGX ハイライト (遮蔽項は 1/4 で近似)。L: 表面から光へ (長さ 1)
@@ -1428,7 +1453,13 @@ float4 psmain(VSOut i) : SV_Target {
     float env_rough = hair ? hairline_tap_roughness(a_along, a_across) : rough;
     float3 env_sum = float3(0, 0, 0), layer = float3(0, 0, 0);
     float env_weight = 1e-4;
+#ifdef RAYS
+    // 段に分ける種類・光を使わない種類は、周りの光を今までどおり環境から読む (光の強さを平均してから分けるため)
+    bool traced = !toon && st.type != SHADER_FLAT;
+    [loop] for (int tap = 0; tap < (traced ? 0 : 1); ++tap) {
+#else
     [loop] for (int tap = 0; tap < env_taps + (layered ? 1 : 0); ++tap) {
+#endif
         bool upper = tap >= env_taps;
         float3 h = upper ? layer_n : hair ? normalize(N + across * hairline_tap(tap, a_across)) : N;
         float3 dir = reflect(-V, h);
@@ -1443,6 +1474,11 @@ float4 psmain(VSOut i) : SV_Target {
     float3 color = env_sum * (env_reflection * streak / (hair ? env_weight : 1.0)) * brdf * comp;
     float3 layer_f0 = coat ? float3(COAT_F0, COAT_F0, COAT_F0) : st.color * st.params.z;
     layer *= env_reflection * occlusion * env_brdf_approx(layer_f0, layer_rough, max(dot(layer_n, V), 1e-4));
+#ifdef RAYS
+    float3 ray_layer = float3(0.0, 0.0, 0.0);  // 重ねる層が返す割合
+    if (layered) ray_layer = occlusion * env_brdf_approx(layer_f0, layer_rough, max(dot(layer_n, V), 1e-4));
+    if (traced && !velvet) ray_lobes.reflected = brdf * comp * (streak * occlusion);
+#endif
 #else
     float3 color = sample_env_footprint(R, ddx(R), ddy(R), rough) * env_reflection * brdf * comp;
 #endif
@@ -1512,7 +1548,12 @@ float4 psmain(VSOut i) : SV_Target {
     // 拡散 (非金属のみ)。周囲の光は一番ぼかしたレベルで近似する
     float3 diff = m.base_color * ((1.0 - metal) * (1.0 - saturate(m.transmission)));
 #if defined(STYLES)
+#ifdef RAYS
+    float3 around = float3(0.0, 0.0, 0.0);
+    if (!traced) around = sample_env_diffuse(N) + ambient;
+#else
     float3 around = sample_env_diffuse(N) + ambient;
+#endif
     if (scatter) around += sample_env_diffuse(-N) * max(st.color, 0.0) * (0.5 * st.params.z);  // 裏からの環境の光
     around *= occlusion;
     float3 lit = around + direct;
@@ -1532,6 +1573,10 @@ float4 psmain(VSOut i) : SV_Target {
         diff = float3(0, 0, 0);
     }
     color += diff * lit;
+#ifdef RAYS
+    if (traced) ray_lobes.diffused = diff * occlusion;
+    if (velvet) ray_lobes.diffused += st.color * (velvet_albedo(n_dot_v, st.params.y) * st.params.x * occlusion);
+#endif
 #elif defined(TEXTURES)
     color += diff * ((sample_env_diffuse(N) + ambient) * occlusion + direct);
 #else
@@ -1559,6 +1604,13 @@ float4 psmain(VSOut i) : SV_Target {
     float3 tdx = ddx(through), tdy = ddy(through);
     float3 scene_color;
     float4 tt = transmission_terms(m, N, V, behind.a, scene_color);
+#ifdef RAYS
+    if (traced) {
+        float in_side = saturate(m.transmission) * (1.0 - metal);
+        ray_lobes.through = in_side * (1.0 - (d0 + (1.0 - d0) * pow(1.0 - saturate(dot(N, V)), 5.0)));
+        tt = float4(0.0, 0.0, 0.0, 1.0);
+    }
+#endif
     if (max(tt.r, max(tt.g, tt.b)) > 0.0) {
         float ior = clamp(m.ior, 1.0, 4.0);
         float disp = clamp(m.dispersion, 0.0, 0.5);
@@ -1569,6 +1621,9 @@ float4 psmain(VSOut i) : SV_Target {
         color += seen * tt.rgb;
     }
     color *= groove_occ;  // 側面の溝の奥 (光だけ暗くする)
+#ifdef RAYS
+    float3 ray_keep = groove_occ.xxx;  // 下の面が返す光に、この後で掛かる割合
+#endif
 #ifdef STYLES
     if (coat) {
         // 膜が返した分だけ下を暗くし、膜の色を掛ける
@@ -1576,11 +1631,19 @@ float4 psmain(VSOut i) : SV_Target {
         float3 below = coat_tint(st, coat_v) * (1.0 - coat_reflectance(st, coat_v));
         color = color * below + layer * (saturate(st.params.x) * groove_occ);
         scene_color *= below;
+#ifdef RAYS
+        ray_keep *= below;
+        ray_layer *= saturate(st.params.x) * groove_occ;
+#endif
     }
     if (glitter) {
         color = lerp(color, layer * groove_occ, layer_cover);
         tt.a = lerp(tt.a, 1.0, layer_cover);
         scene_color *= 1.0 - layer_cover;
+#ifdef RAYS
+        ray_keep *= 1.0 - layer_cover;
+        ray_layer *= groove_occ * layer_cover;
+#endif
     }
     if (st.type == SHADER_FRESNEL) {
         // 輪郭の色を重ねる。輪郭は透けない (core の fresnel_rim・surface_coverage)
@@ -1588,6 +1651,9 @@ float4 psmain(VSOut i) : SV_Target {
         color = lerp(color, st.color, rim);
         tt.a = lerp(tt.a, 1.0, rim);
         scene_color *= 1.0 - rim;
+#ifdef RAYS
+        ray_keep *= 1.0 - rim;
+#endif
     }
 #endif
     // 発光 (core の edge_emission: 輪郭ほど強くする割合。0 ならどこも同じ)
@@ -1597,9 +1663,39 @@ float4 psmain(VSOut i) : SV_Target {
     // 乗算済み: 透けて見える分は色を足していないので、αだけ下げる。半透明の質感は不透明度を色とαに掛ける (M1-2)
     float shown = alpha * m.opacity;
     float4 result = float4(fit_light(color * exposure), tt.a);
+#ifdef RAYS
+    // 半透明は混ぜずに、不透明度のくじに当たった回だけ描く (何十回も平均すると同じ割合になる)。
+    // 文字の不透明度は文字ごとに同じくじ (文字全体を 1 枚の板のように薄くする)、質感の不透明度は表の面と裏の面で別のくじ
+    clip(alpha - ray_lottery(1000u + env_pad.x * 64u + i.letter * 4096u) - 1e-6);
+    clip(m.opacity - ray_lottery(2000u + env_pad.x * 64u + (dot(i.nrm, V) < 0.0 ? 32u : 0u) + (slot & 31u)) - 1e-6);
+    ray_lobes.reflected *= ray_keep;
+    ray_lobes.diffused *= ray_keep;
+    ray_lobes.through *= ray_keep.g;
+    ray_lobes.reflect_n = hair ? normalize(N + across * hairline_tap(int(ray_lottery(3u) * float(HAIRLINE_TAPS)), a_across)) : N;
+    ray_lobes.reflect_rough = env_rough;
+    ray_lobes.base_n = N;
+    ray_lobes.rough = rough;
+    ray_lobes.glass = m;
+    if (layered) {
+        // 下の面の映り込みと重ねる層は、返す割合に比例したくじで片方だけを追う
+        float under = max(ray_lobes.reflected.r, max(ray_lobes.reflected.g, ray_lobes.reflected.b));
+        float over = max(ray_layer.r, max(ray_layer.g, ray_layer.b));
+        bool upper = ray_lottery(4u) * (under + over) < over;
+        ray_lobes.reflected = upper ? ray_layer * ((under + over) / max(over, 1e-6)) : ray_lobes.reflected * ((under + over) / max(under, 1e-6));
+        if (upper) {
+            ray_lobes.reflect_n = layer_n;
+            ray_lobes.reflect_rough = layer_rough;
+        }
+    }
+    return result;
+#endif
     if (range_refract == 0u) return result * shown;
     // 写しを読む範囲は混ぜずに上書きする。厚みのある面の後ろの物は曲げて足したので、まっすぐの絵は薄くする分だけ残す
     float4 straight = scene_copy.Load(int3(i.pos.xy, 0));
     result.rgb += behind.rgb * scene_color;
     return result * shown + straight * (volume ? 1.0 - shown : 1.0 - result.a * shown);
 }
+
+#ifdef RAYS
+#include "raytrace.hlsl"
+#endif

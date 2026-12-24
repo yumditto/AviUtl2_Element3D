@@ -435,6 +435,49 @@ TEST_CASE("変形: ノイズ (M2-28) の式と法線") {
     CHECK(resolve_deforms(std::span(&d, 1), kBar).empty());
 }
 
+TEST_CASE("変形: 頂点を CPU で変形する (レイトレーシングの形。M2-34)") {
+    Deformer d = make_deformer(DeformType::Bend);
+    d.id = "d1";
+    d.amount = 90.0f;
+    DrawDeform one;
+    one.ops = resolve_deforms(std::span(&d, 1), kBar);
+    one.eps = deform_epsilon(one.ops, kBar);
+    const Vec3 p{40.0f, -20.0f, 5.0f}, n{0.0f, -1.0f, 0.0f};
+    Vec3 q = p, m = n;
+    one.vertex(q, m);
+    check_vec(q, one.point(p), 1e-4f);
+    check_vec(m, deform_normal(one.ops, p, n, one.eps), 1e-4f);
+    // グループの座標 (形の座標を回して、ずらして、2 倍した所) で掛けても、先にその座標へ移した形を変形したのと同じ
+    DrawDeform group = one;
+    group.in_group = true;
+    const float c = std::cos(0.7f), s = std::sin(0.7f);
+    text3d::Mat4 to, from;  // 初めは単位行列
+    to.m[0][0] = 2.0f * c;
+    to.m[0][1] = -2.0f * s;
+    to.m[1][0] = 2.0f * s;
+    to.m[1][1] = 2.0f * c;
+    to.m[2][2] = 2.0f;
+    to.m[0][3] = 7.0f;
+    from.m[0][0] = 0.5f * c;
+    from.m[0][1] = 0.5f * s;
+    from.m[1][0] = -0.5f * s;
+    from.m[1][1] = 0.5f * c;
+    from.m[2][2] = 0.5f;
+    from.m[0][3] = -3.5f * c;
+    from.m[1][3] = 3.5f * s;
+    group.to = to;
+    group.from = from;
+    const auto move = [](const text3d::Mat4& a, Vec3 v, float w) {
+        const text3d::Vec4 r = a * text3d::Vec4{v.x, v.y, v.z, w};
+        return Vec3{r.x, r.y, r.z};
+    };
+    q = move(from, p, 1.0f);
+    m = text3d::normalize(move(from, n, 0.0f));  // 回して同じだけ拡大する行列なので、法線も同じように移る
+    group.vertex(q, m);
+    check_vec(move(to, q, 1.0f), one.point(p), 1e-2f);
+    check_vec(text3d::normalize(move(to, m, 0.0f)), deform_normal(one.ops, p, n, one.eps), 1e-3f);
+}
+
 TEST_CASE("変形: ノイズのために長い辺を割る") {
     Deformer d = make_deformer(DeformType::Noise);
     d.wavelength = 100.0f;

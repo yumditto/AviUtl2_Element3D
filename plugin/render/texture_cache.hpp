@@ -25,6 +25,7 @@
 #include "image_file.hpp"
 #include "text3d/image_mips.hpp"
 #include "text3d/parallax.hpp"
+#include "text3d/texture_map.hpp"
 
 namespace text3d::win {
 
@@ -55,6 +56,7 @@ struct TextureResult {
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> thumb;
     UINT width = 0, height = 0;
     ChannelRanges ranges{};  // チャンネルごとの値の範囲 (データの画像だけ。高さの画像で使う。M1-11)
+    Texel average;           // 画像全体の平均 (色はリニア。M2-34)
 };
 struct TextureStats {
     int decoded = 0;       // 今回ファイルから読んだ数

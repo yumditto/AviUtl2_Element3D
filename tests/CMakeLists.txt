@@ -10,6 +10,7 @@ add_executable(text3d_core_tests
   test_bloom.cpp
   test_border.cpp
   test_builtin_image.cpp
+  test_bvh.cpp
   test_camera.cpp
   test_environment.cpp
   test_extrude.cpp
@@ -25,6 +26,7 @@ add_executable(text3d_core_tests
   test_pbr.cpp
   test_surface_shader.cpp
   test_noise.cpp
+  test_ray_sampling.cpp
   test_refraction.cpp
   test_shine.cpp
   test_supersample.cpp

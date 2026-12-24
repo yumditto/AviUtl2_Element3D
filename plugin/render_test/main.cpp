@@ -384,6 +384,21 @@ int run() {
                 std::snprintf(buf, sizeof(buf), "屈折の写し %d 回 ", report.render.scene_copies);
                 r.note += buf;
             }
+            // レイトレーシング (M2-34)。使えずに今までの描き方に戻ったら、基準画像と比べるまでもなく失敗
+            if (t.quality.ray_passes > 0) {
+                if (!report.render.ray_error.empty() || report.render.ray_passes == 0) {
+                    r.note += "レイトレーシングで描けません: " + narrow(report.render.ray_error) + " ";
+                    ok = false;
+                    break;
+                }
+                if (pass_no == 0) {
+                    const auto& rays = report.render.ray_scene;
+                    r.note += format("光線 %d 回、%zu 三角形 (木 %.0f ms、%.1f MB) ", report.render.ray_passes, rays.triangles, rays.build_ms,
+                                     static_cast<double>(rays.bytes) / 1048576.0);
+                } else {
+                    r.note += format("1 回 %.0f ms ", report.render.ray_pass_ms);
+                }
+            }
             std::string error;
             if (t.view_grid && !scene3d::render_test::overlay_view_grid(device.Get(), context.Get(), target.Get(), renderer,
                                                                         t.scene, error)) {
@@ -412,7 +427,8 @@ int run() {
         const bool textures = std::any_of(t.scene.materials.begin(), t.scene.materials.end(),
                                           [](const scene3d::Material& m) { return scene3d::has_textures(m); });
         const bool backdrop = t.scene.environment.background.show;
-        if (textures || backdrop || t.scene.environment.resolution != scene3d::Environment{}.resolution) {
+        const bool measured = t.quality.ray_passes == 0;  // レイトレーシングのシーンは長いので計らない
+        if (measured && (textures || backdrop || t.scene.environment.resolution != scene3d::Environment{}.resolution)) {
             scene3d::Scene plain = t.scene;
             if (backdrop) {
                 plain.environment.background.show = false;
