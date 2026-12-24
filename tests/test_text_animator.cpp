@@ -397,3 +397,37 @@ TEST_CASE("文字アニメ: 変形済みの並び (pose_text_mesh_layered) は a
     // 数が合わなければ元の形
     CHECK(pose_text_mesh_layered(mesh, {}, false).triangles.size() == concat_triangles(mesh).size());
 }
+
+TEST_CASE("文字アニメ: 頂点を共有する文字 (高さの画像で彫った形など) も同じ並びに広げて動かす") {
+    SquareGlyphs src;
+    TextMeshParams mp;
+    mp.extrude.depth = 10.0f;
+    const std::u32string text = U"ABC";
+    const TextMesh plain = build_text_mesh(text, src, mp);
+    // 同じ三角形を、頂点の番号で並べた形にする
+    TextMesh shared = plain;
+    for (ExtrudedGlyph& g : shared.glyphs) {
+        TriangleList all;
+        append_triangles(g, all);
+        g.indices.resize(all.size());
+        for (std::size_t i = 0; i < all.size(); ++i) g.indices[i] = static_cast<std::uint32_t>(all.size() - 1 - i);
+        std::reverse(all.begin(), all.end());
+        g.walls = std::move(all);
+        g.caps.clear();
+    }
+    TextAnimParams p;
+    p.unit = AnimUnit::Characters;
+    p.transform.position = {0, -100, 30};
+    p.transform.opacity = 0.0f;
+    const TriangleList a = animate_text_mesh(plain, text, p, 0.5f), b = animate_text_mesh(shared, text, p, 0.5f);
+    REQUIRE(a.size() == b.size());
+    std::size_t moved = 0;
+    for (std::size_t i = 0; i < a.size(); ++i) moved += length(a[i].pos - b[i].pos) > 1e-4f ? 1 : 0;
+    CHECK(moved == 0);
+    const AnimatedTextMesh c = animate_text_mesh_layered(plain, text, p, 0.5f), d = animate_text_mesh_layered(shared, text, p, 0.5f);
+    REQUIRE(c.triangles.size() == d.triangles.size());
+    CHECK(c.opaque_count == d.opaque_count);
+    moved = 0;
+    for (std::size_t i = 0; i < c.triangles.size(); ++i) moved += length(c.triangles[i].pos - d.triangles[i].pos) > 1e-4f ? 1 : 0;
+    CHECK(moved == 0);
+}
