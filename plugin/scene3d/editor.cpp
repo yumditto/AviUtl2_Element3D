@@ -3390,6 +3390,31 @@ void draw_camera_blur_section(Object& o) {
     ui::end_disabled();
 }
 
+// カメラのオブジェクト: ぼけの形 (広がった光の形と質感。M2-25c)
+void draw_camera_bokeh_section(Object& o) {
+    static const DofProps kDef;
+    static const char* const kShapes[] = {"円", "多角形"};  // ApertureShape の順
+    const std::string& id = o.id;
+    CameraProps& c = o.camera;
+    if (!c.dof) ui::note("被写界深度が無効なので使いません");
+    ui::begin_disabled(!c.dof);
+    combo_enum("絞り形状", "ぼけた光の形。強い光や金属の照り返しに、はっきり出ます", &c.aperture_shape, kShapes, kApertureShapeCount);
+    const bool polygon = c.aperture_shape == ApertureShape::Polygon;
+    const char* const kPolygonOnly = "絞り形状が「多角形」のときに使います";
+    ui::begin_disabled(!polygon);
+    int_num("羽根の枚数", unless(polygon, kPolygonOnly, "多角形の角の数"), &c.blades, 0.05f, kMinBlades, kMaxBlades, "枚", kDef.blades);
+    num_key("羽根の回転", unless(polygon, kPolygonOnly, "多角形の向き。0 で角の 1 つが真上"), &c.blade_rotation, {0.5f, 0.0f, 0.0f, "%.1f", "°"},
+            kDef.blade_rotation, id + ".blade_rotation");
+    num_key("羽根の丸み", unless(polygon, kPolygonOnly, "辺のふくらみ。100% で円になります"), &c.blade_round, {0.5f, 0.0f, 100.0f, "%.0f", "%"},
+            kDef.blade_round, id + ".blade_round");
+    ui::end_disabled();
+    num_key("縦横比", "幅 ÷ 高さ。1 より小さいと縦長 (映画のアナモルフィックレンズ)、大きいと横長", &c.bokeh_aspect, {0.005f, 0.1f, 10.0f, "%.2f", "倍"},
+            kDef.bokeh_aspect, id + ".bokeh_aspect");
+    num_key("縁の明るさ", "＋ で縁の光る輪、− で中心が明るくやわらかいぼけ", &c.bokeh_rim, {0.5f, -100.0f, 100.0f, "%.0f", "%"},
+            kDef.bokeh_rim, id + ".bokeh_rim");
+    ui::end_disabled();
+}
+
 // ライティング: 露出と、シーンのライトのまとめ (ライトそのものは一覧のオブジェクトで設定する。S4-5)
 void draw_lighting_inspector() {
     static const Effects kFx;
@@ -3995,6 +4020,8 @@ void draw_settings_inspector() {
         const ui::Edit c = ui::combo("##shadow_map", &sm, kShadowNames, 3);
         if (c.changed) q.shadow_map = 1024 << sm;
         track(c);
+        static const char* const kDofNames[] = {"軽い", "標準"};  // DofQuality の順
+        combo_enum("被写界深度", "ぼけの細かさ。「軽い」は約半分の重さで、大きくぼけた光に輪の模様が少し出ます", &q.dof, kDofNames, kDofQualityCount);
     };
     if (ui::section("プレビューの品質", false)) {
         ImGui::PushID("preview");
@@ -4091,6 +4118,7 @@ void property_label_parts(const Scene& s, const std::string& target, std::string
         {"ao.strength", "陰りの強さ"}, {"ao.radius", "陰りの範囲"},
         {"focus_range", "ピントの幅"}, {"focus_falloff", "ぼけきるまで"}, {"focus_offset", "ピントのずらし"}, {"pull", "ピント送り"},
         {"pull_focus", "送り先の距離"}, {"f_stop", "絞り"}, {"blur_max", "最大ぼけ半径"}, {"blur_near", "手前のぼけ"},
+        {"blade_rotation", "羽根の回転"}, {"blade_round", "羽根の丸み"}, {"bokeh_aspect", "縦横比"}, {"bokeh_rim", "縁の明るさ"},
         {"text.size", "サイズ"}, {"text.depth", "奥行き"}, {"text.letter_spacing", "字間"},
         {"text.line_spacing", "行間"}, {"bevel.width", "ベベルの幅"}, {"bevel.depth", "ベベルの深さ"},
         {"opacity", "不透明度"}, {"pivot", "中心"}, {"delay", "ディレイ"}, {"start", "始まり"}, {"duration", "長さ"},
@@ -5841,6 +5869,7 @@ void draw_object_inspector() {
         if (ui::section("カメラ")) draw_camera_lens_section(*o);
         if (ui::section("被写界深度")) draw_camera_focus_section(*o);
         if (ui::section("ぼけの大きさ")) draw_camera_blur_section(*o);
+        if (ui::section("ぼけの形")) draw_camera_bokeh_section(*o);
         ui::end_disabled();
         return;
     }

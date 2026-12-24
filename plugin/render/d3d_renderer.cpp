@@ -985,6 +985,8 @@ bool Renderer::ensure_device(ID3D11Device* device, RenderReport& report) {
     if (SUCCEEDED(hr)) hr = device->CreateBuffer(&cb, nullptr, &ao_cb_);
     cb.ByteWidth = sizeof(DofConstants);
     if (SUCCEEDED(hr)) hr = device->CreateBuffer(&cb, nullptr, &dof_cb_);
+    cb.ByteWidth = kDofPoints * 4 * sizeof(float);  // dof.hlsl の cbuffer DofKernel
+    if (SUCCEEDED(hr)) hr = device->CreateBuffer(&cb, nullptr, &dof_kernel_cb_);
     cb.ByteWidth = sizeof(BackgroundConstants);
     if (SUCCEEDED(hr)) hr = device->CreateBuffer(&cb, nullptr, &background_cb_);
     cb.ByteWidth = sizeof(ShadowPassConstants);  // shadow.hlsl の cbuffer ShadowPass
@@ -1855,10 +1857,10 @@ bool Renderer::ensure_dof(UINT layer_w, UINT layer_h, UINT tile_w, UINT tile_h, 
         DXGI_FORMAT format;
         bool mips;
     };
-    static constexpr DXGI_FORMAT kData = DXGI_FORMAT_R16G16_FLOAT, kOne = DXGI_FORMAT_R16_FLOAT;
+    static constexpr DXGI_FORMAT kData = DXGI_FORMAT_R16G16B16A16_FLOAT, kWeights = DXGI_FORMAT_R16G16_FLOAT, kOne = DXGI_FORMAT_R16_FLOAT;
     static constexpr Format kFormats[kDofTextures] = {
         {kColorFormat, true}, {kData, true}, {kColorFormat, true}, {kData, true}, {kColorFormat, false}, {kColorFormat, false},
-        {kColorFormat, true}, {kData, true}, {kOne, false},        {kOne, false}, {kColorFormat, false}, {kOne, false}};
+        {kColorFormat, true}, {kWeights, true}, {kOne, false}, {kOne, false}, {kColorFormat, false}, {kOne, false}};
     HRESULT hr = S_OK;
     for (std::size_t i = 0; i < kDofTextures && SUCCEEDED(hr); ++i) {
         const bool tile = i == kDofTile1 || i == kDofTile2;
@@ -1905,6 +1907,8 @@ void Renderer::run_dof(ID3D11DeviceContext* ctx, const FrameParams& params, Rend
     c.near_scale = dp.near_scale;
     c.limit = dp.limit;
     c.empty_radius = dof_empty_radius(params.dof_focus_z, dp);
+    c.rim = std::clamp(dp.shape.rim, -1.0f, 1.0f);
+    c.max_rings = std::clamp(dp.rings, 2, kDofMaxRings);
     c.to_small = static_cast<float>(ssaa_) / static_cast<float>(factor);
     c.factor = static_cast<std::uint32_t>(factor);
     c.span = static_cast<std::int32_t>(std::ceil((dof_max_radius(dp) * c.to_small + 1.0f) / static_cast<float>(kDofTile))) + 1;
@@ -1920,13 +1924,24 @@ void Renderer::run_dof(ID3D11DeviceContext* ctx, const FrameParams& params, Rend
         return true;
     };
     if (!upload(1.0f, 0.0f)) return;
+    {
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(ctx->Map(dof_kernel_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return;
+        float* out = static_cast<float*>(mapped.pData);
+        for (const DofPoint& k : dof_shape_points(dp.shape)) {
+            const float v[4] = {k.x, k.y, k.weight, 0.0f};
+            std::memcpy(out, v, sizeof(v));
+            out += 4;
+        }
+        ctx->Unmap(dof_kernel_cb_.Get(), 0);
+    }
 
     // 元の画像をコピー (読みながら resolved_ へ書くため)
     ctx->CopyResource(dof_sharp_.tex.Get(), resolved_.Get());
 
     begin_glow_passes(ctx);
-    ID3D11Buffer* cb = dof_cb_.Get();
-    ctx->PSSetConstantBuffers(0, 1, &cb);
+    ID3D11Buffer* cbs[2] = {dof_cb_.Get(), dof_kernel_cb_.Get()};
+    ctx->PSSetConstantBuffers(0, 2, cbs);
     // 読む絵 (dof.hlsl の t0〜t12) と書く絵を付けて 1 回描く。使わない所は空にする (書く絵を同時に読まないように)
     constexpr UINT kSlots = 13;
     struct Input {

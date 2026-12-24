@@ -451,7 +451,8 @@ public:
         float near_scale;
         float limit;
         float empty_radius;
-        float pad[2];
+        float rim;
+        std::int32_t max_rings;
     };
 
     // background.hlsl の cbuffer Background と同じ並び (160 バイト)
@@ -579,7 +580,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11VertexShader> background_vs_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> background_ps_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> background_cb_;
-    Microsoft::WRL::ComPtr<ID3D11Buffer> dof_cb_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> dof_cb_, dof_kernel_cb_;
     Microsoft::WRL::ComPtr<ID3D11BlendState> blend_multiply_;  // AO を色に掛ける
     Microsoft::WRL::ComPtr<ID3D11BlendState> blend_under_;     // 今ある絵の下に敷く (環境を背景に。M2-20)
     Microsoft::WRL::ComPtr<ID3D11SamplerState> border_zero_;     // グリントの筋 (画像の外は 0)

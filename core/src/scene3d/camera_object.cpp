@@ -108,6 +108,13 @@ text3d::DofParams camera_dof_params(const Camera& c, float width, float height, 
     p.blur = 0.0f;
     if (!c.dof) return p;
     p.focus_range = value(c.focus_range, 0.0f, 1e6f, 20.0f);
+    if (c.aperture_shape == ApertureShape::Polygon) {
+        p.shape.blades = std::clamp(c.blades, kMinBlades, kMaxBlades);
+        p.shape.rotation_deg = value(c.blade_rotation, -1e6f, 1e6f, 0.0f);
+        p.shape.roundness = value(c.blade_round, 0.0f, 100.0f, 0.0f) * 0.01f;
+    }
+    p.shape.aspect = value(c.bokeh_aspect, 0.1f, 10.0f, 1.0f);
+    p.shape.rim = value(c.bokeh_rim, -100.0f, 100.0f, 0.0f) * 0.01f;
     p.near_scale = value(c.blur_near, 0.0f, 1000.0f, 100.0f) * 0.01f;
     if (c.blur_mode == BlurMode::Lens) {
         const float radius = focal_length_mm(c.fov, width / std::max(height, 1.0f)) * kPxPerMm * 0.5f / value(c.f_stop, 0.1f, 1000.0f, 2.8f);

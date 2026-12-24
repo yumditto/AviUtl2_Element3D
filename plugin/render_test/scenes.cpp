@@ -2611,6 +2611,39 @@ TestScene dof_lens() {
     return make("dof_lens", "被写界深度: 85 mm F1.4、ピントを手前の箱から 3 つ目の金の箱へ送った、手前のぼけ 60%", frame_of(s, 0.0, nullptr));
 }
 
+// 66. ぼけの形 (M2-25c): 5 枚羽根 (丸み 15%・縁の明るさ 40%・縦横比 0.8)。奥の灰色の壁の前と空の前の光の点が、
+// 真ん中だけ明るくならず五角形になる (角が上)。手前の光の点は上下が逆
+TestScene dof_bokeh() {
+    Scene s = make_default_stage(base_settings());
+    set_camera(s, {0.0f, 0.0f, -1000.0f}, {0.0f, 0.0f, 0.0f});
+    Object& wall = shape(s, BasicShapeKind::Plane, {-1300.0f, 0.0f, 2600.0f}, MaterialPreset::BlackPlastic);
+    wall.shape.size = {2600.0f, 4000.0f, 0.0f};
+    shape(s, BasicShapeKind::Torus, {0.0f, 40.0f, 0.0f}, MaterialPreset::Gold).shape.size = {260.0f, 260.0f, 70.0f};
+    const auto light = [&](Vec3 at, float size, Vec3 color, float strength) {
+        Object& o = shape(s, BasicShapeKind::Sphere, at, MaterialPreset::Emissive);
+        o.shape.size = {size, size, size};
+        Material& m = *std::find_if(s.materials.begin(), s.materials.end(), [&](const Material& v) { return v.id == o.materials.front; });
+        m.emission = color;
+        m.emission_strength = strength;
+    };
+    for (int i = 0; i < 8; ++i) {
+        const float t = static_cast<float>(i);
+        light({-1050.0f + 300.0f * t, i % 2 == 0 ? -430.0f : -230.0f, 1500.0f}, 30.0f, i % 2 == 0 ? Vec3{1.0f, 0.55f, 0.2f} : Vec3{0.35f, 0.65f, 1.0f}, 40.0f);
+    }
+    light({-120.0f, 105.0f, -550.0f}, 8.0f, {1.0f, 0.5f, 0.7f}, 60.0f);
+    light({120.0f, 105.0f, -550.0f}, 8.0f, {0.5f, 1.0f, 0.6f}, 60.0f);
+    CameraProps& cam = blur_camera(s, 130.0f);  // 奥の光の半径は、壁・空の約 半分
+    cam.focus_range = 200.0f;
+    cam.focus_falloff = 2600.0f;
+    cam.blur_near = 250.0f;
+    cam.aperture_shape = ApertureShape::Polygon;
+    cam.blades = 5;
+    cam.blade_round = 15.0f;
+    cam.bokeh_aspect = 0.8f;
+    cam.bokeh_rim = 40.0f;
+    return make("dof_bokeh", "ぼけの形: 5 枚羽根・丸み 15%・縁の明るさ 40%・縦横比 0.8。奥は角が上、手前は逆", frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -2674,6 +2707,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(shadow_point());
     v.push_back(dof_layers());
     v.push_back(dof_lens());
+    v.push_back(dof_bokeh());
     return v;
 }
 
