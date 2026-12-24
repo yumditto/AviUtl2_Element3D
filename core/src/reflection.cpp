@@ -69,10 +69,10 @@ float reflection_blur(float distance, float depth, float roughness, float pixel,
     return distance * roughness * roughness / std::max((depth + distance) * pixel + 2.0f * distance * turn, 1e-6f);
 }
 
-float reflection_weight(float turn, float gap, float away, float roughness, float blur, bool far) {
-    const float use = std::clamp(far ? blur * 0.2f - 0.8f : blur * 2.0f - 0.5f, 0.0f, 1.0f);
+float reflection_weight(float turn, float gap, float away, float roughness, float blur, bool second) {
+    const float use = std::clamp(second ? blur * 0.2f - 0.8f : blur * 2.0f - 0.5f, 0.0f, 1.0f);
     if (use <= 0.0f) return 0.0f;
-    const float a = turn / (0.02f + 0.5f * roughness * roughness), b = far ? away / (0.4f * blur) : 0.0f;
+    const float a = turn / (0.02f + 0.5f * roughness * roughness), b = second ? away / (0.4f * blur) : 0.0f;
     return std::exp(-0.5f * (a * a + b * b) - gap * gap) * use;
 }
 

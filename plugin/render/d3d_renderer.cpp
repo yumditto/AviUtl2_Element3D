@@ -3599,8 +3599,8 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
         ctx->ClearRenderTargetView(rtvs[0], clear);
         ctx->ClearDepthStencilView(reflect_dsv_.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
         ctx->OMSetRenderTargets(2, rtvs, reflect_dsv_.Get());
-        const D3D11_VIEWPORT small{0.0f, 0.0f, static_cast<float>(reflect_position_.width), static_cast<float>(reflect_position_.height), 0.0f, 1.0f};
-        ctx->RSSetViewports(1, &small);
+        const D3D11_VIEWPORT out_vp{0.0f, 0.0f, static_cast<float>(reflect_position_.width), static_cast<float>(reflect_position_.height), 0.0f, 1.0f};
+        ctx->RSSetViewports(1, &out_vp);
         ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
         ctx->OMSetDepthStencilState(ds_test_.Get(), 0);
         ctx->PSSetShader(reflect_surface_ps_.Get(), nullptr, 0);

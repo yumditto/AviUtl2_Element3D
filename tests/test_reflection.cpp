@@ -127,11 +127,11 @@ TEST_CASE("映り込みをならす: 平らな粗い面だけ、離れた物ほ�
     CHECK(reflection_apart(0.0f, pixel, 0.0f) == 0.0f);
     CHECK(reflection_apart(0.4f, pixel, 0.0f) == 1.0f);
     CHECK(reflection_apart(0.4f, pixel, 0.5f) == 0.0f);
-    for (const bool far : {false, true}) {
-        CHECK(reflection_weight(0.0f, 0.0f, 2.0f, 0.4f, 0.1f, far) == 0.0f);
-        CHECK(reflection_weight(0.0f, 0.0f, 2.0f, 0.4f, 20.0f, far) > 0.9f);
-        CHECK(reflection_weight(1.0f, 0.0f, 2.0f, 0.4f, 20.0f, far) < 0.01f);  // 向きの違う面
-        CHECK(reflection_weight(0.0f, 3.0f, 2.0f, 0.4f, 20.0f, far) < 0.01f);  // 段の違う面
+    for (const bool second : {false, true}) {
+        CHECK(reflection_weight(0.0f, 0.0f, 2.0f, 0.4f, 0.1f, second) == 0.0f);
+        CHECK(reflection_weight(0.0f, 0.0f, 2.0f, 0.4f, 20.0f, second) > 0.9f);
+        CHECK(reflection_weight(1.0f, 0.0f, 2.0f, 0.4f, 20.0f, second) < 0.01f);  // 向きの違う面
+        CHECK(reflection_weight(0.0f, 3.0f, 2.0f, 0.4f, 20.0f, second) < 0.01f);  // 段の違う面
     }
     CHECK(reflection_weight(0.0f, 0.0f, 8.0f, 0.4f, 3.0f, true) == 0.0f);  // ぼけが小さければ、2 回目は使わない
 }

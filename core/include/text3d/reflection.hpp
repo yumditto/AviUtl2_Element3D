@@ -55,8 +55,8 @@ inline constexpr float kReflectionTail = 0.9f;  // 光沢の裾を切る: 鏡の
 // 映った物のぼけの大きさ (px)。distance: 面から物まで、depth: 視点から面まで、pixel: 奥行き 1 の所の 1 px の幅、
 // turn: 隣の画素との、面の向きの差 (rad)
 float reflection_blur(float distance, float depth, float roughness, float pixel, float turn);
-// ならすときの、隣の画素の重み。1 回目は 4×4 画素、2 回目 (far) は 4 px おきの 4×4 画素。
+// ならすときの、隣の画素の重み。1 回目は 4×4 画素、2 回目 (second) は 4 px おきの 4×4 画素。
 // turn: 面の向きの差 (rad)、gap: 面の平らな延長からのずれ (px)、away: 画素どうしの離れ (px)、blur: 上の値 (窓の中で一番大きいもの)
-float reflection_weight(float turn, float gap, float away, float roughness, float blur, bool far);
+float reflection_weight(float turn, float gap, float away, float roughness, float blur, bool second);
 
 }  // namespace text3d
