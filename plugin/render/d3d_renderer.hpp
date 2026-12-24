@@ -680,6 +680,7 @@ private:
     std::array<Microsoft::WRL::ComPtr<ID3D11Query>, kRayQueue> ray_done_;
     std::array<BloomLevel, kRayTargets> ray_targets_;  // 最初に見える面
     int ray_tiles_ = 8;                 // RayPass::tiles。前のフレームの 1 回の重さから決める (初めは一番細かく)
+    int ray_idle_ = 0;                  // レイトレーシングを使わずに描いた回数 (続いたら GPU のメモリを放す)
     UINT instances_ = 1;                // 物を描く回数 (奥行きの区切りの数)
     Microsoft::WRL::ComPtr<ID3D11BlendState> blend_multiply_;  // AO を色に掛ける
     Microsoft::WRL::ComPtr<ID3D11BlendState> blend_under_;     // 今ある絵の下に敷く (環境を背景に。M2-20)

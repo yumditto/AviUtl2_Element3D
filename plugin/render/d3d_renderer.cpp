@@ -236,6 +236,7 @@ constexpr double kRayTileMs = 40.0;
 constexpr int kRayTilesMax = 8;
 constexpr int kRayTilesFirst = 4;
 constexpr double kRayAheadMs = 60.0;
+constexpr int kRayKeepRenders = 60;  // 使わなくなってから、絵と形のメモリを放すまでに描く回数 (何個ものオブジェクトを交互に描くことがある)
 static_assert(kTexSamplerFirst + kTexSlots == kMirrorSampler);
 static_assert(kTexSrvFirst + kTexSlots == kProfileSrv);
 static_assert(kProfileSrv + 1 == kRaySrvFirst);
@@ -3717,6 +3718,12 @@ bool Renderer::render(ID3D11Texture2D* target, const std::vector<DrawItem>& item
     ssaa_ = supersample_scale(params.ssaa, static_cast<int>(report.target_desc.Width),
                               static_cast<int>(report.target_desc.Height), static_cast<int>(kMaxSize));
     report.ssaa_used = ssaa_;
+    if (ray_traced(params)) {
+        ray_idle_ = 0;
+    } else if (ray_targets_[0].tex && ++ray_idle_ > kRayKeepRenders) {
+        ray_targets_ = {};
+        ray_scene_ = RayScene{};
+    }
     if (ray_traced(params) && !ensure_ray_shaders(report.ray_error)) {  // 使えなければ今までの描き方で描く
         FrameParams plain = params;
         plain.ray_passes = 0;
