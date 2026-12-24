@@ -231,9 +231,10 @@ constexpr UINT kLensCb = 5;             // b5 (頂点シェーダ。被写界深
 constexpr UINT kMirrorSampler = 12;     // s12 (鏡の環境。質感の画像の s3〜s11 の次)
 constexpr UINT kRaysCb = 6;             // b6 (レイトレーシング。M2-34)
 // レイトレーシング: GPU に 1 度に渡す仕事の長さの目安 (Windows は 2 秒を超えた仕事を止める)、分ける数 (縦横それぞれ) の上限、
-// 先に積んでおく仕事の長さ
+// フレームの最初の 1 回の下限 (前のフレームが軽くても、急に重いシーンになることがある)、先に積んでおく仕事の長さ
 constexpr double kRayTileMs = 40.0;
 constexpr int kRayTilesMax = 8;
+constexpr int kRayTilesFirst = 4;
 constexpr double kRayAheadMs = 60.0;
 static_assert(kTexSamplerFirst + kTexSlots == kMirrorSampler);
 static_assert(kTexSrvFirst + kTexSlots == kProfileSrv);
@@ -619,7 +620,7 @@ std::shared_future<std::shared_ptr<const StyleBlobs>> style_blobs_future() {
     return g_style_blobs;
 }
 
-// レイトレーシング (M2-34) のシェーダ。使うときだけ作る (数秒かかるので、2 つを並べて)
+// レイトレーシング (M2-34) のシェーダ。使うときだけ作る (10 秒前後かかるので、2 つを並べて)
 struct RayBlobs {
     ComPtr<ID3DBlob> surface_ps, trace_ps;
     std::wstring error;
@@ -3501,8 +3502,8 @@ void Renderer::draw_lens_views(ID3D11DeviceContext* ctx, const std::vector<DrawI
         const DofLensView& view = views[index];
         const auto t0 = std::chrono::steady_clock::now();
         ray.index = static_cast<int>(index);
-        ray.tiles = ray_tiles_;
-        ray.bands = std::max(ray_tiles_ / 2, 1);
+        ray.tiles = index == 0 ? std::max(ray_tiles_, kRayTilesFirst) : ray_tiles_;
+        ray.bands = std::max(ray.tiles / 2, 1);
         draw.at = {view.at.x * px, view.at.y * py};
         draw.jitter = {view.jitter.x * px, view.jitter.y * py};
         c.at[0] = draw.at.x;
