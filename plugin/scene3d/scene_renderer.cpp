@@ -225,6 +225,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     p.ao.radius = std::isfinite(fx.ao.radius) ? std::clamp(fx.ao.radius, 1.0f, 1000.0f) : 24.0f;
     // 被写界深度: ぼけの半径は出力の px (エディタは縮める)。ピントまでの奥行きは world_camera が決めている
     if (view) p.dof = camera_dof_params(*view, static_cast<float>(out_w) / view_scale, scene_h, view_scale);
+    p.dof.rings = input.quality.dof == DofQuality::Light ? text3d::kDofLightRings : text3d::kDofMaxRings;
     if (input.uv_checker) {
         // 模様の色をそのまま見せる (光・効果は掛けない)
         p.view_mode = 3;

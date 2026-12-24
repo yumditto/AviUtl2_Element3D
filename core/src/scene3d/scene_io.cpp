@@ -39,6 +39,8 @@ constexpr std::array<std::string_view, 3> kBevelQualityNames = {"standard", "hig
 constexpr std::array<std::string_view, 3> kJoinNames = {"round", "miter", "square"};
 constexpr std::array<std::string_view, kFocusTargetCount> kFocusTargetNames = {"none", "look_at", "distance", "object"};
 constexpr std::array<std::string_view, kBlurModeCount> kBlurModeNames = {"amount", "lens"};
+constexpr std::array<std::string_view, kApertureShapeCount> kApertureShapeNames = {"circle", "polygon"};
+constexpr std::array<std::string_view, kDofQualityCount> kDofQualityNames = {"light", "standard"};
 constexpr std::array<std::string_view, kLightTypeCount> kLightNames = {"directional", "point", "spot", "area", "ambient"};
 constexpr std::array<std::string_view, kLightFalloffCount> kFalloffNames = {"none", "smooth", "inverseSquare"};
 constexpr std::array<std::string_view, 2> kAreaShapeNames = {"rectangle", "disc"};
@@ -521,6 +523,13 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         cr.read("f_stop", c.f_stop);
         cr.read("blur_max", c.blur_max);
         cr.read("blur_near", c.blur_near);
+        // M2-25c
+        cr.read_enum("aperture_shape", kApertureShapeNames, c.aperture_shape);
+        cr.read("blades", c.blades);
+        cr.read("blade_rotation", c.blade_rotation);
+        cr.read("blade_round", c.blade_round);
+        cr.read("bokeh_aspect", c.bokeh_aspect);
+        cr.read("bokeh_rim", c.bokeh_rim);
     }
     if (const json::Value* lv = r.get("light")) {
         Reader lr(*lv, r.at("light"), w);
@@ -768,6 +777,7 @@ RenderQuality read_quality(const json::Value& v, const std::string& path, std::v
     r.read("msaa", q.msaa);
     r.read("ssaa", q.ssaa);
     r.read("shadow_map", q.shadow_map);
+    r.read_enum("dof", kDofQualityNames, q.dof);
     return q;
 }
 
@@ -1516,6 +1526,12 @@ json::Value scene_to_json(const Scene& s) {
             if (c.f_stop != kDof.f_stop) cv.set("f_stop", c.f_stop);
             if (c.blur_max != kDof.blur_max) cv.set("blur_max", c.blur_max);
             if (c.blur_near != kDof.blur_near) cv.set("blur_near", c.blur_near);
+            if (c.aperture_shape != kDof.aperture_shape) cv.set("aperture_shape", name_of(kApertureShapeNames, c.aperture_shape));
+            if (c.blades != kDof.blades) cv.set("blades", c.blades);
+            if (c.blade_rotation != kDof.blade_rotation) cv.set("blade_rotation", c.blade_rotation);
+            if (c.blade_round != kDof.blade_round) cv.set("blade_round", c.blade_round);
+            if (c.bokeh_aspect != kDof.bokeh_aspect) cv.set("bokeh_aspect", c.bokeh_aspect);
+            if (c.bokeh_rim != kDof.bokeh_rim) cv.set("bokeh_rim", c.bokeh_rim);
             v.set("camera", std::move(cv));
         } else if (o.type == ObjectType::Light) {
             const LightProps& l = o.light;
@@ -1622,6 +1638,7 @@ json::Value scene_to_json(const Scene& s) {
             v.set("msaa", q.msaa);
             v.set("ssaa", q.ssaa);
             v.set("shadow_map", q.shadow_map);
+            if (q.dof != DofQuality::Standard) v.set("dof", name_of(kDofQualityNames, q.dof));
             return v;
         };
         json::Value r;

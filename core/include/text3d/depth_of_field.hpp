@@ -19,11 +19,24 @@
 // 輪の間隔に合わせたミップを読むので、半径が大きくても点のすき間が見えず、小さな光も均一な円になる。
 //
 // B方式のシェーダ (plugin/render/shaders/dof.hlsl) はここの式を写したもの。変えるときは両方をそろえる。
+#include <array>
 #include <vector>
 
 #include "text3d/bloom.hpp"
 
 namespace text3d {
+
+inline constexpr int kDofMaxRings = 12;
+inline constexpr int kDofPoints = 2 * kDofMaxRings * (kDofMaxRings + 1);  // 円盤の点の数 (輪 i に 4i 個)
+
+// ぼけの形 (M2-25c): 絞りの穴の形。どの形も半径 1 の円に収め、面積の違いは濃さで補う (明るさの合計は変わらない)
+struct DofShape {
+    int blades = 0;           // 羽根の枚数 = 角の数。3 未満なら円
+    float rotation_deg = 0.0f;  // 時計回り。0 なら角の 1 つが真上
+    float roundness = 0.0f;   // 羽根の丸み。0 = まっすぐな辺、1 = 円
+    float aspect = 1.0f;      // 幅 ÷ 高さ。1 より大きければ横長 (回転の後に掛ける)
+    float rim = 0.0f;         // 縁の明るさ。0 = 一様、1 = 縁が明るい輪、-1 = 中心が明るく縁へ消える
+};
 
 struct DofParams {
     float blur = 0.0f;          // 一番ぼけた所のぼけの半径 (出力の px)。0 ならなし
@@ -34,11 +47,13 @@ struct DofParams {
     float lens = 0.0f;
     float near_scale = 1.0f;       // ピントより手前の半径に掛ける
     float limit = 200.0f;          // 掛けた後の半径の上限 (出力の px)
+    DofShape shape;
+    int rings = kDofMaxRings;      // 円盤の輪の数の上限 (描画品質)。少ないほど軽い
 };
 // ぼけるか
 inline bool dof_enabled(const DofParams& p) { return p.blur > 0.0f; }
 
-inline constexpr int kDofMaxRings = 12;
+inline constexpr int kDofLightRings = 8;  // 描画品質「軽い」の輪の数
 inline constexpr float kDofMaxBlur = 200.0f;  // blur の上限 (出力の px)
 inline constexpr int kDofTile = 8;            // 手前のぼけの半径を調べるタイル (縮小の画素)
 inline constexpr int kDofMips = 7;            // 層の段の数 (縮小した大きさも 1 段に数える)
@@ -64,7 +79,7 @@ int dof_layer_size(int size);
 float dof_mirror(float x, float size);
 
 // 半径 r (縮小の画素) の円盤の輪の数
-int dof_ring_count(float r);
+int dof_ring_count(float r, int max_rings = kDofMaxRings);
 // 輪 ring (1〜rings)。半径 1 の円盤の中で、内側・外側の縁は ((ring - 1) / rings)^1.5・(ring / rings)^1.5、点は 4 ring 個
 struct DofRing {
     float radius;  // 点を置く半径 (帯の面積を半分に分ける所)
@@ -75,6 +90,18 @@ struct DofRing {
 DofRing dof_ring(int ring, int rings);
 // 輪の j 番目の点の角度 (ラジアン)
 float dof_ring_angle(int ring, int j, int points);
+
+// 円盤の点の表: 輪 ring の j 番目は 2 ring (ring - 1) + j。x・y = 輪の半径 1 あたりの位置 (円なら単位円の上)、
+// weight = 受け持つ面積の倍率 (輪ごとの平均が 1)。中心からの向きごとに形の縁までの長さで伸び縮みさせるので、
+// 半径の比べ方 (どの輪まで届くか) は円と同じ式で済む
+struct DofPoint {
+    float x, y, weight;
+};
+std::array<DofPoint, kDofPoints> dof_shape_points(const DofShape& shape);
+// 向き angle (ラジアン。右が 0、下が π/2) の、中心から縁までの長さ (縦横比を掛ける前)
+float dof_shape_edge(const DofShape& shape, float angle);
+// 縁の明るさ: ぼけの円盤の面積を内側から数えた割合 u0〜u1 (= (距離 ÷ 半径)²) の平均の濃さ。全体の平均は 1
+float dof_rim_profile(float u0, float u1, float rim);
 
 // 重み saturate(x)
 inline float dof_saturate(float x) { return x < 0.0f ? 0.0f : (x > 1.0f ? 1.0f : x); }

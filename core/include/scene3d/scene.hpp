@@ -403,7 +403,12 @@ enum class BlurMode {
 };
 inline constexpr int kBlurModeCount = 2;
 
-// 被写界深度 (docs/m2-dof.md)。ピント (どこが合うか) と、ぼけの大きさ (外れた所がどれだけ広がるか) を別々に持つ。
+// 絞りの穴の形 = ぼけた光の形 (M2-25c)
+enum class ApertureShape { Circle, Polygon };
+inline constexpr int kApertureShapeCount = 2;
+inline constexpr int kMinBlades = 3, kMaxBlades = 12;
+
+// 被写界深度 (docs/m2-dof.md)。ピント (どこが合うか)・ぼけの大きさ (外れた所がどれだけ広がるか)・ぼけの形を別々に持つ。
 // 初めの値は、項目の無い古いシーンデータと同じ意味 (新しく足すカメラの初めの値は new_camera_dof)
 struct DofProps {
     bool dof = true;  // 被写界深度を使う
@@ -425,6 +430,13 @@ struct DofProps {
     float f_stop = 2.8f;           // Lens: 絞り (F 値)。小さいほどぼける
     float blur_max = 100.0f;       // Lens: ぼけの半径の上限 (出力の px、〜200)
     float blur_near = 100.0f;      // ピントより手前のぼけの大きさ (%)。100 = そのまま
+    // ぼけの形 (M2-25c)。text3d の DofShape の値
+    ApertureShape aperture_shape = ApertureShape::Circle;
+    int blades = 6;                // Polygon: 羽根の枚数 (3〜12)
+    float blade_rotation = 0.0f;   // Polygon: 羽根の回転 (度、時計回り)
+    float blade_round = 0.0f;      // Polygon: 羽根の丸み (%)。0 = まっすぐな辺、100 = 円
+    float bokeh_aspect = 1.0f;     // 縦横比 (幅 ÷ 高さ)。1 より大きければ横長
+    float bokeh_rim = 0.0f;        // 縁の明るさ (%、-100〜100)
 };
 // 新しく足すカメラの初めの値: オフ・注視点・レンズ
 DofProps new_camera_dof();
@@ -566,12 +578,20 @@ struct Effects {
     // effects.shadow とそのキーは読み込み時に黙って捨てる。ライトの影は S4-6 で別に作る
 };
 
+// 被写界深度のぼかし方の細かさ (M2-25c)
+enum class DofQuality {
+    Light,     // 円盤の点を約 半分にする。大きくぼけた光に輪の模様が少し出る
+    Standard,
+};
+inline constexpr int kDofQualityCount = 2;
+
 // 描画の品質。プレビュー用と出力用の 2 組を持つ (効果の細かい設定は S3 で足す)
 struct RenderQuality {
     int msaa = 4;
     int ssaa = 1;
     // 影の解像度 (シャドウマップ 1 枚の縦横の px。1024 / 2048 / 4096)。S4-6
     int shadow_map = 2048;
+    DofQuality dof = DofQuality::Standard;
 };
 struct RenderSettings {
     RenderQuality preview{4, 1, 2048};

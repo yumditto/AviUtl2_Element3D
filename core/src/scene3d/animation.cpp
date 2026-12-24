@@ -158,6 +158,10 @@ PropertyRef camera_property(CameraProps& c, std::string_view name) {
     if (name == "f_stop") return scalar_ref(c.f_stop);
     if (name == "blur_max") return scalar_ref(c.blur_max);
     if (name == "blur_near") return scalar_ref(c.blur_near);
+    if (name == "blade_rotation") return scalar_ref(c.blade_rotation);
+    if (name == "blade_round") return scalar_ref(c.blade_round);
+    if (name == "bokeh_aspect") return scalar_ref(c.bokeh_aspect);
+    if (name == "bokeh_rim") return scalar_ref(c.bokeh_rim);
     return {};
 }
 
@@ -366,7 +370,8 @@ std::vector<std::string> list_properties(const Scene& scene) {
         if (o.type == ObjectType::Camera) {
             // カメラは拡大率を使わない。回転は「注視点を向く」がオフのときの向き (M2-1c)
             add(o.id, {"position", "target", "rotation", "fov", "roll", "focus", "aperture", "focus_range", "focus_falloff",
-                       "focus_offset", "pull", "pull_focus", "f_stop", "blur_max", "blur_near"});
+                       "focus_offset", "pull", "pull_focus", "f_stop", "blur_max", "blur_near",
+                       "blade_rotation", "blade_round", "bokeh_aspect", "bokeh_rim"});
             continue;
         }
         add(o.id, {"position", "rotation", "scale", "pivot"});

@@ -54,6 +54,117 @@ TEST_CASE("被写界深度: 円盤の輪は面積の合計が 1 で、隣の輪�
     }
 }
 
+TEST_CASE("被写界深度: ぼけの形の点は、形の縁の上に並び、受け持つ面積の平均が 1") {
+    for (const int blades : {0, 3, 5, 6, 12}) {
+        for (const float roundness : {0.0f, 0.5f}) {
+            DofShape s;
+            s.blades = blades;
+            s.rotation_deg = 20.0f;
+            s.roundness = roundness;
+            const auto points = dof_shape_points(s);
+            std::size_t i = 0;
+            for (int ring = 1; ring <= kDofMaxRings; ++ring) {
+                float total = 0.0f;
+                for (int j = 0; j < 4 * ring; ++j, ++i) {
+                    total += points[i].weight;
+                    const float r = std::hypot(points[i].x, points[i].y);
+                    CHECK(r <= 1.0001f);
+                    CHECK(r == doctest::Approx(dof_shape_edge(s, std::atan2(points[i].y, points[i].x))).epsilon(1e-3));
+                }
+                CHECK(total == doctest::Approx(4.0f * static_cast<float>(ring)).epsilon(1e-3));
+            }
+            CHECK(i == static_cast<std::size_t>(kDofPoints));
+        }
+    }
+    // 角は回転 0 で真上 (画像は下が +)。六角形の辺の真ん中は cos 30 度
+    DofShape hex;
+    hex.blades = 6;
+    CHECK(dof_shape_edge(hex, -1.5707963f) == doctest::Approx(1.0f).epsilon(1e-3));
+    CHECK(dof_shape_edge(hex, 0.0f) == doctest::Approx(0.8660254f).epsilon(1e-3));
+    hex.rotation_deg = 30.0f;
+    CHECK(dof_shape_edge(hex, 0.0f) == doctest::Approx(1.0f).epsilon(1e-3));
+    hex.roundness = 1.0f;
+    CHECK(dof_shape_edge(hex, 0.3f) == doctest::Approx(1.0f));
+    // 縦横比: 長い方が半径 1
+    DofShape wide;
+    wide.aspect = 2.0f;
+    float w = 0.0f, h = 0.0f;
+    for (const DofPoint& p : dof_shape_points(wide)) {
+        w = std::max(w, std::abs(p.x));
+        h = std::max(h, std::abs(p.y));
+    }
+    CHECK(w == doctest::Approx(1.0f).epsilon(0.01));
+    CHECK(h == doctest::Approx(0.5f).epsilon(0.01));
+}
+
+TEST_CASE("被写界深度: 縁の明るさは、全体の明るさを変えない") {
+    for (const float rim : {-1.0f, -0.5f, 0.0f, 0.4f, 1.0f}) {
+        for (const int rings : {2, 8, 12}) {
+            float total = 0.0f;
+            for (int ring = 1; ring <= rings; ++ring) {
+                const DofRing k = dof_ring(ring, rings);
+                const float u0 = k.inner * k.inner, u1 = k.outer * k.outer, v = dof_rim_profile(u0, u1, rim);
+                CHECK(v >= -1e-4f);
+                total += v * (u1 - u0);
+            }
+            CHECK(total == doctest::Approx(1.0f).epsilon(1e-3));
+        }
+    }
+    CHECK(dof_rim_profile(0.99f, 1.0f, 1.0f) > 3.5f);
+    CHECK(dof_rim_profile(0.0f, 0.01f, 1.0f) < 0.01f);
+    CHECK(dof_rim_profile(0.99f, 1.0f, -1.0f) < 0.02f);
+}
+
+namespace {
+// 小さな光 1 つ (奥の z、明るさ 30) を、灰色の壁 (wall_z) か何もない所 (wall_z = 0) の前に置いてぼかす。絵は 320 × 320、光は真ん中
+HdrImage blurred_light(float light_z, float wall_z, const DofParams& p) {
+    HdrImage img(320, 320);
+    std::vector<float> depth(img.pixels.size());
+    for (int y = 0; y < 320; ++y) {
+        for (int x = 0; x < 320; ++x) {
+            const bool light = std::hypot(static_cast<float>(x) - 159.5f, static_cast<float>(y) - 159.5f) < 5.0f;
+            img.at(x, y) = light ? Vec4{30.0f, 0.0f, 0.0f, 1.0f} : wall_z > 0.0f ? Vec4{0.1f, 0.1f, 0.1f, 1.0f} : Vec4{};
+            depth[static_cast<std::size_t>(y * 320 + x)] = light ? depth_of(light_z) : wall_z > 0.0f ? depth_of(wall_z) : 1.0f;
+        }
+    }
+    apply_depth_of_field(img, depth, kNear, kFar, 1000.0f, p, 1.0f, 2);
+    return img;
+}
+}  // namespace
+
+TEST_CASE("被写界深度: 奥の壁より前にある光も、真ん中だけ明るくならず、自分の半径の円になる") {
+    DofParams p;
+    p.blur = 62.0f;  // 光の半径 40、壁・何もない所の半径 62
+    p.focus_range = 0.0f;
+    p.falloff = 6200.0f;
+    for (const float wall : {0.0f, 7200.0f}) {
+        const HdrImage img = blurred_light(5000.0f, wall, p);
+        const float back = wall > 0.0f ? 0.1f : 0.0f;
+        const float flat = 30.0f * 25.0f / 1600.0f + back;
+        for (int x = 160; x < 194; ++x) CHECK(img.at(x, 160).x == doctest::Approx(flat).epsilon(0.2));
+        CHECK(img.at(160 + 48, 160).x < back + 0.1f * flat);
+    }
+}
+
+TEST_CASE("被写界深度: 三角形のぼけ。奥は角が上、手前は上下が逆になる") {
+    DofParams p;
+    p.blur = 40.0f;
+    p.focus_range = 0.0f;
+    p.falloff = 400.0f;
+    p.shape.blades = 3;
+    const auto lit = [](const HdrImage& img, int x, int y) { return img.at(x, y).x; };
+    const HdrImage behind = blurred_light(2000.0f, 2000.0f, p);
+    const float in = lit(behind, 160, 160);
+    CHECK(in > 0.4f);
+    CHECK(lit(behind, 160, 160 - 32) > 0.5f * in);          // 上の角
+    CHECK(lit(behind, 160, 160 + 32) < 0.15f + 0.1f * in);  // 下は辺 (半径の半分) より外
+    CHECK(lit(behind, 160 + 26, 160 + 15) > 0.5f * in);     // 右下の角
+    const HdrImage front = blurred_light(500.0f, 500.0f, p);
+    const float in2 = lit(front, 160, 160);
+    CHECK(lit(front, 160, 160 + 32) > 0.5f * in2);
+    CHECK(lit(front, 160, 160 - 32) < 0.15f + 0.1f * in2);
+}
+
 TEST_CASE("被写界深度: 縮小した絵・層の大きさ・端の折り返し") {
     CHECK(dof_downsample_factor(1) == 2);
     CHECK(dof_downsample_factor(3) == 6);

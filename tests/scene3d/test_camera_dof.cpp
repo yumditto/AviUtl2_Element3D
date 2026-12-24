@@ -143,6 +143,34 @@ TEST_CASE("ぼけの大きさ: レンズの値") {
     CHECK(text3d::dof_coc(50000.0f, 1000.0f, camera_dof_params(c, 1920.0f, 1080.0f, 1.0f)) == doctest::Approx(30.0f));
 }
 
+TEST_CASE("ぼけの形: 描く値とキー") {
+    Scene s = stage();
+    CameraProps& c = props(s);
+    c.dof = true;
+    c.blades = 5;
+    c.blade_rotation = 30.0f;
+    c.bokeh_rim = 80.0f;
+    text3d::DofParams p = camera_dof_params(*active_camera(s), 1920.0f, 1080.0f, 1.0f);
+    CHECK(p.shape.blades == 0);  // 円のときは羽根の値を使わない
+    CHECK(p.shape.rim == doctest::Approx(0.8f));
+    c.aperture_shape = ApertureShape::Polygon;
+    c.blade_round = 25.0f;
+    c.bokeh_aspect = 0.5f;
+    p = camera_dof_params(*active_camera(s), 1920.0f, 1080.0f, 1.0f);
+    CHECK(p.shape.blades == 5);
+    CHECK(p.shape.rotation_deg == doctest::Approx(30.0f));
+    CHECK(p.shape.roundness == doctest::Approx(0.25f));
+    CHECK(p.shape.aspect == doctest::Approx(0.5f));
+    const std::string id = active_camera_object(s)->id;
+    for (const char* name : {".blade_rotation", ".blade_round", ".bokeh_aspect", ".bokeh_rim"}) {
+        s.animation.push_back(Track{id + name, {Key{0.0, {10.0f}, Ease::Linear, {}, {}}, Key{1.0, {20.0f}, Ease::Linear, {}, {}}}});
+    }
+    CHECK(validate(s).empty());
+    Scene now = evaluate(s, 0.5);
+    CHECK(props(now).blade_rotation == doctest::Approx(15.0f));
+    CHECK(props(now).bokeh_rim == doctest::Approx(15.0f));
+}
+
 TEST_CASE("被写界深度の保存と読み込み") {
     Scene s = stage();
     const std::string box = add_box(s, {0.0f, 0.0f, 0.0f});
@@ -159,6 +187,13 @@ TEST_CASE("被写界深度の保存と読み込み") {
     c.f_stop = 1.4f;
     c.blur_max = 60.0f;
     c.blur_near = 40.0f;
+    c.aperture_shape = ApertureShape::Polygon;
+    c.blades = 8;
+    c.blade_rotation = 15.0f;
+    c.blade_round = 30.0f;
+    c.bokeh_aspect = 0.6f;
+    c.bokeh_rim = -50.0f;
+    s.render.preview.dof = DofQuality::Light;
     Scene back;
     REQUIRE(parse_scene(write_scene(s), back).ok);
     const CameraProps& b = props(back);
@@ -174,6 +209,14 @@ TEST_CASE("被写界深度の保存と読み込み") {
     CHECK(b.f_stop == doctest::Approx(1.4f));
     CHECK(b.blur_max == doctest::Approx(60.0f));
     CHECK(b.blur_near == doctest::Approx(40.0f));
+    CHECK((b.aperture_shape == ApertureShape::Polygon));
+    CHECK(b.blades == 8);
+    CHECK(b.blade_rotation == doctest::Approx(15.0f));
+    CHECK(b.blade_round == doctest::Approx(30.0f));
+    CHECK(b.bokeh_aspect == doctest::Approx(0.6f));
+    CHECK(b.bokeh_rim == doctest::Approx(-50.0f));
+    CHECK((back.render.preview.dof == DofQuality::Light));
+    CHECK((back.render.final.dof == DofQuality::Standard));
     c.dof = false;
     REQUIRE(parse_scene(write_scene(s), back).ok);
     CHECK_FALSE(props(back).dof);
