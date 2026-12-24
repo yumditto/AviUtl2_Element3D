@@ -9,6 +9,7 @@ scene3d_add_aux2(scene3d
   host_camera_module.cpp
   host_space_gpu.cpp
   media_object.cpp
+  model_thumbs.cpp
   plugin_main.cpp
   plugin_state.cpp
   scene_renderer.cpp

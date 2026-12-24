@@ -77,6 +77,7 @@ add_library(scene3d_core STATIC
   src/scene3d/user_preset.cpp
   src/scene3d/preset_library.cpp
   src/scene3d/material_preview.cpp
+  src/scene3d/model_preview.cpp
   src/scene3d/pbr_set.cpp
   src/scene3d/recent_files.cpp
   src/scene3d/gizmo.cpp

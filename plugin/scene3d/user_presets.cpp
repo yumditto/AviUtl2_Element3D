@@ -180,7 +180,7 @@ void StoredPresets::reload() {
     const std::string folder = to_utf8(preset_folder(kind_));
     std::vector<std::string> unreadable;
     presets_ = list_stored_presets(folder, kind_, unreadable);
-    files_ = list_plain_files(folder, wanted_);
+    files_ = list_plain_files(folder, wanted_, depth_);
     for (const std::string& u : unreadable) log_warn(L"[scene3d] プリセットを読めません: " + from_utf8(u));
 }
 

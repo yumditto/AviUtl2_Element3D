@@ -144,6 +144,10 @@ std::optional<FileStamp> stat_file(const std::string& path);
 // 外部ファイルを探す (asset_candidates の順で最初に見つかったもの)
 std::optional<FileStamp> find_asset(const AssetPath& asset, std::string_view project_file);
 
+// モデルのファイルが使う別のファイル (glTF の .bin・画像、OBJ の .mtl とその画像) の名前 (モデルのフォルダから見た名前か絶対パス。
+// 重なりなし)。モデルごと別の場所へ写すのに使う (M2-33)。無いファイルの名前も入る
+std::vector<std::string> model_file_names(const std::string& path);
+
 // 読んだファイルの作り置き (スレッド安全)。同じ場所・時刻・大きさなら前に読んだものを返す。最近使った capacity 個まで
 class ModelFileCache {
 public:

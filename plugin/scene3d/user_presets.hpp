@@ -3,7 +3,7 @@
 //
 // 質感 (UserPresets) は、新しく保存したものが本体の Plugin\scene3d\Material に 1 プリセット 1 フォルダ (画像ごと。core の preset_library.hpp)。
 // 前の版で保存したもの (%APPDATA%\scene3d\material_presets の 1 つ 1 ファイル。core の user_preset.hpp) も同じ一覧に並べる。
-// 環境マップなど (StoredPresets) は画像ごとの形だけ。
+// 環境マップ・モデル (StoredPresets) は画像ごとの形だけ。
 // 一覧は初めて使うときに 1 回だけ読み、あとは reload() (「プリセット」の列を押したとき・設定を開いたとき) で読み直す。
 #include <string>
 #include <vector>
@@ -43,8 +43,8 @@ private:
 // 画像ごと保存したプリセット (質感以外) と、同じ場所にそのまま置いたファイル
 class StoredPresets {
 public:
-    // wanted: そのまま置いたファイルのうち一覧に出すもの (list_plain_files)
-    StoredPresets(PresetKind kind, bool (*wanted)(std::string_view name)) : kind_(kind), wanted_(wanted) {}
+    // wanted: そのまま置いたファイルのうち一覧に出すもの、depth: 何段下のフォルダまで見るか (list_plain_files)
+    StoredPresets(PresetKind kind, bool (*wanted)(std::string_view name), int depth) : kind_(kind), wanted_(wanted), depth_(depth) {}
     // 名前の順
     const std::vector<StoredPreset>& list();
     // そのまま置いたファイル (絶対パス。名前の順)
@@ -63,6 +63,7 @@ private:
 
     PresetKind kind_;
     bool (*wanted_)(std::string_view name);
+    int depth_;
     std::vector<StoredPreset> presets_;
     std::vector<std::string> files_;
     bool loaded_ = false;

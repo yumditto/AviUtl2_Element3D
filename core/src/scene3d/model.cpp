@@ -206,6 +206,18 @@ ModelFormat model_format_of(std::string_view path) {
     return ModelFormat::Unknown;
 }
 
+std::vector<std::string> model_file_names(const std::string& path) {
+    const ModelFormat format = model_format_of(path);
+    std::vector<std::string> all = format == ModelFormat::Gltf  ? detail::gltf_file_names(path)
+                                   : format == ModelFormat::Obj ? detail::obj_file_names(path)
+                                                                : std::vector<std::string>{};
+    std::vector<std::string> out;
+    for (std::string& name : all) {
+        if (std::find(out.begin(), out.end(), name) == out.end()) out.push_back(std::move(name));
+    }
+    return out;
+}
+
 const char* model_format_label(ModelFormat format) {
     switch (format) {
         case ModelFormat::Gltf: return "glTF";

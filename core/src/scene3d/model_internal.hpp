@@ -36,6 +36,13 @@ bool find_mtl(const std::string& model_path, const std::string& whole, const std
 void read_mtl(const std::string& model_path, const std::string& mtl_name, std::vector<ModelMaterial>& materials,
               MaterialNames& by_name, ModelFile* notes);
 
+// glTF の uri が指す別のファイルの名前 (JSON のエスケープと URI の %20 などを直したもの)。埋め込み (data:) なら空
+std::string gltf_file_uri(const char* uri);
+// glTF・GLB が使う別のファイル (.bin・画像) の名前 (モデルのフォルダから。書いてある順。読めなければ空)。JSON だけを読む
+std::vector<std::string> gltf_file_names(const std::string& path);
+// OBJ が使う別のファイル (.mtl と、その画像) の名前 (同じ)。面は読まない
+std::vector<std::string> obj_file_names(const std::string& path);
+
 // 法線が無い部品に法線を作る。smooth_deg > 0: 面の向きの差がこの角度以下の隣の面と平均する (同じ位置の頂点どうし)。
 // 0: 面ごと (頂点を三角形ごとに分ける)
 void make_normals(ModelPart& part, float smooth_deg);
