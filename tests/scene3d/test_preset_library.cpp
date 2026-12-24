@@ -8,6 +8,7 @@
 
 #include "scene3d/material_edit.hpp"
 #include "scene3d/model.hpp"
+#include "scene3d/pbr_set.hpp"
 #include "scene3d/preset_library.hpp"
 #include "scene3d/scene_io.hpp"
 #include "temp_dir.hpp"
@@ -199,6 +200,56 @@ TEST_CASE("プリセット: 読めないもの・種類の違うもの・関係�
     CHECK_FALSE(save_stored_preset("", PresetKind::Material, "a", Scene{}, "").error.empty());
     // フォルダの場所にファイルがある (作れない)
     CHECK_FALSE(save_stored_preset(utf8(t.dir / "Material" / "a.png"), PresetKind::Material, "a", Scene{}, "").error.empty());
+}
+
+TEST_CASE("プリセット: 環境は全部の値と画像を保存する") {
+    const TempDir t;
+    const std::string image = t.write("空/夕焼け.hdr", "hdr");
+    Scene s;
+    Environment& e = s.environment;
+    e.file = make_asset_path(image, "");
+    e.resolution = 2048;
+    e.intensity = 1.5f;
+    e.rotation = 40.0f;
+    e.adjust.tint = {1.0f, 0.5f, 0.25f};
+    e.adjust.contrast = 1.2f;
+    e.background.show = true;
+    e.background.blur = 0.3f;
+    e.atmosphere.sky.sun_elevation = 3.0f;
+    e.atmosphere.sun_shadows = false;
+    const std::string folder = utf8(t.dir / "Environment");
+    const PresetSaveResult saved = save_stored_preset(folder, PresetKind::Environment, "夕焼け", s, "");
+    REQUIRE(saved.ok());
+    CHECK(saved.files == 1);
+    std::vector<std::string> bad;
+    const std::vector<StoredPreset> list = list_stored_presets(folder, PresetKind::Environment, bad);
+    REQUIRE(list.size() == 1);
+    Environment back = list[0].scene.environment;
+    CHECK((asset_file_name(back.file) == "夕焼け.hdr"));
+    CHECK_FALSE((back == e));  // 画像の場所だけが違う
+    back.file = e.file;
+    CHECK((back == e));
+    back.background.opacity = 0.5f;
+    CHECK_FALSE((back == e));
+}
+
+TEST_CASE("プリセット: フォルダにそのまま置いたファイル") {
+    const TempDir t;
+    t.write("Environment/b.hdr", "");
+    t.write("Environment/a.png", "");
+    t.write("Environment/メモ.txt", "");
+    t.write("Environment/pack/c.exr", "");
+    t.write("Environment/pack/深い/d.exr", "");           // 2 つ下は見ない
+    t.write("Environment/夕焼け/preset.json", "{}");        // プリセットの中は除く
+    t.write("Environment/夕焼け/files/e.hdr", "");
+    t.write("Environment/夕焼け/f.hdr", "");
+    const std::vector<std::string> files = list_plain_files(utf8(t.dir / "Environment"), is_image_file_name);
+    REQUIRE(files.size() == 3);
+    CHECK((asset_file_name({files[0], {}}) == "a.png"));
+    CHECK((asset_file_name({files[1], {}}) == "b.hdr"));
+    CHECK((asset_file_name({files[2], {}}) == "c.exr"));
+    CHECK(list_plain_files("", is_image_file_name).empty());
+    CHECK(list_plain_files(utf8(t.dir / "無い"), is_image_file_name).empty());
 }
 
 TEST_CASE("外部ファイルを探す順: プリセットの保存先の中のファイルは、今の保存先からも探す") {

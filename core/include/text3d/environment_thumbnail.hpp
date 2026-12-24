@@ -8,7 +8,7 @@
 
 namespace text3d {
 
-// 横 width・縦 width / 2 の絵。空の画像なら空
-Rgba8Image environment_thumbnail(const EnvImage& image, int width);
+// 横 width・縦 width / 2 の絵。空の画像なら空。adjust の コントラスト・彩度・色 を掛ける (保存したプリセットの絵。M2-32)
+Rgba8Image environment_thumbnail(const EnvImage& image, int width, const EnvAdjust& adjust = {});
 
 }  // namespace text3d

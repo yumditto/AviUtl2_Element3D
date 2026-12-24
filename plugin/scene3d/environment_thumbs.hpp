@@ -15,6 +15,8 @@
 #include <unordered_map>
 
 #include "imgui.h"
+#include "scene3d/scene.hpp"
+#include "text3d/atmosphere.hpp"
 #include "text3d/environment.hpp"
 #include "text3d/image_mips.hpp"
 
@@ -31,6 +33,8 @@ public:
     ~EnvironmentThumbnails() { reset(); }
     Thumb get(const std::wstring& path);
     Thumb get(text3d::EnvPreset preset);
+    // 保存したプリセットの絵 (大気の太陽・空気と、色の調節も入れる。M2-32)。path: 画像の絶対パス (画像でなければ空)
+    Thumb get(const Environment& environment, const std::wstring& path);
     // 次の get() で読み直す (ファイルが直された・選び直されたとき)。画面を作る間には呼ばない (使っている絵が消える)
     void forget(const std::wstring& path) { entries_.erase(path); }
     // できた絵を GPU へ送る。画面を描き直す必要があれば true
@@ -42,8 +46,11 @@ public:
 
 private:
     struct Job {
-        std::wstring key;  // パス。種類は「preset:<番号>」
+        std::wstring key;   // 絵を見分ける名前
+        std::wstring path;  // 画像。空なら preset・sky から作る
         int preset = -1;
+        text3d::Atmosphere sky;
+        text3d::EnvAdjust adjust;  // 色はリニア
     };
     struct Done {
         std::wstring key;

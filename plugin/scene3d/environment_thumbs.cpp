@@ -12,26 +12,43 @@ namespace scene3d::plugin {
 
 namespace {
 
-text3d::Rgba8Image load_thumb(const std::wstring& path, std::wstring& error) {
+text3d::Rgba8Image load_thumb(const std::wstring& path, const text3d::EnvAdjust& adjust, std::wstring& error) {
     text3d::win::ImageReadOptions options;
     options.shrink_width = kEnvironmentThumbWidth;
     text3d::win::ImageData data;
     if (!text3d::win::read_image_file(path, options, data, error)) return {};
-    if (const auto* hdr = std::get_if<text3d::EnvImage>(&data)) return text3d::environment_thumbnail(*hdr, kEnvironmentThumbWidth);
+    if (const auto* hdr = std::get_if<text3d::EnvImage>(&data)) return text3d::environment_thumbnail(*hdr, kEnvironmentThumbWidth, adjust);
     if (const auto* rgba = std::get_if<text3d::Rgba8Image>(&data)) {
         return text3d::environment_thumbnail(
-            text3d::environment_from_srgb8(rgba->pixels.data(), rgba->width, rgba->height, rgba->width * 4), kEnvironmentThumbWidth);
+            text3d::environment_from_srgb8(rgba->pixels.data(), rgba->width, rgba->height, rgba->width * 4), kEnvironmentThumbWidth,
+            adjust);
     }
     return {};
 }
 
 }  // namespace
 
-EnvironmentThumbnails::Thumb EnvironmentThumbnails::get(const std::wstring& path) { return request({path, -1}); }
+EnvironmentThumbnails::Thumb EnvironmentThumbnails::get(const std::wstring& path) { return request({path, path, -1, {}, {}}); }
 
 EnvironmentThumbnails::Thumb EnvironmentThumbnails::get(text3d::EnvPreset preset) {
     const int n = static_cast<int>(preset);
-    return request({L"preset:" + std::to_wstring(n), n});
+    return request({L"preset:" + std::to_wstring(n), {}, n, text3d::Atmosphere{}, {}});
+}
+
+EnvironmentThumbnails::Thumb EnvironmentThumbnails::get(const Environment& environment, const std::wstring& path) {
+    Job job{{}, path, path.empty() ? static_cast<int>(environment.preset) : -1, environment.sky(), environment.adjust};
+    job.adjust.tint = text3d::srgb_to_linear(job.adjust.tint);
+    const bool sky = environment.uses_atmosphere();
+    if (!sky && !job.adjust.colors()) return path.empty() ? get(environment.preset) : get(path);
+    // 絵に効く値を並べて鍵にする
+    job.key = path + L"|" + std::to_wstring(job.preset);
+    const auto add = [&](float v) { job.key += L"," + std::to_wstring(v); };
+    for (const float v : {job.adjust.tint.x, job.adjust.tint.y, job.adjust.tint.z, job.adjust.saturation, job.adjust.contrast}) add(v);
+    if (sky) {
+        const text3d::Atmosphere& a = job.sky;
+        for (const float v : {a.sun_elevation, a.sun_size, a.air, a.dust, a.ozone, a.ground.x, a.ground.y, a.ground.z}) add(v);
+    }
+    return request(std::move(job));
 }
 
 EnvironmentThumbnails::Thumb EnvironmentThumbnails::request(Job job) {
@@ -63,11 +80,13 @@ void EnvironmentThumbnails::run() {
         d.key = std::move(job.key);
         try {
             if (job.preset >= 0) {
-                d.image = text3d::environment_thumbnail(
-                    text3d::make_preset_environment(static_cast<text3d::EnvPreset>(job.preset), kEnvironmentThumbWidth),
-                    kEnvironmentThumbWidth);
+                const auto preset = static_cast<text3d::EnvPreset>(job.preset);
+                d.image = text3d::environment_thumbnail(preset == text3d::EnvPreset::Atmosphere
+                                                            ? text3d::make_atmosphere_environment(job.sky, kEnvironmentThumbWidth)
+                                                            : text3d::make_preset_environment(preset, kEnvironmentThumbWidth),
+                                                        kEnvironmentThumbWidth, job.adjust);
             } else {
-                d.image = load_thumb(d.key, d.error);
+                d.image = load_thumb(job.path, job.adjust, d.error);
             }
         } catch (const std::exception&) {
             d.error = L"メモリが足りません";

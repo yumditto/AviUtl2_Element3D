@@ -8,10 +8,30 @@
 
 namespace text3d {
 
-Rgba8Image environment_thumbnail(const EnvImage& image, int width) {
+namespace {
+
+// 描画 (EnvMips::average を中心にしたコントラスト) と同じ色の調節
+void adjust_colors(EnvImage& env, const EnvAdjust& adjust) {
+    double total = 0.0, area = 0.0;
+    for (int y = 0; y < env.height; ++y) {
+        const double w = std::sin((y + 0.5) / env.height * 3.14159265358979);
+        for (int x = 0; x < env.width; ++x) {
+            const Vec3 c = env.at(x, y);
+            total += w * (0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z);
+        }
+        area += w * env.width;
+    }
+    const float average = area > 0.0 ? static_cast<float>(total / area) : 1.0f;
+    for (Vec3& t : env.texels) t = adjust_environment_color(t, adjust, average);
+}
+
+}  // namespace
+
+Rgba8Image environment_thumbnail(const EnvImage& image, int width, const EnvAdjust& adjust) {
     Rgba8Image out;
-    const EnvImage env = resample_equirect(image, width);
+    EnvImage env = resample_equirect(image, width);
     if (env.empty()) return out;
+    if (adjust.colors()) adjust_colors(env, adjust);
     double sum = 0.0;
     for (const Vec3& t : env.texels) sum += std::log(1e-4 + 0.2126 * t.x + 0.7152 * t.y + 0.0722 * t.z);
     const auto average = static_cast<float>(std::exp(sum / static_cast<double>(env.texels.size())));
