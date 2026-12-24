@@ -3012,7 +3012,13 @@ TestScene height_relief() {
     box(-310.0f, 0.1f, 0.0f);
     Object& ball = shape(s, BasicShapeKind::Sphere, {-100.0f, 130.0f, 0.0f}, MaterialPreset::Chrome);
     ball.shape.size = {190.0f, 190.0f, 190.0f};
-    relief(ball, 1.0f, 0.04f).texture(TextureKind::Height).scale_x = 3.0f;
+    {
+        // 法線の画像もある質感。輪郭の先に見える山の陰影が、途中で裏返らない
+        Material& m = relief(ball, 1.0f, 0.06f);
+        m.texture(TextureKind::Height).scale_x = 3.0f;
+        m.texture(TextureKind::Normal).file.path = "tex_normal.png";
+        m.normal_scale = 0.5f;
+    }
     box(115.0f, 0.12f, 14.0f);
     Object& column = shape(s, BasicShapeKind::Box, {310.0f, 130.0f, 0.0f}, MaterialPreset::Copper);
     column.shape.size = {100.0f, 230.0f, 100.0f};

@@ -123,6 +123,35 @@ TEST_CASE("視差: 高さの傾きから作る法線") {
     CHECK(height_normal(kN, {}, depth, 5.0f, 5.0f).z == -1.0f);  // UV なし
 }
 
+TEST_CASE("彫った面: 輪郭の先に見える山の陰影は裏返らず、手前から途切れずに続く") {
+    // 球を視点 (手前 = -z) から見て、面の向きが輪郭 (90 度) を越えていく。見えている三角形は 40 度手前へ傾いた山の側面
+    const Vec3 v{0.0f, 0.0f, -1.0f};
+    const auto turned = [](float deg) {
+        const float a = deg * 3.14159265f / 180.0f;
+        return Vec3{std::sin(a), 0.0f, -std::cos(a)};
+    };
+    Vec3 last{};
+    for (int deg = 60; deg <= 115; ++deg) {
+        const Vec3 n = turned(static_cast<float>(deg)), wall = turned(static_cast<float>(deg) - 40.0f);
+        const Vec3 py = kPy, px = cross(py, -wall);  // 画面の右・下へ動いたときの、山の側面の上の動き
+        const Vec3 side = carved_side(n, v, px, py);
+        CHECK(dot(side, n) == Approx(1.0f));  // 裏返らない
+        const Vec3 shown = visible_normal(side, wall, v);
+        CHECK(length(shown) == Approx(1.0f));
+        CHECK(dot(shown, v) >= kCarvedMinCos - 1e-4f);  // 見えている面は手前を向く
+        if (deg > 60) CHECK(length(shown - last) < 0.06f);
+        last = shown;
+    }
+    // 本当に裏から見た面は、裏返す (画面の向きによらない)
+    CHECK(carved_side({0, 0, 1}, v, kPx, kPy).z == -1.0f);
+    CHECK(carved_side({0, 0, 1}, v, kPy, kPx).z == -1.0f);
+    CHECK(carved_side(kN, v, kPx, kPy).z == -1.0f);
+    // 手前を向いた法線はそのまま。彫った形の法線まで向こうを向いていても、数でない値にならない
+    CHECK(visible_normal(kN, turned(30.0f), v).z == -1.0f);
+    CHECK(dot(visible_normal(turned(100.0f), turned(100.0f), v), v) > 0.0f);
+    CHECK(dot(visible_normal(turned(100.0f), turned(95.0f), v), v) > 0.0f);
+}
+
 TEST_CASE("視差: 画像の値の範囲 (チャンネル・反転・形式)") {
     const Rgba8Image small{2, 1, {51, 10, 0, 255, 204, 20, 0, 255}};
     const ChannelRanges r = channel_ranges(small);
