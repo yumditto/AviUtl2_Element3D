@@ -15,6 +15,7 @@
 
 #include "d3d_renderer.hpp"
 #include "scene3d/deform.hpp"
+#include "scene3d/light_profile.hpp"
 #include "scene3d/scene.hpp"
 #include "scene3d/shape.hpp"
 
@@ -47,6 +48,7 @@ struct SceneRenderInput {
 struct SceneRenderReport {
     text3d::win::RenderReport render;
     std::wstring env_error;  // 環境の画像を読めなかった理由 (スタジオで描いた)
+    std::wstring light_error;  // 配光 (IES) を読めなかった理由 (配光なしで照らした。M2-23)
     // 質感の画像 (M1-5) のうち読めなかったもの (その画像なしで描いた)。質感の id・スロット・理由
     struct TextureError {
         std::string material;
@@ -104,6 +106,7 @@ private:
     std::unordered_map<std::uint64_t, GpuMesh> meshes_;  // 形の版 → 頂点 (要素の場所は変わらない)
     std::uint64_t tick_ = 0;
     std::shared_ptr<const text3d::EnvMips> env_;
+    std::vector<std::shared_ptr<const LightProfile>> light_profiles_;  // 描いている間、表を持っておく
 };
 
 // 用意してある環境を先に作っておく (最初の描画で数百 ms 止まらないように)

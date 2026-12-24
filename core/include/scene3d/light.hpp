@@ -9,9 +9,11 @@
 // シーンにライトが 1 つも無いときは、既定のキーライト (左上手前からのディレクショナル、3Dtext と同じ) で照らす。
 // ライトを置くと既定のキーライトは消える (ライトを全部非表示にすると環境だけで照らす)。
 // 環境が「大気」で「太陽で照らす」がオンなら、太陽をディレクショナルライトとして足す (既定のキーライトは消える)。
+#include <memory>
 #include <string>
 #include <vector>
 
+#include "scene3d/light_profile.hpp"
 #include "scene3d/scene.hpp"
 #include "text3d/lighting.hpp"
 
@@ -33,7 +35,11 @@ Vec3 light_forward(Vec3 rotation_deg);
 // 照らす向き dir になる回転 (Z = 0)。light_forward(rotation_toward(d)) == normalize(d)
 Vec3 rotation_toward(Vec3 dir);
 
-// 注視点を向けるライト (M2-3): 向きのあるライト (ディレクショナル・スポット・エリア) で aim がオン
+// 配光 (IES。M2-23) を使うライト: ポイント・スポットで、ファイルを選んでいる
+bool light_uses_profile(const LightProps& light);
+// 向きのあるライト: ディレクショナル・スポット・エリアと、配光を使うポイント
+bool light_has_direction(const LightProps& light);
+// 注視点を向けるライト (M2-3): 向きのあるライトで aim がオン
 bool light_aims(const LightProps& light);
 // 注視点を向けるライトの回転を、位置から注視点への向きにする (evaluate の最後に毎回呼ぶ。キーで動かしても常に向く)。
 // 位置と注視点が同じ所なら回転はそのまま
@@ -45,7 +51,8 @@ struct ShadeLight {
     Vec3 radiance{1.0f, 1.0f, 1.0f};  // 色 (リニア) × 強さ
     Vec3 position;                    // ワールド
     Vec3 forward{0.0f, 0.0f, 1.0f};   // 照らす向き (長さ 1)
-    // エリア: 面の中心から右端・上端までのベクトル (ワールド。長さ = 幅・高さの半分)
+    // エリア: 面の中心から右端・上端までのベクトル (ワールド。長さ = 幅・高さの半分)。
+    // 配光を使うポイント・スポット: 右・上の向き (長さ 1)
     Vec3 half_right{150.0f, 0.0f, 0.0f};
     Vec3 half_up{0.0f, -100.0f, 0.0f};
     bool disc = false;
@@ -60,6 +67,9 @@ struct ShadeLight {
     bool shadows = false;
     float shadow_darkness = 1.0f;
     float source_radius = 0.0f;
+    // 配光 (M2-23)。resolve_lights は使うファイルだけを入れる。描く側が読んで profile に入れる (読めなければ null = 配光なし)
+    AssetPath ies;
+    std::shared_ptr<const LightProfile> profile;
 };
 
 struct LightRig {

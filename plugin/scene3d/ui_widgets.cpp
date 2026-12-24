@@ -1159,6 +1159,33 @@ void error(const char* text) {
 void begin_disabled(bool disabled) { ImGui::BeginDisabled(disabled); }
 void end_disabled() { ImGui::EndDisabled(); }
 
+void polar_plot(const char* id, const std::function<float(float)>& main, const std::function<float(float)>& sub) {
+    constexpr float kPi = 3.14159265f;
+    const float r = px(kPolarPlot), pad = px(space::xs);
+    const ImVec2 size(std::max(ImGui::GetContentRegionAvail().x, px(kMinArea)), 2.0f * (r + pad));
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton(id, size);
+    if (!ImGui::IsItemVisible()) return;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(at, ImVec2(at.x + size.x, at.y + size.y), color::bg, px(kRadiusFrame));
+    const ImVec2 c(at.x + size.x * 0.5f, at.y + size.y * 0.5f);
+    for (int i = 1; i <= 4; ++i) dl->AddCircle(c, r * static_cast<float>(i) * 0.25f, color::border, 0, px(kLine));
+    for (int i = 0; i < 6; ++i) {
+        const float a = static_cast<float>(i) * kPi / 6.0f;
+        const ImVec2 d(std::sin(a) * r, std::cos(a) * r);
+        dl->AddLine(ImVec2(c.x - d.x, c.y - d.y), ImVec2(c.x + d.x, c.y + d.y), color::border, px(kLine));
+    }
+    const auto curve = [&](const std::function<float(float)>& f, ImU32 col, float width) {
+        for (int i = 0; i <= 360; ++i) {
+            const float a = (static_cast<float>(i) - 180.0f) * kPi / 180.0f, v = std::clamp(f(a), 0.0f, 1.0f) * r;
+            dl->PathLineTo(ImVec2(c.x + std::sin(a) * v, c.y + std::cos(a) * v));
+        }
+        dl->PathStroke(col, 0, width);
+    };
+    curve(sub, color::text_weak, px(kLine));
+    curve(main, color::accent, px(kLineBold));
+}
+
 void draw_diamond(ImDrawList* dl, ImVec2 c, float r, ImU32 col, bool filled) {
     const ImVec2 p[4] = {ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y), ImVec2(c.x, c.y + r), ImVec2(c.x - r, c.y)};
     if (filled) {

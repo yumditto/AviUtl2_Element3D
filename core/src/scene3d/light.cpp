@@ -71,9 +71,15 @@ Vec3 rotation_toward(Vec3 dir) {
     return {x, y, 0.0f};
 }
 
-bool light_aims(const LightProps& light) {
-    return light.aim && (light.type == LightType::Directional || light.type == LightType::Spot || light.type == LightType::Area);
+bool light_uses_profile(const LightProps& light) {
+    return !light.ies.empty() && (light.type == LightType::Point || light.type == LightType::Spot);
 }
+
+bool light_has_direction(const LightProps& light) {
+    return light.type == LightType::Directional || light.type == LightType::Spot || light.type == LightType::Area || light_uses_profile(light);
+}
+
+bool light_aims(const LightProps& light) { return light.aim && light_has_direction(light); }
 
 void aim_lights(Scene& scene) {
     for (Object& o : scene.objects) {
@@ -141,6 +147,11 @@ LightRig resolve_lights(const Scene& scene) {
         const float height = l.disc ? width : std::max(finite_or(p.height, 0.0f), 0.0f);
         l.half_right = right * (width * 0.5f);
         l.half_up = up * (height * 0.5f);
+        if (light_uses_profile(p)) {
+            l.ies = p.ies;
+            l.half_right = right;
+            l.half_up = up;
+        }
         l.falloff = p.falloff;
         l.radius = std::max(finite_or(p.radius, 0.0f), 0.0f);
         l.falloff_distance = std::max(finite_or(p.falloff_distance, 0.0f), 0.0f);
@@ -215,6 +226,7 @@ text3d::DirectLight sample_light(const ShadeLight& l, Vec3 p, Vec3 n, Vec3 v, fl
                 k *= l.cos_inner > l.cos_outer ? smoothstep01((c - l.cos_outer) / (l.cos_inner - l.cos_outer))
                                                : (c >= l.cos_outer ? 1.0f : 0.0f);
             }
+            if (l.profile) k *= l.profile->sample(dot(l.half_right, -dir), dot(l.half_up, -dir), dot(l.forward, -dir));
             out.diffuse_dir = out.specular_dir = dir;
             out.radiance = l.radiance * k;
             return out;

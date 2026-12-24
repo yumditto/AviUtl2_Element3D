@@ -203,6 +203,16 @@ struct SceneLight {
     int shadow_first = -1;
     float shadow_darkness = 1.0f;
     float source_radius = 0.0f;
+    // 配光 (M2-23): FrameParams::light_profiles の番号 (-1 なら使わない)。使うときは half_right・half_up が右・上の向き (長さ 1)
+    int profile = -1;
+};
+
+// 配光の表 (core の scene3d::LightProfile)。全部同じ大きさにする。id が同じなら送り直さない。texels は描き終わるまで持つこと
+struct LightProfileImage {
+    std::uint64_t id = 0;
+    int width = 0;
+    int height = 0;
+    const float* texels = nullptr;
 };
 
 struct FrameParams {
@@ -232,6 +242,7 @@ struct FrameParams {
     // ライト (最大 kMaxSceneLights。3Dシーンで変更: 3Dtext のキーライト 1 つの代わり) と環境光 (リニア、拡散に足す)。
     // 空なら直接の光なし (環境だけ)。既定のキーライトは呼ぶ側 (scene3d::resolve_lights) で入れる
     std::vector<SceneLight> lights;
+    std::vector<LightProfileImage> light_profiles;  // SceneLight::profile が指す配光 (同じ物は 1 つ)
     Vec3 ambient{0.0f, 0.0f, 0.0f};
     // ライトの影のスライス (最大 kMaxShadowSlices) と、その縦横 (px)。空なら影なし
     std::vector<SceneShadowSlice> shadow_slices;
@@ -394,6 +405,7 @@ private:
     // 範囲 1 つを描く (入力のバッファは置いてあること)。sorted なら枠の順の番号で
     void draw_segment(ID3D11DeviceContext* ctx, const MeshBuffer& mb, const DrawSegment& seg);
     bool ensure_environment(const EnvMips& env, RenderReport& report);
+    bool ensure_light_profiles(const std::vector<LightProfileImage>& profiles, RenderReport& report);
     struct BloomLevel {
         Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;
         Microsoft::WRL::ComPtr<ID3D11RenderTargetView> rtv;
@@ -576,6 +588,10 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Texture2D> shadow_tex_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> shadow_srv_;
     std::vector<Microsoft::WRL::ComPtr<ID3D11DepthStencilView>> shadow_dsv_;
+
+    // 配光 (R16_FLOAT の配列。profile_ids_ の順。M2-23)
+    std::vector<std::uint64_t> profile_ids_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> profile_srv_;
 
     // 環境マップ (R16G16B16A16_FLOAT)。env_mirror_ = 粗さ 0 とその縮小版、env_ = 粗さ 1 段目から (ミップ = 粗さ)
     const EnvMips* env_source_ = nullptr;

@@ -29,7 +29,8 @@ struct Pattern {
 };
 
 // ライト (core の scene3d::ShadeLight)。type: 0 ディレクショナル, 1 ポイント, 2 スポット, 3 エリア。
-// flags: bit 0 = エリアが円、bit 8〜 = 減衰 (0 なし, 1 なめらか, 2 逆 2 乗)
+// flags: bit 0 = エリアが円、bit 8〜15 = 減衰 (0 なし, 1 なめらか, 2 逆 2 乗)、bit 16〜 = 配光の番号 + 1 (0 なら使わない。M2-23)
+// half_right・half_up: エリアは面の中心から右端・上端まで。配光を使うポイント・スポットは右・上の向き (長さ 1)
 // 影: shadow_first = 最初のスライス (-1 なら影なし。ポイントは続く 6 枚)、暗さ (0〜1)、光る所の半径 (ディレクショナルは tan)
 struct Light {
     float3 radiance;   uint type;
@@ -134,6 +135,7 @@ SamplerState mirror_sampler : register(s12);     // 異方性フィルタ (core 
 Texture2DArray<float> shadow_map : register(t1);
 SamplerComparisonState shadow_cmp : register(s1);  // 比べて 2×2 を線形補間 (LESS_EQUAL、端で止める)
 SamplerState shadow_point : register(s2);          // 遮る物を探す (Gather、端で止める)
+Texture2DArray<float> light_profiles : register(t13);  // 配光 (IES。core の LightProfile::table。横 = まわりの角度、縦 = 中心からの角度)
 Texture2D<float4> scene_copy : register(t2);  // ここまでに描いた絵の写し (乗算済み・露出済み、ミップ付き。M1-6)
 
 #ifdef TEXTURES
@@ -747,7 +749,7 @@ uint letter_material_id(uint face, uint letter) {
 
 // ---- ライト (core の scene3d::light_falloff / sample_light と同じ) ----
 float light_falloff(Light l, float d) {
-    uint mode = l.flags >> 8;
+    uint mode = (l.flags >> 8) & 0xffu;
     if (l.type == 0u || mode == 0u || d <= l.radius) return 1.0;
     if (mode == 1u) {
         if (l.falloff_distance <= 0.0) return 0.0;
@@ -772,6 +774,14 @@ float3 clamp_to_area(Light l, float3 q) {
     return l.position + l.half_right * x + l.half_up * y;
 }
 
+// 光の進む向き d への配光の割合 (core の LightProfile::sample)
+float light_profile(Light l, float3 d) {
+    float2 a = float2(dot(l.half_right, d), dot(l.half_up, d));
+    float phi = dot(a, a) > 1e-12 ? atan2(a.y, a.x) : 0.0;
+    float theta = acos(clamp(dot(l.forward, d), -1.0, 1.0));
+    return light_profiles.SampleLevel(env_sampler, float3(phi / (2.0 * PI), theta / PI, float((l.flags >> 16) - 1u)), 0.0);
+}
+
 // ライトがその点に届ける光。Ld: 拡散の向き、Ls: ハイライトの向き (表面から光へ)、spec_scale: ハイライトの補正
 float3 sample_light(Light l, float3 P, float3 N, float3 V, float rough, out float3 Ld, out float3 Ls, out float spec_scale) {
     Ld = -l.forward;
@@ -788,6 +798,7 @@ float3 sample_light(Light l, float3 P, float3 N, float3 V, float rough, out floa
             float c = dot(l.forward, -dir);
             k *= l.cos_inner > l.cos_outer ? smoothstep(l.cos_outer, l.cos_inner, c) : (c >= l.cos_outer ? 1.0 : 0.0);
         }
+        [branch] if ((l.flags >> 16) != 0u) k *= light_profile(l, -dir);
         Ld = dir;
         Ls = dir;
         return l.radiance * k;

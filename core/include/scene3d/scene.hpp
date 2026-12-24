@@ -190,8 +190,11 @@ struct LightProps {
     float shadow_diffusion = 0.0f;
     // 注視点を向ける (M2-3。ディレクショナル・スポット・エリア)。オンなら回転は使わず、いつも位置から target へ照らす
     // (After Effects のライトの「目標点」と同じ)。target は位置と同じ座標 (親があれば親の座標)。キーを打てる
+    // ポイントライトは配光を使っているときだけ
     bool aim = false;
     Vec3 target{0.0f, 0.0f, 0.0f};
+    // 配光 (IES ファイル。M2-23。light_profile.hpp)。空なら使わない。ポイント・スポットだけ
+    AssetPath ies;
 };
 
 // オブジェクトの影 (S4-6。Element 3D の物ごとの「影を落とす・受ける」と Matte Shadow)。ライトでないオブジェクトだけが使う
