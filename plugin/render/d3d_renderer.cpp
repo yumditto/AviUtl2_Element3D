@@ -1723,7 +1723,7 @@ ID3D11ShaderResourceView* Renderer::run_bloom(ID3D11DeviceContext* ctx, const Fr
 }
 
 static_assert(sizeof(Renderer::AoConstants) == 32, "ao.hlsl の cbuffer Ao と合わせる");
-static_assert(sizeof(Renderer::DofConstants) == 80, "dof.hlsl の cbuffer Dof と合わせる");
+static_assert(sizeof(Renderer::DofConstants) == 96, "dof.hlsl の cbuffer Dof と合わせる");
 static_assert(sizeof(Renderer::BackgroundConstants) == 160, "background.hlsl の cbuffer Background と合わせる");
 
 // 環境を背景に描けるなら、描くための値を c に入れる
@@ -1881,7 +1881,7 @@ bool Renderer::ensure_dof(UINT layer_w, UINT layer_h, UINT tile_w, UINT tile_h, 
 // 被写界深度 (core の apply_depth_of_field と同じ手順)。resolved_ をぼかした画像に置き換える
 void Renderer::run_dof(ID3D11DeviceContext* ctx, const FrameParams& params, RenderReport& report) {
     const DofParams& dp = params.dof;
-    if (!(dp.blur > 0.0f) || !depth_srv_) return;
+    if (!dof_enabled(dp) || !depth_srv_) return;
     const int factor = dof_downsample_factor(ssaa_);
     const int sw = dof_small_size(static_cast<int>(width_), factor), sh = dof_small_size(static_cast<int>(height_), factor);
     const UINT lw = static_cast<UINT>(dof_layer_size(sw)), lh = static_cast<UINT>(dof_layer_size(sh));
@@ -1898,12 +1898,16 @@ void Renderer::run_dof(ID3D11DeviceContext* ctx, const FrameParams& params, Rend
     c.near_z = params.proj_near;
     c.far_z = params.proj_far;
     c.focus_z = params.dof_focus_z;
-    c.blur = std::clamp(dp.blur, 0.0f, kDofMaxBlur);
+    c.blur = dp.blur;
     c.focus_range = dp.focus_range;
     c.falloff = dp.falloff;
+    c.lens = dp.lens;
+    c.near_scale = dp.near_scale;
+    c.limit = dp.limit;
+    c.empty_radius = dof_empty_radius(params.dof_focus_z, dp);
     c.to_small = static_cast<float>(ssaa_) / static_cast<float>(factor);
     c.factor = static_cast<std::uint32_t>(factor);
-    c.span = static_cast<std::int32_t>(std::ceil((c.blur * c.to_small + 1.0f) / static_cast<float>(kDofTile))) + 1;
+    c.span = static_cast<std::int32_t>(std::ceil((dof_max_radius(dp) * c.to_small + 1.0f) / static_cast<float>(kDofTile))) + 1;
     BackgroundConstants unused;
     c.backdrop = background_constants(params, unused) ? 1u : 0u;
     auto upload = [&](float dx, float dy) {

@@ -387,19 +387,56 @@ struct TextEffects {
     TextAnimation anim;                  // 文字アニメ (文字ごとに動かす)
 };
 
+// ピントを合わせる相手 (M2-25b)
+enum class FocusTarget {
+    None,      // なし (ピント送りの送り先だけ)
+    LookAt,    // 注視点
+    Distance,  // 視点からの距離
+    Object,    // オブジェクト (ピボットの場所。動けば追いかける)
+};
+inline constexpr int kFocusTargetCount = 4;
+
+// ぼけの大きさの決め方 (M2-25b)
+enum class BlurMode {
+    Amount,  // 一番ぼけた所の半径 (px) と、そこまでの奥行き (M2-25b より前からの決め方)
+    Lens,    // 絞り (F 値) と焦点距離から、レンズと同じ式で決める
+};
+inline constexpr int kBlurModeCount = 2;
+
+// 被写界深度 (docs/m2-dof.md)。ピント (どこが合うか) と、ぼけの大きさ (外れた所がどれだけ広がるか) を別々に持つ。
+// 初めの値は、項目の無い古いシーンデータと同じ意味 (新しく足すカメラの初めの値は new_camera_dof)
+struct DofProps {
+    bool dof = true;  // 被写界深度を使う
+    // ピント
+    FocusTarget focus_target = FocusTarget::Distance;
+    float focus = 0.0f;          // Distance: ピントの距離 (視点から)。0 以下なら注視点までの距離
+    std::string focus_object;    // Object: オブジェクトの id。無ければ注視点
+    float focus_offset = 0.0f;   // ピントを合わせた所からの奥行きのずれ (正 = 奥)
+    float focus_range = 20.0f;   // ピントが合っている奥行きの幅。この中はぼけない
+    // ピント送り: 送り先と、送った割合 (%)。0 なら上の相手、100 なら送り先に合う
+    FocusTarget pull_target = FocusTarget::None;
+    float pull_focus = 1000.0f;  // 送り先が Distance のときの距離
+    std::string pull_object;     // 送り先が Object のときの id
+    float pull = 0.0f;
+    // ぼけの大きさ
+    BlurMode blur_mode = BlurMode::Amount;
+    float aperture = 0.0f;         // Amount: ぼけの強さ = 一番ぼけた所の半径 (出力の px、〜200)。0 ならぼけない
+    float focus_falloff = 200.0f;  // Amount: ピントの幅の端から、ぼけきるまでの奥行き。0 なら幅の外はすぐぼける
+    float f_stop = 2.8f;           // Lens: 絞り (F 値)。小さいほどぼける
+    float blur_max = 100.0f;       // Lens: ぼけの半径の上限 (出力の px、〜200)
+    float blur_near = 100.0f;      // ピントより手前のぼけの大きさ (%)。100 = そのまま
+};
+// 新しく足すカメラの初めの値: オフ・注視点・レンズ
+DofProps new_camera_dof();
+
 // カメラの値 (type == Camera のオブジェクト。M2-1)。位置はオブジェクトの位置
-struct CameraProps {
+struct CameraProps : DofProps {
     Vec3 target{0.0f, 0.0f, 0.0f};  // 注視点 (位置と同じ座標)
     // 注視点を向く (M2-1c)。オフなら向きはオブジェクトの回転 (ライトと同じ: 回転 0 で奥 +Z を見る)。
     // オフのときも注視点までの距離は使う (ピントの距離が 0 のときの距離)
     bool aim = true;
     float fov = 40.0f;              // 縦の画角 (度)
     float roll = 0.0f;              // 傾き (度)。視線まわりに回す。正で画面の絵が時計回りに回る
-    // 被写界深度 (text3d の DofParams の値)
-    float focus = 0.0f;            // ピントの距離 (視点から)。0 以下なら注視点までの距離
-    float aperture = 0.0f;         // ぼけの強さ: 一番ぼけた所のぼけの半径 (出力の px、〜200)。0 なら被写界深度なし
-    float focus_range = 20.0f;     // ピントが合っている奥行きの幅。この中はぼけない
-    float focus_falloff = 200.0f;  // ピントの範囲の端から、ぼけきるまでの奥行き。0 なら範囲の外はすぐぼける
 };
 
 struct Object {
@@ -455,18 +492,15 @@ bool object_in_range(const Object& object, double time);
 
 // ワールドの値にしたカメラ (描く・視点に使う)。シーンのカメラはオブジェクト (type == Camera。M2-1) で、
 // active_camera() がそれをワールドの値にして返す。エディットカメラ (エディタの作業用の視点) もこの形
-struct Camera {
+struct Camera : DofProps {
     std::string id;
     std::string name;
     Vec3 position{0.0f, 0.0f, -1000.0f};
     Vec3 target{0.0f, 0.0f, 0.0f};
     float fov = 40.0f;        // 縦の画角 (度)
     float roll = 0.0f;        // 傾き (度)。視線まわりに回す。正で画面の絵が時計回りに回る
-    // 被写界深度 (text3d の DofParams の値)
-    float focus = 0.0f;       // ピントの距離 (視点から)。0 以下なら注視点までの距離
-    float aperture = 0.0f;    // ぼけの強さ: 一番ぼけた所のぼけの半径 (出力の px、〜200)。0 なら被写界深度なし
-    float focus_range = 20.0f;    // ピントが合っている奥行きの幅。この中はぼけない
-    float focus_falloff = 200.0f; // ピントの範囲の端から、ぼけきるまでの奥行き。0 なら範囲の外はすぐぼける
+    // 視点からピントが合う所までの奥行き。world_camera がピントの相手・ピント送りから決める。0 なら決めていない (注視点か focus)
+    float focus_depth = 0.0f;
 };
 
 // 環境を背景に描く (M2-20)。値は割合 (1 = 100%)
@@ -780,7 +814,7 @@ text3d::TextureMaps resolve_texture_maps(const Material& m);
 // 入れ替えて三面投影にし、ほかのプリセットへ変えたときにその画像を外す
 void apply_preset_values(Material& m, text3d::MaterialPreset p);
 
-// 初めのカメラのオブジェクト (名前「カメラ」、z = -1000 から原点を見る。画角 40)
+// 初めのカメラのオブジェクト (名前「カメラ」、z = -1000 から原点を見る。画角 40。被写界深度は new_camera_dof)
 Object default_camera_object(std::string id);
 
 // 最小構成のシーン: 文字 1 つ (「3D」、金)・カメラ 1 台・スタジオの環境。大きさ等は settings に合わせる

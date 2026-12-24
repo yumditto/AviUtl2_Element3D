@@ -374,7 +374,8 @@ bool draw_host_space(FILTER_PROC_VIDEO* video, const Scene& scene, const std::ve
     const Effects& fx = scene.effects;
     const bool glow = fx.bloom.intensity > 0.0f || fx.glint.intensity > 0.0f;
     const std::optional<Camera> camera = active_camera(scene);
-    const float reach = glow ? static_cast<float>(std::max(hs.width, hs.height)) * 2.0f : (camera ? camera->aperture : 0.0f) + 2.0f;
+    const float dof = camera ? text3d::dof_max_radius(camera_dof_params(*camera, static_cast<float>(hs.width), static_cast<float>(hs.height), 1.0f)) : 0.0f;
+    const float reach = glow ? static_cast<float>(std::max(hs.width, hs.height)) * 2.0f : dof + 2.0f;
     g.halo(reach, halo);
     const auto t1 = Clock::now();
     ID3D11Texture2D* image = video->get_image_resource_texture2d(kHostImage);

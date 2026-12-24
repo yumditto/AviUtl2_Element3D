@@ -289,12 +289,21 @@ text3d::TextureMaps resolve_texture_maps(const Material& m) {
     return out;
 }
 
+DofProps new_camera_dof() {
+    DofProps d;
+    d.dof = false;
+    d.focus_target = FocusTarget::LookAt;
+    d.blur_mode = BlurMode::Lens;
+    return d;
+}
+
 Object default_camera_object(std::string id) {
     Object cam;
     cam.id = std::move(id);
     cam.name = "カメラ";
     cam.type = ObjectType::Camera;
     cam.transform.position = Camera{}.position;
+    static_cast<DofProps&>(cam.camera) = new_camera_dof();
     return cam;
 }
 

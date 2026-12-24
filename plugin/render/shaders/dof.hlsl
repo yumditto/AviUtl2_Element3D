@@ -51,7 +51,7 @@ cbuffer Dof : register(b0) {
     float near_z;
     float far_z;
     float focus_z;      // 視点からピントまでの距離
-    float blur;         // 一番ぼけた所の半径 (出力の px、0〜上限)
+    float blur;         // ぼけの半径の上限 (出力の px。手前の倍率を掛ける前)
     float focus_range;
     float falloff;
     float to_small;     // 出力の 1px が縮小の何画素か
@@ -59,6 +59,10 @@ cbuffer Dof : register(b0) {
     float2 dir;         // 広げの向き (1,0) / (0,1)
     int span;           // 広げで調べる範囲 (タイル)
     uint backdrop;      // 1 = 環境を背景に描いてある: 何もない所も一番奥の物としてぼかす (M2-20)
+    float lens;         // 0 より大きければレンズの式 (core の DofParams::lens)
+    float near_scale;   // ピントより手前の半径に掛ける
+    float limit;        // 掛けた後の半径の上限 (出力の px)
+    float empty_radius; // 何もない所の半径 (出力の px)
     float2 pad;
 };
 
@@ -71,13 +75,20 @@ float view_z(float d) { return near_z / max(1.0 - d * (far_z - near_z) / far_z, 
 
 // ぼけの半径 (縮小の画素)。手前は負
 float radius_of(float d) {
-    if (d >= 1.0 && backdrop == 0u) return blur * to_small;  // 何もない所は、一番奥の透明な物
+    if (d >= 1.0 && backdrop == 0u) return empty_radius * to_small;  // 何もない所は、一番奥の透明な物
     float z = view_z(d);
     float dz = abs(z - focus_z) - 0.5 * max(focus_range, 0.0);
     if (blur <= 0.0 || dz <= 0.0) return 0.0;
-    float t = falloff > 0.0 ? saturate(dz / falloff) : 1.0;
-    float c = blur * t * to_small;
-    return z < focus_z ? -c : c;
+    bool nearer = z < focus_z;
+    float c;
+    if (lens > 0.0) {
+        c = min(lens * dz / (z * (nearer ? z + dz : z - dz)), blur);  // z ± dz = ピントの範囲の端
+    } else {
+        c = blur * (falloff > 0.0 ? saturate(dz / falloff) : 1.0);
+    }
+    if (nearer) c *= near_scale;
+    c = min(c, limit) * to_small;
+    return nearer ? -c : c;
 }
 
 float blur_weight(float radius) { return smoothstep(0.0, 1.0, saturate(radius - 0.5)); }

@@ -81,6 +81,15 @@ Object& model(Scene& s, const std::string& assets_dir, const std::string& file, 
 // 描画カメラ (M2-1 からは一覧のカメラのオブジェクト)
 CameraProps& render_camera(Scene& s) { return active_camera_object(s)->camera; }
 
+// 描画カメラを、一番ぼけた所の半径 (px) で決める被写界深度にする
+CameraProps& blur_camera(Scene& s, float px) {
+    CameraProps& c = render_camera(s);
+    c.dof = true;
+    c.blur_mode = BlurMode::Amount;
+    c.aperture = px;
+    return c;
+}
+
 void set_camera(Scene& s, Vec3 position, Vec3 target) {
     Object& c = *active_camera_object(s);
     c.transform.position = position;
@@ -244,8 +253,7 @@ TestScene models(const std::string& assets_dir) {
 TestScene camera_fx() {
     Scene s = make_default_stage(base_settings());
     set_camera(s, {0.0f, -300.0f, -1100.0f}, {0.0f, 50.0f, 0.0f});
-    CameraProps& cam = render_camera(s);
-    cam.aperture = 14.0f;
+    CameraProps& cam = blur_camera(s, 14.0f);
     cam.focus_range = 40.0f;
     cam.focus_falloff = 300.0f;
     s.effects.ao.strength = 0.9f;
@@ -2311,11 +2319,9 @@ TestScene environment_sun(bool effects) {
     shape(s, BasicShapeKind::Sphere, {330.0f, 0.0f, -260.0f}, MaterialPreset::Chrome).shape.size = {260.0f, 260.0f, 260.0f};
     set_camera(s, {0.0f, -80.0f, -1300.0f}, {0.0f, 0.0f, 0.0f});
     if (effects) {
-        for (Object& o : s.objects) {
-            if (o.type != ObjectType::Camera) continue;
-            o.camera.aperture = 24.0f;
-            o.camera.focus = 1070.0f;
-        }
+        CameraProps& cam = blur_camera(s, 24.0f);
+        cam.focus_target = FocusTarget::Distance;
+        cam.focus = 1070.0f;
         s.effects.bloom.intensity = 0.8f;
         s.effects.glint.intensity = 1.0f;
         s.effects.glint.threshold = 2.0f;
@@ -2383,9 +2389,7 @@ TestScene environment_background_blur() {
         m.see_through = 1.0f;
     }
     set_camera(s, {0.0f, -60.0f, -1400.0f}, {0.0f, 0.0f, 0.0f});
-    for (Object& o : s.objects) {
-        if (o.type == ObjectType::Camera) o.camera.aperture = 14.0f;
-    }
+    blur_camera(s, 14.0f);
     return make("environment_background_blur", "環境を背景に: ぼかし 30%・明るさ 60%・不透明度 80%、被写界深度 (手前と奥の物・背景がぼける)、厚いガラスの球",
                 frame_of(s, 0.0, nullptr));
 }
@@ -2548,8 +2552,7 @@ TestScene shadow_point() {
 TestScene dof_layers() {
     Scene s = make_default_stage(base_settings());
     set_camera(s, {0.0f, -60.0f, -900.0f}, {0.0f, 0.0f, 0.0f});
-    CameraProps& cam = render_camera(s);
-    cam.aperture = 26.0f;
+    CameraProps& cam = blur_camera(s, 26.0f);
     cam.focus_range = 200.0f;
     cam.focus_falloff = 400.0f;
     Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 150.0f, 900.0f}, MaterialPreset::BlackPlastic);
@@ -2569,6 +2572,43 @@ TestScene dof_layers() {
         m.emission_strength = 30.0f;
     }
     return make("dof_layers", "被写界深度: 手前の柱・ピントの箱と輪・奥の光の球", frame_of(s, 0.0, nullptr));
+}
+
+// 65. ピントとぼけの大きさ (M2-25b): 85 mm F1.4 のレンズ。ピントは手前の銅の箱から、斜めの列の 3 つ目の金の箱 (グループの中) へ
+// 送り終えたところ。手前のぼけは 60%、半径は 24 px まで
+TestScene dof_lens() {
+    Scene s = make_default_stage(base_settings());
+    set_camera(s, {0.0f, -260.0f, -1500.0f}, {0.0f, 0.0f, 0.0f});
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 110.0f, 900.0f}, MaterialPreset::WhitePlastic);
+    floor.shape.size = {6000.0f, 5000.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    Object group;
+    group.id = make_unique_id(s, "o");
+    group.type = ObjectType::Empty;
+    group.transform.position = {0.0f, 0.0f, 300.0f};
+    s.objects.push_back(group);
+    const std::array<MaterialPreset, 6> presets = {MaterialPreset::Copper, MaterialPreset::BlueMetal, MaterialPreset::Gold,
+                                                   MaterialPreset::GreenMetal, MaterialPreset::RedMetal, MaterialPreset::Silver};
+    std::array<std::string, 6> ids;
+    for (std::size_t i = 0; i < presets.size(); ++i) {
+        const float t = static_cast<float>(i);
+        Object& o = shape(s, BasicShapeKind::Box, {-125.0f + 95.0f * t, 40.0f, -900.0f + 330.0f * t}, presets[i]);
+        o.shape.size = {90.0f, 140.0f, 90.0f};
+        o.parent = group.id;
+        ids[i] = o.id;
+    }
+    CameraProps& cam = render_camera(s);
+    cam.dof = true;
+    cam.fov = fov_from_focal_length(85.0f, static_cast<float>(s.settings.width) / static_cast<float>(s.settings.height));
+    cam.focus_target = FocusTarget::Object;
+    cam.focus_object = ids[0];
+    cam.pull_target = FocusTarget::Object;
+    cam.pull_object = ids[2];
+    cam.pull = 100.0f;
+    cam.f_stop = 1.4f;
+    cam.blur_max = 24.0f;
+    cam.blur_near = 60.0f;
+    return make("dof_lens", "被写界深度: 85 mm F1.4、ピントを手前の箱から 3 つ目の金の箱へ送った、手前のぼけ 60%", frame_of(s, 0.0, nullptr));
 }
 
 }  // namespace
@@ -2633,6 +2673,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(soft_shadow());
     v.push_back(shadow_point());
     v.push_back(dof_layers());
+    v.push_back(dof_lens());
     return v;
 }
 

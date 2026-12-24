@@ -223,14 +223,8 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     // すき間の陰り (半径はシーンの単位なので、描く大きさによらない)
     p.ao.strength = std::isfinite(fx.ao.strength) ? std::clamp(fx.ao.strength, 0.0f, 1.0f) : 0.0f;
     p.ao.radius = std::isfinite(fx.ao.radius) ? std::clamp(fx.ao.radius, 1.0f, 1000.0f) : 24.0f;
-    // 被写界深度: ぼけの半径は出力の px (エディタは縮める)。ピントの距離は make_frame_camera が決める
-    if (const std::optional<Camera>& c = view) {
-        const float blur = std::isfinite(c->aperture) ? std::clamp(c->aperture, 0.0f, text3d::kDofMaxBlur) : 0.0f;
-        p.dof.blur = blur * view_scale;
-        p.dof.focus_offset = 0.0f;
-        p.dof.focus_range = std::isfinite(c->focus_range) ? std::max(c->focus_range, 0.0f) : 20.0f;
-        p.dof.falloff = std::isfinite(c->focus_falloff) ? std::max(c->focus_falloff, 0.0f) : 200.0f;
-    }
+    // 被写界深度: ぼけの半径は出力の px (エディタは縮める)。ピントまでの奥行きは world_camera が決めている
+    if (view) p.dof = camera_dof_params(*view, static_cast<float>(out_w) / view_scale, scene_h, view_scale);
     if (input.uv_checker) {
         // 模様の色をそのまま見せる (光・効果は掛けない)
         p.view_mode = 3;

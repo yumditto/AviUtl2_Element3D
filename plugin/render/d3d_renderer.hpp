@@ -279,7 +279,7 @@ struct FrameParams {
     // view_proj・proj_focal_px は内部の大きさ (出力 × supersample_scale(ssaa, 出力の幅, 高さ, 16384)) で作ること
     int ssaa = 1;
     // 被写界深度 (core/include/text3d/depth_of_field.hpp)。blur 0 ならなし。blur は出力の px (エディタは表示の倍率を掛けて渡す)。
-    // dof_focus_z は視点からピントまでの距離 (注視点までの距離 + focus_offset)。深度から戻すのに proj_near/far を使う
+    // dof_focus_z は視点からピントまでの距離。深度から戻すのに proj_near/far を使う
     DofParams dof;
     float dof_focus_z = 1024.0f;
     // 側面の溝 (core/include/text3d/side_groove.hpp)。[縁の番号 (0 = 文字, 1〜4 = 縁取り。5 本目からは 4 と同じ)]。
@@ -431,7 +431,7 @@ public:
         float pad2[2];
     };
 
-    // dof.hlsl の cbuffer Dof と同じ並び (80 バイト)
+    // dof.hlsl の cbuffer Dof と同じ並び (96 バイト)
     struct DofConstants {
         float full_size[2];
         float small_size[2];
@@ -447,6 +447,10 @@ public:
         float dir[2];
         std::int32_t span;
         std::uint32_t backdrop;
+        float lens;
+        float near_scale;
+        float limit;
+        float empty_radius;
         float pad[2];
     };
 
