@@ -600,6 +600,9 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
                 line += format(L" レイトレース=%d回 (最初の1回 %.1fms、%d枚に分割、%zu三角形 %.1fMB", report.render.ray_passes,
                                report.render.ray_pass_ms, report.render.ray_tiles, rays.triangles, static_cast<double>(rays.bytes) / 1048576.0);
                 if (rays.built > 0) line += format(L"、木%d個 %.1fms", rays.built, rays.build_ms);
+                // 粒が消えた画素は途中で終えるので、回数の平均は選んだ回数より少なくなる (M2-36)
+                if (report.render.ray_mean_passes >= 0.0) line += format(L"、平均%.1f回", report.render.ray_mean_passes);
+                if (report.render.ray_trace_ms >= 0.0) line += format(L"、1回の面%.2f 光線%.2fms", report.render.ray_surface_ms, report.render.ray_trace_ms);
                 line += L")";
             }
             if (built > 0) line += format(L" 形の作り直し=%d (%.1fms)", built, build_ms);

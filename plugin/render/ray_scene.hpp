@@ -50,6 +50,7 @@ public:
                 std::span<const std::byte> materials, UINT stride, Stats& stats, std::wstring& error);
     // ピクセルシェーダの t14〜t18 に置く / 外す
     void bind(ID3D11DeviceContext* ctx) const;
+    void bind_compute(ID3D11DeviceContext* ctx) const;  // 計算シェーダへ
     static void unbind(ID3D11DeviceContext* ctx);
     // 持ち主 (DrawItem::cache_key) の形を捨てる
     void forget(const void* cache_key);

@@ -3221,6 +3221,41 @@ TestScene ray_dof() {
                            frame_of(s, 0.0, nullptr)));
 }
 
+// 74. レイトレーシングで、粒が消えた画素を途中で終える (M2-36。17 回以上のときだけ): 少し透かした背景・ガラスの球・フェード中の文字・
+// 粗い金の円環・映り込む床。終えた画素とまだ描いている画素の境目に、欠け・明るさの段・縁のにじみが出ない
+TestScene ray_early() {
+    Scene s = make_default_stage(base_settings());
+    add_dialog_text(s);
+    TextLook look = text_look("RAY");
+    look.text.size = 300.0f;
+    TextAnimator type = make_text_animator(TextAnimKind::Typewriter, "textanim1");
+    type.start = 0.0f;
+    type.type_speed = 6.0f;
+    type.type_fade = 0.4f;
+    s.text_animators.push_back(type);
+    look.transform.position = {-60.0f, -90.0f, 200.0f};
+    s.environment.preset = text3d::EnvPreset::Neon;
+    s.environment.background.show = true;
+    s.environment.background.opacity = 0.7f;
+    Object& ring = shape(s, BasicShapeKind::Torus, {-330.0f, 60.0f, -80.0f}, MaterialPreset::Gold);
+    ring.shape.size = {260.0f, 260.0f, 80.0f};
+    front_material(s, ring).roughness = 0.35f;
+    Object& ball = shape(s, BasicShapeKind::Sphere, {260.0f, 70.0f, -220.0f}, MaterialPreset::Glass);
+    ball.shape.size = {230.0f, 230.0f, 230.0f};
+    front_material(s, ball).thickness = 150.0f;
+    front_material(s, ball).see_through = 1.0f;
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 190.0f, 200.0f}, MaterialPreset::BlackPlastic);
+    floor.shape.size = {1500.0f, 1100.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    front_material(s, floor).roughness = 0.15f;
+    light(s, LightType::Directional, {-300.0f, -600.0f, -500.0f}, {0.0f, 0.0f, 0.0f});
+    set_camera(s, {80.0f, -220.0f, -1150.0f}, {0.0f, 20.0f, 0.0f});
+    TestScene t = ray_traced(make("ray_early", "レイトレーシングの途中で終える画素: 透かした背景・ガラスの球・フェード中の文字・粗い金・映り込む床",
+                                  frame_of(s, 0.45, &look)));
+    t.quality.ray_passes = 48;
+    return t;
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -3296,6 +3331,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(ray_reflections());
     v.push_back(ray_mirror(assets_dir));
     v.push_back(ray_dof());
+    v.push_back(ray_early());
     return v;
 }
 

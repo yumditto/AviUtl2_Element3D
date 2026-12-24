@@ -78,6 +78,7 @@ jobs:
             "bloom" = @(@("vsmain", "vs_5_0"), @("psprefilter", "ps_5_0"), @("psdown", "ps_5_0"), @("psup", "ps_5_0"), @("psglintbright", "ps_5_0"), @("psglintrowmax", "ps_5_0"), @("psglintselect", "ps_5_0"), @("psglintstreak", "ps_5_0"))
             "ao"    = @(@("vsmain", "vs_5_0"), @("psao", "ps_5_0"), @("psaoblur", "ps_5_0"), @("psaoapply", "ps_5_0"))
             "dof"   = @(@("vsmain", "vs_5_0"), @("psdofsplit", "ps_5_0"), @("psdoffar", "ps_5_0"), @("psdoftile", "ps_5_0"), @("psdofspread", "ps_5_0"), @("psdofnear", "ps_5_0"), @("psdofapply", "ps_5_0"), @("psdofadd", "ps_5_0"), @("psdofmean", "ps_5_0"))
+            "ray_stop" = @(@("psraynoise", "ps_5_0"), @("psraystop", "ps_5_0"), @("psrayhide", "ps_5_0"), @("psrayadd", "ps_5_0"), @("psraymean", "ps_5_0"))
             "shadow" = @(,@("vsshadow", "vs_5_0"))  # 1 つだけの配列は , を付けないと平らになる
           }
           # 1 つずつコンパイルの時間を出す (プラグインは起動時に同じものを D3DCompile する。置いてから出るまでの待ちに効く)
@@ -111,11 +112,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Write-Host ("scene.vsmain (LENS): {0:N0} ms" -f $sw.Elapsed.TotalMilliseconds)
           # レイトレーシング (M2-34)。使うときだけコンパイルする
-          foreach ($e in @("psrays", "pstrace")) {
+          foreach ($e in @(@("psrays", "ps_5_0"), @("csraytrace", "cs_5_0"), @("csraylist", "cs_5_0"), @("psraymix", "ps_5_0"))) {
             $sw = [System.Diagnostics.Stopwatch]::StartNew()
-            & $fxc.FullName /nologo /O3 /D TEXTURES=1 /D STYLES=1 /D RAYS=1 /E $e /T ps_5_0 /Fo "$env:RUNNER_TEMP\scene.$e.cso" "plugin/render/shaders/scene.hlsl"
+            & $fxc.FullName /nologo /O3 /D TEXTURES=1 /D STYLES=1 /D RAYS=1 /E $e[0] /T $e[1] /Fo "$env:RUNNER_TEMP\scene.$($e[0]).cso" "plugin/render/shaders/scene.hlsl"
             if ($LASTEXITCODE -ne 0) { exit 1 }
-            Write-Host ("scene.{0} (RAYS): {1:N0} ms" -f $e, $sw.Elapsed.TotalMilliseconds)
+            Write-Host ("scene.{0} (RAYS): {1:N0} ms" -f $e[0], $sw.Elapsed.TotalMilliseconds)
           }
           # AO・被写界深度は深度が MSAA のときの版も
           foreach ($e in @("psao", "psaoblur")) {
