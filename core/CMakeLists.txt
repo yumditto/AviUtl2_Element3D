@@ -26,6 +26,7 @@ add_library(text3d_core STATIC
   src/noise.cpp
   src/preset_file.cpp
   src/ray_sampling.cpp
+  src/crystal_light.cpp
   src/refraction.cpp
   src/rich_text.cpp
   src/shine.cpp

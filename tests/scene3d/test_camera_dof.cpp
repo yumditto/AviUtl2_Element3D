@@ -197,7 +197,10 @@ TEST_CASE("被写界深度の保存と読み込み") {
     s.render.final.dof = DofQuality::High;
     s.render.final.dof_views = 61;
     CHECK(write_scene(s).find("ray_passes") == std::string::npos);  // 使わなければ書かない
+    CHECK(write_scene(s).find("\"crystal\"") == std::string::npos);
     s.render.final.ray_passes = 64;  // レイトレーシング (M2-34)
+    s.render.preview.crystal = CrystalQuality::Standard;  // クリスタルの中を通る光 (M2-35)
+    s.render.final.crystal = CrystalQuality::High;
     Scene back;
     REQUIRE(parse_scene(write_scene(s), back).ok);
     const CameraProps& b = props(back);
@@ -225,6 +228,8 @@ TEST_CASE("被写界深度の保存と読み込み") {
     CHECK(back.render.final.dof_views == 61);
     CHECK(back.render.preview.ray_passes == 0);
     CHECK(back.render.final.ray_passes == 64);
+    CHECK((back.render.preview.crystal == CrystalQuality::Standard));
+    CHECK((back.render.final.crystal == CrystalQuality::High));
     c.dof = false;
     REQUIRE(parse_scene(write_scene(s), back).ok);
     CHECK_FALSE(props(back).dof);

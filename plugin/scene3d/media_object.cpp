@@ -543,6 +543,10 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         in.owner = inst;
         in.quality = use_final_quality() ? scene.render.final : scene.render.preview;
         if (scene.render.final.ray_passes > 0) text3d::win::warm_up_ray_shaders();  // 出力の初めで待たないように (M2-34)
+        if ((scene.render.preview.crystal != CrystalQuality::Light || scene.render.final.crystal != CrystalQuality::Light) &&
+            std::any_of(scene.materials.begin(), scene.materials.end(), [](const Material& m) { return m.transmission > 0.0f; })) {
+            text3d::win::warm_up_crystal_shaders();  // まだ出ていない時間のクリスタルで待たないように (M2-35)
+        }
         // くり抜き・合体 (S6-6) の中の形は、組み合わせた後の残った面
         const SceneIds scene_ids(scene);
         in.shape_of = [&](const Object& o) {
@@ -586,6 +590,9 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         if (!report.render.ray_error.empty()) {
             log_once(inst, L"[scene3d] レイトレースで描けません (今までの描き方で描きます): " + report.render.ray_error, true);
         }
+        if (!report.render.crystal_error.empty()) {
+            log_once(inst, L"[scene3d] クリスタルの中の光を描けません (表面だけの描き方で描きます): " + report.render.crystal_error, true);
+        }
         if (!ok) {
             log_once(inst, L"[scene3d] 描画に失敗: " + report.render.error, true);
         } else if (log_item.value) {
@@ -599,6 +606,12 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
                 const auto& rays = report.render.ray_scene;
                 line += format(L" レイトレース=%d回 (最初の1回 %.1fms、%d枚に分割、%zu三角形 %.1fMB", report.render.ray_passes,
                                report.render.ray_pass_ms, report.render.ray_tiles, rays.triangles, static_cast<double>(rays.bytes) / 1048576.0);
+                if (rays.built > 0) line += format(L"、木%d個 %.1fms", rays.built, rays.build_ms);
+                line += L")";
+            }
+            if (report.render.crystals > 0) {
+                const auto& rays = report.render.ray_scene;
+                line += format(L" クリスタル=%d個 (%zu三角形 %.1fMB", report.render.crystals, rays.triangles, static_cast<double>(rays.bytes) / 1048576.0);
                 if (rays.built > 0) line += format(L"、木%d個 %.1fms", rays.built, rays.build_ms);
                 line += L")";
             }

@@ -169,7 +169,7 @@ bool host_camera_script_seen() { return g_camera_seen; }
 
 Scene scene_from_item_data(const char* data, const Settings& fallback, std::string& error) {
     error.clear();
-    if (!data || !*data) return make_default_stage(fallback);
+    if (!data || !*data) return make_new_scene(fallback);
     Scene s;
     const LoadResult r = parse_scene(data, s);
     if (!r.ok) {

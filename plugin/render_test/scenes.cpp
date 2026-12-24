@@ -3221,6 +3221,150 @@ TestScene ray_dof() {
                            frame_of(s, 0.0, nullptr)));
 }
 
+// クリスタル (M2-35) のシーンの床と光: 磨いた暗い床・平行ライト 1 つ・軽いブルームとグリント
+void crystal_stage(Scene& s, float floor_y) {
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, floor_y, 300.0f}, MaterialPreset::BlackPlastic);
+    floor.shape.size = {5000.0f, 3400.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    front_material(s, floor).base_color = {0.16f, 0.16f, 0.18f};
+    front_material(s, floor).roughness = 0.18f;
+    Object& sun = light(s, LightType::Directional, {-500.0f, -900.0f, -500.0f}, {0.0f, 0.0f, 0.0f});
+    sun.light.intensity = 0.8f;
+    sun.light.shadow_diffusion = 20.0f;
+    s.effects.bloom.intensity = 0.35f;
+    s.effects.bloom.threshold = 1.2f;
+    s.effects.glint.intensity = 0.35f;
+    s.effects.glint.threshold = 3.0f;
+}
+
+// 値だけを変えたクリスタルの質感
+Material crystal(Vec3 color, float thickness, float roughness) {
+    Material m;
+    apply_preset_values(m, MaterialPreset::Crystal);
+    m.base_color = color;
+    m.thickness = thickness;
+    m.roughness = roughness;
+    return m;
+}
+
+// 宝石の形: 上が平らで下がとがった断面を、segments 面で回した立体 (r = 一番広い所の半径)
+Object& crystal_gem(Scene& s, Vec3 position, Vec3 rotation, float r, int segments) {
+    Object& o = golden(s, add_revolve(s));
+    PathContour section;
+    section.points = {pt(0.0f, -0.32f * r), pt(0.56f * r, -0.32f * r), pt(r, 0.0f), pt(0.0f, 0.86f * r)};
+    o.revolve.path = {section};
+    o.revolve.segments = segments;
+    o.transform.position = position;
+    o.transform.rotation = rotation;
+    set_slot_material(s, o, kSlotFront, MaterialPreset::Diamond, {1.0f, 1.0f, 1.0f});
+    return o;
+}
+
+// 72. クリスタルの標準 (M2-35): 水色の星・ダイヤの形・赤い宝石・クリスタルの球・紫の六角柱を、色の付いた柱の前に置く。
+// 奥の面が中に折り重なって見え、柱が中で曲がり (球の中では左右が逆)、中を長く通った所ほど色が濃い。粒は出ない
+TestScene crystal_gems() {
+    Scene s = make_default_stage(base_settings());
+    crystal_stage(s, 200.0f);
+    const Vec3 colors[4] = {{0.9f, 0.1f, 0.1f}, {0.1f, 0.35f, 0.9f}, {0.95f, 0.75f, 0.1f}, {0.1f, 0.7f, 0.3f}};
+    for (int i = 0; i < 9; ++i) {
+        Object& bar = shape(s, BasicShapeKind::Box, {-880.0f + 220.0f * static_cast<float>(i), 60.0f, 420.0f}, MaterialPreset::WhitePlastic);
+        bar.shape.size = {60.0f, 280.0f, 30.0f};
+        front_material(s, bar).base_color = colors[i % 4];
+    }
+    Object& star = golden(s, add_extrude(s, ProfileKind::Star));
+    star.transform.position = {-560.0f, 10.0f, 0.0f};
+    star.transform.rotation = {-6.0f, 22.0f, 0.0f};
+    star.extrude.size = {330.0f, 330.0f, 60.0f};
+    star.bevel.width = 45.0f;
+    star.bevel.depth = 40.0f;
+    star.bevel.profile = text3d::BevelProfile::Flat;
+    star.bevel.sides = text3d::BevelSides::Both;
+    star.materials.front = add_material(s, crystal({0.55f, 0.8f, 1.0f}, 60.0f, 0.02f));
+    crystal_gem(s, {-210.0f, 0.0f, -60.0f}, {-28.0f, 12.0f, 0.0f}, 170.0f, 8);
+    Object& ruby = crystal_gem(s, {160.0f, 40.0f, -60.0f}, {-60.0f, 10.0f, 12.0f}, 150.0f, 12);
+    Material red = crystal({0.95f, 0.06f, 0.14f}, 80.0f, 0.02f);
+    red.ior = 1.77f;
+    ruby.materials.front = add_material(s, std::move(red));
+    shape(s, BasicShapeKind::Sphere, {470.0f, 80.0f, -40.0f}, MaterialPreset::Crystal).shape.size = {230.0f, 230.0f, 230.0f};
+    Object& prism = shape(s, BasicShapeKind::Cylinder, {720.0f, 40.0f, 60.0f}, MaterialPreset::Crystal);
+    prism.shape.size = {150.0f, 320.0f, 150.0f};
+    prism.shape.segments = 6;
+    prism.transform.rotation = {0.0f, 20.0f, 8.0f};
+    prism.materials.front = add_material(s, crystal({0.8f, 0.6f, 1.0f}, 100.0f, 0.02f));
+    remove_unused_materials(s);
+    set_camera(s, {0.0f, -190.0f, -1250.0f}, {0.0f, 30.0f, 0.0f});
+    TestScene t = make("crystal_gems", "クリスタルの標準: 星・ダイヤの形・赤い宝石・球・六角柱の中で、奥の面と後ろの柱が曲がって見える。長く通った所ほど濃い",
+                       frame_of(s, 0.0, nullptr));
+    t.quality.ssaa = 2;
+    t.quality.crystal = CrystalQuality::Standard;
+    return t;
+}
+
+// 73. クリスタルの高品質 (M2-35) とほかの機能の組み合わせ: 金の縁取りの文字 (右の 2 つはフェード中)・中に金の球がある箱・すりガラスの球・
+// 色の違う 3 枚の板・虹の出るダイヤの星を、環境の背景の前に置く。中の球が箱の面ごとに分かれて見え、フェード中の文字は後ろがそのまま透ける
+TestScene crystal_mix() {
+    Scene s = make_default_stage(base_settings());
+    s.environment.preset = text3d::EnvPreset::Neon;
+    s.environment.background.show = true;
+    crystal_stage(s, 220.0f);
+    const std::string gold = add_material(s, "金", MaterialPreset::Gold);
+    const std::string blue = add_material(s, crystal({0.4f, 0.7f, 1.0f}, 60.0f, 0.03f));
+    Object text;
+    text.id = make_unique_id(s, "o");
+    text.name = "文字";
+    text.type = ObjectType::Text;
+    text.text.string = "GEMS";
+    text.text.font = "Arial";
+    text.text.size = 330.0f;
+    text.text.depth = 80.0f;
+    text.bevel.width = text.bevel.depth = 18.0f;
+    text.bevel.profile = text3d::BevelProfile::Flat;
+    text.borders.push_back({});
+    text.borders.back().width = 10.0f;
+    text.borders.back().material = gold;
+    text.materials = {blue, blue, blue, blue};
+    text.transform.position = {0.0f, -130.0f, 0.0f};
+    text.transform.rotation = {-8.0f, 16.0f, 0.0f};
+    s.objects.push_back(std::move(text));
+    TextAnimator fade = make_text_animator(TextAnimKind::Range, "textanim1");
+    fade.range_start = 50.0f;
+    fade.range_end = 100.0f;
+    fade.position = fade.rotation = {0.0f, 0.0f, 0.0f};
+    fade.scale = 100.0f;
+    fade.range_shape = text3d::RangeShape::Square;
+    fade.opacity = 45.0f;
+    s.text_animators.push_back(fade);
+    Object& box = shape(s, BasicShapeKind::Box, {-420.0f, 110.0f, -80.0f}, MaterialPreset::Crystal);
+    box.shape.size = {190.0f, 190.0f, 190.0f};
+    box.transform.rotation = {12.0f, 35.0f, 0.0f};
+    shape(s, BasicShapeKind::Sphere, {-420.0f, 110.0f, -80.0f}, MaterialPreset::Gold).shape.size = {90.0f, 90.0f, 90.0f};
+    Object& frost = shape(s, BasicShapeKind::Sphere, {-150.0f, 120.0f, -60.0f}, MaterialPreset::Crystal);
+    frost.shape.size = {190.0f, 190.0f, 190.0f};
+    frost.materials.front = add_material(s, crystal({1.0f, 1.0f, 1.0f}, 0.0f, 0.35f));
+    const Vec3 tints[3] = {{1.0f, 0.5f, 0.5f}, {0.5f, 1.0f, 0.6f}, {0.5f, 0.6f, 1.0f}};
+    for (int i = 0; i < 3; ++i) {
+        const float t = static_cast<float>(i);
+        Object& plate = shape(s, BasicShapeKind::Box, {80.0f + 45.0f * t, 120.0f, -120.0f + 90.0f * t}, MaterialPreset::Crystal);
+        plate.shape.size = {130.0f, 170.0f, 16.0f};
+        plate.materials.front = add_material(s, crystal(tints[i], 0.0f, 0.02f));
+    }
+    Object& star = golden(s, add_extrude(s, ProfileKind::Star));
+    star.transform.position = {420.0f, 110.0f, -60.0f};
+    star.extrude.size = {260.0f, 260.0f, 60.0f};
+    star.bevel.width = 35.0f;
+    star.bevel.depth = 35.0f;
+    star.bevel.profile = text3d::BevelProfile::Flat;
+    star.bevel.sides = text3d::BevelSides::Both;
+    set_slot_material(s, star, kSlotFront, MaterialPreset::Diamond, {1.0f, 1.0f, 1.0f});
+    remove_unused_materials(s);
+    set_camera(s, {0.0f, -120.0f, -1100.0f}, {0.0f, 0.0f, 0.0f});
+    TestScene t = make("crystal_mix", "クリスタルの高品質: 金の縁取りの文字 (右の 2 つはフェード中)・金の球が入った箱・すりガラスの球・色ガラスの板・ダイヤの星・環境の背景",
+                       frame_of(s, 0.0, nullptr));
+    t.quality.ssaa = 2;
+    t.quality.crystal = CrystalQuality::High;
+    return t;
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -3296,6 +3440,8 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(ray_reflections());
     v.push_back(ray_mirror(assets_dir));
     v.push_back(ray_dof());
+    v.push_back(crystal_gems());
+    v.push_back(crystal_mix());
     return v;
 }
 

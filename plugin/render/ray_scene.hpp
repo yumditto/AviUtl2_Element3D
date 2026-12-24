@@ -51,6 +51,9 @@ public:
     // ピクセルシェーダの t14〜t18 に置く / 外す
     void bind(ID3D11DeviceContext* ctx) const;
     static void unbind(ID3D11DeviceContext* ctx);
+    // update に渡した objects の何番目かから、raytrace.hlsl の ray_instances の番号へ (木に入っていない物は kNoInstance)
+    static constexpr std::uint32_t kNoInstance = 0xffffffffu;
+    std::uint32_t instance_of(std::size_t object) const { return object < instance_of_.size() ? instance_of_[object] : kNoInstance; }
     // 持ち主 (DrawItem::cache_key) の形を捨てる
     void forget(const void* cache_key);
 
@@ -73,6 +76,7 @@ private:
     void evict();
 
     std::unordered_map<std::string, Shape> shapes_;  // 鍵 (shape_key) → 木。要素の場所は変わらない
+    std::vector<std::uint32_t> instance_of_;         // instance_of の答え
     std::uint64_t tick_ = 0;
     std::uint64_t serial_ = 0;
     std::vector<std::uint64_t> uploaded_;  // つないだバッファに入っている形の serial

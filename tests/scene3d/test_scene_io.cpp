@@ -160,6 +160,17 @@ TEST_CASE("シーン: 文字を置かないシーン") {
     CHECK(validate(s).empty());
 }
 
+TEST_CASE("シーン: 新しく作るシーンは、クリスタルの中を通る光を描く") {
+    const Scene s = make_new_scene(Settings{});
+    CHECK((s.render.preview.crystal == CrystalQuality::Standard));
+    CHECK((s.render.final.crystal == CrystalQuality::High));
+    // 項目の無い古いシーンデータは、今までの描き方のまま
+    Scene old;
+    REQUIRE(parse_scene(write_scene(make_default_stage(Settings{})), old).ok);
+    CHECK((old.render.preview.crystal == CrystalQuality::Light));
+    CHECK((old.render.final.crystal == CrystalQuality::Light));
+}
+
 TEST_CASE("シーン: 設計たたき台の例を読める") {
     const char* text = R"({
   "format": 3,
