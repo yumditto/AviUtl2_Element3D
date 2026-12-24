@@ -93,6 +93,9 @@ float light_falloff(const ShadeLight& light, float distance);
 // 点 p (ワールド)・法線 n・視線 v (表面から視点へ)・粗さで、light がその点に届ける光。届かなければ radiance = 0
 text3d::DirectLight sample_light(const ShadeLight& light, Vec3 p, Vec3 n, Vec3 v, float roughness);
 
+// 新しく足すライトの「影の拡散」(px。M2-24)。エリアは面の大きさで柔らかくなるので 0
+float new_light_shadow_diffusion(LightType type);
+
 // ライトのオブジェクトを足す (種類ごとの既定の場所・向き)。足した id
 std::string add_light(Scene& scene, LightType type);
 

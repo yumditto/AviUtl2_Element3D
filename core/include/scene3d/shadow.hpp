@@ -8,6 +8,8 @@
 //   - ポイント: 透視 6 枚 (立方体の 6 面。影を落とす物が無い面は作らない)
 // 柔らかい影は PCSS (Fernando 2005): 調べる点からライトの方を探して遮る物の平均の奥行きを求め、
 // 「光る所の大きさ × (受ける所 − 遮る物) ÷ 遮る物」の幅でぼかす。物に接している所はくっきり、離れるほどぼける。
+// 横に離れた所ほど、遮る物は高くないと光を遮れない (調べる点と光る所を結ぶ円錐の外。M2-24)。離れた分だけ比べる奥行きを
+// ライトの方へずらし、傾いた面が自分の影で黒ずむのを防ぐ
 //
 // GPU のシェーダ (plugin/render/shaders/scene.hlsl の shadow_visibility) はここの式を写したもの。式を変えるときは両方をそろえる。
 // ここの CPU 版 (render_shadow_depth・shadow_visibility) は単体テストと比較画像の基準。
@@ -38,15 +40,30 @@ struct ShadowPlan {
     int resolution = 2048;              // スライスの縦横 (px)
     std::vector<ShadowSlice> slices;
     std::vector<int> first;             // [ライトの番号] → 最初のスライス (-1 なら影なし)。ポイントは続く 6 枚
+    std::vector<std::uint64_t> item_slices;  // [物の番号] → 描くスライス (ビット。64 枚目から先は描かない)
+};
+
+// 影を落とす・受ける物 1 つ
+struct ShadowItem {
+    text3d::Bounds bounds;  // ワールドの外接直方体
+    bool casts = true;
+    bool receives = true;
+    // 厚みの無い平らな物 (床・壁の平面)。面の片側にしか影を落とさないので、向こう側に受ける物が無ければ描かない (M2-24)
+    bool flat = false;
+    text3d::Vec3 point;   // 面の上の点 (ワールド)
+    text3d::Vec3 normal;  // 面の法線 (長さ 1、どちら向きでもよい)
 };
 
 // 影の解像度として使える値 (1024・2048・4096)。ほかの値は近い方へ
 int shadow_resolution(int requested);
 
-// 影を落とすライトのスライスを決める。casters: 影を落とす物のワールドの外接直方体。receivers: 影を受ける物 (の合計)。
-// 影を落とす物が無いライトは影なし
-ShadowPlan plan_shadows(const LightRig& rig, const std::vector<text3d::Bounds>& casters, const text3d::Bounds& receivers,
-                        bool has_receivers, int resolution);
+// 影を落とすライトのスライスを決める。影を落とす物が無いライトは影なし。
+// 平らな物は、面の向こう側の受ける物に影が落ちる範囲だけをスライスに入れる。大きな床のためにスライスの範囲が広がって、
+// 上に置いた物の影が粗くなるのを防ぐ
+ShadowPlan plan_shadows(const LightRig& rig, const std::vector<ShadowItem>& items, int resolution);
+
+// 外接直方体 local (オブジェクトの座標) を world で動かした物。どれかの軸の厚みが 0 なら平らな物にする
+ShadowItem make_shadow_item(const text3d::Bounds& local, const text3d::Mat4& world);
 
 // 外接直方体 (オブジェクトの座標) を行列で動かした、ワールドの外接直方体
 text3d::Bounds transform_bounds(const text3d::Bounds& b, const text3d::Mat4& m);
@@ -72,12 +89,20 @@ void render_shadow_depth(const ShadowSlice& s, const std::vector<text3d::Vec3>& 
 // 1 画素ごとに変える回転 (0〜1。シェーダは画面の位置から interleaved gradient noise で作る)
 float shadow_noise(float px, float py);
 
-// フィルタの点の数
-inline constexpr int kShadowHardTaps = 16;   // くっきりした影 (光る所の大きさ 0)
-inline constexpr int kShadowSearchTaps = 12; // 遮る物を探す (1 つで 4 画素)
-inline constexpr int kShadowSoftTaps = 32;   // 柔らかい影
-inline constexpr float kShadowMinRadiusTexels = 1.5f;  // ぼかしの最小の半径 (画素)。縁のギザギザを消す
+// フィルタ (M2-24)。くっきりした影と、柔らかい影の物に接している所は 5×5 の三角の重み (比べる読み取り 9 回。粒が出ない)。
+// 柔らかい影の点は、広くぼかすほど増やして粒を出さない
+inline constexpr int kShadowSearchTaps = 16;     // 遮る物を探す (1 つで 4 画素)。いちばん少ないとき
+inline constexpr int kShadowSearchTapsMax = 32;  // 〃 いちばん多いとき
+inline constexpr float kShadowSearchTapsPerTexel = 0.25f;  // 探す半径 1 画素あたりの点の数
+inline constexpr int kShadowSoftTaps = 24;       // ぼかす。いちばん少ないとき
+inline constexpr int kShadowSoftTapsMax = 96;    // 〃 いちばん多いとき
+inline constexpr float kShadowSoftTapsPerTexel = 2.0f;    // ぼけの半径 1 画素あたりの点の数
+inline constexpr float kShadowMinRadiusTexels = 1.5f;  // ぼかしの最小の半径 (画素)。これ以下は 5×5 の三角の重み
 inline constexpr float kShadowMaxRadius = 0.25f;       // ぼかしの最大の半径 (画像の幅に対する割合)
+// 遮る物とみなす円錐の開き。1 = 光る所の縁まで、小さいほど低い物も遮る物とみなす。ふつうは 0.5 (1 だと、点がまばらな所で
+// 影が抜ける)。傾いた面は、自分が遮る物に入らない所 (光る所の大きさ × 傾き × kShadowConeSlope) まで開く
+inline constexpr float kShadowCone = 0.5f;
+inline constexpr float kShadowConeSlope = 1.1f;
 
 // 点 p (ワールド)・法線 n でライト light (plan.first が -1 でないもの) の光が届く割合 (0 = 影、1 = 届く)。
 // 暗さはまだ掛けていない。maps: plan.slices と同じ並び。noise: shadow_noise の値

@@ -262,7 +262,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     const std::vector<std::size_t> order = draw_order(objects, centers, cam);
     std::vector<DrawItem> items;
     items.reserve(objects.size());
-    std::vector<text3d::Bounds> item_bounds;  // items と同じ並び (ワールド)
+    std::vector<ShadowItem> shadow_items;  // items と同じ並び (ライトの影)
     std::vector<const Object*> item_objects;
     for (const std::size_t index : order) {
         const FrameObject& fo = objects[index];
@@ -348,8 +348,9 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         // ライトの影 (S4-6)。影だけのものは自分を描かず、受けた影だけを出す
         item.receive_shadows = fo.object->shadow.receive;
         item.shadow_only = fo.object->shadow.only;
-        item.bounds = transform_bounds(deform.box(local), deform.box_matrix(fo.world));
-        item_bounds.push_back(item.bounds);
+        shadow_items.push_back(make_shadow_item(deform.box(local), deform.box_matrix(fo.world)));
+        if (!deform.empty()) shadow_items.back().flat = false;  // 曲げた平面は自分にも影を落とす
+        item.bounds = shadow_items.back().bounds;
         item_objects.push_back(fo.object);
         if (input.geometry) input.geometry->push_back({item.vertices, item.indices, fo.world, deform, has_two_sided(fo, item.ranges)});
         items.push_back(item);
@@ -367,25 +368,12 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     report.objects = static_cast<int>(items.size());
     // ライトの影 (S4-6): 影を落とす物の範囲に合わせてスライスを決め、物ごとにどのスライスへ描くかを決める
     {
-        std::vector<text3d::Bounds> casters;
-        text3d::Bounds receivers{};
-        bool has_receivers = false;
         for (std::size_t i = 0; i < items.size(); ++i) {
             const ShadowFlags& f = item_objects[i]->shadow;
-            if (f.cast) casters.push_back(item_bounds[i]);
-            if (!f.receive && !f.only) continue;
-            const text3d::Bounds& b = item_bounds[i];
-            if (!has_receivers) {
-                receivers = b;
-                has_receivers = true;
-            } else {
-                receivers.min = {std::min(receivers.min.x, b.min.x), std::min(receivers.min.y, b.min.y),
-                                 std::min(receivers.min.z, b.min.z)};
-                receivers.max = {std::max(receivers.max.x, b.max.x), std::max(receivers.max.y, b.max.y),
-                                 std::max(receivers.max.z, b.max.z)};
-            }
+            shadow_items[i].casts = f.cast;
+            shadow_items[i].receives = f.receive || f.only;
         }
-        const ShadowPlan plan = plan_shadows(rig, casters, receivers, has_receivers, input.quality.shadow_map);
+        const ShadowPlan plan = plan_shadows(rig, shadow_items, input.quality.shadow_map);
         p.shadow_resolution = plan.resolution;
         for (std::size_t li = 0; li < p.lights.size() && li < plan.first.size(); ++li) {
             p.lights[li].shadow_first = plan.first[li];
@@ -402,13 +390,9 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
             g.ortho = sl.ortho;
             g.empty = sl.empty;
             p.shadow_slices.push_back(g);
-            if (sl.empty) continue;
-            for (std::size_t i = 0; i < items.size(); ++i) {
-                if (item_objects[i]->shadow.cast && !outside_clip(sl.view_proj, item_bounds[i])) {
-                    items[i].shadow_slices |= std::uint64_t{1} << si;
-                }
-            }
         }
+        // 平らな物は、影が落ちる先が無ければどのスライスにも描かない
+        for (std::size_t i = 0; i < items.size(); ++i) items[i].shadow_slices = plan.item_slices[i];
     }
     // 文字の質感の効果: 描画の部品は 1 組しか持てないので、最初に描く文字のものを使う
     for (const FrameObject& fo : objects) {
