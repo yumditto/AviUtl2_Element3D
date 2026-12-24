@@ -15,6 +15,8 @@
 // 標準だけの物は今までの版で描く (コンパイルの時間も描く速さも変えない)
 // RAYS も定義すると、レイトレーシング (M2-34) で最初に見える面を描く版になる: 周りから来る光は足さずに、返す割合だけを
 // 求める (光は raytrace.hlsl が光線で集める)。ライトの影も、影のスライスでなく光線で調べる
+// REFLECT_SURFACE・REFLECT_DRAW も定義すると、映り込み (M2-39。reflect.hlsl) の版になる: 映り込む面を書くだけ・
+// 環境の光のうち物に遮られた分を、映った物の色に置き換えて描く
 struct Material {
     float3 base_color;  float metallic;
     float roughness;    float3 emission;  // 発光 (リニア HDR。core の PbrMaterial::emission)
@@ -128,11 +130,12 @@ cbuffer Range : register(b2) {
     Material range_mat;
     uint range_use;
     uint range_refract;  // 1 = 後ろの絵の写し (scene_copy) を読み、混ぜた結果をそのまま書く (M1-6)、2 = 中を通る光は crystal_light を読む (M2-35)
-    uint2 range_pad;
+    uint range_reflect;  // 映り込み (M2-39。REFLECT_DRAW の版だけが読む): 1 = 物の色を足す、2 = 物が映る画素だけを描き直す
+    uint range_pad;
     Style range_style;
 };
 
-#ifdef LENS
+#if defined(LENS) || defined(REFLECT)
 // 被写界深度の高品質 (M2-25d): レンズの位置をずらした投影 (core の dof_lens_slabs・dof_lens_views)。
 // 奥行きの区切りごとに 1 回ずつ描き (インスタンス)、区切りの外は切り落とす
 cbuffer Lens : register(b5) {
@@ -182,6 +185,12 @@ static float3 ray_ng;   // 面の本当の向き (視点側)
 static uint ray_pixel;  // 画素ごとのくじの種
 float ray_light_visibility(Light l, float3 p);  // ライトの光が届くか (1 か 0)
 float ray_lottery(uint use);                    // くじ (0 以上 1 未満)。use: 使い道ごとの番号
+#endif
+
+#if defined(REFLECT_SURFACE) || defined(REFLECT_DRAW)
+static float reflect_share, reflect_rough;  // 映り込みを使う割合と、映り込む面の粗さ・向き (psmain が求める)
+static float3 reflect_n;
+float4 object_reflection(float3 p, float3 n, float2 px, float pixel);
 #endif
 
 struct VSIn {
@@ -1256,6 +1265,13 @@ float3 uv_checker(float2 uv, float n_dot_v) {
     return tint * lerp(0.35, 1.0, k) * (0.3 + 0.7 * n_dot_v);
 }
 
+#if defined(REFLECT_SURFACE) || defined(REFLECT_DRAW)
+// 映り込みを使う割合 (core の reflection_share)
+float reflection_share(float reflected, float diffuse, float rough) {
+    return smooth01(0.5, 1.0, reflected / (0.012 + 0.25 * rough * rough + 0.1 * diffuse)) * (1.0 - smooth01(0.55, 0.8, rough));
+}
+#endif
+
 // 乗算済みαで出す (半透明の文字は ONE, INV_SRC_ALPHA で重ねる。post.hlsl で割り戻す)
 float4 psmain(VSOut i) : SV_Target {
     uint slot = mesh_material_slot(i.face);
@@ -1460,6 +1476,37 @@ float4 psmain(VSOut i) : SV_Target {
     float e = max(env_brdf_approx(float3(1, 1, 1), rough, n_dot_v).x, 1e-3);
 #endif
     float3 comp = 1.0 + f0 * (1.0 / e - 1.0);
+#if defined(REFLECT_SURFACE) || defined(REFLECT_DRAW)
+    {
+        // どの面の向きへ、ほかの物をどれだけ映すか (core の reflects_objects・reflection_share)。クリアコートは強く映る方の層
+        float3 back = brdf * comp;
+        float under = max(back.r, max(back.g, back.b)), over = 0.0;
+        if (coat) {
+            float coat_v = max(dot(layer_n, V), 1e-4);
+            over = env_brdf_approx(float3(COAT_F0, COAT_F0, COAT_F0), layer_rough, coat_v).x * saturate(st.params.x);
+            under *= 1.0 - coat_reflectance(st, coat_v);
+        }
+        float under_seen = reflection_share(under, luminance_of(m.base_color) * (1.0 - metal) * (1.0 - saturate(m.transmission)), brdf_rough);
+        float over_seen = reflection_share(over, under, layer_rough);
+        bool top = over_seen * over > under_seen * under;
+        reflect_share = top ? over_seen : under_seen;
+        reflect_rough = top ? layer_rough : brdf_rough;
+        reflect_n = top ? layer_n : N;
+        // 段に分ける種類・光を使わない種類・影だけの床には映さない。中を通る光を追うクリスタルは crystal.hlsl が足す
+        if (toon || velvet || st.type == SHADER_FLAT || (item_flags & 2u) != 0u || alpha * m.opacity < 0.002 ||
+            (range_refract == 2u && m.transmission > 0.0 && metal < 1.0)) reflect_share = 0.0;
+    }
+#endif
+#ifdef REFLECT_SURFACE
+    return float4(0.0, 0.0, 0.0, 0.0);
+#else
+    float env_gain = env_reflection;
+#ifdef REFLECT_DRAW
+    float4 objects = float4(0.0, 0.0, 0.0, 0.0);
+    float object_pixel = max(max(length(ddx(i.wpos)), length(ddy(i.wpos))), 1e-6);
+    [branch] if (range_reflect != 0u && reflect_share > 0.0) objects = object_reflection(i.wpos, reflect_n, i.pos.xy, object_pixel);
+    env_gain = 1.0;
+#endif
 #ifdef STYLES
     // 環境を読む所を 1 か所にする (シェーダのコンパイルの時間を延ばさないため)。ふつうは 1 回、
     // ヘアラインは伸びる向きへ法線を振って何回か、重ねる層 (膜・粒) があれば最後にその分
@@ -1479,6 +1526,10 @@ float4 psmain(VSOut i) : SV_Target {
         float3 h = upper ? layer_n : hair ? normalize(N + across * hairline_tap(tap, a_across)) : N;
         float3 dir = reflect(-V, h);
         float3 seen = sample_env_footprint(dir, env_dx, env_dy, upper ? layer_rough : env_rough);
+#ifdef REFLECT_DRAW
+        seen *= env_reflection;
+        if (!upper || coat) seen = seen * (1.0 - objects.a) + objects.rgb;
+#endif
         float w = hair ? max(dot(N, dir), 0.0) : 1.0;
         if (upper) layer = seen;
         else {
@@ -1486,9 +1537,12 @@ float4 psmain(VSOut i) : SV_Target {
             env_weight += w;
         }
     }
-    float3 color = env_sum * (env_reflection * streak / (hair ? env_weight : 1.0)) * brdf * comp;
+    float3 color = env_sum * (env_gain * streak / (hair ? env_weight : 1.0)) * brdf * comp;
     float3 layer_f0 = coat ? float3(COAT_F0, COAT_F0, COAT_F0) : st.color * st.params.z;
-    layer *= env_reflection * occlusion * env_brdf_approx(layer_f0, layer_rough, max(dot(layer_n, V), 1e-4));
+#ifdef REFLECT_DRAW
+    if (range_reflect == 2u) clip(objects.a - 1e-4);  // 物の映らない画素は、もう描いてある (環境を読んだ後に: 隣との差が要る)
+#endif
+    layer *= env_gain * occlusion * env_brdf_approx(layer_f0, layer_rough, max(dot(layer_n, V), 1e-4));
 #ifdef RAYS
     float3 ray_layer = float3(0.0, 0.0, 0.0);  // 重ねる層が返す割合
     if (layered) ray_layer = occlusion * env_brdf_approx(layer_f0, layer_rough, max(dot(layer_n, V), 1e-4));
@@ -1716,11 +1770,15 @@ float4 psmain(VSOut i) : SV_Target {
     float4 straight = scene_copy.Load(int3(i.pos.xy, 0));
     result.rgb += behind.rgb * scene_color;
     return result * shown + straight * (volume || crystal ? 1.0 - shown : 1.0 - result.a * shown);
+#endif  // REFLECT_SURFACE
 }
 
-#if defined(RAYS) || defined(CRYSTAL)
+#if defined(RAYS) || defined(CRYSTAL) || defined(REFLECT) || defined(REFLECT_SURFACE) || defined(REFLECT_DRAW)
 #include "raytrace.hlsl"
 #endif
 #ifdef CRYSTAL
 #include "crystal.hlsl"
+#endif
+#if defined(REFLECT) || defined(REFLECT_SURFACE) || defined(REFLECT_DRAW)
+#include "reflect.hlsl"
 #endif

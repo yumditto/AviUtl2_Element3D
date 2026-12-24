@@ -123,6 +123,14 @@ jobs:
           & $fxc.FullName /nologo /O3 /D CRYSTAL=1 /E pscrystal /T ps_5_0 /Fo "$env:RUNNER_TEMP\scene.pscrystal.cso" "plugin/render/shaders/scene.hlsl"
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Write-Host ("scene.pscrystal (CRYSTAL): {0:N0} ms" -f $sw.Elapsed.TotalMilliseconds)
+          # ほかの物の映り込み (M2-39)。使うときだけコンパイルする
+          foreach ($e in @(@("psreflect", "ps_5_0", "REFLECT_SURFACE"), @("csreflect", "cs_5_0", "REFLECT"), @("csreflectblur", "cs_5_0", "REFLECT"), @("psmain", "ps_5_0", "REFLECT_DRAW"))) {
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            $defines = if ($e[2] -eq "REFLECT") { @("/D", "REFLECT=1") } else { @("/D", "TEXTURES=1", "/D", "STYLES=1", "/D", "$($e[2])=1") }
+            & $fxc.FullName /nologo /O3 @defines /E $e[0] /T $e[1] /Fo "$env:RUNNER_TEMP\scene.$($e[0]).$($e[2]).cso" "plugin/render/shaders/scene.hlsl"
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            Write-Host ("scene.{0} ({1}): {2:N0} ms" -f $e[0], $e[2], $sw.Elapsed.TotalMilliseconds)
+          }
           # AO・被写界深度は深度が MSAA のときの版も
           foreach ($e in @("psao", "psaoblur")) {
             & $fxc.FullName /nologo /O3 /D AO_MSAA=1 /E $e /T ps_5_0 /Fo "$env:RUNNER_TEMP\ao.$e.msaa.cso" "plugin/render/shaders/ao.hlsl"

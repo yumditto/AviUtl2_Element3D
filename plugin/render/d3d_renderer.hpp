@@ -107,6 +107,9 @@ void warm_up_ray_shaders();
 // クリスタルの中を通る光 (M2-35) のシェーダも同じ。ready: 作り終えたか (まだ始めていなければ始める)
 void warm_up_crystal_shaders();
 bool crystal_shaders_ready();
+// 映り込み (M2-39) のシェーダも同じ
+void warm_up_reflection_shaders();
+bool reflection_shaders_ready();
 
 // 半透明の文字 1 つ分の頂点の範囲。描くときに奥から順に並べ、文字ごとに「深度だけ → 色」の 2 回描く
 struct TranslucentRange {
@@ -305,8 +308,11 @@ struct FrameParams {
     // クリスタルの中を通る光 (M2-35。docs/m2-crystal.md): 0 = 表面だけから計算、1 = 標準、2 = 高品質。質感 (view_mode 0) で、
     // ray_passes が 0 のときだけ
     int crystal = 0;               // core の kCrystalOff など
-    bool crystal_moving = false;   // エディタで動かしている途中 (軽くする)
+    bool crystal_moving = false;   // エディタで動かしている途中 (軽くする。映り込みも)
     bool wait_crystal = true;      // シェーダができるまで待つか。false なら、できるまで表面だけから計算する (RenderReport::crystal_pending)
+    // 映り込み (M2-39。docs/m2-reflection.md): 金属・つやのある面に、ほかの物を映す。0 = 環境だけ、1 = 標準、2 = 高品質。
+    // 質感 (view_mode 0) で、ray_passes が 0 のときだけ。シェーダを待つかは wait_crystal と同じ (RenderReport::reflection_pending)
+    int reflection = 0;            // core の kReflectionOff など
     // 側面の溝 (core/include/text3d/side_groove.hpp)。[縁の番号 (0 = 文字, 1〜4 = 縁取り。5 本目からは 4 と同じ)]。
     // count 0 ならなし。底まで切った溝 (cut) の底は groove_inlays の質感。side_z は TextMesh::side_z (縁ごとの側面の奥行きの範囲)
     std::array<SideGrooveParams, kEffectBorderLayers + 1> side_grooves{};
@@ -356,6 +362,10 @@ struct RenderReport {
     int crystals = 0;                 // 光を追った回数 (物の数 × 描いた絵の数)
     bool crystal_pending = false;     // シェーダを作っている途中 (wait_crystal が false のとき)
     std::wstring crystal_error;       // 使えなかった理由
+    // 映り込み (M2-39)。使えないときは環境だけが映る
+    int reflections = 0;              // 光線で調べた回数 (不透明な物はまとめて 1 回、透ける物は 1 つずつ)
+    bool reflection_pending = false;  // シェーダを作っている途中
+    std::wstring reflection_error;    // 使えなかった理由
     // 質感の画像 (M1-5)
     int textures = 0;                 // 使った画像の数 (スロットの数)
     TextureStats texture_stats;       // 今回読んだ・送った数と時間
@@ -430,6 +440,7 @@ private:
         float refract_reach = 0.0f;         // 屈折した先が届く距離 (一番厚い質感の厚み)
         bool styled = false;                // 面の枠の質感に、標準でないシェーダーの種類がある (M2-26)
         bool any_styled = false;            // 上か、範囲ごとの質感 (モデル) にある
+        bool reflect = false;               // ほかの物が映り込む質感がある (M2-39)
         bool letters_by_slot = false;       // 半透明の文字を面の枠ごとに描く (letters_need_slots。M1-10)
         SlotStates states{};                // 面の枠ごとの描き方
         UINT limit = 0;
@@ -610,6 +621,13 @@ private:
     void release_crystal();
     // 物 1 つ (items の index 番目) の写る所の光を crystal_light_ に書き、t19 に置く。描く先・シェーダは変わったままになる
     void trace_crystal(ID3D11DeviceContext* ctx, std::size_t index, const DrawItem& item, const FrameParams& params, RenderReport& report);
+    // 映り込み (M2-39)
+    static bool traces_reflections(const FrameParams& params);
+    bool ensure_reflection(const FrameParams& params, RenderReport& report);
+    void release_reflection();
+    // reflect_position_・reflect_normals_ に書いてある面から光線を出して、映った物の色を reflect_seen_ に書く。rect: 調べる範囲
+    void trace_reflection(ID3D11DeviceContext* ctx, const ScreenRect& rect, const FrameParams& params, RenderReport& report);
+    HRESULT ensure_depth_copy();  // 絵の写し (copy_scene) と同じときの深度の入れ物
     void wait_for_gpu(ID3D11DeviceContext* ctx, ID3D11Query* query) const;
     // 粒が消えた画素を早く終える (M2-36。ray_stop.hlsl の cbuffer RayStop)
     struct RayStopConstants {
@@ -752,6 +770,17 @@ private:
     BloomLevel crystal_light_;          // 結果 (出力の大きさ)
     Microsoft::WRL::ComPtr<ID3D11Texture2D> crystal_depth_;  // 絵の写しと同じときの深度
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> crystal_depth_srv_;
+    // 映り込み (M2-39)。使うときだけ作り、使わなくなって kRayKeepRenders 回描いたら放す
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> reflect_surface_ps_, reflect_draw_ps_;
+    Microsoft::WRL::ComPtr<ID3D11ComputeShader> reflect_cs_, reflect_blur_cs_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> reflect_cb_, reflect_scene_cb_;  // b7、b0 (文字の質感の効果も入った値)
+    BloomLevel reflect_position_, reflect_normals_;  // 映り込む面 (出力の大きさ)
+    BloomLevel reflect_seen_, reflect_width_, reflect_work_;  // 映った物の色・そのぼけの大きさ・ならすときの作業
+    Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> reflect_seen_uav_, reflect_width_uav_, reflect_work_uav_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> reflect_depth_;
+    Microsoft::WRL::ComPtr<ID3D11DepthStencilView> reflect_dsv_;
+    bool reflecting_ = false;               // 今描いている物は、映り込みを読む版で描く
+    int lens_view_ = 0;                     // レンズの位置をずらした何枚目か
     std::vector<std::size_t> ray_objects_;  // items の番号 → ray_scene_ に渡した番号
     UINT instances_ = 1;                // 物を描く回数 (奥行きの区切りの数)
     Microsoft::WRL::ComPtr<ID3D11BlendState> blend_multiply_;  // AO を色に掛ける

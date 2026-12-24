@@ -28,6 +28,7 @@ add_executable(text3d_core_tests
   test_noise.cpp
   test_ray_sampling.cpp
   test_crystal_light.cpp
+  test_reflection.cpp
   test_refraction.cpp
   test_shine.cpp
   test_supersample.cpp

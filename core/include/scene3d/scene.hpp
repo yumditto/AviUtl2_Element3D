@@ -660,6 +660,14 @@ enum class CrystalQuality {
 };
 inline constexpr int kCrystalQualityCount = 3;
 
+// 金属・つやのある面に、ほかの物を映すか (M2-39。docs/m2-reflection.md)
+enum class ReflectionQuality {
+    Off,       // 環境だけが映る (M2-39 より前の描き方。無い古いシーンデータはこれ)
+    Standard,  // ほかの物も映る
+    High,      // 映った金属の中に映る物・細かい縁まで
+};
+inline constexpr int kReflectionQualityCount = 3;
+
 // 描画の品質。プレビュー用と出力用の 2 組を持つ (効果の細かい設定は S3 で足す)
 struct RenderQuality {
     int msaa = 4;
@@ -672,6 +680,7 @@ struct RenderQuality {
     // エディタでは出力用だけに出す
     int ray_passes = 0;
     CrystalQuality crystal = CrystalQuality::Light;
+    ReflectionQuality reflection = ReflectionQuality::Off;
 };
 struct RenderSettings {
     RenderQuality preview{4, 1, 2048};

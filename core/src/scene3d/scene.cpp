@@ -403,6 +403,8 @@ Scene make_new_scene(const Settings& settings) {
     Scene s = make_default_stage(settings);
     s.render.preview.crystal = CrystalQuality::Standard;
     s.render.final.crystal = CrystalQuality::High;
+    s.render.preview.reflection = ReflectionQuality::Standard;
+    s.render.final.reflection = ReflectionQuality::High;
     return s;
 }
 

@@ -24,6 +24,7 @@
 #include "text3d/half.hpp"
 #include "text3d/parallel.hpp"
 #include "text3d/ray_sampling.hpp"
+#include "text3d/reflection.hpp"
 #include "text3d/text_mesh.hpp"
 
 using Microsoft::WRL::ComPtr;
@@ -70,7 +71,8 @@ struct RangeConstants {
     GpuMaterial material;
     std::uint32_t use;
     std::uint32_t refract;  // 1 = 後ろの絵の写しを読む (M1-6)
-    std::uint32_t pad[2];
+    std::uint32_t reflect;  // 1 = 映った物の色を足す、2 = 物が映る画素だけを描き直す (M2-39)
+    std::uint32_t pad;
     GpuStyle style;
 };
 static_assert(sizeof(RangeConstants) == 128);
@@ -242,6 +244,12 @@ constexpr std::uint32_t kRayRounds[] = {1, 1, 2, 56};
 constexpr UINT kCrystalCb = 7;          // b7 (クリスタルの中を通る光。M2-35)
 constexpr UINT kCrystalSrvFirst = 19;   // t19 = その光 (scene.hlsl が読む)、t20・t21 = 絵の写しと同じときの深度 (crystal.hlsl が読む)
 constexpr UINT kCrystalSrvs = 3;
+constexpr UINT kReflectCb = 7;          // b7 (映り込み。計算シェーダだけ。M2-39)
+constexpr UINT kReflectSrvFirst = 22;   // t22〜t25 (reflect.hlsl の reflect_position・reflect_normals・reflect_seen・reflect_width)
+constexpr UINT kReflectSrvs = 4;
+static_assert(kCrystalSrvFirst + kCrystalSrvs == kReflectSrvFirst);
+constexpr UINT kLateSrvs = kCrystalSrvs + kReflectSrvs;  // t19〜t25 (描く前の値を取っておく所)
+constexpr UINT kComputeSrvs = kReflectSrvFirst + kReflectSrvs;
 // レイトレーシング: GPU に 1 度に渡す仕事の長さの目安 (Windows は 2 秒を超えた仕事を止める)、分ける数 (縦横それぞれ) の上限、
 // フレームの最初の 1 回の下限 (前のフレームが軽くても、急に重いシーンになることがある)、先に積んでおく仕事の長さ
 constexpr double kRayTileMs = 40.0;
@@ -302,6 +310,28 @@ struct CrystalConstants {
     std::uint32_t pad[2];
 };
 static_assert(sizeof(CrystalConstants) == 144);
+
+// reflect.hlsl の cbuffer Reflect (b7。M2-39)
+struct ReflectConstants {
+    std::uint32_t origin[2];
+    std::uint32_t end[2];
+    float copy_size[2];
+    float copy_pixel;
+    std::uint32_t copy_samples;
+    float near_z;
+    float far_z;
+    float pixel;
+    float least;
+    std::uint32_t samples;
+    std::uint32_t enough;
+    std::uint32_t rays;
+    std::uint32_t first;
+    std::uint32_t lens;
+    std::uint32_t rough;
+    std::uint32_t stride;
+    std::uint32_t pad;
+};
+static_assert(sizeof(ReflectConstants) == 80);
 
 struct SceneConstants {
     float world_view_proj[16];
@@ -522,6 +552,7 @@ public:
                                   : file == "deform.hlsl"     ? &shaders::k_deform
                                   : file == "raytrace.hlsl"   ? &shaders::k_raytrace
                                   : file == "crystal.hlsl"    ? &shaders::k_crystal
+                                  : file == "reflect.hlsl"    ? &shaders::k_reflect
                                                               : nullptr;
         if (!text) return E_FAIL;
         *data = text->data();
@@ -726,6 +757,38 @@ std::shared_future<std::shared_ptr<const CrystalBlobs>> crystal_blobs_future() {
     return g_crystal_blobs;
 }
 
+// 映り込み (M2-39) のシェーダ。数秒かかるので 3 つを並べて作る
+struct ReflectBlobs {
+    ComPtr<ID3DBlob> surface_ps, draw_ps, trace_cs, blur_cs;
+    std::wstring error;
+};
+std::shared_future<std::shared_ptr<const ReflectBlobs>> g_reflect_blobs;
+
+std::shared_future<std::shared_ptr<const ReflectBlobs>> reflect_blobs_future() {
+    const std::lock_guard lock(g_blob_mutex);
+    if (!g_reflect_blobs.valid()) {
+        g_reflect_blobs = std::async(std::launch::async, [] {
+                              static constexpr D3D_SHADER_MACRO surface[] = {{"TEXTURES", "1"}, {"STYLES", "1"}, {"REFLECT_SURFACE", "1"}, {nullptr, nullptr}};
+                              static constexpr D3D_SHADER_MACRO draw[] = {{"TEXTURES", "1"}, {"STYLES", "1"}, {"REFLECT_DRAW", "1"}, {nullptr, nullptr}};
+                              static constexpr D3D_SHADER_MACRO trace[] = {{"REFLECT", "1"}, {nullptr, nullptr}};
+                              auto b = std::make_shared<ReflectBlobs>();
+                              std::wstring draw_error, trace_error;
+                              std::future<bool> drawn = std::async(std::launch::async, [&] {
+                                  return compile(shaders::k_scene, "psmain", "ps_5_0", b->draw_ps, draw_error, draw);
+                              });
+                              std::future<bool> traced = std::async(std::launch::async, [&] {
+                                  return compile(shaders::k_scene, "csreflect", "cs_5_0", b->trace_cs, trace_error, trace) &&
+                                         compile(shaders::k_scene, "csreflectblur", "cs_5_0", b->blur_cs, trace_error, trace);
+                              });
+                              compile(shaders::k_scene, "psreflect", "ps_5_0", b->surface_ps, b->error, surface);
+                              if (!drawn.get() && b->error.empty()) b->error = draw_error;
+                              if (!traced.get() && b->error.empty()) b->error = trace_error;
+                              return std::shared_ptr<const ReflectBlobs>(std::move(b));
+                          }).share();
+    }
+    return g_reflect_blobs;
+}
+
 std::shared_future<std::shared_ptr<const ShaderBlobs>> g_blobs;
 
 std::shared_future<std::shared_ptr<const ShaderBlobs>> shader_blobs_future() {
@@ -774,15 +837,15 @@ struct StateSnapshot {
     ComPtr<ID3D11ShaderResourceView> profile_srv;  // t13
     ComPtr<ID3D11Buffer> rays_cb;                  // b6・t14〜t18 (レイトレーシング。M2-34)
     ComPtr<ID3D11ShaderResourceView> ray_srvs[kRaySrvs];
-    // 計算シェーダ (M2-36): b0・b6・b7、t3〜t20、s0、u0〜u4
+    // 計算シェーダ (M2-36・M2-39): b0・b1・b5〜b7、t0〜t25、s0〜s2、u0〜u4
+    static constexpr UINT kComputeCbs[] = {0, 1, kLensCb, kRaysCb, kRayRoundCb};
     ComPtr<ID3D11ComputeShader> cs;
-    ComPtr<ID3D11Buffer> cs_cbs[3];
-    ComPtr<ID3D11ShaderResourceView> cs_srvs[kRayListSrv + 2];
-    ComPtr<ID3D11SamplerState> cs_sampler;
+    ComPtr<ID3D11Buffer> cs_cbs[std::size(kComputeCbs)];
+    ComPtr<ID3D11ShaderResourceView> cs_srvs[kComputeSrvs];
+    ComPtr<ID3D11SamplerState> cs_samplers[3];
     ComPtr<ID3D11UnorderedAccessView> cs_uavs[kRayUavs];
-    static constexpr UINT kComputeCbs[3] = {0, kRaysCb, kRayRoundCb};
-    ComPtr<ID3D11Buffer> crystal_cb;               // b7・t19〜t21 (クリスタルの中を通る光。M2-35)
-    ComPtr<ID3D11ShaderResourceView> crystal_srvs[kCrystalSrvs];
+    ComPtr<ID3D11Buffer> crystal_cb;               // b7・t19〜t25 (クリスタルの中を通る光・映り込み。M2-35・M2-39)
+    ComPtr<ID3D11ShaderResourceView> late_srvs[kLateSrvs];
     ComPtr<ID3D11RasterizerState> rs;
     UINT viewport_count = 0;
     D3D11_VIEWPORT viewport0{};
@@ -827,10 +890,10 @@ struct StateSnapshot {
         ctx->CSGetShader(&cs, nullptr, nullptr);
         for (UINT i = 0; i < std::size(kComputeCbs); ++i) ctx->CSGetConstantBuffers(kComputeCbs[i], 1, &cs_cbs[i]);
         for (UINT i = 0; i < std::size(cs_srvs); ++i) ctx->CSGetShaderResources(i, 1, &cs_srvs[i]);
-        ctx->CSGetSamplers(0, 1, &cs_sampler);
+        for (UINT i = 0; i < std::size(cs_samplers); ++i) ctx->CSGetSamplers(i, 1, &cs_samplers[i]);
         for (UINT i = 0; i < kRayUavs; ++i) ctx->CSGetUnorderedAccessViews(i, 1, &cs_uavs[i]);
         ctx->PSGetConstantBuffers(kCrystalCb, 1, &crystal_cb);
-        for (UINT i = 0; i < kCrystalSrvs; ++i) ctx->PSGetShaderResources(kCrystalSrvFirst + i, 1, &crystal_srvs[i]);
+        for (UINT i = 0; i < kLateSrvs; ++i) ctx->PSGetShaderResources(kCrystalSrvFirst + i, 1, &late_srvs[i]);
         ctx->RSGetState(&rs);
         viewport_count = 1;
         ctx->RSGetViewports(&viewport_count, &viewport0);
@@ -877,10 +940,10 @@ struct StateSnapshot {
         add(cs == o.cs, L"CS");
         add(std::equal(std::begin(cs_cbs), std::end(cs_cbs), std::begin(o.cs_cbs)), L"CS_CB");
         add(std::equal(std::begin(cs_srvs), std::end(cs_srvs), std::begin(o.cs_srvs)), L"CS_SRV");
-        add(cs_sampler == o.cs_sampler, L"CS_Sampler0");
+        add(std::equal(std::begin(cs_samplers), std::end(cs_samplers), std::begin(o.cs_samplers)), L"CS_Sampler");
         add(std::equal(std::begin(cs_uavs), std::end(cs_uavs), std::begin(o.cs_uavs)), L"CS_UAV");
         add(crystal_cb == o.crystal_cb, L"PS_CB7");
-        add(std::equal(std::begin(crystal_srvs), std::end(crystal_srvs), std::begin(o.crystal_srvs)), L"PS_SRV19-21");
+        add(std::equal(std::begin(late_srvs), std::end(late_srvs), std::begin(o.late_srvs)), L"PS_SRV19-25");
         add(rs == o.rs, L"Rasterizer");
         add(viewport_count == o.viewport_count && viewport0.TopLeftX == o.viewport0.TopLeftX &&
                 viewport0.TopLeftY == o.viewport0.TopLeftY && viewport0.Width == o.viewport0.Width &&
@@ -964,12 +1027,14 @@ public:
             ID3D11ShaderResourceView* srv = snap_.cs_srvs[i].Get();
             ctx_->CSSetShaderResources(i, 1, &srv);
         }
-        ID3D11SamplerState* compute_sampler = snap_.cs_sampler.Get();
-        ctx_->CSSetSamplers(0, 1, &compute_sampler);
+        for (UINT i = 0; i < std::size(snap_.cs_samplers); ++i) {
+            ID3D11SamplerState* compute_sampler = snap_.cs_samplers[i].Get();
+            ctx_->CSSetSamplers(i, 1, &compute_sampler);
+        }
         ID3D11Buffer* crystal_cb = snap_.crystal_cb.Get();
         ctx_->PSSetConstantBuffers(kCrystalCb, 1, &crystal_cb);
-        for (UINT i = 0; i < kCrystalSrvs; ++i) {
-            ID3D11ShaderResourceView* srv = snap_.crystal_srvs[i].Get();
+        for (UINT i = 0; i < kLateSrvs; ++i) {
+            ID3D11ShaderResourceView* srv = snap_.late_srvs[i].Get();
             ctx_->PSSetShaderResources(kCrystalSrvFirst + i, 1, &srv);
         }
         ctx_->RSSetState(snap_.rs.Get());
@@ -1237,6 +1302,19 @@ void warm_up_crystal_shaders() {
 
 bool crystal_shaders_ready() {
     const std::shared_future<std::shared_ptr<const CrystalBlobs>> b = crystal_blobs_future();
+    return b.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+}
+
+void warm_up_reflection_shaders() {
+    try {
+        reflect_blobs_future();
+    } catch (...) {
+        // スレッドを作れなければ使うときに作る
+    }
+}
+
+bool reflection_shaders_ready() {
+    const std::shared_future<std::shared_ptr<const ReflectBlobs>> b = reflect_blobs_future();
     return b.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
 }
 
@@ -1516,6 +1594,8 @@ bool Renderer::ensure_targets(UINT width, UINT height, int msaa, RenderReport& r
     copy_srv_.Reset();
     crystal_depth_.Reset();
     crystal_depth_srv_.Reset();
+    reflect_depth_.Reset();
+    reflect_dsv_.Reset();
     width_ = height_ = 0;
     msaa_ = 0;
     report.resources_recreated = true;
@@ -1746,6 +1826,9 @@ static bool styled(const PbrMaterial& m) { return m.shader != ShaderType::Standa
 static bool ray_traced(const FrameParams& params) { return params.ray_passes > 0 && params.view_mode == 0; }
 static bool styled(const FaceMaterials& f) { return styled(f.front) || styled(f.bevel) || styled(f.side) || styled(f.back); }
 
+bool Renderer::traces_reflections(const FrameParams& params) {
+    return params.reflection > kReflectionOff && params.view_mode == 0 && !ray_traced(params);
+}
 bool Renderer::traces_crystals(const FrameParams& params) { return params.crystal > kCrystalOff && params.view_mode == 0 && !ray_traced(params); }
 
 Renderer::ItemPlan Renderer::plan_item(const DrawItem& item, MeshBuffer& mb, const FrameParams& params) {
@@ -1787,6 +1870,19 @@ Renderer::ItemPlan Renderer::plan_item(const DrawItem& item, MeshBuffer& mb, con
         if (item.text_effects) {
             for (const LetterMaterial& l : params.letter_materials) plan.styled = plan.styled || styled(l.materials);
             for (const SideGrooveInlay& g : params.groove_inlays) plan.styled = plan.styled || styled(g.material);
+        }
+    }
+    if (traces_reflections(params) && !item.shadow_only) {
+        // ほかの物が映り込む面があるか。中を通る光を追うクリスタルは、面の映り込みもそちらで足す (crystal.hlsl)
+        const auto shiny = [&](const PbrMaterial& m) { return m.opacity > 0.0f && reflects_objects(m) && !(crystal && light_passes(m)); };
+        const auto shiny_faces = [&](const FaceMaterials& f) { return shiny(f.front) || shiny(f.bevel) || shiny(f.side) || shiny(f.back); };
+        plan.reflect = shiny_faces(mats.text) || std::any_of(mats.borders.begin(), mats.borders.end(), shiny_faces);
+        if (item.text_effects) {
+            for (const LetterMaterial& l : params.letter_materials) plan.reflect = plan.reflect || (!params.letter_ids.empty() && shiny_faces(l.materials));
+            for (const SideGrooveInlay& g : params.groove_inlays) plan.reflect = plan.reflect || shiny(g.material);
+        }
+        if (item.ranges && item.range_materials) {
+            plan.reflect = plan.reflect || std::any_of(item.range_materials->begin(), item.range_materials->end(), shiny);
         }
     }
     if (plan.refract) {
@@ -2656,6 +2752,10 @@ void Renderer::bind_no_textures(ID3D11DeviceContext* ctx) {
 
 ID3D11PixelShader* Renderer::color_shader(ID3D11DeviceContext* ctx, bool styled, std::uint32_t set, const FrameParams& params) {
     const bool textured = bind_textures(ctx, set, params);
+    if (reflecting_) {  // 映り込みを読む版 (画像も種類も描く)
+        if (!textured) bind_no_textures(ctx);
+        return reflect_draw_ps_.Get();
+    }
     if (!styled) return textured ? scene_tex_ps_.Get() : scene_ps_.Get();
     if (!textured) bind_no_textures(ctx);  // 種類も描く版は、画像の無い質感でも画像の設定を読む
     return scene_style_ps_.Get();
@@ -2984,9 +3084,11 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         plain.ray_passes = 0;
         return ensure_targets(width_, height_, plain.msaa, report) && draw_scene(ctx, target, items, plain, report);
     }
+    bool ray_scene_ready = false;  // 光線で調べる形は、クリスタルと映り込みで同じものを使う
+    const auto rays_ready = [&] { return ray_scene_ready || (ray_scene_ready = prepare_rays(ctx, items, params, buffers, report)); };
     // クリスタルの中を通る光 (M2-35)。使えない・まだ使えないときは、表面だけから計算する (M1-6)
     if (traces_crystals(params) && std::any_of(plans.begin(), plans.end(), [](const ItemPlan& p) { return p.refract; }) &&
-        (!ensure_crystal(params, report) || !prepare_rays(ctx, items, params, buffers, report))) {
+        (!ensure_crystal(params, report) || !rays_ready())) {
         if (report.crystal_error.empty()) report.crystal_error = std::exchange(report.ray_error, {});
         if (measure) {
             ctx->End(q_end_.Get());
@@ -2994,6 +3096,18 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         }
         FrameParams plain = params;
         plain.crystal = kCrystalOff;
+        return draw_scene(ctx, target, items, plain, report);
+    }
+    // 映り込み (M2-39)。使えない・まだ使えないときは、環境だけが映る今までの描き方で描く
+    const bool reflections = std::any_of(plans.begin(), plans.end(), [](const ItemPlan& p) { return p.reflect; });
+    if (reflections && (!ensure_reflection(params, report) || !ensure_scene_copy(report) || !rays_ready())) {
+        if (report.reflection_error.empty()) report.reflection_error = std::exchange(report.ray_error, {});
+        if (measure) {
+            ctx->End(q_end_.Get());
+            ctx->End(q_disjoint_.Get());
+        }
+        FrameParams plain = params;
+        plain.reflection = kReflectionOff;
         return draw_scene(ctx, target, items, plain, report);
     }
     if (!rays && std::any_of(plans.begin(), plans.end(), [](const ItemPlan& p) { return p.any_styled; }) && !ensure_style_shader(report)) return false;
@@ -3174,8 +3288,9 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
     // 範囲ごとの質感 (b2)。初めは使わない (頂点の面の枠の値)
     // refract: 後ろの絵の写しを読む (M1-6)
     bool range_active = true;
-    const auto set_range = [&](const PbrMaterial* m, bool refract) {
-        if (!m && !refract && !range_active) return;
+    // reflect: 映り込み (M2-39。scene.hlsl の range_reflect)
+    const auto set_range = [&](const PbrMaterial* m, bool refract, std::uint32_t reflect = 0) {
+        if (!m && !refract && reflect == 0 && !range_active) return;
         D3D11_MAPPED_SUBRESOURCE rm{};
         if (FAILED(ctx->Map(range_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &rm))) return;
         RangeConstants rc{};
@@ -3185,9 +3300,10 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
         }
         rc.use = m ? 1u : 0u;
         rc.refract = !refract ? 0u : traces_crystals(params) ? 2u : 1u;
+        rc.reflect = reflect;
         std::memcpy(rm.pData, &rc, sizeof(rc));
         ctx->Unmap(range_cb_.Get(), 0);
-        range_active = m != nullptr || refract;
+        range_active = m != nullptr || refract || reflect != 0;
     };
     // 画像のある質感 (M1-5) は画像を読む版、標準でない種類 (M2-26) は種類も描く版のシェーダで描く
     ID3D11PixelShader* scene_shader = ray_ ? ray_surface_ps_.Get() : scene_ps_.Get();  // 今置いてある版
@@ -3199,7 +3315,8 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
     set_range(nullptr, false);
     ID3D11Buffer* range_cb = range_cb_.Get();
     ctx->PSSetConstantBuffers(2, 1, &range_cb);
-    if (ray_ || std::any_of(plans.begin(), plans.end(), [](const ItemPlan& p) { return p.any_styled; })) {
+    const bool reflections = std::any_of(plans.begin(), plans.end(), [](const ItemPlan& p) { return p.reflect; });
+    if (ray_ || reflections || std::any_of(plans.begin(), plans.end(), [](const ItemPlan& p) { return p.any_styled; })) {
         ID3D11Buffer* styles_cb = styles_cb_.Get();
         ctx->PSSetConstantBuffers(4, 1, &styles_cb);
     }
@@ -3380,25 +3497,30 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
     }
     auto item_c = std::make_unique<SceneConstants>();
     const bool crystals = traces_crystals(params) && std::any_of(plans.begin(), plans.end(), [](const ItemPlan& p) { return p.refract; });
-    if (crystals) {
+    for (ID3D11Buffer* scene : {crystals ? crystal_scene_cb_.Get() : nullptr, reflections ? reflect_scene_cb_.Get() : nullptr}) {
         D3D11_MAPPED_SUBRESOURCE cm{};
-        if (SUCCEEDED(ctx->Map(crystal_scene_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &cm))) {
+        if (scene && SUCCEEDED(ctx->Map(scene, 0, D3D11_MAP_WRITE_DISCARD, 0, &cm))) {
             std::memcpy(cm.pData, text_base.get(), sizeof(SceneConstants));
-            ctx->Unmap(crystal_scene_cb_.Get(), 0);
+            ctx->Unmap(scene, 0);
         }
     }
     // 物 1 つの写る所の、中を通る光を求める (描いている途中の絵と深度の写しを取ってから)。その後は、物を描く状態に戻す
-    const auto trace = [&](std::size_t index, const MeshBuffer& mesh) {
-        if (copies.needs_copy({{-1.0f, -1.0f}, {1.0f, 1.0f}})) {
-            copy_scene(ctx, report);
-            ctx->CopyResource(crystal_depth_.Get(), depth_.Get());
-        }
-        trace_crystal(ctx, index, items[index], params, report);
+    const auto copy_with_depth = [&] {
+        if (!copies.needs_copy({{-1.0f, -1.0f}, {1.0f, 1.0f}})) return;
+        copy_scene(ctx, report);
+        ctx->CopyResource(crystal_depth_.Get(), depth_.Get());
+    };
+    const auto back_to_scene = [&] {
         ID3D11RenderTargetView* rtv = msaa_ > 1 ? color_ms_rtv_.Get() : resolved_rtv_.Get();
         ctx->OMSetRenderTargets(1, &rtv, dsv_.Get());
         ctx->RSSetViewports(1, &vp);
         bind_scene();
         scene_shader = scene_ps_.Get();
+    };
+    const auto trace = [&](std::size_t index, const MeshBuffer& mesh) {
+        copy_with_depth();
+        trace_crystal(ctx, index, items[index], params, report);
+        back_to_scene();
         bind_mesh(ctx, mesh);
     };
     // 環境を背景に (M2-20)。描いてある絵の下に敷く: 影だけの床は後ろの物を隠してαだけを残すので、先に描くと背景まで消える。
@@ -3407,18 +3529,12 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
     BackgroundConstants backdrop;
     bool backdrop_left = !ray_ && background_constants(params, backdrop);
 
-    for (std::size_t item_index = 0; item_index < items.size(); ++item_index) {
+    // 物 1 つの値 (行列・質感など) を書く
+    const auto put_item = [&](std::size_t item_index) {
         const DrawItem& item = items[item_index];
-        const MeshBuffer* mb = buffers[item_index];
-        if (!mb) continue;
         const ItemPlan& plan = plans[item_index];
-        if (backdrop_left && plan.refract) {
-            draw_background(ctx, backdrop);
-            bind_scene();
-            backdrop_left = false;
-        }
         D3D11_MAPPED_SUBRESOURCE mapped{};
-        if (FAILED(ctx->Map(scene_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) continue;
+        if (FAILED(ctx->Map(scene_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
         SceneConstants& c = *item_c;
         c = item.text_effects ? *text_base : *plain_base;
         copy_matrix(c.world_view_proj, params.view_proj * item.world);
@@ -3449,7 +3565,7 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
         }
         std::memcpy(mapped.pData, &c, sizeof(c));
         ctx->Unmap(scene_cb_.Get(), 0);
-        if (plan.styled || ray_) {
+        if (plan.styled || plan.reflect || ray_) {
             StylesConstants st{};
             put_styles(st.styles, item_materials.text);
             for (std::size_t l = 0; l < item_materials.borders.size(); ++l) put_styles(st.styles + (l + 1) * 4, item_materials.borders[l]);
@@ -3462,15 +3578,135 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
                 ctx->Unmap(styles_cb_.Get(), 0);
             }
         }
+        return true;
+    };
+    // 物の範囲のうち、混ぜずに描くもの (後ろの絵も読まない) か。映り込みがあるときは、これを全部描いてから、映り込み、残りの順に描く
+    enum class Part { All, Solid, Rest };
+    const auto solid = [&](const DrawItem& item, const ItemPlan& plan, const DrawSegment& seg) {
+        return !item.blend && seg.state.pass != DrawPass::Blend && !(plan.refract && seg.state.refract);
+    };
+    const auto range_material = [&](const DrawItem& item, const DrawSegment& seg) -> const PbrMaterial* {
+        const bool own = seg.material != kSlotMaterial && item.range_materials && seg.material < item.range_materials->size();
+        return own ? &(*item.range_materials)[seg.material] : nullptr;
+    };
+    const auto translucent_letters = [&](std::size_t i) { return !buffers[i]->ib && items[i].translucent && !items[i].translucent->empty(); };
+    // 映り込む面を書いて、光線で調べる (M2-39)。Solid は不透明な物の全部、Rest は物 1 つ (only) の残り
+    const auto reflect = [&](Part part, std::size_t only) {
+        copy_with_depth();
+        ID3D11ShaderResourceView* none[kReflectSrvs] = {};
+        ctx->PSSetShaderResources(kReflectSrvFirst, kReflectSrvs, none);
+        ID3D11RenderTargetView* rtvs[2] = {reflect_position_.rtv.Get(), reflect_normals_.rtv.Get()};
+        ctx->ClearRenderTargetView(rtvs[0], clear);
+        ctx->ClearDepthStencilView(reflect_dsv_.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
+        ctx->OMSetRenderTargets(2, rtvs, reflect_dsv_.Get());
+        const D3D11_VIEWPORT out_vp{0.0f, 0.0f, static_cast<float>(reflect_position_.width), static_cast<float>(reflect_position_.height), 0.0f, 1.0f};
+        ctx->RSSetViewports(1, &out_vp);
+        ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+        ctx->OMSetDepthStencilState(ds_test_.Get(), 0);
+        ctx->PSSetShader(reflect_surface_ps_.Get(), nullptr, 0);
+        ScreenRect area{{1.0f, 1.0f}, {-1.0f, -1.0f}};
+        for (std::size_t i = part == Part::Rest ? only : 0; i < (part == Part::Rest ? only + 1 : items.size()); ++i) {
+            const DrawItem& item = items[i];
+            const ItemPlan& plan = plans[i];
+            if (!buffers[i] || !plan.reflect || !put_item(i)) continue;
+            const MeshBuffer& mb = *buffers[i];
+            bind_mesh(ctx, mb);
+            const auto textures = [&](std::uint32_t set) {
+                if (!bind_textures(ctx, set, params)) bind_no_textures(ctx);
+            };
+            bool any = false;
+            for (const DrawSegment& seg : plan.segments) {
+                if (solid(item, plan, seg) != (part == Part::Solid)) continue;
+                set_range(range_material(item, seg), plan.refract && seg.state.refract);
+                ctx->RSSetState(seg.state.cull || seg.state.front_first ? rs_default : rs_nocull);
+                textures(seg.state.textures);
+                draw_segment(ctx, mb, seg);
+                any = true;
+            }
+            if (part == Part::Rest && translucent_letters(i)) {
+                set_range(nullptr, plan.refract);
+                if (plan.letters_by_slot) ctx->IASetIndexBuffer(mb.letters_ib.Get(), DXGI_FORMAT_R32_UINT, 0);
+                for (std::size_t k = 0; k < item.translucent->size(); ++k) {
+                    const TranslucentRange& r = (*item.translucent)[k];
+                    if (r.count == 0 || r.first + r.count > mb.count) continue;
+                    if (plan.letters_by_slot) {
+                        for_letter_groups(mb, plan, k, [&](UINT first, UINT n, const SegmentState& state) {
+                            ctx->RSSetState(state.cull ? rs_default : rs_nocull);
+                            textures(state.textures);
+                            draw(ctx, n, first, true);
+                        });
+                    } else {
+                        ctx->RSSetState(plan.letters_cull ? rs_default : rs_nocull);
+                        textures(0);
+                        draw(ctx, r.count, r.first, false);
+                    }
+                }
+                any = true;
+            }
+            if (!any) continue;
+            const ScreenRect r = item_rect(params, item.bounds, 0.0f);
+            area.lo = {std::min(area.lo.x, r.lo.x), std::min(area.lo.y, r.lo.y)};
+            area.hi = {std::max(area.hi.x, r.hi.x), std::max(area.hi.y, r.hi.y)};
+        }
+        set_range(nullptr, false);
+        trace_reflection(ctx, area, params, report);
+        back_to_scene();
+    };
+    // 不透明な面のうち、ほかの物が映っている画素だけを、その色を足して描き直す
+    const auto redraw = [&] {
+        reflecting_ = true;
+        ctx->OMSetDepthStencilState(ds_equal_.Get(), 0);
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            const ItemPlan& plan = plans[i];
+            if (!buffers[i] || !plan.reflect || !std::any_of(plan.segments.begin(), plan.segments.end(), [&](const DrawSegment& s) { return solid(items[i], plan, s); }) ||
+                !put_item(i)) {
+                continue;
+            }
+            bind_mesh(ctx, *buffers[i]);
+            for (const DrawSegment& seg : plan.segments) {
+                if (!solid(items[i], plan, seg)) continue;
+                set_range(range_material(items[i], seg), false, 2);
+                ctx->RSSetState(seg.state.cull ? rs_default : rs_nocull);
+                set_shader(color_shader(ctx, true, seg.state.textures, params));
+                draw_segment(ctx, *buffers[i], seg);
+            }
+        }
+        reflecting_ = false;
+        set_range(nullptr, false);
+        set_shader(scene_ps_.Get());
+        ctx->OMSetDepthStencilState(ds_test_.Get(), 0);
+        copies.drawn({{-1.0f, -1.0f}, {1.0f, 1.0f}});
+    };
+
+    const auto draw_item = [&](std::size_t item_index, Part part) {
+        const DrawItem& item = items[item_index];
+        const MeshBuffer* mb = buffers[item_index];
+        if (!mb) return;
+        const ItemPlan& plan = plans[item_index];
+        const bool letters_left = part != Part::Solid && translucent_letters(item_index);
+        if (part != Part::All && !letters_left &&
+            std::none_of(plan.segments.begin(), plan.segments.end(), [&](const DrawSegment& s) { return solid(item, plan, s) == (part == Part::Solid); })) {
+            return;
+        }
+        if (backdrop_left && plan.refract && part != Part::Solid) {
+            draw_background(ctx, backdrop);
+            bind_scene();
+            backdrop_left = false;
+        }
+        // 透ける物の映り込みは、ここまでに描いた絵を使って 1 つずつ調べる
+        const bool reflected = part == Part::Rest && plan.reflect;
+        if (reflected) reflect(Part::Rest, item_index);
+        if (!put_item(item_index)) return;
+        reflecting_ = reflected;
 
         // 半透明の範囲は 3 頂点ずつの並びのときだけ (番号で描く形は持たない)
-        const bool has_translucent = !mb->ib && item.translucent && !item.translucent->empty();
+        const bool has_translucent = letters_left;
         // 質感ごとの範囲 (M1-2): 不透明 → 半透明の順。描き方がみな同じなら今までどおり全体を 1 回
         bind_mesh(ctx, *mb);
         bool traced = false;  // この物の中を通る光を求めたか (M2-35)
         for (const DrawSegment& seg : plan.segments) {
-            const bool own = seg.material != kSlotMaterial && item.range_materials &&
-                             seg.material < item.range_materials->size();
+            if (part != Part::All && solid(item, plan, seg) != (part == Part::Solid)) continue;
+            const PbrMaterial* own = range_material(item, seg);
             const bool refract = plan.refract && seg.state.refract;
             if (refract && crystals) {
                 if (!traced) trace(item_index, *mb);
@@ -3478,7 +3714,7 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
             } else if (refract && copies.needs_copy(item_rect(params, item.bounds, plan.refract_reach))) {
                 copy_scene(ctx, report);
             }
-            set_range(own ? &(*item.range_materials)[seg.material] : nullptr, refract);
+            set_range(own, refract, reflected ? 1u : 0u);
             // 屈折は混ぜた結果をシェーダが出す。レイトレーシングは、不透明度のくじに当たった回だけ描く
             const bool blend = !ray_ && !refract && (item.blend || seg.state.pass == DrawPass::Blend);
             const bool front_then_back = blend && seg.state.front_first && params.culling;
@@ -3487,12 +3723,13 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
             if (ray_) {
                 if (!bind_textures(ctx, seg.state.textures, params)) bind_no_textures(ctx);
             } else if (params.view_mode == 0) {
-                const bool style = own ? styled((*item.range_materials)[seg.material]) && !item.shadow_only : plan.styled;
+                const bool style = own ? styled(*own) && !item.shadow_only : plan.styled;
                 set_shader(color_shader(ctx, style, seg.state.textures, params));
             }
             draw_segment(ctx, *mb, seg);
             report.triangles += seg.count / 3;
             if (front_then_back) {
+                if (reflected) set_range(own, refract);  // 調べたのは手前の面だけ
                 ctx->RSSetState(rs_back_.Get());
                 draw_segment(ctx, *mb, seg);
                 report.triangles += seg.count / 3;
@@ -3500,9 +3737,9 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
             // 同じ物の屈折の範囲どうし (ガラスの前面と側面など) は、描く前の写しを共に読む
             if (refraction && !refract) copies.drawn(item_rect(params, item.bounds, 0.0f));
         }
-        if (plan.refract) copies.drawn(item_rect(params, item.bounds, 0.0f));
+        if (plan.refract || part != Part::All) copies.drawn(item_rect(params, item.bounds, 0.0f));
         ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
-        set_range(nullptr, plan.refract && has_translucent);
+        set_range(nullptr, plan.refract && has_translucent, reflected && has_translucent ? 1u : 0u);
         if (!ray_) set_shader(scene_ps_.Get());
         if (has_translucent && ray_) {
             // 半透明の文字も、文字ごとのくじに当たった回だけ描く (奥から並べなくてよい)
@@ -3525,10 +3762,28 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
             if (plan.refract && crystals && !traced) trace(item_index, *mb);
             ctx->RSSetState(plan.letters_cull ? rs_default : rs_nocull);
             report.triangles += draw_translucent(ctx, item, *mb, plan, params, copies, report);
-            if (refraction) copies.drawn(item_rect(params, item.bounds, 0.0f));
+            if (refraction || part != Part::All) copies.drawn(item_rect(params, item.bounds, 0.0f));
             set_range(nullptr, false);
         }
+        reflecting_ = false;
         ctx->RSSetState(rs_default);
+    };
+    if (reflections) {
+        for (std::size_t i = 0; i < items.size(); ++i) draw_item(i, Part::Solid);
+        const auto shiny_solid = [&](const std::size_t i) {
+            return buffers[i] && plans[i].reflect && std::any_of(plans[i].segments.begin(), plans[i].segments.end(), [&](const DrawSegment& s) { return solid(items[i], plans[i], s); });
+        };
+        bool any = false;
+        for (std::size_t i = 0; i < items.size() && !any; ++i) any = shiny_solid(i);
+        if (any) {
+            reflect(Part::Solid, 0);
+            redraw();
+        }
+        for (std::size_t i = 0; i < items.size(); ++i) draw_item(i, Part::Rest);
+        ID3D11ShaderResourceView* none[kReflectSrvs] = {};
+        ctx->PSSetShaderResources(kReflectSrvFirst, kReflectSrvs, none);
+    } else {
+        for (std::size_t i = 0; i < items.size(); ++i) draw_item(i, Part::All);
     }
     instances_ = 1;
     if (backdrop_left) draw_background(ctx, backdrop);
@@ -3728,7 +3983,7 @@ void Renderer::draw_lens_views(ID3D11DeviceContext* ctx, const std::vector<DrawI
     for (std::size_t index = 0; index < views.size(); ++index) {
         const DofLensView& view = views[index];
         const auto t0 = std::chrono::steady_clock::now();
-        ray.index = static_cast<int>(index);
+        ray.index = lens_view_ = static_cast<int>(index);
         ray.tiles = index == 0 ? std::max(ray_tiles_, kRayTilesFirst) : ray_tiles_;
         ray.bands = std::max(ray.tiles / 2, 1);
         ray.timed = rays && params.measure_gpu && index == 1;
@@ -4180,14 +4435,7 @@ bool Renderer::ensure_crystal(const FrameParams& params, RenderReport& report) {
     if (SUCCEEDED(hr) && (!crystal_light_.tex || crystal_light_.width != w || crystal_light_.height != h)) {
         hr = create_level(w, h, kColorFormat, crystal_light_);
     }
-    if (SUCCEEDED(hr) && !crystal_depth_) {
-        D3D11_TEXTURE2D_DESC td{};
-        depth_->GetDesc(&td);
-        hr = device_->CreateTexture2D(&td, nullptr, &crystal_depth_);
-        D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
-        depth_srv_->GetDesc(&sv);
-        if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(crystal_depth_.Get(), &sv, &crystal_depth_srv_);
-    }
+    if (SUCCEEDED(hr)) hr = ensure_depth_copy();
     if (FAILED(hr)) {
         report.crystal_error = hr_text(L"光を追う準備に失敗", hr);
         release_crystal();
@@ -4301,6 +4549,182 @@ void Renderer::trace_crystal(ID3D11DeviceContext* ctx, std::size_t index, const 
     ctx->PSSetShaderResources(kCrystalSrvFirst, kCrystalSrvs, srvs);
 }
 
+HRESULT Renderer::ensure_depth_copy() {
+    if (crystal_depth_srv_) return S_OK;
+    D3D11_TEXTURE2D_DESC td{};
+    depth_->GetDesc(&td);
+    HRESULT hr = device_->CreateTexture2D(&td, nullptr, &crystal_depth_);
+    D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
+    depth_srv_->GetDesc(&sv);
+    if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(crystal_depth_.Get(), &sv, &crystal_depth_srv_);
+    return hr;
+}
+
+// ---- 映り込み (M2-39。docs/m2-reflection.md) ----
+
+bool Renderer::ensure_reflection(const FrameParams& params, RenderReport& report) {
+    HRESULT hr = S_OK;
+    if (!reflect_cs_) {
+        if (device_->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) {
+            report.reflection_error = L"Direct3D 11 に対応した GPU が要ります";
+            return false;
+        }
+        if (!params.wait_crystal && !reflection_shaders_ready()) {
+            report.reflection_pending = true;
+            return false;
+        }
+        const std::shared_ptr<const ReflectBlobs> b = reflect_blobs_future().get();
+        if (!b->error.empty()) {
+            report.reflection_error = b->error;
+            return false;
+        }
+        hr = device_->CreatePixelShader(b->surface_ps->GetBufferPointer(), b->surface_ps->GetBufferSize(), nullptr, &reflect_surface_ps_);
+        if (SUCCEEDED(hr)) hr = device_->CreatePixelShader(b->draw_ps->GetBufferPointer(), b->draw_ps->GetBufferSize(), nullptr, &reflect_draw_ps_);
+        if (SUCCEEDED(hr)) hr = device_->CreateComputeShader(b->blur_cs->GetBufferPointer(), b->blur_cs->GetBufferSize(), nullptr, &reflect_blur_cs_);
+        D3D11_BUFFER_DESC cb{};
+        cb.Usage = D3D11_USAGE_DYNAMIC;
+        cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        cb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        cb.ByteWidth = sizeof(ReflectConstants);
+        if (SUCCEEDED(hr)) hr = device_->CreateBuffer(&cb, nullptr, &reflect_cb_);
+        cb.ByteWidth = sizeof(SceneConstants);
+        if (SUCCEEDED(hr)) hr = device_->CreateBuffer(&cb, nullptr, &reflect_scene_cb_);
+        if (SUCCEEDED(hr)) hr = device_->CreateComputeShader(b->trace_cs->GetBufferPointer(), b->trace_cs->GetBufferSize(), nullptr, &reflect_cs_);
+    }
+    const UINT w = width_ / static_cast<UINT>(ssaa_), h = height_ / static_cast<UINT>(ssaa_);
+    if (SUCCEEDED(hr) && (!reflect_dsv_ || reflect_position_.width != w || reflect_position_.height != h)) {
+        hr = create_level(w, h, DXGI_FORMAT_R32G32B32A32_FLOAT, reflect_position_);
+        if (SUCCEEDED(hr)) hr = create_level(w, h, DXGI_FORMAT_R16G16B16A16_SNORM, reflect_normals_);
+        const auto writable = [&](DXGI_FORMAT format, BloomLevel& lv, ComPtr<ID3D11UnorderedAccessView>& uav) {
+            if (SUCCEEDED(hr)) hr = create_level(w, h, format, lv, 1, D3D11_BIND_UNORDERED_ACCESS);
+            if (SUCCEEDED(hr)) hr = device_->CreateUnorderedAccessView(lv.tex.Get(), nullptr, uav.ReleaseAndGetAddressOf());
+        };
+        writable(kColorFormat, reflect_seen_, reflect_seen_uav_);
+        writable(DXGI_FORMAT_R16_FLOAT, reflect_width_, reflect_width_uav_);
+        writable(kColorFormat, reflect_work_, reflect_work_uav_);
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = w;
+        td.Height = h;
+        td.MipLevels = td.ArraySize = 1;
+        td.Format = kDepthFormat;
+        td.SampleDesc.Count = 1;
+        td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+        if (SUCCEEDED(hr)) hr = device_->CreateTexture2D(&td, nullptr, reflect_depth_.ReleaseAndGetAddressOf());
+        if (SUCCEEDED(hr)) hr = device_->CreateDepthStencilView(reflect_depth_.Get(), nullptr, reflect_dsv_.ReleaseAndGetAddressOf());
+    }
+    if (SUCCEEDED(hr)) hr = ensure_depth_copy();
+    if (FAILED(hr)) {
+        report.reflection_error = hr_text(L"映り込みの準備に失敗", hr);
+        release_reflection();
+        return false;
+    }
+    return true;
+}
+
+void Renderer::release_reflection() {
+    reflect_surface_ps_.Reset();
+    reflect_draw_ps_.Reset();
+    reflect_cs_.Reset();
+    reflect_blur_cs_.Reset();
+    reflect_cb_.Reset();
+    reflect_scene_cb_.Reset();
+    reflect_position_ = reflect_normals_ = reflect_seen_ = reflect_width_ = reflect_work_ = BloomLevel{};
+    reflect_seen_uav_.Reset();
+    reflect_width_uav_.Reset();
+    reflect_work_uav_.Reset();
+    reflect_depth_.Reset();
+    reflect_dsv_.Reset();
+}
+
+void Renderer::trace_reflection(ID3D11DeviceContext* ctx, const ScreenRect& rect, const FrameParams& params, RenderReport& report) {
+    ID3D11RenderTargetView* no_rtv = nullptr;
+    ctx->OMSetRenderTargets(1, &no_rtv, nullptr);
+    const UINT w = reflect_work_.width, h = reflect_work_.height;
+    const float unknown[4] = {0.0f, 0.0f, 0.0f, -1.0f};
+    ctx->ClearUnorderedAccessViewFloat(reflect_seen_uav_.Get(), unknown);
+    ctx->ClearUnorderedAccessViewFloat(reflect_work_uav_.Get(), unknown);
+    // 写る所 (縁の画素が隣を使えるように、少し広げる)
+    const auto edge = [](float ndc, UINT size, float margin) {
+        return static_cast<UINT>(std::clamp((ndc * 0.5f + 0.5f) * static_cast<float>(size) + margin, 0.0f, static_cast<float>(size)));
+    };
+    const UINT x0 = edge(rect.lo.x, w, -2.0f), x1 = edge(rect.hi.x, w, 3.0f), y0 = edge(-rect.hi.y, h, -2.0f), y1 = edge(-rect.lo.y, h, 3.0f);
+    if (x0 < x1 && y0 < y1) {
+        const ReflectionQuality q = reflection_quality(params.reflection, params.crystal_moving, lens_ != nullptr);
+        const float across = length(crystal_view(params.view_proj, params.eye, {}, {}).right) * 2.0f;
+        ReflectConstants c{};
+        c.copy_size[0] = static_cast<float>(width_);
+        c.copy_size[1] = static_cast<float>(height_);
+        c.copy_pixel = across / static_cast<float>(width_);
+        c.copy_samples = static_cast<std::uint32_t>(msaa_);
+        c.near_z = params.proj_near;
+        c.far_z = params.proj_far;
+        c.pixel = across / static_cast<float>(w);
+        c.least = q.least;
+        c.samples = static_cast<std::uint32_t>(q.samples);
+        c.enough = static_cast<std::uint32_t>(q.enough);
+        c.rough = static_cast<std::uint32_t>(q.rough);
+        c.rays = static_cast<std::uint32_t>(q.rays);
+        c.first = lens_ ? static_cast<std::uint32_t>(lens_view_) : 0u;
+        c.lens = lens_ ? 1u : 0u;
+
+        ID3D11Buffer* cbs[2] = {reflect_scene_cb_.Get(), shadows_cb_.Get()};
+        ctx->CSSetConstantBuffers(0, 2, cbs);
+        ID3D11Buffer* lens_cb = lens_ ? lens_cb_.Get() : nullptr;
+        ctx->CSSetConstantBuffers(kLensCb, 1, &lens_cb);
+        ID3D11Buffer* cb = reflect_cb_.Get();
+        ctx->CSSetConstantBuffers(kReflectCb, 1, &cb);
+        ID3D11SamplerState* samplers[3] = {env_sampler_.Get(), shadow_cmp_.Get(), point_clamp_.Get()};
+        ctx->CSSetSamplers(0, 3, samplers);
+        ID3D11ShaderResourceView* scene[4] = {env_srv_.Get(), shadow_srv_.Get(), copy_srv_.Get(), env_mirror_srv_.Get()};
+        ctx->CSSetShaderResources(0, 4, scene);
+        ID3D11ShaderResourceView* profiles = params.light_profiles.empty() ? nullptr : profile_srv_.Get();
+        ctx->CSSetShaderResources(kProfileSrv, 1, &profiles);
+        ray_scene_.bind_compute(ctx);
+        ID3D11ShaderResourceView* late[2 + kReflectSrvs] = {msaa_ > 1 ? nullptr : crystal_depth_srv_.Get(), msaa_ > 1 ? crystal_depth_srv_.Get() : nullptr,
+                                                             reflect_position_.srv.Get(), reflect_normals_.srv.Get(), nullptr, nullptr};
+        ctx->CSSetShaderResources(kReflectSrvFirst - 2, 2 + kReflectSrvs, late);
+        // 1 度に渡す仕事が長くなりすぎないように、横長の帯に分ける
+        const auto run = [&](ID3D11ComputeShader* cs, UINT bands) {
+            ctx->CSSetShader(cs, nullptr, 0);
+            for (UINT i = 0; i < bands; ++i) {
+                c.origin[0] = x0;
+                c.origin[1] = y0 + (y1 - y0) * i / bands;
+                c.end[0] = x1;
+                c.end[1] = y0 + (y1 - y0) * (i + 1) / bands;
+                D3D11_MAPPED_SUBRESOURCE mapped{};
+                if (FAILED(ctx->Map(reflect_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return;
+                std::memcpy(mapped.pData, &c, sizeof(c));
+                ctx->Unmap(reflect_cb_.Get(), 0);
+                ctx->Dispatch((c.end[0] - c.origin[0] + 7) / 8, (c.end[1] - c.origin[1] + 7) / 8, 1);
+                if (bands > 1) ctx->Flush();
+            }
+        };
+        ID3D11UnorderedAccessView* out[2] = {reflect_seen_uav_.Get(), reflect_width_uav_.Get()};
+        ctx->CSSetUnorderedAccessViews(0, 2, out, nullptr);
+        run(reflect_cs_.Get(), static_cast<UINT>(crystal_bands(static_cast<int>(x1 - x0), static_cast<int>(y1 - y0), q.samples)));
+        // 粗い面をならす (reflect_seen_ → reflect_work_ → reflect_seen_)
+        out[1] = nullptr;
+        for (const std::uint32_t stride : {1u, 4u}) {
+            out[0] = nullptr;
+            ctx->CSSetUnorderedAccessViews(0, 2, out, nullptr);
+            ID3D11ShaderResourceView* found[2] = {(stride == 1 ? reflect_seen_ : reflect_work_).srv.Get(), reflect_width_.srv.Get()};
+            ctx->CSSetShaderResources(kReflectSrvFirst + 2, 2, found);
+            out[0] = (stride == 1 ? reflect_work_uav_ : reflect_seen_uav_).Get();
+            ctx->CSSetUnorderedAccessViews(0, 2, out, nullptr);
+            c.stride = stride;
+            run(reflect_blur_cs_.Get(), 1);
+        }
+        out[0] = nullptr;
+        ctx->CSSetUnorderedAccessViews(0, 2, out, nullptr);
+        ID3D11ShaderResourceView* none[kComputeSrvs] = {};
+        ctx->CSSetShaderResources(0, kComputeSrvs, none);
+        ctx->CSSetShader(nullptr, nullptr, 0);
+        ++report.reflections;
+    }
+    ID3D11ShaderResourceView* seen[kReflectSrvs] = {reflect_position_.srv.Get(), reflect_normals_.srv.Get(), reflect_seen_.srv.Get(), nullptr};
+    ctx->PSSetShaderResources(kReflectSrvFirst, kReflectSrvs, seen);
+}
+
 void Renderer::wait_for_gpu(ID3D11DeviceContext* ctx, ID3D11Query* query) const {
     const auto start = std::chrono::steady_clock::now();
     while (ctx->GetData(query, nullptr, 0, 0) == S_FALSE) {  // GPU が止められたときは失敗が返るので抜ける
@@ -4330,15 +4754,16 @@ bool Renderer::render(ID3D11Texture2D* target, const std::vector<DrawItem>& item
     ssaa_ = supersample_scale(params.ssaa, static_cast<int>(report.target_desc.Width),
                               static_cast<int>(report.target_desc.Height), static_cast<int>(kMaxSize));
     report.ssaa_used = ssaa_;
-    if (ray_traced(params) || traces_crystals(params)) {
+    if (ray_traced(params) || traces_crystals(params) || traces_reflections(params)) {
         ray_idle_ = 0;
-    } else if ((ray_targets_[0].tex || crystal_light_.tex) && ++ray_idle_ > kRayKeepRenders) {
+    } else if ((ray_targets_[0].tex || crystal_light_.tex || reflect_work_.tex) && ++ray_idle_ > kRayKeepRenders) {
         ray_targets_ = {};
         ray_queues_ = RayQueues{};
         ray_first_ = BloomLevel{};
         ray_stop_ = {};
         ray_scene_ = RayScene{};
         release_crystal();
+        release_reflection();
     }
     if (ray_traced(params) && !ensure_ray_shaders(report.ray_error)) {  // 使えなければ今までの描き方で描く
         FrameParams plain = params;

@@ -14,6 +14,7 @@
 #include "scene3d/shadow.hpp"
 #include "scene3d/text_look.hpp"
 #include "text3d/crystal_light.hpp"
+#include "text3d/reflection.hpp"
 #include "text3d/ray_sampling.hpp"
 #include "text3d/supersample.hpp"
 
@@ -159,6 +160,9 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     // クリスタルの中を通る光 (M2-35)。レイトレーシングは自分で中をたどる
     static_assert(static_cast<int>(CrystalQuality::Standard) == text3d::kCrystalStandard && static_cast<int>(CrystalQuality::High) == text3d::kCrystalHigh);
     const int crystal = input.uv_checker || rays > 0 ? text3d::kCrystalOff : static_cast<int>(input.quality.crystal);
+    // 映り込み (M2-39)。レイトレーシングは映り込みも光線で追う
+    static_assert(static_cast<int>(ReflectionQuality::Standard) == text3d::kReflectionStandard && static_cast<int>(ReflectionQuality::High) == text3d::kReflectionHigh);
+    const int reflection = input.uv_checker || rays > 0 ? text3d::kReflectionOff : static_cast<int>(input.quality.reflection);
     // 高品質の縮小: 内部は縦横 k 倍で描く (大きすぎるときは core が k を下げる)
     const int ssaa = lens || rays > 0 ? 1 : text3d::supersample_scale(input.quality.ssaa, out_w, out_h, text3d::win::kMaxTextureSize);
     const FrameCamera cam = make_frame_camera(view, static_cast<float>(out_w * ssaa),
@@ -271,6 +275,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     p.ssaa = ssaa;
     p.ray_passes = rays;
     p.crystal = crystal;
+    p.reflection = reflection;
     p.crystal_moving = input.moving;
     p.wait_crystal = input.wait_shaders;
     p.guard = input.guard;
@@ -359,7 +364,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
             item.deform_in_group = deform.in_group;  // くり抜き・合体のグループの変形 (M2-17)
             item.deform_to = deform.to;
             item.deform_from = deform.from;
-            if (rays > 0 || crystal > text3d::kCrystalOff) item.deform_vertex = [deform](text3d::Vec3& at, text3d::Vec3& n) { deform.vertex(at, n); };
+            if (rays > 0 || crystal > text3d::kCrystalOff || reflection > text3d::kReflectionOff) item.deform_vertex = [deform](text3d::Vec3& at, text3d::Vec3& n) { deform.vertex(at, n); };
             for (int k = 0; k < item.deform_count; ++k) {
                 const DeformOp& op = deform.ops[static_cast<std::size_t>(k)];
                 text3d::win::MeshDeform& d = item.deforms[static_cast<std::size_t>(k)];

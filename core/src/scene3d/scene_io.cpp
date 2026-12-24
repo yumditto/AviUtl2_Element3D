@@ -44,6 +44,7 @@ constexpr std::array<std::string_view, kBlurModeCount> kBlurModeNames = {"amount
 constexpr std::array<std::string_view, kApertureShapeCount> kApertureShapeNames = {"circle", "polygon"};
 constexpr std::array<std::string_view, kDofQualityCount> kDofQualityNames = {"light", "standard", "high"};
 constexpr std::array<std::string_view, kCrystalQualityCount> kCrystalQualityNames = {"light", "standard", "high"};
+constexpr std::array<std::string_view, kReflectionQualityCount> kReflectionQualityNames = {"off", "standard", "high"};
 constexpr std::array<std::string_view, kLightTypeCount> kLightNames = {"directional", "point", "spot", "area", "ambient"};
 constexpr std::array<std::string_view, kLightFalloffCount> kFalloffNames = {"none", "smooth", "inverseSquare"};
 constexpr std::array<std::string_view, 2> kAreaShapeNames = {"rectangle", "disc"};
@@ -814,6 +815,7 @@ RenderQuality read_quality(const json::Value& v, const std::string& path, std::v
     r.read("dof_views", q.dof_views);
     r.read("ray_passes", q.ray_passes);
     r.read_enum("crystal", kCrystalQualityNames, q.crystal);
+    r.read_enum("reflection", kReflectionQualityNames, q.reflection);
     return q;
 }
 
@@ -1709,6 +1711,7 @@ json::Value scene_to_json(const Scene& s) {
             if (q.dof_views != RenderQuality{}.dof_views) v.set("dof_views", q.dof_views);
             if (q.ray_passes != 0) v.set("ray_passes", q.ray_passes);
             if (q.crystal != CrystalQuality::Light) v.set("crystal", name_of(kCrystalQualityNames, q.crystal));
+            if (q.reflection != ReflectionQuality::Off) v.set("reflection", name_of(kReflectionQualityNames, q.reflection));
             return v;
         };
         json::Value r;

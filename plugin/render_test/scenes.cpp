@@ -3400,6 +3400,153 @@ TestScene crystal_mix() {
     return t;
 }
 
+// 80. 映り込みの標準 (M2-39): 金の文字・鏡の球・つやのある黒い床・粗い銅の筒に、色の付いた箱と文字どうしが映る。
+// 画面の外の箱 (右の手前) も鏡の球に映り、粗い筒には接した所ほどくっきり、離れるほどぼけて映る。粒は出ない
+TestScene reflect_metals() {
+    Scene s = make_default_stage(base_settings());
+    add_dialog_text(s);
+    TextLook look = text_look("GOLD");
+    look.text.size = 230.0f;
+    look.text.depth = 90.0f;
+    look.transform.position = {-250.0f, -30.0f, 60.0f};
+    look.transform.rotation = {0.0f, 24.0f, 0.0f};
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 180.0f, 200.0f}, MaterialPreset::BlackPlastic);
+    floor.shape.size = {2600.0f, 1800.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    front_material(s, floor).roughness = 0.08f;
+    Object& ball = shape(s, BasicShapeKind::Sphere, {250.0f, 40.0f, -120.0f}, MaterialPreset::Chrome);
+    ball.shape.size = {280.0f, 280.0f, 280.0f};
+    front_material(s, ball).roughness = 0.0f;
+    const Vec3 colors[4] = {{0.9f, 0.08f, 0.08f}, {0.08f, 0.3f, 0.9f}, {0.95f, 0.7f, 0.08f}, {0.08f, 0.65f, 0.25f}};
+    const Vec3 at[4] = {{60.0f, 120.0f, -330.0f}, {470.0f, 100.0f, -260.0f}, {520.0f, 60.0f, 260.0f}, {900.0f, 0.0f, -700.0f}};
+    for (int i = 0; i < 4; ++i) {
+        Object& box = shape(s, BasicShapeKind::Box, at[i], MaterialPreset::WhitePlastic);
+        const float r = i == 3 ? 320.0f : i == 2 ? 200.0f : 110.0f;
+        box.shape.size = {r, r, r};
+        box.transform.rotation = {0.0f, 30.0f * static_cast<float>(i), 0.0f};
+        front_material(s, box).base_color = colors[i];
+    }
+    Object& can = shape(s, BasicShapeKind::Cylinder, {-560.0f, 60.0f, -160.0f}, MaterialPreset::Copper);
+    can.shape.size = {170.0f, 240.0f, 170.0f};
+    front_material(s, can).roughness = 0.4f;
+    Object& post = shape(s, BasicShapeKind::Box, {-430.0f, 100.0f, -280.0f}, MaterialPreset::WhitePlastic);
+    post.shape.size = {50.0f, 160.0f, 50.0f};
+    front_material(s, post).base_color = {0.1f, 0.8f, 0.8f};
+    light(s, LightType::Directional, {-400.0f, -800.0f, -500.0f}, {0.0f, 0.0f, 0.0f});
+    remove_unused_materials(s);
+    set_camera(s, {0.0f, -160.0f, -1100.0f}, {0.0f, 20.0f, 0.0f});
+    TestScene t = make("reflect_metals", "映り込みの標準: 金の文字・鏡の球・黒い床・粗い銅の筒に、色の付いた箱と画面の外の箱が映る", frame_of(s, 0.0, &look));
+    t.quality.reflection = ReflectionQuality::Standard;
+    return t;
+}
+
+// 81 映り込みの高品質 (M2-39): 鏡の壁に、フェード中の文字・クリスタル・半透明・種類の違う質感・変形した形が映る
+TestScene reflect_mix() {
+    Scene s = make_default_stage(base_settings());
+    Object& mirror = shape(s, BasicShapeKind::Plane, {0.0f, -60.0f, 420.0f}, MaterialPreset::Chrome);
+    mirror.shape.size = {1700.0f, 760.0f, 0.0f};
+    mirror.transform.rotation = {0.0f, 8.0f, 0.0f};
+    front_material(s, mirror).roughness = 0.02f;
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 230.0f, 0.0f}, MaterialPreset::BlackPlastic);
+    floor.shape.size = {2600.0f, 1600.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    front_material(s, floor).roughness = 0.25f;
+    const std::string gold = add_material(s, "金", MaterialPreset::Gold);
+    const std::string red = add_material(s, "赤", MaterialPreset::RedMetal);
+    Object text;
+    text.id = make_unique_id(s, "o");
+    text.name = "文字";
+    text.type = ObjectType::Text;
+    text.text.string = "FADE";
+    text.text.font = "Arial";
+    text.text.size = 240.0f;
+    text.text.depth = 60.0f;
+    text.bevel.width = text.bevel.depth = 10.0f;
+    text.borders.push_back({});
+    text.borders.back().width = 10.0f;
+    text.borders.back().material = red;
+    text.materials = {gold, gold, gold, gold};
+    text.transform.position = {-60.0f, -170.0f, 90.0f};
+    text.transform.rotation = {0.0f, 14.0f, 0.0f};
+    s.objects.push_back(std::move(text));
+    TextAnimator fade = make_text_animator(TextAnimKind::Range, "textanim1");
+    fade.range_start = 50.0f;
+    fade.range_end = 100.0f;
+    fade.position = fade.rotation = {0.0f, 0.0f, 0.0f};
+    fade.scale = 100.0f;
+    fade.range_shape = text3d::RangeShape::Square;
+    fade.opacity = 45.0f;
+    s.text_animators.push_back(fade);
+    const auto ball = [&s](float x, float z, MaterialPreset preset) -> Material& {
+        Object& o = shape(s, BasicShapeKind::Sphere, {x, 130.0f, z}, preset);
+        o.shape.size = {200.0f, 200.0f, 200.0f};
+        return front_material(s, o);
+    };
+    ball(-480.0f, 0.0f, MaterialPreset::Crystal);
+    Material& veil = ball(-240.0f, -40.0f, MaterialPreset::BlueMetal);  // 半透明の金属
+    veil.opacity = 0.5f;
+    veil.alpha_mode = AlphaMode::Blend;
+    Material& coat = ball(0.0f, 0.0f, MaterialPreset::Plastic);
+    coat.shader = ShaderType::Clearcoat;
+    coat.base_color = {0.7f, 0.03f, 0.05f};
+    coat.roughness = 0.7f;
+    Material& toon = ball(240.0f, -40.0f, MaterialPreset::Plastic);  // 自分には映さず、ほかの物には映る
+    toon.shader = ShaderType::Toon;
+    toon.base_color = {0.1f, 0.7f, 0.3f};
+    Material& wood = ball(480.0f, 0.0f, MaterialPreset::Plastic);
+    wood.texture(TextureKind::BaseColor).file.path = "builtin:wood_color";
+    wood.projection = UvProjection::Box;
+    Object& bar = shape(s, BasicShapeKind::Box, {560.0f, -120.0f, 60.0f}, MaterialPreset::Silver);
+    bar.shape.size = {90.0f, 380.0f, 90.0f};
+    Deformer twist = make_deformer(DeformType::Twist);
+    twist.id = next_deformer_id(bar.deforms);
+    twist.axis = DeformAxis::Y;
+    twist.amount = 180.0f;
+    bar.deforms.push_back(std::move(twist));
+    light(s, LightType::Directional, {-300.0f, -700.0f, -600.0f}, {0.0f, 0.0f, 0.0f});
+    remove_unused_materials(s);
+    set_camera(s, {-60.0f, -160.0f, -1200.0f}, {0.0f, -20.0f, 0.0f});
+    TestScene t = make("reflect_mix", "映り込みの高品質: 鏡の壁とつやのある床に、フェード中の文字・クリスタル・半透明の金属・クリアコート・トゥーン・木目の画像・ねじった棒が映る",
+                       frame_of(s, 0.0, nullptr));
+    t.quality.ssaa = 2;
+    t.quality.crystal = CrystalQuality::High;
+    t.quality.reflection = ReflectionQuality::High;
+    return t;
+}
+
+// 82 被写界深度の高品質と一緒に使う: レンズの位置を変えた何十枚のどれでも、物が映る
+TestScene reflect_dof() {
+    Scene s = make_default_stage(base_settings());
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 150.0f, 300.0f}, MaterialPreset::BlackPlastic);
+    floor.shape.size = {2600.0f, 2200.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    front_material(s, floor).roughness = 0.05f;
+    const MaterialPreset presets[3] = {MaterialPreset::Chrome, MaterialPreset::Gold, MaterialPreset::Copper};
+    for (int i = 0; i < 3; ++i) {
+        const float t = static_cast<float>(i);
+        Object& ball = shape(s, BasicShapeKind::Sphere, {-300.0f + 300.0f * t, 20.0f, -420.0f + 420.0f * t}, presets[i]);
+        ball.shape.size = {260.0f, 260.0f, 260.0f};
+        Object& box = shape(s, BasicShapeKind::Box, {-60.0f + 300.0f * t, 90.0f, -520.0f + 420.0f * t}, MaterialPreset::WhitePlastic);
+        box.shape.size = {110.0f, 110.0f, 110.0f};
+        box.transform.rotation = {0.0f, 35.0f, 0.0f};
+        front_material(s, box).base_color = i == 0 ? Vec3{0.9f, 0.1f, 0.08f} : i == 1 ? Vec3{0.08f, 0.35f, 0.9f} : Vec3{0.1f, 0.7f, 0.25f};
+    }
+    light(s, LightType::Directional, {-400.0f, -800.0f, -500.0f}, {0.0f, 0.0f, 0.0f});
+    set_camera(s, {0.0f, -140.0f, -1100.0f}, {0.0f, 20.0f, 0.0f});
+    CameraProps& cam = render_camera(s);
+    cam.dof = true;
+    cam.f_stop = 1.0f;
+    cam.focus_range = 100.0f;
+    cam.blur_max = 60.0f;
+    cam.blur_near = 60.0f;
+    TestScene t = make("reflect_dof", "映り込みと被写界深度の高品質: 手前・真ん中・奥の金属の球とつやのある床に箱が映り、ぼけても映った物が消えない",
+                       frame_of(s, 0.0, nullptr));
+    t.quality.dof = DofQuality::High;
+    t.quality.dof_views = 19;
+    t.quality.reflection = ReflectionQuality::Standard;
+    return t;
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -3478,6 +3625,9 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(ray_early());
     v.push_back(crystal_gems());
     v.push_back(crystal_mix());
+    v.push_back(reflect_metals());
+    v.push_back(reflect_mix());
+    v.push_back(reflect_dof());
     return v;
 }
 
