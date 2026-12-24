@@ -23,6 +23,7 @@ ImTextureID MaterialThumbnails::get(const std::string& slot, const Scene& previe
         e.want = std::move(key);
         e.want_size = size;
         e.scene = preview;
+        pending_ = std::max(pending_, 1);  // 次のフレームで描く (マウスが止まっていても画面を描き直す)
     }
     return e.srv ? static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(e.srv.Get())) : ImTextureID{};
 }
