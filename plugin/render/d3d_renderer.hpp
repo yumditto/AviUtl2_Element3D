@@ -431,21 +431,23 @@ public:
         float pad2[2];
     };
 
-    // dof.hlsl の cbuffer Dof と同じ並び (64 バイト)
+    // dof.hlsl の cbuffer Dof と同じ並び (80 バイト)
     struct DofConstants {
         float full_size[2];
         float small_size[2];
+        float layer_size[2];
         float near_z;
         float far_z;
         float focus_z;
         float blur;
         float focus_range;
         float falloff;
-        float px_scale;
+        float to_small;
         std::uint32_t factor;
         float dir[2];
-        std::int32_t reach;
+        std::int32_t span;
         std::uint32_t backdrop;
+        float pad[2];
     };
 
     // background.hlsl の cbuffer Background と同じ並び (160 バイト)
@@ -487,7 +489,8 @@ public:
 
 private:
     static constexpr std::size_t kGlintTextures = 6;  // 明るい所・横の最大・間引いた光源・作業 2 枚・筋の合計
-    HRESULT create_level(UINT w, UINT h, DXGI_FORMAT format, BloomLevel& lv);
+    // mips > 1 なら、書いた後に GenerateMips で段々に縮めた絵を作れる
+    HRESULT create_level(UINT w, UINT h, DXGI_FORMAT format, BloomLevel& lv, UINT mips = 1);
     bool ensure_bloom(int levels, RenderReport& report);
     bool ensure_glint(RenderReport& report);
     void begin_glow_passes(ID3D11DeviceContext* ctx);
@@ -498,7 +501,7 @@ private:
     ID3D11ShaderResourceView* run_glint(ID3D11DeviceContext* ctx, const FrameParams& params, RenderReport& report);
     bool ensure_ao(RenderReport& report);
     void run_ao(ID3D11DeviceContext* ctx, const FrameParams& params, RenderReport& report);
-    bool ensure_dof(UINT small_w, UINT small_h, RenderReport& report);
+    bool ensure_dof(UINT layer_w, UINT layer_h, UINT tile_w, UINT tile_h, RenderReport& report);
     void run_dof(ID3D11DeviceContext* ctx, const FrameParams& params, RenderReport& report);
     bool background_constants(const FrameParams& params, BackgroundConstants& c) const;
     void ensure_sky(const FrameParams& params);
@@ -562,11 +565,11 @@ private:
     Microsoft::WRL::ComPtr<ID3D11PixelShader> ao_blur_ps_[2];
     Microsoft::WRL::ComPtr<ID3D11PixelShader> ao_apply_ps_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> ao_cb_;
-    Microsoft::WRL::ComPtr<ID3D11PixelShader> dof_color_ps_;
-    Microsoft::WRL::ComPtr<ID3D11PixelShader> dof_coc_ps_[2];    // [0] 深度が MSAA でない / [1] MSAA
-    Microsoft::WRL::ComPtr<ID3D11PixelShader> dof_dilate_ps_;
-    Microsoft::WRL::ComPtr<ID3D11PixelShader> dof_gather_ps_;
-    Microsoft::WRL::ComPtr<ID3D11PixelShader> dof_tent_ps_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> dof_split_ps_[2];  // [0] 深度が MSAA でない / [1] MSAA
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> dof_far_ps_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> dof_tile_ps_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> dof_spread_ps_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> dof_near_ps_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> dof_apply_ps_[2];
     // 環境を背景に描く (M2-20)
     Microsoft::WRL::ComPtr<ID3D11VertexShader> background_vs_;
@@ -630,7 +633,7 @@ private:
     std::vector<BloomLevel> ao_;         // AO: 生と ぼかした後 (元の大きさ、2 枚)
     std::vector<BloomLevel> bloom_up_;    // 拡大して重ねた結果 (段の数 - 1)
     std::vector<BloomLevel> glint_;       // グリント (1/2 の大きさ、kGlintTextures 枚)
-    // 被写界深度: 縮小した色・ぼけの半径と奥行き・広げ (横)・広げ (縦)・集めた色・テント (縮小の大きさ) と、元の画像のコピー
+    // 被写界深度: 層など (縮小した大きさ。並びは d3d_renderer.cpp の DofTexture) と、元の画像のコピー
     std::vector<BloomLevel> dof_;
     BloomLevel dof_sharp_;
     // 持ち主 (DrawItem::cache_key) → バッファ。物ごとに探すので表にする (並びを順に探すと物の数の 2 乗。S4-8)

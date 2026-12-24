@@ -2544,6 +2544,33 @@ TestScene shadow_point() {
     return make("shadow_point", "ポイントライトの影: 斜めの物の影が切れない・広い床でも縁が細かい・傾いた板が黒ずまない", frame_of(s, 0.0, &look));
 }
 
+// 被写界深度の層 (M2-25): 手前の大きくぼけた柱がピントの合った箱・床になめらかに重なり、奥の小さな光る球が一様な円になる
+TestScene dof_layers() {
+    Scene s = make_default_stage(base_settings());
+    set_camera(s, {0.0f, -60.0f, -900.0f}, {0.0f, 0.0f, 0.0f});
+    CameraProps& cam = render_camera(s);
+    cam.aperture = 26.0f;
+    cam.focus_range = 200.0f;
+    cam.focus_falloff = 400.0f;
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 150.0f, 900.0f}, MaterialPreset::BlackPlastic);
+    floor.shape.size = {5000.0f, 3400.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    shape(s, BasicShapeKind::Box, {-120.0f, 40.0f, 0.0f}, MaterialPreset::Gold).shape.size = {200.0f, 220.0f, 120.0f};
+    shape(s, BasicShapeKind::Torus, {210.0f, 20.0f, 60.0f}, MaterialPreset::Silver).shape.size = {240.0f, 240.0f, 60.0f};
+    Object& pole = shape(s, BasicShapeKind::Cylinder, {-60.0f, 0.0f, -480.0f}, MaterialPreset::RedMetal);
+    pole.shape.size = {40.0f, 700.0f, 40.0f};
+    pole.transform.rotation = {0.0f, 0.0f, 12.0f};
+    for (int i = 0; i < 9; ++i) {
+        Object& o = shape(s, BasicShapeKind::Sphere, {-1200.0f + 300.0f * static_cast<float>(i), -330.0f + 130.0f * static_cast<float>(i % 3), 1500.0f},
+                          MaterialPreset::Emissive);
+        o.shape.size = {26.0f, 26.0f, 26.0f};
+        Material& m = *std::find_if(s.materials.begin(), s.materials.end(), [&](const Material& v) { return v.id == o.materials.front; });
+        m.emission = i % 2 == 0 ? Vec3{1.0f, 0.6f, 0.25f} : Vec3{0.4f, 0.7f, 1.0f};
+        m.emission_strength = 30.0f;
+    }
+    return make("dof_layers", "被写界深度: 手前の柱・ピントの箱と輪・奥の光の球", frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -2605,6 +2632,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(light_profile());
     v.push_back(soft_shadow());
     v.push_back(shadow_point());
+    v.push_back(dof_layers());
     return v;
 }
 

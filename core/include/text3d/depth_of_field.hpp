@@ -2,20 +2,22 @@
 // 3Dテキスト コア: 被写界深度 (ピントの合っていない奥行きをぼかす, DOF)
 //
 // 描いた後の深度から画素ごとの「ぼけの半径」(錯乱円, CoC) を決め、縮小した画像の上で円盤状に集めてぼかす。
+// 奥のぼけと手前のぼけを別の層に分ける (M2-25)。1 枚の絵のまま集めると、手前のぼけた物の輪郭が硬く残り、
+// ピントの合った物の色が奥のぼけに混ざるため。
 //   1. ぼけの半径: ピントの位置 ± 範囲/2 の中は 0、そこから falloff の奥行きで blur (出力の px) まで直線で増える
-//   2. 縮小: 内部の画像を dof_downsample_factor 倍 (2 × 高品質の縮小の倍率) で縮める。色は平均 (乗算済みα)、
-//      ぼけの半径は文字がある画素の最大、奥行きは一番手前 (何もない所は kDofEmptyZ)
-//   3. 広げ: 「その画素まで届くぼけ」の最大を横 → 縦に調べる (集める円盤の半径)
-//   4. 集める: 円盤の輪 (間隔 2 画素、1〜kDofMaxRings 本、i 本目に 8i 点、帯の真ん中) の点を読み、重みで平均する。
-//        文字の点: 自分より手前 (同じ奥行きも) なら「その点のぼけが届く」= saturate(点の半径 - 距離 + 1)、
-//                  奥ならさらに自分のぼけの中だけ = saturate(min(点の半径, 自分の半径) - 距離 + 1)
-//        何もない点 (と画像の外): 透明として saturate(自分の半径 - 距離 + 1)。自分が何もない画素なら自分の半径 = 広げた半径
-//      → 文字の外にもぼけが広がり (不透明度も下がる)、くっきりした文字に奥のぼけは被らない
-//   5. 3×3 のテント (1 2 1) でならす
-//   6. 元の大きさで、ぼけの半径 (縮小の画素) が 0.5〜1.5 の間で元の画像からぼかした画像へ切り替える
-//      (文字がある画素は自分の半径、何もない画素は広げた半径。ぼかした画像は双線形で読む)
-// 仮定: 手前のぼけた文字は、奥のくっきりした文字に被らない (集める半径を自分のぼけに合わせるため)。
-// B方式のシェーダ (plugin/bcommon/shaders/dof.hlsl) はここの式を写したもの。変えるときは両方をそろえる。
+//   2. 縮小して 3 つに分ける: 奥の層・手前の層・ピントの合った所。層は「色 × 重み」と「重み・重み ÷ 半径」で持ち、
+//      段々に縮めた絵 (ミップ) を作る。色 × 重み なので、縮めても隣の層と混ざらず、明るさの合計も変わらない。
+//      縮めたときの半径は 1 ÷ 半径 の平均 (小さくぼける物の縁が、周りの大きいぼけにつられて広がらない)。
+//      何もない所は、一番奥の透明な物として奥の層に入れる。画像の外は端で折り返した絵とみなす
+//   3. 奥のぼけ: 自分の半径の円盤の中を集める。自分より手前の物 (半径が小さい) は「その物のぼけがここをどれだけ隠すか」で
+//      上に重ね、残りを自分と同じか奥の色の平均で埋める。ピントの合った所の色は入らない
+//   4. 手前のぼけ: ここまで届く一番大きい半径 (8 画素四方のタイルごとに広げて求める) の円盤の中を集め、色と「隠す割合」を出す
+//   5. 元の大きさで重ねる: 元の画像 → 奥のぼけ (半径 0.5〜1.5 の間で切り替え) → 手前のぼけ。手前のぼけた物の裏に隠れて
+//      分からない所は、周りの色 (手前の物を除いた絵を段々に縮めたもの) で埋める
+// 円盤の点は輪に並べ、内側ほど細かくする (半径の違う物が混ざっても、小さいぼけの点が足りなくならない)。
+// 輪の間隔に合わせたミップを読むので、半径が大きくても点のすき間が見えず、小さな光も均一な円になる。
+//
+// B方式のシェーダ (plugin/render/shaders/dof.hlsl) はここの式を写したもの。変えるときは両方をそろえる。
 #include <vector>
 
 #include "text3d/bloom.hpp"
@@ -29,9 +31,11 @@ struct DofParams {
     float falloff = 200.0f;     // ピントの範囲の端から、ぼけきるまでの奥行き (px)。0 なら範囲の外はすぐ blur
 };
 
-inline constexpr float kDofEmptyZ = 1e30f;  // 何もない画素の奥行き
-inline constexpr int kDofMaxRings = 8;
+inline constexpr int kDofMaxRings = 12;
 inline constexpr float kDofMaxBlur = 200.0f;  // blur の上限 (出力の px)
+inline constexpr int kDofTile = 8;            // 手前のぼけの半径を調べるタイル (縮小の画素)
+inline constexpr int kDofMips = 7;            // 層の段の数 (縮小した大きさも 1 段に数える)
+inline constexpr int kDofPad = 1 << (kDofMips - 1);  // 層の縦横はこの倍数 (どの段も割り切れて、縮めても明るさが失われない)
 
 // 視点からの奥行き view_z のぼけの半径 (出力の px、0〜blur)。focus_z = 視点からピントまでの距離
 float dof_coc(float view_z, float focus_z, const DofParams& p);
@@ -39,10 +43,24 @@ float dof_coc(float view_z, float focus_z, const DofParams& p);
 int dof_downsample_factor(int scale);
 // 縮小した画像の大きさ (切り上げ)
 int dof_small_size(int full, int factor);
-// 円盤の輪の数 (半径 r 画素、間隔 2 画素で 1〜kDofMaxRings)
+// 層の大きさ (縮小した大きさを kDofPad の倍数に切り上げ。余りには端で折り返した絵を入れる)
+int dof_layer_size(int size);
+// 端で折り返した位置 (0〜size の外 → 中)
+float dof_mirror(float x, float size);
+
+// 半径 r (縮小の画素) の円盤の輪の数
 int dof_ring_count(float r);
-// 輪 ring (1〜rings) の j 番目 (0〜8 ring - 1) の点。半径 1 の円盤の中 (長さ (ring - 0.5) / rings = 輪の帯の真ん中)
-Vec2f dof_kernel_point(int ring, int j, int rings);
+// 輪 ring (1〜rings)。半径 1 の円盤の中で、内側・外側の縁は ((ring - 1) / rings)^1.5・(ring / rings)^1.5、点は 4 ring 個
+struct DofRing {
+    float radius;  // 点を置く半径 (帯の面積を半分に分ける所)
+    float inner, outer;
+    float area;    // 点 1 つが受け持つ面積 (円盤全体が 1)
+    int points;
+};
+DofRing dof_ring(int ring, int rings);
+// 輪の j 番目の点の角度 (ラジアン)
+float dof_ring_angle(int ring, int j, int points);
+
 // 重み saturate(x)
 inline float dof_saturate(float x) { return x < 0.0f ? 0.0f : (x > 1.0f ? 1.0f : x); }
 

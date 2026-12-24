@@ -1,5 +1,6 @@
 #include <doctest.h>
 
+#include <algorithm>
 #include <cmath>
 
 #include "text3d/ambient_occlusion.hpp"
@@ -33,21 +34,37 @@ TEST_CASE("被写界深度: ぼけの半径") {
     CHECK(ao_view_z(depth_of(1234.0f), AoCamera{0, 0, 1.0f, kNear, kFar}) == doctest::Approx(1234.0f).epsilon(1e-3));
 }
 
-TEST_CASE("被写界深度: 円盤の点") {
-    CHECK(dof_ring_count(0.3f) == 1);
-    CHECK(dof_ring_count(4.0f) == 2);
+TEST_CASE("被写界深度: 円盤の輪は面積の合計が 1 で、隣の輪とすき間なくつながる") {
+    CHECK(dof_ring_count(0.3f) == 2);
+    CHECK(dof_ring_count(7.5f) == 8);
     CHECK(dof_ring_count(100.0f) == kDofMaxRings);
-    for (int rings = 1; rings <= 3; ++rings) {
+    for (const int rings : {2, 5, kDofMaxRings}) {
+        float area = 0.0f, edge = 0.0f;
         for (int ring = 1; ring <= rings; ++ring) {
-            for (int j = 0; j < 8 * ring; ++j) {
-                const Vec2f k = dof_kernel_point(ring, j, rings);
-                CHECK(std::sqrt(k.x * k.x + k.y * k.y) == doctest::Approx((static_cast<float>(ring) - 0.5f) / static_cast<float>(rings)));
-            }
+            const DofRing k = dof_ring(ring, rings);
+            CHECK(k.points == 4 * ring);
+            CHECK(k.inner == doctest::Approx(edge));
+            CHECK(k.radius > k.inner);
+            CHECK(k.radius < k.outer);
+            edge = k.outer;
+            area += k.area * static_cast<float>(k.points);
         }
+        CHECK(edge == doctest::Approx(1.0f));
+        CHECK(area == doctest::Approx(1.0f));
     }
+}
+
+TEST_CASE("被写界深度: 縮小した絵・層の大きさ・端の折り返し") {
     CHECK(dof_downsample_factor(1) == 2);
     CHECK(dof_downsample_factor(3) == 6);
     CHECK(dof_small_size(1921, 2) == 961);
+    CHECK(dof_layer_size(1) == 64);
+    CHECK(dof_layer_size(64) == 64);
+    CHECK(dof_layer_size(961) == 1024);
+    CHECK(dof_mirror(-3.0f, 100.0f) == doctest::Approx(3.0f));
+    CHECK(dof_mirror(40.0f, 100.0f) == doctest::Approx(40.0f));
+    CHECK(dof_mirror(104.0f, 100.0f) == doctest::Approx(96.0f));
+    CHECK(dof_mirror(900.0f, 100.0f) == doctest::Approx(0.0f));  // 何度も折り返すほど外は端
 }
 
 namespace {
@@ -135,5 +152,113 @@ TEST_CASE("被写界深度: 奥のぼけはくっきりした手前の文字に�
     apply_depth_of_field(img, depth, kNear, kFar, 1000.0f, p, 1.0f, 2);
     CHECK(img.at(34, 16).x == doctest::Approx(0.0f));  // 手前 (青) に奥の赤が混ざらない
     CHECK(img.at(34, 16).z == doctest::Approx(1.0f));
-    CHECK(img.at(29, 16).z > 0.05f);                   // 奥の側には手前の青が少し混ざる (境目もぼける)
+    CHECK(img.at(29, 16).z < 0.01f);  // 奥のぼけにも、ピントの合った手前の青は混ざらない
+    CHECK(img.at(29, 16).x == doctest::Approx(1.0f).epsilon(0.01));
+}
+
+TEST_CASE("被写界深度: 手前のぼけは、ピントの合った奥の上へなめらかに広がる") {
+    // 奥 (緑) は一面にピントが合い、手前の赤い帯 (x = 48〜80) がぼける
+    HdrImage img(128, 64);
+    std::vector<float> depth(img.pixels.size(), 1.0f);
+    for (int y = 0; y < 64; ++y) {
+        for (int x = 0; x < 128; ++x) {
+            const bool near_side = x >= 48 && x < 80;
+            img.at(x, y) = near_side ? Vec4{1.0f, 0.0f, 0.0f, 1.0f} : Vec4{0.0f, 1.0f, 0.0f, 1.0f};
+            depth[static_cast<std::size_t>(y) * 128 + static_cast<std::size_t>(x)] = depth_of(near_side ? 500.0f : 1000.0f);
+        }
+    }
+    DofParams p;
+    p.blur = 12.0f;
+    apply_depth_of_field(img, depth, kNear, kFar, 1000.0f, p, 1.0f, 2);
+    const auto red = [&](int x) { return img.at(x, 32).x; };
+    CHECK(red(64) > 0.97f);
+    CHECK(red(32) < 0.01f);  // 半径 12 の外
+    CHECK(red(42) > 0.1f);   // 帯の外にも広がる
+    CHECK(red(42) < 0.45f);
+    CHECK((red(47) + red(48)) * 0.5f == doctest::Approx(0.5f).epsilon(0.15));  // 縁でちょうど半分
+    for (int x = 33; x < 64; ++x) {
+        CHECK(red(x) >= red(x - 1) - 0.01f);        // 縁に段が付かない
+        CHECK(red(x) - red(x - 1) < 0.12f);
+        CHECK(img.at(x, 32).w == doctest::Approx(1.0f).epsilon(0.02));  // 透けない
+    }
+}
+
+TEST_CASE("被写界深度: 小さな光は、明るさの合計を保って一様な円になる") {
+    HdrImage img(256, 256);
+    std::vector<float> depth(img.pixels.size(), depth_of(3000.0f));
+    for (Vec4& v : img.pixels) v = {0.0f, 0.0f, 0.0f, 1.0f};
+    for (int y = 128; y < 130; ++y) {
+        for (int x = 128; x < 130; ++x) img.at(x, y).x = 1000.0f;
+    }
+    DofParams p;
+    p.blur = 40.0f;
+    apply_depth_of_field(img, depth, kNear, kFar, 1000.0f, p, 1.0f, 2);
+    float total = 0.0f, lo = 1e9f, hi = 0.0f, outside = 0.0f;
+    for (int y = 0; y < 256; ++y) {
+        for (int x = 0; x < 256; ++x) {
+            const float v = img.at(x, y).x;
+            total += v;
+            const float r = std::hypot(static_cast<float>(x) - 128.5f, static_cast<float>(y) - 128.5f);
+            if (r < 32.0f) {
+                lo = std::min(lo, v);
+                hi = std::max(hi, v);
+            }
+            if (r > 50.0f) outside = std::max(outside, v);
+        }
+    }
+    CHECK(total == doctest::Approx(4000.0f).epsilon(0.03));
+    const float flat = 4000.0f / (3.14159265f * 40.0f * 40.0f);
+    CHECK(lo > flat * 0.75f);
+    CHECK(hi < flat * 1.25f);
+    CHECK(outside < flat * 0.01f);
+}
+
+TEST_CASE("被写界深度: 手前のぼけは画像の端で薄くならない") {
+    // 縮小した大きさが、タイル (8) の倍数でも層の大きさ (64 の倍数) でもある・ない・端数がある場合
+    for (const int size : {80, 128, 90, 95}) {
+        CAPTURE(size);
+        HdrImage img(size, size);
+        std::vector<float> depth(img.pixels.size(), depth_of(500.0f));
+        for (Vec4& v : img.pixels) v = {1.0f, 0.5f, 0.0f, 1.0f};
+        DofParams p;
+        p.blur = 12.0f;
+        apply_depth_of_field(img, depth, kNear, kFar, 1000.0f, p, 1.0f, 2);
+        float lo = 1.0f;
+        for (const Vec4& v : img.pixels) lo = std::min({lo, v.w, v.x});
+        CHECK(lo > 0.97f);
+    }
+}
+
+TEST_CASE("被写界深度: 手前のぼけは、下の床もぼけていても同じなめらかさで重なる") {
+    // 灰色の床の上に、手前の赤い帯 (x = 96〜128、半径 13 px)。床のぼけだけを 0〜8 px に変える
+    const auto render = [](float floor_radius) {
+        HdrImage img(224, 64);
+        std::vector<float> depth(img.pixels.size());
+        for (int y = 0; y < 64; ++y) {
+            for (int x = 0; x < 224; ++x) {
+                const bool band = x >= 96 && x < 128;
+                img.at(x, y) = band ? Vec4{1.0f, 0.0f, 0.0f, 1.0f} : Vec4{0.5f, 0.5f, 0.5f, 1.0f};
+                const float z = 1000.0f - (band ? 500.0f : floor_radius * 500.0f / 13.0f);
+                depth[static_cast<std::size_t>(y) * 224 + static_cast<std::size_t>(x)] = depth_of(z);
+            }
+        }
+        DofParams p;
+        p.blur = 13.0f;
+        p.focus_range = 0.0f;
+        p.falloff = 500.0f;
+        apply_depth_of_field(img, depth, kNear, kFar, 1000.0f, p, 1.0f, 2);
+        return img;
+    };
+    const HdrImage sharp = render(0.0f);
+    for (const float r : {1.2f, 2.0f, 3.0f, 5.0f, 8.0f}) {
+        CAPTURE(r);
+        const HdrImage img = render(r);
+        float worst = 0.0f, lowest = 1.0f;
+        for (int x = 64; x < 160; ++x) {
+            worst = std::max(worst, std::abs(img.at(x, 32).y - sharp.at(x, 32).y));
+            lowest = std::min(lowest, img.at(x, 32).w);
+        }
+        CHECK(worst < 0.04f);    // 床の色の見え方が変わらない (段・輪郭が出ない)
+        CHECK(lowest > 0.98f);   // 穴が開かない
+    }
 }
