@@ -911,7 +911,7 @@ void reset_edit_camera() {
     Camera c = active_camera(at).value_or(Camera{});
     c.id.clear();
     c.name.clear();
-    c.aperture = 0.0f;
+    c.dof = false;
     g.edit_cam = c;
     g.view_dirty = true;
 }
@@ -3214,13 +3214,26 @@ void draw_camera_place_section(Object& o) {
     }
 }
 
+// シーンの幅 / 高さ
+float scene_aspect(const Scene& s) {
+    return static_cast<float>(std::max(s.settings.width, 1)) / static_cast<float>(std::max(s.settings.height, 1));
+}
+
 // カメラのオブジェクト: 画角・傾きと、描画カメラの指定
 void draw_camera_lens_section(Object& o) {
     static const Camera kDef;
     const std::string& id = o.id;
     CameraProps& c = o.camera;
     const float fov_before = c.fov;
-    if (num_key("画角", fov_help(), &c.fov, {0.1f, 1.0f, 170.0f, "%.1f", "°"}, kDef.fov, id + ".fov") && g.lens_keep_size) {
+    bool lens = num_key("画角", fov_help(), &c.fov, {0.1f, 1.0f, 170.0f, "%.1f", "°"}, kDef.fov, id + ".fov");
+    const float aspect = scene_aspect(g.eval);
+    float mm = focal_length_mm(c.fov, aspect);
+    if (num_key("焦点距離", "画角を、35 mm 判のカメラのレンズの長さで表した値 (キーは画角と同じもの)。長いほど望遠になり、絞りで決めるぼけも大きくなります",
+                &mm, {0.2f, 1.0f, 2000.0f, "%.1f", "mm"}, focal_length_mm(kDef.fov, aspect), id + ".fov")) {
+        c.fov = fov_from_focal_length(mm, aspect);
+        lens = true;
+    }
+    if (lens && g.lens_keep_size) {
         // レンズ: 注視点の大きさを保って、遠近の強さだけ変える (広げると近づいて遠近が強くなる)
         o.transform.position = dolly_zoom_eye(o.transform.position, c.target, fov_before, c.fov);
     }
@@ -3234,29 +3247,145 @@ void draw_camera_lens_section(Object& o) {
     }
 }
 
-// カメラのオブジェクト: 被写界深度
-void draw_camera_dof_section(Object& o) {
-    static const Camera kDef;
+// ピントを合わせる相手を選ぶ行: (なし・) 注視点・距離・一覧のオブジェクト (self = カメラ自身は選べない)。変えたら true
+bool focus_target_row(const char* label, const char* help, const std::string& self, bool allow_none, FocusTarget* target, std::string* id) {
+    const Object* now = *target == FocusTarget::Object ? find_object(g.eval, *id) : nullptr;
+    const char* const shown = *target == FocusTarget::None       ? "なし"
+                              : *target == FocusTarget::LookAt   ? "注視点"
+                              : *target == FocusTarget::Distance ? "距離"
+                              : now                              ? object_label(*now)
+                                                                 : "(見つかりません)";
+    bool changed = false;
+    ui::prop_row(label, help);
+    ImGui::PushID(label);
+    if (ui::begin_combo("##v", shown)) {
+        const auto plain = [&](const char* name, FocusTarget t, const char* what) {
+            if (ui::menu_item(name, what, *target == t) && *target != t) {
+                *target = t;
+                changed = true;
+            }
+        };
+        if (allow_none) plain("なし", FocusTarget::None, "ピントを送りません");
+        plain("注視点", FocusTarget::LookAt, "カメラが見ている点");
+        plain("距離", FocusTarget::Distance, "カメラからの奥行きを数値で決めます");
+        ui::menu_separator();
+        for (const TreeRow& row : tree_rows(g.eval)) {  // 開いたときだけ作る
+            const Object& o = g.eval.objects[row.index];
+            if (o.id == self) continue;
+            std::string name;
+            for (int i = 0; i < row.depth; ++i) name += "　";  // 一覧と同じ字下げ
+            name += object_label(o);
+            ImGui::PushID(o.id.c_str());
+            if (ui::menu_item(name.c_str(), nullptr, now == &o) && now != &o) {
+                *target = FocusTarget::Object;
+                *id = o.id;
+                changed = true;
+            }
+            ImGui::PopID();
+        }
+        ui::end_combo();
+    }
+    ImGui::PopID();
+    return changed;
+}
+
+// 使えない項目の説明: 理由を先に出す
+const char* unless(bool usable, const char* reason, const char* help) { return usable ? help : reason; }
+
+// カメラのオブジェクト: 被写界深度 (どこにピントが合うか。M2-25b)
+void draw_camera_focus_section(Object& o) {
+    static const DofProps kDef;
     const std::string& id = o.id;
     CameraProps& c = o.camera;
-    num_key("ぼけの強さ", "一番ぼけた所のぼけの半径 (出力の px)。0 ならぼかしません", &c.aperture,
-            {0.1f, 0.0f, text3d::kDofMaxBlur, "%.1f", "px"}, kDef.aperture, id + ".aperture");
-    const bool off = c.aperture <= 0.0f;
-    if (off) {
-        ui::note("ぼけの強さが 0 なので、下の値は使われません");
-    } else if (!viewing_render_camera()) {
-        ui::note("視点では、描画カメラで見ているときだけぼけます");
-    }
-    ui::begin_disabled(off);
-    num_key("ピントの距離", "カメラからピントが合う所までの距離。0 なら注視点に合わせます", &c.focus,
-            {1.0f, 0.0f, 100000.0f, "%.0f"}, kDef.focus, id + ".focus");
-    num_key("ピントの幅", "ピントが合っている奥行きの幅。この中はぼけません", &c.focus_range,
-            {0.5f, 0.0f, 100000.0f, "%.0f"}, kDef.focus_range, id + ".focus_range");
-    num_key("ぼけきるまで", "ピントの幅の端から、一番ぼけるまでの奥行き。0 なら幅の外はすぐぼけます", &c.focus_falloff,
-            {1.0f, 0.0f, 100000.0f, "%.0f"}, kDef.focus_falloff, id + ".focus_falloff");
-    if (ui::button("ピントを注視点へ")) {
-        c.focus = 0.0f;
+    check("有効", "ピントの合う奥行きから外れた所をぼかします", &c.dof);
+    if (c.dof && !viewing_render_camera()) ui::note("視点では、描画カメラで見ているときだけぼけます");
+    ui::begin_disabled(!c.dof);
+    Camera before = world_camera(g.eval, o);  // 送り・ずらしの前
+    before.pull = 0.0f;
+    before.focus_offset = 0.0f;
+    if (focus_target_row("ピント対象", "ピントを合わせる相手。オブジェクトなら動いても追いかけます (ピボットの奥行き)", id, false, &c.focus_target,
+                         &c.focus_object)) {
+        // 数値にしたときは、今の時間のピントの所から始める
+        if (c.focus_target == FocusTarget::Distance) c.focus = std::round(camera_focus_depth(g.eval, before));
         track(true);
+    }
+    const bool by_distance = c.focus_target == FocusTarget::Distance;
+    ui::begin_disabled(!by_distance);
+    num_key("ピントの距離", unless(by_distance, "ピント対象が「距離」のときに使います", "カメラからピントが合う所までの奥行き。0 なら注視点に合わせます"),
+            &c.focus, {1.0f, 0.0f, 100000.0f, "%.0f", "px"}, kDef.focus, id + ".focus");
+    ui::end_disabled();
+    num_key("ずらし", "合わせた所から、手前 (−) か奥 (+) へずらします", &c.focus_offset, {0.5f, -100000.0f, 100000.0f, "%.0f", "px"},
+            kDef.focus_offset, id + ".focus_offset");
+    num_key("ピントの幅", "完全に合っている奥行きの幅。この中はぼけません", &c.focus_range, {0.5f, 0.0f, 100000.0f, "%.0f", "px"},
+            kDef.focus_range, id + ".focus_range");
+
+    if (focus_target_row("送り先", "ピント送り (フォーカスプル) で、ピントを移す相手", id, true, &c.pull_target, &c.pull_object)) track(true);
+    const bool pulls = c.pull_target != FocusTarget::None, to_distance = c.pull_target == FocusTarget::Distance;
+    ui::begin_disabled(!to_distance);
+    num_key("送り先の距離", unless(to_distance, "送り先が「距離」のときに使います", "カメラから、ピントを移す先までの奥行き"), &c.pull_focus,
+            {1.0f, 1.0f, 100000.0f, "%.0f", "px"}, kDef.pull_focus, id + ".pull_focus");
+    ui::end_disabled();
+    ui::begin_disabled(!pulls);
+    num_key("ピント送り", unless(pulls, "「送り先」を選ぶと使えます", "0% でピント対象、100% で送り先に合います。キーで動かします"), &c.pull,
+            {0.5f, 0.0f, 100.0f, "%.1f", "%"}, kDef.pull, id + ".pull");
+    ui::end_disabled();
+    if (c.dof) {
+        // 今の時間に、ピントが合って見える範囲 (ぼけの半径が 1 px まで)
+        const Camera w = world_camera(g.eval, o);
+        const text3d::DofParams p =
+            camera_dof_params(w, static_cast<float>(g.eval.settings.width), static_cast<float>(g.eval.settings.height), 1.0f);
+        const text3d::DofSharpRange r = text3d::dof_sharp_range(w.focus_depth, p, 1.0f);
+        char text[160];
+        if (std::isfinite(r.to)) {
+            std::snprintf(text, sizeof(text), "ピント: カメラから %.0f px。%.0f〜%.0f px がくっきり見えます", w.focus_depth, r.from, r.to);
+        } else {
+            std::snprintf(text, sizeof(text), "ピント: カメラから %.0f px。%.0f px より奥がくっきり見えます", w.focus_depth, r.from);
+        }
+        ui::note(text);
+    }
+    ui::end_disabled();
+}
+
+// カメラのオブジェクト: ぼけの大きさ (ピントから外れた所がどれだけ広がるか。M2-25b)
+void draw_camera_blur_section(Object& o) {
+    static const DofProps kDef;
+    static const char* const kModes[] = {"ぼけの強さ", "絞り"};  // BlurMode の順
+    const std::string& id = o.id;
+    CameraProps& c = o.camera;
+    if (!c.dof) ui::note("被写界深度が無効なので使いません");
+    ui::begin_disabled(!c.dof);
+    const auto far_radius = [&] {  // 一番奥 (無限に遠い所) のぼけの半径 (出力の px)
+        const Camera w = world_camera(g.eval, o);
+        return text3d::dof_empty_radius(
+            w.focus_depth, camera_dof_params(w, static_cast<float>(g.eval.settings.width), static_cast<float>(g.eval.settings.height), 1.0f));
+    };
+    const float before = far_radius();
+    if (combo_enum("決め方", "絞り = 本物のレンズと同じ決まり方 (ピントから離れるほどゆるやかに増えます)。ぼけの強さ = 半径を直接決めます",
+                   &c.blur_mode, kModes, kBlurModeCount) &&
+        c.blur_mode == BlurMode::Amount && c.aperture <= 0.0f) {
+        c.aperture = std::round(before);  // 0 のままだとぼけが消えるので、今の一番奥のぼけから始める
+    }
+    const bool lens = c.blur_mode == BlurMode::Lens;
+    const char* const kLensOnly = "決め方が「絞り」のときに使います";
+    const char* const kAmountOnly = "決め方が「ぼけの強さ」のときに使います";
+    ui::begin_disabled(!lens);
+    num_key("絞り", unless(lens, kLensOnly, "レンズの F 値。小さいほど大きくぼけます。焦点距離 (「カメラ」) が長いほど、同じ F 値でも大きくぼけます"), &c.f_stop,
+            {0.02f, 0.1f, 64.0f, "F%.1f"}, kDef.f_stop, id + ".f_stop");
+    num_key("最大ぼけ半径", unless(lens, kLensOnly, "ぼけの半径の上限 (出力の px)。小さいほど軽くなります"), &c.blur_max,
+            {0.2f, 0.0f, text3d::kDofMaxBlur, "%.1f", "px"}, kDef.blur_max, id + ".blur_max");
+    ui::end_disabled();
+    ui::begin_disabled(lens);
+    num_key("ぼけの強さ", unless(!lens, kAmountOnly, "一番ぼけた所のぼけの半径 (出力の px)。0 ならぼかしません"), &c.aperture,
+            {0.1f, 0.0f, text3d::kDofMaxBlur, "%.1f", "px"}, kDef.aperture, id + ".aperture");
+    num_key("ぼけきるまで", unless(!lens, kAmountOnly, "ピントの幅の端から、一番ぼけるまでの奥行き。0 なら幅の外はすぐぼけます"), &c.focus_falloff,
+            {1.0f, 0.0f, 100000.0f, "%.0f", "px"}, kDef.focus_falloff, id + ".focus_falloff");
+    ui::end_disabled();
+    num_key("手前のぼけ", "ピントより手前のぼけの大きさ (前ボケ)。100% でそのまま、0% なら手前はぼけません", &c.blur_near,
+            {0.5f, 0.0f, 400.0f, "%.0f", "%"}, kDef.blur_near, id + ".blur_near");
+    if (c.dof) {
+        char text[96];
+        std::snprintf(text, sizeof(text), "一番奥のぼけの半径: %.1f px", far_radius());
+        ui::note(text);
     }
     ui::end_disabled();
 }
@@ -3960,7 +4089,8 @@ void property_label_parts(const Scene& s, const std::string& target, std::string
         {"glint.intensity", "グリントの強さ"}, {"glint.threshold", "グリントのしきい値"},
         {"glint.angle", "グリントの角度"}, {"glint.length", "グリントの長さ"}, {"glint.spacing", "グリントの間隔"},
         {"ao.strength", "陰りの強さ"}, {"ao.radius", "陰りの範囲"},
-        {"focus_range", "ピントの幅"}, {"focus_falloff", "ぼけきるまで"},
+        {"focus_range", "ピントの幅"}, {"focus_falloff", "ぼけきるまで"}, {"focus_offset", "ピントのずらし"}, {"pull", "ピント送り"},
+        {"pull_focus", "送り先の距離"}, {"f_stop", "絞り"}, {"blur_max", "最大ぼけ半径"}, {"blur_near", "手前のぼけ"},
         {"text.size", "サイズ"}, {"text.depth", "奥行き"}, {"text.letter_spacing", "字間"},
         {"text.line_spacing", "行間"}, {"bevel.width", "ベベルの幅"}, {"bevel.depth", "ベベルの深さ"},
         {"opacity", "不透明度"}, {"pivot", "中心"}, {"delay", "ディレイ"}, {"start", "始まり"}, {"duration", "長さ"},
@@ -5709,7 +5839,8 @@ void draw_object_inspector() {
     if (o->type == ObjectType::Camera) {
         if (ui::section("位置・向き")) draw_camera_place_section(*o);
         if (ui::section("カメラ")) draw_camera_lens_section(*o);
-        if (ui::section("被写界深度")) draw_camera_dof_section(*o);
+        if (ui::section("被写界深度")) draw_camera_focus_section(*o);
+        if (ui::section("ぼけの大きさ")) draw_camera_blur_section(*o);
         ui::end_disabled();
         return;
     }
@@ -6711,6 +6842,7 @@ struct LightMark {
     // カメラの枠 (12/22。エディットカメラで見ているとき): 注視点の面で写る範囲の 4 隅 (左上・右上・右下・左下)。
     // 印から 4 隅への線と四角で四角すいを描き、下の面を塗って上下を分かるようにする。隅が視点の後ろなら空
     std::vector<ImVec2> frame;
+    std::vector<ImVec2> focus;  // 被写界深度が有効なとき: ピントが合う面の 4 隅 (選んでいるときだけ出す。M2-25b)
 };
 
 // 見えるライト・カメラの印 (視点の後ろのものは出さない。描画カメラで見ているとき、そのカメラは視点そのものなので出ない)
@@ -6749,6 +6881,16 @@ std::vector<LightMark> light_marks(ImVec2 size) {
                         break;
                     }
                     m.frame.push_back(at);
+                }
+                if (c.dof && len > 1e-3f) {
+                    for (const Vec3& p : camera_frame_corners(c, aspect)) {
+                        ImVec2 at;
+                        if (!project(c.position + (p - c.position) * (c.focus_depth / len), at)) {
+                            m.focus.clear();
+                            break;
+                        }
+                        m.focus.push_back(at);
+                    }
                 }
             }
             out.push_back(std::move(m));
@@ -6833,6 +6975,9 @@ void draw_light_marks(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
                 dl->AddLine(at(m.at), at(m.frame[i]), col, line);
                 dl->AddLine(at(m.frame[i]), at(m.frame[(i + 1) % 4]), col, line);
             }
+        }
+        if (m.focus.size() == 4 && is_picked(m.id)) {
+            for (std::size_t i = 0; i < 4; ++i) dl->AddLine(at(m.focus[i]), at(m.focus[(i + 1) % 4]), ui::color::text_weak, line);
         }
         if (m.aim && m.frame.empty()) dl->AddLine(at(m.at), at(m.aim_to), col, line);
         if (m.target && is_picked(m.id)) {

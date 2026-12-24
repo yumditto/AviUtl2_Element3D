@@ -7,6 +7,7 @@
 #include "scene3d/frame.hpp"
 #include "scene3d/hierarchy.hpp"
 #include "scene3d/light.hpp"
+#include "text3d/camera.hpp"
 
 namespace scene3d {
 
@@ -59,11 +60,66 @@ Camera world_camera(const Scene& scene, const Object& camera) {
     const CameraProps& p = camera.camera;
     c.fov = p.fov;
     c.roll = p.roll;
-    c.focus = p.focus;
-    c.aperture = p.aperture;
-    c.focus_range = p.focus_range;
-    c.focus_falloff = p.focus_falloff;
+    static_cast<DofProps&>(c) = p;
+    c.focus_depth = camera_focus_depth(scene, c);
     return c;
+}
+
+float camera_focus_depth(const Scene& scene, const Camera& camera) {
+    const text3d::Vec3 line = camera.target - camera.position;
+    const float look = std::max(text3d::length(line), 1.0f);
+    const auto depth_of = [&](FocusTarget target, float distance, const std::string& id) {
+        if (target == FocusTarget::Distance && std::isfinite(distance) && distance > 0.0f) return distance;
+        if (target == FocusTarget::Object) {
+            if (const Object* o = find_object(scene, id)) {
+                const float z = text3d::dot(parent_to_world(scene, *o, o->transform.position) - camera.position, text3d::normalize(line));
+                if (std::isfinite(z) && z >= 1.0f) return z;
+            }
+        }
+        return look;
+    };
+    float depth = depth_of(camera.focus_target, camera.focus, camera.focus_object);
+    if (camera.pull_target != FocusTarget::None && std::isfinite(camera.pull)) {
+        const float t = std::clamp(camera.pull * 0.01f, 0.0f, 1.0f);
+        depth = 1.0f / ((1.0f - t) / depth + t / depth_of(camera.pull_target, camera.pull_focus, camera.pull_object));
+    }
+    if (std::isfinite(camera.focus_offset)) depth += camera.focus_offset;
+    return std::max(depth, 1.0f);
+}
+
+namespace {
+constexpr float kFilmWidthMm = 36.0f;
+constexpr float kPxPerMm = 72.0f / 25.4f;
+float clamp_fov(float fov) { return std::clamp(std::isfinite(fov) ? fov : 40.0f, 1.0f, 170.0f); }
+float clamp_aspect(float aspect) { return std::isfinite(aspect) && aspect > 0.0f ? aspect : 1.0f; }
+}  // namespace
+
+float focal_length_mm(float fov_y_deg, float aspect) {
+    return text3d::focal_px_from_fov_y(kFilmWidthMm / clamp_aspect(aspect), clamp_fov(fov_y_deg));
+}
+
+float fov_from_focal_length(float mm, float aspect) {
+    return clamp_fov(text3d::fov_y_from_focal_px(kFilmWidthMm / clamp_aspect(aspect), std::max(mm, 0.01f)));
+}
+
+text3d::DofParams camera_dof_params(const Camera& c, float width, float height, float view_scale) {
+    const auto value = [](float v, float lo, float hi, float fallback) { return std::isfinite(v) ? std::clamp(v, lo, hi) : fallback; };
+    text3d::DofParams p;
+    p.blur = 0.0f;
+    if (!c.dof) return p;
+    p.focus_range = value(c.focus_range, 0.0f, 1e6f, 20.0f);
+    p.near_scale = value(c.blur_near, 0.0f, 1000.0f, 100.0f) * 0.01f;
+    if (c.blur_mode == BlurMode::Lens) {
+        const float radius = focal_length_mm(c.fov, width / std::max(height, 1.0f)) * kPxPerMm * 0.5f / value(c.f_stop, 0.1f, 1000.0f, 2.8f);
+        p.blur = value(c.blur_max, 0.0f, text3d::kDofMaxBlur, 100.0f) * view_scale;
+        p.limit = p.blur;
+        p.lens = radius * text3d::focal_px_from_fov_y(height, clamp_fov(c.fov)) * view_scale;
+    } else {
+        p.blur = value(c.aperture, 0.0f, text3d::kDofMaxBlur, 0.0f) * view_scale;
+        p.limit = text3d::kDofMaxBlur * view_scale;
+        p.falloff = value(c.focus_falloff, 0.0f, 1e6f, 200.0f);
+    }
+    return p;
 }
 
 std::optional<Camera> active_camera(const Scene& scene) {
@@ -83,10 +139,7 @@ void set_world_camera(const Scene& scene, Object& camera, const Camera& world) {
     }
     p.fov = world.fov;
     p.roll = world.roll;
-    p.focus = world.focus;
-    p.aperture = world.aperture;
-    p.focus_range = world.focus_range;
-    p.focus_falloff = world.focus_falloff;
+    static_cast<DofProps&>(p) = world;
 }
 
 void override_active_camera(Scene& scene, const Camera& world) {
@@ -121,6 +174,8 @@ std::string add_camera(Scene& scene, const Camera& world, bool make_active) {
         }
     }
     set_world_camera(scene, cam, world);
+    // 今の視点がぼけていないときは、被写界深度を初めの値から始める
+    if (!text3d::dof_enabled(camera_dof_params(world, 1920.0f, 1080.0f, 1.0f))) static_cast<DofProps&>(cam.camera) = new_camera_dof();
     const std::string id = cam.id;
     scene.objects.push_back(std::move(cam));
     if (make_active) scene.active_camera = id;

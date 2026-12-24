@@ -318,6 +318,9 @@ std::vector<std::string> paste_objects_impl(Scene& scene, std::string_view text,
         } else if (!copy.parent.empty() && !find_object(scene, copy.parent)) {
             copy.parent.clear();
         }
+        for (std::string* ref : {&copy.camera.focus_object, &copy.camera.pull_object}) {  // 一緒に写した物にピントを合わせている
+            if (const auto f = objects.find(*ref); f != objects.end()) *ref = f->second;
+        }
         remap_materials(copy, materials, scene);
         scene.objects.push_back(std::move(copy));
         added.push_back(it->second);

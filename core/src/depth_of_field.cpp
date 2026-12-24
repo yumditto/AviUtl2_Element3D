@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include "text3d/ambient_occlusion.hpp"
 
@@ -146,13 +147,53 @@ Gathered gather(const Layer& layer, float x, float y, float w, float h, float re
 
 }  // namespace
 
+namespace {
+// ピントが合っている範囲の端
+float near_edge(float focus_z, const DofParams& p) { return std::max(focus_z - 0.5f * std::max(p.focus_range, 0.0f), 1e-3f); }
+float far_edge(float focus_z, const DofParams& p) { return focus_z + 0.5f * std::max(p.focus_range, 0.0f); }
+}  // namespace
+
 float dof_coc(float view_z, float focus_z, const DofParams& p) {
-    const float blur = std::clamp(p.blur, 0.0f, kDofMaxBlur);
-    if (!(blur > 0.0f) || !std::isfinite(view_z)) return 0.0f;
+    if (!(p.blur > 0.0f) || !std::isfinite(view_z)) return 0.0f;
+    const bool nearer = view_z < focus_z;
     const float dz = std::abs(view_z - focus_z) - 0.5f * std::max(p.focus_range, 0.0f);
     if (dz <= 0.0f) return 0.0f;
-    const float t = p.falloff > 0.0f ? dof_saturate(dz / p.falloff) : 1.0f;
-    return blur * t;
+    float c;
+    if (p.lens > 0.0f) {
+        const float edge = nearer ? view_z + dz : view_z - dz;  // ピントの範囲の端
+        c = std::min(p.lens * dz / (std::max(view_z, 1e-3f) * edge), p.blur);
+    } else {
+        c = p.blur * (p.falloff > 0.0f ? dof_saturate(dz / p.falloff) : 1.0f);
+    }
+    if (nearer) c *= p.near_scale;
+    return std::min(c, p.limit);
+}
+
+float dof_empty_radius(float focus_z, const DofParams& p) {
+    if (!(p.blur > 0.0f)) return 0.0f;
+    const float c = p.lens > 0.0f ? std::min(p.lens / far_edge(focus_z, p), p.blur) : p.blur;
+    return std::min(c, p.limit);
+}
+
+float dof_max_radius(const DofParams& p) {
+    return p.blur > 0.0f ? std::min(p.blur * std::max(p.near_scale, 1.0f), p.limit) : 0.0f;
+}
+
+DofSharpRange dof_sharp_range(float focus_z, const DofParams& p, float tolerance) {
+    constexpr float kFar = std::numeric_limits<float>::infinity();
+    if (dof_max_radius(p) <= tolerance) return {0.0f, kFar};
+    const float n = near_edge(focus_z, p), f = far_edge(focus_z, p);
+    const float near_top = std::min(p.blur * p.near_scale, p.limit);  // 手前の半径の上限
+    DofSharpRange r{0.0f, kFar};
+    if (p.lens > 0.0f) {
+        if (near_top > tolerance) r.from = 1.0f / (1.0f / n + tolerance / (p.lens * p.near_scale));
+        const float inv = 1.0f / f - tolerance / p.lens;
+        if (std::min(p.blur, p.limit) > tolerance && inv > 0.0f) r.to = 1.0f / inv;
+    } else {
+        if (near_top > tolerance) r.from = std::max(n - tolerance / (p.blur * p.near_scale) * p.falloff, 0.0f);
+        if (std::min(p.blur, p.limit) > tolerance) r.to = f + tolerance / p.blur * p.falloff;
+    }
+    return r;
 }
 
 int dof_downsample_factor(int scale) { return 2 * std::max(scale, 1); }
@@ -191,7 +232,7 @@ void apply_depth_of_field(HdrImage& img, const std::vector<float>& depth, float 
     if (!(p.blur > 0.0f) || W <= 0 || H <= 0 || depth.size() != img.pixels.size()) return;
     const int f = std::max(factor, 1);
     const float to_small = px_scale / static_cast<float>(f);
-    const float max_radius = std::clamp(p.blur, 0.0f, kDofMaxBlur) * to_small;
+    const float max_radius = dof_max_radius(p) * to_small, empty_radius = dof_empty_radius(focus_z, p) * to_small;
     AoCamera cam;
     cam.near_z = near_z;
     cam.far_z = far_z;
@@ -200,7 +241,7 @@ void apply_depth_of_field(HdrImage& img, const std::vector<float>& depth, float 
     std::vector<float> radius(img.pixels.size());
     for (std::size_t i = 0; i < img.pixels.size(); ++i) {
         if (depth[i] >= 1.0f) {
-            radius[i] = max_radius;
+            radius[i] = empty_radius;
             continue;
         }
         const float z = ao_view_z(depth[i], cam);

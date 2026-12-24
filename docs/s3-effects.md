@@ -24,7 +24,7 @@
 
 ### 被写界深度の作り直し (M2-25。ゆむさん要望「もっと高品質に」)
 
-項目と値の意味は前と同じで、ぼかし方だけを変えた。計算は core `text3d/depth_of_field.hpp`、描画は `plugin/render/shaders/dof.hlsl`。
+ピント・ぼけの大きさの設定は `docs/m2-dof.md`。ここはぼかし方だけを変えた。計算は core `text3d/depth_of_field.hpp`、描画は `plugin/render/shaders/dof.hlsl`。
 
 - **手前と奥を別の層に分ける**。前は 1 枚の絵のまま集めていたので、手前の物は大きくぼかしても元の輪郭が硬く残った。
   今は、手前のぼけた物の色と「後ろを隠す割合」を別に作って、ピントの合った絵の上に重ねる。

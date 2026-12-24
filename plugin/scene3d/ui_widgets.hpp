@@ -216,7 +216,7 @@ Edit drag_number_width(const char* id, float* v, const Num& n, float reset, floa
 //---------------------------------------------------------------------
 // 折りたためる見出し (太字)。よく使うものは開いて、細かい設定は「詳細」として閉じておく
 bool section(const char* title, bool default_open = true);
-// ボタン (名前は短く体言止め: 「再生」「追加」「ピントを注視点へ」)。help はマウスを乗せたときの説明
+// ボタン (名前は短く体言止め: 「再生」「追加」「カメラの注視点へ」)。help はマウスを乗せたときの説明
 bool button(const char* label, const char* help = nullptr);
 // 前の部品と同じ行に続ける。幅 next_width の部品が入らなければ次の行へ折り返す (道具の並びが窓の幅を超えるとき)。
 // spacing: 前の部品との間 (負なら既定)

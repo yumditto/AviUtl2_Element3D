@@ -51,7 +51,11 @@ FrameCamera make_frame_camera(const Camera* camera, float width, float height, f
     out.focal_px = cam.focal_px;
     out.near_z = cam.near_z;
     out.far_z = cam.far_z;
-    out.focus_distance = std::isfinite(c.focus) && c.focus > 0.0f ? c.focus : distance;
+    if (c.focus_depth > 0.0f) {
+        out.focus_distance = c.focus_depth;
+    } else {
+        out.focus_distance = c.focus_target == FocusTarget::Distance && std::isfinite(c.focus) && c.focus > 0.0f ? c.focus : distance;
+    }
     return out;
 }
 

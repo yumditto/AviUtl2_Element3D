@@ -37,6 +37,8 @@ constexpr std::array<std::string_view, 22> kMaterialPresetNames = {
 constexpr std::array<std::string_view, 3> kBevelSidesNames = {"none", "front", "both"};
 constexpr std::array<std::string_view, 3> kBevelQualityNames = {"standard", "high", "highest"};
 constexpr std::array<std::string_view, 3> kJoinNames = {"round", "miter", "square"};
+constexpr std::array<std::string_view, kFocusTargetCount> kFocusTargetNames = {"none", "look_at", "distance", "object"};
+constexpr std::array<std::string_view, kBlurModeCount> kBlurModeNames = {"amount", "lens"};
 constexpr std::array<std::string_view, kLightTypeCount> kLightNames = {"directional", "point", "spot", "area", "ambient"};
 constexpr std::array<std::string_view, kLightFalloffCount> kFalloffNames = {"none", "smooth", "inverseSquare"};
 constexpr std::array<std::string_view, 2> kAreaShapeNames = {"rectangle", "disc"};
@@ -506,6 +508,19 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         cr.read("aperture", c.aperture);
         cr.read("focus_range", c.focus_range);
         cr.read("focus_falloff", c.focus_falloff);
+        // M2-25b。無ければ初めの値 (前の版と同じ意味)
+        cr.read("dof", c.dof);
+        cr.read_enum("focus_target", kFocusTargetNames, c.focus_target);
+        cr.read("focus_object", c.focus_object);
+        cr.read("focus_offset", c.focus_offset);
+        cr.read_enum("pull_target", kFocusTargetNames, c.pull_target);
+        cr.read("pull_focus", c.pull_focus);
+        cr.read("pull_object", c.pull_object);
+        cr.read("pull", c.pull);
+        cr.read_enum("blur_mode", kBlurModeNames, c.blur_mode);
+        cr.read("f_stop", c.f_stop);
+        cr.read("blur_max", c.blur_max);
+        cr.read("blur_near", c.blur_near);
     }
     if (const json::Value* lv = r.get("light")) {
         Reader lr(*lv, r.at("light"), w);
@@ -611,10 +626,7 @@ Object camera_object_from(const Camera& c) {
     o.camera.target = c.target;
     o.camera.fov = c.fov;
     o.camera.roll = c.roll;
-    o.camera.focus = c.focus;
-    o.camera.aperture = c.aperture;
-    o.camera.focus_range = c.focus_range;
-    o.camera.focus_falloff = c.focus_falloff;
+    static_cast<DofProps&>(o.camera) = c;
     return o;
 }
 
@@ -995,6 +1007,28 @@ void migrate_lights(Scene& s, const std::vector<LegacyLight>& lights, std::vecto
     }
 }
 
+// M2-25b より前の (dof の無い) カメラ cameras の被写界深度の決まりを、今の項目に直す (どちらも描く絵は変わらない)。
+// キーやコントロールで動かす値はそのまま
+void migrate_camera_dof(Scene& s, const std::set<std::string>& cameras) {
+    const auto moves = [&](const std::string& target) {
+        return std::any_of(s.animation.begin(), s.animation.end(), [&](const Track& t) { return t.target == target; }) ||
+               std::any_of(s.controls.begin(), s.controls.end(), [&](const Control& k) {
+                   return std::any_of(k.bindings.begin(), k.bindings.end(), [&](const ControlBinding& b) { return b.target == target; });
+               });
+    };
+    for (Object& o : s.objects) {
+        if (o.type != ObjectType::Camera || !cameras.count(o.id)) continue;
+        CameraProps& c = o.camera;
+        // 距離 0 は注視点に合わせる決まりだった
+        if (c.focus_target == FocusTarget::Distance && c.focus <= 0.0f && !moves(o.id + ".focus")) c.focus_target = FocusTarget::LookAt;
+        // ぼけの強さ 0 は被写界深度なしだった。オフにして、オンにしたときは新しいカメラと同じくレンズの値でぼけるように
+        if (c.dof && c.blur_mode == BlurMode::Amount && c.aperture <= 0.0f && !moves(o.id + ".aperture")) {
+            c.dof = false;
+            c.blur_mode = BlurMode::Lens;
+        }
+    }
+}
+
 // 削除したプロパティ (効果の「影」effects.shadow.*) を指すキーとコントロールの結び付けを捨てる
 void drop_removed_targets(Scene& s) {
     const auto removed = [](const std::string& target) { return target.rfind("effects.shadow.", 0) == 0; };
@@ -1039,6 +1073,7 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
     Scene s;
     std::vector<std::string>& w = res.warnings;
     std::vector<LegacyLight> legacy_lights;
+    std::set<std::string> old_dof;  // 前の版の被写界深度で書かれたカメラの id (M2-25b)
     {
         Reader r(root, "", w);
         r.get("format");
@@ -1053,10 +1088,15 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
             sr.read("duration", s.settings.duration);
         }
         each(r, "materials", [&](const json::Value& v, const std::string& p) { s.materials.push_back(read_material(v, p, w, from_version)); });
-        each(r, "objects", [&](const json::Value& v, const std::string& p) { s.objects.push_back(read_object(v, p, w)); });
+        each(r, "objects", [&](const json::Value& v, const std::string& p) {
+            s.objects.push_back(read_object(v, p, w));
+            const json::Value* camera = v.find("camera");
+            if (camera && !camera->find("dof")) old_dof.insert(s.objects.back().id);
+        });
         // 版 5 以前のカメラ (版 6 からはオブジェクト。M2-1)。一覧の後ろに足す
         each(r, "cameras", [&](const json::Value& v, const std::string& p) {
             s.objects.push_back(camera_object_from(read_camera(v, p, w)));
+            old_dof.insert(s.objects.back().id);
         });
         r.read("active_camera", s.active_camera);
         // 版 3 以前のライト (版 4 からはオブジェクト)
@@ -1146,6 +1186,7 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
     if (from_version < 3) migrate_text_slot(s);
     migrate_lights(s, legacy_lights, w);
     drop_removed_targets(s);
+    migrate_camera_dof(s, old_dof);
     // next_id は今ある id の番号より大きくする (手で書いたファイルや古い版のため)
     s.next_id = std::max(s.next_id, smallest_free_serial(s));
     for (std::string& problem : validate(s)) w.push_back(std::move(problem));
@@ -1461,6 +1502,20 @@ json::Value scene_to_json(const Scene& s) {
             cv.set("aperture", c.aperture);
             cv.set("focus_range", c.focus_range);
             cv.set("focus_falloff", c.focus_falloff);
+            // M2-25b。dof はいつも書く (無ければ前の版のデータ)。ほかは初めの値と違うときだけ
+            static const DofProps kDof;
+            cv.set("dof", c.dof);
+            if (c.focus_target != kDof.focus_target) cv.set("focus_target", name_of(kFocusTargetNames, c.focus_target));
+            if (!c.focus_object.empty()) cv.set("focus_object", c.focus_object);
+            if (c.focus_offset != kDof.focus_offset) cv.set("focus_offset", c.focus_offset);
+            if (c.pull_target != kDof.pull_target) cv.set("pull_target", name_of(kFocusTargetNames, c.pull_target));
+            if (c.pull_focus != kDof.pull_focus) cv.set("pull_focus", c.pull_focus);
+            if (!c.pull_object.empty()) cv.set("pull_object", c.pull_object);
+            if (c.pull != kDof.pull) cv.set("pull", c.pull);
+            if (c.blur_mode != kDof.blur_mode) cv.set("blur_mode", name_of(kBlurModeNames, c.blur_mode));
+            if (c.f_stop != kDof.f_stop) cv.set("f_stop", c.f_stop);
+            if (c.blur_max != kDof.blur_max) cv.set("blur_max", c.blur_max);
+            if (c.blur_near != kDof.blur_near) cv.set("blur_near", c.blur_near);
             v.set("camera", std::move(cv));
         } else if (o.type == ObjectType::Light) {
             const LightProps& l = o.light;
