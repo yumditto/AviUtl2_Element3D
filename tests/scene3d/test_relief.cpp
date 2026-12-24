@@ -5,6 +5,7 @@
 #include <cmath>
 #include <map>
 #include <memory>
+#include <ostream>  // MSVC: shared_ptr を CHECK で比べるときに要る
 #include <tuple>
 
 #include "scene3d/frame.hpp"
