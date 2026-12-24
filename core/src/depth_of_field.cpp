@@ -98,6 +98,7 @@ Vec4 light_alpha(Vec4 c) {
 struct Gathered {
     Vec4 front{}, own{};
     float front_cover = 0.0f, own_cover = 0.0f;
+    float blocked = 0.0f;  // 自分のぼけの円盤のうち、自分より手前の物が占める割合 (手前の層だけ)
 };
 
 // 点 (x, y) の周り、半径 reach の円盤を集める。own = この画素の半径 (この層に無ければ 0)。w・h = 縮小した大きさ
@@ -124,7 +125,9 @@ Gathered gather(const Layer& layer, float x, float y, float w, float h, float re
                 return dof_saturate((r * r - inner * inner) / (outer * outer - inner * inner)) * k.area * reach * reach / (r * r);
             };
             const float wf = front * weight(c);
-            const float wo = (1.0f - front) * weight(near_layer ? c : std::min(c, own));  // 奥の物は自分のぼけの円盤を通してだけ見える
+            // 自分より奥の物は、自分のぼけの円盤を通してだけ見える (奥の層は半径が大きい物、手前の層は半径が小さい物が奥)
+            const float wo = (1.0f - front) * weight(near_layer ? std::max(c, own) : std::min(c, own));
+            if (near_layer && own > 0.0f) g.blocked += data.x * front * weight(own);
             Vec4 color = layer.color.sample(sx, sy, level);
             // 縁を通して見える奥の物は、その物の半径でぼけた色 (粗い段) で見る。細かい段のままだと、奥の光の点が縁で粒になる
             const float coarse = near_layer ? 0.0f : std::log2(std::max((c - own) * 0.5f, 1.0f));
@@ -311,7 +314,9 @@ void apply_depth_of_field(HdrImage& img, const std::vector<float>& depth, float 
             if (reach <= 0.0f) continue;
             const Gathered g = gather(near_layer, static_cast<float>(x) + 0.5f, static_cast<float>(y) + 0.5f, fw, fh, reach,
                                       layer_radius(near_layer.data.base().at(x, y)), true);
-            const float fs = 1.0f / std::max(g.front_cover, 1.0f), os = 1.0f / std::max(g.own_cover, 1.0f);
+            // 手前の物に隠れて見えない分は、見えている所と同じとみなす (引き伸ばす)
+            const float fs = 1.0f / std::max(g.front_cover, 1.0f);
+            const float os = 1.0f / std::max({g.own_cover, 1.0f - g.blocked, kEpsilon});
             const float open = 1.0f - g.front_cover * fs;
             near_blur.at(x, y) = light_alpha(add4(mul4(g.front, fs), mul4(g.own, os * open)));
             near_cover.at(x, y).x = g.front_cover * fs + g.own_cover * os * open;

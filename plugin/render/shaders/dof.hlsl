@@ -148,6 +148,7 @@ Split psdofsplit(float4 pos : SV_Position) {
 struct Gathered {
     float4 front, own;
     float front_cover, own_cover;
+    float blocked;  // 自分のぼけの円盤のうち、自分より手前の物が占める割合 (手前の層だけ)
 };
 
 // 点の受け持つ所のうち、半径 r のぼけの円盤が届く割合 ÷ 円盤の面積
@@ -178,7 +179,9 @@ Gathered gather(Texture2D<float4> colors, Texture2D<float2> datas, float2 p, flo
             float front = near_layer ? (own > 0.0 ? saturate((radius - own) / margin - 0.5) : 1.0)
                                      : saturate((own - radius) / margin - 0.5);
             float wf = front * disc_weight(radius, inner2, outer2, area);
-            float wo = (1.0 - front) * disc_weight(near_layer ? radius : min(radius, own), inner2, outer2, area);
+            // 自分より奥の物は、自分のぼけの円盤を通してだけ見える (奥の層は半径が大きい物、手前の層は半径が小さい物が奥)
+            float wo = (1.0 - front) * disc_weight(near_layer ? max(radius, own) : min(radius, own), inner2, outer2, area);
+            if (near_layer && own > 0.0) g.blocked += data.x * front * disc_weight(own, inner2, outer2, area);
             float4 color = colors.SampleLevel(linear_clamp, uv, level);
             // 縁を通して見える奥の物は、その物の半径でぼけた色 (粗い段) で見る
             float coarse = near_layer ? 0.0 : log2(max((radius - own) * 0.5, 1.0));
@@ -278,7 +281,9 @@ Near psdofnear(float4 pos : SV_Position) {
     float reach = tile_tex.Load(int3(min(p, last) / TILE, 0));
     if (reach <= 0.0) return o;
     Gathered g = gather(near_color, near_data, pos.xy, reach, layer_radius(near_data.Load(int3(p, 0))), true);
-    float fs = 1.0 / max(g.front_cover, 1.0), os = 1.0 / max(g.own_cover, 1.0);
+    // 手前の物に隠れて見えない分は、見えている所と同じとみなす (引き伸ばす)
+    float fs = 1.0 / max(g.front_cover, 1.0);
+    float os = 1.0 / max(max(g.own_cover, 1.0 - g.blocked), EPSILON);
     float open = 1.0 - g.front_cover * fs;
     o.color = light_alpha(g.front * fs + g.own * (os * open));
     o.cover = g.front_cover * fs + g.own_cover * os * open;

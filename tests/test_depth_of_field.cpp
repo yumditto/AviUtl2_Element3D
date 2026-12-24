@@ -228,3 +228,37 @@ TEST_CASE("被写界深度: 手前のぼけは画像の端で薄くならない"
         CHECK(lo > 0.97f);
     }
 }
+
+TEST_CASE("被写界深度: 手前のぼけは、下の床もぼけていても同じなめらかさで重なる") {
+    // 灰色の床の上に、手前の赤い帯 (x = 96〜128、半径 13 px)。床のぼけだけを 0〜8 px に変える
+    const auto render = [](float floor_radius) {
+        HdrImage img(224, 64);
+        std::vector<float> depth(img.pixels.size());
+        for (int y = 0; y < 64; ++y) {
+            for (int x = 0; x < 224; ++x) {
+                const bool band = x >= 96 && x < 128;
+                img.at(x, y) = band ? Vec4{1.0f, 0.0f, 0.0f, 1.0f} : Vec4{0.5f, 0.5f, 0.5f, 1.0f};
+                const float z = 1000.0f - (band ? 500.0f : floor_radius * 500.0f / 13.0f);
+                depth[static_cast<std::size_t>(y) * 224 + static_cast<std::size_t>(x)] = depth_of(z);
+            }
+        }
+        DofParams p;
+        p.blur = 13.0f;
+        p.focus_range = 0.0f;
+        p.falloff = 500.0f;
+        apply_depth_of_field(img, depth, kNear, kFar, 1000.0f, p, 1.0f, 2);
+        return img;
+    };
+    const HdrImage sharp = render(0.0f);
+    for (const float r : {1.2f, 2.0f, 3.0f, 5.0f, 8.0f}) {
+        CAPTURE(r);
+        const HdrImage img = render(r);
+        float worst = 0.0f, lowest = 1.0f;
+        for (int x = 64; x < 160; ++x) {
+            worst = std::max(worst, std::abs(img.at(x, 32).y - sharp.at(x, 32).y));
+            lowest = std::min(lowest, img.at(x, 32).w);
+        }
+        CHECK(worst < 0.04f);    // 床の色の見え方が変わらない (段・輪郭が出ない)
+        CHECK(lowest > 0.98f);   // 穴が開かない
+    }
+}
