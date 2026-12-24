@@ -22,6 +22,7 @@ add_library(text3d_core STATIC
   src/parallel.cpp
   src/pbr.cpp
   src/surface_shader.cpp
+  src/noise.cpp
   src/preset_file.cpp
   src/refraction.cpp
   src/rich_text.cpp

@@ -408,7 +408,7 @@ std::shared_ptr<const BuiltShape> ShapeBuilder::get(const Object& object, ShapeQ
     shape->key = key;
     shape->uncut_key = base->key;
     shape->version = next_shape_version();
-    shape->mesh = std::make_shared<text3d::TextMesh>(slice_mesh(*base->mesh, plan));
+    shape->mesh = std::make_shared<text3d::TextMesh>(slice_mesh(*base->mesh, fit_edge(plan, mesh_area(*base->mesh))));
     shape->build_ms = base->build_ms +
                       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     cut.key = local_key;
@@ -729,6 +729,11 @@ void append_deform_key(std::string& k, const Object& o) {
         append_g(k, d.base);
         append_g(k, d.wavelength);
         append_g(k, d.phase);
+        if (d.type != DeformType::Noise) continue;
+        k += std::to_string(static_cast<int>(d.noise));
+        k += std::to_string(d.detail);
+        k += ':';
+        for (const float v : {d.axes.x, d.axes.y, d.axes.z, d.offset.x, d.offset.y, d.offset.z}) append_g(k, v);
     }
 }
 
@@ -761,7 +766,7 @@ DrawDeform draw_deform(const Scene& scene, const Object& object, const text3d::T
     if (!is_boolean_operand(scene, object, ids)) {
         if (object.deforms.empty()) return d;
         d.ops = resolve_deforms(object.deforms, mesh.bounds);
-        d.eps = deform_epsilon(mesh.bounds);
+        d.eps = deform_epsilon(d.ops, mesh.bounds);
         return d;
     }
     const Object* group = find_object(scene, object.parent, ids);
@@ -772,7 +777,7 @@ DrawDeform draw_deform(const Scene& scene, const Object& object, const text3d::T
     d.from = *from;
     d.in_group = true;
     d.ops = resolve_deforms(group->deforms, *mesh.group_bounds);
-    d.eps = deform_epsilon(*mesh.group_bounds);
+    d.eps = deform_epsilon(d.ops, *mesh.group_bounds);
     return d;
 }
 
@@ -817,6 +822,15 @@ std::shared_ptr<const BooleanShapes> ShapeBuilder::combine(const Object& group, 
     auto out = std::make_shared<BooleanShapes>(*base);
     out->key = local_key;
     out->triangles = 0;
+    SlicePlan fitted = plan;
+    if (plan.max_edge > 0.0f) {
+        double area = 0.0;
+        for (std::size_t i = 0; i < base->parts.size() && i < operands.size(); ++i) {
+            const text3d::Mat4 to = operand_matrix(*operands[i]);
+            if (base->parts[i] && base->parts[i]->mesh) area += mesh_area(*base->parts[i]->mesh, &to);
+        }
+        fitted = fit_edge(plan, area);
+    }
     for (std::size_t i = 0; i < out->parts.size() && i < operands.size(); ++i) {
         const auto& p = base->parts[i];
         if (!p || !p->mesh) continue;
@@ -833,7 +847,7 @@ std::shared_ptr<const BooleanShapes> ShapeBuilder::combine(const Object& group, 
         const std::optional<text3d::Mat4> from = inverse_transform(to);
         if (!from) continue;
         auto part = std::make_shared<BuiltShape>(*p);
-        part->mesh = std::make_shared<const text3d::TextMesh>(slice_mesh(*p->mesh, plan, to, *from));
+        part->mesh = std::make_shared<const text3d::TextMesh>(slice_mesh(*p->mesh, fitted, to, *from));
         part->key = part_key;
         part->version = next_shape_version();
         out->triangles += part->mesh->triangle_count;

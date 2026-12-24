@@ -1,8 +1,8 @@
 #pragma once
-// 3Dシーン core: 変形 (S6-5。曲げ・ねじり・先細り・波打ち)
+// 3Dシーン core: 変形 (S6-5。曲げ・ねじり・先細り・波打ち・ノイズ)
 //
 // オブジェクトの形 (形の座標) を、上から順に重ねた変形で歪める。変形そのものは描くときに頂点シェーダで掛ける
-// (scene.hlsl / shadow.hlsl の deform_point はここの deform_point を写したもの。式を変えるときは両方をそろえる)。
+// (deform.hlsl の apply_deform はここの apply_deform を写したもの。式を変えるときは両方をそろえる)。
 // 値 (角度・振幅など) にキーを打って動かしても形は作り直さない。
 //
 // 頂点シェーダは頂点しか動かせないので、長い三角形 (文字の前面・箱の面など) はそのままでは曲がらない。
@@ -16,6 +16,7 @@
 //   ねじり: 基点からの距離に比例して軸のまわりに回す。端から端までで amount 度
 //   先細り: 基点から離れるほど (両側とも) 軸に垂直な向きに縮める。基点から L 離れた所で amount % 縮む (0 より小さくはしない。負なら太る)
 //   波打ち: 「向き」へ amount px ずらす。ずらす量は t の正弦波 (波長 px・位相 度)
+//   ノイズ (M2-28): 位置で決まる立体の模様 (text3d::vector_noise) の分だけ、X・Y・Z へずらす。軸・基点・外接直方体は使わない
 // 向き (曲げ・波打ち): 軸に垂直な面の角度。0 度 = 軸 X・Z では上 (-Y)、軸 Y では右 (+X)。90 度 = 軸 X・Y では奥 (+Z)、軸 Z では右
 // (deform_frame)。ねじりの正の向きは 0 度の向きから 90 度の向きへ回る向き。
 #include <array>
@@ -26,12 +27,13 @@
 #include "text3d/camera.hpp"
 #include "text3d/math.hpp"
 #include "text3d/mesh.hpp"
+#include "text3d/noise.hpp"
 #include "text3d/text_mesh.hpp"
 
 namespace scene3d {
 
-enum class DeformType { Bend, Twist, Taper, Wave };
-inline constexpr int kDeformTypeCount = 4;
+enum class DeformType { Bend, Twist, Taper, Wave, Noise };
+inline constexpr int kDeformTypeCount = 5;
 enum class DeformAxis { X, Y, Z };
 inline constexpr int kMaxDeformers = 4;  // 1 つのオブジェクトに重ねられる数 (シェーダの配列の大きさ)
 
@@ -41,22 +43,29 @@ struct Deformer {
     DeformType type = DeformType::Bend;
     DeformAxis axis = DeformAxis::X;
     bool enabled = true;
-    float amount = 90.0f;      // 曲げ・ねじり: 度、先細り: %、波打ち: 振幅 (px)
+    float amount = 90.0f;      // 曲げ・ねじり: 度、先細り: %、波打ち: 振幅 (px)、ノイズ: 強さ (px)
     float direction = 0.0f;    // 曲げ・波打ちの向き (度)
     float base = 50.0f;        // 基点 (範囲の %。0 = 始め、50 = 中心、100 = 終わり)
-    float wavelength = 200.0f; // 波打ちの波長 (px)
-    float phase = 0.0f;        // 波打ちの位相 (度)
+    float wavelength = 200.0f; // 波打ちの波長 (px)、ノイズの模様の大きさ (px)
+    float phase = 0.0f;        // 波打ちの位相・ノイズの変化 (度)
+    // ノイズだけ
+    text3d::NoiseKind noise = text3d::NoiseKind::Smooth;
+    int detail = 2;                               // 細かさ (1〜text3d::kMaxNoiseDetail)
+    text3d::Vec3 axes{100.0f, 100.0f, 100.0f};    // 軸ごとの強さ (%)
+    text3d::Vec3 offset;                          // 模様をずらす量 (px)
 };
 
 // 種類ごとの初めの値 (エディタで足したとき)。id は呼ぶ側が付ける
 Deformer make_deformer(DeformType type);
 // オブジェクトの中で使っていない id ("d1", "d2", ...)
 std::string next_deformer_id(std::span<const Deformer> list);
-const char* deform_type_label(DeformType type);  // 曲げ・ねじり・先細り・波打ち
-const char* deform_type_name(DeformType type);   // シーンファイルの名前 bend / twist / taper / wave
+const char* deform_type_label(DeformType type);  // 曲げ・ねじり・先細り・波打ち・ノイズ
+const char* deform_type_name(DeformType type);   // シーンファイルの名前 bend / twist / taper / wave / noise
 bool deform_type_from_name(std::string_view name, DeformType& out);
 
-// 変形を、形の外接直方体から決めた値 (形の座標)。描くとき (シェーダの定数) と、当たり判定・外接直方体に使う
+// 変形を、形の外接直方体から決めた値 (形の座標)。描くとき (シェーダの定数) と、当たり判定・外接直方体に使う。
+// ノイズは置き場所を使い回す: axis = 軸ごとの強さ (px)、u = 模様をずらす量 (大きさ = 1)、hi = 細かさ、base = 種類、
+// freq = 1 / 模様の大きさ、phase = 変化 (rad)
 struct DeformOp {
     int type = 0;           // DeformType
     text3d::Vec3 axis;      // 軸 (単位ベクトル)
@@ -76,12 +85,14 @@ struct DeformOp {
 void deform_frame(DeformAxis axis, text3d::Vec3& u0, text3d::Vec3& v0);
 // 有効な変形 (enabled・値が有限) を最大 kMaxDeformers 個。rest: 形の外接直方体
 std::vector<DeformOp> resolve_deforms(std::span<const Deformer> list, const text3d::Bounds& rest);
-// 変形した点
+// 変形 1 つを掛けた点
+text3d::Vec3 apply_deform(const DeformOp& op, text3d::Vec3 p);
+// 変形した点 (上から順に掛ける)
 text3d::Vec3 deform_point(std::span<const DeformOp> ops, text3d::Vec3 p);
 // 変形した法線 (点の近くの 2 つの接線を変形して外積で求める。シェーダと同じ)。eps = deform_epsilon
 text3d::Vec3 deform_normal(std::span<const DeformOp> ops, text3d::Vec3 p, text3d::Vec3 n, float eps);
-// 法線を求めるときにずらす距離 (形の大きさの 1/1000)
-float deform_epsilon(const text3d::Bounds& rest);
+// 法線を求めるときにずらす距離 (形の大きさの 1/1000。ノイズがあれば、一番細かい模様の 1/32 まで)
+float deform_epsilon(std::span<const DeformOp> ops, const text3d::Bounds& rest);
 // 変形した box (形の座標) を囲む外接直方体 (面の上の点を細かく変形して、少し広げる。影の範囲・選んだものの枠に使う)
 text3d::Bounds deformed_bounds(std::span<const DeformOp> ops, const text3d::Bounds& box);
 
@@ -95,6 +106,7 @@ struct DrawDeform {
     text3d::Mat4 to, from;  // in_group のとき: 形の座標 → グループの座標、その逆
     bool empty() const { return ops.empty(); }
     text3d::Vec3 point(text3d::Vec3 p) const;  // 変形した点 (形の座標 → 形の座標)
+    void move(text3d::TriangleList& list) const;  // 頂点の位置を全部変形する (法線はそのまま。多いときは並べて計算する)
     // 変形した box (形の座標) を囲む外接直方体。掛ける座標で返すので、行列 box_matrix(形の行列) と組で使う
     // (形の座標へ戻すと回転の分だけ大きくなるため)
     text3d::Bounds box(const text3d::Bounds& shape_box) const;
@@ -103,20 +115,32 @@ struct DrawDeform {
     text3d::Bounds shape_box(const text3d::Bounds& shape_box) const;
 };
 
-// 変形のために形を切る細かさ。count[軸] = 外接直方体をその軸の向きに何等分するか (0 なら切らない)
+// 変形のために形を切る細かさ。count[軸] = 外接直方体をその軸の向きに何等分するか (0 なら切らない)。
+// ノイズは軸が無いので、面で切る代わりに max_edge (px) より長い辺を等分する (0 なら割らない)
 struct SlicePlan {
     std::array<int, 3> count{};
     text3d::Bounds bounds;
-    bool empty() const { return count[0] == 0 && count[1] == 0 && count[2] == 0; }
+    float max_edge = 0.0f;
+    int max_triangles = 0;  // 割った後の三角形の数の目安 (fit_edge)
+    bool empty() const { return count[0] == 0 && count[1] == 0 && count[2] == 0 && !(max_edge > 0.0f); }
 };
 inline constexpr int kSliceCount = 64;        // 曲げ・ねじり・先細り (本番)。曲げ 360 度で 1 区間 5.6 度
 inline constexpr int kDraftSliceCount = 16;   // 粗い形 (ドラッグ中)
 inline constexpr int kMaxSliceCount = 512;    // 波打ちの波長が短いとき (1 波長を 12 区間) の上限
-// draft: 粗い形。切る細かさは 2 の累乗に丸める (波長を動かしても、たまにしか切り直さない)
+// ノイズで割るとき、およそこの数の三角形に収まるように辺を長くする
+inline constexpr int kNoiseTriangles = 150000;
+inline constexpr int kDraftNoiseTriangles = 20000;
+// draft: 粗い形。切る細かさは 2 の累乗に丸める (波長・模様の大きさを動かしても、たまにしか切り直さない)
 SlicePlan slice_plan(std::span<const Deformer> list, const text3d::Bounds& rest, bool draft);
 // 形の鍵に足す (切り方が同じなら同じ)
 void append_slice_key(std::string& key, const SlicePlan& plan);
+// 面積 area (切る座標の px²) の形を割ったときに max_triangles に収まるよう、max_edge を長くしたもの。
+// 面でつながる形 (くり抜き・合体の部分) は、合わせた面積で決めた同じ長さで割る (境目のすき間を作らないため)
+SlicePlan fit_edge(SlicePlan plan, double area);
+// 表面積 (px²)。to を渡すと、移した座標で
+double mesh_area(const text3d::TextMesh& mesh, const text3d::Mat4* to = nullptr);
 // 形を軸に垂直な面で切る (三角形を面ごとの多角形に分けて扇に分ける)。隣り合う三角形の同じ辺は同じ点で切るので、すき間はできない。
+// その後、max_edge より長い辺を 2 の累乗個に等分する (割り方は辺の両端だけで決まるので、こちらもすき間はできない)。
 // 頂点の値 (位置・法線・rest など) は辺の上で補間する。頂点を共有する形は共有したまま切る
 text3d::TextMesh slice_mesh(const text3d::TextMesh& mesh, const SlicePlan& plan);
 // 同じく、形の座標 → 切る座標 (plan.bounds の座標) の行列 to で移した所で切る (グループの変形 M2-17)。結果は形の座標

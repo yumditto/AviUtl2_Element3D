@@ -2902,6 +2902,69 @@ TestScene shader_text() {
                 std::move(shown));
 }
 
+// 変形のノイズ (M2-28): 縁取り・ベベルつきの文字 (縁取りと文字がずれずに一緒に動く)・なめらかな球・とがった球・
+// 前面だけでこぼこの箱 (側面はまっすぐ)・ノイズの後にねじった柱・横の溝を彫ったグループ。平行ライトの影も同じ形
+TestScene deform_noise() {
+    Scene s = make_default_stage(base_settings());
+    add_dialog_text(s);
+    TextLook look = text_look("NOISE");
+    look.text.size = 230.0f;
+    look.text.depth = 60.0f;
+    look.bevel.width = 6.0f;
+    look.bevel.depth = 6.0f;
+    look.border_count = 1;
+    look.borders[0].width = 10.0f;
+    look.borders[0].material = MaterialPreset::Silver;
+    look.transform.position = {0.0f, -190.0f, 0.0f};
+    const auto add_noise = [](Object& o, float amount, float size, int detail) -> Deformer& {
+        Deformer d = make_deformer(DeformType::Noise);
+        d.id = next_deformer_id(o.deforms);
+        d.amount = amount;
+        d.wavelength = size;
+        d.detail = detail;
+        o.deforms.push_back(std::move(d));
+        return o.deforms.back();
+    };
+    add_noise(object(s, kTextObjectId), 24.0f, 110.0f, 2);
+    Object& rock = shape(s, BasicShapeKind::Sphere, {-490.0f, 140.0f, 0.0f}, MaterialPreset::Chrome);
+    rock.shape.size = {210.0f, 210.0f, 210.0f};
+    add_noise(rock, 45.0f, 120.0f, 1);
+    Object& spiky = shape(s, BasicShapeKind::Sphere, {-240.0f, 140.0f, 0.0f}, MaterialPreset::WhitePlastic);
+    spiky.shape.size = {210.0f, 210.0f, 210.0f};
+    add_noise(spiky, 45.0f, 130.0f, 3).noise = text3d::NoiseKind::Ridged;
+    Object& front = shape(s, BasicShapeKind::Box, {10.0f, 140.0f, 0.0f}, MaterialPreset::Gold);
+    front.shape.size = {200.0f, 200.0f, 80.0f};
+    front.transform.rotation = {0.0f, 25.0f, 0.0f};
+    add_noise(front, 30.0f, 60.0f, 2).axes = {0.0f, 0.0f, 100.0f};
+    Object& column = shape(s, BasicShapeKind::Box, {250.0f, 140.0f, 0.0f}, MaterialPreset::RedMetal);
+    column.shape.size = {100.0f, 250.0f, 100.0f};
+    Deformer& moving = add_noise(column, 16.0f, 70.0f, 2);
+    moving.phase = 130.0f;
+    moving.offset = {20.0f, 40.0f, 0.0f};
+    Deformer twist = make_deformer(DeformType::Twist);
+    twist.id = next_deformer_id(column.deforms);
+    twist.axis = DeformAxis::Y;
+    twist.amount = 120.0f;
+    column.deforms.push_back(twist);
+    const std::string gid = add_boolean_group(s);
+    object(s, gid).transform.position = {480.0f, 140.0f, 0.0f};
+    object(s, gid).transform.rotation = {0.0f, -25.0f, 0.0f};
+    Object& body = shape(s, BasicShapeKind::Box, {0.0f, 0.0f, 0.0f}, MaterialPreset::BlueMetal);
+    body.shape.size = {180.0f, 200.0f, 120.0f};
+    body.parent = gid;
+    Object& groove = shape(s, BasicShapeKind::Box, {0.0f, 0.0f, -60.0f}, MaterialPreset::Gold);
+    groove.shape.size = {240.0f, 50.0f, 70.0f};
+    groove.parent = gid;
+    groove.boolean_op = BooleanOp::Subtract;
+    add_noise(object(s, gid), 22.0f, 90.0f, 2);
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 290.0f, 0.0f}, MaterialPreset::WhitePlastic);
+    floor.shape.size = {2600.0f, 1200.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    light(s, LightType::Directional, {-400.0f, -700.0f, -500.0f}, {0.0f, 0.0f, 0.0f}).light.shadow_diffusion = 0.0f;
+    return make("deform_noise", "変形のノイズ: 文字・球 (なめらか / とがり)・前面だけの箱・ねじりとの重ね・くり抜いたグループ・影",
+                frame_of(s, 0.0, &look));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -2972,6 +3035,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(shader_layers());
     v.push_back(shader_text());
     v.push_back(shader_dof_high(assets_dir));
+    v.push_back(deform_noise());
     return v;
 }
 

@@ -51,13 +51,17 @@ PropertyRef object_property(Object& o, std::string_view name) {
         for (Deformer& d : o.deforms) {
             if (d.id != did) continue;
             if (field == "amount") return scalar_ref(d.amount);
-            if (field == "base") return scalar_ref(d.base);
+            if (field == "base" && d.type != DeformType::Noise) return scalar_ref(d.base);
             if (d.type == DeformType::Bend || d.type == DeformType::Wave) {
                 if (field == "direction") return scalar_ref(d.direction);
             }
-            if (d.type == DeformType::Wave) {
+            if (d.type == DeformType::Wave || d.type == DeformType::Noise) {
                 if (field == "wavelength") return scalar_ref(d.wavelength);
                 if (field == "phase") return scalar_ref(d.phase);
+            }
+            if (d.type == DeformType::Noise) {
+                if (field == "axes") return vec3_ref(d.axes);
+                if (field == "offset") return vec3_ref(d.offset);
             }
             return {};
         }
@@ -404,11 +408,15 @@ std::vector<std::string> list_properties(const Scene& scene) {
         for (const Deformer& d : o.deforms) {
             const std::string p = "deform." + d.id + ".";
             out.push_back(o.id + "." + p + "amount");
-            out.push_back(o.id + "." + p + "base");
+            if (d.type != DeformType::Noise) out.push_back(o.id + "." + p + "base");
             if (d.type == DeformType::Bend || d.type == DeformType::Wave) out.push_back(o.id + "." + p + "direction");
-            if (d.type == DeformType::Wave) {
+            if (d.type == DeformType::Wave || d.type == DeformType::Noise) {
                 out.push_back(o.id + "." + p + "wavelength");
                 out.push_back(o.id + "." + p + "phase");
+            }
+            if (d.type == DeformType::Noise) {
+                out.push_back(o.id + "." + p + "axes");
+                out.push_back(o.id + "." + p + "offset");
             }
         }
         if (o.type == ObjectType::Shape) add(o.id, {"shape.size", "shape.roundness"});

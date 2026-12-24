@@ -46,7 +46,8 @@ constexpr std::array<std::string_view, kDofQualityCount> kDofQualityNames = {"li
 constexpr std::array<std::string_view, kLightTypeCount> kLightNames = {"directional", "point", "spot", "area", "ambient"};
 constexpr std::array<std::string_view, kLightFalloffCount> kFalloffNames = {"none", "smooth", "inverseSquare"};
 constexpr std::array<std::string_view, 2> kAreaShapeNames = {"rectangle", "disc"};
-constexpr std::array<std::string_view, kDeformTypeCount> kDeformTypeNames = {"bend", "twist", "taper", "wave"};
+constexpr std::array<std::string_view, kDeformTypeCount> kDeformTypeNames = {"bend", "twist", "taper", "wave", "noise"};
+constexpr std::array<std::string_view, 2> kNoiseKindNames = {"smooth", "ridged"};
 constexpr std::array<std::string_view, 3> kDeformAxisNames = {"x", "y", "z"};
 constexpr std::array<std::string_view, kTextAnimKindCount> kTextAnimKindNames = {"entrance", "delay",   "arc",   "wiggle",
                                                                                 "wave",     "scatter", "range", "typewriter"};
@@ -602,6 +603,13 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         dr.read("base", d.base);
         dr.read("wavelength", d.wavelength);
         dr.read("phase", d.phase);
+        if (d.type == DeformType::Noise) {
+            dr.read_enum("noise", kNoiseKindNames, d.noise);
+            dr.read("detail", d.detail);
+            d.detail = std::clamp(d.detail, 1, text3d::kMaxNoiseDetail);
+            dr.read("axes", d.axes);
+            dr.read("offset", d.offset);
+        }
         const bool taken = std::any_of(o.deforms.begin(), o.deforms.end(), [&](const Deformer& x) { return x.id == d.id; });
         if (d.id.empty() || taken) d.id = next_deformer_id(o.deforms);
         if (static_cast<int>(o.deforms.size()) >= kMaxDeformers) {
@@ -1341,14 +1349,21 @@ json::Value scene_to_json(const Scene& s) {
                     json::Value dv;
                     dv.set("id", d.id);
                     dv.set("type", std::string(kDeformTypeNames[static_cast<std::size_t>(d.type)]));
-                    dv.set("axis", std::string(kDeformAxisNames[static_cast<std::size_t>(d.axis)]));
+                    const bool noise = d.type == DeformType::Noise;
+                    if (!noise) dv.set("axis", std::string(kDeformAxisNames[static_cast<std::size_t>(d.axis)]));
                     if (!d.enabled) dv.set("enabled", false);
                     dv.set("amount", d.amount);
                     if (d.type == DeformType::Bend || d.type == DeformType::Wave) dv.set("direction", d.direction);
-                    dv.set("base", d.base);
-                    if (d.type == DeformType::Wave) {
+                    if (!noise) dv.set("base", d.base);
+                    if (d.type == DeformType::Wave || noise) {
                         dv.set("wavelength", d.wavelength);
                         dv.set("phase", d.phase);
+                    }
+                    if (noise) {
+                        dv.set("noise", std::string(kNoiseKindNames[static_cast<std::size_t>(d.noise)]));
+                        dv.set("detail", d.detail);
+                        dv.set("axes", vec3(d.axes));
+                        dv.set("offset", vec3(d.offset));
                     }
                     list.push_back(std::move(dv));
                 }
