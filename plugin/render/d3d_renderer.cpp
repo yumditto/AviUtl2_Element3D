@@ -235,7 +235,8 @@ constexpr UINT kRayListSrv = 19;        // t19・t20 (光線の並びと数。�
 constexpr UINT kRayLightSrv = 5;        // t5・t6 (集めた光。最後に足すときだけ)
 constexpr UINT kRayUavs = 5;            // u0〜u4 (raytrace.hlsl の計算シェーダが書く所)
 constexpr UINT kRayGroup = 64;          // raytrace.hlsl の RAY_GROUP
-// 詰め直すまでに進める回数 (raytrace.hlsl の ray_steps)。はね返るほど続く光線は減るので、後の方はまとめる
+// 詰め直すまでに進める回数 (raytrace.hlsl の ray_steps)。最後 (RAY_STEPS) は残りの全部。はね返るほど続く光線は減るので、後の方はまとめる
+// (RTX 3080 で 9 通り計った。1 回ごとに 6 段まで分けても 1% しか変わらない。docs/m2-raytracing.md の「重さ」)
 constexpr std::uint32_t kRayRounds[] = {1, 1, 2, 56};
 // レイトレーシング: GPU に 1 度に渡す仕事の長さの目安 (Windows は 2 秒を超えた仕事を止める)、分ける数 (縦横それぞれ) の上限、
 // フレームの最初の 1 回の下限 (前のフレームが軽くても、急に重いシーンになることがある)、先に積んでおく仕事の長さ
