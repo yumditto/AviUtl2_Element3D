@@ -373,6 +373,10 @@ int run() {
                               report.render.texture_stats.decoded, report.render.texture_stats.load_ms);
                 r.note += buf;
             }
+            // 同じシーンの 2 回目は、影の画像を描き直さない (M2-24)
+            if (pass_no == 1 && report.render.shadow_reused > 0) {
+                r.note += "影の使い回し " + std::to_string(report.render.shadow_reused) + " 枚 ";
+            }
             if (pass_no == 1 && report.render.scene_copies > 0) {
                 char buf[96];
                 std::snprintf(buf, sizeof(buf), "屈折の写し %d 回 ", report.render.scene_copies);

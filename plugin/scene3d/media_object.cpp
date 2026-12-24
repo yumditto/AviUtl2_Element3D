@@ -598,8 +598,8 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
             }
             if (report.render.scene_copies > 0) line += format(L" 屈折の写し=%d", report.render.scene_copies);
             if (report.shadow_lights > 0) {
-                line += format(L" 影=ライト%d (%d枚 %zu三角形)", report.shadow_lights, report.render.shadow_slices,
-                               report.render.shadow_triangles);
+                line += format(L" 影=ライト%d (%d枚 %zu三角形 使い回し%d枚)", report.shadow_lights, report.render.shadow_slices,
+                               report.render.shadow_triangles, report.render.shadow_reused);
             }
             // CPU の内訳 (S4-8): シーンの値・形を揃える・描く前の準備・描く命令を出す・GPU を待つ
             line += format(L" 内訳=値%.2f 形%.2f 準備%.2f 命令%.2f 待ち%.2fms", eval_ms, build_ms, report.prepare_ms,

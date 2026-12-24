@@ -1259,6 +1259,7 @@ Renderer::MeshBuffer* Renderer::vertex_buffer(const DrawItem& item, RenderReport
     mb.letters_ib.Reset();
     mb.letters_start.clear();
     mb.version = item.version;
+    mb.serial = ++mesh_serial_;
     if (item.vertices->empty()) return nullptr;
 
     D3D11_BUFFER_DESC bd{};
@@ -2271,6 +2272,7 @@ bool Renderer::ensure_shadow_maps(int resolution, int count, RenderReport& repor
     shadow_tex_.Reset();
     shadow_srv_.Reset();
     shadow_dsv_.clear();
+    shadow_keys_.clear();
     shadow_res_ = shadow_count_ = 0;
     D3D11_TEXTURE2D_DESC td{};
     td.Width = td.Height = static_cast<UINT>(resolution);
@@ -2308,11 +2310,13 @@ bool Renderer::ensure_shadow_maps(int resolution, int count, RenderReport& repor
     }
     shadow_res_ = resolution;
     shadow_count_ = count;
+    shadow_keys_.assign(static_cast<std::size_t>(count), {});
     report.resources_recreated = true;
     return true;
 }
 
-// 1.5 ライトの影: スライスごとに、そのスライスに写る「影を落とす物」の奥行きだけを描く
+// 1.5 ライトの影: スライスごとに、そのスライスに写る「影を落とす物」の奥行きだけを描く。
+// 写る物の形・場所・変形とライトの行列が前の絵と同じスライスは描き直さない (カメラだけ動く・質感を調整しているとき。M2-24)
 void Renderer::draw_shadow_maps(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items,
                                 const std::vector<MeshBuffer*>& buffers, const std::vector<ItemPlan>& plans,
                                 const FrameParams& params, RenderReport& report) {
@@ -2329,23 +2333,34 @@ void Renderer::draw_shadow_maps(ID3D11DeviceContext* ctx, const std::vector<Draw
     ctx->PSSetShader(nullptr, nullptr, 0);
     ID3D11Buffer* cb = shadow_pass_cb_.Get();
     ctx->VSSetConstantBuffers(0, 1, &cb);
+    struct Caster {
+        std::size_t index;
+        ShadowPassConstants constants;
+    };
+    std::vector<Caster> casters;
+    std::vector<unsigned char> key;
+    const auto add_key = [&key](const auto& value) {
+        const auto* bytes = reinterpret_cast<const unsigned char*>(&value);
+        key.insert(key.end(), bytes, bytes + sizeof(value));
+    };
     const int count = std::min(static_cast<int>(params.shadow_slices.size()), kMaxShadowSlices);
     for (int si = 0; si < count; ++si) {
         const SceneShadowSlice& slice = params.shadow_slices[static_cast<std::size_t>(si)];
         if (slice.empty) continue;  // 調べない (シェーダは影なしにする)
-        ID3D11RenderTargetView* no_rtv = nullptr;
-        ctx->OMSetRenderTargets(1, &no_rtv, shadow_dsv_[static_cast<std::size_t>(si)].Get());
-        ctx->ClearDepthStencilView(shadow_dsv_[static_cast<std::size_t>(si)].Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
-        ++report.shadow_slices;
+        casters.clear();
+        key.clear();
+        add_key(slice.view_proj);
+        bool reusable = true;
         for (std::size_t i = 0; i < items.size(); ++i) {
             const DrawItem& item = items[i];
             const MeshBuffer* mb = buffers[i];
             if (!mb || ((item.shadow_slices >> si) & 1u) == 0) continue;
             const ItemPlan& plan = plans[i];
             if (plan.any_hidden && plan.segments.empty() && plan.limit == (mb->ib ? mb->index_count : mb->count)) continue;
-            D3D11_MAPPED_SUBRESOURCE mapped{};
-            if (FAILED(ctx->Map(shadow_pass_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) continue;
-            ShadowPassConstants sc{};
+            // 見えない範囲・画像で切り抜く範囲がある物は、質感と画像で影の形が変わるので使い回さない
+            if (plan.any_hidden || plan.any_clip) reusable = false;
+            Caster& c = casters.emplace_back(Caster{i, {}});
+            ShadowPassConstants& sc = c.constants;
             copy_matrix(sc.slice_world_view_proj, slice.view_proj * item.world);
             put_deforms(item, sc.deforms, sc.deform_count, sc.deform_eps);
             put_deform_space(item, sc.deform_space, sc.deform_in_group);
@@ -2354,7 +2369,28 @@ void Renderer::draw_shadow_maps(ID3D11DeviceContext* ctx, const std::vector<Draw
             sc.proj_center[0] = item.projection.center.x;
             sc.proj_center[1] = item.projection.center.y;
             sc.proj_center[2] = item.projection.center.z;
-            std::memcpy(mapped.pData, &sc, sizeof(sc));
+            add_key(mb->serial);
+            add_key(sc);
+        }
+        std::vector<unsigned char>& drawn = shadow_keys_[static_cast<std::size_t>(si)];
+        if (reusable && key == drawn) {
+            ++report.shadow_reused;
+            continue;
+        }
+        drawn = reusable ? key : std::vector<unsigned char>{};
+        ID3D11RenderTargetView* no_rtv = nullptr;
+        ctx->OMSetRenderTargets(1, &no_rtv, shadow_dsv_[static_cast<std::size_t>(si)].Get());
+        ctx->ClearDepthStencilView(shadow_dsv_[static_cast<std::size_t>(si)].Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
+        ++report.shadow_slices;
+        for (const Caster& c : casters) {
+            const MeshBuffer* mb = buffers[c.index];
+            const ItemPlan& plan = plans[c.index];
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            if (FAILED(ctx->Map(shadow_pass_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+                drawn.clear();
+                continue;
+            }
+            std::memcpy(mapped.pData, &c.constants, sizeof(c.constants));
             ctx->Unmap(shadow_pass_cb_.Get(), 0);
             if (!plan.any_hidden && !plan.any_clip) {
                 const UINT n = draw_mesh(ctx, *mb, std::numeric_limits<UINT>::max());  // 半透明の文字も影を落とす (薄くはしない)
