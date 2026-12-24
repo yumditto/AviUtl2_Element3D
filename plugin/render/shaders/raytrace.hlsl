@@ -99,8 +99,10 @@ float3 ray_cosine(float3 n, float2 u) {
     float2 q = ray_disc(u);
     return normalize(t * q.x + b * q.y + n * sqrt(max(1.0 - u.x, 0.0)));
 }
-float ray_alpha(float rough) { return max(rough * rough, 0.002); }
+static const float RAY_MIRROR = 1e-4;  // alpha がこれより小さければ、ぴったり鏡の向き
+float ray_alpha(float rough) { return rough * rough; }
 float3 ray_ggx_normal(float3 n, float3 v, float alpha, float2 u) {
+    if (alpha < RAY_MIRROR) return n;
     float3 t, b;
     ray_frame(n, t, b);
     float3 l = normalize(float3(dot(v, t) * alpha, dot(v, b) * alpha, max(dot(v, n), 1e-4)));
@@ -112,8 +114,9 @@ float3 ray_ggx_normal(float3 n, float3 v, float alpha, float2 u) {
     return normalize(t * h.x + b * h.y + n * h.z);
 }
 float ray_ggx_density(float n_dot_v, float n_dot_h, float alpha) {
-    float a2 = alpha * alpha;
-    float d = n_dot_h * n_dot_h * (a2 - 1.0) + 1.0;
+    float a2 = max(alpha, RAY_MIRROR);
+    a2 *= a2;
+    float h2 = n_dot_h * n_dot_h, d = (1.0 - h2) + h2 * a2;
     return a2 / (PI * d * d) / (2.0 * (n_dot_v + sqrt(a2 + (1.0 - a2) * n_dot_v * n_dot_v)));
 }
 
@@ -285,6 +288,7 @@ RayTargets psrays(VSOut i) {
     ray_lobes = (RayLobes)0;
     RayTargets o;
     o.color = psmain(i);
+    if ((item_flags & 2u) != 0u) ray_lobes = (RayLobes)0;  // 影だけの床は、受けた影の濃さ (α) だけを出す
     o.position = float4(i.wpos, ray_ior(ray_lobes.glass));
     o.normals = float4(pack_oct(ray_lobes.reflect_n), pack_oct(ray_ng));
     o.reflected = float4(ray_lobes.reflected, ray_lobes.reflect_rough);
@@ -401,6 +405,8 @@ Texture2D<float4> ray_g_base : register(t11);
 #define RAY_BOUNCES 10u  // 面に当たる回数の上限 (その先は環境の光で済ませる)
 #define RAY_STEPS 56u    // 光線 (影も) の数の上限。鏡の向き・拡散か屈折の 2 本の合計
 static const float RAY_BLUR = 0.5;    // 拡散した先の映り込みの粗さの下限 (小さな明るい点が粒になるのを防ぐ)
+static const float RAY_TAIL = 0.9;    // 光沢の裾を切る: 鏡の向きから遠くへ外れる 1 割のくじは使わない (まれに明るい物に当たって粒になる)
+static const float RAY_KEEP = 25.0;   // 割合がこの逆数 (4%) を切った光線は、くじで打ち切る
 static const float RAY_LIMIT = 12.0;  // 拡散した先の光 1 つの明るさの上限 (露出済み)
 
 float4 pstrace(float4 pos : SV_Position) : SV_Target {
@@ -438,7 +444,7 @@ float4 pstrace(float4 pos : SV_Position) : SV_Target {
             bool glass = path == 1u && ray_random(ray_seed(seed, 7u)).x * (wd + wt) < wt;
             float rough = path == 0u ? g_reflected.a : g_diffused.a, alpha = ray_alpha(rough);
             float3 n = path == 0u ? unpack_oct(g_normals.xy) : g_base;
-            float3 h = ray_ggx_normal(n, view, alpha, u);
+            float3 h = ray_ggx_normal(n, view, alpha, float2(u.x, u.y * RAY_TAIL));
             bounce = 0u;
             blur = 0.0;
             spread = 0.0;
@@ -547,7 +553,7 @@ float4 pstrace(float4 pos : SV_Position) : SV_Target {
         w_reflect *= 1.0 + f0 * (1.0 / e - 1.0);
         float3 w_diffuse = s.m.base_color * ((1.0 - metal) * (1.0 - saturate(s.m.transmission)));
         float w_through = 0.0, eta = 1.0, cos_i = 1.0, cos_t = 1.0;
-        float3 h = ray_ggx_normal(n, v, trans > 0.0 ? ray_alpha(saturate(s.m.roughness)) : alpha, ray_random(ray_seed(seed, 2u)));
+        float3 h = ray_ggx_normal(n, v, trans > 0.0 ? ray_alpha(saturate(s.m.roughness)) : alpha, ray_random(ray_seed(seed, 2u)) * float2(1.0, RAY_TAIL));
         if (trans > 0.0) {
             float ior = ray_ior(s.m);
             eta = back ? ior : 1.0 / ior;
@@ -618,9 +624,10 @@ float4 pstrace(float4 pos : SV_Position) : SV_Target {
         if (below <= 0.0) next_d = normalize(next_d - side * (2.0 * below - 1e-3));
         next_o = s.p + side * offset;
         if (bounce >= RAY_BOUNCES) next_far = 0.0;  // もう当たらずに環境へ抜ける
-        // 弱くなった光線は、くじで打ち切る
-        if (bounce >= 2u) {
-            float survive = min(ray_peak(weight), 0.95);
+        // 絵にほとんど効かなくなった光線は、くじで打ち切る。残った光線を明るくして補うので、まだ効くうちに切ると粒になる
+        // (暗い床は 1 回で 5% ほどになる)
+        float survive = ray_peak(weight) * RAY_KEEP;
+        if (survive < 1.0) {
             if (ray_random(ray_seed(seed, 8u)).x >= survive) next_alive = false;
             else weight /= survive;
         }

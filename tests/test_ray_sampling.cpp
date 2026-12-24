@@ -114,6 +114,22 @@ TEST_CASE("粗い鏡の向き: 確率の密度を足すと 1、重みを平均�
     }
 }
 
+TEST_CASE("粗い鏡の向き: 粗さ 0 はぴったり鏡、わずかに粗ければわずかに散る") {
+    const Vec3 n = normalize(Vec3{0.2f, -0.7f, 0.6f}), v = normalize(Vec3{0.1f, -0.2f, 0.9f});
+    float spread = 0.0f;
+    for (std::uint32_t i = 0; i < 64; ++i) {
+        const Vec2 u = ray_random(i, 63, 3);
+        CHECK(length(sample_ggx_normal(n, v, ray_alpha(0.0f), u) - n) == 0.0f);
+        const float off = length(sample_ggx_normal(n, v, ray_alpha(0.03f), {u.x, u.y * 0.9f}) - n);
+        CHECK(off < 0.004f);  // 裾を 1 割切ったときの一番外れた向き (約 3.2 × alpha)
+        spread += off / 64.0f;
+    }
+    CHECK(spread > 0.0003f);
+    // 密度は粗さ 0 でも有限
+    CHECK(std::isfinite(ggx_reflection_density(0.9f, 1.0f, 0.0f)));
+    CHECK(ggx_reflection_density(0.9f, 1.0f, 0.0f) > 1e5f);
+}
+
 TEST_CASE("ガラスの境目: 正面の反射は今の F0、すれすれと全反射は 1、屈折は行って戻ると元の向き") {
     float cos_t = 0.0f;
     CHECK(fresnel_dielectric(1.0f, 1.0f / 1.5f, cos_t) == doctest::Approx(dielectric_f0(1.5f)));

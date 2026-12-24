@@ -3451,7 +3451,11 @@ void Renderer::draw_lens_views(ID3D11DeviceContext* ctx, const std::vector<DrawI
     const int passes = std::clamp(params.ray_passes, 1, kMaxRayPasses);
     std::vector<DofLensView> views;
     if (blurred) {
-        views = dof_lens_views(params.dof.shape, rays ? passes : params.dof_views);
+        views = dof_lens_views(params.dof.shape, rays ? dof_ray_lens_count(passes) : params.dof_views);
+        const std::size_t lens = views.size(), repeat = rays ? std::max<std::size_t>(static_cast<std::size_t>(passes) / lens, 1) : 1;
+        for (DofLensView& v : views) v.weight /= static_cast<float>(repeat);
+        views.reserve(lens * repeat);
+        for (std::size_t i = lens; i < lens * repeat; ++i) views.push_back(views[i - lens]);
     } else {
         views.resize(static_cast<std::size_t>(passes));
         for (int i = 0; i < passes; ++i) {
@@ -3764,6 +3768,13 @@ bool Renderer::render(ID3D11Texture2D* target, const std::vector<DrawItem>& item
     report.state_diff = before.diff(after);
     report.state_unchanged = report.state_diff.empty();
 
+    if (ok && report.ray_passes > 0) {
+        // 長い仕事なので、Windows に GPU を止められていないかを見る (止められると本体の描画も止まる。理由をログに残す)
+        if (const HRESULT hr = device->GetDeviceRemovedReason(); FAILED(hr)) {
+            report.error = hr_text(L"レイトレーシングの途中で GPU が止まりました", hr);
+            ok = false;
+        }
+    }
     const auto t_submitted = std::chrono::steady_clock::now();
     report.submit_ms = std::chrono::duration<double, std::milli>(t_submitted - t_start).count();
     if (ok && params.measure_gpu) {

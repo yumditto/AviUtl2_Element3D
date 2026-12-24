@@ -34,11 +34,13 @@ Vec2 ray_pixel_offset(int pass, int passes);
 void ray_frame(Vec3 n, Vec3& t, Vec3& b);
 // 拡散: 法線のまわりに、余弦に比例して散らばる向き。確率の密度は cos ÷ π
 Vec3 sample_cosine(Vec3 n, Vec2 u);
-// 粗い鏡 (GGX): 視点から見えている小さな面の法線を 1 つ選ぶ (Dupuy・Benyoub 2023)。v は表面から視点へ、alpha = 粗さ²
+// 粗い鏡 (GGX): 視点から見えている小さな面の法線を 1 つ選ぶ (Dupuy・Benyoub 2023)。v は表面から視点へ、alpha = 粗さ²。
+// kMirrorAlpha より小さければ、ぴったり鏡 (いつも n)
+inline constexpr float kMirrorAlpha = 1e-4f;
 Vec3 sample_ggx_normal(Vec3 n, Vec3 v, float alpha, Vec2 u);
 // その法線ではね返した向きの確率の密度 (立体角あたり)
 float ggx_reflection_density(float n_dot_v, float n_dot_h, float alpha);
-// 粗さ → alpha (ggx_distribution と同じ下限)
+// 粗さ → alpha
 float ray_alpha(float roughness);
 
 // ---- ガラスの境目 ----

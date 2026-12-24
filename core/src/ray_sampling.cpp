@@ -85,6 +85,7 @@ Vec3 sample_cosine(Vec3 n, Vec2 u) {
 }
 
 Vec3 sample_ggx_normal(Vec3 n, Vec3 v, float alpha, Vec2 u) {
+    if (alpha < kMirrorAlpha) return n;
     Vec3 t, b;
     ray_frame(n, t, b);
     const Vec3 l = normalize(Vec3{dot(v, t) * alpha, dot(v, b) * alpha, std::max(dot(v, n), 1e-4f)});
@@ -96,12 +97,12 @@ Vec3 sample_ggx_normal(Vec3 n, Vec3 v, float alpha, Vec2 u) {
 }
 
 float ggx_reflection_density(float n_dot_v, float n_dot_h, float alpha) {
-    const float a2 = alpha * alpha;
-    const float d = n_dot_h * n_dot_h * (a2 - 1.0f) + 1.0f;
+    const float a = std::max(alpha, kMirrorAlpha), a2 = a * a;
+    const float h2 = n_dot_h * n_dot_h, d = (1.0f - h2) + h2 * a2;
     return a2 / (kPi * d * d) / (2.0f * (n_dot_v + std::sqrt(a2 + (1.0f - a2) * n_dot_v * n_dot_v)));
 }
 
-float ray_alpha(float roughness) { return std::max(roughness * roughness, 0.002f); }
+float ray_alpha(float roughness) { return roughness * roughness; }
 
 float fresnel_dielectric(float cos_i, float eta, float& cos_t) {
     const float k = 1.0f - eta * eta * (1.0f - cos_i * cos_i);

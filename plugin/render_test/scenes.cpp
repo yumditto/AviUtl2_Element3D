@@ -3049,6 +3049,178 @@ TestScene height_relief() {
                 frame_of(s, 0.0, &look));
 }
 
+// レイトレーシング (M2-34) のシーンは、同じ絵を 16 回だけ描いて平均する (粒が残る。WARP の時間を抑えるため)。
+// くじは画素と回の番号だけで決まるので、描くたびに同じ粒になる。計算機による最後の 1 桁の違いで粒の位置が変わることがあるので、
+// 許容差は広くする
+TestScene ray_traced(TestScene t) {
+    t.quality.ray_passes = 16;
+    t.tolerance = {24, 0.01, 1.0};
+    return t;
+}
+
+Material& front_material(Scene& s, const Object& o) {
+    const auto m = std::find_if(s.materials.begin(), s.materials.end(), [&](const Material& v) { return v.id == o.materials.front; });
+    if (m == s.materials.end()) throw std::runtime_error("見た目のテスト: 質感が無い: " + o.materials.front);
+    return *m;
+}
+
+// 69. レイトレーシング: 磨いた床に立てた文字 (グラデーション・縁取り 2 本)・厚いクリスタルの球・鏡の球・光る球。
+// 床と 2 つの球に文字の横や裏まで映り、クリスタルは後ろの物を上下逆に曲げて見せ、光る球が床と文字の側面を橙色に照らす
+TestScene ray_reflections() {
+    Scene s = make_default_stage(base_settings());
+    add_dialog_text(s);
+    TextLook look = text_look("3D");
+    look.text.size = 380.0f;
+    look.border_count = 2;
+    look.borders[0].width = 14.0f;
+    look.borders[0].material = MaterialPreset::BlackPlastic;
+    look.borders[1].width = 10.0f;
+    look.borders[1].bevel = 3.0f;
+    look.borders[1].material = MaterialPreset::RedMetal;
+    look.gradient.enabled = true;
+    look.gradient.count = 2;
+    look.gradient.stops[0] = {{1.0f, 0.95f, 0.5f}, 0.1f};
+    look.gradient.stops[1] = {{1.0f, 0.35f, 0.08f}, 0.95f};
+    look.gradient.blend = text3d::GradientBlend::Multiply;
+    look.transform.position = {-120.0f, -10.0f, 60.0f};
+    look.transform.rotation = {0.0f, 24.0f, 0.0f};
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 175.0f, 300.0f}, MaterialPreset::BlackPlastic);
+    floor.shape.size = {4000.0f, 3000.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    front_material(s, floor).base_color = {0.16f, 0.16f, 0.18f};
+    front_material(s, floor).roughness = 0.08f;
+    Object& crystal = shape(s, BasicShapeKind::Sphere, {270.0f, 75.0f, -180.0f}, MaterialPreset::Crystal);
+    crystal.shape.size = {200.0f, 200.0f, 200.0f};
+    front_material(s, crystal).thickness = 200.0f;
+    front_material(s, crystal).roughness = 0.0f;
+    Object& mirror = shape(s, BasicShapeKind::Sphere, {430.0f, 45.0f, 160.0f}, MaterialPreset::Chrome);
+    mirror.shape.size = {260.0f, 260.0f, 260.0f};
+    front_material(s, mirror).roughness = 0.0f;
+    Object& glow = shape(s, BasicShapeKind::Sphere, {-430.0f, 115.0f, -160.0f}, MaterialPreset::Emissive);
+    glow.shape.size = {110.0f, 110.0f, 110.0f};
+    front_material(s, glow).emission = {1.0f, 0.45f, 0.12f};
+    front_material(s, glow).emission_strength = 6.0f;
+    set_camera(s, {60.0f, -150.0f, -1150.0f}, {0.0f, 20.0f, 0.0f});
+    return ray_traced(make("ray_reflections", "レイトレーシング: 磨いた床に映る文字・後ろを曲げて見せるクリスタルの球・文字と床が映る鏡の球・床を照らす光る球",
+                           frame_of(s, 0.0, &look)));
+}
+
+// 70. レイトレーシングの、光線の先で見える質感: 後ろの大きな鏡に、手前の物の裏側が映る。
+// モデル (メッシュごとの質感)・木目 (画像。鏡の中では平均の色) のねじった箱・フェード中の文字 (前面グラデーション)・半透明の箱・
+// トゥーンの球・くり抜いた箱。映った形・色・透け方が、手前の物と合っている
+TestScene ray_mirror(const std::string& assets_dir) {
+    Scene s = make_default_stage(base_settings());
+    Object& mirror = shape(s, BasicShapeKind::Plane, {0.0f, 0.0f, 420.0f}, MaterialPreset::Chrome);
+    mirror.shape.size = {2000.0f, 1000.0f, 0.0f};
+    mirror.transform.rotation = {0.0f, -14.0f, 0.0f};
+    front_material(s, mirror).roughness = 0.0f;
+    front_material(s, mirror).base_color = {0.75f, 0.78f, 0.8f};
+    Object& robot = model(s, assets_dir, "robot.obj", {-440.0f, 60.0f, 0.0f});
+    robot.model.size = 420.0f;
+    robot.transform.rotation = {-8.0f, 30.0f, 0.0f};
+    const std::string robot_id = robot.id;
+    const auto assign = [&](std::vector<std::string> meshes, MaterialPreset preset) {
+        const std::string id = add_material(s, "割り当て", preset);
+        if (assign_mesh_material(s, object(s, robot_id), meshes, id).empty()) throw std::runtime_error("見た目のテスト: 割り当てられない");
+    };
+    assign({"Arm.L", "Arm.R"}, MaterialPreset::Gold);
+    assign({"Head"}, MaterialPreset::Emissive);
+    assign({"Leg.L", "Leg.R"}, MaterialPreset::RedMetal);
+    Object& wood = shape(s, BasicShapeKind::Box, {-150.0f, 160.0f, 0.0f}, MaterialPreset::Plastic);
+    wood.shape.size = {90.0f, 260.0f, 90.0f};
+    front_material(s, wood).base_color = {2.0f, 2.0f, 2.0f};
+    front_material(s, wood).texture(TextureKind::BaseColor).file.path = "builtin:wood_color";
+    Deformer twist = make_deformer(DeformType::Twist);
+    twist.id = next_deformer_id(wood.deforms);
+    twist.axis = DeformAxis::Y;
+    twist.amount = 120.0f;
+    wood.deforms.push_back(twist);
+    Object& film = shape(s, BasicShapeKind::Box, {60.0f, 190.0f, 0.0f}, MaterialPreset::Plastic);
+    film.shape.size = {130.0f, 130.0f, 130.0f};
+    film.transform.rotation = {0.0f, 25.0f, 0.0f};
+    front_material(s, film).base_color = {0.1f, 0.5f, 0.9f};
+    front_material(s, film).alpha_mode = AlphaMode::Blend;
+    front_material(s, film).opacity = 0.5f;
+    Object& toon = shape(s, BasicShapeKind::Sphere, {240.0f, 190.0f, 0.0f}, MaterialPreset::Plastic);
+    toon.shape.size = {140.0f, 140.0f, 140.0f};
+    front_material(s, toon).base_color = {0.85f, 0.08f, 0.35f};
+    front_material(s, toon).shader = ShaderType::Toon;
+    const std::string cut = add_boolean_group(s);
+    object(s, cut).transform.position = {430.0f, 180.0f, 0.0f};
+    object(s, cut).transform.rotation = {0.0f, 30.0f, 0.0f};
+    Object& body = shape(s, BasicShapeKind::Box, {0.0f, 0.0f, 0.0f}, MaterialPreset::GreenMetal);
+    body.shape.size = {150.0f, 150.0f, 150.0f};
+    body.parent = cut;
+    Object& hole = shape(s, BasicShapeKind::Cylinder, {0.0f, 0.0f, 0.0f}, MaterialPreset::Gold);
+    hole.shape.size = {90.0f, 400.0f, 90.0f};
+    hole.transform.rotation = {90.0f, 0.0f, 0.0f};
+    hole.parent = cut;
+    hole.boolean_op = BooleanOp::Subtract;
+    add_dialog_text(s);
+    TextAnimator type = make_text_animator(TextAnimKind::Typewriter, "textanim1");
+    type.start = 0.0f;
+    type.type_speed = 6.0f;
+    type.type_fade = 0.4f;
+    s.text_animators.push_back(type);
+    TextLook look = text_look("RAY");
+    look.text.size = 230.0f;
+    look.text.letter_spacing = 20.0f;
+    look.border_count = 1;
+    look.borders[0].width = 12.0f;
+    look.borders[0].material = MaterialPreset::ColorMetal;
+    look.borders[0].color = {0.05f, 0.15f, 0.7f};
+    look.gradient.enabled = true;
+    look.gradient.count = 2;
+    look.gradient.stops[0] = {{1.0f, 0.9f, 0.2f}, 0.1f};
+    look.gradient.stops[1] = {{0.95f, 0.1f, 0.4f}, 0.9f};
+    look.gradient.blend = text3d::GradientBlend::Replace;
+    look.transform.position = {180.0f, -120.0f, 60.0f};
+    look.transform.rotation = {0.0f, 26.0f, 0.0f};
+    light(s, LightType::Directional, {-300.0f, -600.0f, -500.0f}, {0.0f, 0.0f, 0.0f});
+    set_camera(s, {-180.0f, -430.0f, -980.0f}, {0.0f, 20.0f, 60.0f});
+    return ray_traced(make("ray_mirror",
+                           "レイトレーシング: 鏡に映る裏側。モデルのメッシュごとの質感・木目のねじった箱・半透明の箱・トゥーンの球・くり抜いた箱・フェード中の文字",
+                           frame_of(s, 0.45, &look)));
+}
+
+// 71. レイトレーシングと背景・被写界深度・影だけの床: 環境 (屋外) を背景に敷き、レンズの位置をずらしながら光線を追う。
+// 手前の銅の箱と奥の光がぼけ、ガラスの箱が背景を曲げて見せ、影だけの床には影の濃さだけが落ちる (床に色や映り込みが付かない)
+TestScene ray_dof() {
+    Scene s = make_default_stage(base_settings());
+    s.environment.preset = text3d::EnvPreset::Sky;
+    s.environment.background.show = true;
+    s.environment.background.brightness = 0.6f;
+    shape(s, BasicShapeKind::Torus, {0.0f, 20.0f, 0.0f}, MaterialPreset::Gold).shape.size = {260.0f, 260.0f, 80.0f};
+    Object& box = shape(s, BasicShapeKind::Box, {-250.0f, 80.0f, -420.0f}, MaterialPreset::Copper);
+    box.shape.size = {140.0f, 140.0f, 140.0f};
+    box.transform.rotation = {0.0f, 20.0f, 0.0f};
+    Object& glass = shape(s, BasicShapeKind::Box, {290.0f, 40.0f, 0.0f}, MaterialPreset::Glass);
+    glass.shape.size = {190.0f, 220.0f, 190.0f};
+    glass.shape.roundness = 16.0f;
+    glass.transform.rotation = {0.0f, 30.0f, 0.0f};
+    front_material(s, glass).thickness = 190.0f;
+    front_material(s, glass).base_color = {0.75f, 0.95f, 0.85f};
+    for (int i = 0; i < 5; ++i) {
+        const float t = static_cast<float>(i);
+        Object& o = shape(s, BasicShapeKind::Sphere, {-900.0f + 420.0f * t, i % 2 == 0 ? -330.0f : -230.0f, 1300.0f}, MaterialPreset::Emissive);
+        o.shape.size = {36.0f, 36.0f, 36.0f};
+        front_material(s, o).emission = i % 2 == 0 ? Vec3{1.0f, 0.6f, 0.25f} : Vec3{0.4f, 0.7f, 1.0f};
+        front_material(s, o).emission_strength = 12.0f;
+    }
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 155.0f, 0.0f}, MaterialPreset::WhitePlastic);
+    floor.shape.size = {1600.0f, 1400.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    floor.shadow.only = true;
+    light(s, LightType::Directional, {-300.0f, -700.0f, -300.0f}, {0.0f, 0.0f, 0.0f}).light.shadow_diffusion = 60.0f;
+    CameraProps& cam = render_camera(s);
+    cam.dof = true;
+    cam.f_stop = 1.4f;
+    cam.blur_max = 60.0f;
+    set_camera(s, {0.0f, -160.0f, -1000.0f}, {0.0f, 20.0f, 0.0f});
+    return ray_traced(make("ray_dof", "レイトレーシング + 被写界深度: 手前の箱と奥の光のぼけ・背景を曲げるガラスの箱・影だけの床 (柔らかい影の濃さだけ)",
+                           frame_of(s, 0.0, nullptr)));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -3121,6 +3293,9 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(shader_dof_high(assets_dir));
     v.push_back(deform_noise());
     v.push_back(height_relief());
+    v.push_back(ray_reflections());
+    v.push_back(ray_mirror(assets_dir));
+    v.push_back(ray_dof());
     return v;
 }
 

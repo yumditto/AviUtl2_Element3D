@@ -4215,19 +4215,20 @@ void draw_settings_inspector() {
             const auto passes_of = [](int i) { return i == 0 ? 0 : text3d::kRayPassCounts[static_cast<std::size_t>(i - 1)]; };
             int at = 0;
             while (at < static_cast<int>(kPasses.size()) && passes_of(at) < q.ray_passes) ++at;
-            ui::prop_row("レイトレーシング",
+            ui::prop_row("レイトレース",
                          "光線を追って描きます (試作)。物どうしの映り込み、ガラスの屈折、光の回り込みが本物に近くなります。\n"
-                         "回数が多いほど粒が消え、その分だけ重くなります");
+                         "回数が多いほど粒が減り、その分だけ重くなります");
             const ui::Edit r = ui::combo("##ray_passes", &at, kRayNames, static_cast<int>(std::size(kRayNames)));
             if (r.changed) {
                 q.ray_passes = passes_of(at);
                 if (at > 0) text3d::win::warm_up_ray_shaders();  // 初めて描くときに待たないように
             }
             track(r);
+            if (q.ray_passes > 0) ui::note("エディタの視点には出ません。出力か、ダイアログの「品質」を「常に本番」にすると出ます");
         }
-        // レイトレーシングは縁・影・ぼけも光線で描くので、下の設定は使わない
+        // レイトレースは縁・影・ぼけも光線で描くので、下の設定は使わない
         const bool raster = !rays || q.ray_passes <= 0;
-        const char* const kRasterOnly = "レイトレーシングが「なし」のときに使います";
+        const char* const kRasterOnly = "レイトレースが「なし」のときに使います";
         ui::begin_disabled(!raster);
         int idx = 0;
         for (int i = 0; i < 4; ++i) {

@@ -584,7 +584,7 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
             log_once(inst, L"[scene3d] 質感の画像を読めません (その画像なしで描きます): " + report.texture_error_text(scene), true);
         }
         if (!report.render.ray_error.empty()) {
-            log_once(inst, L"[scene3d] レイトレーシングで描けません (今までの描き方で描きます): " + report.render.ray_error, true);
+            log_once(inst, L"[scene3d] レイトレースで描けません (今までの描き方で描きます): " + report.render.ray_error, true);
         }
         if (!ok) {
             log_once(inst, L"[scene3d] 描画に失敗: " + report.render.error, true);
@@ -597,7 +597,7 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
             if (report.render.dof_views > 0) line += format(L" 被写界深度=%d回", report.render.dof_views);
             if (report.render.ray_passes > 0) {
                 const auto& rays = report.render.ray_scene;
-                line += format(L" レイトレーシング=%d回 (最初の1回 %.1fms、%d枚に分割、%zu三角形 %.1fMB", report.render.ray_passes,
+                line += format(L" レイトレース=%d回 (最初の1回 %.1fms、%d枚に分割、%zu三角形 %.1fMB", report.render.ray_passes,
                                report.render.ray_pass_ms, report.render.ray_tiles, rays.triangles, static_cast<double>(rays.bytes) / 1048576.0);
                 if (rays.built > 0) line += format(L"、木%d個 %.1fms", rays.built, rays.build_ms);
                 line += L")";

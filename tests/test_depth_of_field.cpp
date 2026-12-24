@@ -501,6 +501,19 @@ TEST_CASE("被写界深度・高品質: レンズの区切りは、合わせる�
     CHECK(dof_lens_views({}, 1).size() == 7u);
 }
 
+TEST_CASE("被写界深度・レイトレーシング: 頼んだ回数の 85% 以上を使う、一番細かい分け方") {
+    CHECK(dof_ray_lens_count(1) == 7);
+    CHECK(dof_ray_lens_count(16) == 7);
+    CHECK(dof_ray_lens_count(64) == 61);
+    CHECK(dof_ray_lens_count(256) == 127);
+    for (int passes = 14; passes <= 1024; ++passes) {
+        const int lens = dof_ray_lens_count(passes);
+        CHECK(dof_lens_views({}, lens).size() == static_cast<std::size_t>(lens));  // 分け方として正しい数
+        CHECK(lens * (passes / lens) <= passes);
+        if (passes >= 49) CHECK(lens * (passes / lens) >= 0.85 * passes);
+    }
+}
+
 TEST_CASE("被写界深度・高品質: 平均した光は、1 枚からぼかしたときと同じ形と明るさになる") {
     // 奥の壁と同じ奥行きの小さな光。区切りごとに、光をレンズの位置だけずらした絵を作ってぼかす
     DofParams p;

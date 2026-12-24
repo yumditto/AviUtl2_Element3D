@@ -359,6 +359,15 @@ std::vector<DofLensSlab> dof_lens_slabs(float focus_z, const DofParams& p) {
     return out;
 }
 
+int dof_ray_lens_count(int passes) {
+    int best = 7;
+    for (int m = 1;; ++m) {
+        const int n = 1 + 3 * m * (m + 1);
+        if (n > passes) return best;
+        if (n * (passes / n) * 100 >= passes * 85) best = n;
+    }
+}
+
 std::vector<DofLensView> dof_lens_views(const DofShape& shape, int count) {
     int layers = 1;
     while (1 + 3 * (layers + 1) * (layers + 2) <= count) ++layers;
