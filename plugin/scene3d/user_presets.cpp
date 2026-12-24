@@ -13,10 +13,8 @@ namespace {
 
 constexpr std::size_t kMaxPresetFiles = 1000;  // 間違えて大量のファイルを置いたとき用
 
-std::wstring path_of(const std::string& file) {
-    const std::wstring folder = UserPresets::folder();
-    return folder.empty() ? std::wstring() : folder + L"\\" + from_utf8(file);
-}
+// 前の版の置き場所 (M1-8)
+std::wstring old_folder() { return user_folder(L"material_presets"); }
 
 bool has_json_extension(const std::wstring& name) {
     constexpr std::wstring_view ext = L".json";
@@ -26,21 +24,53 @@ bool has_json_extension(const std::wstring& name) {
 
 bool file_exists(const std::string& path) { return stat_file(path).has_value(); }
 
+// scene3d.aux2 の場所
+std::wstring plugin_file() {
+    HMODULE module = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(&plugin_file), &module)) {
+        return {};
+    }
+    std::wstring path(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD n = GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));
+        if (n == 0) return {};
+        if (n < path.size()) {
+            path.resize(n);
+            return path;
+        }
+        path.resize(path.size() * 2);
+    }
+}
+
 }  // namespace
 
-std::wstring UserPresets::folder() { return user_folder(L"material_presets"); }
+void init_preset_root(const std::wstring& app_data) { set_preset_root(preset_root_from(to_utf8(app_data), to_utf8(plugin_file()))); }
+
+std::wstring preset_folder(PresetKind kind) {
+    if (preset_root().empty()) return {};
+    const std::wstring root = from_utf8(preset_root());
+    CreateDirectoryW(root.c_str(), nullptr);  // もうあるときの失敗は構わない
+    const std::wstring folder = root + L"\\" + from_utf8(preset_kind_folder(kind));
+    CreateDirectoryW(folder.c_str(), nullptr);
+    return folder;
+}
+
+std::string preset_directory(const UserPreset& preset) {
+    return lstrcmpiW(file_name_of(from_utf8(preset.file)).c_str(), from_utf8(kPresetFileName).c_str()) == 0
+               ? parent_directory(preset.file)
+               : std::string();
+}
 
 const std::vector<UserPreset>& UserPresets::list() {
     if (!loaded_) reload();
     return presets_;
 }
 
-void UserPresets::reload() {
-    loaded_ = true;
-    presets_.clear();
-    const std::wstring dir = folder();
-    if (dir.empty()) return;
-    for (const std::wstring& path : list_files(dir, 0, kMaxPresetFiles)) {
+// 1 つ 1 ファイルのプリセット (M1-8 の形)
+void UserPresets::read_single_files(const std::wstring& folder) {
+    if (folder.empty()) return;
+    for (const std::wstring& path : list_files(folder, 0, kMaxPresetFiles)) {
         const std::wstring name = file_name_of(path);
         if (!has_json_extension(name)) continue;
         std::string text;
@@ -50,8 +80,25 @@ void UserPresets::reload() {
             log_warn(L"[scene3d] 質感のプリセットを読めません: " + path);
             continue;
         }
-        presets_.push_back({to_utf8(name), std::move(*m)});
+        presets_.push_back({to_utf8(path), std::move(*m)});
     }
+}
+
+void UserPresets::reload() {
+    loaded_ = true;
+    presets_.clear();
+    const std::wstring folder = preset_folder(PresetKind::Material);
+    std::vector<std::string> unreadable;
+    for (StoredPreset& p : list_stored_presets(to_utf8(folder), PresetKind::Material, unreadable)) {
+        if (p.scene.materials.empty()) continue;
+        Material m = std::move(p.scene.materials.front());
+        m.id.clear();
+        m.name = std::move(p.name);
+        presets_.push_back({std::move(p.path), std::move(m)});
+    }
+    for (const std::string& u : unreadable) log_warn(L"[scene3d] プリセットを読めません: " + from_utf8(u));
+    read_single_files(folder);  // 前の版のファイルをもらって入れたとき
+    read_single_files(old_folder());
     std::sort(presets_.begin(), presets_.end(), [](const UserPreset& a, const UserPreset& b) {
         return a.material.name != b.material.name ? a.material.name < b.material.name : a.file < b.file;
     });
@@ -64,49 +111,65 @@ const UserPreset* UserPresets::find(const std::string& file) {
     return nullptr;
 }
 
-// skip: 名前の重なりを見ないファイル (名前を変えるときの自分)
-std::string UserPresets::write(Material material, const std::string& project_file, const std::string& skip) {
-    reload();  // ほかの AviUtl2 で足した分も重なりを避ける
+// ほかのプリセットと重ならない名前。skip: 重なりを見ないもの (名前を変えるときの自分)
+std::string UserPresets::unique_name(const std::string& wanted, const std::string& skip) const {
     std::vector<std::string> taken;
     for (const UserPreset& p : presets_) {
         if (p.file != skip) taken.push_back(p.material.name);
     }
-    if (folder().empty()) return {};
-    material.name = unique_preset_name(material.name, taken, [&](const std::string& file) {
-        const bool own = !skip.empty() && normalize_path_key(path_of(file)) == normalize_path_key(path_of(skip));
-        return !own && file_exists(to_utf8(path_of(file)));
+    const std::string folder = parent_directory(skip);
+    return unique_preset_name(wanted, taken, [&](const std::string& file) {
+        // 1 つ 1 ファイルのものは、ファイルの名前も重ならないように
+        if (skip.empty()) return false;
+        const std::string path = folder + "\\" + file;
+        return file_exists(path) && normalize_path_key(from_utf8(path)) != normalize_path_key(from_utf8(skip));
     });
-    const std::string file = preset_file_name(material.name);
-    if (!write_file_atomic(path_of(file), write_user_preset(std::move(material), project_file, file_exists))) return {};
-    return file;
 }
 
-std::string UserPresets::save(Material material, const std::string& project_file) {
-    const std::string file = write(std::move(material), project_file, {});
+PresetSaveResult UserPresets::save(Material material, const std::string& project_file) {
+    reload();  // ほかの AviUtl2 で足した分も重なりを避ける
+    const std::string name = unique_name(material.name, {});
+    material.id = "m1";
+    material.name = name;
+    Scene scene;
+    scene.materials.push_back(std::move(material));
+    PresetSaveResult r = save_stored_preset(to_utf8(preset_folder(PresetKind::Material)), PresetKind::Material, name,
+                                            std::move(scene), project_file);
     reload();
-    return file;
+    return r;
 }
 
 std::string UserPresets::rename(const std::string& file, const std::string& name) {
+    reload();
     const UserPreset* p = find(file);
     if (!p) return {};
+    if (!preset_directory(*p).empty()) {
+        const bool ok = rename_stored_preset(file, PresetKind::Material, unique_name(name, file));
+        reload();
+        return ok ? file : std::string();
+    }
+    // 1 つ 1 ファイルのものは、ファイルの名前も合わせる
     Material m = p->material;
-    m.name = name;
-    const std::string renamed = write(std::move(m), {}, file);
-    if (renamed.empty()) return {};
+    m.name = unique_name(name, file);
+    const std::wstring from = from_utf8(file);
+    const std::wstring to = directory_of(from) + L"\\" + from_utf8(preset_file_name(m.name));
+    if (!write_file_atomic(to, write_user_preset(std::move(m), {}, file_exists))) return {};
     // 新しい名前で書けてから前のファイルを消す
-    const std::wstring key = normalize_path_key(path_of(renamed));
-    if (key != normalize_path_key(path_of(file))) DeleteFileW(path_of(file).c_str());
+    const std::wstring key = normalize_path_key(to);
+    if (key != normalize_path_key(from)) DeleteFileW(from.c_str());
     reload();
     // 大文字小文字だけの違いなら同じファイルで、前の名前のまま残ることがある。実際の名前を返す
     for (const UserPreset& q : presets_) {
-        if (normalize_path_key(path_of(q.file)) == key) return q.file;
+        if (normalize_path_key(from_utf8(q.file)) == key) return q.file;
     }
     return {};
 }
 
 bool UserPresets::remove(const std::string& file) {
-    const bool ok = find(file) && recycle_file(path_of(file));
+    const UserPreset* p = find(file);
+    if (!p) return false;
+    const std::string directory = preset_directory(*p);
+    const bool ok = recycle_file(from_utf8(directory.empty() ? file : directory));
     reload();
     return ok;
 }

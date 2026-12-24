@@ -382,7 +382,7 @@ struct Material {
   - 走査線を流すには、テクスチャ「不透明度」のずらし (縦) にキーを打つ。
   - 物の中の面どうしの前後は並べ替えない (8 章の 8)。奥の面が透けて見えることがある。
 - 見た目のテスト `materials_hologram` (34 番)。
-- **自作のプリセット** (3 本目): core の `scene3d/user_preset.*` (中身・名前の決まり) と `plugin/scene3d/user_presets.*` (ファイルの読み書き)。
+- **自作のプリセット** (3 本目。**M2-31 からは画像ごと `Plugin\scene3d\Material` に保存する。[m2-presets.md](m2-presets.md)**。ここに書いた形のファイルも読み続ける): core の `scene3d/user_preset.*` (中身・名前の決まり) と `plugin/scene3d/user_presets.*` (ファイルの読み書き)。
   - 置き場所は `%APPDATA%\scene3d\material_presets`。1 つ 1 ファイルで、中身は質感を 1 つだけ持つシーンデータの JSON (質感のコピーと同じ形)。
     ファイルを渡せばほかの PC でも使える (画像は含まないので別に渡す)。
   - **保存するもの**: 今の時間の値 (見えているとおり) と画像の設定。キーは持たない (時間はシーンごとに違うため。仮定)。
@@ -783,5 +783,5 @@ struct Material {
 4. **項目の重なり**: Opacity と Alpha は同じ 1 つの値。Refraction は「屈折の強さ」(0 = 曲がらずまっすぐ透ける、1 = IOR どおり)。Specular は KHR_materials_specular の specular (非金属の F0 の倍率)。Thickness は KHR_materials_volume の厚み (色の吸収の深さ。Base Color の色で吸収)。Normal Scale と Normal スロットの強さは同じ値。
 5. **Wood・Concrete の画像**: core で手続き的に作る (ライセンスの心配がなく、テストできる)。
 6. **項目名の言葉**: 日本語にする (12/20 決定)。6.2 の表の呼び方で進める。
-7. **ユーザープリセットの保存場所**: `%APPDATA%\scene3d\material_presets\*.json` (プラグインのフォルダは書き込めないことがある)。テクスチャのパスはプリセットでは絶対パス。
+7. **ユーザープリセットの保存場所** (M2-31 で `Plugin\scene3d` に変更。12/24 ゆむさん。[m2-presets.md](m2-presets.md)): `%APPDATA%\scene3d\material_presets\*.json` (プラグインのフォルダは書き込めないことがある)。テクスチャのパスはプリセットでは絶対パス。
 8. **オブジェクト単位の上書き**: 「単独にする」で代える。上書きの層は作らない。

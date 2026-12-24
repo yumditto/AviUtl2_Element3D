@@ -19,6 +19,7 @@
 #include "plugin_state.hpp"
 #include "scene_renderer.hpp"
 #include "text3d/parallel.hpp"
+#include "user_presets.hpp"
 
 namespace {
 
@@ -38,7 +39,13 @@ COMMON_PLUGIN_TABLE common_plugin_table = {
 
 EXTERN_C __declspec(dllexport) void InitializeLogger(LOG_HANDLE* logger) { scene3d::plugin::set_logger(logger); }
 
+// 本体のアプリケーションデータのフォルダ (プリセットの保存先に使う)。InitializePlugin より先に呼ばれる (SDK config2.h。古い本体では呼ばれない)
+EXTERN_C __declspec(dllexport) void InitializeConfig(CONFIG_HANDLE* config) {
+    scene3d::plugin::init_preset_root(config && config->app_data_path ? config->app_data_path : L"");
+}
+
 EXTERN_C __declspec(dllexport) bool InitializePlugin(DWORD version) {
+    if (scene3d::preset_root().empty()) scene3d::plugin::init_preset_root({});
     scene3d::plugin::state().dwrite = text3d::win::create_dwrite_factory();
     scene3d::plugin::log_info(scene3d::plugin::format(L"[scene3d] InitializePlugin host_version=%lu",
                                                       static_cast<unsigned long>(version)));

@@ -36,8 +36,14 @@ AssetPath make_asset_path(std::string_view absolute, std::string_view project_fi
 // file と同じフォルダから見た名前 name のファイル (モデルが使う画像など。M1-9)。name が絶対パスならそのまま
 AssetPath sibling_asset(const AssetPath& file, std::string_view name);
 
-// ファイルを探す順 (内蔵の画像 "builtin:..." ならそれだけ。text3d/builtin_image.hpp): プロジェクトからの相対 → path が絶対ならそれ → 予備の絶対パス (重なりは除く)
+// ファイルを探す順 (内蔵の画像 "builtin:..." ならそれだけ。text3d/builtin_image.hpp): プロジェクトからの相対 → path が絶対ならそれ → 予備の絶対パス
+// → プリセットの保存先の中のファイルなら、今の保存先の同じ場所 (重なりは除く)
 std::vector<std::string> asset_candidates(const AssetPath& asset, std::string_view project_file);
+
+// プリセットの保存先 (本体の Plugin\scene3d の絶対パス。M2-31。preset_library.hpp)。プリセットの画像を使うシーンを、保存先の場所が
+// 違うほかの PC で開いても、同じプリセットを入れてあれば見つかるようにする。起動のとき (ほかのスレッドを作る前) に 1 回だけ決める
+void set_preset_root(std::string root);
+const std::string& preset_root();
 
 // 画面に出す名前 (ファイル名だけ。内蔵の画像なら「木目 (内蔵)」、埋め込みの画像なら「a.glb (画像 1)」など)
 std::string asset_file_name(const AssetPath& asset);
