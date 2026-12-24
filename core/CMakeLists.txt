@@ -28,6 +28,7 @@ add_library(text3d_core STATIC
   src/ray_sampling.cpp
   src/crystal_light.cpp
   src/reflection.cpp
+  src/caustics.cpp
   src/refraction.cpp
   src/rich_text.cpp
   src/shine.cpp
@@ -74,6 +75,7 @@ add_library(scene3d_core STATIC
   src/scene3d/light.cpp
   src/scene3d/light_profile.cpp
   src/scene3d/shadow.cpp
+  src/scene3d/light_caustics.cpp
   src/scene3d/json.cpp
   src/scene3d/object_edit.cpp
   src/scene3d/material_edit.cpp

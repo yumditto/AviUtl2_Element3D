@@ -302,7 +302,7 @@ void csreflect(uint3 id : SV_DispatchThreadID) {
                     float spec_scale;
                     float3 rad = sample_light(lights[li], s.p, n, v, max(rough1, 0.05), ld, ls, spec_scale);
                     if (ray_peak(rad) <= 0.0) continue;
-                    if ((s.flags & RAY_RECEIVES_SHADOW) != 0u) rad *= lerp(1.0, shadow_visibility(lights[li], s.p, n, 0.0), saturate(lights[li].shadow_darkness));
+                    if ((s.flags & RAY_RECEIVES_SHADOW) != 0u) rad *= lerp(1.0, shadow_visibility(lights[li], s.p, n, 0.0) + caustic_light(li, s.p, n), saturate(lights[li].shadow_darkness));
                     c += rad * (albedo * saturate(dot(n, ld)) + ggx_highlight(n, v, ls, f0, max(rough1, 0.05)) * spec_scale);
                 }
                 got += lit * c;

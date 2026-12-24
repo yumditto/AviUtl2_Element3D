@@ -335,6 +335,7 @@ int run() {
 
         Image first, second;
         bool ok = true;
+        int caustics = 0;  // 集光模様を作ったライトの数
         for (int pass_no = 0; pass_no < 2 && ok; ++pass_no) {
             const auto t0 = std::chrono::steady_clock::now();
             for (const scene3d::Object& o : t.scene.objects) {
@@ -407,6 +408,13 @@ int run() {
                     break;
                 }
                 if (pass_no == 0) r.note += format("クリスタル %d 個 ", report.render.crystals);
+                // 集光模様 (M2-37)。同じシーンの 2 回目は、光の絵を描き直さない
+                if (!report.render.caustic_error.empty() || (pass_no == 1 && report.render.caustics_drawn > 0)) {
+                    r.note += "集光模様を描けないか、使い回せません: " + narrow(report.render.caustic_error) + " ";
+                    ok = false;
+                    break;
+                }
+                caustics = report.render.caustics;
             }
             // 映り込み (M2-39)。環境だけの描き方に戻ったら失敗
             if (t.quality.reflection != scene3d::ReflectionQuality::Off) {
@@ -477,6 +485,26 @@ int run() {
                                                        : "環境の解像度あり %.0f ms / 1024 %.0f ms ",
                           best[0], best[1]);
             r.note += buf;
+        }
+
+        // 集光模様の重さ (M2-37): 光の絵を描き直すとき (光る所の大きさを少しずつ変える) と、使い回すときの時間 (3 回の一番速いもの)
+        if (caustics > 0) {
+            scene3d::Scene moved = t.scene;
+            double best[2] = {1e9, 1e9};
+            for (int k = 0; k < 6; ++k) {
+                for (scene3d::Object& o : moved.objects) {
+                    if (k < 3 && o.type == scene3d::ObjectType::Light) o.light.shadow_diffusion += 0.01f;
+                }
+                in.scene = &moved;
+                Image scratch;
+                std::string error;
+                scene3d::plugin::SceneRenderReport report;
+                const auto t0 = std::chrono::steady_clock::now();
+                if (!renderer.render(target.Get(), in, report) || !read_back(device.Get(), target.Get(), scratch, error)) break;
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                best[k / 3] = std::min(best[k / 3], ms);
+            }
+            r.note += format("集光模様 ライト %d (描き直し %.0f ms / 使い回し %.0f ms) ", caustics, best[0], best[1]);
         }
 
         std::wstring werror;

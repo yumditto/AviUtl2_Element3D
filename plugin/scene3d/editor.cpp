@@ -4387,6 +4387,7 @@ void property_label_parts(const Scene& s, const std::string& target, std::string
         {"light.color", "色"}, {"light.intensity", "強さ"}, {"light.cone", "コーン角"}, {"light.feather", "フェザー"},
         {"light.target", "注視点"}, {"light.width", "幅"}, {"light.height", "高さ"}, {"light.radius", "半径"}, {"light.falloff_distance", "減衰の距離"},
         {"light.shadow_darkness", "影の暗さ"}, {"light.shadow_diffusion", "影の拡散"},
+        {"light.caustics", "集光模様"},
         {"scale", "拡大率"}, {"base_color", "色"}, {"emission", "発光"}, {"metallic", "金属感"},
         {"roughness", "粗さ"}, {"exposure", "露出"}, {"bloom.intensity", "ブルームの強さ"},
         {"bloom.threshold", "ブルームのしきい値"}, {"bloom.scatter", "ブルームの広がり"},
@@ -5245,6 +5246,13 @@ void draw_light_shadow_section(Object& o) {
                                          : "光る所の半径。大きいほど物から離れた影がぼける (物に近い所はくっきり)";
     num_key("影の拡散", diffusion_help, &l.shadow_diffusion, {0.5f, 0.0f, 10000.0f, "%.1f", "px"},
             new_light_shadow_diffusion(l.type), id + ".light.shadow_diffusion");
+    const RenderSettings& render = g.eval.render;
+    const bool crystal = render.preview.crystal != CrystalQuality::Light || render.final.crystal != CrystalQuality::Light;
+    ui::begin_disabled(!crystal);
+    num_key("集光模様", unless(crystal, "設定の品質の「クリスタル」が標準か高品質のときに使えます",
+                               "クリスタルを通った光の強さ。集まった所の明るい模様と、影に付く色。0% でふつうの影"),
+            &l.caustics, {1.0f, 0.0f, 1000.0f, "%.0f", "%"}, kDef.caustics, id + ".light.caustics");
+    ui::end_disabled();
     ui::end_disabled();
     if (l.type == LightType::Point) ui::note("ポイントライトの影は 6 方向を調べるので、ほかのライトより重くなります");
 }

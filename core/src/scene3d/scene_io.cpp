@@ -580,6 +580,7 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
             sr.read("cast", l.casts_shadows);
             sr.read("darkness", l.shadow_darkness);
             sr.read("diffusion", l.shadow_diffusion);
+            sr.read("caustics", l.caustics);
         }
     }
     if (const json::Value* sv = r.get("shadow")) {
@@ -1631,6 +1632,7 @@ json::Value scene_to_json(const Scene& s) {
                 sv.set("cast", l.casts_shadows);
                 sv.set("darkness", l.shadow_darkness);
                 sv.set("diffusion", l.shadow_diffusion);
+                if (l.caustics != 100.0f) sv.set("caustics", l.caustics);  // 初めの値なら書かない (前の版と同じ文字のまま)
                 lv.set("shadow", std::move(sv));
             }
             v.set("light", std::move(lv));

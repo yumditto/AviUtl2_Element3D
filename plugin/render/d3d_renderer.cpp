@@ -248,8 +248,16 @@ constexpr UINT kReflectCb = 7;          // b7 (映り込み。計算シェーダ
 constexpr UINT kReflectSrvFirst = 22;   // t22〜t25 (reflect.hlsl の reflect_position・reflect_normals・reflect_seen・reflect_width)
 constexpr UINT kReflectSrvs = 4;
 static_assert(kCrystalSrvFirst + kCrystalSrvs == kReflectSrvFirst);
-constexpr UINT kLateSrvs = kCrystalSrvs + kReflectSrvs;  // t19〜t25 (描く前の値を取っておく所)
-constexpr UINT kComputeSrvs = kReflectSrvFirst + kReflectSrvs;
+constexpr UINT kPhotonsCb = 7;          // CS・VS の b7 (caustics.hlsl。M2-37)
+constexpr UINT kCausticsCb = 8;         // b8 (クリスタルを通ったライトの光。M2-37)
+constexpr UINT kCausticSrvFirst = 26;   // t26 = その絵、t27 = ガラスでない面の奥行き
+constexpr UINT kCausticSrvs = 2;
+constexpr UINT kSplatSrv = 24;          // VS の t24 (落ちた点の並び)
+static_assert(kReflectSrvFirst + kReflectSrvs == kCausticSrvFirst);
+constexpr UINT kLateSrvs = kCrystalSrvs + kReflectSrvs + kCausticSrvs;  // t19〜t27 (描く前の値を取っておく所)
+constexpr UINT kComputeSrvs = kCausticSrvFirst + kCausticSrvs;
+// 1 度に GPU へ渡す束の数と、落ちた点を入れておける数 (束 1 つの枝ごとに 1 点。入りきらない弱い光は捨てる)
+constexpr UINT kPhotonBatch = 1u << 16, kPhotonGroup = 64u, kSplatRoom = kPhotonBatch * 4u;
 // レイトレーシング: GPU に 1 度に渡す仕事の長さの目安 (Windows は 2 秒を超えた仕事を止める)、分ける数 (縦横それぞれ) の上限、
 // フレームの最初の 1 回の下限 (前のフレームが軽くても、急に重いシーンになることがある)、先に積んでおく仕事の長さ
 constexpr double kRayTileMs = 40.0;
@@ -332,6 +340,48 @@ struct ReflectConstants {
     std::uint32_t pad;
 };
 static_assert(sizeof(ReflectConstants) == 80);
+
+// caustics.hlsl の cbuffer Photons (b7。M2-37)
+struct PhotonConstants {
+    float origin[3];
+    std::uint32_t ortho;
+    float dir[3];
+    std::uint32_t light;
+    float right[3];
+    std::uint32_t rays;
+    float up[3];
+    float least;
+    float view_proj[16];
+    float lo[2];
+    float cell[2];
+    std::uint32_t grid[2];
+    std::uint32_t first;
+    std::uint32_t count;
+    float size;
+    std::uint32_t slice;
+    std::uint32_t room;
+    float radius;
+    float near_z;
+    float far_z;
+    float texel;
+    std::uint32_t floors;
+};
+static_assert(sizeof(PhotonConstants) == 192);
+constexpr UINT kSplatStride = 48;  // caustics.hlsl の PhotonSplat
+
+// scene.hlsl の cbuffer Caustics (b8。M2-37)
+constexpr std::size_t kMaxCaustics = 8;  // core の scene3d::kMaxShadowLights
+struct CausticsConstants {
+    struct View {
+        float mat[16];
+        float texel;
+        float strength;
+        std::uint32_t ortho;
+        std::uint32_t pad;
+    } views[kMaxCaustics];
+    std::uint32_t of[kMaxSceneLights];  // ライトの番号 → views の番号 + 1 (0 なら無し)
+};
+static_assert(sizeof(CausticsConstants) == 80 * kMaxCaustics + 4 * kMaxSceneLights);
 
 struct SceneConstants {
     float world_view_proj[16];
@@ -543,7 +593,7 @@ std::wstring to_wide(const char* s, size_t n) {
     return w;
 }
 
-// 埋め込んだシェーダの #include "texture_maps.hlsl"・"deform.hlsl"・"raytrace.hlsl"
+// 埋め込んだシェーダの #include "texture_maps.hlsl"・"deform.hlsl"・"raytrace.hlsl" など
 class ShaderInclude final : public ID3DInclude {
 public:
     HRESULT STDMETHODCALLTYPE Open(D3D_INCLUDE_TYPE, LPCSTR name, LPCVOID, LPCVOID* data, UINT* bytes) override {
@@ -553,6 +603,7 @@ public:
                                   : file == "raytrace.hlsl"   ? &shaders::k_raytrace
                                   : file == "crystal.hlsl"    ? &shaders::k_crystal
                                   : file == "reflect.hlsl"    ? &shaders::k_reflect
+                                  : file == "caustics.hlsl"   ? &shaders::k_caustics
                                                               : nullptr;
         if (!text) return E_FAIL;
         *data = text->data();
@@ -737,10 +788,10 @@ std::shared_future<std::shared_ptr<const RayBlobs>> ray_blobs_future() {
     return g_ray_blobs;
 }
 
-// クリスタルの中を通る光 (M2-35) のシェーダ
+// クリスタルの中を通る光 (M2-35) と、通ったライトの光 (M2-37) のシェーダ
 struct CrystalBlobs {
-    ComPtr<ID3DBlob> ps;
-    std::wstring error;
+    ComPtr<ID3DBlob> ps, photon_cs, splat_vs, splat_ps;
+    std::wstring error, caustic_error;
 };
 std::shared_future<std::shared_ptr<const CrystalBlobs>> g_crystal_blobs;
 
@@ -749,8 +800,17 @@ std::shared_future<std::shared_ptr<const CrystalBlobs>> crystal_blobs_future() {
     if (!g_crystal_blobs.valid()) {
         g_crystal_blobs = std::async(std::launch::async, [] {
                               static constexpr D3D_SHADER_MACRO defines[] = {{"CRYSTAL", "1"}, {nullptr, nullptr}};
+                              static constexpr D3D_SHADER_MACRO splat[] = {{"CAUSTICS", "1"}, {nullptr, nullptr}};
+                              static constexpr D3D_SHADER_MACRO photons[] = {{"CAUSTICS", "1"}, {"PHOTONS", "1"}, {nullptr, nullptr}};
                               auto b = std::make_shared<CrystalBlobs>();
+                              std::future<void> caustics = std::async(std::launch::async, [&] {
+                                  if (compile(shaders::k_scene, "csphotons", "cs_5_0", b->photon_cs, b->caustic_error, photons) &&
+                                      compile(shaders::k_scene, "vssplat", "vs_5_0", b->splat_vs, b->caustic_error, splat)) {
+                                      compile(shaders::k_scene, "pssplat", "ps_5_0", b->splat_ps, b->caustic_error, splat);
+                                  }
+                              });
                               compile(shaders::k_scene, "pscrystal", "ps_5_0", b->ps, b->error, defines);
+                              caustics.get();
                               return std::shared_ptr<const CrystalBlobs>(std::move(b));
                           }).share();
     }
@@ -837,15 +897,17 @@ struct StateSnapshot {
     ComPtr<ID3D11ShaderResourceView> profile_srv;  // t13
     ComPtr<ID3D11Buffer> rays_cb;                  // b6・t14〜t18 (レイトレーシング。M2-34)
     ComPtr<ID3D11ShaderResourceView> ray_srvs[kRaySrvs];
-    // 計算シェーダ (M2-36・M2-39): b0・b1・b5〜b7、t0〜t25、s0〜s2、u0〜u4
-    static constexpr UINT kComputeCbs[] = {0, 1, kLensCb, kRaysCb, kRayRoundCb};
+    // 計算シェーダ (M2-36・M2-37・M2-39): b0・b1・b5〜b8、t0〜t27、s0〜s2、u0〜u4
+    static constexpr UINT kComputeCbs[] = {0, 1, kLensCb, kRaysCb, kRayRoundCb, kCausticsCb};
     ComPtr<ID3D11ComputeShader> cs;
     ComPtr<ID3D11Buffer> cs_cbs[std::size(kComputeCbs)];
     ComPtr<ID3D11ShaderResourceView> cs_srvs[kComputeSrvs];
     ComPtr<ID3D11SamplerState> cs_samplers[3];
     ComPtr<ID3D11UnorderedAccessView> cs_uavs[kRayUavs];
-    ComPtr<ID3D11Buffer> crystal_cb;               // b7・t19〜t25 (クリスタルの中を通る光・映り込み。M2-35・M2-39)
+    ComPtr<ID3D11Buffer> crystal_cb;               // b7・t19〜t27 (クリスタルの中を通る光・映り込み・集光模様。M2-35・M2-39・M2-37)
     ComPtr<ID3D11ShaderResourceView> late_srvs[kLateSrvs];
+    ComPtr<ID3D11Buffer> caustics_cb, splat_cb;    // b8、頂点シェーダの b7・t24 (クリスタルを通ったライトの光。M2-37)
+    ComPtr<ID3D11ShaderResourceView> splat_srv;
     ComPtr<ID3D11RasterizerState> rs;
     UINT viewport_count = 0;
     D3D11_VIEWPORT viewport0{};
@@ -894,6 +956,9 @@ struct StateSnapshot {
         for (UINT i = 0; i < kRayUavs; ++i) ctx->CSGetUnorderedAccessViews(i, 1, &cs_uavs[i]);
         ctx->PSGetConstantBuffers(kCrystalCb, 1, &crystal_cb);
         for (UINT i = 0; i < kLateSrvs; ++i) ctx->PSGetShaderResources(kCrystalSrvFirst + i, 1, &late_srvs[i]);
+        ctx->PSGetConstantBuffers(kCausticsCb, 1, &caustics_cb);
+        ctx->VSGetConstantBuffers(kPhotonsCb, 1, &splat_cb);
+        ctx->VSGetShaderResources(kSplatSrv, 1, &splat_srv);
         ctx->RSGetState(&rs);
         viewport_count = 1;
         ctx->RSGetViewports(&viewport_count, &viewport0);
@@ -943,7 +1008,9 @@ struct StateSnapshot {
         add(std::equal(std::begin(cs_samplers), std::end(cs_samplers), std::begin(o.cs_samplers)), L"CS_Sampler");
         add(std::equal(std::begin(cs_uavs), std::end(cs_uavs), std::begin(o.cs_uavs)), L"CS_UAV");
         add(crystal_cb == o.crystal_cb, L"PS_CB7");
-        add(std::equal(std::begin(late_srvs), std::end(late_srvs), std::begin(o.late_srvs)), L"PS_SRV19-25");
+        add(std::equal(std::begin(late_srvs), std::end(late_srvs), std::begin(o.late_srvs)), L"PS_SRV19-27");
+        add(caustics_cb == o.caustics_cb, L"PS_CB8");
+        add(splat_cb == o.splat_cb && splat_srv == o.splat_srv, L"VS_CB7/SRV24");
         add(rs == o.rs, L"Rasterizer");
         add(viewport_count == o.viewport_count && viewport0.TopLeftX == o.viewport0.TopLeftX &&
                 viewport0.TopLeftY == o.viewport0.TopLeftY && viewport0.Width == o.viewport0.Width &&
@@ -1037,6 +1104,12 @@ public:
             ID3D11ShaderResourceView* srv = snap_.late_srvs[i].Get();
             ctx_->PSSetShaderResources(kCrystalSrvFirst + i, 1, &srv);
         }
+        ID3D11Buffer* caustics_cb = snap_.caustics_cb.Get();
+        ctx_->PSSetConstantBuffers(kCausticsCb, 1, &caustics_cb);
+        ID3D11Buffer* splat_cb = snap_.splat_cb.Get();
+        ctx_->VSSetConstantBuffers(kPhotonsCb, 1, &splat_cb);
+        ID3D11ShaderResourceView* splat_srv = snap_.splat_srv.Get();
+        ctx_->VSSetShaderResources(kSplatSrv, 1, &splat_srv);
         ctx_->RSSetState(snap_.rs.Get());
         ctx_->RSSetViewports(viewport_count_, viewports_);
         ctx_->RSSetScissorRects(scissor_count_, scissors_);
@@ -3064,6 +3137,7 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         ctx->End(q_begin_.Get());
     }
 
+    caustics_ready_ = caustics_tried_ = false;
     // 0. 頂点バッファと、質感ごとの描く範囲 (M1-2。影と色の両方で使う)
     std::vector<MeshBuffer*> buffers(items.size(), nullptr);
     std::vector<ItemPlan> plans(items.size());
@@ -3278,6 +3352,11 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
         ctx->PSSetSamplers(kMirrorSampler, 1, &mirror_smp);
         ID3D11ShaderResourceView* profiles = params.light_profiles.empty() ? nullptr : profile_srv_.Get();
         ctx->PSSetShaderResources(kProfileSrv, 1, &profiles);
+        ID3D11Buffer* caustics_cb = caustics_ready_ ? caustics_cb_.Get() : nullptr;  // 置かなければ 0 (集光模様なし)
+        ctx->PSSetConstantBuffers(kCausticsCb, 1, &caustics_cb);
+        ID3D11ShaderResourceView* caustics[kCausticSrvs] = {caustics_ready_ ? caustic_map_srv_.Get() : nullptr,
+                                                            caustics_ready_ ? caustic_depth_srv_.Get() : nullptr};
+        ctx->PSSetShaderResources(kCausticSrvFirst, kCausticSrvs, caustics);
         if (ray_) {
             ID3D11Buffer* rays_cb = rays_cb_.Get();
             ctx->PSSetConstantBuffers(kRaysCb, 1, &rays_cb);
@@ -3517,6 +3596,14 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
         bind_scene();
         scene_shader = scene_ps_.Get();
     };
+    if (crystals && !caustics_tried_ && shadows && !params.caustics.empty()) {
+        // クリスタルを通ったライトの光 (M2-37)
+        caustics_tried_ = true;
+        const std::span<const std::byte> all = std::as_bytes(std::span(text_base.get(), 1));
+        constexpr std::size_t from = offsetof(SceneConstants, grad_stops), to = offsetof(SceneConstants, deforms);
+        draw_caustics(ctx, items, buffers, plans, params, all.subspan(from, to - from), report);
+        back_to_scene();
+    }
     const auto trace = [&](std::size_t index, const MeshBuffer& mesh) {
         copy_with_depth();
         trace_crystal(ctx, index, items[index], params, report);
@@ -3798,6 +3885,7 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
         ID3D11ShaderResourceView* none[3] = {nullptr, nullptr, nullptr};  // 屈折用の写し・鏡の環境も
         ctx->PSSetShaderResources(1, 3, none);
         ctx->PSSetShaderResources(kProfileSrv, 1, none);
+        ctx->PSSetShaderResources(kCausticSrvFirst, kCausticSrvs, none);
     }
     if (ray_) {
         // 光を集めるシェーダは、文字の質感の効果も入った値を読む (物ごとに当てるかは RayInstance::flags)
@@ -4243,8 +4331,9 @@ bool Renderer::prepare_rays(ID3D11DeviceContext* ctx, const std::vector<DrawItem
             for (const PbrMaterial& m : *item.range_materials) put(m);
         }
     }
-    return ray_scene_.update(device_.Get(), ctx, objects, std::as_bytes(std::span(table)), sizeof(GpuMaterial), report.ray_scene,
-                             report.ray_error);
+    const std::span<const std::byte> bytes = std::as_bytes(std::span(table));
+    ray_materials_.assign(bytes.begin(), bytes.end());
+    return ray_scene_.update(device_.Get(), ctx, objects, bytes, sizeof(GpuMaterial), report.ray_scene, report.ray_error);
 }
 
 // 光線を詰め直しながら追うための入れ物。1 画素 16 バイトの絵 + 16 バイトの並び + 32 バイトの途中の光線
@@ -4451,6 +4540,7 @@ void Renderer::release_crystal() {
     crystal_light_ = BloomLevel{};
     crystal_depth_.Reset();
     crystal_depth_srv_.Reset();
+    release_caustics();
 }
 
 void Renderer::trace_crystal(ID3D11DeviceContext* ctx, std::size_t index, const DrawItem& item, const FrameParams& params, RenderReport& report) {
@@ -4683,6 +4773,11 @@ void Renderer::trace_reflection(ID3D11DeviceContext* ctx, const ScreenRect& rect
         ID3D11ShaderResourceView* late[2 + kReflectSrvs] = {msaa_ > 1 ? nullptr : crystal_depth_srv_.Get(), msaa_ > 1 ? crystal_depth_srv_.Get() : nullptr,
                                                              reflect_position_.srv.Get(), reflect_normals_.srv.Get(), nullptr, nullptr};
         ctx->CSSetShaderResources(kReflectSrvFirst - 2, 2 + kReflectSrvs, late);
+        ID3D11Buffer* caustics_cb = caustics_ready_ ? caustics_cb_.Get() : nullptr;  // 映った面にも集光模様 (M2-37)
+        ctx->CSSetConstantBuffers(kCausticsCb, 1, &caustics_cb);
+        ID3D11ShaderResourceView* caustics[kCausticSrvs] = {caustics_ready_ ? caustic_map_srv_.Get() : nullptr,
+                                                            caustics_ready_ ? caustic_depth_srv_.Get() : nullptr};
+        ctx->CSSetShaderResources(kCausticSrvFirst, kCausticSrvs, caustics);
         // 1 度に渡す仕事が長くなりすぎないように、横長の帯に分ける
         const auto run = [&](ID3D11ComputeShader* cs, UINT bands) {
             ctx->CSSetShader(cs, nullptr, 0);
@@ -4723,6 +4818,349 @@ void Renderer::trace_reflection(ID3D11DeviceContext* ctx, const ScreenRect& rect
     }
     ID3D11ShaderResourceView* seen[kReflectSrvs] = {reflect_position_.srv.Get(), reflect_normals_.srv.Get(), reflect_seen_.srv.Get(), nullptr};
     ctx->PSSetShaderResources(kReflectSrvFirst, kReflectSrvs, seen);
+}
+
+// ---- クリスタルを通ったライトの光 (M2-37。集光模様と色の付いた影。docs/m2-crystal.md) ----
+
+bool Renderer::ensure_caustics(int size, int count, std::wstring& error) {
+    HRESULT hr = S_OK;
+    if (!photon_cs_) {
+        const std::shared_ptr<const CrystalBlobs> b = crystal_blobs_future().get();  // ensure_crystal の後なので、もうできている
+        if (!b->caustic_error.empty()) {
+            error = b->caustic_error;
+            return false;
+        }
+        hr = device_->CreateVertexShader(b->splat_vs->GetBufferPointer(), b->splat_vs->GetBufferSize(), nullptr, &splat_vs_);
+        if (SUCCEEDED(hr)) hr = device_->CreatePixelShader(b->splat_ps->GetBufferPointer(), b->splat_ps->GetBufferSize(), nullptr, &splat_ps_);
+        D3D11_BUFFER_DESC bd{};
+        bd.Usage = D3D11_USAGE_DYNAMIC;
+        bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        bd.ByteWidth = sizeof(PhotonConstants);
+        if (SUCCEEDED(hr)) hr = device_->CreateBuffer(&bd, nullptr, &photons_cb_);
+        bd.ByteWidth = sizeof(CausticsConstants);
+        if (SUCCEEDED(hr)) hr = device_->CreateBuffer(&bd, nullptr, &caustics_cb_);
+        bd = {};
+        bd.ByteWidth = kSplatStride * kSplatRoom;
+        bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+        bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        bd.StructureByteStride = kSplatStride;
+        if (SUCCEEDED(hr)) hr = device_->CreateBuffer(&bd, nullptr, &splats_);
+        if (SUCCEEDED(hr)) hr = device_->CreateUnorderedAccessView(splats_.Get(), nullptr, &splats_uav_);
+        if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(splats_.Get(), nullptr, &splats_srv_);
+        bd = {};
+        bd.ByteWidth = 16;
+        bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+        bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS | D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS;
+        if (SUCCEEDED(hr)) hr = device_->CreateBuffer(&bd, nullptr, &splat_args_);
+        D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};
+        ud.Format = DXGI_FORMAT_R32_TYPELESS;
+        ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+        ud.Buffer.NumElements = 4;
+        ud.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+        if (SUCCEEDED(hr)) hr = device_->CreateUnorderedAccessView(splat_args_.Get(), &ud, &splat_args_uav_);
+        if (SUCCEEDED(hr)) hr = device_->CreateComputeShader(b->photon_cs->GetBufferPointer(), b->photon_cs->GetBufferSize(), nullptr, &photon_cs_);
+    }
+    if (SUCCEEDED(hr) && (caustic_size_ != size || static_cast<int>(caustic_rtv_.size()) < count)) {
+        caustic_key_.clear();
+        caustic_rtv_.clear();
+        caustic_dsv_.clear();
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = td.Height = static_cast<UINT>(size);
+        td.MipLevels = 1;
+        td.ArraySize = static_cast<UINT>(count);
+        td.SampleDesc.Count = 1;
+        td.Format = kColorFormat;
+        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        hr = device_->CreateTexture2D(&td, nullptr, &caustic_map_);
+        td.Format = DXGI_FORMAT_R32_TYPELESS;
+        td.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+        if (SUCCEEDED(hr)) hr = device_->CreateTexture2D(&td, nullptr, &caustic_depth_);
+        // 1 枚でも配列として読む (シェーダは Texture2DArray)
+        D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
+        sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+        sv.Texture2DArray.MipLevels = 1;
+        sv.Texture2DArray.ArraySize = static_cast<UINT>(count);
+        sv.Format = kColorFormat;
+        if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(caustic_map_.Get(), &sv, &caustic_map_srv_);
+        sv.Format = DXGI_FORMAT_R32_FLOAT;
+        if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(caustic_depth_.Get(), &sv, &caustic_depth_srv_);
+        for (int i = 0; SUCCEEDED(hr) && i < count; ++i) {
+            D3D11_RENDER_TARGET_VIEW_DESC rd{};
+            rd.Format = kColorFormat;
+            rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
+            rd.Texture2DArray.FirstArraySlice = static_cast<UINT>(i);
+            rd.Texture2DArray.ArraySize = 1;
+            hr = device_->CreateRenderTargetView(caustic_map_.Get(), &rd, &caustic_rtv_.emplace_back());
+            D3D11_DEPTH_STENCIL_VIEW_DESC dd{};
+            dd.Format = kDepthFormat;
+            dd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DARRAY;
+            dd.Texture2DArray.FirstArraySlice = static_cast<UINT>(i);
+            dd.Texture2DArray.ArraySize = 1;
+            if (SUCCEEDED(hr)) hr = device_->CreateDepthStencilView(caustic_depth_.Get(), &dd, &caustic_dsv_.emplace_back());
+        }
+        caustic_size_ = size;
+    }
+    if (FAILED(hr)) {
+        error = hr_text(L"クリスタルを通った光の絵の準備に失敗", hr);
+        release_caustics();
+        return false;
+    }
+    return true;
+}
+
+void Renderer::release_caustics() {
+    photon_cs_.Reset();
+    splat_vs_.Reset();
+    splat_ps_.Reset();
+    photons_cb_.Reset();
+    caustics_cb_.Reset();
+    splats_.Reset();
+    splats_uav_.Reset();
+    splats_srv_.Reset();
+    splat_args_.Reset();
+    splat_args_uav_.Reset();
+    caustic_map_.Reset();
+    caustic_map_srv_.Reset();
+    caustic_depth_.Reset();
+    caustic_depth_srv_.Reset();
+    caustic_rtv_.clear();
+    caustic_dsv_.clear();
+    caustic_size_ = 0;
+    caustic_key_.clear();
+    caustics_ready_ = false;
+}
+
+// ライトから見た、ガラスでない面の奥行き (光を止める物と、影だけの物)
+void Renderer::draw_caustic_depth(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items, const std::vector<MeshBuffer*>& buffers,
+                                  const std::vector<ItemPlan>& plans, const FrameParams& params, std::size_t index) {
+    ID3D11RenderTargetView* no_rtv = nullptr;
+    ctx->OMSetRenderTargets(1, &no_rtv, caustic_dsv_[index].Get());
+    ctx->ClearDepthStencilView(caustic_dsv_[index].Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
+    ctx->OMSetDepthStencilState(ds_test_.Get(), 0);
+    ctx->RSSetState(rs_shadow_.Get());
+    ctx->IASetInputLayout(layout_.Get());
+    ctx->PSSetShader(nullptr, nullptr, 0);
+    ID3D11Buffer* cb = shadow_pass_cb_.Get();
+    ctx->VSSetConstantBuffers(0, 1, &cb);
+    ctx->PSSetConstantBuffers(0, 1, &cb);
+    const Mat4& view_proj = params.caustics[index].frame.view_proj;
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        const DrawItem& item = items[i];
+        const MeshBuffer* mb = buffers[i];
+        const ItemPlan& plan = plans[i];
+        if (!mb || (item.shadow_slices == 0 && !item.shadow_only)) continue;
+        ShadowPassConstants sc{};
+        copy_matrix(sc.slice_world_view_proj, view_proj * item.world);
+        put_deforms(item, sc.deforms, sc.deform_count, sc.deform_eps);
+        put_deform_space(item, sc.deform_space, sc.deform_in_group);
+        sc.proj_inv_planar = item.projection.inv_planar;
+        sc.proj_inv_box = item.projection.inv_box;
+        sc.proj_center[0] = item.projection.center.x;
+        sc.proj_center[1] = item.projection.center.y;
+        sc.proj_center[2] = item.projection.center.z;
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(ctx->Map(shadow_pass_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) continue;
+        std::memcpy(mapped.pData, &sc, sizeof(sc));
+        ctx->Unmap(shadow_pass_cb_.Get(), 0);
+        // 影の絵 (draw_shadow_maps) と同じ描き方で、ガラスの範囲だけを除く
+        const auto set_mask = [&](const SegmentState& state) {
+            const bool mask = state.clip && bind_textures(ctx, state.textures, params);
+            ctx->VSSetShader(mask ? shadow_mask_vs_.Get() : shadow_vs_.Get(), nullptr, 0);
+            ctx->PSSetShader(mask ? shadow_mask_ps_.Get() : nullptr, nullptr, 0);
+        };
+        set_mask(SegmentState{});
+        if (!plan.refract && !plan.any_hidden && !plan.any_clip) {
+            draw_mesh(ctx, *mb, std::numeric_limits<UINT>::max());
+            continue;
+        }
+        bind_mesh(ctx, *mb);
+        for (const DrawSegment& seg : plan.segments) {
+            if (seg.state.refract) continue;
+            set_mask(seg.state);
+            draw_segment(ctx, *mb, seg);
+        }
+        const UINT total = mb->ib ? mb->index_count : mb->count;
+        if (plan.limit >= total) continue;
+        if (plan.letters_by_slot) {  // 半透明の文字
+            ctx->IASetIndexBuffer(mb->letters_ib.Get(), DXGI_FORMAT_R32_UINT, 0);
+            for (std::size_t k = 0; k < mb->letters_start.size(); ++k) {
+                for_letter_groups(*mb, plan, k, [&](UINT first, UINT n, const SegmentState& state) {
+                    if (state.refract) return;
+                    set_mask(state);
+                    ctx->DrawIndexed(n, first, 0);
+                });
+            }
+        } else if (!plan.refract) {
+            set_mask(SegmentState{});
+            ctx->Draw(total - plan.limit, plan.limit);
+        }
+    }
+    ctx->OMSetRenderTargets(1, &no_rtv, nullptr);
+}
+
+void Renderer::draw_caustics(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items, const std::vector<MeshBuffer*>& buffers,
+                             const std::vector<ItemPlan>& plans, const FrameParams& params, std::span<const std::byte> effects, RenderReport& report) {
+    const std::size_t count = std::min(params.caustics.size(), kMaxCaustics);
+    const CausticQuality q = caustic_quality(params.crystal, params.crystal_moving, static_cast<int>(count));
+    if (!ensure_caustics(q.map, static_cast<int>(count), report.caustic_error)) return;
+    const auto size = static_cast<float>(q.map);
+    std::vector<PhotonConstants> photons;
+    CausticsConstants views{};
+    const bool floors = std::any_of(items.begin(), items.end(), [](const DrawItem& it) { return it.shadow_only; });
+    for (std::size_t i = 0; i < count; ++i) {
+        const SceneCaustics& c = params.caustics[i];
+        const CausticFrame& f = c.frame;
+        const auto light = static_cast<std::size_t>(std::clamp(c.light, 0, kMaxSceneLights - 1));
+        if (light >= params.lights.size()) return;
+        const auto put3 = [](float (&out)[3], Vec3 v) {
+            out[0] = v.x;
+            out[1] = v.y;
+            out[2] = v.z;
+        };
+        PhotonConstants& p = photons.emplace_back();
+        put3(p.origin, f.origin);
+        put3(p.dir, f.dir);
+        put3(p.right, f.right);
+        put3(p.up, f.up);
+        p.ortho = f.ortho ? 1u : 0u;
+        p.light = static_cast<std::uint32_t>(light);
+        p.rays = static_cast<std::uint32_t>(q.rays);
+        p.least = q.least;
+        copy_matrix(p.view_proj, f.view_proj);
+        const CausticGrid grid = caustic_grid(f, q.photons);
+        p.grid[0] = static_cast<std::uint32_t>(grid.x);
+        p.grid[1] = static_cast<std::uint32_t>(grid.y);
+        p.lo[0] = f.lo.x;
+        p.lo[1] = f.lo.y;
+        p.cell[0] = (f.hi.x - f.lo.x) / static_cast<float>(std::max(grid.x, 1));
+        p.cell[1] = (f.hi.y - f.lo.y) / static_cast<float>(std::max(grid.y, 1));
+        p.size = size;
+        p.slice = static_cast<std::uint32_t>(i);
+        p.room = kSplatRoom;
+        p.radius = std::max(params.lights[light].source_radius, 0.0f);
+        p.near_z = f.near_z;
+        p.far_z = f.far_z;
+        p.texel = 2.0f * std::max(length(f.right), length(f.up)) / size;
+        p.floors = floors ? 1u : 0u;
+        CausticsConstants::View& v = views.views[i];
+        copy_matrix(v.mat, f.view_proj);
+        v.texel = p.texel;
+        v.strength = std::isfinite(c.strength) ? std::max(c.strength, 0.0f) : 1.0f;
+        v.ortho = p.ortho;
+        views.of[light] = static_cast<std::uint32_t>(i + 1);
+    }
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(ctx->Map(caustics_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return;
+    std::memcpy(mapped.pData, &views, sizeof(views));
+    ctx->Unmap(caustics_cb_.Get(), 0);
+
+    // 同じ場面なら、前の絵のまま使う (カメラだけ動く・環境や強さを調整しているとき)
+    std::vector<unsigned char> key;
+    const auto add_bytes = [&key](const void* data, std::size_t bytes) {
+        const auto* b = static_cast<const unsigned char*>(data);
+        key.insert(key.end(), b, b + bytes);
+    };
+    add_bytes(photons.data(), photons.size() * sizeof(PhotonConstants));
+    for (std::size_t i = 0; i < count; ++i) {
+        // 絵の値は届く光の割合なので、ライトの色・強さ・減衰・影の暗さは変わってもよい
+        SceneLight shape = params.lights[photons[i].light];
+        const int profile = shape.profile;
+        shape.radiance = {};
+        shape.falloff = shape.profile = shape.shadow_first = 0;
+        shape.radius = shape.falloff_distance = shape.shadow_darkness = 0.0f;
+        const GpuLight light = to_gpu(shape);
+        add_bytes(&light, sizeof(light));
+        if (profile >= 0 && profile < static_cast<int>(params.light_profiles.size())) {
+            add_bytes(&params.light_profiles[static_cast<std::size_t>(profile)].id, sizeof(std::uint64_t));
+        }
+    }
+    bool reusable = true;
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        const DrawItem& item = items[i];
+        if (!buffers[i]) continue;
+        // 画像で切り抜く範囲がある物は、画像で光の通り方が変わるので使い回さない
+        if (plans[i].any_clip) reusable = false;
+        const std::uint32_t flags = (item.shadow_slices != 0 ? 1u : 0u) | (item.shadow_only ? 2u : 0u) | (item.text_effects ? 4u : 0u);
+        ShadowPassConstants shape{};
+        copy_matrix(shape.slice_world_view_proj, item.world);
+        put_deforms(item, shape.deforms, shape.deform_count, shape.deform_eps);
+        put_deform_space(item, shape.deform_space, shape.deform_in_group);
+        add_bytes(&buffers[i]->serial, sizeof(buffers[i]->serial));
+        add_bytes(&flags, sizeof(flags));
+        add_bytes(&shape, sizeof(shape));
+    }
+    add_bytes(ray_materials_.data(), ray_materials_.size());
+    add_bytes(effects.data(), effects.size());
+    report.caustics = static_cast<int>(count);
+    caustics_ready_ = true;
+    if (reusable && key == caustic_key_) return;
+    caustic_key_ = reusable ? std::move(key) : std::vector<unsigned char>{};
+    report.caustics_drawn = static_cast<int>(count);
+
+    ID3D11ShaderResourceView* no_srvs[kCausticSrvs] = {};
+    ctx->PSSetShaderResources(kCausticSrvFirst, kCausticSrvs, no_srvs);  // 書き込む前に外す
+    const D3D11_VIEWPORT vp{0.0f, 0.0f, size, size, 0.0f, 1.0f};
+    ctx->RSSetViewports(1, &vp);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+    for (std::size_t i = 0; i < count; ++i) draw_caustic_depth(ctx, items, buffers, plans, params, i);
+
+    // 束を飛ばし、落ちた点を絵に足す
+    ctx->OMSetBlendState(blend_additive_.Get(), nullptr, 0xffffffff);
+    ctx->OMSetDepthStencilState(ds_off_.Get(), 0);
+    ctx->RSSetState(rs_post_.Get());
+    ctx->IASetInputLayout(nullptr);
+    ctx->VSSetShader(splat_vs_.Get(), nullptr, 0);
+    ctx->PSSetShader(splat_ps_.Get(), nullptr, 0);
+    ctx->CSSetShader(photon_cs_.Get(), nullptr, 0);
+    ID3D11Buffer* scene_cb = crystal_scene_cb_.Get();
+    ctx->CSSetConstantBuffers(0, 1, &scene_cb);
+    ID3D11Buffer* photons_cb = photons_cb_.Get();
+    ctx->CSSetConstantBuffers(kPhotonsCb, 1, &photons_cb);
+    ctx->VSSetConstantBuffers(kPhotonsCb, 1, &photons_cb);
+    ID3D11SamplerState* samplers[3] = {env_sampler_.Get(), nullptr, point_clamp_.Get()};
+    ctx->CSSetSamplers(0, 3, samplers);
+    ID3D11ShaderResourceView* profiles = params.light_profiles.empty() ? nullptr : profile_srv_.Get();
+    ctx->CSSetShaderResources(kProfileSrv, 1, &profiles);
+    ray_scene_.bind_compute(ctx);
+    ID3D11ShaderResourceView* depth = caustic_depth_srv_.Get();
+    ctx->CSSetShaderResources(kCausticSrvFirst + 1, 1, &depth);
+    for (std::size_t i = 0; i < count; ++i) {
+        PhotonConstants& p = photons[i];
+        const float none[4] = {};
+        ctx->ClearRenderTargetView(caustic_rtv_[i].Get(), none);
+        ID3D11RenderTargetView* rtv = caustic_rtv_[i].Get();
+        ctx->OMSetRenderTargets(1, &rtv, nullptr);
+        const UINT total = p.grid[0] * p.grid[1];
+        for (UINT first = 0; first < total; first += kPhotonBatch) {
+            p.first = first;
+            p.count = std::min(total - first, kPhotonBatch);
+            if (FAILED(ctx->Map(photons_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) break;
+            std::memcpy(mapped.pData, &p, sizeof(p));
+            ctx->Unmap(photons_cb_.Get(), 0);
+            const UINT args[4] = {0, 1, 0, 0};
+            ctx->UpdateSubresource(splat_args_.Get(), 0, nullptr, args, 0, 0);
+            ID3D11UnorderedAccessView* uavs[2] = {splats_uav_.Get(), splat_args_uav_.Get()};
+            const UINT keep[2] = {static_cast<UINT>(-1), static_cast<UINT>(-1)};
+            ctx->CSSetUnorderedAccessViews(0, 2, uavs, keep);
+            ctx->Dispatch((p.count + kPhotonGroup - 1) / kPhotonGroup, 1, 1);
+            uavs[0] = uavs[1] = nullptr;
+            ctx->CSSetUnorderedAccessViews(0, 2, uavs, keep);
+            ID3D11ShaderResourceView* points = splats_srv_.Get();
+            ctx->VSSetShaderResources(kSplatSrv, 1, &points);
+            ctx->DrawInstancedIndirect(splat_args_.Get(), 0);
+            points = nullptr;
+            ctx->VSSetShaderResources(kSplatSrv, 1, &points);
+            if (total > kPhotonBatch) ctx->Flush();  // 1 度に渡す仕事が長くなりすぎないように
+        }
+    }
+    ctx->CSSetShader(nullptr, nullptr, 0);
+    ID3D11ShaderResourceView* none[1 + kRaySrvs] = {};
+    ctx->CSSetShaderResources(kProfileSrv, 1 + kRaySrvs, none);
+    ctx->CSSetShaderResources(kCausticSrvFirst + 1, 1, none);
+    ID3D11RenderTargetView* no_rtv = nullptr;
+    ctx->OMSetRenderTargets(1, &no_rtv, nullptr);
 }
 
 void Renderer::wait_for_gpu(ID3D11DeviceContext* ctx, ID3D11Query* query) const {

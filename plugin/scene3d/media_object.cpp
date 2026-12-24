@@ -599,6 +599,9 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         if (!report.render.reflection_error.empty()) {
             log_once(inst, L"[scene3d] ほかの物の映り込みを描けません (環境だけを映します): " + report.render.reflection_error, true);
         }
+        if (!report.render.caustic_error.empty()) {
+            log_once(inst, L"[scene3d] クリスタルの集光模様を描けません (ふつうの影で描きます): " + report.render.caustic_error, true);
+        }
         if (!ok) {
             log_once(inst, L"[scene3d] 描画に失敗: " + report.render.error, true);
         } else if (log_item.value) {
@@ -625,6 +628,9 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
                 line += format(L" (%zu三角形 %.1fMB", rays.triangles, static_cast<double>(rays.bytes) / 1048576.0);
                 if (rays.built > 0) line += format(L"、木%d個 %.1fms", rays.built, rays.build_ms);
                 line += L")";
+            }
+            if (report.render.caustics > 0) {
+                line += format(L" 集光模様=ライト%d%ls", report.render.caustics, report.render.caustics_drawn > 0 ? L"" : L" (使い回し)");
             }
             if (built > 0) line += format(L" 形の作り直し=%d (%.1fms)", built, build_ms);
             if (report.meshes_converted > 0) line += format(L" 頂点=%d (%.1fms)", report.meshes_converted, report.convert_ms);
