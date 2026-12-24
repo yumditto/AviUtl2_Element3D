@@ -4499,12 +4499,13 @@ const std::vector<SelectChoice>& preset_choices() {
 }
 // 名前 (今は一覧に出さない昔のプリセットも)
 const char* preset_name(int value) { return preset_label(static_cast<text3d::MaterialPreset>(value)).data(); }
-// プリセットの鍵 (選択・ドラッグの中身・サムネイル): 内蔵 = 「p:<番号>」、自作 = 「u:<ファイルの名前>」 (M1-8)
+// プリセットの鍵 (選択・ドラッグの中身・サムネイル): 内蔵 = 「p:<番号>」、自作 = 「u:<ファイルの絶対パス>」 (M1-8)
 const std::string kBuiltinPresetKey = "p:";
 const std::string kUserPresetKey = "u:";
 const char* const kUserPresetMark = "自作";  // 一覧の名前の右の印
 const char* const kNoMaterial = "なし";      // 前面の枠に質感を割り当てていない (白 (非金属) で描く。M2-12)
-const char* const kPresetFolderHelp = "自作のプリセットのファイル (1 つ 1 ファイル) の場所。ほかの人のプリセットを入れたら「プリセット」の列を押すと出ます";
+const char* const kPresetFolderHelp =
+    "自作のプリセットの場所 (1 つ 1 フォルダ)。フォルダごと渡せば、ほかの人も画像ごと使えます。もらったものを入れたら「プリセット」の列を押すと出ます";
 
 std::string preset_key(int value) { return kBuiltinPresetKey + std::to_string(value); }
 std::string user_preset_key(const UserPreset& p) { return kUserPresetKey + p.file; }
@@ -6534,21 +6535,35 @@ void draw_material_inspector() {
 
 // ユーザーのプリセットの操作 (M1-8)。ファイルの操作なので、シーンの Undo には入らない
 const char* const kSavePresetHelp =
-    "選んだ質感の今の値と画像の場所を、自作のプリセットとして保存します (キーは含みません)。ほかのプロジェクトでも使えます";
-const char* const kDeletePresetHelp = "プリセットのファイルをごみ箱へ移します。このプリセットから作った質感は変わりません";
+    "選んだ質感の今の値と画像を、自作のプリセットとして保存します (キーは含みません)。元の画像を消しても、ほかのプロジェクトでも使えます";
+// 自作のプリセットを消せるか。画像ごと消えるので、このシーンが使っている間は消せない (M2-31)
+bool preset_deletable(const UserPreset& p) {
+    const std::string directory = preset_directory(p);
+    return directory.empty() || !scene_uses_directory(g.scene, directory, project_file());
+}
+const char* preset_delete_help(bool deletable) {
+    return deletable ? "プリセットを画像ごとごみ箱へ移します。ほかのプロジェクトでこのプリセットの画像を使っていると、見つからなくなります"
+                     : "このシーンの質感がプリセットの画像を使っているため、削除できません";
+}
 
+// 保存の知らせの後ろに付ける、一緒に写した・見つからなかったファイルの数
+std::wstring preset_files_note(const PresetSaveResult& r) {
+    std::wstring s;
+    if (r.files > 0) s += format(L" (ファイル %d 個)", r.files);
+    if (!r.missing.empty()) {
+        s += format(L"。見つからないファイル %d 個は含まれていません: ", static_cast<int>(r.missing.size())) + from_utf8(r.missing.front());
+    }
+    return s;
+}
 void save_user_preset_later(const std::string& material) {
     later([material] {
         const Material* m = find_material(g.eval, material);  // 今の時間の値 (見えているとおり)
         if (!m) return;
-        const std::string file = g.user_presets.save(*m, project_file());
-        const UserPreset* saved = file.empty() ? nullptr : g.user_presets.find(file);
-        if (!saved) {
-            g.status = L"プリセットを保存できません (ログを見てください)";
-            log_warn(L"[scene3d] 質感のプリセットを保存できません: " + UserPresets::folder());
-            return;
-        }
-        g.status = L"プリセット「" + from_utf8(saved->material.name) + L"」を保存しました";
+        const PresetSaveResult r = g.user_presets.save(*m, project_file());
+        const UserPreset* saved = r.path.empty() ? nullptr : g.user_presets.find(r.path);
+        g.status = saved ? L"プリセット「" + from_utf8(saved->material.name) + L"」を保存しました" + preset_files_note(r)
+                         : L"プリセットを保存できません: " + from_utf8(r.error);
+        if (!saved) log_warn(L"[scene3d] " + g.status);
     });
 }
 void rename_user_preset_later(const std::string& key, std::string name) {
@@ -6567,6 +6582,10 @@ void delete_user_preset_later(const std::string& key) {
     later([key] {
         const UserPreset* p = find_user_preset(key);
         if (!p) return;
+        if (!preset_deletable(*p)) {
+            g.status = from_utf8(preset_delete_help(false));
+            return;
+        }
         const std::wstring name = from_utf8(p->material.name);
         if (!g.user_presets.remove(p->file)) {
             g.status = L"プリセット「" + name + L"」を削除できません";
@@ -6576,9 +6595,11 @@ void delete_user_preset_later(const std::string& key) {
         g.status = L"プリセット「" + name + L"」をごみ箱へ移しました";
     });
 }
-void open_preset_folder_later() {
-    later([] {
-        const std::wstring folder = UserPresets::folder();
+// key のプリセットのフォルダ (空なら質感のプリセットを保存するフォルダ)
+void open_preset_folder_later(const std::string& key = {}) {
+    later([key] {
+        const UserPreset* p = find_user_preset(key);
+        const std::wstring folder = p ? directory_of(from_utf8(p->file)) : preset_folder(PresetKind::Material);
         if (folder.empty() || !open_folder(folder)) g.status = L"プリセットのフォルダを開けません";
     });
 }
@@ -6607,9 +6628,12 @@ void draw_preset_inspector() {
     draw_material_preview(*m);
     ui::note("プリセットの値は変えられません。視点の立体へドラッグするか「シーンに追加」で、このプリセットの新しい質感を作ります");
     if (ui::button("シーンに追加", "このプリセットの質感をシーンの質感の一覧に足して選びます")) add_preset_material_later(g.sel_preset);
-    if (user) {
+    if (const UserPreset* p = find_user_preset(g.sel_preset)) {
         ImGui::SameLine();
-        if (ui::button("削除", kDeletePresetHelp)) delete_user_preset_later(g.sel_preset);
+        const bool deletable = preset_deletable(*p);
+        ui::begin_disabled(!deletable);
+        if (ui::button("削除", preset_delete_help(deletable))) delete_user_preset_later(g.sel_preset);
+        ui::end_disabled();
     }
 }
 
@@ -6625,7 +6649,7 @@ const char* const kMaterialPanelHelp =
     "右クリック: 選択中のオブジェクトにまとめて割り当て\n"
     "右の設定の質感の行へドラッグ: その枠に割り当て\n"
     "プリセットを落とす: そのプリセットの新しい質感を作って割り当て\n"
-    "プリセットとして保存: プリセットの列に自作のプリセットとして足す (F2: 名前を変更 / Delete: 削除)\n"
+    "プリセットとして保存: 画像ごと、プリセットの列に自作のプリセットとして足す (F2: 名前を変更 / Delete: 削除)\n"
     "シーンの列でドラッグ: 並び替え\n"
     "Delete: 削除 / Ctrl+D: 複製 / Ctrl+C・Ctrl+V: コピー・ペースト";
 
@@ -6823,9 +6847,10 @@ void preset_cell(const std::string& key, const std::string& name, float size, co
         if (user) {
             ui::menu_separator();
             if (ui::command("名前を変更", "F2")) start_rename_preset(*user);
-            if (ui::command("プリセットのフォルダを開く", nullptr, kPresetFolderHelp)) open_preset_folder_later();
+            if (ui::command("プリセットのフォルダを開く", nullptr, kPresetFolderHelp)) open_preset_folder_later(key);
             ui::menu_separator();
-            if (ui::command("削除", "Delete", kDeletePresetHelp)) delete_user_preset_later(key);
+            const bool deletable = preset_deletable(*user);
+            if (ui::command("削除", "Delete", preset_delete_help(deletable), deletable)) delete_user_preset_later(key);
         }
         ui::end_menu();
     }

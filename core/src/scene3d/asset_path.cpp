@@ -1,6 +1,7 @@
 #include "scene3d/asset_path.hpp"
 
 #include <algorithm>
+#include <utility>
 
 #include "text3d/builtin_image.hpp"
 
@@ -145,6 +146,30 @@ AssetPath sibling_asset(const AssetPath& file, std::string_view name) {
     return a;
 }
 
+namespace {
+
+std::string& preset_root_value() {
+    static std::string root;
+    return root;
+}
+
+// "...\Plugin\scene3d\Material\木\files\a.png" → "Material\木\files\a.png" (プリセットの保存先の中でなければ空)
+std::string_view inside_preset_root(std::string_view path) {
+    constexpr std::string_view marker = "\\plugin\\scene3d\\";
+    if (path.size() <= marker.size()) return {};
+    for (std::size_t at = path.size() - marker.size(); at-- > 0;) {
+        std::size_t n = 0;
+        while (n < marker.size() && (is_sep(path[at + n]) ? '\\' : lower_ascii(path[at + n])) == marker[n]) ++n;
+        if (n == marker.size()) return path.substr(at + marker.size());
+    }
+    return {};
+}
+
+}  // namespace
+
+void set_preset_root(std::string root) { preset_root_value() = std::move(root); }
+const std::string& preset_root() { return preset_root_value(); }
+
 std::vector<std::string> asset_candidates(const AssetPath& asset, std::string_view project_file) {
     if (text3d::is_builtin_image_path(asset.path)) return {asset.path};  // 内蔵の画像 (ファイルではない)
     std::vector<std::string> out;
@@ -163,6 +188,11 @@ std::vector<std::string> asset_candidates(const AssetPath& asset, std::string_vi
         }
     }
     add(asset.absolute.empty() ? std::string() : normalize_path(asset.absolute));
+    if (!preset_root().empty()) {
+        std::string_view inside = inside_preset_root(asset.absolute);
+        if (inside.empty()) inside = inside_preset_root(asset.path);
+        if (!inside.empty()) add(normalize_path(preset_root() + "\\" + std::string(inside)));
+    }
     return out;
 }
 
