@@ -401,4 +401,35 @@ ModelFile parse_obj(std::string_view text, const std::string& path) {
     return file;
 }
 
+std::vector<std::string> detail::obj_file_names(const std::string& path) {
+    const std::optional<std::string> text = read_file(path);
+    if (!text) return {};
+    // parse_obj と同じ探し方 (mtllib が無くて usemtl があれば、OBJ と同じ名前の .mtl)
+    std::vector<std::string> out, missing;
+    bool has_mtllib = false, has_usemtl = false;
+    each_line_fast(skip_bom(*text), [&](std::string_view line) {
+        std::string_view s = trim(line);
+        if (s.empty() || (s.front() != 'm' && s.front() != 'u')) return;
+        const std::string_view key = next_word(s);
+        has_usemtl = has_usemtl || key == "usemtl";
+        if (key != "mtllib") return;
+        has_mtllib = true;
+        const std::string whole(trim(s));
+        std::vector<std::string> words;
+        for (std::string_view w = next_word(s); !w.empty(); w = next_word(s)) words.emplace_back(w);
+        if (!find_mtl(path, whole, words, out)) missing.push_back(whole);
+    });
+    if (has_usemtl && !has_mtllib) find_mtl(path, {}, {}, out);
+    std::vector<ModelMaterial> materials;
+    MaterialNames by_name;
+    for (const std::string& mtl : out) read_mtl(path, mtl, materials, by_name, nullptr);
+    for (const ModelMaterial& m : materials) {
+        for (const TextureSlot& t : m.textures) {
+            if (!t.file.empty()) out.push_back(t.file.path);
+        }
+    }
+    out.insert(out.end(), missing.begin(), missing.end());
+    return out;
+}
+
 }  // namespace scene3d

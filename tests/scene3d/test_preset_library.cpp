@@ -248,6 +248,8 @@ TEST_CASE("プリセット: フォルダにそのまま置いたファイル") {
     CHECK((asset_file_name({files[0], {}}) == "a.png"));
     CHECK((asset_file_name({files[1], {}}) == "b.hdr"));
     CHECK((asset_file_name({files[2], {}}) == "c.exr"));
+    CHECK(list_plain_files(utf8(t.dir / "Environment"), is_image_file_name, 0).size() == 2);
+    CHECK(list_plain_files(utf8(t.dir / "Environment"), is_image_file_name, 2).size() == 4);
     CHECK(list_plain_files("", is_image_file_name).empty());
     CHECK(list_plain_files(utf8(t.dir / "無い"), is_image_file_name).empty());
 }

@@ -66,16 +66,14 @@ bool decode_data_uri(std::string_view uri, std::vector<std::uint8_t>& out) {
     return true;
 }
 
-}  // namespace
-
-bool read_gltf_image(const std::string& path, int index, std::vector<std::uint8_t>& out, std::string& error) {
-    std::ifstream in(detail::fs_path(path), std::ios::binary);
-    if (!in) {
-        error = "モデルのファイルを開けません";
-        return false;
-    }
-    // JSON の範囲と、GLB なら中のデータ (BIN) の範囲
-    std::uint64_t json_at = 0, json_size = file_size(in), bin_at = 0, bin_size = 0;
+// 開いたファイルの JSON だけを読む (形のデータは読まない)
+struct GltfJson {
+    std::string text;  // data が指す (data より先に置く)
+    std::unique_ptr<cgltf_data, decltype(&cgltf_free)> data{nullptr, &cgltf_free};
+    std::uint64_t bin_at = 0, bin_size = 0;  // GLB なら中のデータ (BIN) の範囲
+};
+bool read_json(std::ifstream& in, GltfJson& out) {
+    std::uint64_t json_at = 0, json_size = file_size(in);
     std::string head;
     if (read_range(in, 0, 20, head) && u32(head.data()) == kGlbMagic) {
         json_at = 20;
@@ -83,19 +81,56 @@ bool read_gltf_image(const std::string& path, int index, std::vector<std::uint8_
         if (u32(head.data() + 16) != kGlbJson) json_size = 0;
         std::string chunk;
         if (read_range(in, json_at + json_size, 8, chunk) && u32(chunk.data() + 4) == kGlbBin) {
-            bin_at = json_at + json_size + 8;
-            bin_size = u32(chunk.data());
+            out.bin_at = json_at + json_size + 8;
+            out.bin_size = u32(chunk.data());
         }
     }
-    std::string json;
     cgltf_options options{};
     options.type = cgltf_file_type_gltf;
     cgltf_data* raw = nullptr;
-    if (!read_range(in, json_at, json_size, json) || cgltf_parse(&options, json.data(), json.size(), &raw) != cgltf_result_success) {
+    if (!read_range(in, json_at, json_size, out.text) ||
+        cgltf_parse(&options, out.text.data(), out.text.size(), &raw) != cgltf_result_success) {
+        return false;
+    }
+    out.data.reset(raw);
+    return true;
+}
+
+}  // namespace
+
+std::string detail::gltf_file_uri(const char* uri) {
+    if (!uri || std::strncmp(uri, "data:", 5) == 0) return {};
+    std::string name = uri;
+    name.resize(cgltf_decode_string(name.data()));  // JSON のエスケープ (日本語の名前をこの形で書くソフトがある)
+    name.resize(cgltf_decode_uri(name.data()));     // %20 など
+    return name;
+}
+
+std::vector<std::string> detail::gltf_file_names(const std::string& path) {
+    std::vector<std::string> out;
+    std::ifstream in(detail::fs_path(path), std::ios::binary);
+    GltfJson json;
+    if (!in || !read_json(in, json)) return out;
+    const auto add = [&](const char* uri) {
+        if (std::string name = gltf_file_uri(uri); !name.empty()) out.push_back(std::move(name));
+    };
+    for (cgltf_size i = 0; i < json.data->buffers_count; ++i) add(json.data->buffers[i].uri);
+    for (cgltf_size i = 0; i < json.data->images_count; ++i) add(json.data->images[i].uri);
+    return out;
+}
+
+bool read_gltf_image(const std::string& path, int index, std::vector<std::uint8_t>& out, std::string& error) {
+    std::ifstream in(detail::fs_path(path), std::ios::binary);
+    if (!in) {
+        error = "モデルのファイルを開けません";
+        return false;
+    }
+    GltfJson json;
+    if (!read_json(in, json)) {
         error = "モデルのファイルを読めません";
         return false;
     }
-    const std::unique_ptr<cgltf_data, decltype(&cgltf_free)> data(raw, &cgltf_free);
+    const cgltf_data* data = json.data.get();
     if (index < 0 || static_cast<cgltf_size>(index) >= data->images_count) {
         error = "モデルにこの番号の画像がありません (質感を読み直してください)";
         return false;
@@ -107,7 +142,8 @@ bool read_gltf_image(const std::string& path, int index, std::vector<std::uint8_
     } else if (const cgltf_buffer_view* view = image.buffer_view; view && view->buffer) {
         const char* uri = view->buffer->uri;
         if (!uri) {
-            ok = view->offset <= bin_size && view->size <= bin_size - view->offset && read_range(in, bin_at + view->offset, view->size, out);
+            ok = view->offset <= json.bin_size && view->size <= json.bin_size - view->offset &&
+                 read_range(in, json.bin_at + view->offset, view->size, out);
         } else if (std::strncmp(uri, "data:", 5) == 0) {
             std::vector<std::uint8_t> all;
             ok = decode_data_uri(uri, all) && view->offset <= all.size() && view->size <= all.size() - view->offset && view->size > 0;
@@ -116,9 +152,7 @@ bool read_gltf_image(const std::string& path, int index, std::vector<std::uint8_
                 out.assign(first, first + static_cast<std::ptrdiff_t>(view->size));
             }
         } else {
-            std::string name = uri;
-            name.resize(cgltf_decode_uri(name.data()));
-            std::ifstream bin(detail::fs_path(detail::join_path(path, name)), std::ios::binary);
+            std::ifstream bin(detail::fs_path(detail::join_path(path, detail::gltf_file_uri(uri))), std::ios::binary);
             ok = bin && read_range(bin, view->offset, view->size, out);
         }
     }

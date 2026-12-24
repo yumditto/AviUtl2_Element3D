@@ -89,9 +89,7 @@ struct MaterialReader {
             return nullptr;
         }
         TextureSlot slot;
-        if (image->uri && std::strncmp(image->uri, "data:", 5) != 0) {
-            std::string name = image->uri;
-            name.resize(cgltf_decode_uri(name.data()));  // %20 など
+        if (std::string name = detail::gltf_file_uri(image->uri); !name.empty()) {
             slot.file.path = std::move(name);
         } else if (image->uri || image->buffer_view) {
             slot.file.image = static_cast<int>(cgltf_image_index(data, image));
@@ -426,6 +424,10 @@ ModelFile parse_gltf(const void* bytes, std::size_t size, const std::string& pat
     if (r != cgltf_result_success) {
         file.error = result_message(r);
         return file;
+    }
+    for (cgltf_size i = 0; i < data->buffers_count; ++i) {
+        // cgltf は uri の %20 だけを直す (JSON のエスケープは直さないので、日本語の名前の .bin が見つからないことがある)
+        if (char* uri = data->buffers[i].uri; uri && std::strncmp(uri, "data:", 5) != 0) uri[cgltf_decode_string(uri)] = '\0';
     }
     r = cgltf_load_buffers(&options, data, path.c_str());
     if (r != cgltf_result_success) {
