@@ -830,11 +830,13 @@ float3 sample_light(Light l, float3 P, float3 N, float3 V, float rough, out floa
 }
 
 // ---- ライトの影 (core の scene3d::shadow_visibility と同じ) ----
-static const int SHADOW_HARD_TAPS = 16;    // core の kShadowHardTaps
-static const int SHADOW_SEARCH_TAPS = 12;  // core の kShadowSearchTaps
-static const int SHADOW_SOFT_TAPS = 32;    // core の kShadowSoftTaps
+// 遮る物を探す点・ぼかす点: 最小、最大、半径 1 画素あたりの数 (core の kShadowSearchTaps…・kShadowSoftTaps…)
+static const float3 SHADOW_SEARCH_TAPS = float3(16.0, 32.0, 0.25);
+static const float3 SHADOW_SOFT_TAPS = float3(24.0, 96.0, 2.0);
 static const float SHADOW_MIN_RADIUS_TEXELS = 1.5;
 static const float SHADOW_MAX_RADIUS = 0.25;
+static const float SHADOW_CONE = 0.5;        // core の kShadowCone
+static const float SHADOW_CONE_SLOPE = 1.1;  // core の kShadowConeSlope
 
 uint point_face(float3 d) {
     float3 a = abs(d);
@@ -854,6 +856,24 @@ float2 vogel(int i, int n, float rotation) {
 
 // 画素ごとに変える回転 (interleaved gradient noise。core の shadow_noise)
 float shadow_noise(float2 px) { return frac(52.9829189 * frac(dot(px, float2(0.06711056, 0.00583715)))); }
+
+// 5×5 画素の三角の重み (core の compare_tent)
+float shadow_tent(float2 uv, float slice, float ref) {
+    float2 p = uv * shadow_info.x;
+    float2 b = floor(p + 0.5);
+    float2 s = p + 0.5 - b;
+    b -= 0.5;
+    float2 w0 = 4.0 - 3.0 * s, w2 = 1.0 + 3.0 * s;
+    float3 wx = float3(w0.x, 7.0, w2.x), wy = float3(w0.y, 7.0, w2.y);
+    float2 o0 = (3.0 - 2.0 * s) / w0 - 2.0, o1 = (3.0 + s) / 7.0, o2 = s / w2 + 2.0;
+    float3 u = (b.x + float3(o0.x, o1.x, o2.x)) * shadow_info.y, v = (b.y + float3(o0.y, o1.y, o2.y)) * shadow_info.y;
+    float sum = 0.0;
+    [loop] for (uint k = 0u; k < 9u; ++k) {
+        uint i = k % 3u, j = k / 3u;
+        sum += wx[i] * wy[j] * shadow_map.SampleCmpLevelZero(shadow_cmp, float3(u[i], v[j], slice), ref);
+    }
+    return sum / 144.0;
+}
 
 // 点 P・法線 N (長さ 1) でライトの光が届く割合 (0 = 影、1 = 届く)。暗さはまだ掛けていない
 float shadow_visibility(Light l, float3 P, float3 N, float noise) {
@@ -882,18 +902,23 @@ float shadow_visibility(Light l, float3 P, float3 N, float noise) {
     if (depth > 1.0 || depth < 0.0 || any(uv < 0.0) || any(uv > 1.0)) return 1.0;
     float zr = ortho ? s.near_z + depth * (s.far_z - s.near_z) : w;
     float min_r = SHADOW_MIN_RADIUS_TEXELS * shadow_info.y;
-    float radius = min_r;
-    int taps = SHADOW_HARD_TAPS;
+    float pen = 0.0, cone = 0.0;
     if (l.source_radius > 0.0) {
-        // 1. 遮る物を探す
+        // 1. 遮る物を探す。点は中心ほど細かく置く
         float search = ortho ? l.source_radius * (zr - s.near_z) / s.scale
                              : l.source_radius * (zr - s.near_z) / (zr * s.near_z * s.scale);
         search = clamp(search, min_r, SHADOW_MAX_RADIUS);
+        // 横に d 離れた所で光を遮る物の、保存する値の上限 = 受ける所 − d × cone
+        float opening = clamp(l.source_radius / (ortho ? 1.0 : zr) * tan_t * SHADOW_CONE_SLOPE, SHADOW_CONE, 1.0);
+        cone = opening * s.scale / l.source_radius * (ortho ? 1.0 : s.far_z * s.near_z) / (s.far_z - s.near_z);
+        int search_taps = int(clamp(search * res * SHADOW_SEARCH_TAPS.z, SHADOW_SEARCH_TAPS.x, SHADOW_SEARCH_TAPS.y));
         float sum = 0.0;
         float count = 0.0;
-        [loop] for (int k = 0; k < SHADOW_SEARCH_TAPS; ++k) {
-            float4 d = shadow_map.GatherRed(shadow_point, float3(uv + vogel(k, SHADOW_SEARCH_TAPS, noise) * search, float(si)));
-            float4 hit = (float4)(d < depth);
+        [loop] for (int k = 0; k < search_taps; ++k) {
+            float t = (float(k) + 0.5) / float(search_taps);  // 中心からの距離 (0〜1)
+            float2 at = vogel(k, search_taps, noise) * sqrt(t) * search;
+            float4 d = shadow_map.GatherRed(shadow_point, float3(uv + at, float(si)));
+            float4 hit = (float4)(d < depth - cone * t * search);
             float4 lin = ortho ? s.near_z + d * (s.far_z - s.near_z)
                                : s.far_z * s.near_z / max(s.far_z - d * (s.far_z - s.near_z), 1e-6);
             sum += dot(hit, lin);
@@ -902,17 +927,15 @@ float shadow_visibility(Light l, float3 P, float3 N, float noise) {
         if (count == 0.0) return 1.0;
         float zb = sum / count;
         // 2. ぼけの幅 = 光る所の大きさ × (受ける所 − 遮る物) ÷ 遮る物
-        float pen = ortho ? (zr - zb) * l.source_radius / s.scale : l.source_radius * (zr - zb) / (max(zb, 1e-3) * zr * s.scale);
-        radius = clamp(pen, min_r, SHADOW_MAX_RADIUS);
-        taps = SHADOW_SOFT_TAPS;
+        pen = ortho ? (zr - zb) * l.source_radius / s.scale : l.source_radius * (zr - zb) / (max(zb, 1e-3) * zr * s.scale);
     }
-    // ぼかしが広いほど、傾いた面で自分の影にならないよう光の方へずらす
-    float radius_world = radius * (ortho ? s.scale : zr * s.scale);
-    float4 cr = mul(s.mat, float4(base + L * (radius_world * tan_t * 0.5), 1.0));
-    float ref = cr.z / (ortho ? 1.0 : cr.w);
+    if (pen <= min_r) return shadow_tent(uv, float(si), depth);
+    float radius = min(pen, SHADOW_MAX_RADIUS);
+    int taps = int(clamp(radius * res * SHADOW_SOFT_TAPS.z, SHADOW_SOFT_TAPS.x, SHADOW_SOFT_TAPS.y));
     float lit = 0.0;
-    [loop] for (int t = 0; t < taps; ++t) {
-        lit += shadow_map.SampleCmpLevelZero(shadow_cmp, float3(uv + vogel(t, taps, noise) * radius, float(si)), ref);
+    [loop] for (int i = 0; i < taps; ++i) {
+        float r = radius * sqrt((float(i) + 0.5) / float(taps));
+        lit += shadow_map.SampleCmpLevelZero(shadow_cmp, float3(uv + vogel(i, taps, noise) * radius, float(si)), depth - cone * r);
     }
     return lit / float(taps);
 }

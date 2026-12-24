@@ -1,5 +1,6 @@
 #include <doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -36,6 +37,13 @@ struct Setup {
     std::vector<ShadowDepthMap> maps;
 };
 
+ShadowItem item(const Bounds& b, bool casts = true, bool receives = true) {
+    ShadowItem it = make_shadow_item(b, text3d::Mat4{});
+    it.casts = casts;
+    it.receives = receives;
+    return it;
+}
+
 // 箱 1 つが床に影を落とす。箱の底は y = box_bottom、床は y = 100 (y 下向き。上 = -y)
 Setup make_setup(const ShadeLight& light, float box_bottom, float box_height = 100.0f, int resolution = 1024) {
     Setup s;
@@ -45,8 +53,7 @@ Setup make_setup(const ShadeLight& light, float box_bottom, float box_height = 1
     add_box(caster, lo, hi);
     std::vector<Vec3> all = caster;
     add_floor(all, 100.0f, 500.0f);
-    const Bounds receivers{{-500.0f, -200.0f, -500.0f}, {500.0f, 100.0f, 500.0f}};
-    s.plan = plan_shadows(s.rig, {Bounds{lo, hi}}, receivers, true, resolution);
+    s.plan = plan_shadows(s.rig, {item({lo, hi}), item({{-500.0f, 100.0f, -500.0f}, {500.0f, 100.0f, 500.0f}}, false)}, resolution);
     for (const ShadowSlice& sl : s.plan.slices) {
         ShadowDepthMap m;
         if (!sl.empty) render_shadow_depth(sl, caster, s.plan.resolution, m);
@@ -144,6 +151,135 @@ TEST_CASE("影: 拡散を上げると縁がぼけ、物から離れるほど広�
     CHECK(vis_avg(near_box, 60.0f) > 0.98f);
 }
 
+TEST_CASE("影: 広くぼかしても、画素ごとの回転で値がほとんど変わらない (粒が出ない)") {
+    // tan 0.4: 板から 100 離れた床で、ぼけの半径 40
+    const Setup s = make_setup(sun(0.4f), 0.0f, 2.0f);
+    for (const float x : {25.0f, 50.0f, 75.0f}) {
+        float lo = 1.0f, hi = 0.0f;
+        for (int i = 0; i < 32; ++i) {
+            const float v = vis_on_floor(s, x, 0.0f, (static_cast<float>(i) + 0.5f) / 32.0f);
+            lo = std::min(lo, v);
+            hi = std::max(hi, v);
+        }
+        CAPTURE(x);
+        CHECK(lo > 0.0f);
+        CHECK(hi < 1.0f);
+        CHECK(hi - lo < 0.05f);
+    }
+}
+
+TEST_CASE("影: 広くぼかしても、光が当たる傾いた面は自分の影で黒ずまない") {
+    // 60 度傾いた平らな板 1 枚 (ほかに遮る物は無い)。tan 0.4
+    const float c = 0.5f, k = std::sqrt(0.75f), h = 400.0f;
+    const auto at = [&](float x, float z) { return Vec3{x * c, 100.0f + x * k, z}; };
+    const std::vector<Vec3> plate{at(-h, -h), at(h, -h), at(h, h), at(-h, -h), at(h, h), at(-h, h)};
+    Setup s;
+    s.rig.lights.push_back(sun(0.4f));
+    // 箱として渡す (平らな物として渡すと、影の画像に入らない)
+    s.plan = plan_shadows(s.rig, {item({{-200.0f, -250.0f, -400.0f}, {200.0f, 450.0f, 400.0f}})}, 1024);
+    REQUIRE(s.plan.slices.size() == 1);
+    s.maps.resize(1);
+    render_shadow_depth(s.plan.slices[0], plate, s.plan.resolution, s.maps[0]);
+    for (const float x : {-150.0f, 0.0f, 150.0f}) {
+        for (int i = 0; i < 8; ++i) {
+            CAPTURE(x);
+            CHECK(shadow_visibility(s.plan, s.maps, s.rig.lights[0], 0, at(x, 0.0f), {k, -c, 0.0f},
+                                    (static_cast<float>(i) + 0.5f) / 8.0f) == doctest::Approx(1.0f));
+        }
+    }
+}
+
+TEST_CASE("影: 床の平面は、下に受ける物が無ければ影の画像に入れない (上の物の影が粗くならない)") {
+    LightRig rig;
+    rig.lights.push_back(sun());
+    rig.lights[0].forward = text3d::normalize({0.3f, 1.0f, 0.2f});
+    const ShadowItem box = item({{-50, 0, -50}, {50, 100, 50}});
+    const ShadowItem floor = item({{-2000, 100, -2000}, {2000, 100, 2000}});
+    REQUIRE(floor.flat);
+    CHECK_FALSE(box.flat);
+    CHECK(std::fabs(floor.normal.y) == doctest::Approx(1.0f));
+    const ShadowPlan p = plan_shadows(rig, {box, floor}, 2048);
+    REQUIRE(p.slices.size() == 1);
+    CHECK(p.slices[0].scale < 250.0f);
+    CHECK(p.item_slices[0] == 1u);
+    CHECK(p.item_slices[1] == 0u);
+    // 床の下に物があれば、その影が落ちる範囲だけを入れる
+    const ShadowPlan under = plan_shadows(rig, {box, floor, item({{200, 300, 0}, {260, 340, 40}})}, 2048);
+    CHECK(under.item_slices[1] == 1u);
+    CHECK(under.slices[0].scale < 600.0f);
+    // 下から照らせば、床が上の箱を隠す
+    rig.lights[0].forward = {0.0f, -1.0f, 0.0f};
+    CHECK(plan_shadows(rig, {box, floor}, 2048).item_slices[1] == 1u);
+    // 床だけなら影なし
+    CHECK(plan_shadows(rig, {floor}, 2048).slices.size() == 0);
+    // 場所のあるライトも同じ
+    for (const LightType type : {LightType::Point, LightType::Spot}) {
+        ShadeLight l;
+        l.type = type;
+        l.position = {-300.0f, -400.0f, -100.0f};
+        l.forward = text3d::normalize({0.6f, 1.0f, 0.2f});
+        l.cos_outer = 0.5f;
+        l.shadows = true;
+        rig.lights[0] = l;
+        const ShadowPlan q = plan_shadows(rig, {box, floor}, 2048);
+        CHECK(q.item_slices[0] != 0u);
+        CHECK(q.item_slices[1] == 0u);
+    }
+}
+
+TEST_CASE("影: ライトの斜めにある物も、近い面で切れない") {
+    // ポイントの面の角の方向 (軸ごとの差が同じ) にある箱。まっすぐの距離で近い面を決めると切れていた
+    ShadeLight l;
+    l.shadows = true;
+    l.position = {-300.0f, -300.0f, -300.0f};
+    LightRig rig;
+    const Bounds box{{-20, -20, -20}, {20, 20, 20}};
+    std::vector<Vec3> tris;
+    add_box(tris, box.min, box.max);
+    for (const LightType type : {LightType::Point, LightType::Spot}) {
+        l.type = type;
+        l.forward = {0.0f, 0.0f, 1.0f};
+        l.cos_outer = std::cos(70.0f * 3.14159265f / 180.0f);
+        rig.lights.assign(1, l);
+        Setup s;
+        s.rig = rig;
+        s.plan = plan_shadows(rig, {item(box), item({{50, 50, 50}, {150, 150, 150}}, false)}, 1024);
+        REQUIRE(s.plan.first[0] == 0);
+        for (const ShadowSlice& sl : s.plan.slices) {
+            ShadowDepthMap m;
+            if (!sl.empty) render_shadow_depth(sl, tris, s.plan.resolution, m);
+            s.maps.push_back(std::move(m));
+        }
+        const Vec3 n = text3d::normalize({-1.0f, -1.0f, -1.0f});
+        CHECK(shadow_visibility(s.plan, s.maps, l, 0, {100, 100, 100}, n, 0.3f) == doctest::Approx(0.0f));
+        CHECK(shadow_visibility(s.plan, s.maps, l, 0, {150, 60, 100}, n, 0.3f) == doctest::Approx(1.0f));
+    }
+}
+
+TEST_CASE("影: スポットのスライスは、光の中心から外れた物にも寄せて合わせる") {
+    ShadeLight l;
+    l.type = LightType::Spot;
+    l.position = {0.0f, -600.0f, 0.0f};
+    l.forward = {0.0f, 1.0f, 0.0f};
+    l.cos_outer = 0.5f;
+    l.shadows = true;
+    LightRig rig;
+    rig.lights.push_back(l);
+    // 中心から 400 離れた箱 (tan ≈ 0.7〜0.8)。中心から測ると幅 1.8 になる
+    const ShadowPlan p = plan_shadows(rig, {item({{350, -50, -50}, {450, 0, 50}}), item({{-500, 100, -500}, {500, 100, 500}}, false)}, 2048);
+    REQUIRE(p.slices.size() == 1);
+    CHECK(p.slices[0].scale < 0.35f);
+    CHECK_FALSE(outside_clip(p.slices[0].view_proj, {{350, -50, -50}, {450, 0, 50}}));
+}
+
+TEST_CASE("影: 新しく足したライトは柔らかい影から始まる。エリアは面の大きさだけ") {
+    Scene sc;
+    for (const LightType type : {LightType::Directional, LightType::Point, LightType::Spot}) {
+        CHECK(find_object(sc, add_light(sc, type))->light.shadow_diffusion == doctest::Approx(30.0f));
+    }
+    CHECK(find_object(sc, add_light(sc, LightType::Area))->light.shadow_diffusion == doctest::Approx(0.0f));
+}
+
 TEST_CASE("影: スポットは影を落とす物が入る角度だけのスライス") {
     ShadeLight l;
     l.type = LightType::Spot;
@@ -182,10 +318,12 @@ TEST_CASE("影: 影を落とす物か受ける物が無ければスライスを�
     LightRig rig;
     rig.lights.push_back(sun());
     const Bounds b{{-1, -1, -1}, {1, 1, 1}};
-    CHECK(plan_shadows(rig, {}, b, true, 2048).slices.empty());
-    CHECK(plan_shadows(rig, {b}, b, false, 2048).slices.empty());
+    CHECK(plan_shadows(rig, {}, 2048).slices.empty());
+    CHECK(plan_shadows(rig, {item(b, false)}, 2048).slices.empty());
+    CHECK(plan_shadows(rig, {item(b, true, false)}, 2048).slices.empty());
+    CHECK(plan_shadows(rig, {item(b)}, 2048).slices.size() == 1);
     rig.lights[0].shadows = false;
-    const ShadowPlan p = plan_shadows(rig, {b}, b, true, 2048);
+    const ShadowPlan p = plan_shadows(rig, {item(b)}, 2048);
     CHECK(p.slices.empty());
     CHECK(p.first[0] == -1);
 }

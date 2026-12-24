@@ -268,6 +268,10 @@ text3d::DirectLight sample_light(const ShadeLight& l, Vec3 p, Vec3 n, Vec3 v, fl
     return out;
 }
 
+float new_light_shadow_diffusion(LightType type) {
+    return type == LightType::Area || type == LightType::Ambient ? 0.0f : 30.0f;
+}
+
 std::string add_light(Scene& scene, LightType type) {
     Object o;
     o.id = make_unique_id(scene, "l");
@@ -275,6 +279,7 @@ std::string add_light(Scene& scene, LightType type) {
     o.name = light_type_label(type);
     o.light.type = type;
     o.light.casts_shadows = type != LightType::Ambient;  // 新しく足したライトは影を落とす (S4-6)
+    o.light.shadow_diffusion = new_light_shadow_diffusion(type);
     Vec3 pos{-300.0f, -300.0f, -400.0f};
     Vec3 aim = kDefaultKeyDirection;
     switch (type) {

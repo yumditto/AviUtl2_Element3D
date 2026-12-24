@@ -4798,8 +4798,8 @@ void draw_light_shadow_section(Object& o) {
         l.type == LightType::Directional ? "影の縁のぼけ。物から 1000px 離れた所でのぼけの半径。物に近い所ほどくっきり"
         : l.type == LightType::Area      ? "面の大きさに足す、光る所の半径。大きいほど物から離れた影がぼける"
                                          : "光る所の半径。大きいほど物から離れた影がぼける (物に近い所はくっきり)";
-    num_key("影の拡散", diffusion_help, &l.shadow_diffusion, {0.5f, 0.0f, 10000.0f, "%.1f", "px"}, kDef.shadow_diffusion,
-            id + ".light.shadow_diffusion");
+    num_key("影の拡散", diffusion_help, &l.shadow_diffusion, {0.5f, 0.0f, 10000.0f, "%.1f", "px"},
+            new_light_shadow_diffusion(l.type), id + ".light.shadow_diffusion");
     ui::end_disabled();
     if (l.type == LightType::Point) ui::note("ポイントライトの影は 6 方向を調べるので、ほかのライトより重くなります");
 }

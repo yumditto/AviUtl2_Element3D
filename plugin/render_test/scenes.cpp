@@ -62,6 +62,7 @@ Object& shape(Scene& s, BasicShapeKind kind, Vec3 position, MaterialPreset prese
 
 Object& light(Scene& s, LightType type, Vec3 position, Vec3 aim_at) {
     Object& o = object(s, add_light(s, type));
+    o.light.shadow_diffusion = 0.0f;  // くっきりした影から始める (柔らかくする場面だけ決める)
     o.transform.position = position;
     if (type != LightType::Point && type != LightType::Ambient) o.transform.rotation = rotation_toward(aim_at - position);
     return o;
@@ -2506,6 +2507,43 @@ TestScene light_profile() {
                 frame_of(s, 0.0, nullptr));
 }
 
+// 広くぼかした影 (M2-24): 平行な光、拡散 200。床の影に粒が出ず、物に接する所はくっきり
+TestScene soft_shadow() {
+    Scene s = make_default_stage(base_settings());
+    s.environment.intensity = 0.25f;
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 200.0f, 0.0f}, MaterialPreset::WhitePlastic);
+    floor.shape.size = {2600.0f, 2000.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    shape(s, BasicShapeKind::Box, {-330.0f, 60.0f, 0.0f}, MaterialPreset::Gold).shape.size = {120.0f, 280.0f, 60.0f};
+    shape(s, BasicShapeKind::Torus, {60.0f, 0.0f, 0.0f}, MaterialPreset::RedMetal).shape.size = {260.0f, 260.0f, 60.0f};
+    Object& l = light(s, LightType::Directional, {-500.0f, -700.0f, 500.0f}, {0.0f, 100.0f, 0.0f});
+    l.light.intensity = 1.5f;
+    l.light.shadow_diffusion = 200.0f;
+    set_camera(s, {0.0f, -500.0f, -900.0f}, {0.0f, 80.0f, -50.0f});
+    return make("soft_shadow", "広くぼかした影 (拡散 200) に粒が出ない", frame_of(s, 0.0, nullptr));
+}
+
+// ポイントライトの影 (M2-24): ライトの斜め (面の角の方向) にある文字と箱の影が切れない。広い床・傾いた板
+TestScene shadow_point() {
+    Scene s = make_default_stage(base_settings());
+    s.environment.intensity = 0.12f;
+    add_dialog_text(s);
+    TextLook look = text_look("3D");
+    look.transform.position = {-120.0f, 20.0f, 0.0f};
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 200.0f, 0.0f}, MaterialPreset::WhitePlastic);
+    floor.shape.size = {4000.0f, 3000.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    shape(s, BasicShapeKind::Box, {330.0f, 130.0f, -120.0f}, MaterialPreset::RedMetal).shape.size = {120.0f, 140.0f, 120.0f};
+    Object& board = shape(s, BasicShapeKind::Box, {520.0f, 60.0f, 260.0f}, MaterialPreset::WhitePlastic);
+    board.shape.size = {300.0f, 20.0f, 300.0f};
+    board.transform.rotation = {55.0f, 0.0f, 0.0f};
+    Object& l = light(s, LightType::Point, {-700.0f, -650.0f, -700.0f}, {});
+    l.light.intensity = 2.2f;
+    l.light.shadow_diffusion = 60.0f;
+    set_camera(s, {0.0f, -450.0f, -1000.0f}, {40.0f, 60.0f, 0.0f});
+    return make("shadow_point", "ポイントライトの影: 斜めの物の影が切れない・広い床でも縁が細かい・傾いた板が黒ずまない", frame_of(s, 0.0, &look));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -2565,6 +2603,8 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(atmosphere_day());
     v.push_back(atmosphere_sunset());
     v.push_back(light_profile());
+    v.push_back(soft_shadow());
+    v.push_back(shadow_point());
     return v;
 }
 

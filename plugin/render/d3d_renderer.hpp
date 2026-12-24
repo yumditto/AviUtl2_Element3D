@@ -314,6 +314,7 @@ struct RenderReport {
     double shader_build_ms = -1.0;    // シェーダをコンパイルした時間 (プロセスで 1 回。裏のスレッドで作ったときも入る)
     double env_upload_ms = -1.0;      // 今回環境マップを GPU へ送った場合だけ (既定の環境を作る時間を含む)
     int shadow_slices = 0;            // 描いた影のスライスの数 (S4-6)
+    int shadow_reused = 0;            // 前の絵のまま使った影のスライスの数 (M2-24)
     std::size_t shadow_triangles = 0; // 影のスライスに描いた三角形の数
     int scene_copies = 0;             // 後ろの物の屈折のために絵の写しを取った回数 (M1-6)
     // 質感の画像 (M1-5)
@@ -364,6 +365,7 @@ public:
 private:
     struct MeshBuffer {
         std::uint64_t version = 0;
+        std::uint64_t serial = 0;  // 頂点バッファを作るたびに変わる番号 (使い回さない。影のスライスの使い回しの判断)
         Microsoft::WRL::ComPtr<ID3D11Buffer> vb;
         UINT count = 0;
         Microsoft::WRL::ComPtr<ID3D11Buffer> ib;  // 三角形の番号 (DrawItem::indices があるときだけ)
@@ -583,11 +585,14 @@ private:
     Microsoft::WRL::ComPtr<ID3D11SamplerState> shadow_cmp_;    // 比べて 2×2 を線形補間 (LESS_EQUAL、端で止める)
     Microsoft::WRL::ComPtr<ID3D11SamplerState> point_clamp_;   // 遮る物を探す (Gather)
     // 影のスライス (R32 の配列。スライスごとに DSV)
+    std::uint64_t mesh_serial_ = 0;  // MeshBuffer::serial の最後の番号
     int shadow_res_ = 0;
     int shadow_count_ = 0;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> shadow_tex_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> shadow_srv_;
     std::vector<Microsoft::WRL::ComPtr<ID3D11DepthStencilView>> shadow_dsv_;
+    // スライスごとの、描いてある内容 (行列・形・変形)。同じなら描き直さない (M2-24)。空 = 描き直す
+    std::vector<std::vector<unsigned char>> shadow_keys_;
 
     // 配光 (R16_FLOAT の配列。profile_ids_ の順。M2-23)
     std::vector<std::uint64_t> profile_ids_;
