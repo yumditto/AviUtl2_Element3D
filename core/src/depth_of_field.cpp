@@ -156,7 +156,7 @@ int dof_downsample_factor(int scale) { return 2 * std::max(scale, 1); }
 
 int dof_small_size(int full, int factor) { return std::max((full + factor - 1) / std::max(factor, 1), 1); }
 
-int dof_layer_size(int small) { return (std::max(small, 1) + kDofPad - 1) / kDofPad * kDofPad; }
+int dof_layer_size(int size) { return (std::max(size, 1) + kDofPad - 1) / kDofPad * kDofPad; }
 
 float dof_mirror(float x, float size) {
     x = std::abs(x);

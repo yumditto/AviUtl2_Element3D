@@ -44,7 +44,7 @@ int dof_downsample_factor(int scale);
 // 縮小した画像の大きさ (切り上げ)
 int dof_small_size(int full, int factor);
 // 層の大きさ (縮小した大きさを kDofPad の倍数に切り上げ。余りには端で折り返した絵を入れる)
-int dof_layer_size(int small);
+int dof_layer_size(int size);
 // 端で折り返した位置 (0〜size の外 → 中)
 float dof_mirror(float x, float size);
 
