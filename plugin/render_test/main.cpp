@@ -488,6 +488,7 @@ int run() {
         }
 
         // 集光模様の重さ (M2-37): 光の絵を描き直すとき (光る所の大きさを少しずつ変える) と、使い回すときの時間 (3 回の一番速いもの)
+        bool caustics_steady = true;
         if (caustics > 0) {
             scene3d::Scene moved = t.scene;
             double best[2] = {1e9, 1e9};
@@ -505,6 +506,13 @@ int run() {
                 best[k / 3] = std::min(best[k / 3], ms);
             }
             r.note += format("集光模様 ライト %d (描き直し %.0f ms / 使い回し %.0f ms) ", caustics, best[0], best[1]);
+            // 元のシーンに戻して描き直すと、初めと同じ絵になる (動く場面でちらつかない)
+            in.scene = &t.scene;
+            Image again;
+            std::string error;
+            scene3d::plugin::SceneRenderReport report;
+            caustics_steady = renderer.render(target.Get(), in, report) && read_back(device.Get(), target.Get(), again, error) &&
+                              report.render.caustics_drawn == caustics && compare(again, first, t.tolerance).max <= 1;
         }
 
         std::wstring werror;
@@ -542,6 +550,11 @@ int run() {
                     scene3d::render_test::write_png(diff_path.wstring(), r.diff.image, werror);
                 }
             }
+        }
+        if (!caustics_steady) {
+            r.status = "失敗";
+            r.failed = true;
+            r.note += "集光模様を描き直すと絵が変わる ";
         }
         if (!r.stable) {
             const Diff twice = compare(second, first, t.tolerance);

@@ -4865,12 +4865,17 @@ bool Renderer::ensure_caustics(int size, int count, std::wstring& error) {
         caustic_key_.clear();
         caustic_rtv_.clear();
         caustic_dsv_.clear();
+        // 小さな値を何千回も足すので、半精度では足した分が丸めで消える (明るい所が暗く、描くたびに少し違う絵になる)
+        constexpr UINT need = D3D11_FORMAT_SUPPORT_RENDER_TARGET | D3D11_FORMAT_SUPPORT_BLENDABLE | D3D11_FORMAT_SUPPORT_SHADER_SAMPLE;
+        UINT support = 0;
+        const bool full = SUCCEEDED(device_->CheckFormatSupport(DXGI_FORMAT_R32G32B32A32_FLOAT, &support)) && (support & need) == need;  // 混ぜられない GPU だけ半精度
+        const DXGI_FORMAT format = full ? DXGI_FORMAT_R32G32B32A32_FLOAT : kColorFormat;
         D3D11_TEXTURE2D_DESC td{};
         td.Width = td.Height = static_cast<UINT>(size);
         td.MipLevels = 1;
         td.ArraySize = static_cast<UINT>(count);
         td.SampleDesc.Count = 1;
-        td.Format = kColorFormat;
+        td.Format = format;
         td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
         hr = device_->CreateTexture2D(&td, nullptr, &caustic_map_);
         td.Format = DXGI_FORMAT_R32_TYPELESS;
@@ -4881,13 +4886,13 @@ bool Renderer::ensure_caustics(int size, int count, std::wstring& error) {
         sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
         sv.Texture2DArray.MipLevels = 1;
         sv.Texture2DArray.ArraySize = static_cast<UINT>(count);
-        sv.Format = kColorFormat;
+        sv.Format = format;
         if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(caustic_map_.Get(), &sv, &caustic_map_srv_);
         sv.Format = DXGI_FORMAT_R32_FLOAT;
         if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(caustic_depth_.Get(), &sv, &caustic_depth_srv_);
         for (int i = 0; SUCCEEDED(hr) && i < count; ++i) {
             D3D11_RENDER_TARGET_VIEW_DESC rd{};
-            rd.Format = kColorFormat;
+            rd.Format = format;
             rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
             rd.Texture2DArray.FirstArraySlice = static_cast<UINT>(i);
             rd.Texture2DArray.ArraySize = 1;
