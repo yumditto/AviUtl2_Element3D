@@ -282,6 +282,9 @@ struct FrameParams {
     // dof_focus_z は視点からピントまでの距離。深度から戻すのに proj_near/far を使う
     DofParams dof;
     float dof_focus_z = 1024.0f;
+    // 高品質 (M2-25d): レンズの位置をずらして何回描くか (core の dof_lens_views)。1 以下なら 1 回だけ描いて深度からぼかす。
+    // 2 以上のときは絵ごとに縁もずらすので、msaa・ssaa は 1 でよい
+    int dof_views = 0;
     // 側面の溝 (core/include/text3d/side_groove.hpp)。[縁の番号 (0 = 文字, 1〜4 = 縁取り。5 本目からは 4 と同じ)]。
     // count 0 ならなし。底まで切った溝 (cut) の底は groove_inlays の質感。side_z は TextMesh::side_z (縁ごとの側面の奥行きの範囲)
     std::array<SideGrooveParams, kEffectBorderLayers + 1> side_grooves{};
@@ -317,6 +320,7 @@ struct RenderReport {
     int shadow_reused = 0;            // 前の絵のまま使った影のスライスの数 (M2-24)
     std::size_t shadow_triangles = 0; // 影のスライスに描いた三角形の数
     int scene_copies = 0;             // 後ろの物の屈折のために絵の写しを取った回数 (M1-6)
+    int dof_views = 0;                // 被写界深度の高品質で描いた回数 (使わなければ 0。M2-25d)
     // 質感の画像 (M1-5)
     int textures = 0;                 // 使った画像の数 (スロットの数)
     TextureStats texture_stats;       // 今回読んだ・送った数と時間
@@ -431,7 +435,7 @@ public:
         float pad2[2];
     };
 
-    // dof.hlsl の cbuffer Dof と同じ並び (96 バイト)
+    // dof.hlsl の cbuffer Dof と同じ並び (112 バイト)
     struct DofConstants {
         float full_size[2];
         float small_size[2];
@@ -453,6 +457,17 @@ public:
         float empty_radius;
         float rim;
         std::int32_t max_rings;
+        float sharp;
+        float soft;
+        float max_alpha;
+        std::uint32_t favor_small;
+    };
+
+    // scene.hlsl の cbuffer Lens と同じ並び
+    struct LensConstants {
+        float slabs[kDofMaxLensSlabs][4];
+        float at[2];
+        float jitter[2];
     };
 
     // background.hlsl の cbuffer Background と同じ並び (160 バイト)
@@ -507,7 +522,31 @@ private:
     bool ensure_ao(RenderReport& report);
     void run_ao(ID3D11DeviceContext* ctx, const FrameParams& params, RenderReport& report);
     bool ensure_dof(UINT layer_w, UINT layer_h, UINT tile_w, UINT tile_h, RenderReport& report);
-    void run_dof(ID3D11DeviceContext* ctx, const FrameParams& params, RenderReport& report);
+    // view があれば、その区切りの形でぼかす (dof は dof_view_params の値)
+    void run_dof(ID3D11DeviceContext* ctx, const FrameParams& params, const DofParams& dof, const DofLensView* view, RenderReport& report);
+    // 被写界深度の高品質 (M2-25d): レンズの位置をずらした絵 1 枚の描き方
+    struct LensDraw {
+        std::vector<DofLensSlab> slabs;
+        Vec2 at;            // レンズの位置 (ぼけの半径 1 px あたりの、クリップ座標のずれ)
+        Vec2 jitter;        // クリップ座標
+        float reach = 0.0f;  // 一番大きいぼけの半径 (出力の px)
+    };
+    bool ensure_lens(RenderReport& report);
+    void draw_lens_views(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items, const FrameParams& params,
+                         const std::vector<MeshBuffer*>& buffers, const std::vector<ItemPlan>& plans, bool shadows, bool refraction,
+                         RenderReport& report);
+    // 物が通る奥行きの区切り (最初の番号, 数)
+    static std::pair<UINT, UINT> lens_slabs_of(const LensDraw& lens, const FrameParams& params, const DrawItem& item);
+    // 物を描き、MSAA を解決し、すき間の陰りと被写界深度を掛ける (結果は resolved_)
+    void draw_view(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items, const FrameParams& params,
+                   const std::vector<MeshBuffer*>& buffers, const std::vector<ItemPlan>& plans, bool shadows, bool refraction,
+                   const DofParams& dof, const DofLensView* view, RenderReport& report);
+    void draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items, const FrameParams& params,
+                    const std::vector<MeshBuffer*>& buffers, const std::vector<ItemPlan>& plans, bool shadows, bool refraction,
+                    RenderReport& report);
+    // 物が写る画面の範囲 (レンズの位置をずらしているときは、ずれる分だけ広げる)
+    ScreenRect item_rect(const FrameParams& params, const Bounds& bounds, float reach) const;
+    void draw(ID3D11DeviceContext* ctx, UINT count, UINT first, bool indexed) const;
     bool background_constants(const FrameParams& params, BackgroundConstants& c) const;
     void ensure_sky(const FrameParams& params);
     void draw_background(ID3D11DeviceContext* ctx, const BackgroundConstants& c);
@@ -581,6 +620,15 @@ private:
     Microsoft::WRL::ComPtr<ID3D11PixelShader> background_ps_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> background_cb_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> dof_cb_, dof_kernel_cb_;
+    // 被写界深度の高品質 (M2-25d)。使うときだけ作る
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> lens_vs_;
+    Microsoft::WRL::ComPtr<ID3D11InputLayout> lens_layout_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> dof_add_ps_, dof_mean_ps_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> lens_cb_;
+    Microsoft::WRL::ComPtr<ID3D11BlendState> blend_weighted_;  // 今の絵 + 出力 × 重み (blend factor)
+    BloomLevel lens_sum_;               // 重みを掛けて足した絵 (元の大きさ)
+    const LensDraw* lens_ = nullptr;    // 今描いている絵 (draw_items の間だけ)
+    UINT instances_ = 1;                // 物を描く回数 (奥行きの区切りの数)
     Microsoft::WRL::ComPtr<ID3D11BlendState> blend_multiply_;  // AO を色に掛ける
     Microsoft::WRL::ComPtr<ID3D11BlendState> blend_under_;     // 今ある絵の下に敷く (環境を背景に。M2-20)
     Microsoft::WRL::ComPtr<ID3D11SamplerState> border_zero_;     // グリントの筋 (画像の外は 0)

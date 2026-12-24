@@ -14,6 +14,7 @@ constexpr float kTau = 6.28318530717959f;
 constexpr float kEpsilon = 1e-4f;
 constexpr float kMaxLight = 1024.0f, kSolidLight = 0.1f, kEmptyLight = 0.005f;  // 半径の平均に使う明るさの上限・物がある所と全部の下駄
 constexpr float kHiddenSame = 0.05f;  // 隠れた所を埋めるときの、自分と同じ近さの物の重み (奥の物が見えていれば、ほとんど使わない)
+constexpr float kPixelRadius = 0.577f;  // 1 画素の四角と同じだけならす円の半径 (px)
 constexpr float kFocusFill = 0.25f;  // 手前のぼけた物の裏を埋めるときの、ピントの合った所の重み
 
 Vec4 add4(Vec4 a, Vec4 b) { return {a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w}; }
@@ -67,8 +68,8 @@ struct Layer {
 float layer_radius(const Vec4& data) { return data.x > kEpsilon ? data.z / data.y : 0.0f; }
 
 // ぼけた絵へ切り替わる割合 (半径は縮小の画素)
-float blur_weight(float radius) {
-    const float t = dof_saturate(radius - 0.5f);
+float blur_weight(float radius, const DofParams& p) {
+    const float t = dof_saturate((radius - p.sharp) / p.soft);
     return t * t * (3.0f - 2.0f * t);
 }
 
@@ -78,9 +79,9 @@ struct Part {
     Vec4 color{};
     float weight = 0.0f, density = 0.0f, inverse = 0.0f, light = 0.0f;
 
-    void add(const Vec4& c, float t, float radius) {
+    void add(const Vec4& c, float t, float radius, bool favor_small) {
         if (t <= 0.0f) return;
-        const float d = t / (radius * radius);
+        const float d = favor_small ? t / (radius * radius) : t;
         color = add4(color, mul4(c, d));
         weight += t;
         density += d;
@@ -97,8 +98,8 @@ struct Part {
 };
 
 // 強い光が広がった所は、不透明度を明るさまで上げる (何もない所の上で光が消えないように。ブルームのにじみと同じ考え方)
-Vec4 light_alpha(Vec4 c) {
-    c.w = std::max(c.w, std::min(std::max({c.x, c.y, c.z}), 1.0f));
+Vec4 light_alpha(Vec4 c, float max_alpha) {
+    c.w = std::max(c.w, std::min(std::max({c.x, c.y, c.z}), max_alpha));
     return c;
 }
 
@@ -298,8 +299,181 @@ float dof_rim_profile(float u0, float u1, float rim) {
     return 1.0f + rim * ((rim > 0.0f ? sum * (u0 * u0 + u1 * u1) : sum) - 1.0f);
 }
 
+std::vector<DofLensSlab> dof_lens_slabs(float focus_z, const DofParams& p) {
+    constexpr float kFar = std::numeric_limits<float>::infinity();
+    std::vector<DofLensSlab> out;
+    const auto add = [&](float from, float to, float offset, float slope) {
+        if (!(to > from)) return;
+        if (!out.empty() && std::abs(out.back().offset - offset) < 1e-4f && std::abs(out.back().slope - slope) <= 1e-5f * std::abs(slope)) {
+            out.back().to = to;  // 同じ式 (範囲 0 のレンズの、ピントの手前と奥)
+        } else {
+            out.push_back({from, to, offset, slope});
+        }
+    };
+    if (!(p.blur > 0.0f)) {
+        add(0.0f, kFar, 0.0f, 0.0f);
+        return out;
+    }
+    const float n = near_edge(focus_z, p), f = far_edge(focus_z, p);
+    const float near_top = std::min(p.blur * p.near_scale, p.limit), far_top = std::min(p.blur, p.limit);
+    // z0〜z1 で r0 → r1 と奥行きに比例する所: 1 ÷ 奥行き の直線でつなぐ。差は √奥行き を等間隔に分けると一番小さく、
+    // 1 区切りの最大の差 = 傾き × (√z1 - √z0)²
+    const auto ramp = [&](float z0, float z1, float r0, float r1) {
+        if (!(z1 > z0)) return;
+        const float s0 = std::sqrt(z0), s1 = std::sqrt(z1), grade = (r1 - r0) / (z1 - z0);
+        const int pieces = std::clamp(static_cast<int>(std::ceil(std::sqrt(grade * (s1 - s0) * (s1 - s0) / 0.25f))), 1, 4);
+        float a = z0, ra = r0;
+        for (int i = 1; i <= pieces; ++i) {
+            const float s = s0 + (s1 - s0) * static_cast<float>(i) / static_cast<float>(pieces);
+            const float b = i == pieces ? z1 : s * s, rb = i == pieces ? r1 : r0 + grade * (b - z0);
+            const float slope = (rb - ra) / (1.0f / b - 1.0f / a);
+            add(a, b, ra - slope / a, slope);
+            a = b;
+            ra = rb;
+        }
+    };
+    if (!(near_top > 0.0f)) {
+        add(0.0f, n, 0.0f, 0.0f);
+    } else if (p.lens > 0.0f) {
+        const float k = p.lens * p.near_scale, z = 1.0f / (1.0f / n + near_top / k);
+        add(0.0f, z, -near_top, 0.0f);
+        add(z, n, k / n, -k);
+    } else {
+        const float grade = p.falloff > 0.0f ? p.blur * p.near_scale / p.falloff : 0.0f;
+        const float z = grade > 0.0f ? n - near_top / grade : n;
+        const float start = std::max(z, std::min(1.0f, 0.5f * n));  // 視点のすぐ前より手前には何も描かれない
+        add(0.0f, start, -(grade > 0.0f ? grade * (n - start) : near_top), 0.0f);
+        if (grade > 0.0f) ramp(start, n, -grade * (n - start), 0.0f);
+    }
+    add(n, f, 0.0f, 0.0f);
+    if (p.lens > 0.0f) {
+        const float inv = 1.0f / f - far_top / p.lens;
+        const float z = inv > 0.0f ? 1.0f / inv : kFar;
+        add(f, z, p.lens / f, -p.lens);
+        add(z, kFar, far_top, 0.0f);
+    } else {
+        const float z = p.falloff > 0.0f ? f + p.falloff * far_top / p.blur : f;
+        ramp(f, z, 0.0f, far_top);
+        add(z, kFar, far_top, 0.0f);
+    }
+    return out;
+}
+
+std::vector<DofLensView> dof_lens_views(const DofShape& shape, int count) {
+    int layers = 1;
+    while (1 + 3 * (layers + 1) * (layers + 2) <= count) ++layers;
+    const float total = static_cast<float>(1 + 3 * layers * (layers + 1));
+    const float aspect = std::clamp(shape.aspect, 0.1f, 10.0f), rim = std::clamp(shape.rim, -1.0f, 1.0f);
+    const float sx = std::min(aspect, 1.0f), sy = std::min(1.0f / aspect, 1.0f);
+    // 面積の割合 share (0〜1) まで回った角度。角の 1 つ (円なら真上) から始める
+    constexpr int kSteps = 720;
+    const float start = -0.25f * kTau + (shape.blades >= 3 ? shape.rotation_deg * (kTau / 360.0f) : 0.0f);
+    std::array<float, kSteps + 1> swept{};
+    for (int i = 0; i < kSteps; ++i) {
+        const float e = dof_shape_edge(shape, start + kTau * (static_cast<float>(i) + 0.5f) / static_cast<float>(kSteps));
+        swept[static_cast<std::size_t>(i) + 1] = swept[static_cast<std::size_t>(i)] + e * e;
+    }
+    const auto angle_at = [&](float share) {
+        const float turns = std::floor(share), target = (share - turns) * swept.back();
+        const auto it = std::upper_bound(swept.begin() + 1, swept.end() - 1, target);
+        const float b = *it, a = *(it - 1);
+        return start + kTau * (turns + (static_cast<float>(it - swept.begin()) - 1.0f + (target - a) / (b - a)) / static_cast<float>(kSteps));
+    };
+    const auto place = [&](float t, float angle) {
+        const float e = t * dof_shape_edge(shape, angle);
+        return Vec2{std::cos(angle) * e * sx, std::sin(angle) * e * sy};
+    };
+
+    std::vector<DofLensView> out;
+    out.reserve(static_cast<std::size_t>(total));
+    float sum = 0.0f;
+    std::vector<Vec2> outline;
+    std::vector<float> length;
+    for (int layer = layers; layer >= 0; --layer) {
+        const int cells = std::max(6 * layer, 1);
+        // 半径の範囲: 内側から数えた面積が等しくなる所。u = 半径²
+        const float u0 = layer == 0 ? 0.0f : static_cast<float>(1 + 3 * layer * (layer - 1)) / total;
+        const float u1 = static_cast<float>(1 + 3 * layer * (layer + 1)) / total;
+        for (int cell = 0; cell < cells; ++cell) {
+            const float turn = 0.5f * static_cast<float>(layer & 1);  // 輪ごとに半分ずらす
+            const float a0 = (static_cast<float>(cell) + turn) / static_cast<float>(cells), a1 = a0 + 1.0f / static_cast<float>(cells);
+            constexpr int kArc = 48;
+            outline.clear();
+            for (int i = 0; i <= kArc; ++i) outline.push_back(place(std::sqrt(u1), angle_at(a0 + (a1 - a0) * static_cast<float>(i) / static_cast<float>(kArc))));
+            if (layer > 0) {
+                for (int i = kArc; i >= 0; --i) outline.push_back(place(std::sqrt(u0), angle_at(a0 + (a1 - a0) * static_cast<float>(i) / static_cast<float>(kArc))));
+            }
+            // 面積と重心
+            DofLensView v{};
+            float area = 0.0f;
+            for (std::size_t i = 0; i < outline.size(); ++i) {
+                const Vec2 a = outline[i], b = outline[(i + 1) % outline.size()];
+                const float c = a.x * b.y - a.y * b.x;
+                area += c;
+                v.at = v.at + Vec2{(a.x + b.x) * c, (a.y + b.y) * c};
+            }
+            v.at = {v.at.x / (3.0f * area), v.at.y / (3.0f * area)};
+            if (layer == 0) v.at = {0.0f, 0.0f};
+            v.jitter = {-v.at.y / sy * kPixelRadius, v.at.x / sx * kPixelRadius};
+            length.assign(1, 0.0f);
+            for (std::size_t i = 0; i < outline.size(); ++i) {
+                outline[i] = outline[i] - v.at;
+                v.size = std::max(v.size, std::hypot(outline[i].x, outline[i].y));
+            }
+            for (std::size_t i = 0; i < outline.size(); ++i) {
+                const Vec2 d = outline[(i + 1) % outline.size()] - outline[i];
+                length.push_back(length.back() + std::hypot(d.x, d.y));
+            }
+            // 区切りの輪郭に沿って等間隔に点を置く。受け持つ面積は、中心から見た輪郭の三角形の大きさ。縁の明るさは区切りの中でも変える
+            const auto density = [&](Vec2 d) {
+                const Vec2 q{(v.at.x + 0.7f * d.x) / sx, (v.at.y + 0.7f * d.y) / sy};
+                const float r = std::hypot(q.x, q.y);
+                const float u = r > 1e-4f ? r / dof_shape_edge(shape, std::atan2(q.y, q.x)) : 0.0f;
+                return std::max(dof_rim_profile(u * u, u * u, rim), 0.0f) + 1e-3f;
+            };
+            std::size_t point = 0;
+            for (int ring = 1; ring <= kDofMaxRings; ++ring) {
+                const int points = 4 * ring;
+                float ring_total = 0.0f;
+                std::size_t seg = 0;
+                for (int j = 0; j < points; ++j) {
+                    const float at = length.back() * (static_cast<float>(j) + ((ring & 1) ? 0.5f : 0.0f)) / static_cast<float>(points);
+                    while (seg + 2 < length.size() && length[seg + 1] <= at) ++seg;
+                    const Vec2 a = outline[seg], b = outline[(seg + 1) % outline.size()];
+                    const float len = std::max(length[seg + 1] - length[seg], 1e-9f), t = (at - length[seg]) / len;
+                    const Vec2 d{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t};
+                    const float weight = std::max((a.x * b.y - a.y * b.x) / len, 0.0f) * density(d);
+                    v.points[point + static_cast<std::size_t>(j)] = {d.x / v.size, d.y / v.size, weight};
+                    ring_total += weight;
+                }
+                for (int j = 0; j < points; ++j, ++point) v.points[point].weight *= static_cast<float>(points) / ring_total;
+            }
+            v.weight = area * std::max(dof_rim_profile(u0, u1, rim), 0.0f);
+            sum += v.weight;
+            out.push_back(v);
+        }
+    }
+    for (DofLensView& v : out) v.weight /= sum;
+    return out;
+}
+
+DofParams dof_view_params(const DofParams& p, const DofLensView& view) {
+    DofParams v = p;
+    v.blur *= view.size;
+    v.lens *= view.size;
+    v.limit *= view.size;
+    v.shape = {};
+    v.rings = kDofViewRings;
+    // 隣の区切りとのすき間 (小さなぼけの半径と同じくらい) が 1 画素を超える前に、小さなぼけへ切り替える
+    v.sharp = 0.1f;
+    v.soft = 0.4f;
+    v.max_alpha = 1e4f;
+    v.favor_small = false;
+    return v;
+}
+
 void apply_depth_of_field(HdrImage& img, const std::vector<float>& depth, float near_z, float far_z, float focus_z,
-                          const DofParams& p, float px_scale, int factor) {
+                          const DofParams& p, float px_scale, int factor, const DofLensView* view) {
     const int W = img.width, H = img.height;
     if (!(p.blur > 0.0f) || W <= 0 || H <= 0 || depth.size() != img.pixels.size()) return;
     const int f = std::max(factor, 1);
@@ -309,7 +483,7 @@ void apply_depth_of_field(HdrImage& img, const std::vector<float>& depth, float 
     cam.near_z = near_z;
     cam.far_z = far_z;
 
-    const Kernel kernel{dof_shape_points(p.shape), std::clamp(p.shape.rim, -1.0f, 1.0f), p.rings};
+    const Kernel kernel{view ? view->points : dof_shape_points(p.shape), view ? 0.0f : std::clamp(p.shape.rim, -1.0f, 1.0f), p.rings};
 
     // 1. 内部の画素ごとのぼけの半径 (縮小の画素)。手前は負
     std::vector<float> radius(img.pixels.size());
@@ -338,9 +512,9 @@ void apply_depth_of_field(HdrImage& img, const std::vector<float>& depth, float 
                 for (int i = 0; i < f; ++i) {
                     const int X = fold(x * f + i, W), Y = fold(y * f + j, H);
                     const float r = radius[static_cast<std::size_t>(Y) * static_cast<std::size_t>(W) + static_cast<std::size_t>(X)];
-                    const float t = blur_weight(std::abs(r));
+                    const float t = blur_weight(std::abs(r), p);
                     const Vec4& c = img.at(X, Y);
-                    (r < 0.0f ? near_part : far_part).add(c, t, std::abs(r));
+                    (r < 0.0f ? near_part : far_part).add(c, t, std::abs(r), p.favor_small);
                     sharp = add4(sharp, mul4(c, 1.0f - t));
                 }
             }
@@ -388,7 +562,7 @@ void apply_depth_of_field(HdrImage& img, const std::vector<float>& depth, float 
                     }
                 }
             }
-            out = light_alpha(out);
+            out = light_alpha(out, p.max_alpha);
             far_blur.at(x, y) = out;
             // 隠れた所を埋める絵: 奥にある物の方がありそうなので、ピントの合った所は軽く数える
             const float far_share = far_layer.data.base().at(x, y).x;
@@ -439,7 +613,7 @@ void apply_depth_of_field(HdrImage& img, const std::vector<float>& depth, float 
             const float fs = 1.0f / std::max(g.front_cover, 1.0f);
             const float os = 1.0f / std::max({g.own_cover, 1.0f - g.blocked, kEpsilon});
             const float open = 1.0f - g.front_cover * fs;
-            near_blur.at(x, y) = light_alpha(add4(mul4(g.front, fs), mul4(g.own, os * open)));
+            near_blur.at(x, y) = light_alpha(add4(mul4(g.front, fs), mul4(g.own, os * open)), p.max_alpha);
             near_cover.at(x, y).x = g.front_cover * fs + g.own_cover * os * open;
         }
     }
@@ -450,11 +624,14 @@ void apply_depth_of_field(HdrImage& img, const std::vector<float>& depth, float 
         for (int x = 0; x < W; ++x) {
             const float r = radius[static_cast<std::size_t>(y) * static_cast<std::size_t>(W) + static_cast<std::size_t>(x)];
             const float u = (static_cast<float>(x) + 0.5f) / uw, v = (static_cast<float>(y) + 0.5f) / vh;
-            const float t = blur_weight(std::abs(r));
+            const float t = blur_weight(std::abs(r), p);
             Vec4 base = img.at(x, y);
+            const float cover = sample_bilinear(near_cover, u, v).x;
+            // 手前の物が自分の所を覆い切れず、裏が見えている割合。ぼけ始め (t < 1) の物の真ん中では 0 (覆っていない分は自分のくっきりした絵)
+            const float bare = r < 0.0f ? dof_saturate((t - cover) / std::max(1.0f - cover, kEpsilon)) : 0.0f;
             if (t > 0.0f && r > 0.0f) {
                 base = mix4(base, sample_bilinear(far_blur, u, v), t);
-            } else if (t > 0.0f) {
+            } else if (bare > 0.0f) {
                 // 手前のぼけた物の裏: 細かい段から順に、見つかった分だけ重ねる
                 Vec4 fill{};
                 float have = 0.0f;
@@ -467,12 +644,11 @@ void apply_depth_of_field(HdrImage& img, const std::vector<float>& depth, float 
                     have += add;
                 }
                 if (have > kEpsilon) fill = mul4(fill, 1.0f / have);
-                base = mix4(base, fill, t);
+                base = mix4(base, fill, bare);
             }
             const Vec4 n = sample_bilinear(near_blur, u, v);
-            const float cover = sample_bilinear(near_cover, u, v).x;
             Vec4 out = add4(n, mul4(base, 1.0f - cover));
-            out.w = std::min(out.w, 1.0f);
+            out.w = std::min(out.w, p.max_alpha);
             img.at(x, y) = out;
         }
     }

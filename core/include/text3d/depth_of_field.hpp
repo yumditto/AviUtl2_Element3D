@@ -18,11 +18,16 @@
 // 円盤の点は輪に並べ、内側ほど細かくする (半径の違う物が混ざっても、小さいぼけの点が足りなくならない)。
 // 輪の間隔に合わせたミップを読むので、半径が大きくても点のすき間が見えず、小さな光も均一な円になる。
 //
+// 高品質 (M2-25d): レンズを何十個かの区切りに分け、区切りごとに、その真ん中から見た絵を描き直して平均する。レンズの端から見た
+// 絵には、手前の物の裏が本当に写っている。区切りの中のぼけ (元の約 1/6 の大きさ) だけを上のやり方で足すので、
+// 回数が少なくても粒にならず、つなぎ合わせるとちょうど元の絞りの形になる (dof_lens_slabs・dof_lens_views)。
+//
 // B方式のシェーダ (plugin/render/shaders/dof.hlsl) はここの式を写したもの。変えるときは両方をそろえる。
 #include <array>
 #include <vector>
 
 #include "text3d/bloom.hpp"
+#include "text3d/outline.hpp"
 
 namespace text3d {
 
@@ -49,6 +54,12 @@ struct DofParams {
     float limit = 200.0f;          // 掛けた後の半径の上限 (出力の px)
     DofShape shape;
     int rings = kDofMaxRings;      // 円盤の輪の数の上限 (描画品質)。少ないほど軽い
+    // ぼけた絵へ切り替わる半径 (縮小の画素): sharp までは元の絵、sharp + soft からぼけた絵
+    float sharp = 0.5f, soft = 1.0f;
+    // 強い光が広がった所の不透明度を、明るさのどこまで上げるか。何枚も平均する絵 (高品質) では、平均してから 1 で止める
+    float max_alpha = 1.0f;
+    // 縮小の 1 画素の中で、小さくぼける画素ほど重く数える (混ざった縁が明るい粒にならない)。小さな光は少し明るくなる
+    bool favor_small = true;
 };
 // ぼけるか
 inline bool dof_enabled(const DofParams& p) { return p.blur > 0.0f; }
@@ -103,13 +114,50 @@ float dof_shape_edge(const DofShape& shape, float angle);
 // 縁の明るさ: ぼけの円盤の面積を内側から数えた割合 u0〜u1 (= (距離 ÷ 半径)²) の平均の濃さ。全体の平均は 1
 float dof_rim_profile(float u0, float u1, float rim);
 
+// ---- 高品質 (M2-25d) ----
+
+// ぼけの半径を、奥行きの区切りごとに「offset + slope ÷ 奥行き」で表したもの (符号付き: 奥のぼけが正、手前が負)。
+// この形なら、レンズの位置をずらした絵は区切りごとの透視投影で描ける (三角形の途中でもずれが正しい)。
+// レンズの式はぴったり、ぼけの強さの指定 (奥行きに比例) は折れ線で近似する
+// (差は 0.25 px ほど、手前から奥まで長く変わるときで 1 px ほど)。手前から奥の順で、すき間は無い
+struct DofLensSlab {
+    float from, to;  // 奥行きの範囲。最後の to は無限大
+    float offset, slope;
+    float radius(float view_z) const { return offset + slope / view_z; }
+};
+inline constexpr int kDofMaxLensSlabs = 12;
+std::vector<DofLensSlab> dof_lens_slabs(float focus_z, const DofParams& p);
+
+// レンズの区切り 1 つ。位置 at (ぼけの半径 1 あたり。右・下が正) から見た絵に、区切りの形の小さなぼけを足し、weight で平均する。
+// 奥の点は at の向きへ、手前の点は逆へずれる
+struct DofLensView {
+    Vec2 at;
+    // 縁のギザギザを減らすために絵全体をずらす量 (出力の px)。at を 90 度回して 1 画素の大きさにしたもの。
+    // at の 1 次式なので、ばらばらの向きにずらすのと違って、隣の区切りとの間にすき間や重なりができない。
+    // 90 度なので、ぼけの半径がどんな値でもずれと打ち消し合わない
+    Vec2 jitter;
+    float size;    // 小さなぼけの半径 (元の半径に対する割合)
+    float weight;  // 全部の合計が 1
+    std::array<DofPoint, kDofPoints> points;  // 区切りの形 (at が中心、size が 1)
+};
+// 描く回数の種類。真ん中の 1 つを、6・12・18…個の輪が囲む
+inline constexpr std::array<int, 4> kDofLensViewCounts = {19, 37, 61, 91};
+inline constexpr int kDofLensViews = 37;  // 初めの値
+inline constexpr int kDofViewRings = 6;   // 小さなぼけの輪の数の上限
+// 絞りの形 shape を約 count 個 (1 + 3 m (m + 1) 個のうち count を超えない最大) に等しい面積で分ける。
+// 外側から並べ、最後が真ん中 (ずれが無いので、深度はふつうに描いたときと同じになる)
+std::vector<DofLensView> dof_lens_views(const DofShape& shape, int count);
+// 区切りの中の小さなぼけの設定
+DofParams dof_view_params(const DofParams& p, const DofLensView& view);
+
 // 重み saturate(x)
 inline float dof_saturate(float x) { return x < 0.0f ? 0.0f : (x > 1.0f ? 1.0f : x); }
 
 // まとめて: img (内部の大きさ、HDR・乗算済みα) を深度 (z/w、何もない所は 1、img と同じ大きさ) からぼかす。
 // near_z / far_z は投影のパラメータ、focus_z は視点からピントまでの距離、
-// px_scale は出力の 1px が内部の何画素か (高品質の縮小の倍率など)、factor は dof_downsample_factor
+// px_scale は出力の 1px が内部の何画素か (高品質の縮小の倍率など)、factor は dof_downsample_factor。
+// view があれば、p の形の代わりに区切りの形でぼかす (p は dof_view_params の値)
 void apply_depth_of_field(HdrImage& img, const std::vector<float>& depth, float near_z, float far_z, float focus_z,
-                          const DofParams& p, float px_scale, int factor);
+                          const DofParams& p, float px_scale, int factor, const DofLensView* view = nullptr);
 
 }  // namespace text3d

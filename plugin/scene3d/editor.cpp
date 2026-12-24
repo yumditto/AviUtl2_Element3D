@@ -120,6 +120,7 @@ struct Editor {
     ComPtr<ID3D11ShaderResourceView> view_srv;
     int view_w = 0, view_h = 0;
     bool view_dirty = true;
+    bool view_light = false;  // 今の視点の絵は、動かしている間の軽い絵 (止まったら描き直す)
     double view_ms = 0.0;
     SceneRenderer renderer;
 
@@ -1344,8 +1345,9 @@ bool ensure_view_texture(int w, int h) {
     return true;
 }
 
-void render_view() {
-    if (!g.view_dirty || !g.view_tex || !g.has_doc) return;
+// moving: 値・視点・時間を動かしている途中か、再生中
+void render_view(bool moving) {
+    if (!g.view_tex || !g.has_doc || (!g.view_dirty && (moving || !g.view_light))) return;
     g.view_dirty = false;
     const auto t0 = std::chrono::steady_clock::now();
     SceneRenderInput in;
@@ -1353,6 +1355,9 @@ void render_view() {
     in.owner = &g;
     in.quality = g.shown.render.preview;
     in.quality.ssaa = 1;  // エディタは表示の大きさで描くので、高品質の縮小はしない
+    // 何十回も描く被写界深度の「高品質」は、止まってから描く。動かしている間は「標準」
+    g.view_light = moving && in.quality.dof == DofQuality::High;
+    if (g.view_light) in.quality.dof = DofQuality::Standard;
     const Camera view = view_cam_in(g.shown);
     in.camera = &view;
     in.uv_checker = g.uv_checker;
@@ -4020,8 +4025,23 @@ void draw_settings_inspector() {
         const ui::Edit c = ui::combo("##shadow_map", &sm, kShadowNames, 3);
         if (c.changed) q.shadow_map = 1024 << sm;
         track(c);
-        static const char* const kDofNames[] = {"軽い", "標準"};  // DofQuality の順
-        combo_enum("被写界深度", "ぼけの細かさ。「軽い」は約半分の重さで、大きくぼけた光に輪の模様が少し出ます", &q.dof, kDofNames, kDofQualityCount);
+        static const char* const kDofNames[] = {"軽い", "標準", "高品質"};  // DofQuality の順
+        combo_enum("被写界深度",
+                   "ぼけの描き方。「軽い」は約半分の重さで、大きくぼけた光に輪の模様が少し出ます。\n"
+                   "「高品質」はレンズの位置をずらして何十回も描いて平均します。手前のぼけの裏や、重なった物の縁が正しくなります。\n"
+                   "描く回数だけ重くなるので、出力向きです。エディタで動かしている間は「標準」で描きます (縁もなめらかになるので、アンチエイリアスと高品質の縮小は使いません)",
+                   &q.dof, kDofNames, kDofQualityCount);
+        if (q.dof == DofQuality::High) {
+            static const char* const kViewNames[] = {"19回", "37回", "61回", "91回"};  // kDofLensViewCounts の順
+            constexpr auto& kViews = text3d::kDofLensViewCounts;
+            static_assert(std::size(kViewNames) == kViews.size());
+            int at = 0;
+            while (at + 1 < static_cast<int>(kViews.size()) && kViews[static_cast<std::size_t>(at)] < q.dof_views) ++at;
+            ui::prop_row("描く回数", "多いほどなめらかで、重くなります。大きくぼかすときは増やします");
+            const ui::Edit d = ui::combo("##dof_views", &at, kViewNames, static_cast<int>(kViews.size()));
+            if (d.changed) q.dof_views = kViews[static_cast<std::size_t>(at)];
+            track(d);
+        }
     };
     if (ui::section("プレビューの品質", false)) {
         ImGui::PushID("preview");
@@ -10005,7 +10025,7 @@ void frame() {
     }
     g.interacting = interacting;
 
-    render_view();
+    render_view(interacting || g.playing || g.wheel_pending);
 
     const float clear[4] = {0.08f, 0.08f, 0.09f, 1.0f};
     ID3D11RenderTargetView* rtv = g.back_rtv.Get();

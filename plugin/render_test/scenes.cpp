@@ -2644,6 +2644,48 @@ TestScene dof_bokeh() {
     return make("dof_bokeh", "ぼけの形: 5 枚羽根・丸み 15%・縁の明るさ 40%・縦横比 0.8。奥は角が上、手前は逆", frame_of(s, 0.0, nullptr));
 }
 
+// 67. 高品質 (M2-25d): レンズの位置をずらして 37 回描いた平均。手前の箱の上の面と、柱・箱・輪の裏に隠れた光が、縁から見える。
+// 厚いガラスの球は後ろの物を曲げて見せ、背景の環境もぼける。ピントの範囲 (150 px)・最大ぼけ半径・手前のぼけ 80% も効く
+TestScene dof_high() {
+    Scene s = make_default_stage(base_settings());
+    s.environment.preset = text3d::EnvPreset::Neon;
+    s.environment.background.show = true;
+    s.environment.background.brightness = 0.5f;
+    set_camera(s, {0.0f, -100.0f, -1000.0f}, {0.0f, 0.0f, 0.0f});
+    shape(s, BasicShapeKind::Box, {-250.0f, 10.0f, -380.0f}, MaterialPreset::Copper).shape.size = {170.0f, 170.0f, 170.0f};
+    shape(s, BasicShapeKind::Torus, {60.0f, 0.0f, 0.0f}, MaterialPreset::Gold).shape.size = {260.0f, 260.0f, 80.0f};
+    Object& pole = shape(s, BasicShapeKind::Cylinder, {110.0f, 0.0f, -480.0f}, MaterialPreset::RedMetal);
+    pole.shape.size = {30.0f, 700.0f, 30.0f};
+    pole.transform.rotation = {0.0f, 0.0f, 12.0f};
+    Object& ball = shape(s, BasicShapeKind::Sphere, {290.0f, 60.0f, -160.0f}, MaterialPreset::Glass);
+    ball.shape.size = {200.0f, 200.0f, 200.0f};
+    for (Material& m : s.materials) {
+        if (m.id != ball.materials.front) continue;
+        m.thickness = 120.0f;
+        m.see_through = 1.0f;
+    }
+    for (int i = 0; i < 12; ++i) {
+        Object& o = shape(s, BasicShapeKind::Sphere, {-1100.0f + 200.0f * static_cast<float>(i), -260.0f + 190.0f * static_cast<float>(i % 3), 1500.0f},
+                          MaterialPreset::Emissive);
+        o.shape.size = {30.0f, 30.0f, 30.0f};
+        Material& m = *std::find_if(s.materials.begin(), s.materials.end(), [&](const Material& v) { return v.id == o.materials.front; });
+        m.emission = i % 2 == 0 ? Vec3{1.0f, 0.6f, 0.25f} : Vec3{0.4f, 0.7f, 1.0f};
+        m.emission_strength = 40.0f;
+    }
+    CameraProps& cam = render_camera(s);
+    cam.dof = true;
+    cam.f_stop = 0.7f;
+    cam.focus_range = 150.0f;
+    cam.blur_max = 90.0f;
+    cam.blur_near = 80.0f;
+    cam.aperture_shape = ApertureShape::Polygon;
+    cam.blades = 6;
+    cam.bokeh_rim = 30.0f;
+    TestScene t = make("dof_high", "被写界深度の高品質 (37 回): 手前の箱の上の面・柱と箱に隠れた光・ガラスの球・背景", frame_of(s, 0.0, nullptr));
+    t.quality.dof = DofQuality::High;
+    return t;
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -2708,6 +2750,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(dof_layers());
     v.push_back(dof_lens());
     v.push_back(dof_bokeh());
+    v.push_back(dof_high());
     return v;
 }
 
