@@ -130,6 +130,7 @@ struct Editor {
     bool view_dirty = true;
     bool view_light = false;  // 今の視点の絵は、動かしている間の軽い絵 (止まったら描き直す)
     bool crystal_pending = false;  // クリスタルのシェーダを作っている途中 (できたら視点を描き直す。M2-35)
+    bool reflection_pending = false;  // 映り込みのシェーダも (M2-39)
     double view_ms = 0.0;
     SceneRenderer renderer;
 
@@ -1306,6 +1307,7 @@ bool ensure_imgui() {
     try {
         text3d::win::warm_up_style_shaders();  // 質感のシェーダーの種類を選んだときに待たないように、裏で作っておく
         text3d::win::warm_up_crystal_shaders();
+        text3d::win::warm_up_reflection_shaders();
     } catch (...) {
         // スレッドを作れなければ使うときに作る
     }
@@ -1391,8 +1393,9 @@ void render_view(bool moving) {
     if (!g.renderer.render(g.view_tex.Get(), in, report)) {
         g.status = L"描画に失敗: " + report.render.error;
     }
-    if (moving && report.render.crystals > 0) g.view_light = true;  // クリスタルも、動かしている間は軽く描く
+    if (moving && (report.render.crystals > 0 || report.render.reflections > 0)) g.view_light = true;  // クリスタル・映り込みも、動かしている間は軽く描く
     g.crystal_pending = report.render.crystal_pending;
+    g.reflection_pending = report.render.reflection_pending;
     if (const int width = static_cast<int>(report.render.backdrop_width); width != g.backdrop_width) {
         g.backdrop_width = width;
         g.extra_frames = std::max(g.extra_frames, 2);  // 右の設定の知らせ (draw_backdrop_note) を出し直す
@@ -4263,6 +4266,13 @@ void draw_settings_inspector() {
                    "「高品質」はさらに細かくたどり、分散の虹も出します。画面に大きく写るほど重くなるので、出力向きです。\n"
                    "エディタで動かしている間は、軽く描きます"),
                    &q.crystal, kCrystalNames, kCrystalQualityCount);
+        static const char* const kReflectionNames[] = {"なし", "標準", "高品質"};  // ReflectionQuality の順
+        combo_enum("映り込み",
+                   unless(raster, kRasterOnly,
+                   "金属やつやのある面に、ほかのオブジェクトを映します。「なし」は周りの環境だけが映ります。\n"
+                   "「高品質」は映った縁がなめらかになり、映った金属の中にもほかのオブジェクトが映ります。\n"
+                   "エディタで動かしている間は、軽く描きます"),
+                   &q.reflection, kReflectionNames, kReflectionQualityCount);
         static const char* const kDofNames[] = {"軽い", "標準", "高品質"};  // DofQuality の順
         combo_enum("被写界深度",
                    unless(raster, kRasterOnly,
@@ -10571,6 +10581,7 @@ void frame() {
     g.interacting = interacting;
 
     if (g.crystal_pending && text3d::win::crystal_shaders_ready()) g.view_dirty = true;
+    if (g.reflection_pending && text3d::win::reflection_shaders_ready()) g.view_dirty = true;
     render_view(interacting || g.playing || g.wheel_pending);
 
     const float clear[4] = {0.08f, 0.08f, 0.09f, 1.0f};
@@ -10584,7 +10595,7 @@ void frame() {
     if (!g.deferred.empty() || g.pending_commit || g.live_push) PostMessageW(g.hwnd, WM_APP_DEFERRED, 0, 0);
     if (g.extra_frames > 0) --g.extra_frames;
     const bool keep = interacting || g.playing || ImGui::GetIO().WantTextInput || g.extra_frames > 0 || g.wheel_pending ||
-                      (g.worker && !g.worker->idle()) || (g.has_doc && (g.thumbs.pending() || g.model_thumbs.pending() || g.crystal_pending)) || g.env_thumbs.pending();
+                      (g.worker && !g.worker->idle()) || (g.has_doc && (g.thumbs.pending() || g.model_thumbs.pending() || g.crystal_pending || g.reflection_pending)) || g.env_thumbs.pending();
     if (keep) {
         SetTimer(g.hwnd, kFrameTimer, kFrameTimerMs, nullptr);
     } else {

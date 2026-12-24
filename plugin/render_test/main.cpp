@@ -408,6 +408,15 @@ int run() {
                 }
                 if (pass_no == 0) r.note += format("クリスタル %d 個 ", report.render.crystals);
             }
+            // 映り込み (M2-39)。環境だけの描き方に戻ったら失敗
+            if (t.quality.reflection != scene3d::ReflectionQuality::Off) {
+                if (!report.render.reflection_error.empty() || report.render.reflections == 0) {
+                    r.note += "映り込みを描けません: " + narrow(report.render.reflection_error) + " ";
+                    ok = false;
+                    break;
+                }
+                if (pass_no == 0) r.note += format("映り込み %d 回 ", report.render.reflections);
+            }
             std::string error;
             if (t.view_grid && !scene3d::render_test::overlay_view_grid(device.Get(), context.Get(), target.Get(), renderer,
                                                                         t.scene, error)) {
