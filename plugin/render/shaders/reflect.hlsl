@@ -96,19 +96,26 @@ float2 reflect_uv(float3 p, out float z) {  // 点 p が写しに写る所と、
     }
     return 0.5 + float2(0.5, -0.5) * c.xy / max(z, 1e-3);
 }
-// 点 p が写しの中に見えていれば true と、その色 (露出済み・乗算済み)。width: 光の束の太さ、slope: 面と束の角度の cos
-bool reflect_copy(float3 p, float width, float slope, out float4 color) {
+// 点 p (面の向き ng) が写しの中に見えていれば true と、その色 (露出済み・乗算済み)。width: 光の束の太さ
+bool reflect_copy(float3 p, float3 ng, float width, out float4 color) {
     color = float4(0.0, 0.0, 0.0, 0.0);
     float z;
     float2 uv = reflect_uv(p, z);
     if (z <= reflect_near || any(uv < 0.0) || any(uv > 1.0)) return false;
-    // 読む広さの中が全部その面か (縁では、隣の物の色が混ざった画素を読まない)
-    float pixel = z * reflect_copy_pixel, wide = max(width / pixel * 0.5, 1.0), allow = z * 0.001 + pixel * (1.0 + wide) / max(slope, 0.05);
-    [loop] for (uint k = 0u; k < 5u; ++k) {
-        float2 at = uv + (k == 4u ? float2(0.0, 0.0) : float2(k & 1u ? 1.0 : -1.0, k & 2u ? 1.0 : -1.0) * wide * 0.7) / reflect_copy_size;
-        if (abs(reflect_scene_z(clamp(at, 0.0, 1.0)) - z) > allow) return false;
+    if (dot(ng, eye_pos - p) < 0.02 * length(eye_pos - p)) return false;  // 視点から見えない側の面
+    // 読む広さの中が全部その面か (縁では、隣の物の色が混ざった画素を読まない)。写しの深度から戻した点が、p を通る平らな面に乗っているかを見る
+    // (奥行きどうしを比べると、斜めに見た床と、床に近い物の下の縁を見分けられない)
+    float pixel = z * reflect_copy_pixel, wide = max(width / pixel, 1.0), allow = z * 0.0005 + pixel * (0.75 + 0.125 * wide);
+    float3 right = view_proj[0].xyz, up = view_proj[1].xyz, ahead = view_proj[3].xyz;
+    float3 tilt = float3(dot(right, ng) / dot(right, right), dot(up, ng) / dot(up, up), dot(ahead, ng) / dot(ahead, ahead));
+    float2 here = (uv - 0.5) * float2(2.0, -2.0) * z;
+    [loop] for (uint k = 0u; k < 9u; ++k) {
+        float2 at = uv * reflect_copy_size + (float2(k % 3u, k / 3u) - 1.0) * wide;
+        at = (floor(clamp(at, 0.0, reflect_copy_size - 1.0)) + 0.5) / reflect_copy_size;
+        float depth = reflect_scene_z(at);
+        if (abs(dot(tilt, float3((at - 0.5) * float2(2.0, -2.0) * depth - here, depth - z))) > allow) return false;
     }
-    color = scene_copy.SampleLevel(env_sampler, clamp(uv, 0.5 / reflect_copy_size, 1.0 - 0.5 / reflect_copy_size), log2(max(width / pixel, 1.0)));
+    color = scene_copy.SampleLevel(env_sampler, clamp(uv, 0.5 / reflect_copy_size, 1.0 - 0.5 / reflect_copy_size), log2(max(wide * 0.7, 1.0)));
     return color.a > 0.5;
 }
 // 環境の光。spread = 光の束の広がり (rad)
@@ -280,7 +287,7 @@ void csreflect(uint3 id : SV_DispatchThreadID) {
             // 面そのものの色: 絵の写しに見えていればその色 (画像・影・模様もそのまま)、なければ質感の表から
             float4 seen;
             bool shade = !inside;
-            [branch] if (!inside && enter <= 0.0 && solid > 0.99 && reflect_copy(s.p, width, facing, seen)) {
+            [branch] if (!inside && enter <= 0.0 && solid > 0.99 && reflect_copy(s.p, ng, width, seen)) {
                 // 環境の映り込みは見る向きで変わるので、視点から見た分を引いて、この光線から見た分 (下の back) に入れ替える
                 float3 eye = normalize(s.p - eye_pos);
                 float3 there = reflect_mirror(f0, rough1, -dot(n, eye)) * reflect_sky(reflect(eye, n), 2.0 * rough1 * rough1);
