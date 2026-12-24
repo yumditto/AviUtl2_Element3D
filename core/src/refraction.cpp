@@ -9,6 +9,8 @@ bool refracts_scene(const PbrMaterial& m) {
     return std::isfinite(m.thickness) && m.thickness > 0.0f && m.transmission > 0.0f && m.see_through > 0.0f && m.metallic < 1.0f;
 }
 
+bool light_passes(const PbrMaterial& m) { return m.transmission > 0.0f && m.metallic < 1.0f; }
+
 Vec3 refraction_exit(const PbrMaterial& m, Vec3 p, Vec3 n, Vec3 v, float channel_ior) {
     const float d = std::isfinite(m.thickness) ? std::max(m.thickness, 0.0f) : 0.0f;
     return p + refracted_direction(m, n, v, channel_ior) * d;

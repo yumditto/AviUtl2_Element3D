@@ -14,6 +14,8 @@ namespace text3d {
 
 // 後ろの物を屈折させて見せる質感か (透過・透けて見える割合・厚みがどれも 0 でなく、金属でない)
 bool refracts_scene(const PbrMaterial& m);
+// 光が中を通る質感か (透過が 0 でなく、金属でない)。M2-35 のクリスタルの光線は、これに当たる物の中をたどる
+bool light_passes(const PbrMaterial& m);
 
 // 光が形を抜ける点: 面の点 p から、屈折した向き (refracted_direction) へ厚みだけ進んだ所
 Vec3 refraction_exit(const PbrMaterial& m, Vec3 p, Vec3 n, Vec3 v, float channel_ior);

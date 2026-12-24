@@ -38,11 +38,12 @@ struct SegmentState {
     std::uint32_t textures = 0;
     bool operator==(const SegmentState&) const = default;
 };
-SegmentState draw_state(const PbrMaterial& m);
+// crystal: 中を通る光を光線で追う (M2-35)。厚みによらず、光が中を通る質感は全部、屈折 (refract) として描く
+SegmentState draw_state(const PbrMaterial& m, bool crystal = false);
 
 // 面の枠 (mesh_material_slot の番号) ごとの描き方
 using SlotStates = std::array<SegmentState, kMeshMaterialSlots>;
-SlotStates slot_states(const MeshMaterials& m);
+SlotStates slot_states(const MeshMaterials& m, bool crystal = false);
 // present: 使っている枠のビット (bit i = 枠 i)。使っている枠の描き方がみな同じか
 bool slot_states_uniform(const SlotStates& states, std::uint64_t present);
 // 36 枠すべての描き方が同じか (三角形を調べずに分かる速い場合)
@@ -92,7 +93,7 @@ std::vector<DrawSegment> plan_slot_segments(const SlotStates& states, std::uint3
 // 塊に質感の番号を持つ形: 範囲ごと (limit より後は切る)。質感の番号が slot_materials より小さければ頂点の面の枠の値で描ける
 // (kSlotMaterial にして隣とまとめる)。番号が materials の外 (kNoGlyphMaterial など) は fallback の描き方で枠の値
 std::vector<DrawSegment> plan_range_segments(std::span<const MaterialRange> ranges, std::span<const PbrMaterial> materials,
-                                             std::uint32_t slot_materials, std::uint32_t limit, SegmentState fallback);
+                                             std::uint32_t slot_materials, std::uint32_t limit, SegmentState fallback, bool crystal = false);
 // 描く順に並べる: 見えないものを外し、不透明 → 屈折 (SegmentState::refract) → 半透明 (それぞれ元の順)。隣り合い、描き方・質感・並べ替えが同じものはまとめる
 // blend: 物ごと混ぜて描く (DrawItem::blend)。混ぜて描く front_first の範囲は、範囲ごとに表 → 裏と描くのでまとめない
 std::vector<DrawSegment> order_segments(std::vector<DrawSegment> segments, bool blend = false);

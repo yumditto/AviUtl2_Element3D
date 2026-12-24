@@ -30,6 +30,18 @@ TEST_CASE("M1-6 屈折: 後ろの物を曲げて見せるのは、厚みのあ�
     CHECK_FALSE(refracts_scene(preset_material(MaterialPreset::Gold)));
 }
 
+TEST_CASE("屈折: 光が通る質感か (クリスタルの中をたどる物)") {
+    // 厚みや、後ろが透けて見える割合によらない
+    CHECK(light_passes(thick_glass(0.0f)));
+    CHECK(light_passes(thick_glass(40.0f)));
+    CHECK(light_passes(preset_material(MaterialPreset::Crystal)));
+    CHECK(light_passes(preset_material(MaterialPreset::Diamond)));
+    CHECK_FALSE(light_passes(preset_material(MaterialPreset::Gold)));
+    PbrMaterial m = thick_glass(40.0f);
+    m.metallic = 1.0f;
+    CHECK_FALSE(light_passes(m));
+}
+
 TEST_CASE("M1-6 屈折: 光が抜ける点は厚みだけ奥で、屈折の強さ 0 ならまっすぐ後ろ") {
     const Vec3 v{0, 0, -1}, p{10, 20, 30};
     const Vec3 tilted = normalize(Vec3{1, 0, -1});

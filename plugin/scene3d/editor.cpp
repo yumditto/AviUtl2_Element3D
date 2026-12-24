@@ -129,6 +129,7 @@ struct Editor {
     int view_w = 0, view_h = 0;
     bool view_dirty = true;
     bool view_light = false;  // 今の視点の絵は、動かしている間の軽い絵 (止まったら描き直す)
+    bool crystal_pending = false;  // クリスタルのシェーダを作っている途中 (できたら視点を描き直す。M2-35)
     double view_ms = 0.0;
     SceneRenderer renderer;
 
@@ -1304,6 +1305,7 @@ bool ensure_imgui() {
     if (!ensure_device()) return false;
     try {
         text3d::win::warm_up_style_shaders();  // 質感のシェーダーの種類を選んだときに待たないように、裏で作っておく
+        text3d::win::warm_up_crystal_shaders();
     } catch (...) {
         // スレッドを作れなければ使うときに作る
     }
@@ -1378,6 +1380,8 @@ void render_view(bool moving) {
     // 何十回も描く被写界深度の「高品質」は、止まってから描く。動かしている間は「標準」
     g.view_light = moving && in.quality.dof == DofQuality::High;
     if (g.view_light) in.quality.dof = DofQuality::Standard;
+    in.moving = moving;
+    in.wait_shaders = false;
     const Camera view = view_cam_in(g.shown);
     in.camera = &view;
     in.uv_checker = g.uv_checker;
@@ -1387,6 +1391,8 @@ void render_view(bool moving) {
     if (!g.renderer.render(g.view_tex.Get(), in, report)) {
         g.status = L"描画に失敗: " + report.render.error;
     }
+    if (moving && report.render.crystals > 0) g.view_light = true;  // クリスタルも、動かしている間は軽く描く
+    g.crystal_pending = report.render.crystal_pending;
     if (const int width = static_cast<int>(report.render.backdrop_width); width != g.backdrop_width) {
         g.backdrop_width = width;
         g.extra_frames = std::max(g.extra_frames, 2);  // 右の設定の知らせ (draw_backdrop_note) を出し直す
@@ -4249,6 +4255,14 @@ void draw_settings_inspector() {
         const ui::Edit c = ui::combo("##shadow_map", &sm, kShadowNames, 3);
         if (c.changed) q.shadow_map = 1024 << sm;
         track(c);
+        static const char* const kCrystalNames[] = {"軽い", "標準", "高品質"};  // CrystalQuality の順
+        combo_enum("クリスタル",
+                   unless(raster, kRasterOnly,
+                   "クリスタルやガラスなど、光が通る質感の描き方。「軽い」は表面だけから計算します。\n"
+                   "「標準」は中の屈折と反射をたどり、奥の面や後ろの物が曲がって見えます。\n"
+                   "「高品質」はさらに細かくたどり、分散の虹も出します。画面に大きく写るほど重くなるので、出力向きです。\n"
+                   "エディタで動かしている間は、軽く描きます"),
+                   &q.crystal, kCrystalNames, kCrystalQualityCount);
         static const char* const kDofNames[] = {"軽い", "標準", "高品質"};  // DofQuality の順
         combo_enum("被写界深度",
                    unless(raster, kRasterOnly,
@@ -10556,6 +10570,7 @@ void frame() {
     }
     g.interacting = interacting;
 
+    if (g.crystal_pending && text3d::win::crystal_shaders_ready()) g.view_dirty = true;
     render_view(interacting || g.playing || g.wheel_pending);
 
     const float clear[4] = {0.08f, 0.08f, 0.09f, 1.0f};
@@ -10569,7 +10584,7 @@ void frame() {
     if (!g.deferred.empty() || g.pending_commit || g.live_push) PostMessageW(g.hwnd, WM_APP_DEFERRED, 0, 0);
     if (g.extra_frames > 0) --g.extra_frames;
     const bool keep = interacting || g.playing || ImGui::GetIO().WantTextInput || g.extra_frames > 0 || g.wheel_pending ||
-                      (g.worker && !g.worker->idle()) || (g.has_doc && (g.thumbs.pending() || g.model_thumbs.pending())) || g.env_thumbs.pending();
+                      (g.worker && !g.worker->idle()) || (g.has_doc && (g.thumbs.pending() || g.model_thumbs.pending() || g.crystal_pending)) || g.env_thumbs.pending();
     if (keep) {
         SetTimer(g.hwnd, kFrameTimer, kFrameTimerMs, nullptr);
     } else {

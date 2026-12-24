@@ -42,6 +42,8 @@ struct SceneRenderInput {
     text3d::win::StateGuard guard = text3d::win::StateGuard::Swap;
     bool measure_gpu = false;
     std::vector<SceneGeometryItem>* geometry = nullptr;  // 描いた物の形を受け取る
+    bool moving = false;       // エディタで動かしている途中か再生中 (クリスタルを軽くする。M2-35)
+    bool wait_shaders = true;  // クリスタルのシェーダができるまで待つか。false なら、できるまで表面だけから計算した絵になる
     bool uv_checker = false;  // 質感の代わりに UV の市松模様で描く (エディタの視点の「UV チェッカー」。M1-4)
 };
 
