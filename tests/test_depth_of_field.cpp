@@ -212,3 +212,19 @@ TEST_CASE("被写界深度: 小さな光は、明るさの合計を保って一�
     CHECK(hi < flat * 1.25f);
     CHECK(outside < flat * 0.01f);
 }
+
+TEST_CASE("被写界深度: 手前のぼけは画像の端で薄くならない") {
+    // 縮小した大きさが、タイル (8) の倍数でも層の大きさ (64 の倍数) でもある・ない・端数がある場合
+    for (const int size : {80, 128, 90, 95}) {
+        CAPTURE(size);
+        HdrImage img(size, size);
+        std::vector<float> depth(img.pixels.size(), depth_of(500.0f));
+        for (Vec4& v : img.pixels) v = {1.0f, 0.5f, 0.0f, 1.0f};
+        DofParams p;
+        p.blur = 12.0f;
+        apply_depth_of_field(img, depth, kNear, kFar, 1000.0f, p, 1.0f, 2);
+        float lo = 1.0f;
+        for (const Vec4& v : img.pixels) lo = std::min({lo, v.w, v.x});
+        CHECK(lo > 0.97f);
+    }
+}

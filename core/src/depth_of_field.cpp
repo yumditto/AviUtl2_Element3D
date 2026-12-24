@@ -303,10 +303,11 @@ void apply_depth_of_field(HdrImage& img, const std::vector<float>& depth, float 
         std::swap(tiles, spread);
     }
 
+    // 元の大きさで双線形に読むので、縮小した大きさの 1 画素外まで作る (作らないと、画像の右端・下端で手前のぼけが薄くなる)
     HdrImage near_blur(lw, lh), near_cover(lw, lh);
-    for (int y = 0; y < sh; ++y) {
-        for (int x = 0; x < sw; ++x) {
-            const float reach = tiles[tile(x / kDofTile, y / kDofTile)];
+    for (int y = 0; y < std::min(sh + 1, lh); ++y) {
+        for (int x = 0; x < std::min(sw + 1, lw); ++x) {
+            const float reach = tiles[tile(std::min(x, sw - 1) / kDofTile, std::min(y, sh - 1) / kDofTile)];
             if (reach <= 0.0f) continue;
             const Gathered g = gather(near_layer, static_cast<float>(x) + 0.5f, static_cast<float>(y) + 0.5f, fw, fh, reach,
                                       layer_radius(near_layer.data.base().at(x, y)), true);

@@ -272,7 +272,10 @@ struct Near {
 Near psdofnear(float4 pos : SV_Position) {
     int2 p = int2(pos.xy);
     Near o = (Near)0;
-    float reach = tile_tex.Load(int3(p / TILE, 0));
+    // 元の大きさで双線形に読むので、縮小した大きさの 1 画素外まで作る (作らないと、画像の右端・下端で手前のぼけが薄くなる)
+    int2 last = int2(ceil(small_size)) - 1;
+    if (any(p > last + 1)) return o;
+    float reach = tile_tex.Load(int3(min(p, last) / TILE, 0));
     if (reach <= 0.0) return o;
     Gathered g = gather(near_color, near_data, pos.xy, reach, layer_radius(near_data.Load(int3(p, 0))), true);
     float fs = 1.0 / max(g.front_cover, 1.0), os = 1.0 / max(g.own_cover, 1.0);
