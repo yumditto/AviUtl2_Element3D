@@ -165,6 +165,60 @@ std::string UserPresets::rename(const std::string& file, const std::string& name
     return {};
 }
 
+const std::vector<StoredPreset>& StoredPresets::list() {
+    if (!loaded_) reload();
+    return presets_;
+}
+
+const std::vector<std::string>& StoredPresets::files() {
+    if (!loaded_) reload();
+    return files_;
+}
+
+void StoredPresets::reload() {
+    loaded_ = true;
+    const std::string folder = to_utf8(preset_folder(kind_));
+    std::vector<std::string> unreadable;
+    presets_ = list_stored_presets(folder, kind_, unreadable);
+    files_ = list_plain_files(folder, wanted_);
+    for (const std::string& u : unreadable) log_warn(L"[scene3d] プリセットを読めません: " + from_utf8(u));
+}
+
+const StoredPreset* StoredPresets::find(const std::string& path) {
+    for (const StoredPreset& p : list()) {
+        if (p.path == path) return &p;
+    }
+    return nullptr;
+}
+
+std::string StoredPresets::unique_name(std::string_view wanted, const std::string& skip) const {
+    std::vector<std::string> taken;
+    for (const StoredPreset& p : presets_) {
+        if (p.path != skip) taken.push_back(p.name);
+    }
+    return unique_preset_name(wanted, taken, [](const std::string&) { return false; });
+}
+
+PresetSaveResult StoredPresets::save(std::string_view name, Scene scene, const std::string& project_file) {
+    reload();  // ほかの AviUtl2 で足した分も重なりを避ける
+    PresetSaveResult r = save_stored_preset(to_utf8(preset_folder(kind_)), kind_, unique_name(name, {}), std::move(scene), project_file);
+    reload();
+    return r;
+}
+
+bool StoredPresets::rename(const std::string& path, const std::string& name) {
+    reload();
+    const bool ok = find(path) && rename_stored_preset(path, kind_, unique_name(name, path));
+    reload();
+    return ok;
+}
+
+bool StoredPresets::remove(const std::string& path) {
+    const bool ok = find(path) && recycle_file(from_utf8(parent_directory(path)));
+    reload();
+    return ok;
+}
+
 bool UserPresets::remove(const std::string& file) {
     const UserPreset* p = find(file);
     if (!p) return false;

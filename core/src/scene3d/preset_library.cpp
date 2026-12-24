@@ -240,6 +240,28 @@ std::vector<StoredPreset> list_stored_presets(const std::string& folder, PresetK
     return out;
 }
 
+std::vector<std::string> list_plain_files(const std::string& folder, bool (*wanted)(std::string_view name)) {
+    std::vector<std::string> out;
+    if (folder.empty()) return out;
+    const auto add_files = [&](const fs::path& dir, std::vector<fs::path>* folders) {
+        std::error_code ec;
+        fs::directory_iterator it(dir, ec);
+        for (const fs::directory_iterator end; !ec && it != end && out.size() < kMaxPresets; it.increment(ec)) {
+            std::error_code ignored;
+            if (it->is_directory(ignored)) {
+                if (folders && !fs::exists(it->path() / fs::path(kPresetFileName), ignored)) folders->push_back(it->path());
+            } else if (wanted(utf8_of(it->path().filename()))) {
+                out.push_back(utf8_of(it->path()));
+            }
+        }
+    };
+    std::vector<fs::path> folders;
+    add_files(detail::fs_path(folder), &folders);
+    for (const fs::path& f : folders) add_files(f, nullptr);
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
 PresetSaveResult save_stored_preset(const std::string& folder, PresetKind kind, std::string_view name, Scene scene,
                                     std::string_view project_file) {
     PresetSaveResult result;

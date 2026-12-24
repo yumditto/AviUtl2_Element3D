@@ -39,11 +39,16 @@ bool read_preset_text(std::string_view text, PresetKind kind, const std::string&
 // 種類のフォルダ folder の中のプリセット (名前の順)。読めなかったものは unreadable に「場所: 理由」を足す
 std::vector<StoredPreset> list_stored_presets(const std::string& folder, PresetKind kind, std::vector<std::string>& unreadable);
 
+// folder にそのまま置いたファイル (絶対パス。名前の順) のうち wanted が true のもの。1 つ下のフォルダの中まで見る
+// (プリセットのフォルダの中は除く)。wanted にはファイルの名前だけを渡す
+std::vector<std::string> list_plain_files(const std::string& folder, bool (*wanted)(std::string_view name));
+
 struct PresetSaveResult {
     std::string path;                  // できた preset.json (失敗なら空)
     int files = 0;                     // 一緒に写したファイルの数
     std::vector<std::string> missing;  // 見つからず写せなかったファイルの名前 (前の場所を指したままにする)
     std::string error;
+    bool ok() const { return !path.empty(); }
 };
 // scene の外部ファイルを写し、folder の中に新しいプリセットを作る (今あるフォルダは上書きしない)。
 // モデルに埋め込まれた画像は取り出して画像のファイルにする。途中で失敗したら、作りかけのフォルダは消す

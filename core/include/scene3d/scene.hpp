@@ -613,6 +613,7 @@ struct Environment {
     bool uses_atmosphere() const { return file.empty() && preset == text3d::EnvPreset::Atmosphere; }
     // 空を作る値 (地面の色をリニアにしたもの)
     text3d::Atmosphere sky() const;
+    friend bool operator==(const Environment&, const Environment&) = default;
 };
 
 // 画面全体の効果。ブルーム・グリントは text3d の部品 (core/include/text3d/bloom.hpp) の値をそのまま持つ

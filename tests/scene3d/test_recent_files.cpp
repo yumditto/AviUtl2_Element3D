@@ -61,6 +61,15 @@ TEST_CASE("環境の小さな絵: 明るさの違う画像でも見分けられ�
     CHECK(d.pixels[(8 * 32 + 16) * 4] < 40);
     CHECK(d.pixels[0] > 230);
     CHECK(d.pixels[1] < 100);
+    // 色の調節 (保存したプリセットの絵。M2-32): 彩度 0 なら灰色、色は掛かる
+    EnvAdjust adjust;
+    adjust.saturation = 0.0f;
+    const Rgba8Image gray = environment_thumbnail(dark, 32, adjust);
+    CHECK(gray.pixels[0] == gray.pixels[1]);
+    adjust.tint = {0.0f, 1.0f, 0.0f};
+    const Rgba8Image green = environment_thumbnail(dark, 32, adjust);
+    CHECK(green.pixels[0] == 0);
+    CHECK(green.pixels[1] > 230);
     // 用意してある環境はどれも真っ黒・真っ白にならない
     for (int p = 0; p < kEnvPresetCount; ++p) {
         const Rgba8Image t = environment_thumbnail(make_preset_environment(static_cast<EnvPreset>(p), 64), 64);
