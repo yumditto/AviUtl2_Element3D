@@ -1,6 +1,8 @@
 // クリスタルの中を通る光 (M2-35。docs/m2-crystal.md)。scene.hlsl の CRYSTAL の版だけが #include する
-//   pscrystal : クリスタル 1 つの写る所を、画素ごとに面へ入り、中の屈折・反射をたどって出ていく光を集める (全画面三角形 1 枚)。
+//   cscrystal : クリスタル 1 つの写る所を、画素ごとに面へ入り、中の屈折・反射をたどって出ていく光を集める。
 //               rgb = 面の内側から視点へ向かう光 (露出済み)、a = 後ろ (下のレイヤー) が透けて見える割合。写らない所は a = -1
+// 1 画素に飛ばす光線は 2〜100 本以上と差が大きい。GPU は 32 画素ほどをまとめて進めるので、画素ごとに分けると、多い画素を
+// 残りが待つ。そこで、終わった所から次の画素を取りに行く (crystal_next。M2-38)。画素の色は、どこで計算しても同じ。
 // くじは使わない (粒が出ない)。枝分かれは、強い方をたどり、弱い方は後回しか、周りの環境で済ませる。
 //
 // 式は core の crystal_light.cpp を写したもの。変えるときは両方をそろえる。
@@ -21,8 +23,14 @@ cbuffer Crystal : register(b7) {
     float2 crystal_shift; float2 crystal_slide;   // 被写界深度の高品質: 写しの中での画面の位置のずれ = shift + slide ÷ 奥行き
     uint crystal_enough;   // この回数まで見て色がそろっていれば、そこで終わる
     uint crystal_waves;    // 1 = 分散のあるガラスを 1 回ごとに違う波長で見る。0 = 1 回で赤・緑・青の全部を見る
-    uint2 crystal_pad;
+    uint2 crystal_corner;  // 写る所の左上 (px)
+    uint2 crystal_area;    // 写る所の大きさ (px)
+    uint crystal_end;      // この回に見る画素の番号の終わり
+    uint crystal_pad;
 };
+
+RWTexture2D<float4> crystal_out : register(u0);
+RWByteAddressBuffer crystal_next : register(u1);  // 次に見る画素の番号
 
 #define GLASS_STACK 3
 #define GLASS_INSIDE 1u  // ガラスの中
@@ -108,7 +116,21 @@ float3 glass_side(float3 d, float3 side) {
     return below <= 0.0 ? normalize(d - side * (2.0 * below - 1e-3)) : d;
 }
 
-float4 pscrystal(float4 pos : SV_Position) : SV_Target {
+// 番号 → 写る所の中の画素。8×8 のタイルごとに、近い画素どうしが続くように並べる (core の crystal_pixel)
+uint2 crystal_pixel_at(uint i) {
+    uint tiles = (crystal_area.x + 7u) / 8u, tile = i / 64u;
+    uint2 bits = uint2(i, i >> 1) & 0x15u;
+    bits = (bits | bits >> 1) & 0x33u;
+    bits = (bits | bits >> 2) & 7u;
+    return uint2(tile % tiles, tile / tiles) * 8u + bits;
+}
+
+#define CRYSTAL_GROUP 64
+[numthreads(CRYSTAL_GROUP, 1, 1)]
+void cscrystal() {
+    // 今見ている画素
+    uint2 px = uint2(0u, 0u);
+    bool busy = false;
     float3 total = float3(0.0, 0.0, 0.0), hit_share = float3(0.0, 0.0, 0.0);  // 色と、写った割合 (赤・緑・青ごと)
     float see = 0.0, seen_count = 0.0;
     float3 low = float3(1e9, 1e9, 1e9), high = float3(0.0, 0.0, 0.0);
@@ -121,27 +143,48 @@ float4 pscrystal(float4 pos : SV_Position) : SV_Target {
     uint sp = 0u, rays = 0u, samples = 0u;
     bool alive = false, first = false;
 
-    [loop] for (uint guard = 0u; guard < 1024u; ++guard) {
+    // 1 回に進むのは光線 1 本。1 画素は多くても crystal_samples × (crystal_rays + GLASS_STACK) 本で終わる
+    [loop] for (;;) {
         [branch] if (!alive) {
             [branch] if (sp > 0u) {
                 --sp;
                 r = stack[sp];
                 first = false;
             } else {
-                if (counted) {
-                    float3 c = got * exposure;
-                    total += got * hue;
-                    hit_share += hue;
-                    see += got_see;
-                    seen_count += 1.0;
-                    low = min(low, c);
-                    high = max(high, c);
+                if (busy) {
+                    if (counted) {
+                        float3 c = got * exposure;
+                        total += got * hue;
+                        hit_share += hue;
+                        see += got_see;
+                        seen_count += 1.0;
+                        low = min(low, c);
+                        high = max(high, c);
+                    }
+                    if (samples >= crystal_samples || (samples == crystal_enough &&
+                        (seen_count == 0.0 || (seen_count == float(samples) && ray_peak((high - low) / (1.0 + high)) < crystal_same)))) {
+                        crystal_out[crystal_corner + px] = seen_count > 0.0
+                            ? float4(fit_light(max(total * exposure / max(hit_share, 1e-3), 0.0)), saturate(see / seen_count))
+                            : float4(0.0, 0.0, 0.0, -1.0);
+                        busy = false;
+                    }
                 }
-                if (samples >= crystal_samples) break;
-                if (samples == crystal_enough && (seen_count == 0.0 || (seen_count == float(samples) && ray_peak((high - low) / (1.0 + high)) < crystal_same))) break;
+                if (!busy) {
+                    // 次の画素
+                    uint i;
+                    crystal_next.InterlockedAdd(0u, 1u, i);
+                    if (i >= crystal_end) break;
+                    px = crystal_pixel_at(i);
+                    if (any(px >= crystal_area)) continue;
+                    busy = true;
+                    total = hit_share = high = float3(0.0, 0.0, 0.0);
+                    low = float3(1e9, 1e9, 1e9);
+                    see = seen_count = 0.0;
+                    samples = 0u;
+                }
                 // 画素の中の位置と波長 (core の crystal_sample)
                 float3 u = crystal_samples > 1u ? frac(float3(0.65, 0.65, 0.5) + float(samples) * float3(0.7548776662, 0.5698402910, 0.6180339887)) : 0.5;
-                float2 at = (floor(pos.xy) + u.xy) / crystal_size;
+                float2 at = (float2(crystal_corner + px) + u.xy) / crystal_size;
                 float3 ray = crystal_dir + crystal_right * (at.x * 2.0 - 1.0) + crystal_up * (1.0 - at.y * 2.0);
                 float len = length(ray);
                 r.o = crystal_origin;
@@ -212,7 +255,7 @@ float4 pscrystal(float4 pos : SV_Position) : SV_Target {
                 // 手前の物に隠れた所は見ない
                 float z;
                 glass_uv(s.p, z);
-                if (!glass || glass_view_z(pos.xy / crystal_size) < z * 0.998 - z * crystal_copy_pixel * 4.0 / max(dot(n, v), 0.1)) {
+                if (!glass || glass_view_z((float2(crystal_corner + px) + 0.5) / crystal_size) < z * 0.998 - z * crystal_copy_pixel * 4.0 / max(dot(n, v), 0.1)) {
                     alive = false;
                     continue;
                 }
@@ -373,6 +416,4 @@ float4 pscrystal(float4 pos : SV_Position) : SV_Target {
         }
         [branch] if (any(rest != 0.0)) got += rest * glass_sky(rest_d, rest_spread);
     }
-    if (seen_count <= 0.0) return float4(0.0, 0.0, 0.0, -1.0);
-    return float4(fit_light(max(total * exposure / max(hit_share, 1e-3), 0.0)), saturate(see / seen_count));
 }

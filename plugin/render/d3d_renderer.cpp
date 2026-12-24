@@ -250,6 +250,7 @@ constexpr UINT kReflectSrvs = 4;
 static_assert(kCrystalSrvFirst + kCrystalSrvs == kReflectSrvFirst);
 constexpr UINT kLateSrvs = kCrystalSrvs + kReflectSrvs;  // t19〜t25 (描く前の値を取っておく所)
 constexpr UINT kComputeSrvs = kReflectSrvFirst + kReflectSrvs;
+constexpr UINT kCrystalGroups = 2048;    // クリスタルを並べて追う組の数 (64 画素ずつ。M2-38)。GPU が一度に持てる数より多ければよい (余った組はすぐ終わる)
 // レイトレーシング: GPU に 1 度に渡す仕事の長さの目安 (Windows は 2 秒を超えた仕事を止める)、分ける数 (縦横それぞれ) の上限、
 // フレームの最初の 1 回の下限 (前のフレームが軽くても、急に重いシーンになることがある)、先に積んでおく仕事の長さ
 constexpr double kRayTileMs = 40.0;
@@ -307,9 +308,12 @@ struct CrystalConstants {
     float slide[2];
     std::uint32_t enough;
     std::uint32_t waves;
-    std::uint32_t pad[2];
+    std::uint32_t corner[2];
+    std::uint32_t area[2];
+    std::uint32_t end;
+    std::uint32_t pad;
 };
-static_assert(sizeof(CrystalConstants) == 144);
+static_assert(sizeof(CrystalConstants) == 160);
 
 // reflect.hlsl の cbuffer Reflect (b7。M2-39)
 struct ReflectConstants {
@@ -739,7 +743,7 @@ std::shared_future<std::shared_ptr<const RayBlobs>> ray_blobs_future() {
 
 // クリスタルの中を通る光 (M2-35) のシェーダ
 struct CrystalBlobs {
-    ComPtr<ID3DBlob> ps;
+    ComPtr<ID3DBlob> cs;
     std::wstring error;
 };
 std::shared_future<std::shared_ptr<const CrystalBlobs>> g_crystal_blobs;
@@ -750,7 +754,7 @@ std::shared_future<std::shared_ptr<const CrystalBlobs>> crystal_blobs_future() {
         g_crystal_blobs = std::async(std::launch::async, [] {
                               static constexpr D3D_SHADER_MACRO defines[] = {{"CRYSTAL", "1"}, {nullptr, nullptr}};
                               auto b = std::make_shared<CrystalBlobs>();
-                              compile(shaders::k_scene, "pscrystal", "ps_5_0", b->ps, b->error, defines);
+                              compile(shaders::k_scene, "cscrystal", "cs_5_0", b->cs, b->error, defines);
                               return std::shared_ptr<const CrystalBlobs>(std::move(b));
                           }).share();
     }
@@ -4407,7 +4411,7 @@ bool Renderer::put_ray_constants(ID3D11DeviceContext* ctx, const FrameParams& pa
 
 bool Renderer::ensure_crystal(const FrameParams& params, RenderReport& report) {
     HRESULT hr = S_OK;
-    if (!crystal_ps_) {
+    if (!crystal_cs_) {
         if (device_->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) {
             report.crystal_error = L"Direct3D 11 に対応した GPU が要ります";
             return false;
@@ -4421,7 +4425,7 @@ bool Renderer::ensure_crystal(const FrameParams& params, RenderReport& report) {
             report.crystal_error = b->error;
             return false;
         }
-        hr = device_->CreatePixelShader(b->ps->GetBufferPointer(), b->ps->GetBufferSize(), nullptr, &crystal_ps_);
+        hr = device_->CreateComputeShader(b->cs->GetBufferPointer(), b->cs->GetBufferSize(), nullptr, &crystal_cs_);
         D3D11_BUFFER_DESC cb{};
         cb.Usage = D3D11_USAGE_DYNAMIC;
         cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
@@ -4430,10 +4434,24 @@ bool Renderer::ensure_crystal(const FrameParams& params, RenderReport& report) {
         if (SUCCEEDED(hr)) hr = device_->CreateBuffer(&cb, nullptr, &crystal_cb_);
         cb.ByteWidth = sizeof(SceneConstants);
         if (SUCCEEDED(hr)) hr = device_->CreateBuffer(&cb, nullptr, &crystal_scene_cb_);
+        D3D11_BUFFER_DESC next{};
+        next.ByteWidth = 16;
+        next.Usage = D3D11_USAGE_DEFAULT;
+        next.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+        next.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+        if (SUCCEEDED(hr)) hr = device_->CreateBuffer(&next, nullptr, &crystal_next_);
+        D3D11_UNORDERED_ACCESS_VIEW_DESC uv{};
+        uv.Format = DXGI_FORMAT_R32_TYPELESS;
+        uv.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+        uv.Buffer.NumElements = 4;
+        uv.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+        if (SUCCEEDED(hr)) hr = device_->CreateUnorderedAccessView(crystal_next_.Get(), &uv, &crystal_next_uav_);
     }
     const UINT w = width_ / static_cast<UINT>(ssaa_), h = height_ / static_cast<UINT>(ssaa_);
     if (SUCCEEDED(hr) && (!crystal_light_.tex || crystal_light_.width != w || crystal_light_.height != h)) {
-        hr = create_level(w, h, kColorFormat, crystal_light_);
+        crystal_light_uav_.Reset();
+        hr = create_level(w, h, kColorFormat, crystal_light_, 1, D3D11_BIND_UNORDERED_ACCESS);
+        if (SUCCEEDED(hr)) hr = device_->CreateUnorderedAccessView(crystal_light_.tex.Get(), nullptr, &crystal_light_uav_);
     }
     if (SUCCEEDED(hr)) hr = ensure_depth_copy();
     if (FAILED(hr)) {
@@ -4445,20 +4463,23 @@ bool Renderer::ensure_crystal(const FrameParams& params, RenderReport& report) {
 }
 
 void Renderer::release_crystal() {
-    crystal_ps_.Reset();
+    crystal_cs_.Reset();
+    crystal_next_.Reset();
+    crystal_next_uav_.Reset();
     crystal_cb_.Reset();
     crystal_scene_cb_.Reset();
     crystal_light_ = BloomLevel{};
+    crystal_light_uav_.Reset();
     crystal_depth_.Reset();
     crystal_depth_srv_.Reset();
 }
 
 void Renderer::trace_crystal(ID3D11DeviceContext* ctx, std::size_t index, const DrawItem& item, const FrameParams& params, RenderReport& report) {
     const UINT w = crystal_light_.width, h = crystal_light_.height;
-    ID3D11ShaderResourceView* srvs[kCrystalSrvs] = {nullptr, msaa_ > 1 ? nullptr : crystal_depth_srv_.Get(), msaa_ > 1 ? crystal_depth_srv_.Get() : nullptr};
-    ctx->PSSetShaderResources(kCrystalSrvFirst, kCrystalSrvs, srvs);
-    ID3D11RenderTargetView* rtv = crystal_light_.rtv.Get();
-    ctx->OMSetRenderTargets(1, &rtv, nullptr);
+    ID3D11ShaderResourceView* light = nullptr;
+    ctx->PSSetShaderResources(kCrystalSrvFirst, 1, &light);
+    ID3D11RenderTargetView* no_rtv = nullptr;
+    ctx->OMSetRenderTargets(1, &no_rtv, nullptr);
     // 写る所 (縁の画素が隣を使えるように、少し広げる)
     const ScreenRect rect = item_rect(params, item.bounds, 0.0f);
     const auto edge = [](float ndc, UINT size, int margin) {
@@ -4469,7 +4490,7 @@ void Renderer::trace_crystal(ID3D11DeviceContext* ctx, std::size_t index, const 
     const std::uint32_t instance = index < ray_objects_.size() ? ray_scene_.instance_of(ray_objects_[index]) : RayScene::kNoInstance;
     if (instance == RayScene::kNoInstance) {
         const float none[4] = {0.0f, 0.0f, 0.0f, -1.0f};
-        ctx->ClearRenderTargetView(rtv, none);
+        ctx->ClearRenderTargetView(crystal_light_.rtv.Get(), none);
     }
 
     const CrystalQuality q = crystal_quality(params.crystal, params.crystal_moving, lens_ != nullptr);
@@ -4515,38 +4536,49 @@ void Renderer::trace_crystal(ID3D11DeviceContext* ctx, std::size_t index, const 
     c.shift[1] = shift.y;
     c.slide[0] = slide.x;
     c.slide[1] = slide.y;
-    D3D11_MAPPED_SUBRESOURCE mapped{};
-    if (instance != RayScene::kNoInstance && x0 < x1 && y0 < y1 && SUCCEEDED(ctx->Map(crystal_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-        std::memcpy(mapped.pData, &c, sizeof(c));
-        ctx->Unmap(crystal_cb_.Get(), 0);
-        ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
-        ctx->OMSetDepthStencilState(ds_off_.Get(), 0);
-        ctx->RSSetState(rs_post_.Get());
-        ctx->IASetInputLayout(nullptr);
-        ctx->VSSetShader(bloom_vs_.Get(), nullptr, 0);
-        ctx->PSSetShader(crystal_ps_.Get(), nullptr, 0);
-        ID3D11Buffer* cb = crystal_scene_cb_.Get();
-        ctx->PSSetConstantBuffers(0, 1, &cb);
-        cb = crystal_cb_.Get();
-        ctx->PSSetConstantBuffers(kCrystalCb, 1, &cb);
-        ray_scene_.bind(ctx);
-        // 1 度に渡す仕事が長くなりすぎないように、横長の帯に分ける
-        const int bands = crystal_bands(x1 - x0, y1 - y0, q.samples);
+    if (instance != RayScene::kNoInstance && x0 < x1 && y0 < y1) {
+        c.corner[0] = static_cast<std::uint32_t>(x0);
+        c.corner[1] = static_cast<std::uint32_t>(y0);
+        c.area[0] = static_cast<std::uint32_t>(x1 - x0);
+        c.area[1] = static_cast<std::uint32_t>(y1 - y0);
+        ID3D11Buffer* cbs[3] = {crystal_scene_cb_.Get(), shadows_cb_.Get(), crystal_cb_.Get()};
+        ctx->CSSetConstantBuffers(0, 2, cbs);
+        ctx->CSSetConstantBuffers(kCrystalCb, 1, &cbs[2]);
+        ID3D11SamplerState* samplers[3] = {env_sampler_.Get(), shadow_cmp_.Get(), point_clamp_.Get()};
+        ctx->CSSetSamplers(0, 3, samplers);
+        ID3D11ShaderResourceView* scene[4] = {env_srv_.Get(), shadow_srv_.Get(), copy_srv_.Get(), env_mirror_srv_.Get()};
+        ctx->CSSetShaderResources(0, 4, scene);
+        ID3D11ShaderResourceView* profiles = params.light_profiles.empty() ? nullptr : profile_srv_.Get();
+        ctx->CSSetShaderResources(kProfileSrv, 1, &profiles);
+        ray_scene_.bind_compute(ctx);
+        ID3D11ShaderResourceView* depth[2] = {msaa_ > 1 ? nullptr : crystal_depth_srv_.Get(), msaa_ > 1 ? crystal_depth_srv_.Get() : nullptr};
+        ctx->CSSetShaderResources(kCrystalSrvFirst + 1, 2, depth);
+        ID3D11UnorderedAccessView* uavs[2] = {crystal_light_uav_.Get(), crystal_next_uav_.Get()};
+        ctx->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+        ctx->CSSetShader(crystal_cs_.Get(), nullptr, 0);
+        // 1 度に渡す仕事が長くなりすぎないように、画素の番号で分ける
+        const int count = crystal_pixels(x1 - x0, y1 - y0), bands = crystal_batches(count, q.samples);
         for (int i = 0; i < bands; ++i) {
-            const int top = y0 + (y1 - y0) * i / bands, bottom = y0 + (y1 - y0) * (i + 1) / bands;
-            const D3D11_VIEWPORT band{static_cast<float>(x0), static_cast<float>(top), static_cast<float>(x1 - x0), static_cast<float>(bottom - top), 0.0f, 1.0f};
-            ctx->RSSetViewports(1, &band);
-            ctx->Draw(3, 0);
+            const auto edge_of = [&](int band) { return static_cast<std::uint32_t>(static_cast<std::int64_t>(count) * band / bands); };
+            const std::uint32_t next[4] = {edge_of(i), 0, 0, 0};
+            c.end = edge_of(i + 1);
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            if (FAILED(ctx->Map(crystal_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) break;
+            std::memcpy(mapped.pData, &c, sizeof(c));
+            ctx->Unmap(crystal_cb_.Get(), 0);
+            ctx->UpdateSubresource(crystal_next_.Get(), 0, nullptr, next, 0, 0);
+            ctx->Dispatch(std::min((c.end - next[0] + 63) / 64, kCrystalGroups), 1, 1);
             if (bands > 1) ctx->Flush();
         }
-        RayScene::unbind(ctx);
+        uavs[0] = uavs[1] = nullptr;
+        ctx->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+        ID3D11ShaderResourceView* none[kComputeSrvs] = {};
+        ctx->CSSetShaderResources(0, kComputeSrvs, none);
+        ctx->CSSetShader(nullptr, nullptr, 0);
         ++report.crystals;
     }
-    ID3D11RenderTargetView* no_rtv = nullptr;
-    ctx->OMSetRenderTargets(1, &no_rtv, nullptr);
-    srvs[0] = crystal_light_.srv.Get();
-    srvs[1] = srvs[2] = nullptr;
-    ctx->PSSetShaderResources(kCrystalSrvFirst, kCrystalSrvs, srvs);
+    light = crystal_light_.srv.Get();
+    ctx->PSSetShaderResources(kCrystalSrvFirst, 1, &light);
 }
 
 HRESULT Renderer::ensure_depth_copy() {

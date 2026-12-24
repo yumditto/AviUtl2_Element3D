@@ -75,6 +75,24 @@ CrystalView crystal_view(const Mat4& view_proj, Vec3 eye, Vec2 shift, Vec2 slide
     return v;
 }
 
+int crystal_pixels(int width, int height) { return (std::max(width, 0) + 7) / 8 * ((std::max(height, 0) + 7) / 8) * 64; }
+
+CrystalPixel crystal_pixel(int index, int width) {
+    const int tiles = std::max((width + 7) / 8, 1), tile = index / 64;
+    const auto even_bits = [](int i) {  // 0・2・4 ビット目を集める
+        i &= 0x15;
+        i = (i | i >> 1) & 0x33;
+        return (i | i >> 2) & 7;
+    };
+    return {tile % tiles * 8 + even_bits(index), tile / tiles * 8 + even_bits(index >> 1)};
+}
+
+int crystal_batches(int pixels, int samples) {
+    constexpr double kBatch = 2e6;  // 1 度に渡す大きさ (画素 × 回数)
+    const double work = static_cast<double>(std::max(pixels, 0)) * std::max(samples, 1);
+    return std::max(static_cast<int>(std::ceil(work / kBatch)), 1);
+}
+
 int crystal_bands(int width, int height, int samples) {
     constexpr double kBand = 5e5;  // 1 度に渡す大きさ (画素 × 回数)
     const double work = static_cast<double>(std::max(width, 0)) * std::max(height, 0) * std::max(samples, 1);

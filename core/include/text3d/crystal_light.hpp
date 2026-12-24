@@ -71,7 +71,18 @@ struct CrystalView {
 // (画面の位置 = もとの位置 + shift + slide ÷ 奥行き。使わなければ 0)
 CrystalView crystal_view(const Mat4& view_proj, Vec3 eye, Vec2 shift = {0.0f, 0.0f}, Vec2 slide = {0.0f, 0.0f});
 
-// 光を追う所 (width × height px) を、GPU に 1 度に渡す横長の帯に分ける数。Windows は長すぎる仕事を止めるので、短く区切る
+// 光を追う所 (width × height px) の画素を、8×8 のタイルごとに、近い画素どうしが続くように並べる (M2-38)。
+// 番号は 0〜crystal_pixels − 1。端のタイルには、はみ出す画素の番号も入る
+int crystal_pixels(int width, int height);
+struct CrystalPixel {
+    int x = 0, y = 0;
+};
+CrystalPixel crystal_pixel(int index, int width);
+
+// crystal_pixels 個の画素を、GPU に 1 度に渡す分に分ける数。Windows は長すぎる仕事を止めるので、短く区切る
+int crystal_batches(int pixels, int samples);
+
+// 光を追う所 (width × height px) を、GPU に 1 度に渡す横長の帯に分ける数
 int crystal_bands(int width, int height, int samples);
 
 }  // namespace text3d

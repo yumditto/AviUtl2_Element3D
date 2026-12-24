@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <utility>
 #include <vector>
 
 #include "text3d/camera.hpp"
@@ -176,7 +177,25 @@ TEST_CASE("クリスタル: 画面の点から作った光線は、その点に�
     }
 }
 
-TEST_CASE("クリスタル: 光を追う仕事は、短い帯に区切る") {
+TEST_CASE("クリスタル: 光を追う画素は、どれも 1 回ずつ、近い順に並ぶ") {
+    for (const auto& [w, h] : {std::pair{1, 1}, std::pair{8, 8}, std::pair{37, 21}, std::pair{64, 3}}) {
+        std::vector<int> seen(static_cast<std::size_t>(w * h));
+        CrystalPixel last;
+        for (int i = 0; i < crystal_pixels(w, h); ++i) {
+            const CrystalPixel p = crystal_pixel(i, w);
+            if (i % 64 != 0) CHECK(std::max(std::abs(p.x - last.x), std::abs(p.y - last.y)) <= 7);
+            last = p;
+            if (p.x < w && p.y < h) ++seen[static_cast<std::size_t>(p.y * w + p.x)];
+        }
+        CHECK(std::all_of(seen.begin(), seen.end(), [](int n) { return n == 1; }));
+    }
+    CHECK(crystal_pixels(0, 10) == 0);
+}
+
+TEST_CASE("クリスタル: 光を追う仕事は、短く区切る") {
+    CHECK(crystal_batches(crystal_pixels(100, 100), 8) == 1);
+    CHECK(crystal_batches(crystal_pixels(1920, 1080), 16) >= 16);
+    CHECK(crystal_batches(0, 0) == 1);
     CHECK(crystal_bands(100, 100, 8) == 1);
     CHECK(crystal_bands(1920, 1080, 16) >= 40);
     CHECK(crystal_bands(100000, 3, 16) == 3);  // 高さより細かくは分けられない
