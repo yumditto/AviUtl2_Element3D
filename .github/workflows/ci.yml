@@ -100,6 +100,11 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit 1 }
             Write-Host ("{0}.{1} (TEXTURES): {2:N0} ms" -f $e[0], $e[1], $sw.Elapsed.TotalMilliseconds)
           }
+          # シェーダーの種類 (トゥーンなど) も描く版 (M2-26)
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          & $fxc.FullName /nologo /O3 /D TEXTURES=1 /D STYLES=1 /E psmain /T ps_5_0 /Fo "$env:RUNNER_TEMP\scene.psmain.style.cso" "plugin/render/shaders/scene.hlsl"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Write-Host ("scene.psmain (STYLES): {0:N0} ms" -f $sw.Elapsed.TotalMilliseconds)
           # 被写界深度の高品質で使う頂点シェーダ (M2-25d)
           $sw = [System.Diagnostics.Stopwatch]::StartNew()
           & $fxc.FullName /nologo /O3 /D LENS=1 /E vsmain /T vs_5_0 /Fo "$env:RUNNER_TEMP\scene.vsmain.lens.cso" "plugin/render/shaders/scene.hlsl"

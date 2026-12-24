@@ -187,6 +187,18 @@ PropertyRef material_property(Material& m, std::string_view name) {
     if (name == "normal_scale") return scalar_ref(m.normal_scale);
     if (name == "height_scale") return scalar_ref(m.height_scale);
     if (name == "occlusion") return scalar_ref(m.occlusion);
+    // シェーダーの種類の値 (M2-26)
+    if (name == "toon.border") return scalar_ref(m.toon.border);
+    if (name == "toon.softness") return scalar_ref(m.toon.softness);
+    if (name == "toon.highlight") return scalar_ref(m.toon.highlight);
+    if (name == "toon.shadow_color") return vec3_ref(m.toon.shadow_color);
+    if (name == "fresnel.color") return vec3_ref(m.fresnel.color);
+    if (name == "fresnel.brightness") return scalar_ref(m.fresnel.brightness);
+    if (name == "fresnel.strength") return scalar_ref(m.fresnel.strength);
+    if (name == "fresnel.power") return scalar_ref(m.fresnel.power);
+    if (name == "velvet.color") return vec3_ref(m.velvet.color);
+    if (name == "velvet.strength") return scalar_ref(m.velvet.strength);
+    if (name == "velvet.roughness") return scalar_ref(m.velvet.roughness);
     // 画像 (M1-5): tex.<スロット>.offset など。流れる模様は offset にキーを打つ
     if (constexpr std::string_view kTex = "tex."; name.substr(0, kTex.size()) == kTex) {
         const std::string_view rest = name.substr(kTex.size());
@@ -328,6 +340,12 @@ std::vector<std::string> list_properties(const Scene& scene) {
         add(m.id, {"base_color", "emission", "metallic", "roughness", "opacity", "specular", "ior", "transmission", "refraction",
                    "dispersion", "thickness", "see_through", "emission_strength", "emission_edge", "normal_scale", "occlusion",
                    "iridescence", "film_thickness", "alpha_cutoff", "height_scale"});
+        // シェーダーの種類の値は、選んでいる種類のものだけ (M2-26)
+        if (m.shader == ShaderType::Toon) add(m.id, {"toon.border", "toon.softness", "toon.highlight", "toon.shadow_color"});
+        if (m.shader == ShaderType::Fresnel) {
+            add(m.id, {"fresnel.color", "fresnel.brightness", "fresnel.strength", "fresnel.power"});
+        }
+        if (m.shader == ShaderType::Velvet) add(m.id, {"velvet.color", "velvet.strength", "velvet.roughness"});
         for (std::size_t i = 0; i < m.textures.size(); ++i) {
             if (m.textures[i].file.empty()) continue;
             const auto kind = static_cast<TextureKind>(i);

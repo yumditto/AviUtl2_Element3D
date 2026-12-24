@@ -6,6 +6,7 @@
 #include <string>
 
 #include "scene3d/animation.hpp"
+#include "text3d/surface_shader.hpp"
 
 namespace scene3d {
 
@@ -205,6 +206,33 @@ Object* active_camera_object(Scene& scene) {
     return const_cast<Object*>(active_camera_object(static_cast<const Scene&>(scene)));
 }
 
+// シェーダーの種類 (M2-26): 種類の値を入れ、その種類で使わない項目は効かない値にする (UI では薄く出す)
+static void resolve_shader(const Material& m, text3d::PbrMaterial& p) {
+    p.shader = m.shader;
+    const auto finite = [](float v, float lo, float hi, float def) { return std::isfinite(v) ? std::clamp(v, lo, hi) : def; };
+    switch (m.shader) {
+        case ShaderType::Standard: return;
+        case ShaderType::Toon:
+            p.shader_color = m.toon.shadow_color;
+            p.shader_params = {static_cast<float>(std::clamp(m.toon.steps, text3d::kMinToonSteps, text3d::kMaxToonSteps)),
+                               finite(m.toon.border, 0.001f, 1000.0f, 0.5f), finite(m.toon.softness, 0.0f, 1.0f, 0.0f),
+                               finite(m.toon.highlight, 0.0f, 1.0f, 0.0f)};
+            break;
+        case ShaderType::Fresnel:
+            p.shader_color = m.fresnel.color * finite(m.fresnel.brightness, 0.0f, 1000.0f, 1.0f);
+            p.shader_params = {finite(m.fresnel.strength, 0.0f, 1.0f, 0.0f), finite(m.fresnel.power, 0.01f, 100.0f, 3.0f), 0.0f, 0.0f};
+            return;  // 標準の絵に重ねるので、ほかの項目は全部使う
+        case ShaderType::Velvet:
+            p.shader_color = m.velvet.color;
+            p.shader_params = {finite(m.velvet.strength, 0.0f, 100.0f, 0.0f), finite(m.velvet.roughness, 0.0f, 1.0f, 0.4f), 0.0f, 0.0f};
+            p.metallic = 0.0f;
+            break;
+        case ShaderType::Flat: break;
+    }
+    p.transmission = p.see_through = p.thickness = 0.0f;
+    p.iridescence = 0.0f;
+}
+
 text3d::PbrMaterial resolve_material(const Material& m) {
     text3d::PbrMaterial p;
     p.base_color = m.base_color;
@@ -227,6 +255,7 @@ text3d::PbrMaterial resolve_material(const Material& m) {
     p.alpha_cutoff = m.alpha_cutoff;
     p.double_sided = m.double_sided;
     p.projection = m.projection;
+    resolve_shader(m, p);
     // 不透明度が画素ごとに変わるか (基本色の画像のαも不透明度に掛ける)
     p.alpha_image = m.alpha_mode != AlphaMode::Opaque &&
                     (m.texture(TextureKind::Opacity).active() || m.texture(TextureKind::BaseColor).active());

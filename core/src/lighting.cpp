@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "text3d/surface_shader.hpp"
+
 namespace text3d {
 
 Vec3 shade_surface(const PbrMaterial& m, Vec3 n_in, Vec3 v_in, const EnvMips& env, const LightingParams& p) {
@@ -10,10 +12,17 @@ Vec3 shade_surface(const PbrMaterial& m, Vec3 n_in, Vec3 v_in, const EnvMips& en
     const Vec3 v = normalize(v_in);
     if (dot(n, v) < 0.0f) n = -n;
 
+    // 光を受けない種類 (M2-26)
+    if (m.shader == ShaderType::Flat) {
+        return (m.base_color + m.emission * edge_emission(m, std::max(dot(n, v), 1e-4f))) * (p.exposure * material_alpha(m));
+    }
+    const bool toon = m.shader == ShaderType::Toon, velvet = m.shader == ShaderType::Velvet;
+
     const float rough = std::clamp(m.roughness, 0.0f, 1.0f);
     const float n_dot_v = std::max(dot(n, v), 1e-4f);
     const Vec3 r = n * (2.0f * dot(n, v)) - v;
-    const Vec3 f0 = iridescent_f0(m, n_dot_v);  // 虹色の映り込み (なければ specular_f0)
+    // 虹色の映り込み (なければ specular_f0)。トゥーンは映り込みの光をそのまま集めて、後で段に分ける
+    const Vec3 f0 = toon ? Vec3{1.0f, 1.0f, 1.0f} : iridescent_f0(m, n_dot_v);
 
     // 環境を読む (回転・傾き・色の調節・明るさ。M2-21)
     const EnvAdjust adjust = sanitized(p.env_adjust);
@@ -30,7 +39,7 @@ Vec3 shade_surface(const PbrMaterial& m, Vec3 n_in, Vec3 v_in, const EnvMips& en
     Vec3 color{env_spec.x * brdf.x * comp.x, env_spec.y * brdf.y * comp.y, env_spec.z * brdf.z * comp.z};
     // AO (テクスチャ。M1-5): 周りから来る光だけを減らす。ライトの光は影で決まる
     const float occlusion = std::clamp(m.occlusion, 0.0f, 1.0f);
-    color = color * occlusion;
+    color = color * (velvet ? 0.0f : occlusion);  // ベルベットの面は映り込まない
 
     // GGX ハイライト (遮蔽項は 1/4 で近似)。l: 表面から光へ向かう向き (長さ 1)
     const auto highlight = [&](Vec3 l, Vec3 radiance) {
@@ -44,19 +53,39 @@ Vec3 shade_surface(const PbrMaterial& m, Vec3 n_in, Vec3 v_in, const EnvMips& en
         const float d = std::min(ggx_distribution(n_dot_h, rough), 1000.0f) * 0.25f * n_dot_l;
         color = color + Vec3{f.x * radiance.x, f.y * radiance.y, f.z * radiance.z} * d;
     };
+    // 面に当たる光 (拡散)。ベルベットは毛足に当たる光も
+    Vec3 direct{0.0f, 0.0f, 0.0f}, fuzz{0.0f, 0.0f, 0.0f};
+    const auto diffuse = [&](Vec3 l, Vec3 radiance) {
+        const float n_dot_l = std::max(dot(n, l), 0.0f);
+        direct = direct + radiance * n_dot_l;
+        if (velvet) fuzz = fuzz + radiance * velvet_lobe(n_dot_l, n_dot_v, dot(n, normalize(l + v)), m.shader_params[kVelvetRoughness]);
+    };
     // キーライト
-    const Vec3 l = normalize(p.key_dir);
-    const float n_dot_l = std::max(dot(n, l), 0.0f);
-    if (p.key_light > 0.0f) highlight(l, Vec3{1, 1, 1} * p.key_light);
+    const Vec3 key = normalize(p.key_dir), white{1.0f, 1.0f, 1.0f};
+    if (p.key_light > 0.0f && !velvet) highlight(key, white * p.key_light);
+    diffuse(key, white * p.key_light);
     // ほかのライト (3Dシーン)
-    Vec3 direct = Vec3{1, 1, 1} * (n_dot_l * p.key_light);
     for (const DirectLight& dl : p.lights) {
-        highlight(normalize(dl.specular_dir), dl.radiance * dl.specular_scale);
-        direct = direct + dl.radiance * std::max(dot(n, normalize(dl.diffuse_dir)), 0.0f);
+        if (!velvet) highlight(normalize(dl.specular_dir), dl.radiance * dl.specular_scale);
+        diffuse(normalize(dl.diffuse_dir), dl.radiance);
     }
 
     // 拡散 (非金属のみ)。周囲の光は一番ぼかしたレベルで近似する
-    const Vec3 diff = diffuse_color(m);
+    Vec3 diff = diffuse_color(m);
+    if (toon) {
+        const Vec3 around = (environment(n, 1.0f) * adjust.diffuse + p.ambient) * occlusion;
+        color = toon_color(m, around + direct, color);
+        diff = {0.0f, 0.0f, 0.0f};
+    } else if (velvet) {
+        // 毛足の光: 周りの光は拡散と同じものを使う (向きを分けない)。返した分だけ下地へ届く光を減らす
+        const float strength = std::max(m.shader_params[kVelvetStrength], 0.0f);
+        const float albedo = velvet_albedo(n_dot_v, m.shader_params[kVelvetRoughness]);
+        const Vec3 around = (environment(n, 1.0f) * adjust.diffuse + p.ambient) * (occlusion * albedo);
+        const Vec3 light = (around + fuzz) * strength;
+        const Vec3 c = m.shader_color;
+        color = {c.x * light.x, c.y * light.y, c.z * light.z};
+        diff = diff * (1.0f - std::min(std::max({c.x, c.y, c.z, 0.0f}) * strength * albedo, 1.0f));
+    }
     if (diff.x > 0.0f || diff.y > 0.0f || diff.z > 0.0f) {
         const Vec3 ambient = environment(n, 1.0f) * adjust.diffuse;
         const Vec3 light = (ambient + p.ambient) * occlusion + direct;
@@ -80,6 +109,10 @@ Vec3 shade_surface(const PbrMaterial& m, Vec3 n_in, Vec3 v_in, const EnvMips& en
             seen = through(ior);
         }
         color = color + Vec3{seen.x * w.x, seen.y * w.y, seen.z * w.z};
+    }
+    if (m.shader == ShaderType::Fresnel) {
+        const float rim = fresnel_rim(m, n_dot_v);
+        color = color * (1.0f - rim) + m.shader_color * rim;
     }
     // 発光 (光を受けなくても見える明るさ)
     color = color + m.emission * edge_emission(m, n_dot_v);

@@ -11,6 +11,8 @@
 //
 // TEXTURES を定義すると、質感の画像 (M1-5) を読む版になる。画像の無い質感は定義しない版で描く
 // (見た目も速さも前と同じ。切り抜きの clip があると GPU が奥の画素を先に捨てられないので分ける)。
+// STYLES も定義すると、シェーダーの種類 (M2-26。トゥーンなど) も描く版になる。式は core の surface_shader.cpp を写したもの。
+// 標準だけの物は今までの版で描く (コンパイルの時間も描く速さも変えない)
 struct Material {
     float3 base_color;  float metallic;
     float roughness;    float3 emission;  // 発光 (リニア HDR。core の PbrMaterial::emission)
@@ -20,6 +22,13 @@ struct Material {
     float opacity;      float specular; float refraction; uint projection;  // projection: 画像の貼り方 (0 UV, 1 平面, 2 三面投影。M1-4)
     float thickness;    float emission_edge;  // 厚み (px。core の volume_absorption。M1-6)・フレネルの発光 (M1-8)
     float iridescence;  float film_thickness;  // 虹色の強さ・膜の厚さ (nm。core の iridescent_f0。M1-9)
+};
+
+// シェーダーの種類 (core の ShaderType)・種類の色と値 (core の PbrMaterial::shader_color・shader_params。M2-26)。
+// STYLES の版だけが読む。Material に入れないのは、標準の版を遅くしないため
+struct Style {
+    float3 color; uint type;
+    float4 params;
 };
 
 // 傷や模様 (core の SurfacePattern)。type 0 ならなし。scale は文字の座標の px、angle は度
@@ -126,6 +135,7 @@ cbuffer Range : register(b2) {
     uint range_use;
     uint range_refract;  // 1 = 後ろの絵の写し (scene_copy) を読み、混ぜた結果をそのまま書く (M1-6)
     uint2 range_pad;
+    Style range_style;
 };
 
 #ifdef LENS
@@ -135,6 +145,14 @@ cbuffer Lens : register(b5) {
     float4 lens_slabs[12];  // 奥行きの範囲 (x〜y)、ぼけの半径 = z + w ÷ 奥行き (出力の px)
     float2 lens_at;         // レンズの位置 (半径 1 px あたりの、クリップ座標のずれ)
     float2 lens_jitter;     // 縁をなめらかにするずれ (クリップ座標)
+};
+#endif
+
+#ifdef STYLES
+cbuffer Styles : register(b4) {  // Material の配列と同じ並び
+    Style styles[36];
+    Style groove_styles[5];
+    Style letter_styles[12];
 };
 #endif
 
@@ -983,6 +1001,63 @@ float3 ggx_highlight(float3 N, float3 V, float3 L, float3 f0, float rough) {
     return F * (D * 0.25 * n_dot_l);
 }
 
+#ifdef STYLES
+// ---- シェーダーの種類 (M2-26。core の surface_shader.cpp と同じ式) ----
+#define SHADER_TOON 1u
+#define SHADER_FRESNEL 2u
+#define SHADER_VELVET 3u
+#define SHADER_FLAT 4u
+#define TOON_HIGHLIGHT_START 2.5  // core の kToonHighlightStart
+
+float luminance_of(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+
+// 光の色 (一番明るい色を 1 にしたもの)。光が無ければ白
+float3 light_tint(float3 l) { return (l + 1e-3) / (max(l.r, max(l.g, l.b)) + 1e-3); }
+
+float toon_level(float x, float steps, float blur) {
+    float last = max(steps, 2.0) - 1.0;
+    float y = max(x, 0.0) * last;
+    float w = clamp(blur, 1e-4, 1.0) * 0.5;
+    float edge = max(floor(y + 0.5), 1.0);
+    return min(edge - 1.0 + smoothstep(edge - w, edge + w, y), last) / last;
+}
+
+float toon_highlight(float mirror_luminance, float blur) {
+    float w = clamp(blur, 1e-4, 1.0) * 0.5;
+    return smoothstep(1.0 - w, 1.0 + w, mirror_luminance / TOON_HIGHLIGHT_START);
+}
+
+// footprint: 隣の画素との明るさの差 (x: 段を決める光、y: 映り込み)。段の境目を 1 画素の幅でならす (core には無い)
+float3 toon_color(Style st, float3 base_color, float3 light, float3 mirror, float2 footprint) {
+    float scale = 1.0 / max(st.params.y, 1e-3);
+    float blur = st.params.z;
+    float level = toon_level(luminance_of(light) * scale, st.params.x, max(blur, footprint.x * scale * (st.params.x - 1.0)));
+    float3 color = base_color * light_tint(light) * lerp(st.color, float3(1, 1, 1), level);
+    float shine = toon_highlight(luminance_of(mirror), max(blur, footprint.y / TOON_HIGHLIGHT_START)) * saturate(st.params.w);
+    return lerp(color, light_tint(mirror), shine);
+}
+
+float velvet_inverse_alpha(float roughness) {
+    float r = 0.3 + 0.7 * saturate(roughness);
+    return 1.0 / (r * r);
+}
+
+float velvet_lobe(float n_dot_l, float n_dot_v, float n_dot_h, float roughness) {
+    float inv = velvet_inverse_alpha(roughness);
+    float sin_h = sqrt(max(1.0 - n_dot_h * n_dot_h, 1e-8));
+    float d = (2.0 + inv) * pow(sin_h, inv) * 0.5;
+    return n_dot_l > 0.0 ? d * n_dot_l / (4.0 * (n_dot_l + n_dot_v - n_dot_l * n_dot_v)) : 0.0;
+}
+
+float velvet_albedo(float n_dot_v, float roughness) {
+    float r = saturate(roughness), nv = saturate(n_dot_v);
+    float a = 0.32 + (-1.74 + 1.0 * r) * r;
+    float b = -0.51 + (1.63 - 1.7 * r) * r;
+    float c = -3.74 + (4.11 - 1.29 * r) * r;
+    return min(exp(a + b * sqrt(nv) + c * nv), 1.0);
+}
+#endif
+
 // 画像の座標 (core の projected_uv と同じ式。M1-4)。面の向きは、動かす・変形する前の位置の画面の微分から求める
 // (文字アニメ・変形で回っても、貼る軸が変わらない)
 float2 material_uv(uint projection, float2 uv, float3 rest) {
@@ -1017,6 +1092,11 @@ float4 psmain(VSOut i) : SV_Target {
     Material m = materials[slot];  // 構造体は ? : で選べない (fxc X3020)
     if (range_use != 0u) m = range_mat;  // 範囲ごとの質感 (37 個目以降のモデルの質感)
     if (lid != 0u) m = letter_mats[(lid - 1u) * 4u + (slot & 3u)];
+#ifdef STYLES
+    Style st = styles[slot];
+    if (range_use != 0u) st = range_style;
+    if (lid != 0u) st = letter_styles[(lid - 1u) * 4u + (slot & 3u)];
+#endif
     float3 N = normalize(i.nrm);
 #ifdef TEXTURES
     // 質感の画像 (core の apply_texture_maps)。文字ごとの質感・溝の底 (別の質感) には掛けない
@@ -1068,6 +1148,12 @@ float4 psmain(VSOut i) : SV_Target {
     bool bottom = side_seg == 1u || inlay > 0.5;
     uint paint = slot;
     if (bottom) paint = groove_inlay(slot, m);
+#ifdef STYLES
+    if (bottom) {  // 質感と同じ所から
+        if (paint != slot) st = styles[paint];
+        else st = groove_styles[min(slot / 4u, 4u)];
+    }
+#endif
     // 多色グラデーション (動かす前の位置で決める)。文字ごとの質感の文字は「グラデーションも掛ける」ときだけ。
     // 質感を指定した底には掛けない
     bool painted = bottom ? paint != slot : lid == 0u || ((letter_flags.x >> (lid - 1u)) & 1u) != 0u;
@@ -1109,6 +1195,10 @@ float4 psmain(VSOut i) : SV_Target {
     float d0 = dielectric_specular_f0(m);
     float3 f0 = lerp(float3(d0, d0, d0), m.base_color, metal);
     if (iri > 0.0) f0 = lerp(f0, thin_film_reflectance(n_dot_v, film, f0), iri);  // core の iridescent_f0
+#ifdef STYLES
+    bool toon = st.type == SHADER_TOON, velvet = st.type == SHADER_VELVET;
+    if (toon) f0 = float3(1, 1, 1);  // 映り込みの光をそのまま集めて、下で段に分ける
+#endif
 
     // 映り込み (split-sum) + 多重散乱の補正
     float3 brdf = env_brdf_approx(f0, rough, n_dot_v);
@@ -1121,6 +1211,10 @@ float4 psmain(VSOut i) : SV_Target {
 
     // ライト: GGX ハイライト + 拡散 (core の shade_surface と同じ)
     float3 direct = float3(0, 0, 0);
+#ifdef STYLES
+    if (velvet) color = float3(0, 0, 0);  // ベルベットの面は映り込まない
+    float3 fuzz = float3(0, 0, 0);        // 毛足に当たる光
+#endif
     // 影だけ (影だけの床。Element 3D の Matte Shadow): 自分は見えず、ライトの光が影で減った割合をαで出す (色は黒)。
     // 割合はライトごとの届く光 (明るさ × 面への当たり方) で重み付けする。影を調べる所を 1 か所にする
     // (シェーダのコンパイルの時間を延ばさないため)
@@ -1145,14 +1239,37 @@ float4 psmain(VSOut i) : SV_Target {
         }
         rad *= k;
         if (max(rad.r, max(rad.g, rad.b)) <= 0.0) continue;
+#ifdef STYLES
+        [branch] if (velvet) fuzz += rad * velvet_lobe(dot(N, Ld), n_dot_v, dot(N, normalize(Ld + V)), st.params.y);
+        else color += ggx_highlight(N, V, Ls, f0, rough) * rad * spec_scale;
+#else
         color += ggx_highlight(N, V, Ls, f0, rough) * rad * spec_scale;
+#endif
         direct += rad * saturate(dot(N, Ld));
     }
     if (matte) return float4(0.0, 0.0, 0.0, total > 0.0 ? saturate(lost / total) : 0.0) * alpha;
 
     // 拡散 (非金属のみ)。周囲の光は一番ぼかしたレベルで近似する
     float3 diff = m.base_color * ((1.0 - metal) * (1.0 - saturate(m.transmission)));
-#ifdef TEXTURES
+#if defined(STYLES)
+    float3 around = (sample_env_diffuse(N) + ambient) * occlusion;
+    float3 lit = around + direct;
+    // トゥーン: 非金属は拡散の光、金属は映り込みの光で段を決める
+    float3 toon_light = lerp(lit, color, metal);
+    float2 footprint = fwidth(float2(luminance_of(toon_light), luminance_of(color)));
+    if (toon) {
+        color = toon_color(st, m.base_color, toon_light, color, footprint);
+        diff = float3(0, 0, 0);
+    } else if (velvet) {
+        float albedo = velvet_albedo(n_dot_v, st.params.y);
+        color = st.color * (around * albedo + fuzz) * st.params.x;
+        diff *= 1.0 - saturate(max(st.color.r, max(st.color.g, st.color.b)) * st.params.x * albedo);
+    } else if (st.type == SHADER_FLAT) {
+        color = m.base_color;
+        diff = float3(0, 0, 0);
+    }
+    color += diff * lit;
+#elif defined(TEXTURES)
     color += diff * ((sample_env_diffuse(N) + ambient) * occlusion + direct);
 #else
     color += diff * (sample_env_diffuse(N) + ambient + direct);
@@ -1189,6 +1306,15 @@ float4 psmain(VSOut i) : SV_Target {
         color += seen * tt.rgb;
     }
     color *= groove_occ;  // 側面の溝の奥 (光だけ暗くする)
+#ifdef STYLES
+    if (st.type == SHADER_FRESNEL) {
+        // 輪郭の色を重ねる。輪郭は透けない (core の fresnel_rim・surface_coverage)
+        float rim = saturate(st.params.x) * pow(max(1.0 - saturate(n_dot_v), 1e-6), max(st.params.y, 0.01));
+        color = lerp(color, st.color, rim);
+        tt.a = lerp(tt.a, 1.0, rim);
+        scene_color *= 1.0 - rim;
+    }
+#endif
     // 発光 (core の edge_emission: 輪郭ほど強くする割合。0 ならどこも同じ)
     float edge = 1.0 - saturate(n_dot_v);
     color += m.emission * (1.0 + m.emission_edge * (edge * edge - 1.0));

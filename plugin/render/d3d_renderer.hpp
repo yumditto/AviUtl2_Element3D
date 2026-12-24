@@ -95,6 +95,9 @@ GpuVertices to_gpu_vertices(const TextMesh& mesh, std::vector<std::uint32_t>& in
 
 // シェーダのコンパイルを裏のスレッドで始める (プロセスで 1 回。起動時に呼ぶと最初の描画で待たない)
 void warm_up_shaders();
+// シェーダーの種類 (M2-26。トゥーンなど) も描く版のコンパイルを裏のスレッドで始める (プロセスで 1 回)。
+// 標準だけのプロジェクトで無駄に作らないよう、エディタを開いたときに呼ぶ (呼ばなくても、使うときに作る)
+void warm_up_style_shaders();
 
 // 半透明の文字 1 つ分の頂点の範囲。描くときに奥から順に並べ、文字ごとに「深度だけ → 色」の 2 回描く
 struct TranslucentRange {
@@ -393,6 +396,8 @@ private:
         bool any_clip = false;              // 画像で切り抜く範囲があった (影も範囲ごとに描く。M1-5)
         bool refract = false;               // 後ろの物を屈折させる質感がある (M1-6)
         float refract_reach = 0.0f;         // 屈折した先が届く距離 (一番厚い質感の厚み)
+        bool styled = false;                // 面の枠の質感に、標準でないシェーダーの種類がある (M2-26)
+        bool any_styled = false;            // 上か、範囲ごとの質感 (モデル) にある
         bool letters_by_slot = false;       // 半透明の文字を面の枠ごとに描く (letters_need_slots。M1-10)
         SlotStates states{};                // 面の枠ごとの描き方
         UINT limit = 0;
@@ -562,6 +567,10 @@ private:
     // 質感の画像 (M1-5)。描く範囲が使う組の画像を読んで texture_sets_ に入れる
     bool prepare_textures(const std::vector<ItemPlan>& plans, const FrameParams& params, RenderReport& report);
     bool ensure_texture_shaders(RenderReport& report);
+    bool ensure_style_shader(RenderReport& report);
+    // 色を描くピクセルシェーダ (標準 / 画像 / シェーダーの種類) を選び、組 set の画像を置く
+    ID3D11PixelShader* color_shader(ID3D11DeviceContext* ctx, bool styled, std::uint32_t set, const FrameParams& params);
+    void bind_no_textures(ID3D11DeviceContext* ctx);
     // 組 set (PbrMaterial::textures) の画像・サンプラー・cbuffer (b3) を置く。画像が 1 枚も無ければ false
     bool bind_textures(ID3D11DeviceContext* ctx, std::uint32_t set, const FrameParams& params);
     bool draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, const std::vector<DrawItem>& items,
@@ -702,11 +711,14 @@ private:
     };
     std::shared_ptr<TextureCache> texture_cache_;
     std::unordered_map<std::uint32_t, BoundTextures> texture_sets_;  // 組の番号 → 今のフレームの画像
+    static constexpr std::uint32_t kNoTextures = 0xffffffffu;        // bound_textures_: 「画像なし」の設定を置いてある
     std::uint32_t bound_textures_ = 0;                               // 今置いてある組 (0 = なし)
     Microsoft::WRL::ComPtr<ID3D11PixelShader> scene_tex_ps_;         // scene.hlsl の TEXTURES の版
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> scene_style_ps_;  // シェーダーの種類も描く版 (M2-26)
     Microsoft::WRL::ComPtr<ID3D11VertexShader> shadow_mask_vs_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> shadow_mask_ps_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> textures_cb_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> styles_cb_;  // b4: シェーダーの種類 (M2-26)
     std::array<Microsoft::WRL::ComPtr<ID3D11SamplerState>, kTextureWrapCount> texture_samplers_;
 };
 

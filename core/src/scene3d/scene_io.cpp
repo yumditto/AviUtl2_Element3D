@@ -64,6 +64,7 @@ static_assert(kEnvNames.size() == static_cast<std::size_t>(text3d::kEnvPresetCou
 static_assert(kMaterialPresetNames.size() == static_cast<std::size_t>(text3d::kMaterialPresetCount));
 constexpr std::array<std::string_view, kAlphaModeCount> kAlphaModeNames = {"opaque", "mask", "blend"};
 constexpr std::array<std::string_view, text3d::kUvProjectionCount> kUvProjectionNames = {"uv", "planar", "box"};
+constexpr std::array<std::string_view, text3d::kShaderTypeCount> kShaderTypeNames = {"standard", "toon", "fresnel", "velvet", "flat"};
 constexpr std::array<std::string_view, text3d::kTextureWrapCount> kTextureWrapNames = {"repeat", "mirror", "clamp"};
 constexpr std::array<std::string_view, 4> kChannelNames = {"r", "g", "b", "a"};
 
@@ -306,6 +307,32 @@ json::Value texture_json(const TextureSlot& t) {
     return v;
 }
 
+// シェーダーの種類と、種類ごとの値 (M2-26)
+void read_shader(Reader& r, Material& m, std::vector<std::string>& w) {
+    r.read_enum("shader", kShaderTypeNames, m.shader);
+    if (const json::Value* t = r.get("toon")) {
+        Reader tr(*t, r.at("toon"), w);
+        tr.read("steps", m.toon.steps);
+        tr.read("border", m.toon.border);
+        tr.read("softness", m.toon.softness);
+        tr.read("highlight", m.toon.highlight);
+        tr.read("shadow_color", m.toon.shadow_color);
+    }
+    if (const json::Value* f = r.get("fresnel")) {
+        Reader fr(*f, r.at("fresnel"), w);
+        fr.read("color", m.fresnel.color);
+        fr.read("brightness", m.fresnel.brightness);
+        fr.read("strength", m.fresnel.strength);
+        fr.read("power", m.fresnel.power);
+    }
+    if (const json::Value* c = r.get("velvet")) {
+        Reader cr(*c, r.at("velvet"), w);
+        cr.read("color", m.velvet.color);
+        cr.read("strength", m.velvet.strength);
+        cr.read("roughness", m.velvet.roughness);
+    }
+}
+
 // 質感。版 5 は全部の値を書く (preset は表示用のラベル)。版 4 以前は preset の全部の値 (透過・屈折率・分散・
 // 透けて見える割合・虹色も) から始めて、書かれた基本の 4 つで上書きする (版 4 の resolve_material と同じ値になる)
 Material read_material(const json::Value& v, const std::string& path, std::vector<std::string>& w, int from_version) {
@@ -350,6 +377,7 @@ Material read_material(const json::Value& v, const std::string& path, std::vecto
         r.read("alpha_cutoff", m.alpha_cutoff);
         r.read("double_sided", m.double_sided);
         r.read_enum("projection", kUvProjectionNames, m.projection);
+        read_shader(r, m, w);
         if (const json::Value* t = r.get("textures")) {
             Reader tr(*t, r.at("textures"), w);
             for (std::size_t i = 0; i < m.textures.size(); ++i) {
@@ -865,6 +893,40 @@ void write_ease_curve(json::Value& v, const EaseCurve& c) {
 
 json::Value vec3(const Vec3& v) { return json::Array{json::Value(v.x), json::Value(v.y), json::Value(v.z)}; }
 
+void write_shader(json::Value& v, const Material& m) {
+    // 標準でないとき・種類の値を初めの値から変えたときだけ書く (種類を切り替えて戻しても値が残るように、使っていない種類の値も書く)
+    if (m.shader != ShaderType::Standard) v.set("shader", name_of(kShaderTypeNames, m.shader));
+    const Material d;
+    const auto same = [](Vec3 a, Vec3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
+    if (m.toon.steps != d.toon.steps || m.toon.border != d.toon.border || m.toon.softness != d.toon.softness ||
+        m.toon.highlight != d.toon.highlight || !same(m.toon.shadow_color, d.toon.shadow_color)) {
+        json::Value t;
+        t.set("steps", m.toon.steps);
+        t.set("border", m.toon.border);
+        t.set("softness", m.toon.softness);
+        t.set("highlight", m.toon.highlight);
+        t.set("shadow_color", vec3(m.toon.shadow_color));
+        v.set("toon", std::move(t));
+    }
+    if (!same(m.fresnel.color, d.fresnel.color) || m.fresnel.brightness != d.fresnel.brightness ||
+        m.fresnel.strength != d.fresnel.strength || m.fresnel.power != d.fresnel.power) {
+        json::Value f;
+        f.set("color", vec3(m.fresnel.color));
+        f.set("brightness", m.fresnel.brightness);
+        f.set("strength", m.fresnel.strength);
+        f.set("power", m.fresnel.power);
+        v.set("fresnel", std::move(f));
+    }
+    if (!same(m.velvet.color, d.velvet.color) || m.velvet.strength != d.velvet.strength ||
+        m.velvet.roughness != d.velvet.roughness) {
+        json::Value c;
+        c.set("color", vec3(m.velvet.color));
+        c.set("strength", m.velvet.strength);
+        c.set("roughness", m.velvet.roughness);
+        v.set("velvet", std::move(c));
+    }
+}
+
 AssetPath read_asset_path(const json::Value& v, const std::string& path, std::vector<std::string>& w) {
     AssetPath a;
     if (v.is_string()) {
@@ -1255,6 +1317,7 @@ json::Value scene_to_json(const Scene& s) {
         num("alpha_cutoff", m.alpha_cutoff, d.alpha_cutoff);
         if (m.double_sided) v.set("double_sided", true);
         if (m.projection != d.projection) v.set("projection", name_of(kUvProjectionNames, m.projection));
+        write_shader(v, m);
         // 画像 (M1-5): 既定のままのスロットは書かない (画像を外しても、変えた設定は残す)
         json::Value textures;
         for (std::size_t i = 0; i < m.textures.size(); ++i) {

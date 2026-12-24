@@ -119,6 +119,10 @@ void apply_preset_values(Material& m, MaterialPreset preset) {
     m.occlusion = d.occlusion;
     m.normal_scale = d.normal_scale;
     m.height_scale = d.height_scale;
+    m.shader = d.shader;
+    m.toon = d.toon;
+    m.fresnel = d.fresnel;
+    m.velvet = d.velvet;
     // 画像 (M1-8)
     clear_builtin_images(m);
     if (preset == MaterialPreset::Wood) {
