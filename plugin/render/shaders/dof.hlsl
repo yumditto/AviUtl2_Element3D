@@ -5,6 +5,8 @@
 //   psdofspread: タイルの半径を、届く範囲へ広げる (dir = 横 / 縦)
 //   psdofnear  : 手前のぼけの色と、後ろを隠す割合
 //   psdofapply : 元の大きさで、元の画像 → 奥のぼけ → 手前のぼけ の順に重ねる
+//   psdofadd   : 高品質: 1 枚分の絵を、重みを掛けて足す (重みは混ぜ方の側で掛ける)
+//   psdofmean  : 高品質: 足し終わった絵を書き戻す
 // DOF_MSAA を定義すると深度を Texture2DMS から読む。全画面三角形 1 枚 (Draw(3))
 #ifdef DOF_MSAA
 Texture2DMS<float> depth_tex : register(t1);
@@ -69,6 +71,10 @@ cbuffer Dof : register(b0) {
     float empty_radius; // 何もない所の半径 (出力の px)
     float rim;          // 縁の明るさ (-1〜1)
     int max_rings;      // 円盤の輪の数の上限 (描画品質)
+    float sharp;        // ぼけた絵へ切り替わる半径 (縮小の画素): sharp までは元の絵、sharp + soft からぼけた絵
+    float soft;
+    float max_alpha;    // 強い光が広がった所の不透明度を、明るさのどこまで上げるか
+    uint favor_small;   // 1 = 縮小の 1 画素の中で、小さくぼける画素ほど重く数える
 };
 
 // ぼけの形 (core の dof_shape_points): xy = 輪の半径 1 あたりの点の位置、z = 受け持つ面積の倍率
@@ -101,7 +107,7 @@ float radius_of(float d) {
     return nearer ? -c : c;
 }
 
-float blur_weight(float radius) { return smoothstep(0.0, 1.0, saturate(radius - 0.5)); }
+float blur_weight(float radius) { return smoothstep(0.0, 1.0, saturate((radius - sharp) / soft)); }
 float layer_radius(float4 data) { return data.x > EPSILON ? data.z / data.y : 0.0; }
 float2 mirror(float2 p) {
     p = abs(p);
@@ -124,7 +130,7 @@ struct Part {
 };
 void add_part(inout Part p, float4 c, float t, float radius) {
     if (t <= 0.0) return;
-    float d = t / (radius * radius);
+    float d = favor_small != 0u ? t / (radius * radius) : t;
     p.color += c * d;
     p.weight += t;
     p.density += d;
@@ -138,7 +144,7 @@ Split psdofsplit(float4 pos : SV_Position) {
     int2 isize = int2(full_size);
     Part far_part = (Part)0;
     Part near_part = (Part)0;
-    float4 sharp = 0.0;
+    float4 in_focus = 0.0;
     [loop] for (int j = 0; j < (int)factor; ++j) {
         [loop] for (int i = 0; i < (int)factor; ++i) {
             int2 q = base + int2(i, j);
@@ -148,7 +154,7 @@ Split psdofsplit(float4 pos : SV_Position) {
             float t = blur_weight(abs(r));
             if (r < 0.0) add_part(near_part, c, t, -r);
             else add_part(far_part, c, t, r);
-            sharp += c * (1.0 - t);
+            in_focus += c * (1.0 - t);
         }
     }
     float inv = 1.0 / (float)(factor * factor);
@@ -163,7 +169,7 @@ Split psdofsplit(float4 pos : SV_Position) {
         o.near_color = near_part.color * s;
         o.near_data = float4(near_part.weight * inv, near_part.inverse * s, near_part.light * s, 0.0);
     }
-    o.focus = sharp * inv;
+    o.focus = in_focus * inv;
     return o;
 }
 
@@ -231,7 +237,7 @@ Gathered gather(Texture2D<float4> colors, Texture2D<float4> datas, float2 p, flo
 }
 
 // 強い光が広がった所は、不透明度を明るさまで上げる (何もない所の上で光が消えないように)
-float4 light_alpha(float4 c) { return float4(c.rgb, max(c.a, min(max(c.r, max(c.g, c.b)), 1.0))); }
+float4 light_alpha(float4 c) { return float4(c.rgb, max(c.a, min(max(c.r, max(c.g, c.b)), max_alpha))); }
 
 // ---- 奥のぼけ ----
 struct Far {
@@ -333,9 +339,12 @@ float4 psdofapply(float4 pos : SV_Position) : SV_Target {
     float r = radius_of(load_depth(p));
     float t = blur_weight(abs(r));
     float2 uv = pos.xy / (layer_size * (float)factor);
+    float cover = near_cover.SampleLevel(linear_clamp, uv, 0);
+    // 手前の物が自分の所を覆い切れず、裏が見えている割合 (理由は core)
+    float bare = r < 0.0 ? saturate((t - cover) / max(1.0 - cover, EPSILON)) : 0.0;
     if (t > 0.0 && r > 0.0) {
         base = lerp(base, far_blur.SampleLevel(linear_clamp, uv, 0), t);
-    } else if (t > 0.0) {
+    } else if (bare > 0.0) {
         // 手前のぼけた物の裏: 細かい段から順に、見つかった分だけ重ねる
         float4 fill = 0.0;
         float have = 0.0;
@@ -347,8 +356,15 @@ float4 psdofapply(float4 pos : SV_Position) : SV_Target {
             have += add;
         }
         if (have > EPSILON) fill /= have;
-        base = lerp(base, fill, t);
+        base = lerp(base, fill, bare);
     }
-    float4 o = near_blur.SampleLevel(linear_clamp, uv, 0) + base * (1.0 - near_cover.SampleLevel(linear_clamp, uv, 0));
-    return float4(o.rgb, min(o.a, 1.0));
+    float4 o = near_blur.SampleLevel(linear_clamp, uv, 0) + base * (1.0 - cover);
+    return float4(o.rgb, min(o.a, max_alpha));
+}
+
+// ---- 高品質 (M2-25d): 何十枚もの平均 ----
+float4 psdofadd(float4 pos : SV_Position) : SV_Target { return load_image(int2(pos.xy)); }
+float4 psdofmean(float4 pos : SV_Position) : SV_Target {
+    float4 c = load_image(int2(pos.xy));
+    return float4(c.rgb, min(c.a, 1.0));
 }

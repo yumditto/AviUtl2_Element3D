@@ -170,6 +170,29 @@ TEST_CASE("被写界深度: ピントの合った物の縁に近い光も、元�
     }
 }
 
+TEST_CASE("被写界深度: ぼけ始めの手前の物の真ん中に、周りの色が混ざらない") {
+    // 明るい板 (幅 200 px) の周りは黒。半径を 0 から少しずつ大きくして、板の真ん中の色が変わらないことを見る
+    for (float radius = 0.2f; radius < 4.0f; radius += 0.3f) {
+        DofParams p;
+        p.blur = radius;
+        p.focus_range = 0.0f;
+        p.falloff = 1.0f;
+        HdrImage img(320, 320);
+        std::vector<float> depth(img.pixels.size());
+        for (int y = 0; y < 320; ++y) {
+            for (int x = 0; x < 320; ++x) {
+                const bool plate = x >= 60 && x < 260 && y >= 60 && y < 260;
+                img.at(x, y) = plate ? Vec4{1.0f, 1.0f, 1.0f, 1.0f} : Vec4{0.0f, 0.0f, 0.0f, 1.0f};
+                depth[static_cast<std::size_t>(y * 320 + x)] = depth_of(plate ? 800.0f : 1000.0f);
+            }
+        }
+        apply_depth_of_field(img, depth, kNear, kFar, 1000.0f, p, 1.0f, 2);
+        INFO("半径 ", radius);
+        CHECK(img.at(160, 160).x == doctest::Approx(1.0f).epsilon(0.005));
+        CHECK(img.at(80, 160).x == doctest::Approx(1.0f).epsilon(0.005));
+    }
+}
+
 TEST_CASE("被写界深度: 三角形のぼけ。奥は角が上、手前は上下が逆になる") {
     DofParams p;
     p.blur = 40.0f;
@@ -395,5 +418,127 @@ TEST_CASE("被写界深度: 手前のぼけは、下の床もぼけていても�
         }
         CHECK(worst < 0.04f);    // 床の色の見え方が変わらない (段・輪郭が出ない)
         CHECK(lowest > 0.98f);   // 穴が開かない
+    }
+}
+
+TEST_CASE("被写界深度・高品質: 奥行きの区切りは、ぼけの半径をすき間なく表す") {
+    const auto check = [](float focus, const DofParams& p, float tolerance) {
+        const std::vector<DofLensSlab> slabs = dof_lens_slabs(focus, p);
+        REQUIRE(!slabs.empty());
+        CHECK(static_cast<int>(slabs.size()) <= kDofMaxLensSlabs);
+        CHECK(slabs.front().from == 0.0f);
+        CHECK(std::isinf(slabs.back().to));
+        for (std::size_t i = 1; i < slabs.size(); ++i) CHECK(slabs[i].from == slabs[i - 1].to);
+        for (float z = 2.0f; z < 90000.0f; z *= 1.013f) {
+            CAPTURE(z);
+            const auto it = std::find_if(slabs.begin(), slabs.end(), [&](const DofLensSlab& s) { return z < s.to; });
+            const float want = dof_coc(z, focus, p) * (z < focus ? -1.0f : 1.0f);
+            CHECK(std::abs(it->radius(z) - want) <= tolerance);
+        }
+        CHECK(slabs.back().offset == doctest::Approx(dof_empty_radius(focus, p)));
+        return slabs.size();
+    };
+    DofParams p;
+    p.blur = 26.0f;
+    check(1000.0f, p, 0.3f);
+    p.near_scale = 2.5f;
+    p.focus_range = 0.0f;
+    p.falloff = 700.0f;
+    check(1000.0f, p, 1.2f);  // 手前は 300〜1000 で 65 px まで変わる
+    p.falloff = 5000.0f;  // 視点まで届いてもぼけきらない
+    p.near_scale = 1.0f;
+    check(1400.0f, p, 1.0f);
+    p.near_scale = 0.0f;
+    check(1400.0f, p, 1.0f);
+    // レンズの式。上限が無ければ、範囲 0 のときピントの手前と奥が 1 つの透視投影になる
+    DofParams q;
+    q.lens = 30000.0f;
+    q.limit = 1e9f;
+    q.blur = 1e9f;
+    q.focus_range = 0.0f;
+    CHECK(check(1000.0f, q, 0.01f) <= 3u);
+    q.blur = 20.0f;
+    q.focus_range = 100.0f;
+    q.near_scale = 1.5f;
+    check(1000.0f, q, 0.01f);
+    q.limit = 15.0f;
+    CHECK(check(1000.0f, q, 0.01f) == 5u);
+}
+
+TEST_CASE("被写界深度・高品質: レンズの区切りは、合わせると絞りの形になる") {
+    for (const int count : kDofLensViewCounts) {
+        for (const float rim : {0.0f, 1.0f, -0.6f}) {
+            DofShape s;
+            s.blades = count == 19 ? 0 : count == 37 ? 5 : 3;
+            s.rotation_deg = 20.0f;
+            s.aspect = count == 61 ? 0.5f : 1.3f;
+            s.rim = rim;
+            const std::vector<DofLensView> views = dof_lens_views(s, count);
+            REQUIRE(static_cast<int>(views.size()) == count);
+            CHECK(views.back().at.x == 0.0f);
+            CHECK(views.back().at.y == 0.0f);
+            CHECK(views.back().jitter.x == 0.0f);
+            const float sx = std::min(s.aspect, 1.0f), sy = std::min(1.0f / s.aspect, 1.0f);
+            float total = 0.0f, mx = 0.0f, my = 0.0f;
+            for (const DofLensView& v : views) {
+                CHECK(v.weight >= 0.0f);
+                CHECK(v.size < 3.0f / std::sqrt(static_cast<float>(count)));
+                total += v.weight;
+                mx += v.weight * v.at.x;
+                my += v.weight * v.at.y;
+                for (std::size_t i = kDofPoints - 48; i < v.points.size(); ++i) {  // 輪郭の点は形からはみ出さない
+                    CHECK(v.points[i].weight >= 0.0f);
+                    const float x = (v.at.x + v.size * v.points[i].x) / sx, y = (v.at.y + v.size * v.points[i].y) / sy;
+                    CHECK(std::hypot(x, y) <= dof_shape_edge(s, std::atan2(y, x)) + 0.02f);
+                }
+            }
+            CHECK(total == doctest::Approx(1.0f));
+            CHECK(std::abs(mx) < 0.01f);
+            CHECK(std::abs(my) < 0.01f);
+        }
+    }
+    CHECK(dof_lens_views({}, 40).size() == 37u);
+    CHECK(dof_lens_views({}, 1).size() == 7u);
+}
+
+TEST_CASE("被写界深度・高品質: 平均した光は、1 枚からぼかしたときと同じ形と明るさになる") {
+    // 奥の壁と同じ奥行きの小さな光。区切りごとに、光をレンズの位置だけずらした絵を作ってぼかす
+    DofParams p;
+    p.blur = 40.0f;
+    p.focus_range = 0.0f;
+    p.falloff = 0.0f;
+    p.shape.blades = 5;
+    constexpr int kSize = 160;
+    const std::vector<float> depth(kSize * kSize, depth_of(3000.0f));
+    const auto light = [](Vec2 at) {
+        HdrImage img(kSize, kSize);
+        for (int y = 0; y < kSize; ++y) {
+            for (int x = 0; x < kSize; ++x) {
+                const float d = std::hypot(static_cast<float>(x) + 0.5f - 80.0f - at.x, static_cast<float>(y) + 0.5f - 80.0f - at.y);
+                img.at(x, y) = {100.0f * dof_saturate(2.5f - d), 0.0f, 0.0f, 1.0f};
+            }
+        }
+        return img;
+    };
+    HdrImage once = light({0.0f, 0.0f});
+    float energy = 0.0f;
+    for (const Vec4& v : once.pixels) energy += v.x;
+    apply_depth_of_field(once, depth, kNear, kFar, 1000.0f, p, 1.0f, 2);
+    HdrImage sum(kSize, kSize);
+    for (const DofLensView& view : dof_lens_views(p.shape, 37)) {
+        HdrImage img = light({view.at.x * 40.0f + view.jitter.x, view.at.y * 40.0f + view.jitter.y});
+        apply_depth_of_field(img, depth, kNear, kFar, 1000.0f, dof_view_params(p, view), 1.0f, 2, &view);
+        for (std::size_t i = 0; i < sum.pixels.size(); ++i) sum.pixels[i].x += img.pixels[i].x * view.weight;
+    }
+    float total = 0.0f, difference = 0.0f;
+    for (std::size_t i = 0; i < sum.pixels.size(); ++i) {
+        total += sum.pixels[i].x;
+        difference += std::abs(sum.pixels[i].x - once.pixels[i].x);
+    }
+    CHECK(total == doctest::Approx(energy).epsilon(0.03));
+    CHECK(difference < 0.12f * energy);
+    const float flat = once.at(80, 80).x;
+    for (int y = 60; y < 100; ++y) {
+        for (int x = 60; x < 100; ++x) CHECK(sum.at(x, y).x == doctest::Approx(flat).epsilon(0.25));
     }
 }

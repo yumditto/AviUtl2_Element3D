@@ -582,8 +582,9 @@ struct Effects {
 enum class DofQuality {
     Light,     // 円盤の点を約 半分にする。大きくぼけた光に輪の模様が少し出る
     Standard,
+    High,      // レンズの位置をずらして何十回も描き、平均する (M2-25d)
 };
-inline constexpr int kDofQualityCount = 2;
+inline constexpr int kDofQualityCount = 3;
 
 // 描画の品質。プレビュー用と出力用の 2 組を持つ (効果の細かい設定は S3 で足す)
 struct RenderQuality {
@@ -592,6 +593,7 @@ struct RenderQuality {
     // 影の解像度 (シャドウマップ 1 枚の縦横の px。1024 / 2048 / 4096)。S4-6
     int shadow_map = 2048;
     DofQuality dof = DofQuality::Standard;
+    int dof_views = 37;  // High のときの描く回数 (text3d::kDofLensViewCounts のどれか)
 };
 struct RenderSettings {
     RenderQuality preview{4, 1, 2048};

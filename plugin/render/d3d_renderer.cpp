@@ -210,6 +210,7 @@ constexpr UINT kTexSrvFirst = 4;      // t4〜
 constexpr UINT kTexSamplerFirst = 3;  // s3〜
 constexpr UINT kTexSlots = static_cast<UINT>(kTextureKindCount);
 constexpr UINT kProfileSrv = 13;        // t13 (配光。質感の画像の t4〜t12 の次。M2-23)
+constexpr UINT kLensCb = 5;             // b5 (頂点シェーダ。被写界深度の高品質。M2-25d)
 constexpr UINT kMirrorSampler = 12;     // s12 (鏡の環境。質感の画像の s3〜s11 の次)
 static_assert(kTexSamplerFirst + kTexSlots == kMirrorSampler);
 static_assert(kTexSrvFirst + kTexSlots == kProfileSrv);
@@ -496,6 +497,24 @@ std::shared_future<std::shared_ptr<const TextureBlobs>> texture_blobs_future() {
     return g_texture_blobs;
 }
 
+// 被写界深度の高品質 (M2-25d) のシェーダ。使うときに初めて作る (約 0.3 秒。起動時の時間を延ばさない)
+struct LensBlobs {
+    ComPtr<ID3DBlob> vs, add_ps, mean_ps;
+    std::wstring error;
+};
+const LensBlobs& lens_blobs() {
+    static const LensBlobs blobs = [] {
+        LensBlobs b;
+        const D3D_SHADER_MACRO defines[] = {{"LENS", "1"}, {nullptr, nullptr}};
+        if (compile(shaders::k_scene, sizeof(shaders::k_scene) - 1, "vsmain", "vs_5_0", b.vs, b.error, defines) &&
+            compile(shaders::k_dof, sizeof(shaders::k_dof) - 1, "psdofadd", "ps_5_0", b.add_ps, b.error)) {
+            compile(shaders::k_dof, sizeof(shaders::k_dof) - 1, "psdofmean", "ps_5_0", b.mean_ps, b.error);
+        }
+        return b;
+    }();
+    return blobs;
+}
+
 std::shared_future<std::shared_ptr<const ShaderBlobs>> g_blobs;
 
 std::shared_future<std::shared_ptr<const ShaderBlobs>> shader_blobs_future() {
@@ -510,6 +529,18 @@ std::shared_future<std::shared_ptr<const ShaderBlobs>> shader_blobs_future() {
     return g_blobs;
 }
 
+// GpuVertex の並び
+constexpr D3D11_INPUT_ELEMENT_DESC kVertexElements[] = {
+    {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+    {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0},
+    {"FACEID", 0, DXGI_FORMAT_R32_UINT, 0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0},
+    {"RESTPOS", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 28, D3D11_INPUT_PER_VERTEX_DATA, 0},
+    {"GLYPHBOX", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 40, D3D11_INPUT_PER_VERTEX_DATA, 0},
+    {"LETTER", 0, DXGI_FORMAT_R32_UINT, 0, 56, D3D11_INPUT_PER_VERTEX_DATA, 0},
+    {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 60, D3D11_INPUT_PER_VERTEX_DATA, 0},
+};
+static_assert(sizeof(GpuVertex) == 68);
+
 // 描画の前後で比べる、本体側の主要な状態 (検証 #9)。ポインタの一致だけを見る
 struct StateSnapshot {
     ComPtr<ID3D11RenderTargetView> rtv[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT];
@@ -521,7 +552,7 @@ struct StateSnapshot {
     D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
     ComPtr<ID3D11Buffer> vb0;
     UINT vb0_stride = 0, vb0_offset = 0;
-    ComPtr<ID3D11Buffer> vs_cb0, ps_cb0, ps_cb1, ps_cb2;
+    ComPtr<ID3D11Buffer> vs_cb0, vs_lens_cb, ps_cb0, ps_cb1, ps_cb2;
     ComPtr<ID3D11ShaderResourceView> ps_srv0, ps_srv1, ps_srv2, ps_srv3;  // t0 = 環境マップ・HDR、t1 = ブルーム、t2 = グリント、t3 = 本体が使っていれば戻す
     ComPtr<ID3D11SamplerState> ps_sampler0, ps_sampler1, ps_sampler2;
     // 質感の画像 (M1-5): b3・t4〜t12・s3〜s11
@@ -550,6 +581,7 @@ struct StateSnapshot {
         ctx->IAGetPrimitiveTopology(&topology);
         ctx->IAGetVertexBuffers(0, 1, &vb0, &vb0_stride, &vb0_offset);
         ctx->VSGetConstantBuffers(0, 1, &vs_cb0);
+        ctx->VSGetConstantBuffers(kLensCb, 1, &vs_lens_cb);
         ctx->PSGetConstantBuffers(0, 1, &ps_cb0);
         ctx->PSGetConstantBuffers(1, 1, &ps_cb1);
         ctx->PSGetConstantBuffers(2, 1, &ps_cb2);
@@ -591,6 +623,7 @@ struct StateSnapshot {
         add(topology == o.topology, L"Topology");
         add(vb0 == o.vb0 && vb0_stride == o.vb0_stride && vb0_offset == o.vb0_offset, L"VB0");
         add(vs_cb0 == o.vs_cb0, L"VS_CB0");
+        add(vs_lens_cb == o.vs_lens_cb, L"VS_CB5");
         add(ps_cb0 == o.ps_cb0, L"PS_CB0");
         add(ps_cb1 == o.ps_cb1, L"PS_CB1");
         add(ps_cb2 == o.ps_cb2, L"PS_CB2");
@@ -652,6 +685,8 @@ public:
         ctx_->IASetIndexBuffer(ib_.Get(), ib_format_, ib_offset_);
         ID3D11Buffer* cb = snap_.vs_cb0.Get();
         ctx_->VSSetConstantBuffers(0, 1, &cb);
+        ID3D11Buffer* lens_cb = snap_.vs_lens_cb.Get();
+        ctx_->VSSetConstantBuffers(kLensCb, 1, &lens_cb);
         ID3D11Buffer* ps_cbs[4] = {snap_.ps_cb0.Get(), snap_.ps_cb1.Get(), snap_.ps_cb2.Get(), snap_.ps_cb3.Get()};
         ctx_->PSSetConstantBuffers(0, 4, ps_cbs);
         ID3D11ShaderResourceView* srvs[4] = {snap_.ps_srv0.Get(), snap_.ps_srv1.Get(), snap_.ps_srv2.Get(), snap_.ps_srv3.Get()};
@@ -952,17 +987,7 @@ bool Renderer::ensure_device(ID3D11Device* device, RenderReport& report) {
         return false;
     }
 
-    const D3D11_INPUT_ELEMENT_DESC elements[] = {
-        {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
-        {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0},
-        {"FACEID", 0, DXGI_FORMAT_R32_UINT, 0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0},
-        {"RESTPOS", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 28, D3D11_INPUT_PER_VERTEX_DATA, 0},
-        {"GLYPHBOX", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 40, D3D11_INPUT_PER_VERTEX_DATA, 0},
-        {"LETTER", 0, DXGI_FORMAT_R32_UINT, 0, 56, D3D11_INPUT_PER_VERTEX_DATA, 0},
-        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 60, D3D11_INPUT_PER_VERTEX_DATA, 0},
-    };
-    static_assert(sizeof(GpuVertex) == 68);
-    hr = device->CreateInputLayout(elements, static_cast<UINT>(std::size(elements)), b.vs->GetBufferPointer(),
+    hr = device->CreateInputLayout(kVertexElements, static_cast<UINT>(std::size(kVertexElements)), b.vs->GetBufferPointer(),
                                    b.vs->GetBufferSize(), &layout_);
     if (FAILED(hr)) {
         report.error = hr_text(L"InputLayout の作成に失敗", hr);
@@ -1458,15 +1483,25 @@ Renderer::ItemPlan Renderer::plan_item(const DrawItem& item, MeshBuffer& mb, con
     return plan;
 }
 
+// 物を描く。被写界深度の高品質では、奥行きの区切りの数だけ重ねて描く
+void Renderer::draw(ID3D11DeviceContext* ctx, UINT count, UINT first, bool indexed) const {
+    if (instances_ > 1) {
+        if (indexed) ctx->DrawIndexedInstanced(count, instances_, first, 0, 0);
+        else ctx->DrawInstanced(count, instances_, first, 0);
+    } else if (indexed) {
+        ctx->DrawIndexed(count, first, 0);
+    } else {
+        ctx->Draw(count, first);
+    }
+}
+
 void Renderer::draw_segment(ID3D11DeviceContext* ctx, const MeshBuffer& mb, const DrawSegment& seg) {
     if (seg.sorted) {
         ctx->IASetIndexBuffer(mb.slot_ib.Get(), DXGI_FORMAT_R32_UINT, 0);
-        ctx->DrawIndexed(seg.count, seg.first, 0);
+        draw(ctx, seg.count, seg.first, true);
         ctx->IASetIndexBuffer(mb.ib.Get(), DXGI_FORMAT_R32_UINT, 0);
-    } else if (mb.ib) {
-        ctx->DrawIndexed(seg.count, seg.first, 0);
     } else {
-        ctx->Draw(seg.count, seg.first);
+        draw(ctx, seg.count, seg.first, mb.ib != nullptr);
     }
 }
 
@@ -1725,7 +1760,7 @@ ID3D11ShaderResourceView* Renderer::run_bloom(ID3D11DeviceContext* ctx, const Fr
 }
 
 static_assert(sizeof(Renderer::AoConstants) == 32, "ao.hlsl の cbuffer Ao と合わせる");
-static_assert(sizeof(Renderer::DofConstants) == 96, "dof.hlsl の cbuffer Dof と合わせる");
+static_assert(sizeof(Renderer::DofConstants) == 112, "dof.hlsl の cbuffer Dof と合わせる");
 static_assert(sizeof(Renderer::BackgroundConstants) == 160, "background.hlsl の cbuffer Background と合わせる");
 
 // 環境を背景に描けるなら、描くための値を c に入れる
@@ -1734,7 +1769,16 @@ bool Renderer::background_constants(const FrameParams& params, BackgroundConstan
     c = {};
     c.opacity = unit(params.background.opacity, 0.0f);
     ViewRays rays;
-    if (params.view_mode != 0 || c.opacity <= 0.0f || !view_rays(params.view_proj, params.env_rotation_deg, sanitized(params.env_adjust), rays)) {
+    // レンズの位置をずらしているときは、無限に遠い物のぼけの半径だけずれる
+    Mat4 view_proj = params.view_proj;
+    if (lens_) {
+        const float far_radius = lens_->slabs.back().offset;
+        for (int i = 0; i < 4; ++i) {
+            view_proj.m[0][i] += (far_radius * lens_->at.x + lens_->jitter.x) * view_proj.m[3][i];
+            view_proj.m[1][i] += (far_radius * lens_->at.y + lens_->jitter.y) * view_proj.m[3][i];
+        }
+    }
+    if (params.view_mode != 0 || c.opacity <= 0.0f || !view_rays(view_proj, params.env_rotation_deg, sanitized(params.env_adjust), rays)) {
         return false;
     }
     const auto put = [](float (&out)[3], Vec3 v) {
@@ -1881,8 +1925,7 @@ bool Renderer::ensure_dof(UINT layer_w, UINT layer_h, UINT tile_w, UINT tile_h, 
 }
 
 // 被写界深度 (core の apply_depth_of_field と同じ手順)。resolved_ をぼかした画像に置き換える
-void Renderer::run_dof(ID3D11DeviceContext* ctx, const FrameParams& params, RenderReport& report) {
-    const DofParams& dp = params.dof;
+void Renderer::run_dof(ID3D11DeviceContext* ctx, const FrameParams& params, const DofParams& dp, const DofLensView* view, RenderReport& report) {
     if (!dof_enabled(dp) || !depth_srv_) return;
     const int factor = dof_downsample_factor(ssaa_);
     const int sw = dof_small_size(static_cast<int>(width_), factor), sh = dof_small_size(static_cast<int>(height_), factor);
@@ -1907,8 +1950,12 @@ void Renderer::run_dof(ID3D11DeviceContext* ctx, const FrameParams& params, Rend
     c.near_scale = dp.near_scale;
     c.limit = dp.limit;
     c.empty_radius = dof_empty_radius(params.dof_focus_z, dp);
-    c.rim = std::clamp(dp.shape.rim, -1.0f, 1.0f);
+    c.rim = view ? 0.0f : std::clamp(dp.shape.rim, -1.0f, 1.0f);
     c.max_rings = std::clamp(dp.rings, 2, kDofMaxRings);
+    c.sharp = dp.sharp;
+    c.soft = dp.soft;
+    c.max_alpha = dp.max_alpha;
+    c.favor_small = dp.favor_small ? 1u : 0u;
     c.to_small = static_cast<float>(ssaa_) / static_cast<float>(factor);
     c.factor = static_cast<std::uint32_t>(factor);
     c.span = static_cast<std::int32_t>(std::ceil((dof_max_radius(dp) * c.to_small + 1.0f) / static_cast<float>(kDofTile))) + 1;
@@ -1928,7 +1975,7 @@ void Renderer::run_dof(ID3D11DeviceContext* ctx, const FrameParams& params, Rend
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (FAILED(ctx->Map(dof_kernel_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return;
         float* out = static_cast<float*>(mapped.pData);
-        for (const DofPoint& k : dof_shape_points(dp.shape)) {
+        for (const DofPoint& k : view ? view->points : dof_shape_points(dp.shape)) {
             const float v[4] = {k.x, k.y, k.weight, 0.0f};
             std::memcpy(out, v, sizeof(v));
             out += 4;
@@ -2296,31 +2343,31 @@ std::size_t Renderer::draw_translucent(ID3D11DeviceContext* ctx, const DrawItem&
         (void)depth;
         const TranslucentRange& r = (*item.translucent)[index];
         // 画像で切り抜く面は、深度も切り抜いて書く
-        const auto draw = [&](bool color) {
+        const auto draw_letter = [&](bool color) {
             if (!by_slot) {
                 ctx->PSSetShader(color ? scene_ps_.Get() : nullptr, nullptr, 0);
-                ctx->Draw(r.count, r.first);
+                draw(ctx, r.count, r.first, false);
                 return;
             }
             for_letter_groups(mb, plan, index, [&](UINT first, UINT count, const SegmentState& state) {
                 ctx->RSSetState(state.cull && params.culling ? rs_cull_.Get() : rs_nocull_.Get());
                 const bool textured = (color || state.clip) && bind_textures(ctx, state.textures, params);
                 ctx->PSSetShader(textured ? scene_tex_ps_.Get() : color ? scene_ps_.Get() : nullptr, nullptr, 0);
-                ctx->DrawIndexed(count, first, 0);
+                draw(ctx, count, first, true);
             });
         };
         // 後ろの物を屈折させる文字 (M1-6): 重なる物を描いた後なら写しを取り直す。混ぜた結果をシェーダが出すので上書きする
         if (plan.refract) {
             const Bounds world = item.deform_count > 0 ? item.bounds : transformed(item.world, r.bounds);
-            if (copies.needs_copy(screen_rect(params.view_proj, world, plan.refract_reach))) copy_scene(ctx, report);
-            copies.drawn(screen_rect(params.view_proj, world, 0.0f));
+            if (copies.needs_copy(item_rect(params, world, plan.refract_reach))) copy_scene(ctx, report);
+            copies.drawn(item_rect(params, world, 0.0f));
         }
         ctx->OMSetBlendState(blend_no_color_.Get(), nullptr, 0xffffffff);
         ctx->OMSetDepthStencilState(ds_test_.Get(), 0);
-        draw(false);
+        draw_letter(false);
         ctx->OMSetBlendState(plan.refract ? nullptr : blend_premultiplied_.Get(), nullptr, 0xffffffff);
         ctx->OMSetDepthStencilState(ds_equal_.Get(), 0);
-        draw(true);
+        draw_letter(true);
         triangles += r.count / 3;
     }
     // 次の DrawItem のために不透明の状態へ戻す
@@ -2528,7 +2575,6 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
     // 後ろの物を屈折させる質感 (M1-6) があるときだけ、描いている途中の絵の写しを使う
     const bool refraction = std::any_of(plans.begin(), plans.end(), [](const ItemPlan& p) { return p.refract; });
     if (refraction && !ensure_scene_copy(report)) return false;
-    SceneCopyTracker copies;
 
     // 1. ライトの影のスライス (S4-6)。影を受ける物があり、影を落とすライトがあるときだけ
     const int slice_count = std::min(static_cast<int>(params.shadow_slices.size()), kMaxShadowSlices);
@@ -2560,7 +2606,73 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         }
     }
 
-    // 2. メッシュを MSAA + 深度で描く (HDR, R16G16B16A16_FLOAT)
+    // 2. メッシュを描いて HDR の絵 (resolved_) を作る。被写界深度の高品質なら、レンズの位置をずらした何十枚もの平均
+    if (params.dof_views > 1 && dof_max_radius(params.dof) >= 1.0f) {
+        if (!ensure_lens(report)) return false;
+        draw_lens_views(ctx, items, params, buffers, plans, shadows, refraction, report);
+    } else {
+        draw_view(ctx, items, params, buffers, plans, shadows, refraction, params.dof, nullptr, report);
+    }
+    texture_sets_.clear();
+
+    // 3. ブルーム・グリント (HDR のまま)
+    ID3D11ShaderResourceView* bloom_srv = run_bloom(ctx, params, report);
+    ID3D11ShaderResourceView* glint_srv = run_glint(ctx, params, report);
+
+    // 4. トーンマップして object 画像へ書き込む (乗算済みα)
+    ID3D11RenderTargetView* out_rtv = target_rtv.Get();
+    ctx->OMSetRenderTargets(1, &out_rtv, nullptr);
+    ctx->OMSetDepthStencilState(ds_off_.Get(), 0);
+    ctx->RSSetState(rs_post_.Get());
+    ctx->IASetInputLayout(nullptr);
+    ID3D11Buffer* no_vb = nullptr;
+    const UINT zero = 0;
+    ctx->IASetVertexBuffers(0, 1, &no_vb, &zero, &zero);
+    ctx->VSSetShader(post_vs_.Get(), nullptr, 0);
+    ctx->PSSetShader(post_ps_.Get(), nullptr, 0);
+    const D3D11_VIEWPORT post_vp{0.0f, 0.0f, static_cast<float>(report.target_desc.Width),
+                                 static_cast<float>(report.target_desc.Height), 0.0f, 1.0f};
+    ctx->RSSetViewports(1, &post_vp);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (SUCCEEDED(ctx->Map(post_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        const PostConstants pc{params.tonemap ? 1u : 0u,
+                               params.output_srgb ? 1u : 0u,
+                               bloom_srv ? params.bloom.intensity : 0.0f,
+                               glint_srv ? params.glint.intensity : 0.0f,
+                               {static_cast<float>(width_), static_cast<float>(height_)},
+                               static_cast<std::uint32_t>(ssaa_),
+                               0.0f};
+        std::memcpy(mapped.pData, &pc, sizeof(pc));
+        ctx->Unmap(post_cb_.Get(), 0);
+    }
+    ID3D11Buffer* cb = post_cb_.Get();
+    ctx->PSSetConstantBuffers(0, 1, &cb);
+    ID3D11ShaderResourceView* srvs[3] = {resolved_srv_.Get(), bloom_srv, glint_srv};
+    ctx->PSSetShaderResources(0, 3, srvs);
+    ID3D11SamplerState* post_smp[1] = {linear_clamp_.Get()};
+    ctx->PSSetSamplers(0, 1, post_smp);
+    ctx->Draw(3, 0);
+
+    // 自前のリソースを外しておく (本体の画像を参照し続けないため)
+    ID3D11ShaderResourceView* no_srv[3] = {nullptr, nullptr, nullptr};
+    ctx->PSSetShaderResources(0, 3, no_srv);
+    ID3D11RenderTargetView* no_rtv = nullptr;
+    ctx->OMSetRenderTargets(1, &no_rtv, nullptr);
+
+    if (measure) {
+        ctx->End(q_end_.Get());
+        ctx->End(q_disjoint_.Get());
+    }
+    return true;
+}
+
+// 物を奥行きと一緒に描く (不透明 → 透けて見える物の順。環境を背景に敷く)
+void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items, const FrameParams& params,
+                          const std::vector<MeshBuffer*>& buffers, const std::vector<ItemPlan>& plans, bool shadows, bool refraction,
+                          RenderReport& report) {
+    SceneCopyTracker copies;
+    const int slice_count = std::min(static_cast<int>(params.shadow_slices.size()), kMaxShadowSlices);
+    // MSAA + 深度で描く (HDR, R16G16B16A16_FLOAT)
     ID3D11RenderTargetView* scene_rtv = msaa_ > 1 ? color_ms_rtv_.Get() : resolved_rtv_.Get();
     const float clear[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     ctx->ClearRenderTargetView(scene_rtv, clear);
@@ -2575,15 +2687,19 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
         ctx->OMSetDepthStencilState(ds_test_.Get(), 0);
         ctx->RSSetState(params.culling ? rs_cull_.Get() : rs_nocull_.Get());
-        ctx->IASetInputLayout(layout_.Get());
+        ctx->IASetInputLayout(lens_ ? lens_layout_.Get() : layout_.Get());
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        ctx->VSSetShader(scene_vs_.Get(), nullptr, 0);
+        ctx->VSSetShader(lens_ ? lens_vs_.Get() : scene_vs_.Get(), nullptr, 0);
         ctx->PSSetShader(scene_ps_.Get(), nullptr, 0);
         ctx->GSSetShader(nullptr, nullptr, 0);
         ctx->HSSetShader(nullptr, nullptr, 0);
         ctx->DSSetShader(nullptr, nullptr, 0);
         ID3D11Buffer* cb = scene_cb_.Get();
         ctx->VSSetConstantBuffers(0, 1, &cb);
+        if (lens_) {
+            ID3D11Buffer* lens_cb = lens_cb_.Get();
+            ctx->VSSetConstantBuffers(kLensCb, 1, &lens_cb);
+        }
         ctx->PSSetConstantBuffers(0, 1, &cb);
         ID3D11Buffer* shadows_cb = shadows_cb_.Get();
         ctx->PSSetConstantBuffers(1, 1, &shadows_cb);
@@ -2821,6 +2937,11 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         copy_matrix(c.world, item.world);
         // 影だけのものはいつも影を受ける
         c.item_flags = (item.receive_shadows || item.shadow_only ? 1u : 0u) | (item.shadow_only ? 2u : 0u);
+        if (lens_) {
+            const auto [first, count] = lens_slabs_of(*lens_, params, item);
+            c.item_flags |= 4u | (first << 8);
+            instances_ = count;
+        }
         put_deforms(item, c.deforms, c.deform_count, c.deform_eps);
         put_deform_space(item, c.deform_space, c.deform_in_group);
         c.proj_inv_planar = item.projection.inv_planar;
@@ -2848,7 +2969,7 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
             const bool own = seg.material != kSlotMaterial && item.range_materials &&
                              seg.material < item.range_materials->size();
             const bool refract = plan.refract && seg.state.refract;
-            if (refract && copies.needs_copy(screen_rect(params.view_proj, item.bounds, plan.refract_reach))) copy_scene(ctx, report);
+            if (refract && copies.needs_copy(item_rect(params, item.bounds, plan.refract_reach))) copy_scene(ctx, report);
             set_range(own ? &(*item.range_materials)[seg.material] : nullptr, refract);
             const bool blend = !refract && (item.blend || seg.state.pass == DrawPass::Blend);  // 屈折は混ぜた結果をシェーダが出す
             const bool front_then_back = blend && seg.state.front_first && params.culling;
@@ -2863,20 +2984,21 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
                 report.triangles += seg.count / 3;
             }
             // 同じ物の屈折の範囲どうし (ガラスの前面と側面など) は、描く前の写しを共に読む
-            if (refraction && !refract) copies.drawn(screen_rect(params.view_proj, item.bounds, 0.0f));
+            if (refraction && !refract) copies.drawn(item_rect(params, item.bounds, 0.0f));
         }
-        if (plan.refract) copies.drawn(screen_rect(params.view_proj, item.bounds, 0.0f));
+        if (plan.refract) copies.drawn(item_rect(params, item.bounds, 0.0f));
         ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
         set_range(nullptr, plan.refract && has_translucent);
         set_textured(false);
         if (has_translucent) {
             ctx->RSSetState(plan.letters_cull ? rs_default : rs_nocull_.Get());
             report.triangles += draw_translucent(ctx, item, *mb, plan, params, copies, report);
-            if (refraction) copies.drawn(screen_rect(params.view_proj, item.bounds, 0.0f));
+            if (refraction) copies.drawn(item_rect(params, item.bounds, 0.0f));
             set_range(nullptr, false);
         }
         ctx->RSSetState(rs_default);
     }
+    instances_ = 1;
     if (backdrop_left) draw_background(ctx, backdrop);
 
     // 影のスライスを外す (次のフレームで書き込むため)。質感の画像も外す (使わなくなったら捨てられるように)
@@ -2885,69 +3007,153 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         ctx->PSSetShaderResources(kTexSrvFirst, kTexSlots, none);
         bound_textures_ = 0;
     }
-    texture_sets_.clear();
     {
         ID3D11ShaderResourceView* none[3] = {nullptr, nullptr, nullptr};  // 屈折用の写し・鏡の環境も
         ctx->PSSetShaderResources(1, 3, none);
         ctx->PSSetShaderResources(kProfileSrv, 1, none);
     }
+}
 
-    // 3. MSAA を解決
+void Renderer::draw_view(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items, const FrameParams& params,
+                         const std::vector<MeshBuffer*>& buffers, const std::vector<ItemPlan>& plans, bool shadows, bool refraction,
+                         const DofParams& dof, const DofLensView* view, RenderReport& report) {
+    draw_items(ctx, items, params, buffers, plans, shadows, refraction, report);
     if (msaa_ > 1) ctx->ResolveSubresource(resolved_.Get(), 0, color_ms_.Get(), 0, kColorFormat);
-
-    // 3.5 ブルーム (HDR のまま)
-    ID3D11RenderTargetView* no_scene_rtv = nullptr;
-    ctx->OMSetRenderTargets(1, &no_scene_rtv, nullptr);
-    run_ao(ctx, params, report);  // すき間の陰り (色を暗くする。ブルームより前)
-    run_dof(ctx, params, report);  // 被写界深度 (陰りの後、ブルームより前)
-    ID3D11ShaderResourceView* bloom_srv = run_bloom(ctx, params, report);
-    ID3D11ShaderResourceView* glint_srv = run_glint(ctx, params, report);
-
-    // 4. トーンマップして object 画像へ書き込む (乗算済みα)
-    ID3D11RenderTargetView* out_rtv = target_rtv.Get();
-    ctx->OMSetRenderTargets(1, &out_rtv, nullptr);
-    ctx->OMSetDepthStencilState(ds_off_.Get(), 0);
-    ctx->RSSetState(rs_post_.Get());
-    ctx->IASetInputLayout(nullptr);
-    ID3D11Buffer* no_vb = nullptr;
-    const UINT zero = 0;
-    ctx->IASetVertexBuffers(0, 1, &no_vb, &zero, &zero);
-    ctx->VSSetShader(post_vs_.Get(), nullptr, 0);
-    ctx->PSSetShader(post_ps_.Get(), nullptr, 0);
-    const D3D11_VIEWPORT post_vp{0.0f, 0.0f, static_cast<float>(report.target_desc.Width),
-                                 static_cast<float>(report.target_desc.Height), 0.0f, 1.0f};
-    ctx->RSSetViewports(1, &post_vp);
-    D3D11_MAPPED_SUBRESOURCE mapped{};
-    if (SUCCEEDED(ctx->Map(post_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-        const PostConstants pc{params.tonemap ? 1u : 0u,
-                               params.output_srgb ? 1u : 0u,
-                               bloom_srv ? params.bloom.intensity : 0.0f,
-                               glint_srv ? params.glint.intensity : 0.0f,
-                               {static_cast<float>(width_), static_cast<float>(height_)},
-                               static_cast<std::uint32_t>(ssaa_),
-                               0.0f};
-        std::memcpy(mapped.pData, &pc, sizeof(pc));
-        ctx->Unmap(post_cb_.Get(), 0);
-    }
-    ID3D11Buffer* cb = post_cb_.Get();
-    ctx->PSSetConstantBuffers(0, 1, &cb);
-    ID3D11ShaderResourceView* srvs[3] = {resolved_srv_.Get(), bloom_srv, glint_srv};
-    ctx->PSSetShaderResources(0, 3, srvs);
-    ID3D11SamplerState* post_smp[1] = {linear_clamp_.Get()};
-    ctx->PSSetSamplers(0, 1, post_smp);
-    ctx->Draw(3, 0);
-
-    // 自前のリソースを外しておく (本体の画像を参照し続けないため)
-    ID3D11ShaderResourceView* no_srv[3] = {nullptr, nullptr, nullptr};
-    ctx->PSSetShaderResources(0, 3, no_srv);
     ID3D11RenderTargetView* no_rtv = nullptr;
     ctx->OMSetRenderTargets(1, &no_rtv, nullptr);
+    run_ao(ctx, params, report);               // すき間の陰り (色を暗くする)
+    run_dof(ctx, params, dof, view, report);  // 被写界深度 (陰りの後)
+}
 
-    if (measure) {
-        ctx->End(q_end_.Get());
-        ctx->End(q_disjoint_.Get());
+// ---- 被写界深度の高品質 (M2-25d) ----
+
+bool Renderer::ensure_lens(RenderReport& report) {
+    HRESULT hr = S_OK;
+    if (!lens_cb_) {
+        const LensBlobs& b = lens_blobs();
+        if (!b.error.empty()) {
+            report.error = b.error;
+            return false;
+        }
+        hr = device_->CreateVertexShader(b.vs->GetBufferPointer(), b.vs->GetBufferSize(), nullptr, &lens_vs_);
+        if (SUCCEEDED(hr)) hr = device_->CreateInputLayout(kVertexElements, static_cast<UINT>(std::size(kVertexElements)),
+                                                           b.vs->GetBufferPointer(), b.vs->GetBufferSize(), &lens_layout_);
+        if (SUCCEEDED(hr)) hr = device_->CreatePixelShader(b.add_ps->GetBufferPointer(), b.add_ps->GetBufferSize(), nullptr, &dof_add_ps_);
+        if (SUCCEEDED(hr)) hr = device_->CreatePixelShader(b.mean_ps->GetBufferPointer(), b.mean_ps->GetBufferSize(), nullptr, &dof_mean_ps_);
+        D3D11_BLEND_DESC bd{};
+        D3D11_RENDER_TARGET_BLEND_DESC& rt = bd.RenderTarget[0];
+        rt.BlendEnable = TRUE;
+        rt.SrcBlend = rt.SrcBlendAlpha = D3D11_BLEND_BLEND_FACTOR;
+        rt.DestBlend = rt.DestBlendAlpha = D3D11_BLEND_ONE;
+        rt.BlendOp = rt.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        rt.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        if (SUCCEEDED(hr)) hr = device_->CreateBlendState(&bd, &blend_weighted_);
+        D3D11_BUFFER_DESC cb{};
+        cb.Usage = D3D11_USAGE_DYNAMIC;
+        cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        cb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        cb.ByteWidth = sizeof(LensConstants);
+        if (SUCCEEDED(hr)) hr = device_->CreateBuffer(&cb, nullptr, &lens_cb_);
+    }
+    if (SUCCEEDED(hr) && (!lens_sum_.tex || lens_sum_.width != width_ || lens_sum_.height != height_)) {
+        lens_sum_ = BloomLevel{};
+        // 何十枚も足すので 32 ビット (16 ビットだと丸めの差が積もって縞になる)。混ぜられない GPU だけ 16 ビット
+        UINT support = 0;
+        const bool wide = SUCCEEDED(device_->CheckFormatSupport(DXGI_FORMAT_R32G32B32A32_FLOAT, &support)) &&
+                          (support & D3D11_FORMAT_SUPPORT_BLENDABLE) != 0;
+        hr = create_level(width_, height_, wide ? DXGI_FORMAT_R32G32B32A32_FLOAT : kColorFormat, lens_sum_);
+        report.resources_recreated = true;
+    }
+    if (FAILED(hr)) {
+        report.error = hr_text(L"被写界深度 (高品質) の準備に失敗", hr);
+        lens_cb_.Reset();
+        lens_sum_ = BloomLevel{};
+        return false;
     }
     return true;
+}
+
+ScreenRect Renderer::item_rect(const FrameParams& params, const Bounds& bounds, float reach) const {
+    ScreenRect r = screen_rect(params.view_proj, bounds, reach);
+    if (lens_) {
+        const float x = std::abs(lens_->at.x) * lens_->reach + std::abs(lens_->jitter.x);
+        const float y = std::abs(lens_->at.y) * lens_->reach + std::abs(lens_->jitter.y);
+        r.lo = {r.lo.x - x, r.lo.y - y};
+        r.hi = {r.hi.x + x, r.hi.y + y};
+    }
+    return r;
+}
+
+std::pair<UINT, UINT> Renderer::lens_slabs_of(const LensDraw& lens, const FrameParams& params, const DrawItem& item) {
+    const UINT all = static_cast<UINT>(lens.slabs.size());
+    float lo = std::numeric_limits<float>::infinity(), hi = 0.0f;
+    for (int i = 0; i < 8; ++i) {
+        const Bounds& b = item.bounds;
+        const Vec4 c = params.view_proj * Vec4{(i & 1) ? b.max.x : b.min.x, (i & 2) ? b.max.y : b.min.y, (i & 4) ? b.max.z : b.min.z, 1.0f};
+        if (!std::isfinite(c.w)) return {0u, all};
+        lo = std::min(lo, c.w);
+        hi = std::max(hi, c.w);
+    }
+    const float margin = 1e-3f * std::max(hi, 1.0f);  // 頂点シェーダの計算との丸めの差
+    UINT first = 0, last = all - 1;
+    while (first < last && lens.slabs[first].to < lo - margin) ++first;
+    while (last > first && lens.slabs[last].from > hi + margin) --last;
+    return {first, last - first + 1};
+}
+
+// レンズの区切りごとに描いて、重みを掛けて足し、resolved_ に平均を書く。深度は最後に描く真ん中の絵のものが残る
+void Renderer::draw_lens_views(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items, const FrameParams& params,
+                               const std::vector<MeshBuffer*>& buffers, const std::vector<ItemPlan>& plans, bool shadows,
+                               bool refraction, RenderReport& report) {
+    const std::vector<DofLensView> views = dof_lens_views(params.dof.shape, params.dof_views);
+    // 出力の 1 px は、クリップ座標で 2 ÷ 出力の大きさ (上が正)
+    const float px = 2.0f * static_cast<float>(ssaa_) / static_cast<float>(width_), py = -2.0f * static_cast<float>(ssaa_) / static_cast<float>(height_);
+    LensDraw draw;
+    draw.slabs = dof_lens_slabs(params.dof_focus_z, params.dof);
+    draw.reach = dof_max_radius(params.dof);
+    LensConstants c{};
+    for (std::size_t i = 0; i < draw.slabs.size() && i < kDofMaxLensSlabs; ++i) {
+        const DofLensSlab& s = draw.slabs[i];
+        // 隣の区切りとの間に、丸めの差で画素のすき間ができないように少し重ねる
+        c.slabs[i][0] = s.from * (1.0f - 3e-5f);
+        c.slabs[i][1] = std::min(s.to * (1.0f + 3e-5f), 1e9f);
+        c.slabs[i][2] = s.offset;
+        c.slabs[i][3] = s.slope;
+    }
+    // 全画面の 1 回: 今の絵を足す / 足した絵を書き戻す
+    const auto pass = [&](ID3D11PixelShader* ps, ID3D11ShaderResourceView* from, ID3D11RenderTargetView* to, ID3D11BlendState* blend, float weight) {
+        begin_glow_passes(ctx);
+        ctx->OMSetRenderTargets(1, &to, nullptr);
+        const float factor[4] = {weight, weight, weight, weight};
+        ctx->OMSetBlendState(blend, factor, 0xffffffff);
+        const D3D11_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(width_), static_cast<float>(height_), 0.0f, 1.0f};
+        ctx->RSSetViewports(1, &vp);
+        ctx->PSSetShaderResources(0, 1, &from);
+        ctx->PSSetShader(ps, nullptr, 0);
+        ctx->Draw(3, 0);
+        end_glow_passes(ctx);
+    };
+    const float clear[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    ctx->ClearRenderTargetView(lens_sum_.rtv.Get(), clear);
+    lens_ = &draw;
+    for (const DofLensView& view : views) {
+        draw.at = {view.at.x * px, view.at.y * py};
+        draw.jitter = {view.jitter.x * px, view.jitter.y * py};
+        c.at[0] = draw.at.x;
+        c.at[1] = draw.at.y;
+        c.jitter[0] = draw.jitter.x;
+        c.jitter[1] = draw.jitter.y;
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(ctx->Map(lens_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) continue;
+        std::memcpy(mapped.pData, &c, sizeof(c));
+        ctx->Unmap(lens_cb_.Get(), 0);
+        draw_view(ctx, items, params, buffers, plans, shadows, refraction, dof_view_params(params.dof, view), &view, report);
+        pass(dof_add_ps_.Get(), resolved_srv_.Get(), lens_sum_.rtv.Get(), blend_weighted_.Get(), view.weight);
+        ctx->Flush();  // 1 枚ごとに GPU へ渡す (まとめると 1 回が長くなり、Windows に止められることがある)
+        ++report.dof_views;
+    }
+    lens_ = nullptr;
+    pass(dof_mean_ps_.Get(), lens_sum_.srv.Get(), resolved_rtv_.Get(), nullptr, 1.0f);
 }
 
 bool Renderer::render(ID3D11Texture2D* target, const std::vector<DrawItem>& items, const FrameParams& params,

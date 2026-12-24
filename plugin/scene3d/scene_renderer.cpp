@@ -125,11 +125,18 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     const int out_w = static_cast<int>(desc.Width);
     const int out_h = static_cast<int>(desc.Height);
 
-    // 高品質の縮小: 内部は縦横 k 倍で描く (大きすぎるときは core が k を下げる)
-    const int ssaa = text3d::supersample_scale(input.quality.ssaa, out_w, out_h, text3d::win::kMaxTextureSize);
     const float scene_h = static_cast<float>(scene.settings.height > 0 ? scene.settings.height : out_h);
     const float view_scale = static_cast<float>(out_h) / scene_h;  // 出力の大きさ / シーンの大きさ
     const std::optional<Camera> view = input.camera ? std::optional<Camera>(*input.camera) : active_camera(scene);
+    // 被写界深度: ぼけの半径は出力の px (エディタは縮める)
+    text3d::DofParams dof;
+    if (view) dof = camera_dof_params(*view, static_cast<float>(out_w) / view_scale, scene_h, view_scale);
+    dof.rings = input.quality.dof == DofQuality::Light ? text3d::kDofLightRings : text3d::kDofMaxRings;
+    if (input.uv_checker) dof.blur = 0.0f;
+    // 高品質 (M2-25d): レンズの位置と一緒に縁もずらして何十回も描くので、アンチエイリアスと高品質の縮小は要らない
+    const bool lens = input.quality.dof == DofQuality::High && text3d::dof_max_radius(dof) >= 1.0f;
+    // 高品質の縮小: 内部は縦横 k 倍で描く (大きすぎるときは core が k を下げる)
+    const int ssaa = lens ? 1 : text3d::supersample_scale(input.quality.ssaa, out_w, out_h, text3d::win::kMaxTextureSize);
     const FrameCamera cam = make_frame_camera(view, static_cast<float>(out_w * ssaa),
                                               static_cast<float>(out_h * ssaa), scene_h,
                                               view_scale * static_cast<float>(ssaa));
@@ -223,9 +230,8 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     // すき間の陰り (半径はシーンの単位なので、描く大きさによらない)
     p.ao.strength = std::isfinite(fx.ao.strength) ? std::clamp(fx.ao.strength, 0.0f, 1.0f) : 0.0f;
     p.ao.radius = std::isfinite(fx.ao.radius) ? std::clamp(fx.ao.radius, 1.0f, 1000.0f) : 24.0f;
-    // 被写界深度: ぼけの半径は出力の px (エディタは縮める)。ピントまでの奥行きは world_camera が決めている
-    if (view) p.dof = camera_dof_params(*view, static_cast<float>(out_w) / view_scale, scene_h, view_scale);
-    p.dof.rings = input.quality.dof == DofQuality::Light ? text3d::kDofLightRings : text3d::kDofMaxRings;
+    p.dof = dof;  // 被写界深度。ピントまでの奥行きは world_camera が決めている
+    p.dof_views = lens ? std::clamp(input.quality.dof_views, text3d::kDofLensViewCounts.front(), text3d::kDofLensViewCounts.back()) : 0;
     if (input.uv_checker) {
         // 模様の色をそのまま見せる (光・効果は掛けない)
         p.view_mode = 3;
@@ -233,9 +239,8 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         p.bloom.intensity = 0.0f;
         p.glint.intensity = 0.0f;
         p.ao.strength = 0.0f;
-        p.dof.blur = 0.0f;
     }
-    p.msaa = input.quality.msaa;
+    p.msaa = lens ? 1 : input.quality.msaa;
     p.ssaa = ssaa;
     p.guard = input.guard;
     p.measure_gpu = input.measure_gpu;

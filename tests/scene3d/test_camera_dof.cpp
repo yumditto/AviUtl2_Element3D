@@ -194,6 +194,8 @@ TEST_CASE("被写界深度の保存と読み込み") {
     c.bokeh_aspect = 0.6f;
     c.bokeh_rim = -50.0f;
     s.render.preview.dof = DofQuality::Light;
+    s.render.final.dof = DofQuality::High;
+    s.render.final.dof_views = 61;
     Scene back;
     REQUIRE(parse_scene(write_scene(s), back).ok);
     const CameraProps& b = props(back);
@@ -216,7 +218,9 @@ TEST_CASE("被写界深度の保存と読み込み") {
     CHECK(b.bokeh_aspect == doctest::Approx(0.6f));
     CHECK(b.bokeh_rim == doctest::Approx(-50.0f));
     CHECK((back.render.preview.dof == DofQuality::Light));
-    CHECK((back.render.final.dof == DofQuality::Standard));
+    CHECK((back.render.final.dof == DofQuality::High));
+    CHECK(back.render.preview.dof_views == 37);
+    CHECK(back.render.final.dof_views == 61);
     c.dof = false;
     REQUIRE(parse_scene(write_scene(s), back).ok);
     CHECK_FALSE(props(back).dof);

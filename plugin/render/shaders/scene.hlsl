@@ -64,7 +64,7 @@ cbuffer Scene : register(b0) {
     // シャイン (core/include/text3d/shine.hpp)。shine_strength 0 ならなし
     float2 shine_dir;     float shine_center;   float shine_width;
     float3 shine_color;   float shine_softness;
-    float shine_strength; uint shine_mask;      uint item_flags;  float shine_pad;  // item_flags: bit 0 影を受ける、bit 1 影だけ
+    float shine_strength; uint shine_mask;      uint item_flags;  float shine_pad;  // item_flags: bit 0 影を受ける、bit 1 影だけ、bit 2 レンズの位置をずらして描いている、bit 8〜 最初の奥行きの区切り
     Pattern patterns[4];  // core の kMaxSurfacePatterns
     // 多色グラデーション (core/include/text3d/gradient.hpp)。grad_count 0 ならなし
     float4 grad_stops[8];   // rgb = 色 (リニア), a = 位置 (0〜1)。位置の小さい順
@@ -128,6 +128,16 @@ cbuffer Range : register(b2) {
     uint2 range_pad;
 };
 
+#ifdef LENS
+// 被写界深度の高品質 (M2-25d): レンズの位置をずらした投影 (core の dof_lens_slabs・dof_lens_views)。
+// 奥行きの区切りごとに 1 回ずつ描き (インスタンス)、区切りの外は切り落とす
+cbuffer Lens : register(b5) {
+    float4 lens_slabs[12];  // 奥行きの範囲 (x〜y)、ぼけの半径 = z + w ÷ 奥行き (出力の px)
+    float2 lens_at;         // レンズの位置 (半径 1 px あたりの、クリップ座標のずれ)
+    float2 lens_jitter;     // 縁をなめらかにするずれ (クリップ座標)
+};
+#endif
+
 Texture2D<float4> env_map : register(t0);
 SamplerState env_sampler : register(s0);  // 線形補間、U は折り返し、V は端で止める
 Texture2D<float4> env_mirror : register(t3);     // 鏡 (粗さ 0) の環境。ミップはふつうの縮小 (core の EnvMips::mirror_mips)
@@ -163,6 +173,9 @@ struct VSOut {
     nointerpolation float4 gbox : GLYPHBOX;
     nointerpolation uint letter : LETTER;
     float2 uv   : TEXCOORD;
+#ifdef LENS
+    float2 clip : SV_ClipDistance;
+#endif
 };
 
 float3 deform_point(float3 p) {
@@ -218,7 +231,11 @@ float3 from_deform_space(float3 p) {
     return deform_in_group != 0u ? float3(dot(deform_from[0], q), dot(deform_from[1], q), dot(deform_from[2], q)) : p;
 }
 
+#ifdef LENS
+VSOut vsmain(VSIn i, uint instance : SV_InstanceID) {
+#else
 VSOut vsmain(VSIn i) {
+#endif
     VSOut o;
     float3 pos = i.pos, nrm = i.nrm;
     if (deform_count > 0u) {
@@ -231,6 +248,11 @@ VSOut vsmain(VSIn i) {
         pos = from_deform_space(pos);
     }
     o.pos  = mul(world_view_proj, float4(pos, 1.0));
+#ifdef LENS
+    float4 slab = lens_slabs[min((item_flags >> 8) + instance, 11u)];
+    o.clip = float2(o.pos.w - slab.x, slab.y - o.pos.w);
+    o.pos.xy += (slab.z * o.pos.w + slab.w) * lens_at + lens_jitter * o.pos.w;
+#endif
     o.wpos = mul(world, float4(pos, 1.0)).xyz;
     o.opos = i.pos;  // シャイン・模様は変形する前の位置で (形に貼り付く)
     o.onrm = nrm;
@@ -434,11 +456,14 @@ float3 crystal_through(float3 V, float3 N, float ior, float rough, float refract
     return sample_env_footprint(refracted_direction(V, N, ior, refraction), dx, dy, rough);
 }
 
+// 今の画素が、レンズの位置をずらした分だけ動いた量 (写しの座標。M2-25d)。抜ける点も同じだけ動くとみなす
+static float2 lens_shift = float2(0.0, 0.0);
+
 // 光が形を抜ける点 (core の refraction_exit) の画面の位置で、後ろの絵の写しを読む (M1-6)。lod: core の refraction_level。
 // 粗いときはミップの四角い升目が見えないよう、升目の半分ずらした 4 点をならす
 float4 scene_behind(float3 P, float3 V, float3 N, Material m, float ior, float lod) {
     float4 c = mul(view_proj, float4(P + refracted_direction(V, N, ior, m.refraction) * m.thickness, 1.0));
-    float2 uv = 0.5 + float2(0.5, -0.5) * c.xy / max(c.w, 1e-3);
+    float2 uv = 0.5 + float2(0.5, -0.5) * c.xy / max(c.w, 1e-3) + lens_shift;
     float2 e = copy_info.xy * (0.5 * exp2(lod)) * saturate(lod);
     float4 sum = float4(0.0, 0.0, 0.0, 0.0);
     [loop] for (uint k = 0u; k < 4u; ++k) {
@@ -1137,6 +1162,10 @@ float4 psmain(VSOut i) : SV_Target {
     float4 behind = float4(0.0, 0.0, 0.0, 0.0);
     bool volume = range_refract != 0u && m.thickness > 0.0 && m.transmission > 0.0 && metal < 1.0;
     [branch] if (volume) {
+        if ((item_flags & 4u) != 0u) {
+            float4 c = mul(view_proj, float4(i.wpos, 1.0));
+            lens_shift = i.pos.xy * copy_info.xy - (0.5 + float2(0.5, -0.5) * c.xy / max(c.w, 1e-3));
+        }
         float ior = clamp(m.ior, 1.0, 4.0);
         float disp = clamp(m.dispersion, 0.0, 0.5);
         float lod = min(log2(max(copy_info.w, 1.0)) * rough * saturate(ior * 2.0 - 2.0) * saturate(m.thickness / VOLUME_FULL), copy_info.z);
