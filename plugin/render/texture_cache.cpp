@@ -254,6 +254,76 @@ std::map<ID3D11Device*, std::weak_ptr<TextureCache>> g_registry;
 
 }  // namespace
 
+std::shared_ptr<const HeightPixels> load_height_pixels(const TextureRequest& request, int channel, bool invert, int max_size) {
+    struct File {
+        bool exists = false;
+        FileStamp stamp;
+        Clock::time_point at;
+    };
+    struct Ready {
+        FileStamp stamp;
+        int channel = 0;
+        bool invert = false;
+        int max_size = 0;
+        std::shared_ptr<const HeightPixels> pixels;  // null = 読めなかった
+    };
+    constexpr std::size_t kKeep = 32;
+    static std::mutex mutex;
+    static std::unordered_map<std::wstring, File> files;
+    static std::list<Ready> ready_list;  // 前ほど最近使った
+    static std::uint64_t next_id = 0;
+    const std::lock_guard lock(mutex);
+    const auto now = Clock::now();
+    if (files.size() > 256) std::erase_if(files, [&](const auto& kv) { return seconds(now - kv.second.at) > kTextureKeepSeconds; });
+    const File* file = nullptr;
+    for (const std::wstring& path : request.paths) {
+        const auto [it, inserted] = files.try_emplace(path);
+        if (inserted || seconds(now - it->second.at) > 1.0) {
+            it->second.exists = !path.empty() && stamp_of(path, it->second.stamp);
+            it->second.at = now;
+        }
+        if (it->second.exists) {
+            file = &it->second;
+            break;
+        }
+    }
+    if (!file) return nullptr;
+    Ready want{file->stamp, std::clamp(channel, 0, 3), invert, max_size, nullptr};
+    want.stamp.image = request.image;
+    for (auto it = ready_list.begin(); it != ready_list.end(); ++it) {
+        if (it->stamp == want.stamp && it->channel == want.channel && it->invert == invert && it->max_size == max_size) {
+            ready_list.splice(ready_list.begin(), ready_list, it);
+            return it->pixels;
+        }
+    }
+    int decoded = 0;
+    const DecodedPtr d = decode_all({{want.stamp, TextureUse::Data}}, decoded).front();
+    if (d->error.empty() && !d->levels.empty()) {
+        const auto level = std::find_if(d->levels.begin(), d->levels.end(), [&](const DecodedLevel& lv) {
+            return static_cast<int>(std::max(lv.width, lv.height)) <= std::max(max_size, 1);
+        });
+        const DecodedLevel& lv = level == d->levels.end() ? d->levels.back() : *level;
+        auto px = std::make_shared<HeightPixels>();
+        px->width = static_cast<int>(lv.width);
+        px->height = static_cast<int>(lv.height);
+        px->range = height_range(d->ranges, want.channel, invert);
+        px->id = ++next_id;
+        px->values.resize(std::size_t{lv.width} * lv.height);
+        const auto* wide = reinterpret_cast<const std::uint16_t*>(lv.bytes.data());
+        for (std::size_t i = 0; i < px->values.size(); ++i) {
+            const std::size_t at = i * 4 + static_cast<std::size_t>(want.channel);
+            const float v = d->kind == PixelKind::Unorm8    ? static_cast<float>(lv.bytes[at]) / 255.0f
+                            : d->kind == PixelKind::Unorm16 ? static_cast<float>(wide[at]) / 65535.0f
+                                                            : std::clamp(half_to_float(wide[at]), 0.0f, 1.0f);
+            px->values[i] = invert ? 1.0f - v : v;
+        }
+        want.pixels = std::move(px);
+    }
+    ready_list.push_front(want);
+    while (ready_list.size() > kKeep) ready_list.pop_back();
+    return want.pixels;
+}
+
 std::shared_ptr<TextureCache> TextureCache::for_device(ID3D11Device* device) {
     const std::lock_guard lock(g_registry_mutex);
     std::erase_if(g_registry, [](const auto& kv) { return kv.second.expired(); });

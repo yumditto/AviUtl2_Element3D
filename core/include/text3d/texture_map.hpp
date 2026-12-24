@@ -61,6 +61,7 @@ struct TextureMap {
     int channel = 0;         // 0 R, 1 G, 2 B, 3 A (Metallic・Roughness・Occlusion・Opacity・Height)
     bool invert = false;     // 値を裏返す (1 - 値)。法線では緑を裏返す (DirectX 式)
     TextureWrap wrap = TextureWrap::Repeat;
+    bool relief = false;     // 高さだけ: 形をこの画像で彫ってある (scene3d の relief.hpp)。視差のずらしはしない (陰影は作る)
 };
 using TextureMaps = std::array<TextureMap, kTextureKindCount>;
 

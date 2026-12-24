@@ -6,8 +6,10 @@
 
 namespace scene3d {
 
-ShapeWorker::ShapeWorker(GlyphSourceFactory& factory, SharedShapeCache* shared, std::function<void()> on_ready)
+ShapeWorker::ShapeWorker(GlyphSourceFactory& factory, SharedShapeCache* shared, std::function<void()> on_ready,
+                         HeightImageSource* heights)
     : factory_(factory), on_ready_(std::move(on_ready)), builder_(shared), shared_(shared) {
+    builder_.heights = heights;
     thread_ = std::thread([this] { run(); });
 }
 
@@ -28,6 +30,7 @@ void ShapeWorker::request(const Scene& scene, bool interacting, const std::strin
         if (has_shape(o)) r.objects.push_back(o);
         if (is_boolean_group(o) && is_visible(scene, o)) r.groups.push_back(o);
     }
+    if (has_relief(scene)) r.materials = scene.materials;
     {
         const std::lock_guard lock(mutex_);
         r.serial = ++serial_;
@@ -91,8 +94,13 @@ void ShapeWorker::run() {
             has_request_ = false;
             working_ = true;
         }
-        Scene alive;  // prune 用 (id と種類だけ見る)
+        // 頼まれた物だけのシーン (質感・くり抜き合体のグループを引く。使わなくなった作り置きを捨てるのにも使う)
+        Scene alive;
+        alive.objects = req.objects;
+        alive.objects.insert(alive.objects.end(), req.groups.begin(), req.groups.end());
+        alive.materials = std::move(req.materials);
         builder_.project_file = req.project_file;
+        builder_.coarse_relief = req.interacting;
         // くり抜き・合体のグループの中の形 (S6-6): 形だけ作って出さずにおき、後で組み合わせた残った面を出す
         // (組み合わせる前の形を一瞬出すと、穴の無い形がちらつく)
         std::map<std::string, std::shared_ptr<const BuiltShape>> held;
@@ -124,7 +132,7 @@ void ShapeWorker::run() {
             const int before = builder_.built;
             std::shared_ptr<const BuiltShape> s;
             try {
-                s = builder_.get(o, quality, factory_);
+                s = builder_.get(o, quality, factory_, alive.materials.empty() ? nullptr : &alive);
             } catch (...) {
                 s = nullptr;  // 形を作れなかった (メモリ不足など)。前の形のままにする
             }
@@ -188,8 +196,6 @@ void ShapeWorker::run() {
             }
             if (changed && on_ready_) on_ready_();
         }
-        alive.objects = req.objects;
-        alive.objects.insert(alive.objects.end(), req.groups.begin(), req.groups.end());
         builder_.prune(alive);
         {
             const std::lock_guard lock(mutex_);

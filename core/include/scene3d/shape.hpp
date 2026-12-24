@@ -22,6 +22,7 @@
 #include "scene3d/boolean.hpp"
 #include "scene3d/model.hpp"
 #include "scene3d/profile.hpp"
+#include "scene3d/relief.hpp"
 #include "scene3d/revolve.hpp"
 #include "scene3d/sweep.hpp"
 #include "scene3d/scene.hpp"
@@ -112,6 +113,8 @@ struct BuiltShape {
     std::string uncut_key;
     const std::string& base_key() const { return uncut_key.empty() ? key : uncut_key; }
     ShapeQuality quality = ShapeQuality::Final;
+    // 高さの画像で彫った形 (M2-29)。描くとき、彫った質感 (has_relief) の視差は切る (二重にへこまないように)
+    bool relief = false;
     std::uint64_t version = 0;  // 形ごとに一意 (GPU の頂点バッファを作り直すかの判断に使う)
     double build_ms = 0.0;
     bool ok = false;  // フォントが見つからない場合など false
@@ -134,7 +137,8 @@ struct BooleanShapes {
     const std::shared_ptr<const BuiltShape>* find(std::string_view id) const;
 };
 
-// 作った本番の形を、エディタとメディアオブジェクトで共有する (スレッド安全)。最近使った capacity 個まで持つ
+// 作った本番の形を、エディタとメディアオブジェクトで共有する (スレッド安全)。最近使った capacity 個まで持つ。
+// 高さの画像で彫った形 (relief) は大きく、画像をずらすアニメでは毎フレーム変わるので、そのうち kMaxSharedReliefs 個まで
 class SharedShapeCache {
 public:
     explicit SharedShapeCache(std::size_t capacity = 32) : capacity_(capacity) {}
@@ -143,6 +147,7 @@ public:
     std::size_t size() const;
     // 読んだモデルのファイル (エディタとメディアオブジェクトで 1 回だけ読む。S4-7)
     ModelFileCache models;
+    static constexpr std::size_t kMaxSharedReliefs = 8;
 
 private:
     std::size_t capacity_;
@@ -159,8 +164,11 @@ public:
     // object の形。鍵が前回と同じなら前回のもの、共有の作り置きにあればそれ、無ければ作る。
     // 文字・図形・モデルのオブジェクトでなければ null。
     // 変形 (S6-5) があれば、変形の軸に垂直な面で切った形 (slice_mesh。鍵は元の鍵 + 切り方) を返す
-    // (変形そのものは描くときに掛ける。外接直方体 mesh->bounds は変形する前のもの)
-    std::shared_ptr<const BuiltShape> get(const Object& object, ShapeQuality quality, GlyphSourceFactory& factory);
+    // (変形そのものは描くときに掛ける。外接直方体 mesh->bounds は変形する前のもの)。
+    // scene: 質感を見るシーン (materials。くり抜き・合体の中の形なら objects も)。渡すと、「形も凹凸」の質感 (M2-29) の面を
+    // 高さの画像の分だけ彫る (切る前)
+    std::shared_ptr<const BuiltShape> get(const Object& object, ShapeQuality quality, GlyphSourceFactory& factory,
+                                          const Scene* scene = nullptr);
     // くり抜き・合体 (S6-6): group の中の形 operands (boolean_operands の順) を、それぞれの形 bases (get で作ったもの) で組み合わせる。
     // 値 (形・変形・位置・組み合わせ方) が前回と同じなら前回のもの、共有の作り置きにあればそれ。形を閉じた立体にしたものは子ごとに作り置く。
     // グループに変形 (M2-17) があれば、残った面を変形の軸に垂直な面で切ったもの (変形そのものは描くときに掛ける。draw_deform)
@@ -179,6 +187,10 @@ public:
 
     // モデルのファイルを探す基準のプロジェクトファイル (UTF-8。空なら絶対パスだけ)
     std::string project_file;
+    // 高さの画像 (M2-29)。null なら形は彫らない
+    HeightImageSource* heights = nullptr;
+    // ドラッグ中 (エディタ): 彫るのに時間が掛かる形は、粗く割ったもので彫る
+    bool coarse_relief = false;
 
     // これまでに作った回数と、共有の作り置きを使えた回数。テスト・ログ用
     int built = 0;
@@ -197,13 +209,28 @@ private:
         std::string key;
         std::shared_ptr<const BuiltShape> shape;
     };
+    // 高さの画像で彫った形 (M2-29)
+    struct ReliefSlot {
+        std::uint64_t base_version = 0;
+        std::string faces_key;  // 面の割り当て (measure の鍵)
+        ReliefMeasure measure;
+        std::string mesh_key;   // 割り方
+        std::shared_ptr<const ReliefMesh> mesh;
+        std::string key;        // 動かし方まで
+        std::shared_ptr<const BuiltShape> shape;
+        double carve_ms = 0.0;  // 最後に彫るのに掛かった時間 (割る時間は含めない)
+    };
     struct Entry {
         Slot slots[2];  // [0] Final, [1] Draft (粗い形と本番の形で作り置きを分ける: 交互に作っても無駄にならない)
+        ReliefSlot reliefs[2];
         CutSlot cuts[2];
         std::shared_ptr<const BuiltShape> last[2];  // 最後に get で返した形 (切った形のことも)
     };
     // 変形の無い形 (今までの get)
     std::shared_ptr<const BuiltShape> get_base(const Object& object, ShapeQuality quality, GlyphSourceFactory& factory);
+    // base を高さの画像で彫った形。彫る質感が無い・画像が読めないなら base のまま
+    std::shared_ptr<const BuiltShape> get_relief(const Object& object, const Scene& scene, std::shared_ptr<const BuiltShape> base,
+                                                 bool draft);
     std::shared_ptr<const BuiltShape> get_model(const Object& object, ShapeQuality quality);
     std::shared_ptr<const BuiltShape> get_extrude(const Object& object, ShapeQuality quality);
     std::shared_ptr<const BuiltShape> get_revolve(const Object& object, ShapeQuality quality);

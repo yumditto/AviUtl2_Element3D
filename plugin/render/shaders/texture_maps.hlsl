@@ -4,7 +4,7 @@
 // スロットの順は core の TextureKind: 0 基本色, 1 金属感, 2 粗さ, 3 金属感・粗さ, 4 法線, 5 AO, 6 発光, 7 不透明度, 8 高さ
 struct TexSlot {
     float3 u; float strength;  // 画像の座標の行列 (core の UvMatrix) と強さ
-    float3 v; uint mode;       // bit 0-1 = チャンネル、bit 2 = 裏返す
+    float3 v; uint mode;       // bit 0-1 = チャンネル、bit 2 = 裏返す、bit 3 = 高さで形を彫ってある (視差なし。M2-29)
 };
 cbuffer Textures : register(b3) {
     TexSlot tex_slots[9];
@@ -133,7 +133,7 @@ float height_lod(TexCoord o) {
 
 // 視線が高さの面に当たる所まで、画像の座標をずらす (core の parallax_shift)。n: 視点側へ向けた法線、v: 視点への向き
 TexCoord parallax_coord(float3 n, float3 v, float3 px, float3 py, TexCoord c) {
-    [branch] if (tex_on(8u)) {
+    [branch] if (tex_on(8u) && (tex_slots[8].mode & 8u) == 0u) {
         TexCoord o = slot_coord(8u, c);
         float3 gu, gv;
         float span = tex_height_range.y - tex_height_range.x;
@@ -184,9 +184,8 @@ TexCoord parallax_coord(float3 n, float3 v, float3 px, float3 py, TexCoord c) {
     return c;
 }
 
-// 高さの傾きから作る法線 (core の height_normal)。法線の画像が無いときに使う。c: ずらした後の座標
+// 高さの傾きから作る法線 (core の height_normal)。c: ずらした後の座標
 float3 height_normal(float3 n, float3 px, float3 py, TexCoord c) {
-    [branch] if (!tex_on(8u) || tex_on(4u)) return n;
     TexCoord o = slot_coord(8u, c);
     float3 gu, gv;
     if (!uv_gradient(n, px, py, o.dx, o.dy, gu, gv)) return n;
@@ -198,4 +197,28 @@ float3 height_normal(float3 n, float3 px, float3 py, TexCoord c) {
     float3 r = n - (gu * du + gv * dv) * depth;
     float len = length(r);
     return len > 1e-6 ? r / len : n;
+}
+
+// ---- 高さの画像で形を彫った面 (M2-29。core の carved_side・visible_normal) ----
+static const float CARVED_MIN_COS = 0.15;   // core の kCarvedMinCos
+static const float CARVED_GRAZE_COS = 0.02;  // core の kCarvedGrazeCos
+
+bool carved() { return tex_on(8u) && (tex_slots[8].mode & 8u) != 0u; }
+
+// 彫る前の面の法線 n を、見えている側へ向ける。彫った山は、元の面が向こうを向いた所 (輪郭の先) でも見えるので、
+// 視線でなく、見えている三角形の向きと比べる (視線と比べると、輪郭の線を境に陰影が裏返る)
+float3 carved_side(float3 n, float3 v, float3 px, float3 py) {
+    float3 g = cross(px, py);
+    float side = dot(n, g) * (dot(g, v) < 0.0 ? -1.0 : 1.0);
+    return side < -0.5 * length(g) ? -n : n;
+}
+
+// 見えている点なのに視点と反対を向いた法線 n を、彫った形の法線 h の側へ起こす
+float3 visible_normal(float3 n, float3 h, float3 v) {
+    float nv = dot(n, v), hv = dot(h, v), want = min(hv, CARVED_MIN_COS);
+    if (nv < want) {
+        n = normalize(lerp(n, h, (want - nv) / max(hv - nv, 1e-4)));
+        nv = dot(n, v);
+    }
+    return nv < CARVED_GRAZE_COS ? normalize(n + v * (CARVED_GRAZE_COS - nv)) : n;
 }

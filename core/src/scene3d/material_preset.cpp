@@ -119,6 +119,7 @@ void apply_preset_values(Material& m, MaterialPreset preset) {
     m.occlusion = d.occlusion;
     m.normal_scale = d.normal_scale;
     m.height_scale = d.height_scale;
+    m.relief = d.relief;
     m.shader = d.shader;
     m.toon = d.toon;
     m.fresnel = d.fresnel;

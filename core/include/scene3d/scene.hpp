@@ -182,6 +182,7 @@ struct Material {
     float occlusion = 1.0f;     // AO の強さ (AO の画像があるとき)
     float normal_scale = 1.0f;  // 法線の強さ (法線マップがあるとき)
     float height_scale = 0.05f;  // 高さの強さ (高さの画像があるとき): 白と黒の差の深さ。画像 1 枚の大きさに対する割合 (M1-11)
+    bool relief = false;         // 形も凹凸: 高さの画像の分だけ、形そのものを彫る (M2-29。relief.hpp)。false なら見え方だけ (視差)
     // 透過・屈折 (今のクリスタルの項目を残す)
     float transmission = 0.0f;  // 透過
     float refraction = 1.0f;    // 屈折の強さ (0 = 曲がらずまっすぐ透ける、1 = 屈折率どおり)

@@ -336,20 +336,16 @@ std::vector<GlyphPose> glyph_poses(const TextMesh& mesh, std::u32string_view tex
 // 文字 1 つ分を out の後ろに足して、足した所だけ動かす (一時的な配列を使わない)
 void append_posed(TriangleList& out, const ExtrudedGlyph& g, const GlyphPose& pose) {
     const std::size_t first = out.size();
-    out.insert(out.end(), g.walls.begin(), g.walls.end());
-    out.insert(out.end(), g.caps.begin(), g.caps.end());
+    append_triangles(g, out);  // 頂点を共有する文字 (高さの画像で彫った形) は広げる
     apply_glyph_pose_range(out.data() + first, out.data() + out.size(), pose);
 }
 
-void append_rest(TriangleList& out, const ExtrudedGlyph& g) {
-    out.insert(out.end(), g.walls.begin(), g.walls.end());
-    out.insert(out.end(), g.caps.begin(), g.caps.end());
-}
+void append_rest(TriangleList& out, const ExtrudedGlyph& g) { append_triangles(g, out); }
 
 std::size_t total_vertices(const TextMesh& mesh) {
     std::size_t total = 0;
-    for (const auto& g : mesh.glyphs) total += g.walls.size() + g.caps.size();
-    for (const auto& g : mesh.borders) total += g.walls.size() + g.caps.size();
+    for (const auto& g : mesh.glyphs) total += triangle_count(g) * 3;
+    for (const auto& g : mesh.borders) total += triangle_count(g) * 3;
     return total;
 }
 

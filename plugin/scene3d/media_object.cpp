@@ -16,6 +16,7 @@
 
 #include "common.hpp"
 #include "glyph_factory.hpp"
+#include "height_images.hpp"
 #include "host_space_gpu.hpp"
 #include "plugin_state.hpp"
 #include "scene3d/animation.hpp"
@@ -551,6 +552,7 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         in.measure_gpu = log_item.value;  // ログ出力のときだけ GPU の完了を待って時間を測る (重さの比較用)
         const auto t_shapes = std::chrono::steady_clock::now();
         // 先に形を揃える (描画のロックの中で形を作らないように)
+        inst->shapes.heights = &height_images();  // 高さの画像で彫る形 (M2-29)
         inst->shapes.project_file = project_file();  // モデルのファイルはプロジェクトからの相対で探す (S4-7)
         std::wstring model_error;
         for (const Object& o : scene.objects) {

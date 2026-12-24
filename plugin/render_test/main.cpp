@@ -34,6 +34,7 @@
 #include "common.hpp"
 #include "dwrite_glyph_source.hpp"
 #include "glyph_factory.hpp"
+#include "height_images.hpp"
 #include "grid_overlay.hpp"
 #include "image_io.hpp"
 #include "plugin_state.hpp"
@@ -319,6 +320,7 @@ int run() {
         // 本体のメディアオブジェクトと同じ: 形を先に揃えてから描く
         scene3d::ShapeBuilder shapes{&state.shapes};
         shapes.project_file = scene3d::plugin::project_file();
+        shapes.heights = &scene3d::plugin::height_images();
         scene3d::plugin::DWriteGlyphFactory glyphs{state.dwrite.Get()};
         scene3d::plugin::SceneRenderer renderer;
         scene3d::plugin::SceneRenderInput in;

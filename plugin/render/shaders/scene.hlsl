@@ -1306,11 +1306,25 @@ float4 psmain(VSOut i) : SV_Target {
         film = max(iri_thickness, 0.0) * (1.0 + saturate(iri_variation) * iridescence_noise(i.rest, iri_scale));
     }
     float3 V = normalize(eye_pos - i.wpos);
-    if (dot(N, V) < 0.0) N = -N;  // 裏面カリングを切ったとき用 (両面)
+    float3 facing = dot(N, V) < 0.0 ? -N : N;  // 裏面カリングを切ったとき用 (両面)
+#ifdef TEXTURES
+    bool cut = carved();  // 高さの画像で形を彫ってある (M2-29)
+    if (cut) facing = carved_side(N, V, dpx, dpy);
+#endif
+    N = facing;
 #ifdef TEXTURES
     float3 face_n = N;  // 画像で傾ける前の法線 (影を調べる・裏側の面を照らさない)
-    float3 bumped = height_normal(mapped_normal(N, i.wpos, tc), dpx, dpy, tc);
-    if (own) N = bumped;
+    if (own) {
+        // 法線の画像。無ければ高さの画像の傾きから作る。彫った形では、高さの傾きが本当の面の向き
+        float3 bumped = mapped_normal(N, i.wpos, tc), raised = N;
+        [branch] if (tex_on(8u) && (cut || !tex_on(4u))) raised = height_normal(N, dpx, dpy, tc);
+        if (!tex_on(4u)) bumped = raised;
+        if (cut) {
+            face_n = raised;
+            bumped = visible_normal(bumped, raised, V);
+        }
+        N = bumped;
+    }
 #endif
     float alpha = face_alpha(i.face);
 
@@ -1378,6 +1392,9 @@ float4 psmain(VSOut i) : SV_Target {
     }
     if (coat) {
         layer_n = normalize(mul((float3x3)world, smooth_on));
+#ifdef TEXTURES
+        if (cut) layer_n = visible_normal(carved_side(layer_n, V, dpx, dpy), face_n, V);
+#endif
         if (dot(layer_n, V) < 0.0) layer_n = -layer_n;
     }
     bool layered = coat || glitter;

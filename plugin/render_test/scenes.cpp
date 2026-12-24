@@ -2965,6 +2965,90 @@ TestScene deform_noise() {
                 frame_of(s, 0.0, &look));
 }
 
+// 高さの画像で形も凹凸 (M2-29。質感の「形も凹凸」): 文字の前面・側面、同じ質感で「形も凹凸」だけがオフの箱 (模様だけ) とオンの箱、
+// 球、角の丸い箱、彫ってからねじった柱、横の溝を彫ったグループ。輪郭と、平行ライトの影も凹凸になる
+TestScene height_relief() {
+    Scene s = make_default_stage(base_settings());
+    add_dialog_text(s);
+    TextLook look = text_look("RELIEF");
+    look.text.size = 230.0f;
+    look.text.depth = 60.0f;
+    look.bevel.width = 5.0f;
+    look.bevel.depth = 5.0f;
+    look.transform.position = {0.0f, -190.0f, 0.0f};
+    look.transform.rotation = {0.0f, 18.0f, 0.0f};
+    const auto relief = [&s](const Object& o, float scale, float amount) -> Material& {
+        const auto m = std::find_if(s.materials.begin(), s.materials.end(), [&](const Material& x) { return x.id == o.materials.front; });
+        if (m == s.materials.end()) throw std::runtime_error("見た目のテスト: 質感が無い: " + o.materials.front);
+        TextureSlot& t = m->texture(TextureKind::Height);
+        t.file.path = "tex_height.png";
+        t.scale_x = t.scale_y = scale;
+        m->height_scale = amount;
+        m->relief = true;
+        return *m;
+    };
+    {
+        Object& text = object(s, kTextObjectId);
+        const std::string id = add_material(s, "彫った金", MaterialPreset::Gold);
+        for (const int slot : {kSlotFront, kSlotBevel, kSlotSide, kSlotBack}) assign_slot_material(s, text, slot, id);
+        relief(text, 1.0f, 0.06f).projection = UvProjection::Box;
+    }
+    const auto box = [&](float x, float amount, float roundness) -> Object& {
+        Object& o = shape(s, BasicShapeKind::Box, {x, 130.0f, 0.0f}, MaterialPreset::WhitePlastic);
+        o.shape.size = {170.0f, 170.0f, 170.0f};
+        o.shape.roundness = roundness;
+        o.transform.rotation = {-20.0f, 35.0f, 0.0f};
+        Material& m = relief(o, 1.0f, amount);
+        m.base_color = {0.35f, 0.09f, 0.05f};
+        m.roughness = 0.5f;
+        return o;
+    };
+    {
+        const std::string id = box(-520.0f, 0.1f, 0.0f).materials.front;
+        for (Material& m : s.materials) {
+            if (m.id == id) m.relief = false;
+        }
+    }
+    box(-310.0f, 0.1f, 0.0f);
+    Object& ball = shape(s, BasicShapeKind::Sphere, {-100.0f, 130.0f, 0.0f}, MaterialPreset::Chrome);
+    ball.shape.size = {190.0f, 190.0f, 190.0f};
+    {
+        // 法線の画像もある質感。輪郭の先に見える山の陰影が、途中で裏返らない
+        Material& m = relief(ball, 1.0f, 0.06f);
+        m.texture(TextureKind::Height).scale_x = 3.0f;
+        m.texture(TextureKind::Normal).file.path = "tex_normal.png";
+        m.normal_scale = 0.5f;
+    }
+    box(115.0f, 0.12f, 14.0f);
+    Object& column = shape(s, BasicShapeKind::Box, {310.0f, 130.0f, 0.0f}, MaterialPreset::Copper);
+    column.shape.size = {100.0f, 230.0f, 100.0f};
+    relief(column, 1.0f, 0.08f).projection = UvProjection::Box;
+    Deformer twist = make_deformer(DeformType::Twist);
+    twist.id = next_deformer_id(column.deforms);
+    twist.axis = DeformAxis::Y;
+    twist.amount = 90.0f;
+    column.deforms.push_back(twist);
+    const std::string gid = add_boolean_group(s);
+    object(s, gid).transform.position = {500.0f, 130.0f, 0.0f};
+    object(s, gid).transform.rotation = {-15.0f, -30.0f, 0.0f};
+    Object& body = shape(s, BasicShapeKind::Box, {0.0f, 0.0f, 0.0f}, MaterialPreset::BlueMetal);
+    body.shape.size = {170.0f, 190.0f, 120.0f};
+    body.parent = gid;
+    relief(body, 1.0f, 0.08f);
+    Object& groove = shape(s, BasicShapeKind::Cylinder, {0.0f, 0.0f, -60.0f}, MaterialPreset::Gold);
+    groove.shape.size = {100.0f, 100.0f, 100.0f};
+    groove.transform.rotation = {90.0f, 0.0f, 0.0f};
+    groove.parent = gid;
+    groove.boolean_op = BooleanOp::Subtract;
+    relief(groove, 1.0f, 0.04f).projection = UvProjection::Box;
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 270.0f, 0.0f}, MaterialPreset::WhitePlastic);
+    floor.shape.size = {2600.0f, 1200.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    light(s, LightType::Directional, {-400.0f, -700.0f, -500.0f}, {0.0f, 0.0f, 0.0f}).light.shadow_diffusion = 0.0f;
+    return make("height_relief", "形も凹凸 (高さの画像): 文字・模様だけの箱と彫った箱・球・角の丸い箱・ねじった柱・くり抜いたグループ・影",
+                frame_of(s, 0.0, &look));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -3036,6 +3120,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(shader_text());
     v.push_back(shader_dof_high(assets_dir));
     v.push_back(deform_noise());
+    v.push_back(height_relief());
     return v;
 }
 

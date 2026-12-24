@@ -2419,7 +2419,7 @@ bool Renderer::bind_textures(ID3D11DeviceContext* ctx, std::uint32_t set, const 
         g.v[1] = map.uv.v1;
         g.v[2] = map.uv.v2;
         g.strength = map.strength;
-        g.mode = (static_cast<std::uint32_t>(map.channel) & 3u) | (map.invert ? 4u : 0u);
+        g.mode = (static_cast<std::uint32_t>(map.channel) & 3u) | (map.invert ? 4u : 0u) | (map.relief ? 8u : 0u);
         srvs[k] = it->second.srvs[k].Get();
         samplers[k] = texture_samplers_[std::min<std::size_t>(static_cast<std::size_t>(map.wrap), texture_samplers_.size() - 1)].Get();
     }

@@ -75,6 +75,7 @@ add_executable(scene3d_core_tests
   scene3d/test_sweep_helix.cpp
   scene3d/test_uv.cpp
   scene3d/test_deform.cpp
+  scene3d/test_relief.cpp
   scene3d/test_gizmo.cpp
   scene3d/test_hierarchy.cpp
   scene3d/test_arrange.cpp

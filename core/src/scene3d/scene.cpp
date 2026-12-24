@@ -340,6 +340,7 @@ text3d::TextureMaps resolve_texture_maps(const Material& m) {
         map.channel = std::clamp(t.channel, 0, 3);
         map.invert = t.invert;
         map.wrap = t.wrap;
+        map.relief = kind == TextureKind::Height && m.relief;
     }
     return out;
 }

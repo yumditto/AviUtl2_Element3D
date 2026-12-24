@@ -360,6 +360,15 @@ void SharedShapeCache::put(std::shared_ptr<const BuiltShape> shape) {
         index_.erase(lru_.back()->key);
         lru_.pop_back();
     }
+    std::size_t reliefs = 0;
+    for (auto at = lru_.begin(); at != lru_.end();) {
+        if ((*at)->relief && ++reliefs > kMaxSharedReliefs) {
+            index_.erase((*at)->key);
+            at = lru_.erase(at);
+        } else {
+            ++at;
+        }
+    }
 }
 
 std::size_t SharedShapeCache::size() const {
@@ -371,9 +380,10 @@ std::size_t SharedShapeCache::size() const {
 //	ShapeBuilder
 //---------------------------------------------------------------------
 std::shared_ptr<const BuiltShape> ShapeBuilder::get(const Object& object, ShapeQuality quality,
-                                                    GlyphSourceFactory& factory) {
+                                                    GlyphSourceFactory& factory, const Scene* scene) {
     std::shared_ptr<const BuiltShape> base = get_base(object, quality, factory);
     if (!base) return nullptr;
+    if (scene) base = get_relief(object, *scene, base, base->quality == ShapeQuality::Draft);
     Entry& entry = entries_[object.id];
     const int q = base->quality == ShapeQuality::Draft ? 1 : 0;
     if (object.deforms.empty() || !base->mesh || base->mesh->empty()) {
@@ -406,7 +416,7 @@ std::shared_ptr<const BuiltShape> ShapeBuilder::get(const Object& object, ShapeQ
     const auto t0 = std::chrono::steady_clock::now();
     auto shape = std::make_shared<BuiltShape>(*base);
     shape->key = key;
-    shape->uncut_key = base->key;
+    shape->uncut_key = base->base_key();
     shape->version = next_shape_version();
     shape->mesh = std::make_shared<text3d::TextMesh>(slice_mesh(*base->mesh, fit_edge(plan, mesh_area(*base->mesh))));
     shape->build_ms = base->build_ms +
@@ -416,6 +426,79 @@ std::shared_ptr<const BuiltShape> ShapeBuilder::get(const Object& object, ShapeQ
     if (shared_ && q == 0 && base->ok && !base->key.empty()) shared_->put(cut.shape);
     entry.last[q] = cut.shape;
     return cut.shape;
+}
+
+std::shared_ptr<const BuiltShape> ShapeBuilder::get_relief(const Object& object, const Scene& scene,
+                                                           std::shared_ptr<const BuiltShape> base, bool draft) {
+    if (!heights || !base->ok || !base->mesh || base->mesh->empty() || !has_relief(scene)) return base;
+    const ReliefFaces faces = relief_faces(scene, object);
+    if (faces.empty()) return base;
+    const int q = draft ? 1 : 0;
+    ReliefSlot& slot = entries_[object.id].reliefs[q];
+    // 大きさを測る (形・面の割り当て・貼り方が変わったとき)
+    std::string faces_key;
+    append_relief_key(faces_key, faces, {});
+    for (const std::size_t i : faces.materials) faces_key += std::to_string(static_cast<int>(scene.materials[i].projection));
+    if (slot.base_version != base->version || slot.faces_key != faces_key) {
+        slot.measure = measure_relief(*base->mesh, faces, scene);
+        slot.base_version = base->version;
+        slot.faces_key = std::move(faces_key);
+        slot.mesh_key.clear();
+        slot.key.clear();
+    }
+    const int triangles = q == 1 ? kDraftReliefTriangles : faces.keep_open_edges ? kBooleanReliefTriangles : kReliefTriangles;
+    const ReliefPlan plan = relief_plan(slot.measure, faces, scene, triangles);
+    if (plan.empty()) return base;
+    // 画像
+    std::vector<ReliefMap> maps(faces.materials.size());
+    bool any = false;
+    std::string mesh_key;
+    append_relief_key(mesh_key, faces, plan);
+    std::string key = base->key + mesh_key;
+    for (std::size_t i = 0; i < maps.size(); ++i) {
+        const Material& m = scene.materials[faces.materials[i]];
+        const text3d::TextureMap map = resolve_texture_maps(m)[static_cast<std::size_t>(TextureKind::Height)];
+        maps[i].uv = map.uv;
+        maps[i].wrap = map.wrap;
+        maps[i].scale = map.strength;
+        if (plan.image_sizes[i] > 0) {
+            maps[i].image = heights->open(m.texture(TextureKind::Height).file, project_file, map.channel, map.invert, plan.image_sizes[i]);
+        }
+        any = any || maps[i].image;
+        append_relief_key(key, maps[i]);
+    }
+    if (!any) return base;
+    if (slot.shape && slot.key == key) return slot.shape;
+    if (shared_ && q == 0 && !base->key.empty()) {
+        if (auto hit = shared_->find(key)) {
+            ++shared_hits;
+            slot.key = std::move(key);
+            slot.shape = std::move(hit);
+            return slot.shape;
+        }
+    }
+    constexpr double kSlowCarveMs = 40.0;
+    if (coarse_relief && !draft && slot.carve_ms > kSlowCarveMs) return get_relief(object, scene, std::move(base), true);
+    const auto t0 = std::chrono::steady_clock::now();
+    if (!slot.mesh || slot.mesh_key != mesh_key) {
+        slot.mesh = prepare_relief(*base->mesh, faces, plan);
+        slot.mesh_key = std::move(mesh_key);
+    }
+    const auto t1 = std::chrono::steady_clock::now();
+    auto shape = std::make_shared<BuiltShape>(*base);
+    shape->mesh = std::make_shared<text3d::TextMesh>(apply_relief(*slot.mesh, maps));
+    shape->key = key;
+    shape->uncut_key = base->base_key();
+    shape->relief = true;
+    shape->version = next_shape_version();
+    const auto t2 = std::chrono::steady_clock::now();
+    shape->build_ms = base->build_ms + std::chrono::duration<double, std::milli>(t2 - t0).count();
+    slot.carve_ms = std::chrono::duration<double, std::milli>(t2 - t1).count();
+    ++built;
+    slot.key = std::move(key);
+    slot.shape = std::move(shape);
+    if (shared_ && q == 0 && !base->key.empty()) shared_->put(slot.shape);
+    return slot.shape;
 }
 
 std::shared_ptr<const BuiltShape> ShapeBuilder::get_base(const Object& object, ShapeQuality quality,
@@ -984,14 +1067,14 @@ std::shared_ptr<const BooleanShapes> ShapeBuilder::combine_uncut(const Object& g
 
 std::shared_ptr<const BuiltShape> ShapeBuilder::get_in_scene(const Scene& scene, const Object& object, ShapeQuality quality,
                                                              GlyphSourceFactory& factory, const SceneIds* ids) {
-    if (!is_boolean_operand(scene, object, ids)) return get(object, quality, factory);
+    if (!is_boolean_operand(scene, object, ids)) return get(object, quality, factory, &scene);
     const Object* group = find_object(scene, object.parent, ids);
     const std::vector<const Object*> operands = boolean_operands(scene.objects, *group);
     std::vector<std::shared_ptr<const BuiltShape>> bases(operands.size());
-    for (std::size_t i = 0; i < operands.size(); ++i) bases[i] = get(*operands[i], quality, factory);
+    for (std::size_t i = 0; i < operands.size(); ++i) bases[i] = get(*operands[i], quality, factory, &scene);
     const std::shared_ptr<const BooleanShapes> res = combine(*group, operands, bases);
     if (const auto* p = res->find(object.id); p && *p) return *p;
-    return get(object, quality, factory);
+    return get(object, quality, factory, &scene);
 }
 
 }  // namespace scene3d

@@ -79,4 +79,20 @@ Vec3 height_normal(Vec3 n, const UvGradient& g, float depth, float du, float dv)
     return len > 1e-6f && std::isfinite(len) ? out * (1.0f / len) : n;
 }
 
+Vec3 carved_side(Vec3 n, Vec3 v, Vec3 px, Vec3 py) {
+    const Vec3 g = cross(px, py);
+    const float side = dot(n, g) * (dot(g, v) < 0.0f ? -1.0f : 1.0f);
+    return side < -0.5f * length(g) ? -n : n;
+}
+
+Vec3 visible_normal(Vec3 n, Vec3 h, Vec3 v) {
+    float nv = dot(n, v);
+    const float hv = dot(h, v), want = std::min(hv, kCarvedMinCos);
+    if (nv < want) {
+        n = normalize(n + (h - n) * ((want - nv) / std::max(hv - nv, 1e-4f)));
+        nv = dot(n, v);
+    }
+    return nv < kCarvedGrazeCos ? normalize(n + v * (kCarvedGrazeCos - nv)) : n;
+}
+
 }  // namespace text3d

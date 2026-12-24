@@ -54,6 +54,7 @@ const std::vector<Field>& fields() {
             {"occlusion", true, [](Material& m) { m.occlusion = 0.35f; }},
             {"normal_scale", true, [](Material& m) { m.normal_scale = 2.5f; }},
             {"height_scale", true, [](Material& m) { m.height_scale = 0.12f; }},
+            {"relief", false, [](Material& m) { m.relief = true; }},
             {"transmission", true, [](Material& m) { m.transmission = 0.8f; }},
             {"refraction", true, [](Material& m) { m.refraction = 0.45f; }},
             {"dispersion", true, [](Material& m) { m.dispersion = 0.05f; }},
@@ -129,9 +130,9 @@ std::vector<float> drawn(const Material& material) {
                             thickness, emission_edge, static_cast<float>(shader), shader_color.x, shader_color.y, shader_color.z};
     v.insert(v.end(), shader_params.begin(), shader_params.end());
     for (const text3d::TextureMap& map : resolve_texture_maps(material)) {
-        const auto& [on, uv, strength, channel, invert, wrap] = map;
+        const auto& [on, uv, strength, channel, invert, wrap, relief] = map;
         v.insert(v.end(), {on ? 1.0f : 0.0f, uv.u0, uv.u1, uv.u2, uv.v0, uv.v1, uv.v2, strength, static_cast<float>(channel),
-                           invert ? 1.0f : 0.0f, static_cast<float>(wrap)});
+                           invert ? 1.0f : 0.0f, static_cast<float>(wrap), relief ? 1.0f : 0.0f});
     }
     return v;
 }
@@ -181,7 +182,7 @@ void check_everywhere(const Material& m) {
 TEST_CASE("質感の総点検: 項目を足したらこのテストに足す") {
     const Material m;
     const auto& [id, name, preset, base_color, opacity, metallic, roughness, specular, ior, occlusion, normal_scale, height_scale,
-                 transmission, refraction, dispersion, thickness, see_through, iridescence, film_thickness, emission, emission_strength,
+                 relief, transmission, refraction, dispersion, thickness, see_through, iridescence, film_thickness, emission, emission_strength,
                  emission_edge, alpha_mode, alpha_cutoff, double_sided, projection, textures, shader, toon, fresnel, velvet,
                  clearcoat, hairline, glitter, subsurface, halftone] = m;
     CHECK(id.empty());
@@ -199,7 +200,7 @@ TEST_CASE("質感の総点検: 項目を足したらこのテストに足す") {
     CHECK((steps > 0 && brightness > 0.0f && fuzz_strength > 0.0f && coat_strength > 0.0f && anisotropy > 0.0f && density > 0.0f &&
            scatter_strength > 0.0f && dot_size > 0.0f));
     // id・name・preset・textures のほかの項目と、シェーダーの種類の値が全部 fields() にある
-    CHECK(fields().size() == (36 - 4 - 8) + (5 + 4 + 3) + (3 + 5 + 5 + 4 + 5));
+    CHECK(fields().size() == (37 - 4 - 8) + (5 + 4 + 3) + (3 + 5 + 5 + 4 + 5));
 }
 
 TEST_CASE("質感の総点検: 全部の項目が、保存・描画・複製・コピー・プリセットで残る") {
