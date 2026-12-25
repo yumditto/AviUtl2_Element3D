@@ -633,3 +633,164 @@ TEST_CASE("モディファイアのくり抜き: 読み込んだモデルでは�
         }
     }
 }
+
+namespace {
+
+// くり抜き・合体のグループ (箱 − 円柱) と、グループの中のもう 1 つの形 (球。段で使う)
+struct HoledGroup {
+    Scene scene;
+    std::string group, box, hole, ball;
+    HoledGroup() {
+        group = add_boolean_group(scene);
+        box = add(scene, BasicShapeKind::Box, {400.0f, 200.0f, 100.0f}, {}, group);
+        hole = add(scene, BasicShapeKind::Cylinder, {80.0f, 300.0f, 80.0f}, {60.0f, 0.0f, 0.0f}, group);
+        object_of(scene, hole).transform.rotation = {90.0f, 0.0f, 0.0f};
+        ball = add(scene, BasicShapeKind::Sphere, {120.0f, 120.0f, 120.0f}, {-100.0f, 0.0f, -50.0f}, group);
+    }
+    Object& operator[](const std::string& id) { return object_of(scene, id); }
+};
+
+}  // namespace
+
+TEST_CASE("グループのモディファイア: くり抜き・合体のグループでも、変形と くり抜き・合体 を好きな順に重ねる") {
+    HoledGroup g;
+    // 段で使う形は、初めの組み合わせには入らない
+    CHECK(boolean_operands(g.scene.objects, g[g.group]).size() == 3);
+    const std::string bend = deform(g.scene, g.group, DeformType::Bend, DeformAxis::X, 70.0f);
+    REQUIRE_FALSE(add_boolean_step(g.scene, g.group, g.ball, BooleanOp::Union).empty());
+    deform(g.scene, g.group, DeformType::Taper, DeformAxis::X, 40.0f);
+    CHECK(boolean_operands(g.scene.objects, g[g.group]).size() == 2);
+    CHECK_FALSE(is_boolean_operand(g.scene, g[g.ball]));
+    CHECK(boolean_host(g.scene, g[g.ball])->id == g.group);
+    CHECK(stack_root(g.scene, g[g.box]).object->id == g.group);
+    CHECK(validate(g.scene).empty());
+    const Drawn d = drawn(g.scene);
+    CHECK(d.closed());
+    check_winding(d.tris);
+
+    // 同じ段を、形のモディファイアで作ったものと同じ形になる
+    Holed h;
+    h.cut();
+    deform(h.scene, h.box, DeformType::Bend, DeformAxis::X, 70.0f);
+    const std::string ball = add(h.scene, BasicShapeKind::Sphere, {120.0f, 120.0f, 120.0f}, {-100.0f, 0.0f, -50.0f}, h.box);
+    add_boolean_step(h.scene, h.box, ball, BooleanOp::Union);
+    deform(h.scene, h.box, DeformType::Taper, DeformAxis::X, 40.0f);
+    const Drawn e = drawn(h.scene);
+    CHECK(d.volume == doctest::Approx(e.volume).epsilon(0.001));
+    check_same(d.bounds, e.bounds, 0.5f);
+
+    // 保存・読み込み
+    Scene back;
+    const LoadResult loaded = parse_scene(write_scene_compact(g.scene), back);
+    CHECK(loaded.ok);
+    CHECK(loaded.warnings.empty());
+    CHECK(drawn(back).volume == doctest::Approx(d.volume).epsilon(1e-6));
+
+    // 変えた段から後だけ
+    NoGlyphs f;
+    ShapeBuilder b;
+    const auto stages = [&] {
+        const int before = b.stages;
+        b.get_in_scene(g.scene, g[g.box], ShapeQuality::Final, f);
+        return b.stages - before;
+    };
+    CHECK(stages() > 2);
+    CHECK(stages() == 0);
+    g[g.group].deforms.back().amount = 10.0f;  // 最後の変形は描くときに掛ける
+    CHECK(stages() == 0);
+    g[g.ball].transform.position.y = 20.0f;
+    CHECK(stages() == 1);
+
+    // 段をオフ: 球は描かない。段を消す: 球は初めの組み合わせに入る (引く)
+    g[g.group].deforms[1].enabled = false;
+    CHECK(is_disabled_tool(g.scene, g[g.ball]));
+    CHECK(drawn(g.scene).objects == 2);
+    g[g.group].deforms.erase(g[g.group].deforms.begin() + 1);
+    CHECK(boolean_operands(g.scene.objects, g[g.group]).size() == 3);
+}
+
+TEST_CASE("モディファイアのくり抜き: くり抜き・合体のグループを、くり抜く形に使う") {
+    // 箱 − (円柱 + 角柱)。グループの中は「足す」
+    Holed t;
+    const std::string group = add_boolean_group(t.scene);
+    t[group].parent = t.box;
+    t[group].transform.position = {-60.0f, 0.0f, 0.0f};
+    const std::string a = add(t.scene, BasicShapeKind::Box, {40.0f, 40.0f, 400.0f}, {}, group);
+    const std::string b = add(t.scene, BasicShapeKind::Box, {80.0f, 20.0f, 400.0f}, {}, group);
+    t[b].boolean_op = BooleanOp::Union;
+    t[t.hole].visible = false;
+    const double solid = 400.0 * 200.0 * 100.0, cross = (40.0 * 40.0 + 40.0 * 20.0) * 100.0;
+    CHECK(drawn(t.scene).objects == 3);  // 段を足すまでは、ふつうのグループ
+    const std::string step = add_boolean_step(t.scene, t.box, group, BooleanOp::Subtract);
+    REQUIRE_FALSE(step.empty());
+    CHECK(validate(t.scene).empty());
+    Drawn d = drawn(t.scene);
+    CHECK(d.closed());
+    check_winding(d.tris);
+    CHECK(d.volume == doctest::Approx(solid - cross).epsilon(0.001));
+    CHECK(stack_root(t.scene, t[a]).object->id == t.box);
+    CHECK(stack_root(t.scene, t[group]).object->id == t.box);
+    // グループの変形も掛けてからくり抜く (ねじった十字の穴。断面は回るだけなので体積はほぼ同じ)
+    deform(t.scene, group, DeformType::Twist, DeformAxis::Z, 90.0f);
+    d = drawn(t.scene);
+    CHECK(d.closed());
+    CHECK(d.volume == doctest::Approx(solid - cross).epsilon(0.01));
+    CHECK(d.volume != doctest::Approx(solid - cross).epsilon(1e-6));
+    // 段がオフ: グループの中の形も描かない
+    t[t.box].deforms[0].enabled = false;
+    CHECK(is_disabled_tool(t.scene, t[a]));
+    d = drawn(t.scene);
+    CHECK(d.objects == 1);
+    CHECK(d.volume == doctest::Approx(solid));
+    // グループのスイッチをオフ: ふつうのグループなので使えない (中の形はそのまま描く)
+    t[t.box].deforms[0].enabled = true;
+    t[group].boolean = false;
+    CHECK(drawn(t.scene).objects == 3);
+    CHECK_FALSE(stack_root(t.scene, t[t.box]).object);
+
+    // くり抜き・合体のグループの中のグループは、段で使わなければ今までどおり別々に描く
+    HoledGroup outer;
+    const std::string inner = add_boolean_group(outer.scene);
+    outer[inner].parent = outer.group;
+    const std::string cube = add(outer.scene, BasicShapeKind::Box, {50.0f, 50.0f, 50.0f}, {0.0f, 300.0f, 0.0f}, inner);
+    CHECK(stack_root(outer.scene, outer[cube]).object->id == inner);
+    const double apart = drawn(outer.scene).volume;
+    outer[inner].visible = false;
+    CHECK(apart - drawn(outer.scene).volume == doctest::Approx(50.0 * 50.0 * 50.0).epsilon(0.001));
+}
+
+TEST_CASE("グループのモディファイア: 選べる形・新しい図形・裏のスレッド") {
+    HoledGroup g;
+    const std::string star = add(g.scene, BasicShapeKind::Cone, {80.0f, 80.0f, 80.0f}, {0.0f, 300.0f, 0.0f});
+    const std::string plain = add_group(g.scene);
+    const std::string other = add_boolean_group(g.scene);
+    CHECK(boolean_tool_choices(g.scene, g[g.group]) == std::vector<std::string>{g.box, g.hole, g.ball, star, other});
+    CHECK(add_boolean_object(g.scene, g.group, plain, BooleanOp::Subtract, 0.0).empty());
+    g[g.box].materials.side = "side";
+    const text3d::Bounds range{{-200.0f, -100.0f, -50.0f}, {200.0f, 100.0f, 50.0f}};
+    const std::string cube = add_boolean_shape(g.scene, g.group, BasicShapeKind::Box, BooleanOp::Subtract, range);
+    REQUIRE_FALSE(cube.empty());
+    CHECK(g[cube].materials.front == "side");  // 元の形の側面
+    g[g.box].materials.side.clear();
+    g[cube].materials.front.clear();
+    // 元が 1 つだけになったら、元は選べない
+    remove_object(g.scene, g.hole);
+    remove_object(g.scene, g.ball);
+    CHECK(boolean_tool_choices(g.scene, g[g.group]) == std::vector<std::string>{star, other});
+
+    // 裏のスレッドの結果が、メディアオブジェクトの形と同じ。くり抜く形に使ったグループも
+    REQUIRE_FALSE(add_boolean_object(g.scene, star, g.group, BooleanOp::Union, 0.0).empty());
+    NoGlyphs f;
+    SharedShapeCache shared;
+    ShapeWorker worker(f, &shared, {});
+    worker.request(g.scene, false);
+    worker.wait_idle();
+    ShapeBuilder media(&shared);
+    for (const std::string& id : {star, g.box, cube}) {
+        const auto a = worker.shape(id);
+        REQUIRE(a.get() != nullptr);
+        CHECK(a.get() == media.get_in_scene(g.scene, g[id], ShapeQuality::Final, f).get());
+    }
+    CHECK(worker.boolean(star).get() != nullptr);
+    CHECK(worker.boolean(g.group).get() == nullptr);  // 一番外だけ
+}

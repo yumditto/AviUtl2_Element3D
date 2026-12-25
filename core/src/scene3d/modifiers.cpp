@@ -26,7 +26,7 @@ namespace {
 
 // 組み合わせに使える子か (隠した形・出す範囲の外の形は「無いもの」)
 bool usable_tool(const Object& host, const Object& tool) {
-    return tool.parent == host.id && tool.id != host.id && tool.visible && tool.in_range && has_shape(tool);
+    return tool.parent == host.id && tool.id != host.id && tool.visible && tool.in_range && can_combine(tool);
 }
 
 constexpr int kMaxDepth = 16;  // 組み合わせの中の組み合わせの深さ
@@ -41,6 +41,8 @@ Mat4 scaled(Mat4 m, float s) {
 
 }  // namespace
 
+bool can_combine(const Object& object) { return has_shape(object) || is_boolean_group(object); }
+
 int boolean_step_of(const Object& host, std::string_view tool) {
     for (std::size_t i = 0; i < host.deforms.size(); ++i) {
         const Deformer& d = host.deforms[i];
@@ -51,7 +53,7 @@ int boolean_step_of(const Object& host, std::string_view tool) {
 
 std::vector<BooleanStep> boolean_steps(const Scene& scene, const Object& host, const SceneIds* ids) {
     std::vector<BooleanStep> out;
-    if (!has_shape(host)) return out;
+    if (!can_combine(host)) return out;
     for (std::size_t i = 0; i < host.deforms.size(); ++i) {
         const Deformer& d = host.deforms[i];
         if (d.type != DeformType::Boolean || !d.enabled || boolean_step_of(host, d.object) != static_cast<int>(i)) continue;
@@ -69,22 +71,21 @@ bool is_disabled_tool(const Scene& scene, const Object& object, const SceneIds* 
     const Object* cur = &object;
     for (int depth = 0; depth < kMaxDepth && !cur->parent.empty(); ++depth) {
         const Object* host = find_object(scene, cur->parent, ids);
-        if (!host || !has_shape(*host) || !has_shape(*cur)) return false;
+        if (!host || !can_combine(*host) || !can_combine(*cur)) return false;
         const int i = boolean_step_of(*host, cur->id);
-        if (i < 0) return false;
-        if (!host->deforms[static_cast<std::size_t>(i)].enabled) return true;
-        cur = host;  // 組み合わせる形の中の形も、一緒に消える
+        if (i < 0 && !(is_boolean_group(*host) && has_shape(*cur))) return false;  // 組み合わせに使わない、ふつうの子
+        if (i >= 0 && !host->deforms[static_cast<std::size_t>(i)].enabled) return true;
+        cur = host;  // 組み合わせる形・グループの中の形も、一緒に消える
     }
     return false;
 }
 
 const Object* boolean_host(const Scene& scene, const Object& object, const SceneIds* ids) {
-    if (is_boolean_operand(scene, object, ids)) return find_object(scene, object.parent, ids);
-    if (object.parent.empty()) return nullptr;
+    if (object.parent.empty() || !can_combine(object)) return nullptr;
     const Object* host = find_object(scene, object.parent, ids);
-    if (!host || !has_shape(*host) || !usable_tool(*host, object)) return nullptr;
-    const int i = boolean_step_of(*host, object.id);
-    return i >= 0 && host->deforms[static_cast<std::size_t>(i)].enabled ? host : nullptr;
+    if (!host || !can_combine(*host) || !usable_tool(*host, object)) return nullptr;
+    if (const int i = boolean_step_of(*host, object.id); i >= 0) return host->deforms[static_cast<std::size_t>(i)].enabled ? host : nullptr;
+    return is_boolean_group(*host) && has_shape(object) ? host : nullptr;  // グループの中の形 (グループの中のグループは、段で使うときだけ)
 }
 
 Mat4 tool_matrix(const Object& host, const Object& tool) {
@@ -108,14 +109,14 @@ StackRoot stack_root(const Scene& scene, const Object& object, const SceneIds* i
         r.to = depth == 0 ? m : m * r.to;
         r.object = cur = host;
     }
-    if (!r.object && has_boolean_steps(scene, object, ids)) r.object = &object;
+    if (!r.object && (is_boolean_group(object) || has_boolean_steps(scene, object, ids))) r.object = &object;
     return r;
 }
 
 std::string add_boolean_step(Scene& scene, std::string_view host_id, std::string_view tool_id, BooleanOp op) {
     const auto host = std::find_if(scene.objects.begin(), scene.objects.end(), [&](const Object& o) { return o.id == host_id; });
     const Object* tool = find_object(scene, tool_id);
-    if (host == scene.objects.end() || !tool || !has_shape(*host) || !has_shape(*tool) || tool->parent != host->id) return {};
+    if (host == scene.objects.end() || !tool || !can_combine(*host) || !can_combine(*tool) || tool->parent != host->id) return {};
     if (boolean_step_of(*host, tool_id) >= 0) return {};
     if (boolean_step_count(*host) >= kMaxBooleanSteps) return {};
     Deformer d = make_deformer(DeformType::Boolean);
@@ -134,8 +135,11 @@ int boolean_step_count(const Object& host) { return static_cast<int>(host.deform
 
 std::vector<std::string> boolean_tool_choices(const Scene& scene, const Object& host) {
     std::vector<std::string> out;
+    const std::vector<const Object*> operands = boolean_operands(scene.objects, host);  // 形なら空
     for (const Object& o : scene.objects) {
-        if (has_shape(o) && boolean_step_of(host, o.id) < 0 && can_set_parent(scene, o.id, host.id)) out.push_back(o.id);
+        if (!can_combine(o) || boolean_step_of(host, o.id) >= 0 || !can_set_parent(scene, o.id, host.id)) continue;
+        if (operands.size() == 1 && operands.front() == &o) continue;
+        out.push_back(o.id);
     }
     return out;
 }
@@ -144,16 +148,18 @@ std::string add_boolean_object(Scene& scene, std::string_view host, std::string_
                                std::span<const float> controls) {
     const Object* h = find_object(scene, host);
     const Object* t = find_object(scene, tool);
-    if (!h || !t || !has_shape(*h) || !has_shape(*t) || boolean_step_of(*h, tool) >= 0 || boolean_step_count(*h) >= kMaxBooleanSteps) return {};
+    if (!h || !t || !can_combine(*h) || !can_combine(*t) || boolean_step_of(*h, tool) >= 0 || boolean_step_count(*h) >= kMaxBooleanSteps) return {};
     if (!set_parent_keep_world(scene, tool, host, time, controls)) return {};
     return add_boolean_step(scene, host, tool, op);
 }
 
 std::string add_boolean_shape(Scene& scene, std::string_view host_id, BasicShapeKind kind, BooleanOp op, const Bounds& range) {
     const Object* host = find_object(scene, host_id);
-    if (kind == BasicShapeKind::Plane || !host || !has_shape(*host) || boolean_step_count(*host) >= kMaxBooleanSteps) return {};
+    if (kind == BasicShapeKind::Plane || !host || !can_combine(*host) || boolean_step_count(*host) >= kMaxBooleanSteps) return {};
     const std::string parent = host->id;
-    const std::string material = host->materials.side.empty() ? host->materials.front : host->materials.side;
+    const std::vector<const Object*> operands = boolean_operands(scene.objects, *host);
+    const FaceMaterialIds& faces = operands.empty() ? host->materials : operands.front()->materials;
+    const std::string material = faces.side.empty() ? faces.front : faces.side;
     const std::string id = add_shape(scene, kind);
     Object& tool = scene.objects.back();
     tool.parent = parent;
@@ -207,7 +213,7 @@ std::vector<const Object*> boolean_operands(std::span<const Object> objects, con
     std::vector<const Object*> out;
     if (!is_boolean_group(group)) return out;
     for (const Object& o : objects) {
-        if (o.parent == group.id && o.visible && o.in_range && has_shape(o)) out.push_back(&o);
+        if (o.parent == group.id && o.visible && o.in_range && has_shape(o) && boolean_step_of(group, o.id) < 0) out.push_back(&o);
     }
     return out;
 }
@@ -215,7 +221,7 @@ std::vector<const Object*> boolean_operands(std::span<const Object> objects, con
 bool is_boolean_operand(const Scene& scene, const Object& object, const SceneIds* ids) {
     if (object.parent.empty() || !object.visible || !object.in_range || !has_shape(object)) return false;
     const Object* parent = find_object(scene, object.parent, ids);
-    return parent && is_boolean_group(*parent);
+    return parent && is_boolean_group(*parent) && boolean_step_of(*parent, object.id) < 0;
 }
 
 const std::shared_ptr<const BuiltShape>* BooleanShapes::find(std::string_view id) const {
@@ -483,7 +489,6 @@ void StackEval::stack_key(std::string& k, const Object& host, bool all, int dept
             add(*o, first ? BooleanOp::Union : o->boolean_op);  // 1 つめ (元) の組み合わせ方は使わない
             first = false;
         }
-        return;  // グループの変形は描くときに掛ける
     }
     const std::vector<BooleanStep> steps = boolean_steps(scene_, host, ids_);
     std::size_t next = 0;
@@ -648,36 +653,36 @@ StackEval::State StackEval::eval(const Object& host, bool all, int depth) {
             if (b.mesh) b.range = b.mesh->bounds;
             return b;
         });
-        const std::vector<BooleanStep> steps = depth < kMaxDepth ? boolean_steps(scene_, host, ids_) : std::vector<BooleanStep>{};
-        std::size_t next = 0;
-        for (std::size_t i = 0; i < host.deforms.size(); ++i) {
-            const Deformer& d = host.deforms[i];
-            if (has_effect(d)) waiting.push_back(d);
-            if (next >= steps.size() || steps[next].index != i) continue;
-            const Object& tool = *steps[next++].tool;
-            if (!waiting.empty()) {
-                join();
-                if (!s->failed) {
-                    const State after = deform("|D");
-                    if (after->usable()) {
-                        s = after;
-                        waiting.clear();
-                    } else {  // 変形すると閉じた立体でなくなる: ここから後ろは組み合わせず、変形は描くときに掛ける
-                        s = stage(s->key + "|F", [&] {
-                            StackState f = *s;
-                            f.failed = true;
-                            return f;
-                        });
-                    }
-                }
-            }
-            run.push_back({eval(tool, true, depth + 1), tool_matrix(host, tool), d.op});
-        }
     } else {
         s = stage(host.id + "=", [] { return StackState{}; });
         if (depth < kMaxDepth) {
             for (const Object* o : boolean_operands(scene_.objects, host)) run.push_back({eval(*o, true, depth + 1), tool_matrix(host, *o), o->boolean_op});
         }
+    }
+    const std::vector<BooleanStep> steps = depth < kMaxDepth ? boolean_steps(scene_, host, ids_) : std::vector<BooleanStep>{};
+    std::size_t next = 0;
+    for (std::size_t i = 0; i < host.deforms.size(); ++i) {
+        const Deformer& d = host.deforms[i];
+        if (has_effect(d)) waiting.push_back(d);
+        if (next >= steps.size() || steps[next].index != i) continue;
+        const Object& tool = *steps[next++].tool;
+        if (!waiting.empty()) {
+            join();
+            if (!s->failed) {
+                const State after = deform("|D");
+                if (after->usable()) {
+                    s = after;
+                    waiting.clear();
+                } else {  // 変形すると閉じた立体でなくなる: ここから後ろは組み合わせず、変形は描くときに掛ける
+                    s = stage(s->key + "|F", [&] {
+                        StackState f = *s;
+                        f.failed = true;
+                        return f;
+                    });
+                }
+            }
+        }
+        run.push_back({eval(tool, true, depth + 1), tool_matrix(host, tool), d.op});
     }
     join();
     if (all && (!waiting.empty() || !s->solid)) s = deform("|A");

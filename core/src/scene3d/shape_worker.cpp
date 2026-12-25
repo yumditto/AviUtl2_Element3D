@@ -31,7 +31,7 @@ void ShapeWorker::request(const Scene& scene, bool interacting, const std::strin
     for (const Object& o : scene.objects) {
         if (has_shape(o)) r.objects.push_back(o);
         if (is_boolean_group(o) && is_visible(scene, o, &ids)) r.groups.push_back(o);
-        if (has_shape(o) && !o.deforms.empty() && stack_root(scene, o, &ids).object == &o && is_visible(scene, o, &ids)) r.stacks.push_back(o.id);
+        if ((is_boolean_group(o) || (has_shape(o) && !o.deforms.empty())) && stack_root(scene, o, &ids).object == &o && is_visible(scene, o, &ids)) r.stacks.push_back(o.id);
     }
     if (has_relief(scene)) r.materials = scene.materials;
     {
@@ -47,7 +47,6 @@ void ShapeWorker::request(const Scene& scene, bool interacting, const std::strin
         }
         for (auto it = booleans_.begin(); it != booleans_.end();) {
             bool alive = false;
-            for (const Object& o : pending_.groups) alive = alive || o.id == it->first;
             for (const std::string& id : pending_.stacks) alive = alive || id == it->first;
             it = alive ? std::next(it) : booleans_.erase(it);
         }
@@ -111,7 +110,6 @@ void ShapeWorker::run() {
         std::map<std::string, std::shared_ptr<const BuiltShape>> held;
         std::vector<const Object*> roots;
         std::unordered_set<std::string_view> root_ids;
-        for (const Object& grp : req.groups) root_ids.insert(grp.id);
         root_ids.insert(req.stacks.begin(), req.stacks.end());
         for (const Object& o : alive.objects) {
             if (root_ids.count(o.id)) roots.push_back(&o);

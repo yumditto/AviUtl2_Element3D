@@ -4125,6 +4125,82 @@ TestScene boolean_range() {
     return make("boolean_range", "くり抜き・合体のグループの「始め・終わり」: 範囲の外の形は穴を開けない・元が範囲の外なら次の形が元", frame_of(s, 1.5, nullptr));
 }
 
+// 95. くり抜き・合体のグループのモディファイア (M2-47)。左 = 溝を彫った文字 (初めの組み合わせ) を曲げてから丸い穴を開け、ねじる。
+// 真ん中 = ねじった十字のグループでくり抜いた板を曲げる。右 = 球と柱の合体を波打たせてから角を落とす (重なり)
+TestScene modifier_groups() {
+    Scene s = make_default_stage(base_settings());
+    const auto deform = [&s](const std::string& id, DeformType type, DeformAxis axis, float amount) -> Deformer& {
+        Object& o = object(s, id);
+        Deformer d = make_deformer(type);
+        d.id = next_deformer_id(o.deforms);
+        d.axis = axis;
+        d.amount = amount;
+        o.deforms.push_back(std::move(d));
+        return o.deforms.back();
+    };
+    const auto group = [&s](const std::string& parent, Vec3 position, Vec3 rotation) {
+        const std::string id = add_boolean_group(s);
+        Object& g = object(s, id);
+        g.parent = parent;
+        g.transform.position = position;
+        g.transform.rotation = rotation;
+        return id;
+    };
+    const auto part = [&s](const std::string& parent, BasicShapeKind kind, Vec3 position, Vec3 size, Vec3 rotation, MaterialPreset preset, BooleanOp op) {
+        Object& o = shape(s, kind, position, preset);
+        o.shape.size = size;
+        o.transform.rotation = rotation;
+        o.parent = parent;
+        o.boolean_op = op;
+        return o.id;
+    };
+    {
+        const std::string g = group({}, {-350.0f, 0.0f, 0.0f}, {-10.0f, 15.0f, 0.0f});
+        Object t;
+        t.id = make_unique_id(s, "o");
+        t.name = "文字";
+        t.parent = g;
+        t.type = ObjectType::Text;
+        t.text.string = "GO";
+        t.text.font = "Arial";
+        t.text.size = 260.0f;
+        t.text.depth = 70.0f;
+        t.bevel.width = t.bevel.depth = 6.0f;
+        t.materials = {add_material(s, "金", MaterialPreset::Gold), {}, {}, {}};
+        s.objects.push_back(std::move(t));
+        part(g, BasicShapeKind::Box, {0.0f, 0.0f, -45.0f}, {700.0f, 26.0f, 60.0f}, {}, MaterialPreset::RedMetal, BooleanOp::Subtract);
+        const std::string hole = part(g, BasicShapeKind::Cylinder, {110.0f, 85.0f, 0.0f}, {50.0f, 600.0f, 50.0f}, {90.0f, 0.0f, 0.0f}, MaterialPreset::BlueMetal, BooleanOp::Subtract);
+        deform(g, DeformType::Bend, DeformAxis::X, -50.0f);
+        add_boolean_step(s, g, hole, BooleanOp::Subtract);
+        deform(g, DeformType::Twist, DeformAxis::X, 40.0f);
+    }
+    {
+        Object& o = shape(s, BasicShapeKind::Box, {60.0f, 0.0f, 0.0f}, MaterialPreset::Silver);
+        o.shape.size = {280.0f, 280.0f, 90.0f};
+        o.transform.rotation = {-20.0f, 25.0f, 0.0f};
+        const std::string plate = o.id;
+        const std::string cross = group(plate, {}, {});
+        part(cross, BasicShapeKind::Box, {}, {60.0f, 200.0f, 300.0f}, {}, MaterialPreset::RedMetal, BooleanOp::Subtract);
+        part(cross, BasicShapeKind::Box, {}, {200.0f, 60.0f, 300.0f}, {}, MaterialPreset::Gold, BooleanOp::Union);
+        deform(cross, DeformType::Twist, DeformAxis::Z, 100.0f);
+        add_boolean_step(s, plate, cross, BooleanOp::Subtract);
+        deform(plate, DeformType::Bend, DeformAxis::X, 60.0f).direction = 90.0f;
+    }
+    {
+        const std::string g = group({}, {430.0f, 0.0f, 0.0f}, {-20.0f, 25.0f, 0.0f});
+        part(g, BasicShapeKind::Cylinder, {}, {110.0f, 400.0f, 110.0f}, {}, MaterialPreset::GreenMetal, BooleanOp::Subtract);
+        part(g, BasicShapeKind::Sphere, {}, {220.0f, 220.0f, 220.0f}, {}, MaterialPreset::PinkGold, BooleanOp::Union);
+        const std::string edge = part(g, BasicShapeKind::Box, {}, {170.0f, 360.0f, 170.0f}, {}, MaterialPreset::BlueMetal, BooleanOp::Subtract);
+        Deformer& wave = deform(g, DeformType::Wave, DeformAxis::Y, 25.0f);
+        wave.wavelength = 400.0f;
+        add_boolean_step(s, g, edge, BooleanOp::Intersect);
+    }
+    light(s, LightType::Directional, {-300.0f, -800.0f, -400.0f}, {0.0f, 150.0f, 100.0f});
+    light(s, LightType::Ambient, {0.0f, -400.0f, 0.0f}, {}).light.intensity = 0.3f;
+    remove_unused_materials(s);
+    return make("modifier_groups", "グループのモディファイア: 溝を彫った文字を曲げて穴を開けてねじる・十字のグループでくり抜く・合体 → 波打ち → 重なり", frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -4218,6 +4294,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(deform_stack());
     v.push_back(modifiers());
     v.push_back(boolean_range());
+    v.push_back(modifier_groups());
     return v;
 }
 
