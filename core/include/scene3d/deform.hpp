@@ -126,6 +126,9 @@ struct DrawDeform {
     text3d::Mat4 box_matrix(const text3d::Mat4& shape_matrix) const { return in_group && !ops.empty() ? shape_matrix * from : shape_matrix; }
     // box を形の座標で囲んだもの (box_matrix を使えない所で)
     text3d::Bounds shape_box(const text3d::Bounds& shape_box) const;
+    // 画面の外の写しを省くとき (M2-52) に見る箱。変形した形が必ず入るように、shape_box を広げる: shape_box は面の上の点から決めるので、
+    // 強い変形を重ねると形が少しはみ出すことがある (影の範囲や枠では困らないが、省くと画面の縁で欠ける)
+    text3d::Bounds cull_box(const text3d::Bounds& shape_box) const;
 };
 
 // 変形のために形を切る細かさ。count[軸] = 外接直方体をその軸の向きに何等分するか (0 なら切らない)。

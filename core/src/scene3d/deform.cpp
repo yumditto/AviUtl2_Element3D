@@ -401,6 +401,17 @@ Bounds DrawDeform::shape_box(const Bounds& shape_box) const {
     return in_group && !ops.empty() ? transform_bounds(b, from) : b;
 }
 
+Bounds DrawDeform::cull_box(const Bounds& rest) const {
+    Bounds b = shape_box(rest);
+    if (ops.empty()) return b;
+    // はみ出す量は、乱数で作った 1 万通りの強い変形で、1 つなら大きさの 1%、2〜8 つ重ねて 57% まで (tests の「省くときの箱」)
+    const Vec3 s = b.max - b.min;
+    const float pad = std::max(s.x, std::max(s.y, s.z)) * (ops.size() == 1 ? 0.05f : 0.75f);
+    b.min = b.min - Vec3{pad, pad, pad};
+    b.max = b.max + Vec3{pad, pad, pad};
+    return b;
+}
+
 //---------------------------------------------------------------------
 //	形を切る
 //---------------------------------------------------------------------

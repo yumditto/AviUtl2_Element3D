@@ -33,8 +33,17 @@ struct CopyList {
 
 // box (形の座標) の写し全部を囲む外接直方体。写しが無ければ box の真ん中の点
 Bounds copies_bounds(const CopyList& copies, const Bounds& box);
-// 透ける物を重ねるための、奥から手前への順 (視点からの奥行き = クリップ座標の w)。center: 形の真ん中、
-// world_view_proj: 写しを掛けた後の座標 → クリップ
-std::vector<std::uint32_t> copies_back_to_front(const CopyList& copies, const Mat4& world_view_proj, const Vec3& center);
+
+// 描く順 (視点からの奥行き = box の真ん中のクリップ座標の w)
+enum class CopyOrder {
+    All,          // 並びのまま、画面の外の写しも省かない (描く番号 = 写しの番号でないと困るとき)
+    Listed,       // 並びのまま
+    FrontToBack,  // だいたい手前から (後ろに隠れる画素を塗らずに済む)。奥行きの差がごく小さいものどうしは並びのまま
+    BackToFront,  // 奥から (透ける物を重ねるため)
+};
+// 描く写しの番号 (M2-52)。box (変形した後の形の座標) の写しのうち、画面に少しも掛からないものを省く。
+// clip: 写しを掛けた後の座標 → クリップ。画面 = クリップ座標で |x| <= (1 + margin.x) w、|y| <= (1 + margin.y) w。
+// 手前と奥の端では省かない (奥行きの範囲の決め方は、描く所ごとに違うため)
+std::vector<std::uint32_t> copies_to_draw(const CopyList& copies, const Bounds& box, const Mat4& clip, CopyOrder order, const Vec2& margin = {});
 
 }  // namespace text3d

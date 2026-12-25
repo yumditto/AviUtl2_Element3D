@@ -443,7 +443,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         if (copies[index]) {
             item.copies = copies[index];
             const text3d::Bounds box = deform.shape_box(local);
-            item.center = (box.min + box.max) * 0.5f;
+            item.copy_box = deform.cull_box(local);
             shadow_items.push_back(make_shadow_item(copies_bounds(*item.copies, box), fo.world));
         } else {
             shadow_items.push_back(make_shadow_item(deform.box(local), deform.box_matrix(fo.world)));

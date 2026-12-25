@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <map>
+#include <string>
 #include <vector>
 
 #include "scene3d/animation.hpp"
@@ -639,4 +641,52 @@ TEST_CASE("変形: ノイズのシーンデータとキー") {
     set_key(s, key + "phase", 1.0, to, 1e-3);
     const Scene mid = evaluate(s, 0.5);
     CHECK(std::abs(find_object(mid, id)->deforms.at(0).phase - 180.0f) < 40.0f);
+}
+
+TEST_CASE("変形: 省くときの箱は、強い変形を重ねても形がはみ出さない (M2-52)") {
+    std::uint32_t state = 12345;
+    const auto pick = [&](float lo, float hi) {  // どの環境でも同じ乱数
+        state = state * 1664525u + 1013904223u;
+        return lo + (hi - lo) * static_cast<float>(state >> 8) / 16777215.0f;
+    };
+    int beyond = 0;  // 今までの箱 (shape_box) からはみ出した点。0 なら、この試験では広げる意味を確かめられていない
+    for (int round = 0; round < 1200; ++round) {
+        const Vec3 half{pick(5.0f, 300.0f), pick(5.0f, 300.0f), pick(5.0f, 300.0f)};
+        const Bounds rest{half * -1.0f, half};
+        std::vector<Deformer> list;
+        for (int i = 0; i <= round % kMaxDeformers; ++i) {
+            const auto type = static_cast<DeformType>(static_cast<int>(pick(0.0f, 4.99f)));
+            float amount = pick(0.0f, 60.0f);  // 波打ち・ノイズ (px)
+            if (type == DeformType::Bend) amount = pick(-360.0f, 360.0f);
+            if (type == DeformType::Twist) amount = pick(-720.0f, 720.0f);
+            if (type == DeformType::Taper) amount = pick(-100.0f, 200.0f);
+            Deformer d = deformer(type, static_cast<DeformAxis>(static_cast<int>(pick(0.0f, 2.99f))), amount, pick(0.0f, 100.0f));
+            d.id = "d" + std::to_string(i + 1);
+            d.direction = pick(0.0f, 360.0f);
+            d.wavelength = pick(20.0f, 400.0f);
+            d.phase = pick(0.0f, 360.0f);
+            list.push_back(d);
+        }
+        DrawDeform deform;
+        deform.ops = resolve_deforms(list, rest);
+        const Bounds plain = deform.shape_box(rest), wide = deform.cull_box(rest);
+        int outside = 0;
+        for (int i = 0; i < 300; ++i) {
+            Vec3 p{pick(-half.x, half.x), pick(-half.y, half.y), pick(-half.z, half.z)};
+            if (i % 3 == 0) p.x = i % 2 == 0 ? half.x : -half.x;
+            if (i % 3 == 1) p.y = i % 2 == 0 ? half.y : -half.y;
+            if (i % 3 == 2) p.z = i % 2 == 0 ? half.z : -half.z;
+            const Vec3 q = deform.point(p);
+            const auto out = [&](const Bounds& b) { return q.x < b.min.x || q.y < b.min.y || q.z < b.min.z || q.x > b.max.x || q.y > b.max.y || q.z > b.max.z; };
+            if (out(plain)) ++beyond;
+            if (out(wide)) ++outside;
+        }
+        CAPTURE(round);
+        CHECK(outside == 0);
+    }
+    CHECK(beyond > 0);
+    // 変形が無ければ広げない
+    const Bounds same = DrawDeform{}.cull_box(kBar);
+    check_vec(same.min, kBar.min, 0.0f);
+    check_vec(same.max, kBar.max, 0.0f);
 }

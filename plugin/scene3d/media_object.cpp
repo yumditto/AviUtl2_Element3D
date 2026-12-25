@@ -642,7 +642,7 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
             const int built = inst->shapes.built - built_before;
             std::wstring line = format(L"[scene3d] 描画 %dx%d t=%.3f objects=%d triangles=%zu msaa=%d", width, height, t,
                                        report.objects, report.render.triangles, report.render.msaa_used);
-            if (report.copies > 0) line += format(L" 写し=%zu", report.copies);
+            if (report.copies > 0) line += format(L" 写し=%zu (画面内 %zu)", report.copies, report.render.copies_in_view);
             if (report.render.ssaa_used > 1) line += format(L" ssaa=%dx%d", report.render.ssaa_used, report.render.ssaa_used);
             if (report.render.dof_views > 0) line += format(L" 被写界深度=%d回", report.render.dof_views);
             if (report.render.ray_passes > 0) {
