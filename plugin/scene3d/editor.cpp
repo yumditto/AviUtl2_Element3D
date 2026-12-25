@@ -2288,7 +2288,7 @@ constexpr const char* kBadgeOff = "オフ";
 std::unordered_map<std::string_view, const char*> boolean_badges(const Scene& scene) {
     std::unordered_map<std::string_view, const char*> out;
     for (const Object& o : scene.objects) {
-        if (has_shape(o)) {  // モディファイアの「くり抜き・合体」(M2-46)
+        if (can_combine(o)) {  // モディファイアの「くり抜き・合体」(M2-46)
             for (std::size_t i = 0; i < o.deforms.size(); ++i) {
                 const Deformer& d = o.deforms[i];
                 if (d.type != DeformType::Boolean || boolean_step_of(o, d.object) != static_cast<int>(i)) continue;
@@ -2296,7 +2296,6 @@ std::unordered_map<std::string_view, const char*> boolean_badges(const Scene& sc
                     out[tool->id] = d.enabled ? boolean_op_label(d.op) : kBadgeOff;
                 }
             }
-            continue;
         }
         const std::vector<const Object*> ops = boolean_operands(scene.objects, o);
         for (std::size_t i = 0; i < ops.size(); ++i) out[ops[i]->id] = i == 0 ? "元" : boolean_op_label(ops[i]->boolean_op);
@@ -6043,7 +6042,6 @@ void add_modifier_menu(Object& o) {
             track(true);
         }
     }
-    if (!has_shape(o)) return;  // グループは、中の形で組み合わせる
     ui::menu_separator();
     if (boolean_step_count(o) >= kMaxBooleanSteps) {
         ui::command(deform_type_label(DeformType::Boolean), nullptr, "くり抜き・合体は 16 までです", false);
@@ -6112,8 +6110,11 @@ void draw_boolean_modifier(Deformer& d, const Object* tool) {
 void draw_modifier_result(const Object& o) {
     const std::vector<BooleanStep> steps = boolean_steps(g.eval, o);
     if (steps.empty()) return;
-    bool moving = false;
-    for (const BooleanStep& s : steps) moving |= has_keys_under(s.tool->id + ".");
+    std::vector<std::string> parts;  // 組み合わせに使う形 (グループなら中の形も)
+    for (const BooleanStep& s : steps) parts.push_back(s.tool->id);
+    for (const Object* x : boolean_operands(g.eval.objects, o)) parts.push_back(x->id);
+    parts = with_descendants(g.eval, parts);
+    bool moving = std::any_of(parts.begin(), parts.end(), [](const std::string& id) { return has_keys_under(id + "."); });
     for (std::size_t i = 0; i < steps.back().index && !moving; ++i) moving = has_keys_under(o.id + ".deform." + o.deforms[i].id + ".");
     if (moving) ui::note("くり抜き・合体に使う形か、それより上の変形にキーがあるので、動いている間は形を計算し直します (重くなります)。");
     const StackRoot root = stack_root(g.eval, o);
@@ -6137,7 +6138,7 @@ void draw_modifier_section(Object& o) {
     }
     if (list.empty()) {
         ui::note(has_shape(o) ? "まだありません。曲げ・ねじり・先細り・波打ち・ノイズ・くり抜き・合体を、好きな順に重ねます。"
-                              : "まだありません。組み合わせた形全体に、曲げ・ねじり・先細り・波打ち・ノイズを重ねます。");
+                              : "まだありません。組み合わせた形全体に、変形とくり抜き・合体を、好きな順に重ねます。");
         return;
     }
     int remove = -1, move_up = -1;
@@ -6241,9 +6242,26 @@ void draw_modifier_section(Object& o) {
 const char* const kBooleanOpHelp =
     "上の形 (ここまでに組み合わせた形) との組み合わせ方。引く = くり抜く、足す = 合体、重なり = 重なった所だけ残す";
 
-// 同じ親の中で並びを 1 つ上 (step < 0)・下へ。くり抜き・合体では一番上の形が元
-void move_sibling_later(const std::string& id, int step) {
-    later([id, step] { hierarchy_op([&](Scene& s) { return move_among_siblings(s, id, step); }); });
+// くり抜き・合体のグループの中の形の順番を 1 つ上 (step < 0)・下へ (一番上の形が元)。間にある、組み合わせない物は飛び越す
+void move_operand_later(const std::string& id, int step) {
+    later([id, step] {
+        hierarchy_op([&](Scene& s) {
+            const auto place = [&] {
+                const Object* o = find_object(s, id);
+                const Object* grp = o ? find_object(s, o->parent) : nullptr;
+                if (!grp) return std::ptrdiff_t{-1};
+                const std::vector<const Object*> ops = boolean_operands(s.objects, *grp);
+                return std::find(ops.begin(), ops.end(), o) - ops.begin();
+            };
+            const std::ptrdiff_t before = place();
+            bool moved = false;
+            while (move_among_siblings(s, id, step)) {
+                moved = true;
+                if (place() != before) break;
+            }
+            return moved;
+        });
+    });
 }
 
 // くり抜き・合体のグループの中の形 1 つの行 (組み合わせ方・並び)。index: 中の形の順番 (0 = 元)
@@ -6256,11 +6274,11 @@ void draw_boolean_operand_rows(Object& o, std::size_t index, std::size_t count, 
     }
     ui::prop_row("並び", "一覧の中の順番。一番上の形が元になり、上から順に組み合わせます");
     ui::begin_disabled(index == 0);
-    if (ui::small_button("上へ", "1 つ上へ (一番上にすると元になります)")) move_sibling_later(o.id, -1);
+    if (ui::small_button("上へ", "1 つ上へ (一番上にすると元になります)")) move_operand_later(o.id, -1);
     ui::end_disabled();
     ImGui::SameLine();
     ui::begin_disabled(index + 1 >= count);
-    if (ui::small_button("下へ", "1 つ下へ")) move_sibling_later(o.id, 1);
+    if (ui::small_button("下へ", "1 つ下へ")) move_operand_later(o.id, 1);
     ui::end_disabled();
     if (res && !res->is_closed(o.id)) {
         ui::warn(index == 0 ? "閉じた立体ではないので元にできません (組み合わせずにそのまま出します)"
@@ -6268,18 +6286,18 @@ void draw_boolean_operand_rows(Object& o, std::size_t index, std::size_t count, 
     }
 }
 
-// くり抜き・合体の中の形か: グループの中 (S6-6)・親のモディファイアの「くり抜き・合体」で使う形 (M2-46。オフのものも)
+// くり抜き・合体の中の形か: グループの中 (S6-6)・親のモディファイアの「くり抜き・合体」で使う形かグループ (M2-46・47。オフのものも)
 bool in_boolean(const Object& o) {
     if (is_boolean_operand(g.eval, o)) return true;
     const Object* host = o.parent.empty() ? nullptr : find_object(g.eval, o.parent);
-    return host && has_shape(*host) && has_shape(o) && boolean_step_of(*host, o.id) >= 0;
+    return host && can_combine(*host) && can_combine(o) && boolean_step_of(*host, o.id) >= 0;
 }
 
 // くり抜き・合体の中の形の設定 (右の設定の「くり抜き・合体」)
 void draw_boolean_operand_section(Object& o) {
     Object* grp = eval_object(o.parent);
     if (!grp) return;
-    if (const int step = has_shape(*grp) ? boolean_step_of(*grp, o.id) : -1; step >= 0) {
+    if (const int step = boolean_step_of(*grp, o.id); step >= 0) {
         Deformer& d = grp->deforms[static_cast<std::size_t>(step)];
         combo_enum("組み合わせ方", "元の形との組み合わせ方。引く = くり抜く、足す = 合体、重なり = 重なった所だけ残す", &d.op, kBooleanOpLabels,
                    kBooleanOpCount);
@@ -6292,7 +6310,8 @@ void draw_boolean_operand_section(Object& o) {
     const std::vector<const Object*> ops = boolean_operands(g.eval.objects, *grp);
     const auto it = std::find_if(ops.begin(), ops.end(), [&](const Object* x) { return x->id == o.id; });
     if (it == ops.end()) return;
-    const std::shared_ptr<const BooleanShapes> res = g.worker ? g.worker->boolean(grp->id) : nullptr;
+    const StackRoot root = stack_root(g.eval, o);
+    const std::shared_ptr<const BooleanShapes> res = g.worker && root.object ? g.worker->boolean(root.object->id) : nullptr;
     draw_boolean_operand_rows(o, static_cast<std::size_t>(it - ops.begin()), ops.size(), res.get());
 }
 
@@ -6305,7 +6324,9 @@ void draw_boolean_group_section(Object& o) {
         ui::note("中に形がありません。一覧で形をこの行へドラッグすると中に入ります。");
         return;
     }
-    const std::shared_ptr<const BooleanShapes> res = g.worker ? g.worker->boolean(o.id) : nullptr;
+    const StackRoot root = stack_root(g.eval, o);
+    const std::shared_ptr<const BooleanShapes> res = g.worker && root.object ? g.worker->boolean(root.object->id) : nullptr;
+    const bool whole = root.object && root.object->id == o.id && boolean_steps(g.eval, o).empty();  // 段があれば、モディファイアの欄に出す
     std::vector<std::string> ids;
     ids.reserve(ops.size());
     for (const Object* x : ops) ids.push_back(x->id);
@@ -6320,7 +6341,7 @@ void draw_boolean_group_section(Object& o) {
         ImGui::PopID();
     }
     if (ops.size() == 1) ui::note("形が 1 つだけです。2 つめの形から組み合わせます。");
-    if (res && res->ok) {
+    if (res && res->ok && whole) {
         char buf[96];
         std::snprintf(buf, sizeof(buf), "三角形 %zu・組み合わせ %.1f ms", res->triangles, res->build_ms);
         ui::note(buf);
@@ -6441,9 +6462,11 @@ void draw_object_inspector() {
         pivot_buttons(id, [&t](Vec3 p) { move_pivot_keep_place(t, p); });
     }
     // くり抜き・合体 (S6-6): グループのオン・オフと中の形の一覧 / 中の形の組み合わせ方
-    if (is_group(*o) && ui::section("くり抜き・合体")) draw_boolean_group_section(*o);
+    if (const bool part = in_boolean(*o); (part || is_group(*o)) && ui::section("くり抜き・合体")) {
+        if (part) draw_boolean_operand_section(*o);
+        if (is_group(*o)) draw_boolean_group_section(*o);
+    }
     if (is_boolean_group(*o) && ui::section("モディファイア")) draw_modifier_section(*o);  // 組み合わせた形全体に掛ける (M2-17)
-    if (in_boolean(*o) && ui::section("くり抜き・合体")) draw_boolean_operand_section(*o);
     if (o->type == ObjectType::Shape) {
         if (ui::section("形")) draw_shape_section(*o);
         if (ui::section("質感")) draw_shape_material_section(*o);
@@ -8083,7 +8106,9 @@ Body body_of(const Scene& scene, const Object& o) {
                 if (!root || root->deforms.empty() || !g.worker) return std::nullopt;
                 return deformed_stack_bounds(*root, g.worker->boolean(root->id).get());
             };
-            const Object* root = is_boolean_group(x) ? &x : stack_root(scene, x).object;
+            const Object* root = stack_root(scene, x).object;
+            // 組み合わせの一番外が o の中にあるときだけ (o が、ほかの形をくり抜くグループなら、中の形ごとに囲む)
+            if (root && root->id != o.id && !is_ancestor(scene, o.id, root->id)) root = nullptr;
             if (const auto b2 = stack_box(root)) return root == &x ? &keep.emplace_back(model_draw_bounds(x, *b2)) : nullptr;
             std::shared_ptr<const BuiltShape> sh = g.worker ? g.worker->shape(x.id) : nullptr;
             if (!sh || !sh->mesh || sh->mesh->empty()) return nullptr;

@@ -159,11 +159,11 @@ ReliefFaces relief_faces(const Scene& scene, const Object& object) {
     }
     if (const Object* host = boolean_host(scene, object)) {
         out.keep_open_edges = true;
-        if (is_boolean_group(*host)) {
+        if (const int step = boolean_step_of(*host, object.id); step >= 0) {  // モディファイア (M2-46)
+            out.outward = host->deforms[static_cast<std::size_t>(step)].op == BooleanOp::Subtract;
+        } else {
             const std::vector<const Object*> operands = boolean_operands(scene.objects, *host);
             out.outward = !operands.empty() && operands.front()->id != object.id && object.boolean_op == BooleanOp::Subtract;
-        } else if (const int step = boolean_step_of(*host, object.id); step >= 0) {  // 形のモディファイア (M2-46)
-            out.outward = host->deforms[static_cast<std::size_t>(step)].op == BooleanOp::Subtract;
         }
     } else if (has_boolean_steps(scene, object)) {
         out.keep_open_edges = true;
