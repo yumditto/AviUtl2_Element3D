@@ -24,8 +24,9 @@ namespace {
 //	enum の名前 (シーンファイルに書く名前。並びは enum と同じ)
 //---------------------------------------------------------------------
 constexpr std::array<std::string_view, kBooleanOpCount> kBooleanOpNames = {"subtract", "union", "intersect"};
-constexpr std::array<std::string_view, 9> kObjectTypeNames = {"empty", "text", "shape", "light", "model", "extrude", "revolve",
-                                                               "sweep", "camera"};
+constexpr std::array<std::string_view, 10> kObjectTypeNames = {"empty", "text", "shape", "light", "model", "extrude", "revolve",
+                                                               "sweep", "camera", "volume"};
+constexpr std::array<std::string_view, 3> kVolumeShapeNames = {"box", "sphere", "cylinder"};
 constexpr std::array<std::string_view, kSweepSectionKindCount> kSweepSectionNames = {"path", "circle"};
 constexpr std::array<std::string_view, kProfileKindCount> kProfileKindNames = {"rectangle", "ellipse", "polygon", "star", "heart",
                                                                                      "path"};
@@ -594,6 +595,27 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         cr.read("blade_round", c.blade_round);
         cr.read("bokeh_aspect", c.bokeh_aspect);
         cr.read("bokeh_rim", c.bokeh_rim);
+    }
+    if (const json::Value* vv = r.get("volume")) {  // 煙・雲 (M2-55)
+        Reader vr(*vv, r.at("volume"), w);
+        VolumeProps& c = o.volume;
+        vr.read_enum("shape", kVolumeShapeNames, c.shape);
+        vr.read("size", c.size);
+        vr.read("color", c.color);
+        vr.read("density", c.density);
+        vr.read("edge", c.edge);
+        vr.read("noise", c.noise);
+        vr.read("noise_size", c.noise_size);
+        vr.read("detail", c.detail);
+        vr.read("puff", c.puff);
+        vr.read("noise_speed", c.noise_speed);
+        vr.read("noise_change", c.noise_change);
+        vr.read("light", c.light);
+        vr.read("anisotropy", c.anisotropy);
+        vr.read("ambient", c.ambient);
+        vr.read("shadow", c.shadow);
+        vr.read("glow_color", c.glow_color);
+        vr.read("glow", c.glow);
     }
     if (const json::Value* lv = r.get("light")) {
         Reader lr(*lv, r.at("light"), w);
@@ -1775,6 +1797,27 @@ json::Value scene_to_json(const Scene& s) {
             if (c.bokeh_aspect != kDof.bokeh_aspect) cv.set("bokeh_aspect", c.bokeh_aspect);
             if (c.bokeh_rim != kDof.bokeh_rim) cv.set("bokeh_rim", c.bokeh_rim);
             v.set("camera", std::move(cv));
+        } else if (o.type == ObjectType::Volume) {
+            const VolumeProps& c = o.volume;
+            json::Value vv;
+            vv.set("shape", name_of(kVolumeShapeNames, c.shape));
+            vv.set("size", vec3(c.size));
+            vv.set("color", vec3(c.color));
+            vv.set("density", c.density);
+            vv.set("edge", c.edge);
+            vv.set("noise", c.noise);
+            vv.set("noise_size", c.noise_size);
+            vv.set("detail", c.detail);
+            vv.set("puff", c.puff);
+            vv.set("noise_speed", vec3(c.noise_speed));
+            vv.set("noise_change", c.noise_change);
+            vv.set("light", c.light);
+            vv.set("anisotropy", c.anisotropy);
+            vv.set("ambient", c.ambient);
+            vv.set("shadow", c.shadow);
+            vv.set("glow_color", vec3(c.glow_color));
+            vv.set("glow", c.glow);
+            v.set("volume", std::move(vv));
         } else if (o.type == ObjectType::Light) {
             const LightProps& l = o.light;
             json::Value lv;

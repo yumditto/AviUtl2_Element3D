@@ -31,6 +31,7 @@
 #include "text3d/text_glow.hpp"
 #include "text3d/pbr.hpp"
 #include "text3d/texture_map.hpp"
+#include "text3d/volume.hpp"
 #include "scene3d/basic_shape.hpp"
 #include "scene3d/asset_path.hpp"
 #include "scene3d/profile.hpp"
@@ -218,7 +219,7 @@ struct Material {
 
 // Shape = 基本図形 (S4-2、basic_shape.hpp)、Light = ライト (S4-5、light.hpp)、Model = 読み込んだモデル (S4-7、model.hpp)、
 // Extrude = 2D の形の押し出し (S6-1、profile.hpp)、Revolve = 回転体 (S6-3、revolve.hpp)、Sweep = スイープ (S6-4、sweep.hpp)
-enum class ObjectType { Empty, Text, Shape, Light, Model, Extrude, Revolve, Sweep, Camera };
+enum class ObjectType { Empty, Text, Shape, Light, Model, Extrude, Revolve, Sweep, Camera, Volume };
 
 // ライトの種類 (S4-5)。ポイント = 1 点から全方向、ディレクショナル = 平行な光 (向きだけ)、スポット = 円錐、
 // エリア = 面 (長方形・円) から前へ、環境光 = どこにも同じだけ当たる光 (影の部分の底上げ)
@@ -511,6 +512,32 @@ struct DofProps {
 // 新しく足すカメラの初めの値: オフ・注視点・レンズ
 DofProps new_camera_dof();
 
+// 煙・雲 (type == Volume のオブジェクト。M2-55。docs/m2-volume.md)。場所・向き・大きさはオブジェクトの位置・回転・拡大率。割合は %
+struct VolumeProps {
+    text3d::VolumeShape shape = text3d::VolumeShape::Sphere;  // 範囲の形
+    Vec3 size{800.0f, 400.0f, 500.0f};                        // 範囲の大きさ (px)
+    Vec3 color{1.0f, 1.0f, 1.0f};                             // sRGB
+    float density = 90.0f;                                    // 一番濃い所を 100 px 進む間に隠れる割合
+    float edge = 80.0f;                                       // 縁のぼかし
+    // ムラ
+    float noise = 80.0f;
+    float noise_size = 170.0f;  // 一番大きいムラの大きさ (px)
+    int detail = 5;             // 重ねる段の数 (1〜text3d::kVolumeMaxDetail)
+    float puff = 100.0f;        // もこもこ (0 = 筋のような煙、100 = 丸い塊の集まり)
+    Vec3 noise_speed;           // 流れる速さ (px/秒。物の向き)
+    float noise_change = 10.0f;  // 形が変わる速さ (度/秒。360 度で元の形に戻る)
+    // 光
+    float light = 100.0f;      // ライトの光を散らす強さ
+    float anisotropy = 30.0f;  // 散らす向きの偏り (-95〜95)
+    float ambient = 100.0f;    // 周りの光 (環境と環境光) を散らす強さ
+    float shadow = 100.0f;     // 自分の影の濃さ
+    Vec3 glow_color{1.0f, 0.45f, 0.12f};  // sRGB
+    float glow = 0.0f;                    // 光らせる強さ
+    // 模様が流れた量 (px) と、変わった量 (度)。evaluate が入れる (保存しない)
+    Vec3 noise_moved;
+    float noise_turned = 0.0f;
+};
+
 // カメラの値 (type == Camera のオブジェクト。M2-1)。位置はオブジェクトの位置
 struct CameraProps : DofProps {
     Vec3 target{0.0f, 0.0f, 0.0f};  // 注視点 (位置と同じ座標)
@@ -552,6 +579,8 @@ struct Object {
     // type == Camera のときだけ使う (M2-1)。場所はオブジェクトの位置 (transform.position)、注視点は位置と同じ座標
     // (親があれば親の座標)。回転・拡大率は使わない (いつも注視点を向く)
     CameraProps camera;
+    // type == Volume のときだけ使う (煙・雲。M2-55)
+    VolumeProps volume;
     // ライトの影 (ライトでないもの。S4-6)
     ShadowFlags shadow;
     // 変形 (形のあるもの。S6-5、deform.hpp)。上から順に掛ける (kMaxDeformers まで)。ダイアログの文字もシーンデータに持つ

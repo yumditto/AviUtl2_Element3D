@@ -65,6 +65,7 @@
 #include "scene3d/scene_io.hpp"
 #include "scene3d/shape_worker.hpp"
 #include "scene3d/text_look.hpp"
+#include "scene3d/volume.hpp"
 #include "scene_renderer.hpp"
 #include "scene_store.hpp"
 #include "text_items.hpp"
@@ -128,12 +129,14 @@ struct Editor {
     // 視点 (3D の絵)。シーンか形か大きさが変わったときだけ描き直す
     ComPtr<ID3D11Texture2D> view_tex;
     ComPtr<ID3D11ShaderResourceView> view_srv;
+    ComPtr<ID3D11BlendState> view_blend;  // 視点の絵を画面に重ねる合成 (乗算済みα)
     int view_w = 0, view_h = 0;
     bool view_dirty = true;
     bool view_light = false;  // 今の視点の絵は、動かしている間の軽い絵 (止まったら描き直す)
     bool crystal_pending = false;  // クリスタルのシェーダを作っている途中 (できたら視点を描き直す。M2-35)
     bool reflection_pending = false;  // 映り込みのシェーダも (M2-39)
     bool fog_pending = false;  // 霧のシェーダも (M2-54)
+    bool volume_pending = false;  // 煙・雲のシェーダも (M2-55)
     double view_ms = 0.0;
     SceneRenderer renderer;
 
@@ -263,6 +266,7 @@ struct Editor {
     bool timeline_focused = false;  // タイムラインにキーボードが向いている (Alt+[ / ] を受ける)
     BasicShapeKind tool_shape = BasicShapeKind::Box;  // 一覧の上の図形のアイコンで追加する図形 (右クリックで選ぶ)
     LightType tool_light = LightType::Point;          // 一覧の上のライトのアイコンで追加するライト (右クリックで選ぶ)
+    VolumePreset tool_volume = VolumePreset::Smoke;   // 一覧の上の煙・雲のアイコンで追加するもの (右クリックで選ぶ。M2-55)
     ProfileKind tool_profile = ProfileKind::Star;     // 一覧の上の押し出しのアイコンで追加する形 (右クリックで選ぶ)
     // 視点のギズモ (S4-3)
     GizmoMode gizmo_mode = GizmoMode::Move;
@@ -1315,6 +1319,7 @@ bool ensure_imgui() {
         text3d::win::warm_up_crystal_shaders();
         text3d::win::warm_up_reflection_shaders();
         text3d::win::warm_up_fog_shaders();
+        text3d::win::warm_up_volume_shaders();
     } catch (...) {
         // スレッドを作れなければ使うときに作る
     }
@@ -1369,6 +1374,12 @@ bool ensure_view_texture(int w, int h) {
         g.view_tex.Reset();
         return false;
     }
+    if (!g.view_blend) {
+        D3D11_BLEND_DESC bd{};
+        bd.RenderTarget[0] = {TRUE, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA,
+                              D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL};
+        g.device->CreateBlendState(&bd, &g.view_blend);
+    }
     g.view_w = w;
     g.view_h = h;
     g.view_dirty = true;
@@ -1400,11 +1411,14 @@ void render_view(bool moving) {
     if (!g.renderer.render(g.view_tex.Get(), in, report)) {
         g.status = L"描画に失敗: " + report.render.error;
     }
-    // クリスタル・映り込み・霧も、動かしている間は軽く描く
-    if (moving && (report.render.crystals > 0 || report.render.reflections > 0 || report.render.fog_cells > 0)) g.view_light = true;
+    // クリスタル・映り込み・霧・煙も、動かしている間は軽く描く
+    if (moving && (report.render.crystals > 0 || report.render.reflections > 0 || report.render.fog_cells > 0 || report.render.volumes > 0)) {
+        g.view_light = true;
+    }
     g.crystal_pending = report.render.crystal_pending;
     g.reflection_pending = report.render.reflection_pending;
     g.fog_pending = report.render.fog_pending;
+    g.volume_pending = report.render.volume_pending;
     if (const int width = static_cast<int>(report.render.backdrop_width); width != g.backdrop_width) {
         g.backdrop_width = width;
         g.extra_frames = std::max(g.extra_frames, 2);  // 右の設定の知らせ (draw_backdrop_note) を出し直す
@@ -1770,6 +1784,13 @@ void add_helix_later() {
 void add_light_later(LightType type) {
     later([type] {
         select_object(add_light(g.scene, type));
+        structure_changed();
+    });
+}
+
+void add_volume_later(VolumePreset preset) {
+    later([preset] {
+        select_object(add_volume(g.scene, preset));
         structure_changed();
     });
 }
@@ -2478,6 +2499,10 @@ const char* const kModelAddHelp = "glTF (.gltf / .glb)・OBJ・SVG を読み込�
 const char* const kBooleanAddHelp =
     "空のくり抜き・合体のグループ。一覧で中へドラッグした形を、一番上の形から順に引く・足す・重ねて 1 つの形にします";
 const char* const kCameraAddHelp = "今の視点の場所・向き・画角でカメラを置き、本体に出すカメラ (描画カメラ) にします";
+const char* const kVolumeHelp[kVolumePresetCount] = {
+    "立ちのぼる煙。物として置き、大きさ・濃さ・流れを変えられます",
+    "もこもこした雲。物として置き、大きさ・濃さ・流れを変えられます",
+};
 const char* const kTextAddHelp = "本体のダイアログの文字を 3D で置きます (1 つだけ)";
 const char* const kTextAddedHelp = "3Dテキストはもう追加しています (ダイアログの文字は 1 つだけ)";
 
@@ -2495,6 +2520,13 @@ void add_object_menu() {
         for (int t = 0; t < kLightTypeCount; ++t) {
             const auto type = static_cast<LightType>(t);
             if (ui::command(light_type_label(type), nullptr, kLightHelp[t])) add_light_later(type);
+        }
+        ui::end_submenu();
+    }
+    if (ui::begin_submenu("煙・雲")) {
+        for (int k = 0; k < kVolumePresetCount; ++k) {
+            const auto preset = static_cast<VolumePreset>(k);
+            if (ui::command(volume_preset_label(preset), nullptr, kVolumeHelp[k])) add_volume_later(preset);
         }
         ui::end_submenu();
     }
@@ -2585,6 +2617,22 @@ void draw_add_tools() {
         for (int t = 0; t < kLightTypeCount; ++t) {
             const auto type = static_cast<LightType>(t);
             if (ui::menu_item(light_type_label(type), kLightHelp[t], type == g.tool_light)) g.tool_light = type;
+        }
+        ui::end_menu();
+    }
+    static std::string volume_help;
+    static VolumePreset help_volume = VolumePreset::Cloud;
+    if (volume_help.empty() || help_volume != g.tool_volume) {
+        help_volume = g.tool_volume;
+        volume_help = std::string(volume_preset_label(g.tool_volume)) + "を追加 (右クリックで煙・雲を選ぶ)";
+    }
+    const int volume_click = ui::tool_icon("##add_volume", ui::ToolIcon::Cloud, volume_help.c_str(), true, true);
+    if (volume_click == 1) add_volume_later(g.tool_volume);
+    if (volume_click == 2) ui::open_menu("##volume_kind");
+    if (ui::begin_menu("##volume_kind")) {
+        for (int k = 0; k < kVolumePresetCount; ++k) {
+            const auto preset = static_cast<VolumePreset>(k);
+            if (ui::menu_item(volume_preset_label(preset), kVolumeHelp[k], preset == g.tool_volume)) g.tool_volume = preset;
         }
         ui::end_menu();
     }
@@ -4217,7 +4265,7 @@ void draw_fog_inspector() {
     static const Fog kDef;
     Fog& f = g.eval.fog;
     if (!ui::section("霧")) return;
-    check("霧を出す", "シーン全体に霧を掛けます。ライトの光が物で切れた所は、光の筋になります。細かさは「設定」の品質の「霧」で選びます", &f.enabled);
+    check("霧を出す", "シーン全体に霧を掛けます。ライトの光が物で切れた所は、光の筋になります。細かさは「設定」の品質の「霧・煙・雲」で選びます", &f.enabled);
     const auto help = [&f](const char* text) { return unless(f.enabled, "「霧を出す」をオンにすると使えます", text); };
     ui::begin_disabled(!f.enabled);
     const ui::Num rate{0.5f, 0.0f, 1000.0f, "%.0f", "%"};
@@ -4357,10 +4405,10 @@ void draw_settings_inspector() {
                    &q.reflection, kReflectionNames, kReflectionQualityCount);
         static const char* const kFogNames[] = {"軽い", "標準", "高品質"};  // FogQuality の順
         static_assert(std::size(kFogNames) == kFogQualityCount);
-        ui::end_disabled();  // 霧はレイトレースでも使う
-        combo_enum("霧",
-                   "霧と光の筋の細かさ。上げるほど光の筋の縁がくっきりし、GPU のメモリを多く使います。\n"
-                   "霧を出していないシーンでは、どれを選んでも重さは同じです。エディタで動かしている間は「軽い」で描きます",
+        ui::end_disabled();  // 霧・煙・雲はレイトレースでも使う
+        combo_enum("霧・煙・雲",
+                   "霧と光の筋、煙・雲の細かさ。上げるほど光の筋の縁や煙の輪郭がくっきりし、GPU のメモリを多く使います。\n"
+                   "どれも出していないシーンでは、どれを選んでも重さは同じです。エディタで動かしている間は「軽い」で描きます",
                    &q.fog, kFogNames, kFogQualityCount);
         ui::begin_disabled(!raster);
         static const char* const kDofNames[] = {"軽い", "標準", "高品質"};  // DofQuality の順
@@ -4491,6 +4539,12 @@ void property_label_parts(const Scene& s, const std::string& target, std::string
         {"light.target", "注視点"}, {"light.width", "幅"}, {"light.height", "高さ"}, {"light.radius", "半径"}, {"light.falloff_distance", "減衰の距離"},
         {"light.shadow_darkness", "影の暗さ"}, {"light.shadow_diffusion", "影の拡散"},
         {"light.caustics", "集光模様"}, {"light.fog", "光の筋"},
+        // 煙・雲 (M2-55)
+        {"volume.size", "範囲の大きさ"}, {"volume.edge", "縁のぼかし"}, {"volume.color", "色"}, {"volume.density", "濃さ"},
+        {"volume.noise", "ムラの強さ"}, {"volume.noise_size", "ムラの大きさ"}, {"volume.puff", "もこもこ"},
+        {"volume.noise_speed", "ムラの流れ"}, {"volume.noise_change", "ムラの変化"}, {"volume.light", "ライトの光"},
+        {"volume.anisotropy", "向きの偏り"}, {"volume.ambient", "周りの光"}, {"volume.shadow", "自分の影"},
+        {"volume.glow_color", "発光の色"}, {"volume.glow", "発光"},
         {"scale", "拡大率"}, {"base_color", "色"}, {"emission", "発光"}, {"metallic", "金属感"},
         {"roughness", "粗さ"}, {"exposure", "露出"}, {"bloom.intensity", "ブルームの強さ"},
         {"bloom.threshold", "ブルームのしきい値"}, {"bloom.scatter", "ブルームの広がり"},
@@ -6752,6 +6806,48 @@ void draw_range_rows(Object& o) {
     ImGui::PopID();
 }
 
+// 煙・雲 (M2-55。docs/m2-volume.md)
+void draw_volume_sections(Object& o) {
+    static const VolumeProps kDef;
+    VolumeProps& v = o.volume;
+    const std::string id = o.id + ".volume.";
+    const ui::Num rate{0.5f, 0.0f, 1000.0f, "%.0f", "%"};
+    if (ui::section("範囲")) {
+        static const char* const kShapes[] = {volume_shape_label(text3d::VolumeShape::Box), volume_shape_label(text3d::VolumeShape::Sphere),
+                                              volume_shape_label(text3d::VolumeShape::Cylinder)};
+        combo_enum("形", "煙や雲が出る範囲の形。円柱は縦向きです", &v.shape, kShapes, static_cast<int>(std::size(kShapes)));
+        vec3_key("大きさ", "範囲の幅・高さ・奥行き (px)", &v.size, {1.0f, 1.0f, 100000.0f, "%.0f"}, kDef.size, id + "size");
+        num_key("縁のぼかし", "範囲の端に向かって薄くします。0% で範囲の形がそのまま出ます", &v.edge, {0.5f, 0.0f, 100.0f, "%.0f", "%"}, kDef.edge, id + "edge");
+    }
+    if (ui::section("色・濃さ")) {
+        srgb_key("色", "煙や雲の粒の色。照らす光の色に掛かります", &v.color, id + "color");
+        num_key("濃さ", "一番濃い所を 100px 進む間に隠れる割合", &v.density, {0.2f, 0.0f, 100.0f, "%.1f", "%"}, kDef.density, id + "density");
+    }
+    if (ui::section("ムラ##volume")) {
+        num_key("強さ##mottle", "濃い所と薄い所を作ります。0% で一様、100% で輪郭のはっきりした塊になります", &v.noise, {0.5f, 0.0f, 100.0f, "%.0f", "%"}, kDef.noise, id + "noise");
+        const bool mottled = v.noise > 0.0f;
+        const auto help = [mottled](const char* text) { return unless(mottled, "ムラの「強さ」が 0% より大きいときに使います", text); };
+        ui::begin_disabled(!mottled);
+        num_key("大きさ##mottle", help("一番大きい塊の大きさ"), &v.noise_size, {1.0f, 10.0f, 100000.0f, "%.0f", "px"}, kDef.noise_size, id + "noise_size");
+        int_num("細かさ", help("塊に重ねる、小さな凹凸の段の数。多いほど輪郭が細かくなり、少し重くなります"), &v.detail, 0.03f, 1, text3d::kVolumeMaxDetail, "段", kDef.detail);
+        num_key("もこもこ", help("0% で筋のような煙、100% で丸い塊が集まった雲の形になります"), &v.puff, {0.5f, 0.0f, 100.0f, "%.0f", "%"}, kDef.puff, id + "puff");
+        vec3_key("流れ", help("ムラが動く向きと、1 秒に進む距離 (px/秒)。Y が － で上へ流れます。範囲は動きません"), &v.noise_speed, {0.5f, 0.0f, 0.0f, "%.0f"}, kDef.noise_speed, id + "noise_speed");
+        num_key("変化", help("その場で形が変わる速さ。360° で元の形に戻ります"), &v.noise_change, {0.2f, -3600.0f, 3600.0f, "%.0f", "°/秒"}, kDef.noise_change, id + "noise_change");
+        ui::end_disabled();
+    }
+    if (ui::section("光##volume")) {
+        num_key("ライトの光", "ライトが煙や雲を照らす強さ", &v.light, rate, kDef.light, id + "light");
+        num_key("向きの偏り", "＋ ほど、光源の方を見たときに明るくなり、縁が光ります。0% でどの向きから見ても同じ", &v.anisotropy, {0.5f, -95.0f, 95.0f, "%.0f", "%"}, kDef.anisotropy, id + "anisotropy");
+        num_key("自分の影", "光が中で弱まる強さ。上げるほど、光の当たらない側が暗くなって立体感が出ます", &v.shadow, rate, kDef.shadow, id + "shadow");
+        num_key("周りの光", "環境と環境光が照らす強さ", &v.ambient, rate, kDef.ambient, id + "ambient");
+        num_key("発光", "光がなくても光らせる強さ。濃い所ほど明るくなります", &v.glow, rate, kDef.glow, id + "glow");
+        const bool glows = v.glow > 0.0f || find_track(g.scene, id + "glow");
+        ui::begin_disabled(!glows);
+        srgb_key("発光の色", unless(glows, "「発光」が 0% より大きいときに使います", "光らせる色"), &v.glow_color, id + "glow_color");
+        ui::end_disabled();
+    }
+}
+
 // 一覧で選んだオブジェクト (ダイアログの文字のほか)
 void draw_object_inspector() {
     Object* o = eval_object(g.sel_id);
@@ -6828,6 +6924,7 @@ void draw_object_inspector() {
         if (ui::section("形")) draw_shape_section(*o);
         if (ui::section("質感")) draw_shape_material_section(*o);
     }
+    if (o->type == ObjectType::Volume) draw_volume_sections(*o);
     if (o->type == ObjectType::Model) draw_model_sections(*o);
     if (o->type == ObjectType::Extrude) draw_extrude_sections(*o);
     if (o->type == ObjectType::Revolve) draw_revolve_sections(*o);
@@ -8201,7 +8298,6 @@ void draw_light_marks(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
     }
 }
 
-// 視点の点 (視点の左上から px) に写っているオブジェクトを選ぶ。何も無い所なら選択はそのまま
 // 視点の点 (視点の左上から px) に写っている、選ぶオブジェクト (グループの中身は一番外のグループ。deeper なら 1 つ中へ)。
 // ライト・カメラは印の近く。何も無ければ空
 std::string view_target_at(float x, float y, ImVec2 size, bool deeper) {
@@ -8209,13 +8305,17 @@ std::string view_target_at(float x, float y, ImVec2 size, bool deeper) {
     if (std::string light = pick_light_mark(x, y, size); !light.empty()) return light;
     if (!g.worker) return {};
     std::vector<std::shared_ptr<const BuiltShape>> keep;  // 調べ終わるまで形を持っておく
-    const std::string id =
-        pick_object(g.shown, view_camera(size), size.x, size.y, x, y, [&](const Object& o) -> const text3d::TextMesh* {
+    const FrameCamera camera = view_camera(size);
+    const std::optional<SurfaceHit> hit =
+        pick_surface(g.shown, camera, size.x, size.y, x, y, [&](const Object& o) -> const text3d::TextMesh* {
             std::shared_ptr<const BuiltShape> shape = g.worker->shape(o.id);
             if (!shape || !shape->mesh) return nullptr;
             keep.push_back(shape);
             return shape->mesh.get();
         }, worker_shape);
+    // 煙・雲 (M2-55): 後ろの物を半分より多く隠しているか、後ろに何も無ければ、そちらを選ぶ
+    std::string id = pick_volume(g.shown, camera, size.x, size.y, x, y, hit ? hit->depth : std::numeric_limits<float>::infinity());
+    if (id.empty() && hit) id = hit->id;
     if (id.empty()) return {};
     const std::string active = g.sel == Selection::Text ? std::string(kTextObjectId) : g.sel == Selection::Object ? g.sel_id : std::string();
     return click_target(g.shown, id, active, deeper);
@@ -8471,12 +8571,17 @@ Body body_of(const Scene& scene, const Object& o, bool scattered) {
             const Object* root = stack_root(scene, x).object;
             // 組み合わせの一番外が o の中にあるときだけ (o が、ほかの形をくり抜くグループなら、中の形ごとに囲む)
             if (root && root->id != o.id && !is_ancestor(scene, o.id, root->id)) root = nullptr;
+            if (x.type == ObjectType::Volume) return &keep.emplace_back(volume_bounds(x.volume));
             if (const auto b2 = stack_box(root)) return root == &x ? &keep.emplace_back(model_draw_bounds(x, *b2)) : nullptr;
             std::shared_ptr<const BuiltShape> sh = g.worker ? g.worker->shape(x.id) : nullptr;
             if (!sh || !sh->mesh || sh->mesh->empty()) return nullptr;
             return &keep.emplace_back(model_draw_bounds(x, copies.drawn_bounds(x, *sh->mesh, stop)));  // モデルは見た目の大きさにする
         });
         b.bounds = box ? *box : text3d::Bounds{o.transform.pivot, o.transform.pivot};
+        return b;
+    }
+    if (o.type == ObjectType::Volume) {  // 煙・雲 (M2-55) は範囲
+        b.bounds = volume_bounds(o.volume);
         return b;
     }
     const std::shared_ptr<const BuiltShape> shape = g.worker ? g.worker->shape(o.id) : nullptr;
@@ -8621,13 +8726,13 @@ Transform snap_move(const Scene& scene, const Object& o, Transform t, ImVec2 siz
     moved.transform = t;
     const Body mb = body_of(scene, moved);
     std::vector<Body> others;
-    // 動いているもの (選んでいるもの・その中身) とグループ (中身の枠と重なる) には吸い付かない
+    // 動いているもの (選んでいるもの・その中身) とグループ (中身の枠と重なる)、輪郭がぼけた煙・雲には吸い付かない
     const auto moving = [&](const Object& x) {
         if (x.id == o.id || is_picked(x.id) || is_ancestor(g.shown, o.id, x.id)) return true;
         return std::any_of(g.picked.begin(), g.picked.end(), [&](const std::string& p) { return is_ancestor(g.shown, p, x.id); });
     };
     for (const Object& x : g.shown.objects) {
-        if (is_group(x) || x.type == ObjectType::Light || x.type == ObjectType::Camera || moving(x) || !is_visible(g.shown, x)) continue;
+        if (is_group(x) || x.type == ObjectType::Light || x.type == ObjectType::Camera || x.type == ObjectType::Volume || moving(x) || !is_visible(g.shown, x)) continue;
         others.push_back(body_of(g.shown, x));
     }
     const GizmoFrame& f = g.gizmo_drag.frame;
@@ -9171,8 +9276,13 @@ void draw_view() {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(pos, ImVec2(pos.x + size.x, pos.y + size.y), ui::color::frame);
     if (ensure_view_texture(static_cast<int>(size.x), static_cast<int>(size.y))) {
+        // 視点の絵は乗算済みα。ImGui のふつうの合成だとαが 2 回掛かり、煙や半透明の縁が黒ずむ (M2-55)
+        dl->AddCallback([](const ImDrawList*, const ImDrawCmd*) {
+            if (g.view_blend) g.context->OMSetBlendState(g.view_blend.Get(), nullptr, 0xffffffffu);
+        }, nullptr);
         dl->AddImage(ImTextureRef(static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(g.view_srv.Get()))), pos,
                      ImVec2(pos.x + size.x, pos.y + size.y));
+        dl->AddCallback(ImGui::GetPlatformIO().DrawCallback_ResetRenderState, nullptr);
     }
     dl->PushClipRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), true);
     draw_view_grid(dl, pos, size);
@@ -11203,6 +11313,7 @@ void frame() {
     if (g.crystal_pending && text3d::win::crystal_shaders_ready()) g.view_dirty = true;
     if (g.reflection_pending && text3d::win::reflection_shaders_ready()) g.view_dirty = true;
     if (g.fog_pending && text3d::win::fog_shaders_ready()) g.view_dirty = true;
+    if (g.volume_pending && text3d::win::volume_shaders_ready()) g.view_dirty = true;
     render_view(interacting || g.playing || g.wheel_pending);
 
     const float clear[4] = {0.08f, 0.08f, 0.09f, 1.0f};
@@ -11216,7 +11327,7 @@ void frame() {
     if (!g.deferred.empty() || g.pending_commit || g.live_push) PostMessageW(g.hwnd, WM_APP_DEFERRED, 0, 0);
     if (g.extra_frames > 0) --g.extra_frames;
     const bool keep = interacting || g.playing || ImGui::GetIO().WantTextInput || g.extra_frames > 0 || g.wheel_pending ||
-                      (g.worker && !g.worker->idle()) || (g.has_doc && (g.thumbs.pending() || g.model_thumbs.pending() || g.crystal_pending || g.reflection_pending || g.fog_pending)) || g.env_thumbs.pending();
+                      (g.worker && !g.worker->idle()) || (g.has_doc && (g.thumbs.pending() || g.model_thumbs.pending() || g.crystal_pending || g.reflection_pending || g.fog_pending || g.volume_pending)) || g.env_thumbs.pending();
     if (keep) {
         SetTimer(g.hwnd, kFrameTimer, kFrameTimerMs, nullptr);
     } else {
@@ -11410,6 +11521,7 @@ void editor_shutdown() {
     g.model_thumbs.reset();
     g.texture_used.clear();
     g.textures.reset();
+    g.view_blend.Reset();
     g.view_srv.Reset();
     g.view_tex.Reset();
     g.back_rtv.Reset();

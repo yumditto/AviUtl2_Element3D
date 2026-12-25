@@ -23,6 +23,7 @@
 #include "scene3d/pbr_set.hpp"
 #include "scene3d/shape.hpp"
 #include "scene3d/text_look.hpp"
+#include "scene3d/volume.hpp"
 
 namespace scene3d::render_test {
 
@@ -4803,6 +4804,131 @@ TestScene fog_sun() {
                 frame_of(s, 0.0, nullptr));
 }
 
+Object& volume(Scene& s, VolumePreset preset, Vec3 position, Vec3 size) {
+    add_volume(s, preset);
+    Object& o = s.objects.back();
+    o.transform.position = position;
+    o.volume.size = size;
+    return o;
+}
+
+// 109. 雲 (M2-55): 晴れた空に雲。範囲の形 3 種・ムラの細かさ・もこもこ・自分の影。金の球は雲に半分埋まり、銅の輪は後ろに隠れる
+TestScene volume_clouds() {
+    Scene s = make_default_stage(base_settings());
+    s.environment.preset = text3d::EnvPreset::Sky;
+    s.environment.background.show = true;
+    Object& big = volume(s, VolumePreset::Cloud, {-330.0f, -40.0f, 200.0f}, {900.0f, 420.0f, 500.0f});
+    big.volume.shape = text3d::VolumeShape::Sphere;
+    Object& flat = volume(s, VolumePreset::Cloud, {520.0f, 190.0f, 300.0f}, {900.0f, 200.0f, 600.0f});
+    flat.volume.shape = text3d::VolumeShape::Box;
+    flat.volume.puff = 0.0f;
+    flat.volume.noise_size = 160.0f;
+    flat.volume.color = {1.0f, 0.86f, 0.74f};
+    Object& tube = volume(s, VolumePreset::Cloud, {470.0f, -260.0f, 100.0f}, {260.0f, 620.0f, 260.0f});
+    tube.volume.shape = text3d::VolumeShape::Cylinder;
+    tube.volume.detail = 2;
+    tube.transform.rotation = {0.0f, 0.0f, 70.0f};
+    Object& ball = shape(s, BasicShapeKind::Sphere, {-190.0f, -10.0f, 130.0f}, MaterialPreset::Gold);
+    ball.shape.size = {260.0f, 260.0f, 260.0f};
+    Object& ring = shape(s, BasicShapeKind::Torus, {-480.0f, -190.0f, 620.0f}, MaterialPreset::Copper);
+    ring.shape.size = {620.0f, 110.0f, 620.0f};
+    ring.transform.rotation = {70.0f, 0.0f, 20.0f};
+    light(s, LightType::Directional, {-600.0f, -900.0f, -350.0f}, {0.0f, 0.0f, 0.0f}).light.intensity = 1.6f;
+    set_camera(s, {0.0f, 40.0f, -1500.0f}, {0.0f, -40.0f, 0.0f});
+    return make("volume_clouds", "雲: 範囲の形 3 種・ムラの細かさ・もこもこ・自分の影。金の球は雲に半分埋まり、銅の輪は後ろに隠れる", frame_of(s, 0.0, nullptr));
+}
+
+// 110. 煙 (M2-55): 環境の背景なし (煙は透明な画像のαになる)。後ろのスポットの光が箱の列で切れて煙に筋の影を作る。発光・流れた後の形・
+// 透ける板の手前と奥・縁のなめらかさ (MSAA)
+TestScene volume_smoke() {
+    Scene s = make_default_stage(base_settings());
+    s.environment.intensity = 0.15f;
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 330.0f, 200.0f}, MaterialPreset::BlackPlastic);
+    floor.shape.size = {4000.0f, 3000.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    Object& column = volume(s, VolumePreset::Smoke, {-330.0f, -30.0f, 0.0f}, {420.0f, 760.0f, 420.0f});
+    column.volume.density = 65.0f;
+    Object& ember = volume(s, VolumePreset::Smoke, {390.0f, 150.0f, -60.0f}, {420.0f, 360.0f, 420.0f});
+    ember.volume.color = {0.25f, 0.22f, 0.2f};
+    ember.volume.glow = 60.0f;
+    ember.volume.glow_color = {1.0f, 0.3f, 0.05f};
+    ember.volume.density = 80.0f;
+    for (int i = 0; i < 5; ++i) {
+        Object& bar = shape(s, BasicShapeKind::Box, {-620.0f, -260.0f + 130.0f * static_cast<float>(i), 60.0f}, MaterialPreset::Chrome);
+        bar.shape.size = {40.0f, 60.0f, 700.0f};
+    }
+    for (const float z : {-330.0f, 260.0f}) {
+        Object& pane = shape(s, BasicShapeKind::Box, {z < 0.0f ? 250.0f : 520.0f, -20.0f, z}, MaterialPreset::Plastic);
+        pane.shape.size = {200.0f, 420.0f, 12.0f};
+        Material& m = front_material(s, pane);
+        m.base_color = {0.2f, 0.55f, 0.95f};
+        m.opacity = 0.4f;
+        m.alpha_mode = AlphaMode::Blend;
+    }
+    Object& post = shape(s, BasicShapeKind::Cylinder, {-330.0f, 60.0f, 0.0f}, MaterialPreset::Gold);
+    post.shape.size = {90.0f, 540.0f, 90.0f};
+    Object& lamp = light(s, LightType::Spot, {-1300.0f, -160.0f, 80.0f}, {-330.0f, 20.0f, 0.0f});
+    lamp.light.cone = 60.0f;
+    lamp.light.intensity = 6.0f;
+    lamp.light.color = {1.0f, 0.8f, 0.5f};
+    light(s, LightType::Point, {560.0f, -420.0f, -420.0f}, {}).light.color = {0.5f, 0.7f, 1.0f};
+    set_camera(s, {80.0f, -60.0f, -1300.0f}, {0.0f, 0.0f, 0.0f});
+    return make("volume_smoke", "煙: 透明な画像のα・箱の列で切れた光の筋の影・発光・流れた後の形・透ける板の手前と奥・煙の中の金の棒", frame_of(s, 1.5, nullptr));
+}
+
+// 111. 煙・雲とほかの描き方 (M2-55): 106 (fog_mix) と同じシーンに煙と雲。クリスタル・屈折・映り込み・フェード中の文字の間に挟まる。
+// すき間の陰りは煙を暗くしない。霧は煙にも掛かる
+TestScene volume_mix() {
+    TestScene t = fog_mix();
+    t.name = "volume_mix";
+    t.about = "煙・雲とほかの描き方: 霧・クリスタルの奥・屈折の写し・半透明・フェード中の文字・すき間の陰り・影だけの床 (高品質)";
+    volume(t.scene, VolumePreset::Smoke, {-120.0f, 0.0f, 210.0f}, {500.0f, 520.0f, 300.0f});
+    Object& front = volume(t.scene, VolumePreset::Cloud, {420.0f, 130.0f, -260.0f}, {420.0f, 200.0f, 240.0f});
+    front.volume.density = 60.0f;
+    front.volume.noise_size = 110.0f;
+    return t;
+}
+
+// 112. 煙・雲とレイトレース・被写界深度 (M2-55): 71 (ray_dof) と同じシーンに雲。最初に見える面の手前に重なる
+TestScene volume_rays() {
+    TestScene t = ray_dof();
+    t.name = "volume_rays";
+    t.about = "煙・雲とレイトレース・被写界深度: 71 (ray_dof) に雲。最初に見える面の手前に重なり、奥の雲ほどぼける";
+    volume(t.scene, VolumePreset::Cloud, {-260.0f, 60.0f, -150.0f}, {420.0f, 220.0f, 260.0f}).volume.noise_size = 120.0f;
+    volume(t.scene, VolumePreset::Smoke, {260.0f, -40.0f, 700.0f}, {600.0f, 700.0f, 400.0f});
+    return t;
+}
+
+// 113・114. 被写界深度 (M2-55): 手前・ピントの合う所・奥の雲。標準 (深度からぼかす) と、高品質 (レンズの位置をずらす)
+TestScene volume_dof(bool lens) {
+    Scene s = make_default_stage(base_settings());
+    s.environment.preset = text3d::EnvPreset::Sky;
+    s.environment.background.show = true;
+    for (int i = 0; i < 3; ++i) {
+        const float t = static_cast<float>(i);
+        Object& o = volume(s, VolumePreset::Cloud, {-520.0f + 480.0f * t, 90.0f - 60.0f * t, -650.0f + 750.0f * t}, {380.0f + 200.0f * t, 240.0f + 120.0f * t, 260.0f});
+        o.volume.noise_size = 120.0f + 60.0f * t;
+        Object& box = shape(s, BasicShapeKind::Box, {-330.0f + 480.0f * t, 60.0f - 60.0f * t, -650.0f + 750.0f * t}, MaterialPreset::RedMetal);
+        box.shape.size = {110.0f, 260.0f + 100.0f * t, 110.0f};
+        box.transform.rotation = {0.0f, 30.0f, 10.0f};
+    }
+    light(s, LightType::Directional, {-500.0f, -800.0f, -600.0f}, {0.0f, 0.0f, 0.0f});
+    set_camera(s, {0.0f, -80.0f, -1500.0f}, {0.0f, 0.0f, 100.0f});  // ピントは真ん中の雲
+    CameraProps& cam = render_camera(s);
+    cam.dof = true;
+    cam.f_stop = 1.0f;
+    cam.focus_range = 200.0f;
+    cam.blur_max = 40.0f;
+    cam.blur_near = 40.0f;
+    TestScene t = make(lens ? "volume_dof_lens" : "volume_dof", lens ? "雲と被写界深度の高品質: volume_dof と同じ物を、レンズの位置をずらして描く"
+                                                                     : "雲と被写界深度の標準: 手前と奥の雲がぼけ、真ん中の雲ははっきり見える", frame_of(s, 0.0, nullptr));
+    if (lens) {
+        t.quality.dof = DofQuality::High;
+        t.quality.dof_views = 19;
+    }
+    return t;
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -4910,6 +5036,12 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(fog_mix());
     v.push_back(fog_rays());
     v.push_back(fog_sun());
+    v.push_back(volume_clouds());
+    v.push_back(volume_smoke());
+    v.push_back(volume_mix());
+    v.push_back(volume_rays());
+    v.push_back(volume_dof(false));
+    v.push_back(volume_dof(true));
     return v;
 }
 

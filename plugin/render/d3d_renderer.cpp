@@ -14,6 +14,7 @@
 #include <memory>
 #include <future>
 #include <mutex>
+#include <numeric>
 #include <utility>
 
 #include "render_shaders.hpp"
@@ -264,6 +265,12 @@ static_assert(kCausticSrvFirst + kCausticSrvs == kCopiesSrv);
 constexpr UINT kFogCb = 9;              // b9 (霧。fog.hlsl。M2-54)
 constexpr UINT kFogSrv = 29;            // t29 (その格子)
 static_assert(kCopiesSrv + 1 == kFogSrv);
+constexpr UINT kVolumeCb = 10;          // b10 (煙・雲。volume.hlsl。M2-55)
+constexpr UINT kVolumeSrvFirst = 30;    // t30〜t36 (値・光・模様・深度・MSAA の深度・レイトレーシングの見える面と位置)
+constexpr UINT kVolumeSrvs = 7;
+constexpr UINT kVolumeSampler = 13;     // s13・s14 (繰り返し・端で止める)
+constexpr UINT kVolumeUav = 1;          // u1・u2 (値・光。u0 は fog_volume.hlsl)
+static_assert(kFogSrv + 1 == kVolumeSrvFirst);
 // 1 度に GPU へ渡す束の数と、落ちた点を入れておける数 (束 1 つの枝ごとに 1 点。入りきらない弱い光は捨てる)
 constexpr UINT kPhotonBatch = 1u << 16, kPhotonGroup = 64u, kSplatRoom = kPhotonBatch * 4u;
 constexpr UINT kCrystalGroups = 2048;    // クリスタルを並べて追う組の数 (64 画素ずつ。M2-38)。GPU が一度に持てる数より多ければよい (余った組はすぐ終わる)
@@ -426,6 +433,40 @@ struct FogConstants {
     float gain[kMaxSceneLights];
 };
 static_assert(sizeof(FogConstants) == 224 + 4 * kMaxSceneLights);
+
+// volume.hlsl の cbuffer Volume (b10。M2-55)
+struct VolumeConstants {
+    float to_local[16];
+    float to_world[16];
+    float rect[4];
+    float eye[3];
+    float density;
+    float center[3];
+    float edge;
+    float right[3];
+    float noise;
+    float down[3];
+    float noise_scale;
+    float half[3];
+    float puff;
+    float offset[3];
+    float cos;
+    float color[3];
+    float sin;
+    float ambient[3];
+    float light;
+    float glow[3];
+    float side;
+    std::uint32_t cells[3];
+    float shadow;
+    std::uint32_t lit_cells[3];
+    std::uint32_t shape;
+    std::uint32_t octaves, split, steps, shadow_steps;
+    float depth_a, depth_b;
+    std::uint32_t samples;
+    float exposure;
+};
+static_assert(sizeof(VolumeConstants) == 352);
 
 struct SceneConstants {
     float world_view_proj[16];
@@ -651,6 +692,7 @@ public:
                                   : file == "caustics.hlsl"   ? &shaders::k_caustics
                                   : file == "fog.hlsl"        ? &shaders::k_fog
                                   : file == "fog_volume.hlsl" ? &shaders::k_fog_volume
+                                  : file == "volume.hlsl"     ? &shaders::k_volume
                                                               : nullptr;
         if (!text) return E_FAIL;
         *data = text->data();
@@ -924,6 +966,33 @@ std::shared_future<std::shared_ptr<const FogBlobs>> fog_blobs_future() {
     return g_fog_blobs;
 }
 
+// 煙・雲 (M2-55) のシェーダと、ムラの模様 (作るのに数十 ms かかるので一緒に裏で作る)
+struct VolumeBlobs {
+    ComPtr<ID3DBlob> cs, light_cs, vs, ps, depth_ps;
+    std::vector<std::int16_t> pattern;
+    std::wstring error;
+};
+std::shared_future<std::shared_ptr<const VolumeBlobs>> g_volume_blobs;
+
+std::shared_future<std::shared_ptr<const VolumeBlobs>> volume_blobs_future() {
+    const std::lock_guard lock(g_blob_mutex);
+    if (!g_volume_blobs.valid()) {
+        g_volume_blobs = std::async(std::launch::async, [] {
+                             static constexpr D3D_SHADER_MACRO defines[] = {{"VOLUME", "1"}, {nullptr, nullptr}};
+                             auto b = std::make_shared<VolumeBlobs>();
+                             const auto build = [&](const char* entry, const char* target, ComPtr<ID3DBlob>& out) {
+                                 return compile(shaders::k_scene, entry, target, out, b->error, defines);
+                             };
+                             if (build("csvolume", "cs_5_0", b->cs) && build("csvolumelight", "cs_5_0", b->light_cs) &&
+                                 build("vsvolume", "vs_5_0", b->vs) && build("psvolume", "ps_5_0", b->ps) && build("psvolumedepth", "ps_5_0", b->depth_ps)) {
+                                 b->pattern = volume_noise_image();
+                             }
+                             return std::shared_ptr<const VolumeBlobs>(std::move(b));
+                         }).share();
+    }
+    return g_volume_blobs;
+}
+
 std::shared_future<std::shared_ptr<const ShaderBlobs>> g_blobs;
 
 std::shared_future<std::shared_ptr<const ShaderBlobs>> shader_blobs_future() {
@@ -972,8 +1041,8 @@ struct StateSnapshot {
     ComPtr<ID3D11ShaderResourceView> profile_srv;  // t13
     ComPtr<ID3D11Buffer> rays_cb;                  // b6・t14〜t18 (レイトレーシング。M2-34)
     ComPtr<ID3D11ShaderResourceView> ray_srvs[kRaySrvs];
-    // 計算シェーダ (M2-36・M2-37・M2-39・M2-54): b0・b1・b5〜b9、t0〜t27・t29、s0〜s2、u0〜u4
-    static constexpr UINT kComputeCbs[] = {0, 1, kLensCb, kRaysCb, kRayRoundCb, kCausticsCb, kFogCb};
+    // 計算シェーダ (M2-36・M2-37・M2-39・M2-54・M2-55): b0・b1・b5〜b10、t0〜t27・t29〜t32、s0〜s2・s13・s14、u0〜u4
+    static constexpr UINT kComputeCbs[] = {0, 1, kLensCb, kRaysCb, kRayRoundCb, kCausticsCb, kFogCb, kVolumeCb};
     ComPtr<ID3D11ComputeShader> cs;
     ComPtr<ID3D11Buffer> cs_cbs[std::size(kComputeCbs)];
     ComPtr<ID3D11ShaderResourceView> cs_srvs[kComputeSrvs];
@@ -986,6 +1055,9 @@ struct StateSnapshot {
     ComPtr<ID3D11ShaderResourceView> vs_copies, ps_copies;  // 頂点・ピクセルシェーダの t28 (写しの行列。M2-49)
     ComPtr<ID3D11Buffer> fog_cb;                            // b9・t29 (霧。M2-54)
     ComPtr<ID3D11ShaderResourceView> ps_fog, cs_fog;
+    ComPtr<ID3D11Buffer> vs_volume_cb, ps_volume_cb;        // b10・t30〜t36・s13・s14 (煙・雲。M2-55)
+    ComPtr<ID3D11ShaderResourceView> ps_volume[kVolumeSrvs], cs_volume[kVolumeSrvs];
+    ComPtr<ID3D11SamplerState> ps_volume_samplers[2], cs_volume_samplers[2];
     ComPtr<ID3D11RasterizerState> rs;
     UINT viewport_count = 0;
     D3D11_VIEWPORT viewport0{};
@@ -1042,6 +1114,16 @@ struct StateSnapshot {
         ctx->PSGetConstantBuffers(kFogCb, 1, &fog_cb);
         ctx->PSGetShaderResources(kFogSrv, 1, &ps_fog);
         ctx->CSGetShaderResources(kFogSrv, 1, &cs_fog);
+        ctx->VSGetConstantBuffers(kVolumeCb, 1, &vs_volume_cb);
+        ctx->PSGetConstantBuffers(kVolumeCb, 1, &ps_volume_cb);
+        for (UINT i = 0; i < kVolumeSrvs; ++i) {
+            ctx->PSGetShaderResources(kVolumeSrvFirst + i, 1, &ps_volume[i]);
+            ctx->CSGetShaderResources(kVolumeSrvFirst + i, 1, &cs_volume[i]);
+        }
+        for (UINT i = 0; i < 2; ++i) {
+            ctx->PSGetSamplers(kVolumeSampler + i, 1, &ps_volume_samplers[i]);
+            ctx->CSGetSamplers(kVolumeSampler + i, 1, &cs_volume_samplers[i]);
+        }
         ctx->RSGetState(&rs);
         viewport_count = 1;
         ctx->RSGetViewports(&viewport_count, &viewport0);
@@ -1096,6 +1178,13 @@ struct StateSnapshot {
         add(splat_cb == o.splat_cb && splat_srv == o.splat_srv, L"VS_CB7/SRV24");
         add(vs_copies == o.vs_copies && ps_copies == o.ps_copies, L"SRV28");
         add(fog_cb == o.fog_cb && ps_fog == o.ps_fog && cs_fog == o.cs_fog, L"PS_CB9/SRV29");
+        add(vs_volume_cb == o.vs_volume_cb && ps_volume_cb == o.ps_volume_cb, L"CB10");
+        add(std::equal(std::begin(ps_volume), std::end(ps_volume), std::begin(o.ps_volume)) &&
+                std::equal(std::begin(cs_volume), std::end(cs_volume), std::begin(o.cs_volume)),
+            L"SRV30-36");
+        add(std::equal(std::begin(ps_volume_samplers), std::end(ps_volume_samplers), std::begin(o.ps_volume_samplers)) &&
+                std::equal(std::begin(cs_volume_samplers), std::end(cs_volume_samplers), std::begin(o.cs_volume_samplers)),
+            L"Sampler13-14");
         add(rs == o.rs, L"Rasterizer");
         add(viewport_count == o.viewport_count && viewport0.TopLeftX == o.viewport0.TopLeftX &&
                 viewport0.TopLeftY == o.viewport0.TopLeftY && viewport0.Width == o.viewport0.Width &&
@@ -1203,6 +1292,19 @@ public:
         ID3D11ShaderResourceView* fog_srvs[2] = {snap_.ps_fog.Get(), snap_.cs_fog.Get()};
         ctx_->PSSetShaderResources(kFogSrv, 1, &fog_srvs[0]);
         ctx_->CSSetShaderResources(kFogSrv, 1, &fog_srvs[1]);
+        ID3D11Buffer* volume_cbs[2] = {snap_.vs_volume_cb.Get(), snap_.ps_volume_cb.Get()};
+        ctx_->VSSetConstantBuffers(kVolumeCb, 1, &volume_cbs[0]);
+        ctx_->PSSetConstantBuffers(kVolumeCb, 1, &volume_cbs[1]);
+        for (UINT i = 0; i < kVolumeSrvs; ++i) {
+            ID3D11ShaderResourceView* volume_srvs[2] = {snap_.ps_volume[i].Get(), snap_.cs_volume[i].Get()};
+            ctx_->PSSetShaderResources(kVolumeSrvFirst + i, 1, &volume_srvs[0]);
+            ctx_->CSSetShaderResources(kVolumeSrvFirst + i, 1, &volume_srvs[1]);
+        }
+        for (UINT i = 0; i < 2; ++i) {
+            ID3D11SamplerState* volume_samplers[2] = {snap_.ps_volume_samplers[i].Get(), snap_.cs_volume_samplers[i].Get()};
+            ctx_->PSSetSamplers(kVolumeSampler + i, 1, &volume_samplers[0]);
+            ctx_->CSSetSamplers(kVolumeSampler + i, 1, &volume_samplers[1]);
+        }
         ctx_->RSSetState(snap_.rs.Get());
         ctx_->RSSetViewports(viewport_count_, viewports_);
         ctx_->RSSetScissorRects(scissor_count_, scissors_);
@@ -1497,6 +1599,19 @@ bool fog_shaders_ready() {
     return b.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
 }
 
+void warm_up_volume_shaders() {
+    try {
+        volume_blobs_future();
+    } catch (...) {
+        // スレッドを作れなければ使うときに作る
+    }
+}
+
+bool volume_shaders_ready() {
+    const std::shared_future<std::shared_ptr<const VolumeBlobs>> b = volume_blobs_future();
+    return b.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+}
+
 bool Renderer::ensure_device(ID3D11Device* device, RenderReport& report) {
     if (device_.Get() == device && scene_ps_) return true;
     reset();
@@ -1701,6 +1816,9 @@ bool Renderer::ensure_device(ID3D11Device* device, RenderReport& report) {
     // ブルーム: 線形補間・端で止める (core の sample_bilinear と同じ)
     sd.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
     if (SUCCEEDED(hr)) hr = device->CreateSamplerState(&sd, &linear_clamp_);
+    // 煙・雲のムラの模様 (M2-55): 線形補間・どの向きにも繰り返す
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+    if (SUCCEEDED(hr)) hr = device->CreateSamplerState(&sd, &linear_wrap_);
     // グリントの筋: 画像の外は 0 (core の sample_bilinear の border_zero と同じ)
     sd.AddressU = D3D11_TEXTURE_ADDRESS_BORDER;
     sd.AddressV = D3D11_TEXTURE_ADDRESS_BORDER;
@@ -2803,8 +2921,8 @@ bool Renderer::ensure_ao(RenderReport& report) {
     return true;
 }
 
-// すき間の陰り (core の compute_ao_raw → blur_ao → ao_factor と同じ)。resolved_ の色に掛ける
-void Renderer::run_ao(ID3D11DeviceContext* ctx, const FrameParams& params, RenderReport& report) {
+// すき間の陰り (core の compute_ao_raw → blur_ao → ao_factor と同じ)。target の色に掛ける
+void Renderer::run_ao(ID3D11DeviceContext* ctx, const FrameParams& params, ID3D11RenderTargetView* target, RenderReport& report) {
     const AoParams& ap = params.ao;
     if (!(ap.strength > 0.0f) || !(ap.radius > 0.0f) || !(params.proj_focal_px > 0.0f) || !depth_srv_) return;
     if (!ensure_ao(report)) return;
@@ -2842,10 +2960,10 @@ void Renderer::run_ao(ID3D11DeviceContext* ctx, const FrameParams& params, Rende
     pass(ao_blur_ps_[ms].Get(), ao_[0].srv.Get(), ao_[1].rtv.Get(), nullptr);
     if (fog_ready_) {  // 霧 (M2-54) が足した光は暗くしない
         bind_fog(ctx);
-        pass(fog_ao_ps_[ms].Get(), ao_[1].srv.Get(), resolved_rtv_.Get(), blend_fog_ao_.Get());
+        pass(fog_ao_ps_[ms].Get(), ao_[1].srv.Get(), target, blend_fog_ao_.Get());
         unbind_fog(ctx);
     } else {
-        pass(ao_apply_ps_.Get(), ao_[1].srv.Get(), resolved_rtv_.Get(), blend_multiply_.Get());
+        pass(ao_apply_ps_.Get(), ao_[1].srv.Get(), target, blend_multiply_.Get());
     }
     end_glow_passes(ctx);
 }
@@ -3344,7 +3462,7 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         ctx->End(q_begin_.Get());
     }
 
-    caustics_ready_ = caustics_tried_ = fog_ready_ = false;
+    caustics_ready_ = caustics_tried_ = fog_ready_ = volumes_ready_ = false;
     // 0. 頂点バッファと、質感ごとの描く範囲 (M1-2。影と色の両方で使う)
     std::vector<MeshBuffer*> buffers(items.size(), nullptr);
     std::vector<ItemPlan> plans(items.size());
@@ -3398,13 +3516,15 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
 
     // 霧 (M2-54)。使えない・まだ使えないときは、霧なしで描く
     const bool fog = draws_fog(params) && ensure_fog(params, report);
+    // 煙・雲 (M2-55) も同じ
+    const bool volumes = draws_volumes(params) && ensure_volumes(params, report);
 
-    // 1. ライトの影のスライス (S4-6)。影を受ける物か霧があり、影を落とすライトがあるときだけ
+    // 1. ライトの影のスライス (S4-6)。影を受ける物か霧・煙・雲があり、影を落とすライトがあるときだけ
     const int slice_count = std::min(static_cast<int>(params.shadow_slices.size()), kMaxShadowSlices);
-    const bool shadows = slice_count > 0 && (fog || std::any_of(items.begin(), items.end(), [](const DrawItem& it) {
+    const bool shadows = slice_count > 0 && (fog || volumes || std::any_of(items.begin(), items.end(), [](const DrawItem& it) {
         return it.receive_shadows || it.shadow_only;
     }));
-    if (shadows && (!rays || fog)) {  // レイトレーシングは影も光線で調べる (霧の中の影は同じ絵を使う)
+    if (shadows && (!rays || fog || volumes)) {  // レイトレーシングは影も光線で調べる (霧・煙・雲の中の影は同じ絵を使う)
         const int res = std::clamp(params.shadow_resolution, 256, 4096);
         if (!ensure_shadow_maps(res, slice_count, report)) return false;
         draw_shadow_maps(ctx, items, buffers, plans, params, report);
@@ -3429,6 +3549,7 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         }
     }
     if (fog) build_fog(ctx, params, shadows, report);
+    if (volumes) build_volumes(ctx, params, shadows, report);
 
     // 2. メッシュを描いて HDR の絵 (resolved_) を作る。被写界深度の高品質なら、レンズの位置をずらした何十枚もの平均。
     // レイトレーシングも、光線の向きを変えた何十枚もの平均
@@ -4083,6 +4204,22 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
         reflecting_ = false;
         ctx->RSSetState(rs_default);
     };
+    // 煙・雲 (M2-55)。透ける物の間に、奥から順に重ねる。すき間の陰りは、煙・雲を暗くしないように、最初の 1 つの前に済ませる
+    // (それより手前の透ける物には掛からない)。レイトレーシングは、光を集めた後に重ねる (draw_view)
+    ao_done_ = false;
+    const std::vector<std::size_t> airs = volumes_ready_ && !ray_ ? volume_order(params) : std::vector<std::size_t>{};
+    std::size_t next_air = 0;
+    const auto draw_airs = [&](std::size_t item_index) {
+        const std::size_t first = next_air;
+        for (; next_air < airs.size() && params.volumes[airs[next_air]].before <= item_index; ++next_air) {
+            if (!ao_done_) run_ao(ctx, params, msaa_ > 1 ? color_ms_rtv_.Get() : resolved_rtv_.Get(), report);
+            ao_done_ = true;
+            draw_volume(ctx, params, airs[next_air], false);
+        }
+        if (next_air == first) return;
+        copies.drawn({{-1.0f, -1.0f}, {1.0f, 1.0f}});
+        back_to_scene();
+    };
     if (reflections) {
         for (std::size_t i = 0; i < items.size(); ++i) draw_item(i, Part::Solid);
         const auto shiny_solid = [&](const std::size_t i) {
@@ -4094,12 +4231,19 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
             reflect(Part::Solid, 0);
             redraw();
         }
-        for (std::size_t i = 0; i < items.size(); ++i) draw_item(i, Part::Rest);
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            draw_airs(i);
+            draw_item(i, Part::Rest);
+        }
         ID3D11ShaderResourceView* none[kReflectSrvs] = {};
         ctx->PSSetShaderResources(kReflectSrvFirst, kReflectSrvs, none);
     } else {
-        for (std::size_t i = 0; i < items.size(); ++i) draw_item(i, Part::All);
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            draw_airs(i);
+            draw_item(i, Part::All);
+        }
     }
+    draw_airs(std::numeric_limits<std::size_t>::max());
     instances_ = copies_ = 1;
     if (backdrop_left) lay_backdrop();
 
@@ -4151,9 +4295,17 @@ void Renderer::draw_view(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& 
             if (params.fog.backdrop) draw_fog_backdrop(ctx);
             unbind_fog(ctx);
         }
+        if (volumes_ready_) {  // 最初に見える面の手前の煙・雲 (M2-55)
+            for (const std::size_t i : volume_order(params)) draw_volume(ctx, params, i, false);
+            ID3D11RenderTargetView* rtv = resolved_rtv_.Get();
+            ctx->OMSetRenderTargets(1, &rtv, nullptr);
+        }
         if (BackgroundConstants backdrop; background_constants(params, backdrop)) draw_background(ctx, backdrop);
         ID3D11RenderTargetView* none = nullptr;
         ctx->OMSetRenderTargets(1, &none, nullptr);
+        if (volumes_ready_ && dof_enabled(dof)) {
+            for (std::size_t i = 0; i < params.volumes.size(); ++i) draw_volume(ctx, params, i, true);
+        }
         run_dof(ctx, params, dof, view, report);  // すき間の陰り (run_ao) は、光線が本当に調べているので掛けない
         return;
     }
@@ -4161,7 +4313,10 @@ void Renderer::draw_view(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& 
     if (msaa_ > 1) ctx->ResolveSubresource(resolved_.Get(), 0, color_ms_.Get(), 0, kColorFormat);
     ID3D11RenderTargetView* no_rtv = nullptr;
     ctx->OMSetRenderTargets(1, &no_rtv, nullptr);
-    run_ao(ctx, params, report);               // すき間の陰り (色を暗くする)
+    if (!ao_done_) run_ao(ctx, params, resolved_rtv_.Get(), report);  // すき間の陰り (色を暗くする)
+    if (volumes_ready_ && dof_enabled(dof)) {  // 煙・雲のある所は、煙・雲の奥行きでぼかす
+        for (std::size_t i = 0; i < params.volumes.size(); ++i) draw_volume(ctx, params, i, true);
+    }
     run_dof(ctx, params, dof, view, report);  // 被写界深度 (陰りの後)
 }
 
@@ -5217,30 +5372,13 @@ void Renderer::build_fog(ID3D11DeviceContext* ctx, const FrameParams& params, bo
     c.pixel[0] = 1.0f / static_cast<float>(width_);
     c.pixel[1] = 1.0f / static_cast<float>(height_);
     for (std::size_t i = 0; i < std::min<std::size_t>(params.lights.size(), kMaxSceneLights); ++i) c.gain[i] = params.lights[i].fog;
-    const auto scene = std::make_unique<SceneConstants>();
-    put(scene->eye, params.eye);
-    scene->exposure = params.exposure;
-    put_lights(*scene, params, shadows);
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(ctx->Map(fog_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return;
     std::memcpy(mapped.pData, &c, sizeof(c));
     ctx->Unmap(fog_cb_.Get(), 0);
-    if (FAILED(ctx->Map(scene_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return;
-    std::memcpy(mapped.pData, scene.get(), sizeof(SceneConstants));
-    ctx->Unmap(scene_cb_.Get(), 0);
-
-    ID3D11RenderTargetView* no_rtv = nullptr;
-    ctx->OMSetRenderTargets(1, &no_rtv, nullptr);
-    ID3D11Buffer* cbs[2] = {scene_cb_.Get(), shadows_cb_.Get()};
-    ctx->CSSetConstantBuffers(0, 2, cbs);
+    if (!bind_air_lights(ctx, params, shadows)) return;
     ID3D11Buffer* cb = fog_cb_.Get();
     ctx->CSSetConstantBuffers(kFogCb, 1, &cb);
-    ID3D11SamplerState* samplers[2] = {linear_clamp_.Get(), shadow_cmp_.Get()};
-    ctx->CSSetSamplers(0, 2, samplers);
-    ID3D11ShaderResourceView* shadow = shadows ? shadow_srv_.Get() : nullptr;
-    ctx->CSSetShaderResources(1, 1, &shadow);
-    ID3D11ShaderResourceView* profiles = params.light_profiles.empty() ? nullptr : profile_srv_.Get();
-    ctx->CSSetShaderResources(kProfileSrv, 1, &profiles);
     ID3D11ShaderResourceView* none = nullptr;
     const auto run = [&](ID3D11ComputeShader* cs, std::size_t to, UINT group, UINT depth) {
         ID3D11ShaderResourceView* from = to == 0 ? nullptr : fog_srv_[0].Get();
@@ -5255,11 +5393,41 @@ void Renderer::build_fog(ID3D11DeviceContext* ctx, const FrameParams& params, bo
     };
     run(fog_cs_.Get(), 0, 4, (c.cells[2] + 3) / 4);
     run(fog_sum_cs_.Get(), 1, 8, 1);
+    unbind_air_lights(ctx);
+    fog_ready_ = true;
+    report.fog_cells = fog_grid_.width * fog_grid_.height * fog_grid_.slices;
+}
+
+bool Renderer::bind_air_lights(ID3D11DeviceContext* ctx, const FrameParams& params, bool shadows) {
+    const auto scene = std::make_unique<SceneConstants>();
+    scene->eye[0] = params.eye.x;
+    scene->eye[1] = params.eye.y;
+    scene->eye[2] = params.eye.z;
+    scene->exposure = params.exposure;
+    put_lights(*scene, params, shadows);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(ctx->Map(scene_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
+    std::memcpy(mapped.pData, scene.get(), sizeof(SceneConstants));
+    ctx->Unmap(scene_cb_.Get(), 0);
+
+    ID3D11RenderTargetView* no_rtv = nullptr;
+    ctx->OMSetRenderTargets(1, &no_rtv, nullptr);
+    ID3D11Buffer* cbs[2] = {scene_cb_.Get(), shadows_cb_.Get()};
+    ctx->CSSetConstantBuffers(0, 2, cbs);
+    ID3D11SamplerState* samplers[2] = {linear_clamp_.Get(), shadow_cmp_.Get()};
+    ctx->CSSetSamplers(0, 2, samplers);
+    ID3D11ShaderResourceView* shadow = shadows ? shadow_srv_.Get() : nullptr;
+    ctx->CSSetShaderResources(1, 1, &shadow);
+    ID3D11ShaderResourceView* profiles = params.light_profiles.empty() ? nullptr : profile_srv_.Get();
+    ctx->CSSetShaderResources(kProfileSrv, 1, &profiles);
+    return true;
+}
+
+void Renderer::unbind_air_lights(ID3D11DeviceContext* ctx) {
+    ID3D11ShaderResourceView* none = nullptr;
     ctx->CSSetShaderResources(1, 1, &none);
     ctx->CSSetShaderResources(kProfileSrv, 1, &none);
     ctx->CSSetShader(nullptr, nullptr, 0);
-    fog_ready_ = true;
-    report.fog_cells = fog_grid_.width * fog_grid_.height * fog_grid_.slices;
 }
 
 void Renderer::bind_fog(ID3D11DeviceContext* ctx, bool compute) const {
@@ -5292,6 +5460,270 @@ void Renderer::draw_fog_backdrop(ID3D11DeviceContext* ctx) {
     ctx->PSSetShader(fog_back_ps_.Get(), nullptr, 0);
     ctx->Draw(3, 0);
     ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+}
+
+// ---- 煙・雲 (M2-55。docs/m2-volume.md) ----
+
+bool Renderer::draws_volumes(const FrameParams& params) { return !params.volumes.empty() && params.view_mode == 0; }
+
+bool Renderer::ensure_volumes(const FrameParams& params, RenderReport& report) {
+    HRESULT hr = S_OK;
+    if (!volume_cs_) {
+        if (device_->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) {
+            report.volume_error = L"Direct3D 11 に対応した GPU が要ります";
+            return false;
+        }
+        if (!params.wait_crystal && !volume_shaders_ready()) {
+            report.volume_pending = true;
+            return false;
+        }
+        const std::shared_ptr<const VolumeBlobs> b = volume_blobs_future().get();
+        if (!b->error.empty()) {
+            report.volume_error = b->error;
+            return false;
+        }
+        D3D11_BUFFER_DESC cb{};
+        cb.Usage = D3D11_USAGE_DYNAMIC;
+        cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        cb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        cb.ByteWidth = sizeof(VolumeConstants);
+        hr = device_->CreateBuffer(&cb, nullptr, volume_cb_.ReleaseAndGetAddressOf());
+        const auto code = [](const ComPtr<ID3DBlob>& blob) { return std::pair{blob->GetBufferPointer(), blob->GetBufferSize()}; };
+        const auto [vs, vs_size] = code(b->vs);
+        if (SUCCEEDED(hr)) hr = device_->CreateVertexShader(vs, vs_size, nullptr, volume_vs_.ReleaseAndGetAddressOf());
+        const auto [ps, ps_size] = code(b->ps);
+        if (SUCCEEDED(hr)) hr = device_->CreatePixelShader(ps, ps_size, nullptr, volume_ps_.ReleaseAndGetAddressOf());
+        const auto [depth, depth_size] = code(b->depth_ps);
+        if (SUCCEEDED(hr)) hr = device_->CreatePixelShader(depth, depth_size, nullptr, volume_depth_ps_.ReleaseAndGetAddressOf());
+        const auto [light, light_size] = code(b->light_cs);
+        if (SUCCEEDED(hr)) hr = device_->CreateComputeShader(light, light_size, nullptr, volume_light_cs_.ReleaseAndGetAddressOf());
+        D3D11_TEXTURE3D_DESC td{};
+        td.Width = td.Height = td.Depth = static_cast<UINT>(kVolumeNoiseTexels);
+        td.MipLevels = 1;
+        td.Format = DXGI_FORMAT_R16G16_SNORM;
+        td.Usage = D3D11_USAGE_IMMUTABLE;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA data{};
+        data.pSysMem = b->pattern.data();
+        data.SysMemPitch = td.Width * 4;
+        data.SysMemSlicePitch = data.SysMemPitch * td.Height;
+        ComPtr<ID3D11Texture3D> tex;
+        if (SUCCEEDED(hr)) hr = device_->CreateTexture3D(&td, &data, &tex);
+        if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(tex.Get(), nullptr, volume_pattern_srv_.ReleaseAndGetAddressOf());
+        const auto [cs, cs_size] = code(b->cs);
+        if (SUCCEEDED(hr)) hr = device_->CreateComputeShader(cs, cs_size, nullptr, &volume_cs_);
+    }
+    volume_cells_.resize(params.volumes.size());
+    for (std::size_t i = 0; i < params.volumes.size() && SUCCEEDED(hr); ++i) {
+        VolumeCells& v = volume_cells_[i];
+        const VolumeGrid grid = volume_grid(params.volume_quality, params.volumes[i].params);
+        const auto make = [&](const std::array<int, 3>& size, DXGI_FORMAT format, ComPtr<ID3D11ShaderResourceView>& srv, ComPtr<ID3D11UnorderedAccessView>& uav) {
+            srv.Reset();
+            uav.Reset();
+            D3D11_TEXTURE3D_DESC td{};
+            td.Width = static_cast<UINT>(size[0]);
+            td.Height = static_cast<UINT>(size[1]);
+            td.Depth = static_cast<UINT>(size[2]);
+            td.MipLevels = 1;
+            td.Format = format;
+            td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+            ComPtr<ID3D11Texture3D> tex;
+            hr = device_->CreateTexture3D(&td, nullptr, &tex);
+            if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(tex.Get(), nullptr, &srv);
+            if (SUCCEEDED(hr)) hr = device_->CreateUnorderedAccessView(tex.Get(), nullptr, &uav);
+            report.resources_recreated = true;
+        };
+        if (!v.value_uav || v.grid.cells != grid.cells) {
+            v.ready = false;
+            make(grid.cells, DXGI_FORMAT_R16_FLOAT, v.value, v.value_uav);
+        }
+        if (SUCCEEDED(hr) && (!v.lit_uav || v.grid.lit != grid.lit)) make(grid.lit, kColorFormat, v.lit, v.lit_uav);
+        if (v.grid.split != grid.split) v.ready = false;
+        v.grid = grid;
+    }
+    if (FAILED(hr)) {
+        report.volume_error = hr_text(L"煙・雲の準備に失敗", hr);
+        release_volumes();
+        return false;
+    }
+    return true;
+}
+
+void Renderer::release_volumes() {
+    volume_cells_.clear();
+    volumes_ready_ = false;
+}
+
+bool Renderer::put_volume(ID3D11DeviceContext* ctx, const FrameParams& params, std::size_t index) {
+    const SceneVolume& v = params.volumes[index];
+    const VolumeParams& p = v.params;
+    const VolumeGrid& grid = volume_cells_[index].grid;
+    ViewRays rays;
+    if (!view_rays(params.view_proj, 0.0f, EnvAdjust{}, rays)) return false;
+    Bounds bounds{{1e30f, 1e30f, 1e30f}, {-1e30f, -1e30f, -1e30f}};
+    float nearest = std::numeric_limits<float>::infinity(), farthest = 0.0f;
+    for (int i = 0; i < 8; ++i) {
+        const Vec4 w = v.world * Vec4{(i & 1) ? p.half.x : -p.half.x, (i & 2) ? p.half.y : -p.half.y, (i & 4) ? p.half.z : -p.half.z, 1.0f};
+        bounds.min = {std::min(bounds.min.x, w.x), std::min(bounds.min.y, w.y), std::min(bounds.min.z, w.z)};
+        bounds.max = {std::max(bounds.max.x, w.x), std::max(bounds.max.y, w.y), std::max(bounds.max.z, w.z)};
+        const float depth = (params.view_proj * w).w;
+        nearest = std::min(nearest, depth);
+        farthest = std::max(farthest, depth);
+    }
+    if (!(farthest > 0.0f)) return false;  // 視点の後ろ
+    const ScreenRect r = item_rect(params, bounds, 0.0f);
+    VolumeConstants c{};
+    c.rect[0] = std::max(r.lo.x, -1.0f);
+    c.rect[1] = std::max(r.lo.y, -1.0f);
+    c.rect[2] = std::min(r.hi.x, 1.0f);
+    c.rect[3] = std::min(r.hi.y, 1.0f);
+    if (!(c.rect[0] < c.rect[2]) || !(c.rect[1] < c.rect[3])) return false;  // 画面の外
+    Vec3 eye = params.eye, center = rays.center;
+    if (lens_) {
+        // レンズの位置をずらした絵 (scene.hlsl の vsmain と同じずれ)。ずれ × 奥行き が奥行きの 1 次式なので、視点と画素の向きをずらせばよい
+        const DofLensSlab s = dof_lens_chord(lens_->slabs, std::max(nearest, params.proj_near), farthest);
+        eye = eye - (rays.right * lens_->at.x - rays.down * lens_->at.y) * s.slope;
+        center = center - rays.right * (s.offset * lens_->at.x + lens_->jitter.x) + rays.down * (s.offset * lens_->at.y + lens_->jitter.y);
+    }
+    const auto put = [](float (&out)[3], Vec3 value) {
+        out[0] = value.x;
+        out[1] = value.y;
+        out[2] = value.z;
+    };
+    copy_matrix(c.to_local, v.local);
+    copy_matrix(c.to_world, v.world);
+    put(c.eye, eye);
+    c.density = p.density;
+    put(c.center, center);
+    c.edge = std::clamp(p.edge, 1e-3f, 1.0f);
+    put(c.right, rays.right);
+    c.noise = p.noise;
+    put(c.down, rays.down);
+    c.noise_scale = 1.0f / std::max(p.noise_size, 1e-3f);
+    put(c.half, p.half);
+    c.puff = p.puff;
+    put(c.offset, p.noise_offset);
+    c.cos = std::cos(p.noise_phase);
+    c.sin = std::sin(p.noise_phase);
+    put(c.color, v.color);
+    put(c.ambient, v.ambient);
+    c.light = v.light;
+    put(c.glow, v.glow);
+    c.side = v.anisotropy;
+    for (std::size_t i = 0; i < 3; ++i) {
+        c.cells[i] = static_cast<std::uint32_t>(grid.cells[i]);
+        c.lit_cells[i] = static_cast<std::uint32_t>(grid.lit[i]);
+    }
+    c.shadow = v.shadow;
+    c.shape = static_cast<std::uint32_t>(p.shape);
+    c.octaves = p.noise > 0.0f ? static_cast<std::uint32_t>(std::clamp(p.detail, 1, kVolumeMaxDetail)) : 0u;
+    c.split = std::min(static_cast<std::uint32_t>(grid.split), c.octaves);
+    c.steps = static_cast<std::uint32_t>(grid.steps);
+    c.shadow_steps = static_cast<std::uint32_t>(grid.shadow_steps);
+    // 深度 = z の行 ÷ w の行。向きの成分は平行なので、比 a と、残りの定数 b で表せる
+    const auto& m = params.view_proj.m;
+    const Vec3 z{m[2][0], m[2][1], m[2][2]}, w{m[3][0], m[3][1], m[3][2]};
+    c.depth_a = dot(z, w) / std::max(dot(w, w), 1e-20f);
+    c.depth_b = m[2][3] - c.depth_a * m[3][3];
+    c.samples = ray_ ? 0u : static_cast<std::uint32_t>(msaa_);
+    c.exposure = params.exposure;
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(ctx->Map(volume_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
+    std::memcpy(mapped.pData, &c, sizeof(c));
+    ctx->Unmap(volume_cb_.Get(), 0);
+    return true;
+}
+
+void Renderer::build_volumes(ID3D11DeviceContext* ctx, const FrameParams& params, bool shadows, RenderReport& report) {
+    if (!bind_air_lights(ctx, params, shadows)) return;
+    ID3D11Buffer* cb = volume_cb_.Get();
+    ctx->CSSetConstantBuffers(kVolumeCb, 1, &cb);
+    ID3D11SamplerState* samplers[2] = {linear_wrap_.Get(), linear_clamp_.Get()};
+    ctx->CSSetSamplers(kVolumeSampler, 2, samplers);
+    for (std::size_t i = 0; i < params.volumes.size(); ++i) {
+        if (!put_volume(ctx, params, i)) continue;  // 写らない
+        VolumeCells& v = volume_cells_[i];
+        const auto run = [&](ID3D11ComputeShader* cs, UINT slot, ID3D11UnorderedAccessView* uav, const std::array<int, 3>& size) {
+            ctx->CSSetUnorderedAccessViews(slot, 1, &uav, nullptr);
+            ctx->CSSetShader(cs, nullptr, 0);
+            const auto groups = [&](std::size_t axis) { return static_cast<UINT>(size[axis] + 3) / 4; };
+            ctx->Dispatch(groups(0), groups(1), groups(2));
+            uav = nullptr;
+            ctx->CSSetUnorderedAccessViews(slot, 1, &uav, nullptr);
+        };
+        ID3D11ShaderResourceView* srvs[3] = {nullptr, nullptr, volume_pattern_srv_.Get()};
+        ctx->CSSetShaderResources(kVolumeSrvFirst, 3, srvs);
+        if (!v.ready || !same_volume_value(v.built, params.volumes[i].params)) {
+            run(volume_cs_.Get(), kVolumeUav, v.value_uav.Get(), v.grid.cells);
+            v.built = params.volumes[i].params;
+            v.ready = true;
+            ++report.volumes_built;
+        }
+        srvs[0] = v.value.Get();
+        ctx->CSSetShaderResources(kVolumeSrvFirst, 3, srvs);
+        run(volume_light_cs_.Get(), kVolumeUav + 1, v.lit_uav.Get(), v.grid.lit);
+    }
+    ID3D11ShaderResourceView* none[3] = {};
+    ctx->CSSetShaderResources(kVolumeSrvFirst, 3, none);
+    unbind_air_lights(ctx);
+    volumes_ready_ = true;
+    report.volumes = static_cast<int>(params.volumes.size());
+}
+
+std::vector<std::size_t> Renderer::volume_order(const FrameParams& params) const {
+    std::vector<std::size_t> order(params.volumes.size());
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    const auto depth = [&](std::size_t i) { return (params.view_proj * (params.volumes[i].world * Vec4{0.0f, 0.0f, 0.0f, 1.0f})).w; };
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+        const std::size_t x = params.volumes[a].before, y = params.volumes[b].before;
+        return x != y ? x < y : depth(a) > depth(b);
+    });
+    return order;
+}
+
+void Renderer::draw_volume(ID3D11DeviceContext* ctx, const FrameParams& params, std::size_t index, bool depth) {
+    if (!put_volume(ctx, params, index)) return;
+    begin_glow_passes(ctx);
+    ctx->RSSetState(rs_nocull_.Get());
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    const D3D11_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(width_), static_cast<float>(height_), 0.0f, 1.0f};
+    ctx->RSSetViewports(1, &vp);
+    if (depth) {
+        ctx->OMSetRenderTargets(0, nullptr, dsv_.Get());
+        ctx->OMSetDepthStencilState(ds_test_.Get(), 0);
+    } else {
+        // 深度はシェーダが読んで、後ろの物の手前までを足す
+        ID3D11RenderTargetView* rtv = msaa_ > 1 ? color_ms_rtv_.Get() : resolved_rtv_.Get();
+        ctx->OMSetRenderTargets(1, &rtv, nullptr);
+        ctx->OMSetBlendState(blend_premultiplied_.Get(), nullptr, 0xffffffff);
+    }
+    const VolumeCells& v = volume_cells_[index];
+    ID3D11Buffer* cb = volume_cb_.Get();
+    ctx->VSSetConstantBuffers(kVolumeCb, 1, &cb);
+    ctx->PSSetConstantBuffers(kVolumeCb, 1, &cb);
+    ID3D11SamplerState* samplers[2] = {linear_wrap_.Get(), linear_clamp_.Get()};
+    ctx->PSSetSamplers(kVolumeSampler, 2, samplers);
+    ID3D11ShaderResourceView* srvs[kVolumeSrvs] = {v.value.Get(), v.lit.Get(), volume_pattern_srv_.Get()};
+    if (!depth) {
+        if (ray_) {
+            srvs[5] = ray_targets_[0].srv.Get();
+            srvs[6] = ray_targets_[1].srv.Get();
+        } else {
+            srvs[msaa_ > 1 ? 4 : 3] = depth_srv_.Get();
+        }
+    }
+    ctx->PSSetShaderResources(kVolumeSrvFirst, kVolumeSrvs, srvs);
+    bind_fog(ctx);
+    ctx->VSSetShader(volume_vs_.Get(), nullptr, 0);
+    ctx->PSSetShader(depth ? volume_depth_ps_.Get() : volume_ps_.Get(), nullptr, 0);
+    ctx->Draw(4, 0);
+    unbind_fog(ctx);
+    ID3D11ShaderResourceView* none[kVolumeSrvs] = {};
+    ctx->PSSetShaderResources(kVolumeSrvFirst, kVolumeSrvs, none);
+    ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+    ctx->OMSetDepthStencilState(ds_off_.Get(), 0);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    if (depth) ctx->OMSetRenderTargets(0, nullptr, nullptr);
 }
 
 // ---- クリスタルを通ったライトの光 (M2-37。集光模様と色の付いた影。docs/m2-crystal.md) ----
@@ -5695,6 +6127,11 @@ bool Renderer::render(ID3D11Texture2D* target, const std::vector<DrawItem>& item
         fog_idle_ = 0;
     } else if (fog_uav_[0] && ++fog_idle_ > kRayKeepRenders) {
         release_fog();
+    }
+    if (draws_volumes(params)) {
+        volume_idle_ = 0;
+    } else if (!volume_cells_.empty() && ++volume_idle_ > kRayKeepRenders) {
+        release_volumes();
     }
     if (ray_traced(params) && !ensure_ray_shaders(report.ray_error)) {  // 使えなければ今までの描き方で描く
         FrameParams plain = params;

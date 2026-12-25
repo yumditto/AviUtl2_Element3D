@@ -103,6 +103,25 @@ PropertyRef object_property(Object& o, std::string_view name) {
         if (name == "bevel.depth") return scalar_ref(o.bevel.depth, true);
         return {};
     }
+    if (o.type == ObjectType::Volume) {  // 煙・雲 (M2-55)
+        VolumeProps& c = o.volume;
+        if (name == "volume.size") return vec3_ref(c.size);
+        if (name == "volume.color") return vec3_ref(c.color);
+        if (name == "volume.glow_color") return vec3_ref(c.glow_color);
+        if (name == "volume.noise_speed") return vec3_ref(c.noise_speed);
+        if (name == "volume.density") return scalar_ref(c.density);
+        if (name == "volume.edge") return scalar_ref(c.edge);
+        if (name == "volume.noise") return scalar_ref(c.noise);
+        if (name == "volume.noise_size") return scalar_ref(c.noise_size);
+        if (name == "volume.puff") return scalar_ref(c.puff);
+        if (name == "volume.noise_change") return scalar_ref(c.noise_change);
+        if (name == "volume.light") return scalar_ref(c.light);
+        if (name == "volume.anisotropy") return scalar_ref(c.anisotropy);
+        if (name == "volume.ambient") return scalar_ref(c.ambient);
+        if (name == "volume.shadow") return scalar_ref(c.shadow);
+        if (name == "volume.glow") return scalar_ref(c.glow);
+        return {};
+    }
     if (o.type == ObjectType::Light) {
         LightProps& l = o.light;
         if (name == "light.color") return vec3_ref(l.color);
@@ -485,6 +504,11 @@ std::vector<std::string> list_properties(const Scene& scene) {
             add(o.id, {"sweep.start", "sweep.end", "sweep.twist", "sweep.scale", "sweep.radius", "sweep.depth", "sweep.turns",
                        "sweep.coil_start", "sweep.coil_start_range", "sweep.coil_end", "sweep.coil_end_range"});
         }
+        if (o.type == ObjectType::Volume) {
+            add(o.id, {"volume.size", "volume.color", "volume.density", "volume.edge", "volume.noise", "volume.noise_size",
+                       "volume.puff", "volume.noise_speed", "volume.noise_change", "volume.light", "volume.anisotropy",
+                       "volume.ambient", "volume.shadow", "volume.glow_color", "volume.glow"});
+        }
         if (o.type == ObjectType::Light) {
             add(o.id, {"light.color", "light.intensity", "light.cone", "light.feather", "light.width", "light.height",
                        "light.radius", "light.falloff_distance", "light.shadow_darkness", "light.shadow_diffusion",
@@ -753,11 +777,10 @@ bool integrate_track(const Track& track, double time, std::vector<double>& out) 
 //---------------------------------------------------------------------
 namespace {
 
-// 霧の模様が、流れる速さ・変わる速さで time までに進んだ量。速さにキーがあれば、速さを足していく
+// 霧・煙の模様が、流れる速さ・変わる速さで time までに進んだ量。速さにキーがあれば、速さを足していく
 // (今の速さ × 時間にすると、速さを変えたときに模様が飛ぶ)。コントロールの値はその瞬間しか分からないので、今の速さ × 時間
-void move_fog(Fog& fog, const Scene& base, double time) {
-    if (!fog.enabled || !(fog.noise > 0.0f) || !std::isfinite(time)) return;
-    const auto moved = [&](std::string_view target, std::initializer_list<float> now, std::initializer_list<float*> to) {
+void move_pattern(const Scene& base, double time, const std::string& prefix, Vec3 speed, float change, Vec3& moved_out, float& turned_out) {
+    const auto moved = [&](const std::string& target, std::initializer_list<float> now, std::initializer_list<float*> to) {
         std::vector<double> sum;
         const auto bound = [&](const Control& c) {
             return std::any_of(c.bindings.begin(), c.bindings.end(), [&](const ControlBinding& b) { return b.target == target; });
@@ -774,8 +797,18 @@ void move_fog(Fog& fog, const Scene& base, double time) {
             ++i;
         }
     };
-    moved("fog.noise_speed", {fog.noise_speed.x, fog.noise_speed.y, fog.noise_speed.z}, {&fog.noise_moved.x, &fog.noise_moved.y, &fog.noise_moved.z});
-    moved("fog.noise_change", {fog.noise_change}, {&fog.noise_turned});
+    moved(prefix + "noise_speed", {speed.x, speed.y, speed.z}, {&moved_out.x, &moved_out.y, &moved_out.z});
+    moved(prefix + "noise_change", {change}, {&turned_out});
+}
+
+void move_patterns(Scene& scene, const Scene& base, double time) {
+    if (!std::isfinite(time)) return;
+    if (Fog& f = scene.fog; f.enabled && f.noise > 0.0f) move_pattern(base, time, "fog.", f.noise_speed, f.noise_change, f.noise_moved, f.noise_turned);
+    for (Object& o : scene.objects) {
+        if (VolumeProps& c = o.volume; o.type == ObjectType::Volume && c.noise > 0.0f) {
+            move_pattern(base, time, o.id + ".volume.", c.noise_speed, c.noise_change, c.noise_moved, c.noise_turned);
+        }
+    }
 }
 
 void write_component(PropertyRef& ref, int index, float value, EvaluateReport& report) {
@@ -822,7 +855,7 @@ Scene evaluate_into(Scene scene, const Scene& base, double time, std::span<const
         }
     }
     for (Object& o : scene.objects) o.in_range = object_in_range(o, time);  // 出す範囲 (M2-5)
-    move_fog(scene.fog, base, time);  // 霧の模様 (M2-54)
+    move_patterns(scene, base, time);  // 霧・煙の模様 (M2-54・M2-55)
     aim_lights(scene);  // 注視点を向けるライトは、動いた位置・注視点から向きを決める (M2-3)
     if (report_out) *report_out = report;
     return scene;

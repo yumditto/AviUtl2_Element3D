@@ -30,6 +30,7 @@
 #include "text3d/copies.hpp"
 #include "text3d/environment.hpp"
 #include "text3d/fog.hpp"
+#include "text3d/volume.hpp"
 #include "text3d/mesh.hpp"
 #include "text3d/pbr.hpp"
 #include "text3d/refraction.hpp"
@@ -118,6 +119,9 @@ bool reflection_shaders_ready();
 // 霧 (M2-54) のシェーダも同じ
 void warm_up_fog_shaders();
 bool fog_shaders_ready();
+// 煙・雲 (M2-55) のシェーダも同じ
+void warm_up_volume_shaders();
+bool volume_shaders_ready();
 
 // 半透明の文字 1 つ分の頂点の範囲。描くときに奥から順に並べ、文字ごとに「深度だけ → 色」の 2 回描く
 struct TranslucentRange {
@@ -243,6 +247,19 @@ struct SceneCaustics {
     float strength = 1.0f;  // 光の強さ (ライトの「集光模様」)
 };
 
+// 煙・雲 1 つ (M2-55。core/include/text3d/volume.hpp・docs/m2-volume.md)
+struct SceneVolume {
+    VolumeParams params;
+    Mat4 world, local;             // 物の座標 (範囲の真ん中が原点) → ワールドと、その逆
+    Vec3 color{1.0f, 1.0f, 1.0f};  // 散らす光に掛ける色 (リニア)
+    float light = 1.0f;            // ライトの光を散らす強さ
+    float anisotropy = 0.0f;       // 散らす向きの偏り (FogParams と同じ)
+    float shadow = 1.0f;           // 自分の影の濃さ
+    Vec3 ambient;                  // 周りから来る光 (リニア。color を掛ける)
+    Vec3 glow;                     // 光る色 (リニア)
+    std::size_t before = 0;        // render() の items のこの番号の物の前に描く (物の数以上なら最後)。不透明な物はそれより前に並んでいること
+};
+
 // 配光の表 (core の scene3d::LightProfile)。全部同じ大きさにする。id が同じなら送り直さない。texels は描き終わるまで持つこと
 struct LightProfileImage {
     std::uint64_t id = 0;
@@ -341,6 +358,10 @@ struct FrameParams {
         FogQuality quality = FogQuality::Standard;
         bool backdrop = true;  // 何も無い所にも敷く。false なら描いた物に掛かる分だけ
     } fog;
+    // 煙・雲 (M2-55)。質感 (view_mode 0) のときだけ。同じ物は、並びの同じ番号で渡し続けると格子を使い回せる。
+    // シェーダを待つかは wait_crystal と同じ (RenderReport::volume_pending)
+    std::vector<SceneVolume> volumes;
+    FogQuality volume_quality = FogQuality::Standard;
     // 側面の溝 (core/include/text3d/side_groove.hpp)。[縁の番号 (0 = 文字, 1〜4 = 縁取り。5 本目からは 4 と同じ)]。
     // count 0 ならなし。底まで切った溝 (cut) の底は groove_inlays の質感。side_z は TextMesh::side_z (縁ごとの側面の奥行きの範囲)
     std::array<SideGrooveParams, kEffectBorderLayers + 1> side_grooves{};
@@ -403,6 +424,11 @@ struct RenderReport {
     int fog_cells = 0;                // 格子の点の数 (使わなければ 0)
     bool fog_pending = false;         // シェーダを作っている途中 (wait_crystal が false のとき)
     std::wstring fog_error;           // 使えずに、霧なしで描いた理由
+    // 煙・雲 (M2-55)
+    int volumes = 0;                  // 描いた数
+    int volumes_built = 0;            // そのうち、濃さの格子を作り直した数 (形・ムラが同じなら前のまま)
+    bool volume_pending = false;      // シェーダを作っている途中
+    std::wstring volume_error;        // 使えずに、煙・雲なしで描いた理由
     // 質感の画像 (M1-5)
     int textures = 0;                 // 使った画像の数 (スロットの数)
     TextureStats texture_stats;       // 今回読んだ・送った数と時間
@@ -605,7 +631,7 @@ private:
     ID3D11ShaderResourceView* run_bloom(ID3D11DeviceContext* ctx, const FrameParams& params, RenderReport& report);
     ID3D11ShaderResourceView* run_glint(ID3D11DeviceContext* ctx, const FrameParams& params, RenderReport& report);
     bool ensure_ao(RenderReport& report);
-    void run_ao(ID3D11DeviceContext* ctx, const FrameParams& params, RenderReport& report);
+    void run_ao(ID3D11DeviceContext* ctx, const FrameParams& params, ID3D11RenderTargetView* target, RenderReport& report);
     bool ensure_dof(UINT layer_w, UINT layer_h, UINT tile_w, UINT tile_h, RenderReport& report);
     // view があれば、その区切りの形でぼかす (dof は dof_view_params の値)
     void run_dof(ID3D11DeviceContext* ctx, const FrameParams& params, const DofParams& dof, const DofLensView* view, RenderReport& report);
@@ -684,6 +710,19 @@ private:
     static void unbind_fog(ID3D11DeviceContext* ctx, bool compute = false);
     // 何も無い所の霧を、描いた絵の下に敷く (環境の背景の前に)
     void draw_fog_backdrop(ID3D11DeviceContext* ctx);
+    // 空気中の光を求める計算シェーダ (霧・煙・雲) に、ライトと影を渡す
+    bool bind_air_lights(ID3D11DeviceContext* ctx, const FrameParams& params, bool shadows);
+    static void unbind_air_lights(ID3D11DeviceContext* ctx);
+    // 煙・雲 (M2-55)
+    static bool draws_volumes(const FrameParams& params);
+    bool ensure_volumes(const FrameParams& params, RenderReport& report);
+    void release_volumes();
+    // 濃さと届く光の格子を書く (1 フレームに 1 回)。影のスライスを描いてから呼ぶ
+    void build_volumes(ID3D11DeviceContext* ctx, const FrameParams& params, bool shadows, RenderReport& report);
+    bool put_volume(ID3D11DeviceContext* ctx, const FrameParams& params, std::size_t index);  // cbuffer Volume を書く
+    // 今の絵に重ねる。depth: 色の代わりに、煙・雲が見え始める所の奥行きを深度に書く
+    void draw_volume(ID3D11DeviceContext* ctx, const FrameParams& params, std::size_t index, bool depth);
+    std::vector<std::size_t> volume_order(const FrameParams& params) const;  // 描く順 (before の順、同じなら奥から)
     void wait_for_gpu(ID3D11DeviceContext* ctx, ID3D11Query* query) const;
     // 粒が消えた画素を早く終える (M2-36。ray_stop.hlsl の cbuffer RayStop)
     struct RayStopConstants {
@@ -906,6 +945,24 @@ private:
     FogGrid fog_grid_;
     bool fog_ready_ = false;  // 今のフレームの格子がある
     int fog_idle_ = 0;        // 霧を使わずに描いた回数
+    // 煙・雲 (M2-55)。放し方は霧と同じ
+    struct VolumeCells {
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> value, lit;  // 切り詰める前の値、届く光
+        Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> value_uav, lit_uav;
+        VolumeGrid grid;
+        VolumeParams built;  // value に書いた値 (濃さは関係しない)
+        bool ready = false;
+    };
+    Microsoft::WRL::ComPtr<ID3D11ComputeShader> volume_cs_, volume_light_cs_;
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> volume_vs_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> volume_ps_, volume_depth_ps_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> volume_cb_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> volume_pattern_srv_;
+    Microsoft::WRL::ComPtr<ID3D11SamplerState> linear_wrap_;
+    std::vector<VolumeCells> volume_cells_;  // [FrameParams::volumes の番号]
+    bool volumes_ready_ = false;             // 今のフレームの格子がある
+    bool ao_done_ = false;                   // すき間の陰りを、煙・雲の前に掛け終えた
+    int volume_idle_ = 0;
     // 影のスライス (R32 の配列。スライスごとに DSV)
     std::uint64_t mesh_serial_ = 0;  // MeshBuffer::serial の最後の番号
     int shadow_res_ = 0;

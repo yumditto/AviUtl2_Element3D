@@ -4,18 +4,22 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <optional>
+#include <utility>
 
 #include "common.hpp"
 #include "env_loader.hpp"
 #include "plugin_state.hpp"
 #include "scene3d/fog.hpp"
 #include "scene3d/frame.hpp"
+#include "scene3d/hierarchy.hpp"
 #include "scene3d/light.hpp"
 #include "scene3d/light_caustics.hpp"
 #include "scene3d/relief.hpp"
 #include "scene3d/scene_copies.hpp"
 #include "scene3d/shadow.hpp"
 #include "scene3d/text_look.hpp"
+#include "scene3d/volume.hpp"
 #include "text3d/crystal_light.hpp"
 #include "text3d/reflection.hpp"
 #include "text3d/ray_sampling.hpp"
@@ -265,12 +269,16 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         p.lights.push_back(g);
     }
     p.ambient = rig.ambient;
-    // 霧と光の筋 (M2-54)。周りから来る光 = 環境の平均の色 + 環境光
-    if (scene.fog.enabled && !input.uv_checker) {
+    // 空気中の粒 (霧・煙・雲) に周りから来る光 = 環境の平均の色 + 環境光
+    const auto environment_color = [&] {
         const text3d::EnvMips& env = p.environment ? *p.environment : text3d::win::default_environment();
         const text3d::EnvAdjust adjust = text3d::sanitized(p.env_adjust);
         if (env_mean_.id != env.id || !(env_mean_.adjust == adjust)) env_mean_ = {env.id, adjust, text3d::environment_mean(env, adjust)};
-        p.fog.params = fog_params(scene.fog, env_mean_.color * (p.env_intensity * adjust.diffuse), rig.ambient);
+        return env_mean_.color * (p.env_intensity * adjust.diffuse);
+    };
+    // 霧と光の筋 (M2-54)
+    if (scene.fog.enabled && !input.uv_checker) {
+        p.fog.params = fog_params(scene.fog, environment_color(), rig.ambient);
         p.fog.quality = input.moving ? text3d::FogQuality::Light : input.quality.fog;
         p.fog.backdrop = input.geometry == nullptr;  // 3D配置 では、本体の物の手前に何も無い所の霧を敷かない
     }
@@ -376,6 +384,8 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     }
     // 不透明なものを先に、後ろが透ける質感のもの・フェード中の文字を後に奥から (透けて後ろのオブジェクトが見えるように)
     const std::vector<std::size_t> order = draw_order(objects, centers, cam, fading);
+    std::vector<std::pair<std::size_t, float>> see_through;  // 後ろが透ける物の、items の番号と奥行き (draw_order と同じ測り方)
+    const auto depth_of = [&](const text3d::Mat4& world, text3d::Vec3 c) { return (cam.view_proj * (world * text3d::Vec4{c.x, c.y, c.z, 1.0f})).w; };
     std::vector<DrawItem> items;
     items.reserve(objects.size());
     std::vector<ShadowItem> shadow_items;  // items と同じ並び (ライトの影)
@@ -462,6 +472,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         if (!deform.empty() || item.copies) shadow_items.back().flat = false;  // 曲げた平面は自分にも、写しは写しどうしで影を落とす
         item.bounds = shadow_items.back().bounds;
         item_objects.push_back(fo.object);
+        if (item.blend || fading[index]) see_through.emplace_back(items.size(), depth_of(fo.world, centers[index]));
         if (input.geometry) {
             const bool both = two_sided[index] || (item.ranges && std::any_of(item.ranges->begin(), item.ranges->end(),
                                                                               [](const text3d::MaterialRange& r) { return r.double_sided; }));
@@ -480,6 +491,31 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         }
     }
     report.objects = static_cast<int>(items.size());
+    // 煙・雲 (M2-55): 後ろが透ける物の間に、奥から順に挟む。3D配置 では出さない (本体の物との前後が決まらない)
+    if (!input.uv_checker && !input.geometry) {
+        for (const Object& o : scene.objects) {
+            if (o.type != ObjectType::Volume || !is_visible(scene, o, &scene_ids)) continue;
+            const VolumeLook look = volume_look(o.volume, environment_color(), rig.ambient);
+            const text3d::Mat4 world = world_matrix(scene, o, &scene_ids);
+            const std::optional<text3d::Mat4> local = inverse_transform(world);
+            if (!look.visible() || !local) continue;
+            text3d::win::SceneVolume v;
+            v.params = look.params;
+            v.world = world;
+            v.local = *local;
+            v.color = look.color;
+            v.light = look.light;
+            v.anisotropy = look.anisotropy;
+            v.shadow = look.shadow;
+            v.ambient = look.ambient;
+            v.glow = look.glow;
+            const float depth = depth_of(world, {});
+            const auto nearer = std::find_if(see_through.begin(), see_through.end(), [&](const auto& s) { return s.second < depth; });
+            v.before = nearer == see_through.end() ? items.size() : nearer->first;
+            p.volumes.push_back(v);
+        }
+        p.volume_quality = input.moving ? text3d::FogQuality::Light : input.quality.fog;
+    }
     // ライトの影 (S4-6): 影を落とす物の範囲に合わせてスライスを決め、物ごとにどのスライスへ描くかを決める
     ShadowPlan shadows;
     {
@@ -488,7 +524,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
             shadow_items[i].casts = f.cast;
             shadow_items[i].receives = f.receive || f.only;
         }
-        shadows = plan_shadows(rig, shadow_items, input.quality.shadow_map, p.fog.params.visible());
+        shadows = plan_shadows(rig, shadow_items, input.quality.shadow_map, p.fog.params.visible() || !p.volumes.empty());
         const ShadowPlan& plan = shadows;
         p.shadow_resolution = plan.resolution;
         for (std::size_t li = 0; li < p.lights.size() && li < plan.first.size(); ++li) {
