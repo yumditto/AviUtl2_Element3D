@@ -430,7 +430,7 @@ bool remove_object(Scene& scene, std::string_view id) {
     for (Object& o : scene.objects) {
         if (o.parent == id) o.parent.clear();
         // この形を使うくり抜き・合体の段も (M2-46)
-        std::erase_if(o.deforms, [&](const Deformer& d) { return !d.deforms() && d.object == id; });
+        std::erase_if(o.deforms, [&](const Deformer& d) { return d.combines() && d.object == id; });
     }
     // 描画カメラを消した: 残ったカメラの先頭を描画カメラにする (無ければ空)
     if (scene.active_camera == id) {
@@ -481,7 +481,7 @@ std::vector<std::string> validate(const Scene& scene) {
     // くり抜き・合体の段 (M2-46): 組み合わせる形が、直接の子にあること
     for (const Object& o : scene.objects) {
         for (const Deformer& d : o.deforms) {
-            if (d.deforms()) continue;
+            if (!d.combines()) continue;
             const Object* tool = find_object(scene, d.object);
             if (!tool || tool->parent != o.id) {
                 problems.push_back("オブジェクト「" + o.id + "」のくり抜き・合体の形「" + d.object + "」が、その中にありません");

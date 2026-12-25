@@ -28,7 +28,10 @@ struct SceneGeometryItem {
     text3d::Mat4 world;
     DrawDeform deform;  // 頂点シェーダで掛けた変形
     bool two_sided = false;  // 裏からも見える質感がある
+    std::shared_ptr<const CopyList> copies;  // 散布 (M2-49) の写し。変形した後・world の前に掛ける。null なら 1 つ
 };
+// 3D配置で、散布の写しに使える三角形の合計 (形を 1 枚ずつ CPU で本体へ渡すため)。超える分の写しは描かない。写しでない物は数えない
+inline constexpr std::size_t kHostCopyTriangles = 100000;
 
 struct SceneRenderInput {
     const Scene* scene = nullptr;  // evaluate() 済み
@@ -65,6 +68,8 @@ struct SceneRenderReport {
     int anims_built = 0;        // 文字アニメで動かした頂点を作った数 (作り置きに無かった)
     double anim_ms = 0.0;       // その時間
     int shadow_lights = 0;      // 影を落としたライトの数 (S4-6)
+    std::size_t copies = 0;           // 描いた写し (散布 M2-49) の数
+    std::size_t copies_left_out = 0;  // 3D配置の上限 (kHostCopyTriangles) で描かなかった写しの数
     double prepare_ms = 0.0;    // 描く前の CPU の準備 (物の並び・行列・影の範囲。頂点を作った時間を含む。S4-8)
 };
 

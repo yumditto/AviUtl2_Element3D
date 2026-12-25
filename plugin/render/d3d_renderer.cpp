@@ -203,8 +203,10 @@ struct ShadowPassConstants {
     float proj_center[3];
     std::uint32_t deform_in_group;  // グループの座標で変形する (M2-17)
     GpuDeformSpace deform_space;
+    std::uint32_t copy_count;  // 写しの数 (0 なら写しでなく 1 つ。M2-49)
+    std::uint32_t pad[3];
 };
-static_assert(sizeof(ShadowPassConstants) == 64 + 80 * kMaxMeshDeforms + 32 + sizeof(GpuDeformSpace));
+static_assert(sizeof(ShadowPassConstants) == 64 + 80 * kMaxMeshDeforms + 32 + sizeof(GpuDeformSpace) + 16);
 
 // texture_maps.hlsl の cbuffer Textures (b3。M1-5)
 struct GpuTexSlot {
@@ -256,6 +258,9 @@ constexpr UINT kSplatSrv = 24;          // VS の t24 (落ちた点の並び)
 static_assert(kReflectSrvFirst + kReflectSrvs == kCausticSrvFirst);
 constexpr UINT kLateSrvs = kCrystalSrvs + kReflectSrvs + kCausticSrvs;  // t19〜t27 (描く前の値を取っておく所)
 constexpr UINT kComputeSrvs = kCausticSrvFirst + kCausticSrvs;
+constexpr UINT kCopiesSrv = 28;         // VS・PS の t28 (写しの行列。copies.hlsl。M2-49)
+constexpr std::uint64_t kCopyKeepRenders = 8;  // 使わなくなった写しのバッファを捨てるまでの、render の回数
+static_assert(kCausticSrvFirst + kCausticSrvs == kCopiesSrv);
 // 1 度に GPU へ渡す束の数と、落ちた点を入れておける数 (束 1 つの枝ごとに 1 点。入りきらない弱い光は捨てる)
 constexpr UINT kPhotonBatch = 1u << 16, kPhotonGroup = 64u, kSplatRoom = kPhotonBatch * 4u;
 constexpr UINT kCrystalGroups = 2048;    // クリスタルを並べて追う組の数 (64 画素ずつ。M2-38)。GPU が一度に持てる数より多ければよい (余った組はすぐ終わる)
@@ -295,7 +300,7 @@ static_assert(sizeof(RayRoundConstants) == 32);
 // crystal.hlsl の cbuffer Crystal (b7。M2-35)
 struct CrystalConstants {
     float dir[3];
-    std::uint32_t instance;
+    std::uint32_t root;
     float right[3];
     std::uint32_t samples;
     float up[3];
@@ -407,8 +412,8 @@ struct SceneConstants {
     float shine_softness;
     float shine_strength;
     std::uint32_t shine_mask;
-    std::uint32_t item_flags;  // bit 0 = 影を受ける、bit 1 = 影だけ (S4-6)
-    float shine_pad;
+    std::uint32_t item_flags;  // bit 0 = 影を受ける、bit 1 = 影だけ (S4-6)、bit 2・8〜 = 奥行きの区切り (scene.hlsl)
+    std::uint32_t copy_count;  // 写しの数 (0 なら写しでなく 1 つ。M2-49)
     GpuPattern patterns[kMaxSurfacePatterns];  // 傷や模様
     float grad_stops[kMaxGradientStops][4];    // 多色グラデーション: 色 (リニア) と位置 (0〜1)、位置の小さい順
     float grad_dir[2];
@@ -604,6 +609,7 @@ public:
         const std::string_view file = name;
         const std::string* text = file == "texture_maps.hlsl" ? &shaders::k_texture_maps
                                   : file == "deform.hlsl"     ? &shaders::k_deform
+                                  : file == "copies.hlsl"     ? &shaders::k_copies
                                   : file == "raytrace.hlsl"   ? &shaders::k_raytrace
                                   : file == "crystal.hlsl"    ? &shaders::k_crystal
                                   : file == "reflect.hlsl"    ? &shaders::k_reflect
@@ -912,6 +918,7 @@ struct StateSnapshot {
     ComPtr<ID3D11ShaderResourceView> late_srvs[kLateSrvs];
     ComPtr<ID3D11Buffer> caustics_cb, splat_cb;    // b8、頂点シェーダの b7・t24 (クリスタルを通ったライトの光。M2-37)
     ComPtr<ID3D11ShaderResourceView> splat_srv;
+    ComPtr<ID3D11ShaderResourceView> vs_copies, ps_copies;  // 頂点・ピクセルシェーダの t28 (写しの行列。M2-49)
     ComPtr<ID3D11RasterizerState> rs;
     UINT viewport_count = 0;
     D3D11_VIEWPORT viewport0{};
@@ -963,6 +970,8 @@ struct StateSnapshot {
         ctx->PSGetConstantBuffers(kCausticsCb, 1, &caustics_cb);
         ctx->VSGetConstantBuffers(kPhotonsCb, 1, &splat_cb);
         ctx->VSGetShaderResources(kSplatSrv, 1, &splat_srv);
+        ctx->VSGetShaderResources(kCopiesSrv, 1, &vs_copies);
+        ctx->PSGetShaderResources(kCopiesSrv, 1, &ps_copies);
         ctx->RSGetState(&rs);
         viewport_count = 1;
         ctx->RSGetViewports(&viewport_count, &viewport0);
@@ -1015,6 +1024,7 @@ struct StateSnapshot {
         add(std::equal(std::begin(late_srvs), std::end(late_srvs), std::begin(o.late_srvs)), L"PS_SRV19-27");
         add(caustics_cb == o.caustics_cb, L"PS_CB8");
         add(splat_cb == o.splat_cb && splat_srv == o.splat_srv, L"VS_CB7/SRV24");
+        add(vs_copies == o.vs_copies && ps_copies == o.ps_copies, L"SRV28");
         add(rs == o.rs, L"Rasterizer");
         add(viewport_count == o.viewport_count && viewport0.TopLeftX == o.viewport0.TopLeftX &&
                 viewport0.TopLeftY == o.viewport0.TopLeftY && viewport0.Width == o.viewport0.Width &&
@@ -1114,6 +1124,9 @@ public:
         ctx_->VSSetConstantBuffers(kPhotonsCb, 1, &splat_cb);
         ID3D11ShaderResourceView* splat_srv = snap_.splat_srv.Get();
         ctx_->VSSetShaderResources(kSplatSrv, 1, &splat_srv);
+        ID3D11ShaderResourceView* copy_srvs[2] = {snap_.vs_copies.Get(), snap_.ps_copies.Get()};
+        ctx_->VSSetShaderResources(kCopiesSrv, 1, &copy_srvs[0]);
+        ctx_->PSSetShaderResources(kCopiesSrv, 1, &copy_srvs[1]);
         ctx_->RSSetState(snap_.rs.Get());
         ctx_->RSSetViewports(viewport_count_, viewports_);
         ctx_->RSSetScissorRects(scissor_count_, scissors_);
@@ -2020,11 +2033,59 @@ Renderer::ItemPlan Renderer::plan_item(const DrawItem& item, MeshBuffer& mb, con
     return plan;
 }
 
-// 物を描く。被写界深度の高品質では、奥行きの区切りの数だけ重ねて描く
+HRESULT Renderer::create_copy_buffer(std::size_t count, const CopyMatrix* data, CopyBuffer& out) const {
+    out = CopyBuffer{};
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = static_cast<UINT>(count * sizeof(CopyMatrix));
+    bd.Usage = data ? D3D11_USAGE_IMMUTABLE : D3D11_USAGE_DYNAMIC;
+    if (!data) bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+    bd.StructureByteStride = sizeof(CopyMatrix);
+    const D3D11_SUBRESOURCE_DATA init{data, 0, 0};
+    HRESULT hr = device_->CreateBuffer(&bd, data ? &init : nullptr, &out.buffer);
+    if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(out.buffer.Get(), nullptr, &out.srv);
+    if (FAILED(hr)) out = CopyBuffer{};
+    else out.count = count;
+    return hr;
+}
+
+std::uint32_t Renderer::bind_copies(ID3D11DeviceContext* ctx, const DrawItem& item, const Mat4* sort) {
+    copies_ = 1;
+    if (!item.copies) return 0;
+    const std::vector<CopyMatrix>& list = item.copies->items;
+    copies_ = static_cast<UINT>(list.size());
+    if (list.empty()) return 0;
+    ID3D11ShaderResourceView* srv = nullptr;
+    if (sort && list.size() > 1) {
+        if (copy_sorted_.count < list.size()) create_copy_buffer(list.size() + list.size() / 2, nullptr, copy_sorted_);
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (copy_sorted_.buffer && SUCCEEDED(ctx->Map(copy_sorted_.buffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+            auto* out = static_cast<CopyMatrix*>(mapped.pData);
+            for (const std::uint32_t i : copies_back_to_front(*item.copies, *sort, item.center)) *out++ = list[i];
+            ctx->Unmap(copy_sorted_.buffer.Get(), 0);
+            srv = copy_sorted_.srv.Get();
+        }
+    }
+    if (!srv) {
+        CopyBuffer& b = copy_buffers_[item.copies->serial];
+        if (!b.buffer) create_copy_buffer(list.size(), list.data(), b);
+        b.last_used = copy_tick_;
+        srv = b.srv.Get();
+    }
+    if (!srv) copies_ = 0;  // メモリ不足など: この物は描かない
+    ctx->VSSetShaderResources(kCopiesSrv, 1, &srv);
+    ctx->PSSetShaderResources(kCopiesSrv, 1, &srv);
+    return copies_;
+}
+
+// 物を描く。写し (散布) と、被写界深度の高品質の奥行きの区切りの数だけ重ねて描く
 void Renderer::draw(ID3D11DeviceContext* ctx, UINT count, UINT first, bool indexed) const {
-    if (instances_ > 1) {
-        if (indexed) ctx->DrawIndexedInstanced(count, instances_, first, 0, 0);
-        else ctx->DrawInstanced(count, instances_, first, 0);
+    const UINT instances = instances_ * copies_;
+    if (instances == 0) return;
+    if (instances > 1) {
+        if (indexed) ctx->DrawIndexedInstanced(count, instances, first, 0, 0);
+        else ctx->DrawInstanced(count, instances, first, 0);
     } else if (indexed) {
         ctx->DrawIndexed(count, first, 0);
     } else {
@@ -2053,11 +2114,11 @@ UINT Renderer::draw_mesh(ID3D11DeviceContext* ctx, const MeshBuffer& mb, UINT co
     bind_mesh(ctx, mb);
     if (mb.ib) {
         const UINT n = std::min(count_limit, mb.index_count);
-        if (n > 0) ctx->DrawIndexed(n, 0, 0);
+        if (n > 0) draw(ctx, n, 0, true);
         return n;
     }
     const UINT n = std::min(count_limit, mb.count);
-    if (n > 0) ctx->Draw(n, 0);
+    if (n > 0) draw(ctx, n, 0, false);
     return n;
 }
 
@@ -2936,7 +2997,7 @@ std::size_t Renderer::draw_translucent(ID3D11DeviceContext* ctx, const DrawItem&
         };
         // 後ろの物を屈折させる文字 (M1-6): 重なる物を描いた後なら写しを取り直す。混ぜた結果をシェーダが出すので上書きする
         if (plan.refract) {
-            const Bounds world = item.deform_count > 0 ? item.bounds : transformed(item.world, r.bounds);
+            const Bounds world = item.deform_count > 0 || item.copies ? item.bounds : transformed(item.world, r.bounds);
             if (copies.needs_copy(item_rect(params, world, plan.refract_reach))) copy_scene(ctx, report);
             copies.drawn(item_rect(params, world, 0.0f));
         }
@@ -2946,7 +3007,7 @@ std::size_t Renderer::draw_translucent(ID3D11DeviceContext* ctx, const DrawItem&
         ctx->OMSetBlendState(plan.refract ? nullptr : blend_premultiplied_.Get(), nullptr, 0xffffffff);
         ctx->OMSetDepthStencilState(ds_equal_.Get(), 0);
         draw_letter(true);
-        triangles += r.count / 3;
+        triangles += r.count / 3 * std::size_t{copies_};
     }
     // 次の DrawItem のために不透明の状態へ戻す
     ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
@@ -3058,8 +3119,10 @@ void Renderer::draw_shadow_maps(ID3D11DeviceContext* ctx, const std::vector<Draw
             sc.proj_center[0] = item.projection.center.x;
             sc.proj_center[1] = item.projection.center.y;
             sc.proj_center[2] = item.projection.center.z;
+            sc.copy_count = item.copies ? static_cast<std::uint32_t>(item.copies->items.size()) : 0u;
             add_key(mb->serial);
             add_key(sc);
+            add_key(item.copies ? item.copies->serial : std::uint64_t{0});
         }
         std::vector<unsigned char>& drawn = shadow_keys_[static_cast<std::size_t>(si)];
         if (reusable && key == drawn) {
@@ -3081,9 +3144,10 @@ void Renderer::draw_shadow_maps(ID3D11DeviceContext* ctx, const std::vector<Draw
             }
             std::memcpy(mapped.pData, &c.constants, sizeof(c.constants));
             ctx->Unmap(shadow_pass_cb_.Get(), 0);
+            bind_copies(ctx, items[c.index]);
             if (!plan.any_hidden && !plan.any_clip) {
                 const UINT n = draw_mesh(ctx, *mb, std::numeric_limits<UINT>::max());  // 半透明の文字も影を落とす (薄くはしない)
-                report.shadow_triangles += n / 3;
+                report.shadow_triangles += n / 3 * std::size_t{copies_};
                 continue;
             }
             // 切り抜きで見えない範囲 (M1-2) は影も落とさない。画像で切り抜く範囲 (M1-5) は画像を読んで影も切り抜く
@@ -3097,7 +3161,7 @@ void Renderer::draw_shadow_maps(ID3D11DeviceContext* ctx, const std::vector<Draw
             for (const DrawSegment& seg : plan.segments) {
                 set_mask(seg.state);
                 draw_segment(ctx, *mb, seg);
-                report.shadow_triangles += seg.count / 3;
+                report.shadow_triangles += seg.count / 3 * std::size_t{copies_};
             }
             const UINT total = mb->ib ? mb->index_count : mb->count;
             if (plan.limit < total) {  // 半透明の文字
@@ -3106,18 +3170,19 @@ void Renderer::draw_shadow_maps(ID3D11DeviceContext* ctx, const std::vector<Draw
                     for (std::size_t k = 0; k < mb->letters_start.size(); ++k) {
                         for_letter_groups(*mb, plan, k, [&](UINT first, UINT n, const SegmentState& state) {
                             set_mask(state);
-                            ctx->DrawIndexed(n, first, 0);
+                            draw(ctx, n, first, true);
                         });
                     }
                 } else {
                     set_mask(SegmentState{});
-                    ctx->Draw(total - plan.limit, plan.limit);
+                    draw(ctx, total - plan.limit, plan.limit, false);
                 }
-                report.shadow_triangles += (total - plan.limit) / 3;
+                report.shadow_triangles += (total - plan.limit) / 3 * std::size_t{copies_};
             }
             set_mask(SegmentState{});
         }
     }
+    copies_ = 1;
     ID3D11RenderTargetView* no_rtv = nullptr;
     ctx->OMSetRenderTargets(1, &no_rtv, nullptr);
 }
@@ -3152,7 +3217,7 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
     }
     if (!prepare_textures(plans, params, report)) return false;  // 質感の画像 (M1-5)
     const bool rays = ray_traced(params);
-    if (rays && !prepare_rays(ctx, items, params, buffers, report)) {
+    if (rays && !prepare_rays(ctx, items, plans, params, buffers, report)) {
         // 光線で調べる形を GPU に置けない (メモリ不足など): 今までの描き方で描く
         if (measure) {
             ctx->End(q_end_.Get());
@@ -3163,7 +3228,7 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         return ensure_targets(width_, height_, plain.msaa, report) && draw_scene(ctx, target, items, plain, report);
     }
     bool ray_scene_ready = false;  // 光線で調べる形は、クリスタルと映り込みで同じものを使う
-    const auto rays_ready = [&] { return ray_scene_ready || (ray_scene_ready = prepare_rays(ctx, items, params, buffers, report)); };
+    const auto rays_ready = [&] { return ray_scene_ready || (ray_scene_ready = prepare_rays(ctx, items, plans, params, buffers, report)); };
     // クリスタルの中を通る光 (M2-35)。使えない・まだ使えないときは、表面だけから計算する (M1-6)
     if (traces_crystals(params) && std::any_of(plans.begin(), plans.end(), [](const ItemPlan& p) { return p.refract; }) &&
         (!ensure_crystal(params, report) || !rays_ready())) {
@@ -3634,9 +3699,13 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
         c.item_flags = (item.receive_shadows || item.shadow_only ? 1u : 0u) | (item.shadow_only ? 2u : 0u);
         if (lens_) {
             const auto [first, count] = lens_slabs_of(*lens_, params, item);
-            c.item_flags |= 4u | (first << 8);
+            c.item_flags |= 4u | (first << 8) | (count << 16);
             instances_ = count;
         }
+        // 写し (散布 M2-49)。混ぜて重ねる物は奥から
+        const bool blends = item.blend || std::any_of(plan.segments.begin(), plan.segments.end(), [](const DrawSegment& s) { return s.state.pass == DrawPass::Blend; });
+        const Mat4 to_clip = params.view_proj * item.world;
+        c.copy_count = bind_copies(ctx, item, blends && !ray_ ? &to_clip : nullptr);
         put_deforms(item, c.deforms, c.deform_count, c.deform_eps);
         put_deform_space(item, c.deform_space, c.deform_in_group);
         c.proj_inv_planar = item.projection.inv_planar;
@@ -3818,12 +3887,12 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
                 set_shader(color_shader(ctx, style, seg.state.textures, params));
             }
             draw_segment(ctx, *mb, seg);
-            report.triangles += seg.count / 3;
+            report.triangles += seg.count / 3 * std::size_t{copies_};
             if (front_then_back) {
                 if (reflected) set_range(own, refract);  // 調べたのは手前の面だけ
                 ctx->RSSetState(rs_back_.Get());
                 draw_segment(ctx, *mb, seg);
-                report.triangles += seg.count / 3;
+                report.triangles += seg.count / 3 * std::size_t{copies_};
             }
             // 同じ物の屈折の範囲どうし (ガラスの前面と側面など) は、描く前の写しを共に読む
             if (refraction && !refract) copies.drawn(item_rect(params, item.bounds, 0.0f));
@@ -3848,7 +3917,7 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
                 bind_no_textures(ctx);
                 draw(ctx, mb->count - plan.limit, plan.limit, false);
             }
-            report.triangles += (mb->count - plan.limit) / 3;
+            report.triangles += (mb->count - plan.limit) / 3 * std::size_t{copies_};
         } else if (has_translucent) {
             if (plan.refract && crystals && !traced) trace(item_index, *mb);
             ctx->RSSetState(plan.letters_cull ? rs_default : rs_nocull);
@@ -3876,7 +3945,7 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
     } else {
         for (std::size_t i = 0; i < items.size(); ++i) draw_item(i, Part::All);
     }
-    instances_ = 1;
+    instances_ = copies_ = 1;
     if (backdrop_left) draw_background(ctx, backdrop);
 
     // 影のスライスを外す (次のフレームで書き込むため)。質感の画像も外す (使わなくなったら捨てられるように)
@@ -4302,7 +4371,7 @@ bool Renderer::ensure_ray_targets(std::wstring& error) {
     return true;
 }
 
-bool Renderer::prepare_rays(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items, const FrameParams& params,
+bool Renderer::prepare_rays(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items, const std::vector<ItemPlan>& plans, const FrameParams& params,
                             const std::vector<MeshBuffer*>& buffers, RenderReport& report) {
     if (ray_traced(params) && (!ensure_ray_targets(report.ray_error) || !ensure_ray_queues(report.ray_error))) return false;
     ray_objects_.assign(items.size(), std::numeric_limits<std::size_t>::max());
@@ -4326,7 +4395,7 @@ bool Renderer::prepare_rays(ID3D11DeviceContext* ctx, const std::vector<DrawItem
         if (!buffers[i] || item.shadow_only) continue;  // 影だけの床は、ほかの物に映らない
         const MeshMaterials& materials = item.materials ? *item.materials : params.materials;
         ray_objects_[i] = objects.size();
-        objects.push_back({&item, &materials, static_cast<std::uint32_t>(table.size())});
+        objects.push_back({&item, &materials, static_cast<std::uint32_t>(table.size()), traces_crystals(params) && plans[i].refract});
         put_faces(materials.text);
         for (const FaceMaterials& f : materials.borders) put_faces(f);
         for (const SideGrooveInlay& g : params.groove_inlays) put(g.material);
@@ -4602,7 +4671,7 @@ void Renderer::trace_crystal(ID3D11DeviceContext* ctx, std::size_t index, const 
     put3(c.dir, view.dir);
     put3(c.right, view.right);
     put3(c.up, view.up);
-    c.instance = instance;
+    c.root = instance == RayScene::kNoInstance ? 0u : ray_scene_.root_of(ray_objects_[index]);
     c.samples = static_cast<std::uint32_t>(q.samples);
     c.enough = static_cast<std::uint32_t>(q.enough);
     c.rays = static_cast<std::uint32_t>(q.rays);
@@ -5001,6 +5070,7 @@ void Renderer::draw_caustic_depth(ID3D11DeviceContext* ctx, const std::vector<Dr
         sc.proj_center[0] = item.projection.center.x;
         sc.proj_center[1] = item.projection.center.y;
         sc.proj_center[2] = item.projection.center.z;
+        sc.copy_count = bind_copies(ctx, item);
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (FAILED(ctx->Map(shadow_pass_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) continue;
         std::memcpy(mapped.pData, &sc, sizeof(sc));
@@ -5030,14 +5100,15 @@ void Renderer::draw_caustic_depth(ID3D11DeviceContext* ctx, const std::vector<Dr
                 for_letter_groups(*mb, plan, k, [&](UINT first, UINT n, const SegmentState& state) {
                     if (state.refract) return;
                     set_mask(state);
-                    ctx->DrawIndexed(n, first, 0);
+                    draw(ctx, n, first, true);
                 });
             }
         } else if (!plan.refract) {
             set_mask(SegmentState{});
-            ctx->Draw(total - plan.limit, plan.limit);
+            draw(ctx, total - plan.limit, plan.limit, false);
         }
     }
+    copies_ = 1;
     ctx->OMSetRenderTargets(1, &no_rtv, nullptr);
 }
 
@@ -5131,6 +5202,8 @@ void Renderer::draw_caustics(ID3D11DeviceContext* ctx, const std::vector<DrawIte
         add_bytes(&buffers[i]->serial, sizeof(buffers[i]->serial));
         add_bytes(&flags, sizeof(flags));
         add_bytes(&shape, sizeof(shape));
+        const std::uint64_t copies = item.copies ? item.copies->serial : 0;
+        add_bytes(&copies, sizeof(copies));
     }
     add_bytes(ray_materials_.data(), ray_materials_.size());
     add_bytes(effects.data(), effects.size());
@@ -5234,6 +5307,9 @@ bool Renderer::render(ID3D11Texture2D* target, const std::vector<DrawItem>& item
     ssaa_ = supersample_scale(params.ssaa, static_cast<int>(report.target_desc.Width),
                               static_cast<int>(report.target_desc.Height), static_cast<int>(kMaxSize));
     report.ssaa_used = ssaa_;
+    // 使わなくなった写しの並びを捨てる (値が動いている間は毎フレーム新しい並びになる)
+    ++copy_tick_;
+    std::erase_if(copy_buffers_, [this](const auto& b) { return b.second.last_used + kCopyKeepRenders < copy_tick_; });
     if (ray_traced(params) || traces_crystals(params) || traces_reflections(params)) {
         ray_idle_ = 0;
     } else if ((ray_targets_[0].tex || crystal_light_.tex || reflect_work_.tex) && ++ray_idle_ > kRayKeepRenders) {

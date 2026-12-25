@@ -36,12 +36,13 @@ public:
         const DrawItem* item = nullptr;
         const MeshMaterials* materials = nullptr;  // 面の枠の質感 (見えない枠の三角形を除くため)
         std::uint32_t material_base = 0;           // 質感の表の中での始まり
+        bool alone = false;                        // この物だけを調べることがある (root_of を使う。クリスタル)
     };
     struct Stats {
         int built = 0;               // 今回作った形の木の数
         double build_ms = 0.0;       // その時間
         std::size_t triangles = 0;   // 使う形の三角形の数 (同じ形は 1 回)
-        std::size_t objects = 0;     // 置いた物の数
+        std::size_t objects = 0;     // 置いた物の数 (写しも 1 つずつ数える)
         std::size_t bytes = 0;       // 形のバッファの大きさ
     };
     // 木を用意して GPU へ送る。materials: raytrace.hlsl の Material の並び (stride バイトずつ)。
@@ -55,6 +56,8 @@ public:
     // update に渡した objects の何番目かから、raytrace.hlsl の ray_instances の番号へ (木に入っていない物は kNoInstance)
     static constexpr std::uint32_t kNoInstance = 0xffffffffu;
     std::uint32_t instance_of(std::size_t object) const { return object < instance_of_.size() ? instance_of_[object] : kNoInstance; }
+    // この物の面だけを調べるときに、木をたどり始める所 (raytrace.hlsl の ray_root)。写しのある物は、その写しだけの木 (Object::alone のとき)
+    std::uint32_t root_of(std::size_t object) const { return object < root_of_.size() ? root_of_[object] : kBvhLeaf; }
     // 持ち主 (DrawItem::cache_key) の形を捨てる
     void forget(const void* cache_key);
 
@@ -77,7 +80,10 @@ private:
     void evict();
 
     std::unordered_map<std::string, Shape> shapes_;  // 鍵 (shape_key) → 木。要素の場所は変わらない
-    std::vector<std::uint32_t> instance_of_;         // instance_of の答え
+    std::vector<std::uint32_t> instance_of_, root_of_;  // instance_of・root_of の答え
+    // 物の木。物の外接直方体が前と同じなら作り直さない (写しが多いとき)
+    std::vector<Bounds> top_boxes_;
+    Bvh top_;
     std::uint64_t tick_ = 0;
     std::uint64_t serial_ = 0;
     std::vector<std::uint64_t> uploaded_;  // つないだバッファに入っている形の serial

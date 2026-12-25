@@ -331,8 +331,36 @@ bool draw_host_space(FILTER_PROC_VIDEO* video, const Scene& scene, const std::ve
     const auto width = static_cast<float>(hs.width), height = static_cast<float>(hs.height);
     g.reset(hs.view, width, height);
     for (HostGeometry& part : parts) part.reset(hs.view, width, height);
-    std::vector<std::size_t> first_vertex{0}, first{0};  // 物ごとの、最初の頂点・三角形の通し番号
+    // 散布 (M2-49) の写しは、1 つずつ別の物として渡す (変形は写しで同じなので 1 回だけ)
+    struct Place {
+        const SceneGeometryItem* item;
+        text3d::Mat4 world;
+        const std::vector<text3d::Vec3>* moved;  // 変形した頂点 (null ならここで変形する)
+    };
+    std::vector<Place> places;
+    std::vector<std::unique_ptr<std::vector<text3d::Vec3>>> moved;
     for (const SceneGeometryItem& it : items) {
+        if (!it.copies) {
+            places.push_back({&it, it.world, nullptr});
+            continue;
+        }
+        const std::vector<text3d::Vec3>* bent = nullptr;
+        if (!it.deform.empty()) {
+            auto& list = *moved.emplace_back(std::make_unique<std::vector<text3d::Vec3>>(it.vertices->size()));
+            constexpr std::size_t kPart = 1024;
+            text3d::parallel_for((list.size() + kPart - 1) / kPart, [&](std::size_t part) {
+                for (std::size_t i = part * kPart; i < std::min(list.size(), (part + 1) * kPart); ++i) {
+                    const auto& v = (*it.vertices)[i];
+                    list[i] = it.deform.point({v.px, v.py, v.pz});
+                }
+            });
+            bent = &list;
+        }
+        for (const CopyMatrix& c : it.copies->items) places.push_back({&it, it.world * text3d::to_mat4(c), bent});
+    }
+    std::vector<std::size_t> first_vertex{0}, first{0};  // 物ごとの、最初の頂点・三角形の通し番号
+    for (const Place& place : places) {
+        const SceneGeometryItem& it = *place.item;
         first_vertex.push_back(first_vertex.back() + it.vertices->size());
         first.push_back(first.back() + (it.indices && !it.indices->empty() ? it.indices->size() : it.vertices->size()) / 3);
     }
@@ -340,21 +368,23 @@ bool draw_host_space(FILTER_PROC_VIDEO* video, const Scene& scene, const std::ve
     const std::size_t kParts = parts.size();
     text3d::parallel_for(kParts, [&](std::size_t part) {
         const std::size_t begin = points.size() * part / kParts, end = points.size() * (part + 1) / kParts;
-        for (std::size_t n = 0; n < items.size(); ++n) {
-            const SceneGeometryItem& it = items[n];
+        for (std::size_t n = 0; n < places.size(); ++n) {
+            const SceneGeometryItem& it = *places[n].item;
+            const text3d::Mat4& world = places[n].world;
             for (std::size_t at = std::max(begin, first_vertex[n]); at < std::min(end, first_vertex[n + 1]); ++at) {
                 const auto& v = (*it.vertices)[at - first_vertex[n]];
                 text3d::Vec3 p{v.px, v.py, v.pz};
-                if (!it.deform.empty()) p = it.deform.point(p);
-                const text3d::Vec4 w = it.world * text3d::Vec4{p.x, p.y, p.z, 1.0f};
+                if (places[n].moved) p = (*places[n].moved)[at - first_vertex[n]];
+                else if (!it.deform.empty()) p = it.deform.point(p);
+                const text3d::Vec4 w = world * text3d::Vec4{p.x, p.y, p.z, 1.0f};
                 points[at] = g.point({w.x, w.y, w.z});
             }
         }
     });
     text3d::parallel_for(kParts, [&](std::size_t part) {
         const std::size_t begin = first.back() * part / kParts, end = first.back() * (part + 1) / kParts;
-        for (std::size_t n = 0; n < items.size(); ++n) {
-            const SceneGeometryItem& it = items[n];
+        for (std::size_t n = 0; n < places.size(); ++n) {
+            const SceneGeometryItem& it = *places[n].item;
             const HostGeometry::Point* p = points.data() + first_vertex[n];
             const std::uint32_t* idx = it.indices && !it.indices->empty() ? it.indices->data() : nullptr;
             const std::size_t from = std::max(begin, first[n]), to = std::min(end, first[n + 1]);
@@ -601,6 +631,10 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         if (!report.render.caustic_error.empty()) {
             log_once(inst, L"[scene3d] クリスタルの集光模様を描けません (ふつうの影で描きます): " + report.render.caustic_error, true);
         }
+        if (report.copies_left_out > 0) {
+            log_once(inst, format(L"[scene3d] 3D配置では散布の写しを減らして描きます (三角形の合計 %zu まで。%zu 個のうち %zu 個を描きました)", kHostCopyTriangles,
+                                  report.copies + report.copies_left_out, report.copies), true);
+        }
         if (!ok) {
             log_once(inst, L"[scene3d] 描画に失敗: " + report.render.error, true);
         } else if (log_item.value) {
@@ -608,6 +642,7 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
             const int built = inst->shapes.built - built_before;
             std::wstring line = format(L"[scene3d] 描画 %dx%d t=%.3f objects=%d triangles=%zu msaa=%d", width, height, t,
                                        report.objects, report.render.triangles, report.render.msaa_used);
+            if (report.copies > 0) line += format(L" 写し=%zu", report.copies);
             if (report.render.ssaa_used > 1) line += format(L" ssaa=%dx%d", report.render.ssaa_used, report.render.ssaa_used);
             if (report.render.dof_views > 0) line += format(L" 被写界深度=%d回", report.render.dof_views);
             if (report.render.ray_passes > 0) {

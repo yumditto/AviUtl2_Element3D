@@ -1,5 +1,5 @@
 #pragma once
-// 3Dシーン core: モディファイアの「くり抜き・合体」の段 (形 M2-46、くり抜き・合体のグループ M2-47)
+// 3Dシーン core: モディファイアの「くり抜き・合体」の段 (形 M2-46、くり抜き・合体のグループ M2-47) と「散布」の段 (M2-49)
 //
 // Object::deforms (右の設定の「モディファイア」) は、変形と「くり抜き・合体」の段を好きな順に並べたもので、上から順に掛ける。
 // 段を持てるのも、段の形に使えるのも、形のあるものと くり抜き・合体のグループ (can_combine)。
@@ -9,6 +9,9 @@
 //   - 段がオフなら組み合わせず、その子も描かない
 //   - グループでは、段で使う子は、初めの組み合わせ (boolean_operands) には入れない。残りの子を組み合わせた後に、段を上から掛ける
 // 描く形は、くり抜き・合体のグループと同じく「入れた形ごとの、残った面」に分ける (shape.hpp の BooleanShapes)。
+//
+// 散布の段 (scatter.hpp) は、ここまでの形を写しに置きかえる。くり抜き・合体の段より後ろに 1 つだけ置ける。
+// 散布より前の変形は形に、後ろの変形は写しの場所と向きに掛ける。ほかの形の組み合わせに使う形の散布は使わない (ただの形として扱う)。
 //
 // 座標: 段の計算は全部「組み合わせる座標」でする。形のモディファイアでは一番外の形の座標、グループではグループの座標。
 #include <span>
@@ -52,9 +55,21 @@ text3d::Mat4 tool_matrix(const Object& host, const Object& tool);
 // host に、直接の子 tool を組み合わせる段を足す (一番下に)。足した段の id。形の無いもの・子でないもの・
 // もう段がある・段の数の上限を超えるなら空
 std::string add_boolean_step(Scene& scene, std::string_view host, std::string_view tool, BooleanOp op);
-// 段の数 (上限は別々: 変形は kMaxDeformers、くり抜き・合体は kMaxBooleanSteps)
+// 段の数 (上限は別々: 変形は kMaxDeformers、くり抜き・合体は kMaxBooleanSteps、散布は kMaxScatterSteps)
 int deform_count(const Object& host);
 int boolean_step_count(const Object& host);
+int scatter_step_count(const Object& host);
+
+// 散布の段 (オンのもの)。無ければ null。root: 一番外の形かグループ (stack_root)
+const Deformer* scatter_step(const Object& root);
+// 形に掛ける変形の範囲 (散布があれば、その前まで)
+std::span<const Deformer> shape_deforms(const Object& root);
+// 段の番号 index を 1 つ上 (step < 0)・下へ動かせるか (散布はくり抜き・合体より前に置けない)
+bool can_move_step(const Object& host, std::size_t index, int step);
+// 散布の段がくり抜き・合体の段より前にあれば、最後のくり抜き・合体のすぐ後ろへ移す (読み込んだとき)。移したら true
+bool order_scatter_step(Object& host);
+// 散布の段を一番下に足す。足した段の id (形の無いもの・もうあるなら空)
+std::string add_scatter_step(Object& host);
 
 // host に組み合わせられるほかのオブジェクトの id (一覧の順。can_combine で、host の中へ移せて、host の段でまだ使っていないもの。
 // グループでは、最後に残った「元」は選べない)

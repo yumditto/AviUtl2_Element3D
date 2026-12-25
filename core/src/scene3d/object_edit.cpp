@@ -323,7 +323,7 @@ std::vector<std::string> paste_objects_impl(Scene& scene, std::string_view text,
             if (const auto f = objects.find(*ref); f != objects.end()) *ref = f->second;
         }
         for (Deformer& d : copy.deforms) {  // くり抜き・合体の形 (M2-46)
-            if (const auto f = objects.find(d.object); !d.deforms() && f != objects.end()) d.object = f->second;
+            if (const auto f = objects.find(d.object); d.combines() && f != objects.end()) d.object = f->second;
         }
         remap_materials(copy, materials, scene);
         scene.objects.push_back(std::move(copy));

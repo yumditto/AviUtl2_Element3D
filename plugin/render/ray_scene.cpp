@@ -7,6 +7,7 @@
 #include <limits>
 
 #include "d3d_renderer.hpp"
+#include "text3d/copies.hpp"
 #include "text3d/material_draw.hpp"
 #include "text3d/parallel.hpp"
 
@@ -263,27 +264,71 @@ bool RayScene::update(ID3D11Device* device, ID3D11DeviceContext* ctx, std::span<
                 stats.triangles += shape.mesh.triangles.size();
             }
         }
-        RayInstance instance;
-        if (shape.mesh.empty() || !set_instance_transform(instance, item.world)) continue;
-        instance.material_base = object.material_base;
-        instance.flags = (item.text_effects ? kRayTextEffects : 0u) | (item.shadow_slices != 0 ? kRayCastsShadow : 0u) |
-                         (item.receive_shadows ? kRayReceivesShadow : 0u);
-        boxes.push_back(transform_bounds(item.world, shape.mesh.bounds));
-        instances.push_back(instance);
-        placed.push_back(&shape);
-        from.push_back(static_cast<std::size_t>(&object - objects.data()));
+        if (shape.mesh.empty()) continue;
+        const auto place = [&](const Mat4& world) {
+            RayInstance instance;
+            if (!set_instance_transform(instance, world)) return;
+            instance.material_base = object.material_base;
+            instance.flags = (item.text_effects ? kRayTextEffects : 0u) | (item.shadow_slices != 0 ? kRayCastsShadow : 0u) |
+                             (item.receive_shadows ? kRayReceivesShadow : 0u);
+            boxes.push_back(transform_bounds(world, shape.mesh.bounds));
+            instances.push_back(instance);
+            placed.push_back(&shape);
+            from.push_back(static_cast<std::size_t>(&object - objects.data()));
+        };
+        if (!item.copies) {
+            place(item.world);
+            continue;
+        }
+        // 写し (散布 M2-49): 形の木は 1 つのまま、写しごとに物を置く
+        for (const CopyMatrix& c : item.copies->items) place(item.world * to_mat4(c));
     }
     evict();
     // 2. 物の木と、つないだ形のバッファ
-    const Bvh top = build_bvh(boxes, 1, kSceneBvhDepth);
-    if (!upload_shapes(device, ctx, used, top.nodes.size(), error)) return false;
+    const auto same = [](const Bounds& a, const Bounds& b) { return std::memcmp(&a, &b, sizeof(Bounds)) == 0; };
+    if (top_.nodes.empty() || !std::equal(boxes.begin(), boxes.end(), top_boxes_.begin(), top_boxes_.end(), same)) {
+        top_ = build_bvh(boxes, 1, kSceneBvhDepth);
+        top_boxes_ = boxes;
+    }
+    const Bvh& top = top_;
+    // クリスタルが自分だけを調べるための、写しだけの木。物の木の後ろに並べる
+    std::vector<std::uint32_t> place_of(instances.size(), kNoInstance);  // instances の番号 → 木の葉の順 (木に入らなければ kNoInstance)
+    for (std::size_t i = 0; i < top.order.size(); ++i) place_of[top.order[i]] = static_cast<std::uint32_t>(i);
+    std::vector<BvhNode> own;
+    instance_of_.assign(objects.size(), kNoInstance);
+    root_of_.assign(objects.size(), kBvhLeaf);
+    for (std::size_t first = 0; first < from.size();) {
+        const std::size_t object = from[first];
+        std::size_t last = first + 1;
+        while (last < from.size() && from[last] == object) ++last;
+        const auto any = std::find_if(place_of.begin() + static_cast<std::ptrdiff_t>(first), place_of.begin() + static_cast<std::ptrdiff_t>(last),
+                                      [](std::uint32_t p) { return p != kNoInstance; });
+        if (any == place_of.begin() + static_cast<std::ptrdiff_t>(last)) {
+            first = last;
+            continue;
+        }
+        instance_of_[object] = *any;
+        root_of_[object] = kBvhLeaf | *any;
+        if (last - first > 1 && objects[object].alone) {
+            Bvh sub = build_bvh(std::span(boxes).subspan(first, last - first), 1, kSceneBvhDepth);
+            const auto base = static_cast<std::uint32_t>(top.nodes.size() + own.size());
+            for (BvhNode& n : sub.nodes) {
+                for (std::uint32_t* link : {&n.link0, &n.link1}) {
+                    *link = (*link & kBvhLeaf) != 0 ? kBvhLeaf | place_of[first + sub.order[*link & kBvhFirstMask]] : *link + base;
+                }
+            }
+            root_of_[object] = base;
+            own.insert(own.end(), sub.nodes.begin(), sub.nodes.end());
+        }
+        first = last;
+    }
+    if (!upload_shapes(device, ctx, used, top.nodes.size() + own.size(), error)) return false;
     put(ctx, nodes_.buffer.Get(), 0, top.nodes);
+    put(ctx, nodes_.buffer.Get(), top.nodes.size(), own);
     // 3. 物 (木の葉の順) と質感
     std::vector<RayInstance> ordered;
     ordered.reserve(top.order.size());
-    instance_of_.assign(objects.size(), kNoInstance);
     for (const std::uint32_t i : top.order) {
-        instance_of_[from[i]] = static_cast<std::uint32_t>(ordered.size());
         RayInstance& instance = ordered.emplace_back(instances[i]);
         instance.node_base = placed[i]->node_base;
         instance.triangle_base = placed[i]->triangle_base;

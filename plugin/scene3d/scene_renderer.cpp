@@ -341,6 +341,26 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
             centers[i] = (am.bounds.min + am.bounds.max) * 0.5f;
         }
     }
+    // 散布 (M2-49) の写し
+    std::vector<std::shared_ptr<const CopyList>> copies(objects.size());
+    std::size_t copied_triangles = 0;
+    for (std::size_t i = 0; i < objects.size(); ++i) {
+        if (!shapes[i] || !shapes[i]->mesh || shapes[i]->mesh->empty()) continue;
+        copies[i] = draw_copies(scene, *objects[i].object, *shapes[i]->mesh, &scene_ids);
+        if (copies[i]) copied_triangles += copies[i]->items.size() * shapes[i]->mesh->triangle_count;
+    }
+    // 3D配置では形を 1 枚ずつ本体へ渡すので、三角形の合計を抑える。どの散布も同じ割合で減らす (組み合わせた形の部分どうしは写しの数が同じなので、そろったまま)
+    const bool too_many = input.geometry && copied_triangles > kHostCopyTriangles;
+    const double keep = too_many ? static_cast<double>(kHostCopyTriangles) / static_cast<double>(copied_triangles) : 1.0;
+    for (std::size_t i = 0; i < objects.size(); ++i) {
+        if (!copies[i]) continue;
+        const std::size_t want = copies[i]->items.size();
+        if (too_many) copies[i] = first_copies(copies[i], std::max<std::size_t>(static_cast<std::size_t>(static_cast<double>(want) * keep), 1));
+        report.copies += copies[i]->items.size();
+        report.copies_left_out += want - copies[i]->items.size();
+        const text3d::Bounds all = copies_bounds(*copies[i], moving[i] ? moving[i]->bounds : shapes[i]->mesh->bounds);
+        centers[i] = (all.min + all.max) * 0.5f;
+    }
     // 不透明なものを先に、後ろが透ける質感のもの・フェード中の文字を後に奥から (透けて後ろのオブジェクトが見えるように)
     const std::vector<std::size_t> order = draw_order(objects, centers, cam, fading);
     std::vector<DrawItem> items;
@@ -350,7 +370,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     for (const std::size_t index : order) {
         const FrameObject& fo = objects[index];
         const auto& shape = shapes[index];
-        if (!shape || !shape->mesh) continue;
+        if (!shape || !shape->mesh || (copies[index] && copies[index]->items.empty())) continue;
         auto [it, inserted] = meshes_.try_emplace(shape->version);
         GpuMesh& gm = it->second;
         if (inserted) {
@@ -418,14 +438,21 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         // ライトの影 (S4-6)。影だけのものは自分を描かず、受けた影だけを出す
         item.receive_shadows = fo.object->shadow.receive;
         item.shadow_only = fo.object->shadow.only;
-        shadow_items.push_back(make_shadow_item(deform.box(local), deform.box_matrix(fo.world)));
-        if (!deform.empty()) shadow_items.back().flat = false;  // 曲げた平面は自分にも影を落とす
+        if (copies[index]) {
+            item.copies = copies[index];
+            const text3d::Bounds box = deform.shape_box(local);
+            item.center = (box.min + box.max) * 0.5f;
+            shadow_items.push_back(make_shadow_item(copies_bounds(*item.copies, box), fo.world));
+        } else {
+            shadow_items.push_back(make_shadow_item(deform.box(local), deform.box_matrix(fo.world)));
+        }
+        if (!deform.empty() || item.copies) shadow_items.back().flat = false;  // 曲げた平面は自分にも、写しは写しどうしで影を落とす
         item.bounds = shadow_items.back().bounds;
         item_objects.push_back(fo.object);
         if (input.geometry) {
             const bool both = two_sided[index] || (item.ranges && std::any_of(item.ranges->begin(), item.ranges->end(),
                                                                               [](const text3d::MaterialRange& r) { return r.double_sided; }));
-            input.geometry->push_back({item.vertices, item.indices, fo.world, deform, both});
+            input.geometry->push_back({item.vertices, item.indices, fo.world, deform, both, item.copies});
         }
         items.push_back(item);
     }

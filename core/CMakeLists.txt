@@ -9,6 +9,7 @@ add_library(text3d_core STATIC
   src/builtin_image.cpp
   src/bvh.cpp
   src/camera.cpp
+  src/copies.cpp
   src/environment.cpp
   src/extrude.cpp
   src/half.cpp
@@ -96,6 +97,7 @@ add_library(scene3d_core STATIC
   src/scene3d/gem_shape.cpp
   src/scene3d/boolean.cpp
   src/scene3d/modifiers.cpp
+  src/scene3d/scatter.cpp
   src/scene3d/profile.cpp
   src/scene3d/revolve.cpp
   src/scene3d/sweep.cpp

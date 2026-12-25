@@ -53,9 +53,11 @@ constexpr std::array<std::string_view, kReflectionQualityCount> kReflectionQuali
 constexpr std::array<std::string_view, kLightTypeCount> kLightNames = {"directional", "point", "spot", "area", "ambient"};
 constexpr std::array<std::string_view, kLightFalloffCount> kFalloffNames = {"none", "smooth", "inverseSquare"};
 constexpr std::array<std::string_view, 2> kAreaShapeNames = {"rectangle", "disc"};
-constexpr std::array<std::string_view, kDeformTypeCount> kDeformTypeNames = {"bend", "twist", "taper", "wave", "noise", "boolean"};
+constexpr std::array<std::string_view, kDeformTypeCount> kDeformTypeNames = {"bend", "twist", "taper", "wave", "noise", "boolean", "scatter"};
 constexpr std::array<std::string_view, 2> kNoiseKindNames = {"smooth", "ridged"};
 constexpr std::array<std::string_view, 3> kDeformAxisNames = {"x", "y", "z"};
+constexpr std::array<std::string_view, kScatterAreaCount> kScatterAreaNames = {"box", "cylinder", "sphere"};
+constexpr std::array<std::string_view, 2> kScatterByNames = {"count", "density"};
 constexpr std::array<std::string_view, kTextAnimKindCount> kTextAnimKindNames = {"entrance", "delay",   "arc",   "wiggle",
                                                                                 "wave",     "scatter", "range", "typewriter"};
 constexpr std::array<std::string_view, text3d::kRangeShapeCount> kRangeShapeNames = {"square",   "rampUp", "rampDown",
@@ -635,9 +637,25 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         dr.read_enum("axis", kDeformAxisNames, d.axis);
         dr.read("enabled", d.enabled);
         dr.read("amount", d.amount);
-        if (!d.deforms()) {  // くり抜き・合体の段 (M2-46)。amount は前の版のための値 (0)
+        if (d.combines()) {  // くり抜き・合体の段 (M2-46)。amount は前の版のための値 (0)
             dr.read_enum("op", kBooleanOpNames, d.op);
             dr.read("object", d.object);
+        }
+        if (d.scatters()) {  // 散布 (M2-49)。amount は前の版のための値 (0)
+            ScatterSettings& s = d.scatter;
+            dr.read_enum("area", kScatterAreaNames, s.area);
+            dr.read("size", s.size);
+            int by = s.by_density ? 1 : 0;
+            dr.read_enum("by", kScatterByNames, by);
+            s.by_density = by == 1;
+            dr.read("count", s.count);
+            dr.read("density", s.density);
+            dr.read("spacing", s.spacing);
+            dr.read("seed", s.seed);
+            dr.read("rotation", s.rotation);
+            dr.read("rotation_random", s.rotation_random);
+            dr.read("scale_min", s.scale_min);
+            dr.read("scale_max", s.scale_max);
         }
         dr.read("direction", d.direction);
         dr.read("base", d.base);
@@ -652,10 +670,13 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         }
         const bool taken = std::any_of(o.deforms.begin(), o.deforms.end(), [&](const Deformer& x) { return x.id == d.id; });
         if (d.id.empty() || taken) d.id = next_deformer_id(o.deforms);
-        // 変形と、くり抜き・合体の段は別に数える
-        const auto same = std::count_if(o.deforms.begin(), o.deforms.end(), [&](const Deformer& x) { return x.deforms() == d.deforms(); });
-        if (const int limit = d.deforms() ? kMaxDeformers : kMaxBooleanSteps; same >= limit) {
-            dr.warn(dp + (d.deforms() ? ": 変形は " : ": くり抜き・合体は ") + std::to_string(limit) + " つまでです (読み飛ばします)");
+        // 変形・くり抜き・合体・散布の段は別に数える
+        const auto same = std::count_if(o.deforms.begin(), o.deforms.end(), [&](const Deformer& x) {
+            return x.combines() == d.combines() && x.scatters() == d.scatters();
+        });
+        if (const int limit = d.combines() ? kMaxBooleanSteps : (d.scatters() ? kMaxScatterSteps : kMaxDeformers); same >= limit) {
+            dr.warn(dp + (d.combines() ? ": くり抜き・合体は " : (d.scatters() ? ": 散布は " : ": 変形は ")) + std::to_string(limit) +
+                    " つまでです (読み飛ばします)");
             return;
         }
         o.deforms.push_back(std::move(d));
@@ -1302,6 +1323,7 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
     if (from_version < 7) migrate_unassigned_materials(s);  // 無い質感の警告を出した後に
     // 無い親・輪になった親子は外す (警告は validate で出した。S4-4)
     repair_parents(s);
+    for (Object& o : s.objects) order_scatter_step(o);
     prune_boolean_steps(s);  // 指す形の無いくり抜き・合体の段 (警告は validate で出した。M2-46)
     out = std::move(s);
     res.ok = true;
@@ -1396,7 +1418,25 @@ json::Value scene_to_json(const Scene& s) {
                     json::Value dv;
                     dv.set("id", d.id);
                     dv.set("type", std::string(kDeformTypeNames[static_cast<std::size_t>(d.type)]));
-                    if (!d.deforms()) {  // くり抜き・合体の段 (M2-46)
+                    if (d.scatters()) {  // 散布 (M2-49)
+                        const ScatterSettings& f = d.scatter;
+                        if (!d.enabled) dv.set("enabled", false);
+                        dv.set("area", std::string(kScatterAreaNames[static_cast<std::size_t>(f.area)]));
+                        dv.set("size", vec3(f.size));
+                        dv.set("by", std::string(kScatterByNames[f.by_density ? 1 : 0]));
+                        dv.set("count", f.count);
+                        dv.set("density", f.density);
+                        dv.set("spacing", f.spacing);
+                        dv.set("seed", f.seed);
+                        dv.set("rotation", vec3(f.rotation));
+                        dv.set("rotation_random", vec3(f.rotation_random));
+                        dv.set("scale_min", f.scale_min);
+                        dv.set("scale_max", f.scale_max);
+                        dv.set("amount", 0.0f);  // くり抜き・合体と同じく、前の版で曲がらないように
+                        list.push_back(std::move(dv));
+                        continue;
+                    }
+                    if (d.combines()) {  // くり抜き・合体の段 (M2-46)
                         dv.set("op", std::string(boolean_op_name(d.op)));
                         dv.set("object", d.object);
                         if (!d.enabled) dv.set("enabled", false);

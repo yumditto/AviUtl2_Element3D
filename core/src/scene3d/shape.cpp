@@ -409,8 +409,10 @@ std::shared_ptr<const BuiltShape> ShapeBuilder::get(const Object& object, ShapeQ
         return base;
     }
     // くり抜き・合体の段があれば、その前までの変形の分だけ (後の変形の分は、組み合わせてから切る。M2-46)
+    // 散布があれば、その前まで (後ろの変形は写しに掛ける。M2-49)。ほかの形の組み合わせに使う形の散布は使わない
     std::span<const Deformer> deforms = object.deforms;
     if (scene) {
+        if (!boolean_host(*scene, object, ids)) deforms = shape_deforms(object);
         if (const std::vector<BooleanStep> steps = boolean_steps(*scene, object, ids); !steps.empty()) deforms = deforms.first(steps.front().index);
     }
     const SlicePlan plan = slice_plan(deforms, base->mesh->bounds, q == 1);

@@ -50,7 +50,19 @@ PropertyRef object_property(Object& o, std::string_view name) {
         const std::string_view did = rest.substr(0, dot), field = rest.substr(dot + 1);
         for (Deformer& d : o.deforms) {
             if (d.id != did) continue;
-            if (!d.deforms()) return {};  // くり抜き・合体の段に値は無い (動かすのは中の形のほう。M2-46)
+            if (d.combines()) return {};  // くり抜き・合体の段に値は無い (動かすのは中の形のほう。M2-46)
+            if (d.scatters()) {  // 散布 (M2-49)
+                ScatterSettings& s = d.scatter;
+                if (field == "size") return vec3_ref(s.size);
+                if (field == "count") return scalar_ref(s.count);
+                if (field == "density") return scalar_ref(s.density);
+                if (field == "spacing") return scalar_ref(s.spacing);
+                if (field == "rotation") return vec3_ref(s.rotation);
+                if (field == "rotation_random") return vec3_ref(s.rotation_random);
+                if (field == "scale_min") return scalar_ref(s.scale_min);
+                if (field == "scale_max") return scalar_ref(s.scale_max);
+                return {};
+            }
             if (field == "amount") return scalar_ref(d.amount);
             if (field == "base" && d.type != DeformType::Noise) return scalar_ref(d.base);
             if (d.type == DeformType::Bend || d.type == DeformType::Wave) {
@@ -415,8 +427,14 @@ std::vector<std::string> list_properties(const Scene& scene) {
         }
         add(o.id, {"position", "rotation", "scale", "pivot"});
         for (const Deformer& d : o.deforms) {
-            if (!d.deforms()) continue;
+            if (d.combines()) continue;
             const std::string p = "deform." + d.id + ".";
+            if (d.scatters()) {
+                for (const char* n : {"size", "count", "density", "spacing", "rotation", "rotation_random", "scale_min", "scale_max"}) {
+                    out.push_back(o.id + "." + p + n);
+                }
+                continue;
+            }
             out.push_back(o.id + "." + p + "amount");
             if (d.type != DeformType::Noise) out.push_back(o.id + "." + p + "base");
             if (d.type == DeformType::Bend || d.type == DeformType::Wave) out.push_back(o.id + "." + p + "direction");
