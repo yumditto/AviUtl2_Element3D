@@ -166,6 +166,7 @@ LightRig resolve_lights(const Scene& scene) {
             if (count < kMaxShadowLights) {
                 l.shadows = true;
                 l.shadow_darkness = std::clamp(finite_or(p.shadow_darkness, 100.0f), 0.0f, 100.0f) / 100.0f;
+                l.caustics = std::max(finite_or(p.caustics, 100.0f), 0.0f) / 100.0f;
                 const float diffusion = std::max(finite_or(p.shadow_diffusion, 0.0f), 0.0f);
                 if (p.type == LightType::Directional) {
                     l.source_radius = diffusion / kDirectionalDiffusionDistance;

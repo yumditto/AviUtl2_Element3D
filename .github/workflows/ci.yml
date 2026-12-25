@@ -131,6 +131,15 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit 1 }
             Write-Host ("scene.{0} ({1}): {2:N0} ms" -f $e[0], $e[2], $sw.Elapsed.TotalMilliseconds)
           }
+          # クリスタルを通ったライトの光 (M2-37)。使うときだけコンパイルする
+          foreach ($e in @(@("csphotons", "cs_5_0"), @("vssplat", "vs_5_0"), @("pssplat", "ps_5_0"))) {
+            $defs = @("/D", "CAUSTICS=1")
+            if ($e[0] -eq "csphotons") { $defs += @("/D", "PHOTONS=1") }
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            & $fxc.FullName /nologo /O3 @defs /E $e[0] /T $e[1] /Fo "$env:RUNNER_TEMP\scene.$($e[0]).cso" "plugin/render/shaders/scene.hlsl"
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            Write-Host ("scene.{0} (CAUSTICS): {1:N0} ms" -f $e[0], $sw.Elapsed.TotalMilliseconds)
+          }
           # AO・被写界深度は深度が MSAA のときの版も
           foreach ($e in @("psao", "psaoblur")) {
             & $fxc.FullName /nologo /O3 /D AO_MSAA=1 /E $e /T ps_5_0 /Fo "$env:RUNNER_TEMP\ao.$e.msaa.cso" "plugin/render/shaders/ao.hlsl"
