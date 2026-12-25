@@ -257,6 +257,7 @@ bool read_preset_text(std::string_view text, PresetKind kind, const std::string&
         return false;
     }
     if (const json::Value* name = v.find("name")) out.name = name->as_string();
+    if (json::has_unicode_escape(out.name)) out.name = json::unescape(out.name);  // 質感の名前と同じ (read_material)
     if (out.name.empty()) out.name = asset_file_name({directory, {}, -1});
     each_asset(out.scene, [&](AssetPath& a) {
         if (is_absolute_path(a.path)) return;

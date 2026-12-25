@@ -84,6 +84,12 @@ struct ParseError {
 // text を読む。失敗したら null を返し error に場所と理由を入れる。先頭の UTF-8 BOM は読み飛ばす
 Value parse(std::string_view text, ParseError* error = nullptr);
 
+// JSON の文字列の中身 (引用符の間をそのまま写したもの) のエスケープを文字に直す。cgltf は名前をこの形のまま返す。
+// 止まらずに読む: 正しくないエスケープはそのまま残し、片方だけのサロゲートは U+FFFD にする。\u0000 は捨てる
+std::string unescape(std::string_view raw);
+// \uXXXX がそのまま文字として入っているか (エスケープを直し忘れた名前)
+bool has_unicode_escape(std::string_view text);
+
 // 書く。indent > 0 なら字下げして改行する (数だけの短い配列は 1 行にまとめる)。末尾に改行は付けない
 std::string write(const Value& value, int indent = 2);
 

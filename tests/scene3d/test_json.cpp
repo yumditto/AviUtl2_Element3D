@@ -117,3 +117,19 @@ TEST_CASE("JSON: set は同じキーを書き換える") {
     CHECK(v.find("a")->as_number() == 3.0);
     CHECK(v.as_object()[0].key == "a");
 }
+
+TEST_CASE("JSON: 引用符の中をそのまま写した文字列のエスケープを直す") {
+    CHECK(json::unescape(R"(\u8d64\u3044\u8eca)") == "赤い車");
+    CHECK(json::unescape(R"(\uD842\uDFB7\u91ce \ud83d\ude97)") == "𠮷野 🚗");  // サロゲートペア
+    CHECK(json::unescape(R"(A\\B \"q\" a\/b\t\n)") == "A\\B \"q\" a/b\t\n");
+    CHECK(json::unescape("赤 plain (2)") == "赤 plain (2)");
+    // 正しくないもの: そのまま残す・片方だけのサロゲートは U+FFFD・\u0000 は捨てる
+    CHECK(json::unescape(R"(\u12 \uzzzz \x)") == R"(\u12 \uzzzz \x)");
+    CHECK(json::unescape("a\\") == "a\\");
+    CHECK(json::unescape(R"(\ud842x\udfb7\ud842\u0041)") == "\uFFFDx\uFFFD\uFFFD" "A");
+    CHECK(json::unescape(R"(a\u0000b)") == "ab");
+
+    CHECK(json::has_unicode_escape(R"(質感 \u8d64)"));
+    CHECK_FALSE(json::has_unicode_escape(R"(C:\users\u12)"));
+    CHECK_FALSE(json::has_unicode_escape("赤"));
+}

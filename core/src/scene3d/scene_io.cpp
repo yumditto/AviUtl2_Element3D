@@ -338,6 +338,7 @@ Material read_material(const json::Value& v, const std::string& path, std::vecto
     Reader r(v, path, w);
     r.read("id", m.id);
     r.read("name", m.name);
+    if (json::has_unicode_escape(m.name)) m.name = json::unescape(m.name);  // 前は glTF の質感の名前が「\u8d64」のままだった
     if (const json::Value* p = r.get("preset")) {
         const std::optional<int> i = index_of(kMaterialPresetNames, p->as_string());
         if (i) {
@@ -387,6 +388,8 @@ Material read_material(const json::Value& v, const std::string& path, std::vecto
     }
     return m;
 }
+
+bool is_gltf(const AssetPath& file) { return model_format_of(file.path.empty() ? file.absolute : file.path) == ModelFormat::Gltf; }
 
 Object read_object(const json::Value& v, const std::string& path, std::vector<std::string>& w) {
     Object o;
@@ -512,11 +515,17 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
             }
             m.slots.push_back(std::move(s));
         });
+        // glTF のメッシュの名前は、前は JSON に書いてある形 (「赤」が \u8d64) のまま割り当てに書いていた。
+        // 今の名前 (エスケープを直したもの) に読み替えて、保存済みの割り当てが外れないようにする
+        bool plain_names = false;
+        mr.read("plain_names", plain_names);
+        const bool escaped = !plain_names && is_gltf(m.file);
         std::set<std::string> seen;  // 同じメッシュの 2 つめは読み飛ばす
         each(mr, "meshes", [&](const json::Value& hv, const std::string& hp) {
             Reader hr(hv, hp, w);
             ModelMeshSlot h;
             hr.read("mesh", h.mesh);
+            if (escaped) h.mesh = json::unescape(h.mesh);
             hr.read("slot", h.slot);
             if (model_slot_index(m, h.slot) < 0 || !seen.insert(h.mesh).second) {
                 hr.warn(hp + ": 質感スロットが無いか、メッシュが重なっています (読み飛ばします)");
@@ -1553,6 +1562,7 @@ json::Value scene_to_json(const Scene& s) {
                 }
             }
             if (!m.meshes.empty()) {
+                if (is_gltf(m.file)) mv.set("plain_names", true);  // エスケープを直した名前で書いている (無ければ前の形。read_object)
                 json::Value& meshes = mv.set("meshes", json::Array{});
                 for (const ModelMeshSlot& h : m.meshes) {
                     json::Value hv;

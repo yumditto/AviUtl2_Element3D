@@ -17,6 +17,7 @@
 #include <string_view>
 
 #include "model_internal.hpp"
+#include "scene3d/json.hpp"
 
 namespace scene3d {
 
@@ -100,9 +101,8 @@ bool read_json(std::ifstream& in, GltfJson& out) {
 
 std::string detail::gltf_file_uri(const char* uri) {
     if (!uri || std::strncmp(uri, "data:", 5) == 0) return {};
-    std::string name = uri;
-    name.resize(cgltf_decode_string(name.data()));  // JSON のエスケープ (日本語の名前をこの形で書くソフトがある)
-    name.resize(cgltf_decode_uri(name.data()));     // %20 など
+    std::string name = json::unescape(uri);      // JSON のエスケープ (日本語の名前をこの形で書くソフトがある)
+    name.resize(cgltf_decode_uri(name.data()));  // %20 など
     return name;
 }
 
