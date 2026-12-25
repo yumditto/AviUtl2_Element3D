@@ -176,6 +176,21 @@ enum class MaterialPreset : std::uint8_t {
     Concrete,
     Emissive,     // 自分で光る (ネオン)
     Hologram,     // ホログラム (半透明の走査線 + 輪郭の光)
+    // 宝石 (M2-44)。屈折率・分散は実物の値、色は 100 px 進んだときの光の色
+    Ruby,
+    Garnet,
+    PinkSapphire,
+    RoseQuartz,   // 少し濁った石
+    Topaz,
+    Citrine,
+    Peridot,
+    Emerald,
+    Paraiba,      // パライバトルマリン
+    Aquamarine,
+    Sapphire,
+    Tanzanite,
+    Amethyst,
+    SmokyQuartz,
     Count,
 };
 constexpr int kMaterialPresetCount = static_cast<int>(MaterialPreset::Count);

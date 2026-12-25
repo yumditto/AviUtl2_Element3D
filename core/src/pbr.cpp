@@ -162,6 +162,15 @@ float edge_emission(const PbrMaterial& m, float n_dot_v) {
     return 1.0f + edge * (std::pow(1.0f - clamp01(n_dot_v), kEdgePower) - 1.0f);
 }
 
+namespace {
+// 透き通った宝石。厚みがあるので、中を長く通った光ほど color に濃く染まる (100 px ごとに 1 回掛かる)
+PbrMaterial gem(Vec3 color, float ior, float dispersion, float roughness = 0.01f) {
+    PbrMaterial m{color, 0.0f, roughness, {}, 1.0f, ior, dispersion, 0.7f};
+    m.thickness = 60.0f;
+    return m;
+}
+}  // namespace
+
 PbrMaterial preset_material(MaterialPreset preset) {
     // 金属の F0 (リニア) は Hoffman "Physics and Math of Shading" (SIGGRAPH 2015) などの表に近い値
     switch (preset) {
@@ -231,6 +240,34 @@ PbrMaterial preset_material(MaterialPreset preset) {
             m.alpha_mode = AlphaMode::Blend;
             return m;
         }
+        case MaterialPreset::Ruby:
+            return gem({0.930f, 0.020f, 0.070f}, 1.77f, 0.018f);
+        case MaterialPreset::Garnet:
+            return gem({0.500f, 0.035f, 0.045f}, 1.77f, 0.024f);
+        case MaterialPreset::PinkSapphire:
+            return gem({1.000f, 0.170f, 0.510f}, 1.77f, 0.018f);
+        case MaterialPreset::RoseQuartz:
+            return gem({1.000f, 0.660f, 0.710f}, 1.55f, 0.013f, 0.15f);
+        case MaterialPreset::Topaz:
+            return gem({1.000f, 0.400f, 0.090f}, 1.62f, 0.014f);
+        case MaterialPreset::Citrine:
+            return gem({1.000f, 0.710f, 0.080f}, 1.55f, 0.013f);
+        case MaterialPreset::Peridot:
+            return gem({0.520f, 0.870f, 0.070f}, 1.67f, 0.020f);
+        case MaterialPreset::Emerald:
+            return gem({0.030f, 0.640f, 0.200f}, 1.58f, 0.014f);
+        case MaterialPreset::Paraiba:
+            return gem({0.040f, 0.870f, 0.800f}, 1.63f, 0.017f);
+        case MaterialPreset::Aquamarine:
+            return gem({0.450f, 0.870f, 1.000f}, 1.58f, 0.014f);
+        case MaterialPreset::Sapphire:
+            return gem({0.025f, 0.120f, 0.860f}, 1.77f, 0.018f);
+        case MaterialPreset::Tanzanite:
+            return gem({0.330f, 0.160f, 0.880f}, 1.70f, 0.030f);
+        case MaterialPreset::Amethyst:
+            return gem({0.500f, 0.120f, 0.780f}, 1.55f, 0.013f);
+        case MaterialPreset::SmokyQuartz:
+            return gem({0.450f, 0.290f, 0.170f}, 1.55f, 0.013f);
         case MaterialPreset::Count:
             break;
     }

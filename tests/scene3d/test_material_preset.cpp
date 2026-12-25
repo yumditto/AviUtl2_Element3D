@@ -4,6 +4,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "scene3d/asset_path.hpp"
 #include "scene3d/material_edit.hpp"
@@ -11,6 +12,7 @@
 #include "scene3d/object_edit.hpp"
 #include "scene3d/scene_io.hpp"
 #include "text3d/builtin_image.hpp"
+#include "text3d/refraction.hpp"
 
 using namespace scene3d;
 using text3d::MaterialPreset;
@@ -142,4 +144,50 @@ TEST_CASE("ホログラム: 半透明の走査線と輪郭の発光。別のプ�
     CHECK((m.alpha_mode == AlphaMode::Opaque));
     CHECK_FALSE(has_textures(m));
     CHECK((m.projection == UvProjection::Uv));
+}
+
+TEST_CASE("宝石のプリセット (M2-44): 中を光が通り、色がどれも違い、通す色がある。版を上げずに名前で保存する") {
+    std::vector<Material> gems;
+    for (const MaterialPreset p : listed_presets()) {
+        if (is_gem_preset(p)) gems.push_back(make_named_preset(p));
+    }
+    REQUIRE(gems.size() == 15);  // ダイヤ + 14 種
+    CHECK((*gems.front().preset == MaterialPreset::Diamond));
+    for (std::size_t i = 0; i < gems.size(); ++i) {
+        const text3d::PbrMaterial v = resolve_material(gems[i]);
+        INFO(gems[i].name);
+        CHECK(text3d::light_passes(v));
+        CHECK(v.ior >= 1.5f);
+        CHECK(v.dispersion > 0.0f);
+        CHECK(std::min({v.base_color.x, v.base_color.y, v.base_color.z}) > 0.0f);  // 吸い込みの計算で 0 の色は真っ黒になる
+        CHECK(std::max({v.base_color.x, v.base_color.y, v.base_color.z}) <= 1.0f);
+        if (i > 0) CHECK(v.thickness > 0.0f);
+        for (std::size_t k = 0; k < i; ++k) CHECK(text3d::length(gems[k].base_color - gems[i].base_color) > 0.1f);
+    }
+    // 宝石のほかは入らない
+    CHECK_FALSE(is_gem_preset(MaterialPreset::Crystal));
+    CHECK_FALSE(is_gem_preset(MaterialPreset::Glass));
+    CHECK_FALSE(is_gem_preset(MaterialPreset::Hologram));
+    CHECK_FALSE(is_gem_preset(MaterialPreset::Gold));
+    // 一覧で続けて並ぶ (メニューの「宝石」が 1 つにまとまる)
+    int groups = 0;
+    bool before = false;
+    for (const MaterialPreset p : listed_presets()) {
+        groups += is_gem_preset(p) && !before;
+        before = is_gem_preset(p);
+    }
+    CHECK(groups == 1);
+    // 保存の名前
+    Scene s;
+    add_material(s, "a", MaterialPreset::Ruby);
+    add_material(s, "b", MaterialPreset::SmokyQuartz);
+    const std::string json = write_scene_compact(s);
+    CHECK(json.find("\"ruby\"") != std::string::npos);
+    CHECK(json.find("\"smokyQuartz\"") != std::string::npos);
+    // 宝石から金にすると、透過・厚み・屈折率が戻る
+    Material m = gems[1];
+    apply_preset_values(m, MaterialPreset::Gold);
+    CHECK(m.transmission == 0.0f);
+    CHECK(m.thickness == 0.0f);
+    CHECK(m.ior == Material{}.ior);
 }

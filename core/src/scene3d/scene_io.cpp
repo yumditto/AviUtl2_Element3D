@@ -34,10 +34,12 @@ constexpr std::array<std::string_view, kGemCutCount> kGemCutNames = {"round", "p
 constexpr std::array<std::string_view, 3> kAlignNames = {"left", "center", "right"};
 constexpr std::array<std::string_view, 8> kBevelNames = {"flat", "round", "concave", "step", "double", "ogee", "groove", "bead"};
 constexpr std::array<std::string_view, 6> kEnvNames = {"studio", "warm", "neon", "sky", "dark", "atmosphere"};
-constexpr std::array<std::string_view, 22> kMaterialPresetNames = {
+constexpr std::array<std::string_view, 36> kMaterialPresetNames = {
     "gold",      "silver",       "copper",       "chrome",  "redMetal", "blueMetal",
     "greenMetal", "pinkGold", "whitePlastic", "blackPlastic", "crystal", "diamond", "colorMetal",
-    "aluminum", "glass", "plastic", "rubber", "ceramic", "wood", "concrete", "emissive", "hologram"};
+    "aluminum", "glass", "plastic", "rubber", "ceramic", "wood", "concrete", "emissive", "hologram",
+    "ruby", "garnet", "pinkSapphire", "roseQuartz", "topaz", "citrine", "peridot", "emerald", "paraiba", "aquamarine",
+    "sapphire", "tanzanite", "amethyst", "smokyQuartz"};
 constexpr std::array<std::string_view, 3> kBevelSidesNames = {"none", "front", "both"};
 constexpr std::array<std::string_view, 3> kBevelQualityNames = {"standard", "high", "highest"};
 constexpr std::array<std::string_view, 3> kJoinNames = {"round", "miter", "square"};

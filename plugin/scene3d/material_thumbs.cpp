@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <utility>
 #include <vector>
 
 #include "scene3d/material_preview.hpp"
@@ -56,14 +57,18 @@ bool MaterialThumbnails::draw(ID3D11Device* device, GlyphSourceFactory* glyphs, 
     in.quality.msaa = 4;
     in.quality.ssaa = 2;  // 小さな絵なので縮小で縁をなめらかに
     in.quality.shadow_map = 1024;
+    in.quality.crystal = e.scene.render.preview.crystal;
+    in.wait_shaders = false;
     in.guard = text3d::win::StateGuard::Manual;  // エディタのデバイス
     in.shape_of = [&](const Object& o) -> std::shared_ptr<const BuiltShape> {
         if (!glyphs) return nullptr;
-        const int k = o.type == ObjectType::Text ? 2 : o.shape.kind == BasicShapeKind::Box ? 1 : 0;
+        const int k = o.type == ObjectType::Text ? 2 : o.shape.kind == BasicShapeKind::Box ? 1 : o.shape.kind == BasicShapeKind::Gem ? 3 : 0;
         return builders_[k].get(o, ShapeQuality::Final, *glyphs);
     };
     SceneRenderReport report;
-    return renderer_.render(e.tex.Get(), in, report);
+    const bool ok = renderer_.render(e.tex.Get(), in, report);
+    e.waiting = report.render.crystal_pending;
+    return ok;
 }
 
 bool MaterialThumbnails::render_pending(ID3D11Device* device, GlyphSourceFactory* glyphs, double budget_ms) {
@@ -72,8 +77,10 @@ bool MaterialThumbnails::render_pending(ID3D11Device* device, GlyphSourceFactory
     // しばらく使われなかった絵を捨てる
     std::erase_if(entries_, [&](const auto& kv) { return frame_ - kv.second.used > kForgetFrames; });
     // 描く順: 右の設定のプレビュー → 最近使われたもの
+    const bool ready = waiting_ && text3d::win::crystal_shaders_ready();
     std::vector<Entry*> todo;
     for (auto& [slot, e] : entries_) {
+        if (ready && std::exchange(e.waiting, false)) e.key.clear();
         if (e.key != e.want || e.size != e.want_size) todo.push_back(&e);
     }
     const auto preview = entries_.find("preview");
@@ -92,6 +99,7 @@ bool MaterialThumbnails::render_pending(ID3D11Device* device, GlyphSourceFactory
         ++done;
     }
     pending_ = static_cast<int>(todo.size() - done);
+    waiting_ = std::any_of(entries_.begin(), entries_.end(), [](const auto& kv) { return kv.second.waiting; });
     return drew;
 }
 
@@ -103,6 +111,7 @@ void MaterialThumbnails::reset() {
     entries_.clear();
     renderer_.reset();
     pending_ = 0;
+    waiting_ = false;
 }
 
 }  // namespace scene3d::plugin

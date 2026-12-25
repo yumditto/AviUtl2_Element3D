@@ -1,6 +1,7 @@
 // 質感の窓 (M1-3): ドラッグ＆ドロップの割り当て・不透明度と透明の扱い・サムネイルのシーン
 #include <doctest.h>
 
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <string>
@@ -245,4 +246,49 @@ TEST_CASE("質感の窓: サムネイル・プレビューのシーン") {
     src2.effects.bloom.intensity = 0.0f;
     test::golden(src2, add_shape(src2, BasicShapeKind::Box));
     CHECK(key == material_preview_key(make_material_preview_scene(src2, *find_material(src2, id), PreviewShape::Sphere)));
+}
+
+TEST_CASE("質感の窓: 光が中を通る質感の小さな絵は宝石の形で、品質が標準以上なら中の光もたどる (M2-44)") {
+    Scene src = make_default_stage(Settings{});
+    src.render.preview.crystal = src.render.final.crystal = CrystalQuality::Light;
+    Material gold = make_named_preset(text3d::MaterialPreset::Gold), ruby = make_named_preset(text3d::MaterialPreset::Ruby);
+    gold.id = "gold";
+    ruby.id = "ruby";
+    CHECK((resolve_preview_shape(PreviewShape::Auto, gold) == PreviewShape::Sphere));
+    CHECK((resolve_preview_shape(PreviewShape::Auto, ruby) == PreviewShape::Gem));
+    CHECK((resolve_preview_shape(PreviewShape::Auto, make_named_preset(text3d::MaterialPreset::Glass)) == PreviewShape::Gem));
+    CHECK((resolve_preview_shape(PreviewShape::Box, ruby) == PreviewShape::Box));  // 選んだ形はそのまま
+    Material toon = ruby;  // 透過を使わない種類は光が通らない
+    toon.shader = text3d::ShaderType::Toon;
+    CHECK((resolve_preview_shape(PreviewShape::Auto, toon) == PreviewShape::Sphere));
+
+    const Scene light = make_material_preview_scene(src, ruby, PreviewShape::Auto);
+    CHECK((light.objects.front().shape.kind == BasicShapeKind::Gem));
+    CHECK(validate(light).empty());
+    CHECK((light.render.preview.crystal == CrystalQuality::Light));  // 視点・出力と同じ描き方
+    const std::string gold_key = material_preview_key(make_material_preview_scene(src, gold, PreviewShape::Auto));
+    src.render.final.crystal = CrystalQuality::High;  // 出力だけでも、たどる
+    const Scene traced = make_material_preview_scene(src, ruby, PreviewShape::Auto);
+    CHECK((traced.render.preview.crystal == CrystalQuality::Standard));
+    CHECK(material_preview_key(traced) != material_preview_key(light));  // 描き直す
+    CHECK(material_preview_key(make_material_preview_scene(src, gold, PreviewShape::Auto)) == gold_key);  // 金は絵が同じなので描き直さない
+
+    // 宝石は絵からはみ出さない
+    const FrameCamera cam = make_frame_camera(active_camera(traced), 128.0f, 128.0f, static_cast<float>(kPreviewSceneSize), 0.5f);
+    const text3d::Mat4 world = world_matrix(traced, traced.objects.front());
+    const text3d::TextMesh mesh = build_basic_shape_mesh(traced.objects.front().shape);
+    float left = 128.0f, right = 0.0f;
+    for (const auto& g : mesh.glyphs) {
+        for (const auto& v : g.walls) {
+            const text3d::ScreenPoint sp = text3d::project_to_screen(cam.view_proj * world, v.pos, 128.0f, 128.0f);
+            REQUIRE(sp.visible);
+            left = std::min(left, sp.x);
+            right = std::max(right, sp.x);
+            CHECK(sp.x > 4.0f);
+            CHECK(sp.x < 124.0f);
+            CHECK(sp.y > 4.0f);
+            CHECK(sp.y < 124.0f);
+        }
+    }
+    CHECK(right - left > 90.0f);  // 小さすぎない
 }

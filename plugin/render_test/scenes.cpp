@@ -3771,6 +3771,40 @@ TestScene quartz_clusters() {
     return t;
 }
 
+// 85. 宝石のプリセット (M2-44): ダイヤと色の付いた宝石 14 種を、丸いカットの宝石に付けて並べる。
+//     上から順に ダイヤ・ルビー・ガーネット・ピンクサファイア・ローズクォーツ / トパーズ・シトリン・ペリドット・エメラルド・パライバトルマリン /
+//     アクアマリン・サファイア・タンザナイト・アメジスト・スモーキークォーツ
+TestScene gem_presets() {
+    Scene s = make_default_stage(base_settings());
+    crystal_stage(s, 430.0f);
+    int i = 0;
+    for (const MaterialPreset p : listed_presets()) {
+        if (!is_gem_preset(p)) continue;
+        const Vec3 at{-560.0f + 280.0f * static_cast<float>(i % 5), -300.0f + 260.0f * static_cast<float>(i / 5), 0.0f};
+        cut_stone(s, BasicShapeKind::Gem, at, {-24.0f, 14.0f, 0.0f}, make_named_preset(p)).shape.size = gem_defaults(GemCut::Round).size * 1.15f;
+        ++i;
+    }
+    remove_unused_materials(s);
+    set_camera(s, {0.0f, -120.0f, -1350.0f}, {0.0f, -40.0f, 0.0f});
+    TestScene t = make("gem_presets", "宝石のプリセット 15 種 (クリスタルの標準): 色がどれも違い、丸いカットの奥の面が折り重なって見える。ローズクォーツだけ少し濁る",
+                       frame_of(s, 0.0, nullptr));
+    t.quality.ssaa = 2;
+    t.quality.crystal = CrystalQuality::Standard;
+    return t;
+}
+
+// 86. 質感の一覧の小さな絵 (M2-44): 光が中を通る質感は宝石の形で、中を通る光をたどって描く
+TestScene material_thumb_gem() {
+    Scene src = make_default_stage(base_settings());
+    src.render.preview.crystal = CrystalQuality::Standard;
+    Material m = make_named_preset(MaterialPreset::Ruby);
+    m.id = "m1";
+    TestScene t = make("material_thumb_gem", "質感の一覧の小さな絵 (ルビー): 宝石の形で、奥の面が中に折り重なって見える",
+                       make_material_preview_scene(src, m, PreviewShape::Auto));
+    t.quality.ssaa = 2;
+    return t;
+}
+
 // 90. フェード中の文字の後ろ (M2-41): 一覧で文字より後にある物も、透けた文字の後ろに見える。
 //     左 = 不透明な棒、中 = 半透明の板 (文字の奥と手前)、右 = 2 つの文字が前後に重なる (前の文字が一覧で先)。
 //     床の影だけの面も文字より後
@@ -3975,6 +4009,8 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(reflect_dof());
     v.push_back(gem_cuts());
     v.push_back(quartz_clusters());
+    v.push_back(gem_presets());
+    v.push_back(material_thumb_gem());
     v.push_back(letters_fade_behind());
     v.push_back(deform_strong());
     return v;

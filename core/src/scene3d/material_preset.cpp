@@ -20,7 +20,12 @@ constexpr std::array kListed = {
     MaterialPreset::WhitePlastic, MaterialPreset::BlackPlastic, MaterialPreset::Plastic, MaterialPreset::Rubber,
     MaterialPreset::Ceramic, MaterialPreset::Wood, MaterialPreset::Concrete,
     // 透明
-    MaterialPreset::Glass, MaterialPreset::Crystal, MaterialPreset::Diamond,
+    MaterialPreset::Glass, MaterialPreset::Crystal,
+    // 宝石 (ダイヤのほかは色の順)
+    MaterialPreset::Diamond, MaterialPreset::Ruby, MaterialPreset::Garnet, MaterialPreset::PinkSapphire, MaterialPreset::RoseQuartz,
+    MaterialPreset::Topaz, MaterialPreset::Citrine, MaterialPreset::Peridot, MaterialPreset::Emerald, MaterialPreset::Paraiba,
+    MaterialPreset::Aquamarine, MaterialPreset::Sapphire, MaterialPreset::Tanzanite, MaterialPreset::Amethyst,
+    MaterialPreset::SmokyQuartz,
     // 光る物
     MaterialPreset::Emissive, MaterialPreset::Hologram};
 
@@ -78,6 +83,20 @@ std::string_view preset_label(MaterialPreset preset) {
         case MaterialPreset::Concrete: return "コンクリート";
         case MaterialPreset::Emissive: return "発光";
         case MaterialPreset::Hologram: return "ホログラム";
+        case MaterialPreset::Ruby: return "ルビー";
+        case MaterialPreset::Garnet: return "ガーネット";
+        case MaterialPreset::PinkSapphire: return "ピンクサファイア";
+        case MaterialPreset::RoseQuartz: return "ローズクォーツ";
+        case MaterialPreset::Topaz: return "トパーズ";
+        case MaterialPreset::Citrine: return "シトリン";
+        case MaterialPreset::Peridot: return "ペリドット";
+        case MaterialPreset::Emerald: return "エメラルド";
+        case MaterialPreset::Paraiba: return "パライバトルマリン";
+        case MaterialPreset::Aquamarine: return "アクアマリン";
+        case MaterialPreset::Sapphire: return "サファイア";
+        case MaterialPreset::Tanzanite: return "タンザナイト";
+        case MaterialPreset::Amethyst: return "アメジスト";
+        case MaterialPreset::SmokyQuartz: return "スモーキークォーツ";
         case MaterialPreset::Count: break;
     }
     return "プリセット";
@@ -91,6 +110,10 @@ Material make_named_preset(MaterialPreset preset, std::string name) {
 }
 
 std::span<const MaterialPreset> listed_presets() { return kListed; }
+
+bool is_gem_preset(MaterialPreset p) {
+    return p == MaterialPreset::Diamond || (p >= MaterialPreset::Ruby && p <= MaterialPreset::SmokyQuartz);
+}
 
 void apply_preset_values(Material& m, MaterialPreset preset) {
     const text3d::PbrMaterial p = text3d::preset_material(preset);
