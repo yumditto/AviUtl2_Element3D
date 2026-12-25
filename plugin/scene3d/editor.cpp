@@ -311,7 +311,7 @@ struct Editor {
     std::string sel_material;       // sel == Material のときの質感の id
     std::string sel_preset;         // sel == Preset のときのプリセットの鍵 (preset_key・user_preset_key)
     UserPresets user_presets;       // ユーザーのプリセット (M1-8)
-    PreviewShape preview_shape = PreviewShape::Sphere;  // 右の設定のプレビューの形
+    PreviewShape preview_shape = PreviewShape::Auto;  // 右の設定のプレビューの形
     std::string renaming_material;  // 格子で名前を変えている質感の id (プリセットならプリセットの鍵)
     std::string rename_text;
     // モデルの一覧 (M2-33)
@@ -4828,20 +4828,39 @@ const UserPreset* user_preset_commands(const char* help) {
     return picked;
 }
 
+// メニューに内蔵のプリセットを並べる (宝石は数が多いので「宝石」の中に)。current: チェックを付けるもの。押されたもの (無ければ null)
+const SelectChoice* builtin_preset_commands(const char* help, int current = -1) {
+    const SelectChoice* picked = nullptr;
+    const auto item = [&](const SelectChoice& c) {
+        if (ui::command_check(c.label.c_str(), c.value == current, help)) picked = &c;
+    };
+    const auto gem = [](const SelectChoice& c) { return is_gem_preset(static_cast<text3d::MaterialPreset>(c.value)); };
+    const std::vector<SelectChoice>& all = preset_choices();
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        if (!gem(all[i])) {
+            item(all[i]);
+        } else if ((i == 0 || !gem(all[i - 1])) && ui::begin_submenu("宝石")) {
+            for (std::size_t k = i; k < all.size() && gem(all[k]); ++k) item(all[k]);
+            ui::end_submenu();
+        }
+    }
+    return picked;
+}
+
 // プレビューの文字の書体 (ダイアログの文字と同じ。無ければ既定)
 std::string preview_font() { return g.has_look ? g.look.text.font : std::string(); }
 
-// 質感のサムネイル (球。描けていなければ 0。size: px)。in_row: 枠の行の小さな絵 (一覧の絵と大きさが違うので別に持つ)
+// 質感のサムネイル (球か宝石。描けていなければ 0。size: px)。in_row: 枠の行の小さな絵 (一覧の絵と大きさが違うので別に持つ)
 ImTextureID material_thumb(const Material& m, float size, bool in_row = false) {
     const int n = std::max(static_cast<int>(std::lround(size)), 1);
-    return g.thumbs.get((in_row ? "s:" : "m:") + m.id, make_material_preview_scene(g.eval, m, PreviewShape::Sphere), n);
+    return g.thumbs.get((in_row ? "s:" : "m:") + m.id, make_material_preview_scene(g.eval, m, PreviewShape::Auto), n);
 }
 ImTextureID preset_thumb(const std::string& key, float size) {
     const int n = std::max(static_cast<int>(std::lround(size)), 1);
     std::optional<Material> m = preset_material_of(key);
     if (!m) return {};
     m->id = "_preset";
-    return g.thumbs.get(key, make_material_preview_scene(g.eval, *m, PreviewShape::Sphere), n);
+    return g.thumbs.get(key, make_material_preview_scene(g.eval, *m, PreviewShape::Auto), n);
 }
 
 // 質感を選んで右の設定に出す (下の区画は質感のタブにして、その質感の見える列へ)
@@ -5028,13 +5047,11 @@ void slot_material_row(Object& o, int slot, const char* label, const char* help,
                 set_slot_values(g.eval, o, slot, place_user_preset(p->material, project_file()));
                 track(true);
             }
-            for (const SelectChoice& c : preset_choices()) {
-                if (ui::command(c.label.c_str(), nullptr, slot_help)) {
-                    // カラーメタルにしたときは今の色を引き継ぐ (白い金属に色を掛けるので base_color = 色)
-                    const Vec3 color = m ? m->base_color : Vec3{1.0f, 1.0f, 1.0f};
-                    set_slot_material(g.eval, o, slot, static_cast<text3d::MaterialPreset>(c.value), color);
-                    track(true);
-                }
+            if (const SelectChoice* c = builtin_preset_commands(slot_help)) {
+                // カラーメタルにしたときは今の色を引き継ぐ (白い金属に色を掛けるので base_color = 色)
+                const Vec3 color = m ? m->base_color : Vec3{1.0f, 1.0f, 1.0f};
+                set_slot_material(g.eval, o, slot, static_cast<text3d::MaterialPreset>(c->value), color);
+                track(true);
             }
             ui::end_submenu();
         }
@@ -5571,9 +5588,7 @@ void draw_model_mesh_section(Object& o, const ModelFile& file) {
         if (ui::begin_submenu("プリセットから作る")) {
             constexpr const char* mesh_help = "プリセットの新しい質感を作って割り当てます";
             if (const UserPreset* p = user_preset_commands(mesh_help)) assign_meshes_later(o.id, picked, preset_drag(user_preset_key(*p)));
-            for (const SelectChoice& c : preset_choices()) {
-                if (ui::command(c.label.c_str(), nullptr, mesh_help)) assign_meshes_later(o.id, picked, preset_drag(preset_key(c.value)));
-            }
+            if (const SelectChoice* c = builtin_preset_commands(mesh_help)) assign_meshes_later(o.id, picked, preset_drag(preset_key(c->value)));
             ui::end_submenu();
         }
         ui::end_combo();
@@ -6422,7 +6437,7 @@ Material* eval_material(std::string_view id) {
     return nullptr;
 }
 
-// プレビュー (右の設定の上。質感が変わったときだけ描き直す)。形は 球 / 箱 / 文字
+// プレビュー (右の設定の上。質感が変わったときだけ描き直す)。形は 自動 (一覧と同じ) / 球 / 箱 / 文字 / 宝石
 void draw_material_preview(const Material& m) {
     const float size = std::floor(std::min(ImGui::GetContentRegionAvail().x, ui::px(ui::kPreviewSize)));
     const float x = ImGui::GetCursorPosX() + std::floor((ImGui::GetContentRegionAvail().x - size) * 0.5f);
@@ -6432,8 +6447,8 @@ void draw_material_preview(const Material& m) {
                      std::max(static_cast<int>(size), 1));
     ui::image(tex, size);
     // 形はエディタの表示の設定 (シーンに入れない・元に戻すの履歴に積まない)
-    static const char* const kShapes[kPreviewShapeCount] = {"球", "箱", "文字"};
-    ui::prop_row("プレビュー", "プレビューの形 (エディタの表示だけ。シーンには入りません)");
+    static const char* const kShapes[kPreviewShapeCount] = {"自動", "球", "箱", "文字", "宝石"};  // PreviewShape の順
+    ui::prop_row("プレビュー", "プレビューの形 (エディタの表示だけ。シーンには入りません)\n自動 = 光が中を通る質感は宝石、ほかは球 (一覧と同じ)");
     int shape = static_cast<int>(g.preview_shape);
     if (ui::combo("##preview_shape", &shape, kShapes, kPreviewShapeCount)) g.preview_shape = static_cast<PreviewShape>(shape);
 }
@@ -6740,11 +6755,9 @@ void draw_material_inspector() {
                     replace_material_values(*m, place_user_preset(p->material, project_file()));
                     track(true);
                 }
-                for (const SelectChoice& c : preset_choices()) {
-                    if (ui::menu_item(c.label.c_str(), nullptr, c.value == current)) {
-                        apply_preset_values(*m, static_cast<text3d::MaterialPreset>(c.value));
-                        track(true);
-                    }
+                if (const SelectChoice* c = builtin_preset_commands(nullptr, current)) {
+                    apply_preset_values(*m, static_cast<text3d::MaterialPreset>(c->value));
+                    track(true);
                 }
                 ui::end_combo();
             }

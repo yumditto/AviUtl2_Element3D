@@ -15,8 +15,10 @@ namespace scene3d {
 std::string_view preset_label(text3d::MaterialPreset preset);
 // プリセットの値の質感 (id は空。名前が空ならプリセットの名前)
 Material make_named_preset(text3d::MaterialPreset preset, std::string name = {});
-// 一覧に出すプリセット (出す順: 金属 → 金属でない物 → 透明 → 光る物)。
+// 一覧に出すプリセット (出す順: 金属 → 金属でない物 → 透明 → 宝石 → 光る物)。
 // 赤・青・緑のメタルはカラーメタルに置き換えたので出さない (前のシーンの表示のために名前だけ残す)
 std::span<const text3d::MaterialPreset> listed_presets();
+// 宝石か (ダイヤと、M2-44 の色の付いた宝石)。メニューで「宝石」にまとめる
+bool is_gem_preset(text3d::MaterialPreset preset);
 
 }  // namespace scene3d

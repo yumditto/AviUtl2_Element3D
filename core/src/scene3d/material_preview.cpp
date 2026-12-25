@@ -3,6 +3,7 @@
 #include <cmath>
 
 #include "scene3d/scene_io.hpp"
+#include "text3d/refraction.hpp"
 
 namespace scene3d {
 
@@ -11,6 +12,11 @@ constexpr float kPi = 3.14159265358979f;
 constexpr float kFov = 30.0f;          // 縦の画角 (度)。狭めにして形のゆがみを抑える
 constexpr float kShapeFill = 0.70f;    // 形の大きさ / シーンの高さ
 }  // namespace
+
+PreviewShape resolve_preview_shape(PreviewShape shape, const Material& material) {
+    if (shape != PreviewShape::Auto) return shape;
+    return text3d::light_passes(resolve_material(material)) ? PreviewShape::Gem : PreviewShape::Sphere;
+}
 
 Scene make_material_preview_scene(const Scene& source, const Material& material, PreviewShape shape,
                                   std::string_view font) {
@@ -24,6 +30,12 @@ Scene make_material_preview_scene(const Scene& source, const Material& material,
     s.environment.background = {};  // 小さな絵の背景は一覧の色のまま
     s.environment.atmosphere.sun_light = false;  // 夜の空でも質感が見えるように、既定のキーライトで照らす
     s.effects.exposure = source.effects.exposure;
+    // 光が通らない質感では絵が変わらないので、品質を変えたときに描き直さないよう入れない
+    const RenderSettings& quality = source.render;
+    if (text3d::light_passes(resolve_material(material)) &&
+        (quality.preview.crystal != CrystalQuality::Light || quality.final.crystal != CrystalQuality::Light)) {
+        s.render.preview.crystal = CrystalQuality::Standard;
+    }
     // 質感の値 (キーは持たない。呼び出し側がその時間の値を渡す)
     Material m = material;
     s.materials.push_back(std::move(m));
@@ -33,7 +45,8 @@ Scene make_material_preview_scene(const Scene& source, const Material& material,
     o.name = "プレビュー";
     o.materials.front = material.id;
     const float size = static_cast<float>(kPreviewSceneSize) * kShapeFill;
-    switch (shape) {
+    switch (resolve_preview_shape(shape, material)) {
+        case PreviewShape::Auto:
         case PreviewShape::Sphere:
             o.type = ObjectType::Shape;
             o.shape.kind = BasicShapeKind::Sphere;
@@ -49,6 +62,15 @@ Scene make_material_preview_scene(const Scene& source, const Material& material,
             o.shape.roundness = b * 0.06f;
             o.shape.round_segments = 4;
             o.transform.rotation = {-25.0f, 35.0f, 0.0f};
+            break;
+        }
+        case PreviewShape::Gem: {
+            const GemDefaults gem = gem_defaults(GemCut::Round);
+            o.type = ObjectType::Shape;
+            o.shape.kind = BasicShapeKind::Gem;
+            o.shape.gem = gem.shape;
+            o.shape.size = gem.size * (size * 1.12f / gem.size.x);
+            o.transform.rotation = {-28.0f, 14.0f, 0.0f};
             break;
         }
         case PreviewShape::Text:

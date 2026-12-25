@@ -26,8 +26,8 @@ public:
     ImTextureID get(const std::string& slot, const Scene& preview, int size);
     // 頼まれた絵を描く (1 つは必ず、あとは budget_ms まで)。描いたら true (画面を描き直す)
     bool render_pending(ID3D11Device* device, GlyphSourceFactory* glyphs, double budget_ms);
-    // まだ描いていない絵がある
-    bool pending() const { return pending_ > 0; }
+    // まだ描いていない絵・クリスタルのシェーダを待っている絵がある
+    bool pending() const { return pending_ > 0 || waiting_; }
     // 全部捨てる (デバイスを作り直すとき・エディタを閉じるとき)
     void reset();
     // 全部を描き直す (質感の画像のファイルが変わったとき。M1-5)。今の絵は描き終わるまで出しておく
@@ -42,16 +42,18 @@ private:
         int want_size = 0;
         Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;
         Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
+        bool waiting = false;    // クリスタルのシェーダができたら描き直す (それまでは表面だけの絵。M2-44)
         std::uint64_t used = 0;  // 最後に get されたフレーム
     };
     bool draw(ID3D11Device* device, GlyphSourceFactory* glyphs, Entry& e);
 
     std::unordered_map<std::string, Entry> entries_;
     SceneRenderer renderer_;
-    // 形ごとに作り置く (サムネイルの球と、プレビューの箱・文字を交互に描いても作り直さない。id はどれも同じ)
-    ShapeBuilder builders_[3];
+    // 形ごとに作り置く (サムネイルの球・宝石と、プレビューの箱・文字を交互に描いても作り直さない。id はどれも同じ)
+    ShapeBuilder builders_[4];
     std::uint64_t frame_ = 0;
     int pending_ = 0;
+    bool waiting_ = false;
 };
 
 }  // namespace scene3d::plugin
