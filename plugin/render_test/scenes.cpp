@@ -4660,6 +4660,20 @@ TestScene scatter_inside() {
     return make("scatter_inside", "散布の軽量化: カメラとポイントライトが群れの中。画面の外・影の絵の外の写しを省いても、縁で欠けず影も消えない", frame_of(s, 0.0, nullptr));
 }
 
+// 103. 散布の「プレビューの数」(M2-53): 101 と同じシーンで、木を 50%・葉を 40%・混ぜた草花と箱を 20% に減らす。残った写しは 101 と同じ所にあり、
+// 木は幹と葉がそろって減る
+TestScene scatter_preview() {
+    TestScene t = scatter_groups();
+    t.name = "scatter_preview";
+    t.about = "散布のプレビューの数: 木 50%・葉 40%・混ぜた物 20%。残った写しは scatter_groups と同じ所";
+    for (Object& o : t.scene.objects) {
+        for (Deformer& d : o.deforms) {
+            if (d.scatters()) d.scatter.preview = !is_plain_group(o) ? 40.0f : d.scatter.mix ? 20.0f : 50.0f;
+        }
+    }
+    return t;
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -4761,6 +4775,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(scatter_surface());
     v.push_back(scatter_groups());
     v.push_back(scatter_inside());
+    v.push_back(scatter_preview());
     return v;
 }
 

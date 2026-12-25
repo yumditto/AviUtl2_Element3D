@@ -674,6 +674,7 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
                 wr.read("weight", m.weight);
                 if (!m.object.empty()) s.weights.push_back(std::move(m));
             });
+            dr.read("preview", s.preview);  // プレビューの数 (M2-53)
         }
         dr.read("direction", d.direction);
         dr.read("base", d.base);
@@ -1471,6 +1472,7 @@ json::Value scene_to_json(const Scene& s) {
                             }
                             dv.set("weights", std::move(weights));
                         }
+                        if (f.preview != kDef.preview) dv.set("preview", f.preview);  // プレビューの数 (M2-53)
                         dv.set("amount", 0.0f);  // くり抜き・合体と同じく、前の版で曲がらないように
                         list.push_back(std::move(dv));
                         continue;

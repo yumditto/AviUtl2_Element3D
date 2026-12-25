@@ -97,6 +97,12 @@ double scatter_density_count(const ScatterSettings& s) {
     return cells * std::max(static_cast<double>(finite_or(s.density, 0.0f)), 0.0);
 }
 
+std::size_t preview_copy_count(float percent, std::size_t count) {
+    const double part = std::clamp(static_cast<double>(finite_or(percent, 100.0f)), 0.0, 100.0) / 100.0;
+    if (part >= 1.0 || count == 0) return count;
+    return std::max<std::size_t>(static_cast<std::size_t>(std::ceil(static_cast<double>(count) * part - 1e-6)), 1);
+}
+
 int scatter_target(const ScatterSettings& s) {
     const double n = s.by_density ? scatter_density_count(s) : static_cast<double>(finite_or(s.count, 0.0f));
     return static_cast<int>(std::clamp(std::floor(n + 0.5), 0.0, static_cast<double>(kMaxCopies)));

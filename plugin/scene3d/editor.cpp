@@ -6169,6 +6169,7 @@ void draw_modifier_result(const Object& o) {
 // 散布の結果: 置けた写しの数と、描く三角形の合計 (組み合わせた形は中の形の分も)
 struct ScatterTotal {
     std::size_t copies = 0, triangles = 0;
+    std::size_t preview_copies = 0, preview_triangles = 0;  // 「プレビューの数」(M2-53) で減らした分
     std::size_t scene_triangles = 0;  // シーンの散布全部の分
     bool shapes = false;              // 並べる形がある
     bool cut = false;                 // 散布の中の散布が多すぎて切った
@@ -6182,7 +6183,7 @@ ScatterTotal scatter_total(const Object& host) {
         if (!g.worker || !has_shape(x) || !is_visible(g.eval, x, &ids)) continue;
         const std::shared_ptr<const BuiltShape> shape = g.worker->shape(x.id);
         if (!shape || !shape->mesh || shape->mesh->empty()) continue;
-        const std::shared_ptr<const CopyList> copies = scattered.get(x, *shape->mesh);
+        const std::shared_ptr<const CopyList> copies = scattered.get_all(x, *shape->mesh);
         const bool cut = scattered.cut();
         if (!copies) continue;
         const std::size_t triangles = copies->items.size() * shape->mesh->triangle_count;
@@ -6191,9 +6192,14 @@ ScatterTotal scatter_total(const Object& host) {
         if (group ? !is_ancestor(g.eval, host.id, x.id) : (root ? root : &x)->id != host.id) continue;
         t.shapes = true;
         t.triangles += triangles;
+        if (const auto shown = scattered.get(x, *shape->mesh)) t.preview_triangles += shown->items.size() * shape->mesh->triangle_count;
         t.cut = t.cut || cut;
     }
-    if (t.shapes) t.copies = scattered.placed(host);
+    if (t.shapes) {
+        t.copies = scattered.placed(host);
+        const Deformer* step = scatter_step(host);
+        t.preview_copies = step ? preview_copy_count(step->scatter.preview, t.copies) : t.copies;
+    }
     return t;
 }
 
@@ -6310,6 +6316,8 @@ void draw_scatter_modifier(const Object& o, Deformer& d, const Deformer& def, co
     const ui::Num scale = {0.5f, 0.0f, 100000.0f, "%.1f", "%"};
     num_key("最小の拡大率", "写しごとの大きさを、最小と最大の間でばらばらにします", &s.scale_min, scale, r.scale_min, key + "scale_min");
     num_key("最大の拡大率", "写しごとの大きさを、最小と最大の間でばらばらにします", &s.scale_max, scale, r.scale_max, key + "scale_max");
+    num("プレビューの数", "プレビューで描く写しの割合。出力では全部描きます", &s.preview,
+        {0.5f, 1.0f, 100.0f, "%.0f", "%"}, r.preview);
     if (in_boolean(o)) {
         ui::warn("くり抜き・合体の中の形なので、この散布は使いません。一番外の形かグループに追加します");
         return;
@@ -6346,6 +6354,10 @@ void draw_scatter_modifier(const Object& o, Deformer& d, const Deformer& def, co
     if (total.copies == 0 && (target > 0 || surface)) return;  // 置ける所が無い
     std::snprintf(buf, sizeof(buf), "写し %zu 個・三角形の合計 %zu", total.copies, total.triangles);
     ui::note(buf);
+    if (total.preview_triangles < total.triangles) {
+        std::snprintf(buf, sizeof(buf), "プレビュー: 写し %zu 個・三角形 %zu", total.preview_copies, total.preview_triangles);
+        ui::note(buf);
+    }
     if (!surface && static_cast<int>(total.copies) < target) {
         std::snprintf(buf, sizeof(buf), "間隔が広くて入りきらないので、%d 個のうち %zu 個を置いています", target, total.copies);
         ui::note(buf);
@@ -6359,7 +6371,7 @@ void draw_scatter_modifier(const Object& o, Deformer& d, const Deformer& def, co
         ui::warn(buf);
     }
     constexpr std::size_t kHeavyTriangles = 3000000;
-    if (total.triangles > kHeavyTriangles) ui::warn("三角形の合計が多いので重くなります。数か、形の細かさ (分割・ベベルの段) を減らすと軽くなります");
+    if (total.triangles > kHeavyTriangles) ui::warn("三角形の合計が多いので重くなります。数か、形の細かさ (分割・ベベルの段) を減らすと軽くなります。プレビューだけなら「プレビューの数」を下げます");
     if (g.has_host_time && g.host_time.host_space && total.scene_triangles > kHostCopyTriangles) {
         std::snprintf(buf, sizeof(buf), "3D配置では、シーンの散布の三角形を合わせて %zu までに減らして描きます", kHostCopyTriangles);
         ui::warn(buf);

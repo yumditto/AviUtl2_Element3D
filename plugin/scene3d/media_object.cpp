@@ -23,6 +23,7 @@
 #include "scene3d/camera_object.hpp"
 #include "scene3d/host_camera.hpp"
 #include "scene3d/host_space.hpp"
+#include "scene3d/scene_copies.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/shape.hpp"
 #include "scene3d/text_look.hpp"
@@ -571,7 +572,9 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         SceneRenderInput in;
         in.scene = &scene;
         in.owner = inst;
-        in.quality = use_final_quality() ? scene.render.final : scene.render.preview;
+        const bool final_quality = use_final_quality();
+        in.quality = final_quality ? scene.render.final : scene.render.preview;
+        if (final_quality) draw_all_copies(scene);  // 「プレビューの数」(M2-53) は出力に効かせない
         if (scene.render.final.ray_passes > 0) text3d::win::warm_up_ray_shaders();  // 出力の初めで待たないように (M2-34)
         if ((scene.render.preview.crystal != CrystalQuality::Light || scene.render.final.crystal != CrystalQuality::Light) &&
             std::any_of(scene.materials.begin(), scene.materials.end(), [](const Material& m) { return m.transmission > 0.0f; })) {

@@ -73,6 +73,7 @@ Scene make_model_preview_scene(const Scene& scene, const std::function<const Bui
         s.objects.push_back(o);
         if (o.parent.empty()) s.objects.back().parent = std::string(kPreviewObjectId);
     }
+    draw_all_copies(s);
     Object cam = default_camera_object("_preview_camera");
     cam.camera.fov = kFov;
     cam.camera.target = {};

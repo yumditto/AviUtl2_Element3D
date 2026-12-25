@@ -68,6 +68,9 @@ struct ScatterSettings {
     // グループの散布 (M2-51)。false = 中の物を 1 組にして並べる、true = 写しごとに、直接の子から 1 つを選んで並べる
     bool mix = false;
     std::vector<MixWeight> weights;                  // 選ばれる割合 (無いものは 1)
+    // プレビュー (エディタの視点と本体のプレビュー) で描く写しの割合 (%。1〜100)。並びは変えずに、番号の若い方から描く。
+    // 出力では draw_all_copies (scene_copies.hpp) で 100 に戻してから描く (M2-53)
+    float preview = 100.0f;
     float weight(std::string_view object) const {
         for (const MixWeight& w : weights) {
             if (w.object == object) return w.weight;
@@ -81,6 +84,8 @@ const char* scatter_area_label(ScatterArea area);  // 直方体・円柱・球�
 // 置こうとする数 (0〜kMaxCopies)。間隔のために入りきらなければ、できる写しはこれより少ない。
 // 表面に密度で置くときは、面の広さで決まるのでここでは分からない (0)
 int scatter_target(const ScatterSettings& s);
+// count 個の写しのうち、「プレビューの数」が percent % のときに描く数 (1 個以上。count が 0 なら 0)
+std::size_t preview_copy_count(float percent, std::size_t count);
 // 密度で決まる数 (上限を掛ける前)。表面に置くときは 0
 double scatter_density_count(const ScatterSettings& s);
 
