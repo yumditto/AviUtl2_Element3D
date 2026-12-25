@@ -492,10 +492,8 @@ TEST_CASE("くり抜き・合体のグループの変形: 残った面をまと�
     }
     CHECK(open * 100 < edges.size());
     // 外接直方体 (選んだものの枠・影の範囲) は曲げた形を囲む
-    std::vector<std::shared_ptr<const BuiltShape>> bases;
-    const auto operands = boolean_operands(t.scene.objects, group);
-    for (const Object* o : operands) bases.push_back(b.get(*o, ShapeQuality::Final, f));
-    const auto box = deformed_group_bounds(group, b.combine(group, operands, bases).get());
+    const auto base_of = [&](const Object& o) { return b.get(o, ShapeQuality::Final, f, &t.scene); };
+    const auto box = deformed_stack_bounds(group, b.combine(t.scene, group, base_of).get());
     REQUIRE(box);
     CHECK(box->min.x <= bent.min.x);
     CHECK(box->max.x >= bent.max.x);

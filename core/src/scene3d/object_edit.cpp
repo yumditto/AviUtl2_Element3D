@@ -6,6 +6,7 @@
 #include <set>
 
 #include "scene3d/hierarchy.hpp"
+#include "scene3d/modifiers.hpp"
 #include "scene3d/keyframe_edit.hpp"
 #include "scene3d/material_edit.hpp"
 #include "scene3d/revolve.hpp"
@@ -321,6 +322,9 @@ std::vector<std::string> paste_objects_impl(Scene& scene, std::string_view text,
         for (std::string* ref : {&copy.camera.focus_object, &copy.camera.pull_object}) {  // 一緒に写した物にピントを合わせている
             if (const auto f = objects.find(*ref); f != objects.end()) *ref = f->second;
         }
+        for (Deformer& d : copy.deforms) {  // くり抜き・合体の形 (M2-46)
+            if (const auto f = objects.find(d.object); !d.deforms() && f != objects.end()) d.object = f->second;
+        }
         remap_materials(copy, materials, scene);
         scene.objects.push_back(std::move(copy));
         added.push_back(it->second);
@@ -335,6 +339,7 @@ std::vector<std::string> paste_objects_impl(Scene& scene, std::string_view text,
         copy.target = to + t.target.substr(owner.size());
         scene.animation.push_back(std::move(copy));
     }
+    prune_boolean_steps(scene);  // 一緒に写さなかった形の段は持たない
     return added;
 }
 
@@ -364,6 +369,17 @@ std::string duplicate_object(Scene& scene, std::string_view id_view) {
     moved.name = name + " のコピー";
     const auto at = std::find_if(scene.objects.begin(), scene.objects.end(), [&](const Object& o) { return o.id == id; });
     scene.objects.insert(at == scene.objects.end() ? at : std::next(at), std::move(moved));
+    // 親のくり抜き・合体の段で使う形なら、コピーも同じ組み合わせ方で、すぐ後の段に (M2-46)
+    for (Object& host : scene.objects) {
+        if (parent.empty() || host.id != parent) continue;
+        const int step = boolean_step_of(host, id);
+        if (step < 0 || boolean_step_count(host) >= kMaxBooleanSteps) break;
+        Deformer d = host.deforms[static_cast<std::size_t>(step)];
+        d.id = next_deformer_id(host.deforms);
+        d.object = copy_id;
+        host.deforms.insert(host.deforms.begin() + step + 1, std::move(d));
+        break;
+    }
     return copy_id;
 }
 

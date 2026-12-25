@@ -314,14 +314,14 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         if (shapes[i] && shapes[i]->relief) use_relief_textures(scene, objects[i]);
     }
     // 文字アニメ: 動いている間は文字ごとに動かした頂点 (半透明の文字は後ろに並べて奥から描く)
-    // (くり抜き・合体の中の文字は動かす前の形で組み合わせるので動かさない。S6-6)
+    // (くり抜き・合体に入っている文字は動かす前の形で組み合わせるので動かさない。S6-6・M2-46)
     std::vector<AnimMesh*> moving(objects.size(), nullptr);
     std::vector<std::uint8_t> fading(objects.size(), 0);  // 半透明の文字がある
     for (std::size_t i = 0; i < objects.size(); ++i) {
         const Object& object = *objects[i].object;
         const auto& shape = shapes[i];
         const TextAnimation& anim = object.effects.anim;
-        if (!shape || !shape->mesh || object.type != ObjectType::Text || text_anim_at_rest(anim) || is_boolean_operand(scene, object, &scene_ids)) continue;
+        if (!shape || !shape->mesh || object.type != ObjectType::Text || text_anim_at_rest(anim) || stack_root(scene, object, &scene_ids).object) continue;
         AnimMesh& am = anims_[{input.owner, object.id}];
         std::string key = text_anim_key(anim);
         if (am.shape_version != shape->version || am.key != key || am.version == 0) {

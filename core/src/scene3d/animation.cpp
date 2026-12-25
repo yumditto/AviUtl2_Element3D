@@ -50,6 +50,7 @@ PropertyRef object_property(Object& o, std::string_view name) {
         const std::string_view did = rest.substr(0, dot), field = rest.substr(dot + 1);
         for (Deformer& d : o.deforms) {
             if (d.id != did) continue;
+            if (!d.deforms()) return {};  // くり抜き・合体の段に値は無い (動かすのは中の形のほう。M2-46)
             if (field == "amount") return scalar_ref(d.amount);
             if (field == "base" && d.type != DeformType::Noise) return scalar_ref(d.base);
             if (d.type == DeformType::Bend || d.type == DeformType::Wave) {
@@ -414,6 +415,7 @@ std::vector<std::string> list_properties(const Scene& scene) {
         }
         add(o.id, {"position", "rotation", "scale", "pivot"});
         for (const Deformer& d : o.deforms) {
+            if (!d.deforms()) continue;
             const std::string p = "deform." + d.id + ".";
             out.push_back(o.id + "." + p + "amount");
             if (d.type != DeformType::Noise) out.push_back(o.id + "." + p + "base");

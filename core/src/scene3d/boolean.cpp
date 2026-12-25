@@ -253,8 +253,15 @@ void cap_planar_holes(FlatMesh& f, manifold::MeshGL& gl, std::size_t first) {
 // 同じ点とみなす距離 (px)。これより短い辺は Manifold がつぶすことがある (見た目には分からない)
 constexpr float kMergeTolerance = 0.005f;
 
-// 塊 1 つ (三角形 [first, last)) を閉じた立体にする。同じ位置の頂点はつなぎ、平らな穴はふさぐ。閉じていなければ Status がエラー
-manifold::Manifold make_solid(FlatMesh& f, std::size_t first, std::size_t last, std::uint32_t id) {
+// 1 つの立体の中の、持ち主ごとの三角形の範囲 (id = OriginalID)
+struct SolidRun {
+    std::size_t first = 0, last = 0;  // 三角形の番号
+    std::uint32_t id = 0;
+};
+
+// 三角形の並び runs (続いた範囲) を 1 つの閉じた立体にする。同じ位置の頂点はつなぎ、平らな穴はふさぐ。閉じていなければ Status がエラー
+manifold::Manifold make_solid(FlatMesh& f, std::span<const SolidRun> runs) {
+    const std::size_t first = runs.front().first, last = runs.back().last;
     manifold::MeshGL gl;
     gl.numProp = 3;
     std::unordered_map<PosKey, std::uint32_t, PosHash> index;
@@ -304,10 +311,20 @@ manifold::Manifold make_solid(FlatMesh& f, std::size_t first, std::size_t last, 
         gl.mergeFromVert.clear();
         gl.mergeToVert.clear();
     }
-    cap_planar_holes(f, gl, first);
-    // 結果の三角形がどの塊から来たかを OriginalID でたどる
-    gl.runOriginalID = {id};
-    gl.runIndex = {0, static_cast<std::uint32_t>(gl.triVerts.size())};
+    if (runs.size() == 1) cap_planar_holes(f, gl, first);  // 持ち主が分かれた途中の形は、もう閉じている
+    // 結果の三角形がどの塊から来たかを OriginalID でたどる (faceID は元の三角形の番号の順に並んでいる)
+    gl.runIndex = {0};
+    for (const SolidRun& run : runs) {
+        std::size_t end = gl.runIndex.back() / 3;
+        if (runs.size() == 1) {
+            end = gl.faceID.size();
+        } else {
+            while (end < gl.faceID.size() && gl.faceID[end] < run.last) ++end;
+        }
+        if (end * 3 == gl.runIndex.back()) continue;  // 三角形の残っていない持ち主
+        gl.runOriginalID.push_back(run.id);
+        gl.runIndex.push_back(static_cast<std::uint32_t>(end * 3));
+    }
     return manifold::Manifold(gl);
 }
 
@@ -316,8 +333,18 @@ manifold::Manifold make_solid(FlatMesh& f, std::size_t first, std::size_t last, 
 struct BooleanSolid {
     FlatMesh flat;                   // 元の三角形 (ふたの三角形も後ろに足してある)
     manifold::Manifold solid;        // 塊を合わせた立体 (形の座標)
-    std::vector<std::uint32_t> ids;  // 塊ごとの OriginalID
+    std::vector<std::pair<std::uint32_t, std::size_t>> ids;  // OriginalID → 持ち主の番号
+    std::size_t owners = 1;
+    bool parted = false;  // 途中の形 (座標 = 組み合わせる座標)。そうでなければ、形 1 つ (座標 = その形の座標)
     bool closed = false;
+};
+
+// 組み合わせた結果。元の三角形・行列をたどれるように、入れた立体も持つ
+struct BooleanOutcome {
+    manifold::Manifold solid;  // 組み合わせる座標
+    std::vector<BooleanOperand> operands;
+    std::vector<std::size_t> first_owner;  // operands ごとの、持ち主の通し番号の始まり
+    std::size_t owners = 0;
 };
 
 namespace {
@@ -331,13 +358,14 @@ BooleanSolid make_solid_of(const TextMesh& mesh) {
     solids.reserve(pieces);
     for (std::size_t i = 0; i < pieces; ++i) {
         const std::uint32_t id = manifold::Manifold::ReserveIDs(1);
-        manifold::Manifold m = make_solid(o.flat, o.flat.starts[i], o.flat.starts[i + 1], id);
+        const SolidRun run{o.flat.starts[i], o.flat.starts[i + 1], id};
+        manifold::Manifold m = make_solid(o.flat, std::span(&run, 1));
         if (m.Status() != manifold::Manifold::Error::NoError) {
             if (o.flat.double_sided[i]) continue;  // 両面の布・薄い板: 厚みが無いので立体に入れない (ほかの塊は使う)
             return o;                              // 閉じていない
         }
         if (m.IsEmpty()) continue;
-        o.ids.push_back(id);
+        o.ids.emplace_back(id, 0);
         solids.push_back(std::move(m));
     }
     if (solids.empty()) return o;
@@ -394,6 +422,26 @@ manifold::mat3x4 to_manifold(const Affine& a) {
     return r;
 }
 
+Affine mul(const Affine& a, const Affine& b) {
+    Affine r;
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 4; ++j) {
+            r.m[i][j] = a.m[i][0] * b.m[0][j] + a.m[i][1] * b.m[1][j] + a.m[i][2] * b.m[2][j] + (j == 3 ? a.m[i][3] : 0.0);
+        }
+    }
+    return r;
+}
+
+// 法線を移す: from = 移した先の座標 → 今の座標 (その逆転置 = from の転置)
+Vec3 transpose_direction(const Affine& from, const Vec3& n) {
+    const manifold::vec3 v = to_d(n);
+    const manifold::vec3 q(from.m[0][0] * v.x + from.m[1][0] * v.y + from.m[2][0] * v.z,
+                           from.m[0][1] * v.x + from.m[1][1] * v.y + from.m[2][1] * v.z,
+                           from.m[0][2] * v.x + from.m[1][2] * v.y + from.m[2][2] * v.z);
+    const double len = manifold::la::length(q);
+    return len > 1e-30 ? to_f(q / len) : n;
+}
+
 // 元の三角形 s の中の点 p (形の座標) の頂点の値。面の種類・文字の番号などは元の三角形の 1 つめの頂点のもの
 MeshVertex interpolate(const MeshVertex* s, const manifold::vec3& p, bool flip) {
     const manifold::vec3 a = to_d(s[0].pos), b = to_d(s[1].pos), c = to_d(s[2].pos);
@@ -422,8 +470,10 @@ MeshVertex interpolate(const MeshVertex* s, const manifold::vec3& p, bool flip) 
     return v;
 }
 
-// 残った面の形。外接直方体などを元の形から写す
-TextMesh make_part(const TextMesh& source, std::vector<MeshVertex>&& tris) {
+}  // namespace
+
+// 外接直方体などを元の形から写す
+TextMesh make_boolean_part(const TextMesh& source, text3d::TriangleList&& tris) {
     TextMesh m;
     m.letters_bounds = source.letters_bounds;
     m.side_z = source.side_z;
@@ -438,8 +488,6 @@ TextMesh make_part(const TextMesh& source, std::vector<MeshVertex>&& tris) {
     return m;
 }
 
-}  // namespace
-
 std::shared_ptr<const BooleanSolid> make_boolean_solid(const TextMesh& mesh) {
     return std::make_shared<const BooleanSolid>(make_solid_of(mesh));
 }
@@ -447,6 +495,126 @@ std::shared_ptr<const BooleanSolid> make_boolean_solid(const TextMesh& mesh) {
 bool is_closed(const BooleanSolid& solid) { return solid.closed; }
 
 bool is_closed_solid(const TextMesh& mesh) { return make_solid_of(mesh).closed; }
+
+std::shared_ptr<const BooleanSolid> make_boolean_solid(std::span<const text3d::TriangleList> parts) {
+    auto o = std::make_shared<BooleanSolid>();
+    o->owners = parts.size();
+    o->parted = true;
+    std::vector<SolidRun> runs;
+    std::size_t total = 0;
+    for (const text3d::TriangleList& p : parts) total += p.size();
+    o->flat.tris.reserve(total);
+    for (std::size_t k = 0; k < parts.size(); ++k) {
+        const std::size_t first = o->flat.tris.size() / 3;
+        o->flat.tris.insert(o->flat.tris.end(), parts[k].begin(), parts[k].end());
+        const std::size_t last = o->flat.tris.size() / 3;
+        if (last == first) continue;
+        runs.push_back({first, last, manifold::Manifold::ReserveIDs(1)});
+        o->ids.emplace_back(runs.back().id, k);
+    }
+    o->flat.starts = {0, o->flat.tris.size() / 3};
+    o->flat.double_sided = {false};
+    if (runs.empty()) return o;
+    o->solid = make_solid(o->flat, runs);
+    o->closed = o->solid.Status() == manifold::Manifold::Error::NoError;
+    return o;
+}
+
+std::size_t owner_count(const BooleanSolid& solid) { return solid.owners; }
+
+std::shared_ptr<const BooleanOutcome> combine_solids(std::span<const BooleanOperand> operands) {
+    if (operands.empty() || !operands[0].solid || !operands[0].solid->closed) return nullptr;
+    auto out = std::make_shared<BooleanOutcome>();
+    out->operands.assign(operands.begin(), operands.end());
+    out->first_owner.resize(operands.size());
+    manifold::Manifold result;
+    for (std::size_t i = 0; i < operands.size(); ++i) {
+        const BooleanOperand& in = operands[i];
+        out->first_owner[i] = out->owners;
+        if (!in.solid) continue;
+        out->owners += in.solid->owners;
+        if (!in.solid->closed) continue;
+        const manifold::Manifold placed = in.solid->solid.Transform(to_manifold(to_affine(in.matrix)));
+        if (i == 0) {
+            result = placed;
+            continue;
+        }
+        switch (in.op) {
+            case BooleanOp::Union: result = result + placed; break;
+            case BooleanOp::Intersect: result = result ^ placed; break;
+            default: result = result - placed; break;
+        }
+    }
+    if (result.Status() != manifold::Manifold::Error::NoError) return nullptr;
+    out->solid = std::move(result);
+    return out;
+}
+
+std::vector<text3d::TriangleList> boolean_triangles(const BooleanOutcome& outcome, std::span<const text3d::Mat4> owner_to) {
+    std::vector<text3d::TriangleList> tris(outcome.owners);
+    // 面の持ち主: どの立体の何番目の持ち主か
+    struct Owner {
+        std::size_t operand = 0, index = 0;
+    };
+    std::unordered_map<std::uint32_t, Owner> owners;
+    for (std::size_t i = 0; i < outcome.operands.size(); ++i) {
+        const auto& s = outcome.operands[i].solid;
+        if (!s || !s->closed) continue;
+        for (const auto& [id, k] : s->ids) owners[id] = {i, k};
+    }
+    const manifold::MeshGL64 out = outcome.solid.GetMeshGL64();
+    const std::size_t runs = out.runOriginalID.size();
+    for (std::size_t run = 0; run < runs; ++run) {
+        const auto it = owners.find(out.runOriginalID[run]);
+        if (it == owners.end()) continue;
+        const BooleanOperand& in = outcome.operands[it->second.operand];
+        const std::size_t k = outcome.first_owner[it->second.operand] + it->second.index;
+        const std::vector<MeshVertex>& src = in.solid->flat.tris;
+        const Affine placed = to_affine(in.matrix);
+        const Affine to_solid = inverse(placed);  // 組み合わせる座標 → 立体の座標 (元の三角形の座標)
+        const bool own = !in.solid->parted && k < owner_to.size();  // 返す座標 = 立体の座標 (持ち主の形の座標)
+        const bool mirrored = placed.det() < 0.0;
+        Affine move;                    // 組み合わせる座標 → 返す座標 (own なら使わない)
+        Affine normal_from = to_solid;  // 返す座標 → 立体の座標 (法線は転置を掛ける)
+        if (!own && k < owner_to.size()) {
+            const Affine owner = to_affine(owner_to[k]);
+            move = inverse(owner);
+            normal_from = mul(to_solid, owner);
+        }
+        const bool turned = !own && mirrored != (move.det() < 0.0);  // 立体の座標 → 返す座標で裏返る
+        text3d::TriangleList& list = tris[k];
+        list.reserve(list.size() + (out.runIndex[run + 1] - out.runIndex[run]));
+        for (std::size_t t = out.runIndex[run] / 3; t < out.runIndex[run + 1] / 3; ++t) {
+            const std::size_t s = out.faceID[t];
+            if (s * 3 + 2 >= src.size()) continue;
+            manifold::vec3 at[3], p[3];
+            for (std::size_t j = 0; j < 3; ++j) {
+                at[j] = out.GetVertPos(out.triVerts[t * 3 + j]);
+                p[j] = to_solid.apply(at[j]);
+            }
+            // Manifold の順 (外から見て反時計回り) → この形の順。裏返した形は形の座標に戻すと向きが逆になる
+            if (!mirrored) {
+                std::swap(p[1], p[2]);
+                std::swap(at[1], at[2]);
+            }
+            const MeshVertex* sv = &src[s * 3];
+            const manifold::vec3 n_out = manifold::la::cross(p[1] - p[0], p[2] - p[0]);
+            const Vec3 n_src = text3d::triangle_winding_normal(sv);
+            const bool flip = manifold::la::dot(n_out, to_d(n_src)) < 0.0;  // 裏から見える面 (くり抜いた穴の壁)
+            MeshVertex v[3];
+            for (int j = 0; j < 3; ++j) v[j] = interpolate(sv, p[j], flip);
+            if (!own) {
+                for (int j = 0; j < 3; ++j) {
+                    v[j].pos = to_f(move.apply(at[j]));
+                    v[j].normal = transpose_direction(normal_from, v[j].normal);
+                }
+                if (turned) std::swap(v[1], v[2]);
+            }
+            list.insert(list.end(), v, v + 3);
+        }
+    }
+    return tris;
+}
 
 BooleanResult boolean_meshes(std::span<const BooleanInput> inputs) {
     BooleanResult r;
@@ -456,66 +624,31 @@ BooleanResult boolean_meshes(std::span<const BooleanInput> inputs) {
     }
     if (inputs.empty() || !inputs[0].mesh) return r;
 
-    std::vector<std::shared_ptr<const BooleanSolid>> solids(inputs.size());
-    std::vector<manifold::Manifold> placed(inputs.size());
-    std::vector<Affine> mats(inputs.size()), invs(inputs.size());
-    std::unordered_map<std::uint32_t, std::size_t> owner;  // OriginalID → inputs の番号
+    std::vector<BooleanOperand> operands(inputs.size());
+    std::vector<text3d::Mat4> owner_to;  // 使う形だけ (持ち主の通し番号の順)
+    std::vector<std::size_t> owner(inputs.size(), 0);
     for (std::size_t i = 0; i < inputs.size(); ++i) {
+        operands[i].matrix = inputs[i].matrix;
+        operands[i].op = inputs[i].op;
         if (!inputs[i].mesh || inputs[i].mesh->empty()) continue;
         std::shared_ptr<const BooleanSolid> s = inputs[i].solid;
         for (std::size_t j = 0; s && j < i; ++j) {
-            if (solids[j] == s) s = nullptr;  // 同じ立体を 2 回使う: 面の持ち主を分けるため作り直す
+            if (operands[j].solid == s) s = nullptr;  // 同じ立体を 2 回使う: 面の持ち主を分けるため作り直す
         }
-        solids[i] = s ? std::move(s) : make_boolean_solid(*inputs[i].mesh);
-        r.parts[i].closed = solids[i]->closed;
-        if (!solids[i]->closed) continue;
-        mats[i] = to_affine(inputs[i].matrix);
-        invs[i] = inverse(mats[i]);
-        placed[i] = solids[i]->solid.Transform(to_manifold(mats[i]));
-        for (const std::uint32_t id : solids[i]->ids) owner[id] = i;
-        r.parts[i].used = true;
+        operands[i].solid = s ? std::move(s) : make_boolean_solid(*inputs[i].mesh);
+        owner[i] = owner_to.size();
+        owner_to.push_back(inputs[i].matrix);
+        r.parts[i].closed = operands[i].solid->closed;
+        r.parts[i].used = r.parts[i].closed;
     }
     if (!r.parts[0].used) return r;
-
-    manifold::Manifold result = placed[0];
-    for (std::size_t i = 1; i < inputs.size(); ++i) {
-        if (!r.parts[i].used) continue;
-        switch (inputs[i].op) {
-            case BooleanOp::Union: result = result + placed[i]; break;
-            case BooleanOp::Intersect: result = result ^ placed[i]; break;
-            default: result = result - placed[i]; break;
-        }
-    }
-    if (result.Status() != manifold::Manifold::Error::NoError) return r;
-
-    const manifold::MeshGL64 out = result.GetMeshGL64();
-    std::vector<std::vector<MeshVertex>> tris(inputs.size());
-    const std::size_t runs = out.runOriginalID.size();
-    for (std::size_t run = 0; run < runs; ++run) {
-        const auto it = owner.find(out.runOriginalID[run]);
-        if (it == owner.end()) continue;
-        const std::size_t k = it->second;
-        const Affine& inv = invs[k];
-        const bool mirrored = mats[k].det() < 0.0;
-        const std::vector<MeshVertex>& src = solids[k]->flat.tris;
-        for (std::size_t t = out.runIndex[run] / 3; t < out.runIndex[run + 1] / 3; ++t) {
-            const std::size_t s = out.faceID[t];
-            if (s * 3 + 2 >= src.size()) continue;
-            manifold::vec3 p[3];
-            for (std::size_t j = 0; j < 3; ++j) p[j] = inv.apply(out.GetVertPos(out.triVerts[t * 3 + j]));
-            // Manifold の順 (外から見て反時計回り) → この形の順。裏返した形は形の座標に戻すと向きが逆になる
-            if (!mirrored) std::swap(p[1], p[2]);
-            const MeshVertex* sv = &src[s * 3];
-            const manifold::vec3 n_out = manifold::la::cross(p[1] - p[0], p[2] - p[0]);
-            const Vec3 n_src = text3d::triangle_winding_normal(sv);
-            const bool flip = manifold::la::dot(n_out, to_d(n_src)) < 0.0;  // 裏から見える面 (くり抜いた穴の壁)
-            for (int j = 0; j < 3; ++j) tris[k].push_back(interpolate(sv, p[j], flip));
-        }
-    }
+    const std::shared_ptr<const BooleanOutcome> outcome = combine_solids(operands);
+    if (!outcome) return r;
+    std::vector<text3d::TriangleList> tris = boolean_triangles(*outcome, owner_to);
     r.ok = true;
     for (std::size_t i = 0; i < inputs.size(); ++i) {
         if (!r.parts[i].used) continue;
-        r.parts[i].mesh = make_part(*inputs[i].mesh, std::move(tris[i]));
+        r.parts[i].mesh = make_boolean_part(*inputs[i].mesh, std::move(tris[owner[i]]));
         r.triangles += r.parts[i].mesh.triangle_count;
     }
     return r;

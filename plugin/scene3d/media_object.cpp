@@ -552,9 +552,8 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         }
         // くり抜き・合体 (S6-6) の中の形は、組み合わせた後の残った面
         const SceneIds scene_ids(scene);
-        in.shape_of = [&](const Object& o) {
-            return inst->shapes.get_in_scene(scene, o, ShapeQuality::Final, inst->glyphs, &scene_ids);
-        };
+        SceneShapes scene_shapes(inst->shapes, scene, ShapeQuality::Final, inst->glyphs, &scene_ids);
+        in.shape_of = [&](const Object& o) { return scene_shapes.get(o); };
         std::vector<SceneGeometryItem> geometry;
         if (in_host_space) in.geometry = &geometry;
         in.measure_gpu = log_item.value;  // ログ出力のときだけ GPU の完了を待って時間を測る (重さの比較用)
@@ -565,7 +564,7 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         std::wstring model_error;
         for (const Object& o : scene.objects) {
             if (!has_shape(o)) continue;
-            const auto shape = inst->shapes.get_in_scene(scene, o, ShapeQuality::Final, inst->glyphs, &scene_ids);
+            const auto shape = scene_shapes.get(o);
             if (o.type == ObjectType::Model && shape && !shape->error.empty() && model_error.empty()) {
                 model_error = from_utf8(o.name + ": " + shape->error + " (" + o.model.file.path + ")");
             }

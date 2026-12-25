@@ -92,6 +92,9 @@ Deformer make_deformer(DeformType type) {
         d.base = 0.0f;
         d.wavelength = 150.0f;
         break;
+    case DeformType::Boolean:
+        d.amount = 0.0f;
+        break;
     }
     return d;
 }
@@ -122,6 +125,7 @@ const char* deform_type_label(DeformType type) {
     case DeformType::Taper: return "先細り";
     case DeformType::Wave: return "波打ち";
     case DeformType::Noise: return "ノイズ";
+    case DeformType::Boolean: return "くり抜き・合体";
     }
     return "";
 }
@@ -133,6 +137,7 @@ const char* deform_type_name(DeformType type) {
     case DeformType::Taper: return "taper";
     case DeformType::Wave: return "wave";
     case DeformType::Noise: return "noise";
+    case DeformType::Boolean: return "boolean";
     }
     return "bend";
 }
@@ -173,7 +178,7 @@ std::vector<DeformOp> resolve_deforms(std::span<const Deformer> list, const Boun
     const Vec3 center = (rest.min + rest.max) * 0.5f;
     for (const Deformer& d : list) {
         if (static_cast<int>(ops.size()) >= kMaxDeformers) break;
-        if (!d.enabled || !finite_all(d)) continue;
+        if (!d.deforms() || !d.enabled || !finite_all(d)) continue;
         const int a = std::clamp(static_cast<int>(d.axis), 0, 2);
         DeformOp op;
         op.type = static_cast<int>(d.type);
@@ -208,6 +213,7 @@ std::vector<DeformOp> resolve_deforms(std::span<const Deformer> list, const Boun
             op.phase = text3d::degrees_to_radians(std::fmod(d.phase, 360.0f));
             break;
         }
+        case DeformType::Boolean: continue;
         }
         ops.push_back(op);
     }
@@ -269,6 +275,7 @@ Vec3 apply_deform(const DeformOp& op, Vec3 p) {
         p = p + Vec3{op.axis.x * n.x, op.axis.y * n.y, op.axis.z * n.z};
         break;
     }
+    case DeformType::Boolean: break;
     }
     return p;
 }
@@ -398,7 +405,7 @@ SlicePlan slice_plan(std::span<const Deformer> list, const Bounds& rest, bool dr
     int used = 0;
     for (const Deformer& d : list) {
         if (used >= kMaxDeformers) break;
-        if (!d.enabled || !finite_all(d)) continue;
+        if (!d.deforms() || !d.enabled || !finite_all(d)) continue;
         ++used;
         if (d.type == DeformType::Noise) {
             // 一番細かい模様を 3.5 (粗い形は 1.75) 以上に割る長さ。√2 の累乗に丸める
@@ -885,10 +892,14 @@ text3d::TextMesh slice_mesh(const text3d::TextMesh& mesh, const SlicePlan& plan,
 }
 
 text3d::TextMesh deform_mesh(const text3d::TextMesh& mesh, std::span<const Deformer> list) {
+    return deform_mesh(mesh, list, mesh.bounds);
+}
+
+text3d::TextMesh deform_mesh(const text3d::TextMesh& mesh, std::span<const Deformer> list, const Bounds& rest) {
     text3d::TextMesh out = mesh;
-    const std::vector<DeformOp> ops = resolve_deforms(list, mesh.bounds);
+    const std::vector<DeformOp> ops = resolve_deforms(list, rest);
     if (ops.empty()) return out;
-    const float eps = deform_epsilon(ops, mesh.bounds);
+    const float eps = deform_epsilon(ops, rest);
     bool first = true;
     for (auto* glyphs : {&out.glyphs, &out.borders}) {
         for (text3d::ExtrudedGlyph& g : *glyphs) {

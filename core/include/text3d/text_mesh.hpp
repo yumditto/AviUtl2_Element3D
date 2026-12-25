@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
@@ -59,8 +60,10 @@ struct TextMesh {
     // 縁取りのグラデーション (gradient.hpp の GradientSet) の範囲に使う
     std::array<Bounds, kMaxBorderLayers + 1> layer_bounds{};
     // くり抜き・合体 (scene3d の S6-6) で残った面のとき、組み合わせた形全体の外接直方体 (グループの座標)。
-    // グループの変形 (M2-17) の範囲に使う
+    // グループの変形 (M2-17) の範囲に使う。形のモディファイアで組み合わせたとき (M2-46) は、その形の変形の範囲 (形の座標)
     std::optional<Bounds> group_bounds;
+    // もう頂点に掛けてある変形の id (M2-46。くり抜き・合体より前の変形)。描くときに掛けない
+    std::vector<std::string> baked_deforms;
     TextLayout layout;
     std::size_t triangle_count = 0;
     std::size_t failed_glyphs = 0;      // アウトラインはあるのに三角形分割できなかった文字の数

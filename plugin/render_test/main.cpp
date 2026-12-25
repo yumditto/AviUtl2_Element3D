@@ -329,9 +329,8 @@ int run() {
         in.quality = t.quality;
         in.uv_checker = t.uv_checker;
         const scene3d::SceneIds scene_ids(t.scene);
-        in.shape_of = [&](const scene3d::Object& o) {
-            return shapes.get_in_scene(t.scene, o, scene3d::ShapeQuality::Final, glyphs, &scene_ids);
-        };
+        scene3d::SceneShapes scene_shapes(shapes, t.scene, scene3d::ShapeQuality::Final, glyphs, &scene_ids);
+        in.shape_of = [&](const scene3d::Object& o) { return scene_shapes.get(o); };
 
         Image first, second;
         bool ok = true;
@@ -340,7 +339,7 @@ int run() {
             const auto t0 = std::chrono::steady_clock::now();
             for (const scene3d::Object& o : t.scene.objects) {
                 if (!scene3d::has_shape(o)) continue;
-                const auto s = shapes.get_in_scene(t.scene, o, scene3d::ShapeQuality::Final, glyphs, &scene_ids);
+                const auto s = scene_shapes.get(o);
                 if (pass_no == 0 && s && !s->error.empty() && o.model.file.path != "missing.obj") {
                     r.note += o.name + ": " + s->error + " ";
                 }

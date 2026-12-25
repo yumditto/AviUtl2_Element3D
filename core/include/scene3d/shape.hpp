@@ -10,6 +10,7 @@
 //
 // 字形 (フォント) の読み込みは Windows (DirectWrite) なので、GlyphSourceFactory として外から渡す。
 #include <cstdint>
+#include <functional>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -21,6 +22,7 @@
 
 #include "scene3d/boolean.hpp"
 #include "scene3d/model.hpp"
+#include "scene3d/modifiers.hpp"
 #include "scene3d/profile.hpp"
 #include "scene3d/relief.hpp"
 #include "scene3d/revolve.hpp"
@@ -124,18 +126,23 @@ struct BuiltShape {
     std::string error;  // 形を作れなかった理由 (モデルのファイルが無いなど)。空なら無し
 };
 
-// くり抜き・合体 (S6-6) の結果。operands と同じ順に、残った面の形 (それぞれの子の形の座標。子の変形は焼き込んである)。
-// 各部分の mesh->group_bounds は、組み合わせた形全体の外接直方体 (グループの座標。グループの変形の範囲。M2-17)
+// くり抜き・合体のグループ (S6-6)・くり抜き・合体の段のある形 (M2-46) の結果。面の持ち主ごとに、残った面の形
+// (それぞれの持ち主の形の座標。子の変形と、くり抜き・合体の段より前の変形は焼き込んである)。
+// 各部分の mesh->group_bounds は、残りの変形の範囲 (組み合わせる座標)、mesh->baked_deforms はもう掛けた変形の id
 struct BooleanShapes {
     std::string key;
-    std::vector<std::string> ids;                           // 子の id
-    std::vector<std::shared_ptr<const BuiltShape>> parts;  // 子の形が無ければ null
-    std::vector<bool> closed;  // 閉じた立体にできた (できなければその子は組み合わせに使わず、そのまま描く)
+    std::vector<std::string> ids;                           // 持ち主の id (形のモディファイアでは 1 つめが元の形)
+    std::vector<text3d::Mat4> matrices;                    // 持ち主の形の座標 → 組み合わせる座標
+    std::vector<std::shared_ptr<const BuiltShape>> parts;  // 形が無ければ null
+    std::vector<bool> closed;  // 閉じた立体として使えた (使えなければ、その形は組み合わせずにそのまま描く)
     bool ok = false;           // 元 (1 つめ) が閉じた立体で、組み合わせた
     std::size_t triangles = 0;
     double build_ms = 0.0;     // 組み合わせにかかった時間 (形を立体にする時間を含む)
     const std::shared_ptr<const BuiltShape>* find(std::string_view id) const;
+    bool is_closed(std::string_view id) const;  // 無ければ true (まだ計算していない)
 };
+// 段ごとの作り置き (modifiers.cpp)
+struct StackState;
 
 // 作った本番の形を、エディタとメディアオブジェクトで共有する (スレッド安全)。最近使った capacity 個まで持つ。
 // 高さの画像で彫った形 (relief) は大きく、画像をずらすアニメでは毎フレーム変わるので、そのうち kMaxSharedReliefs 個まで
@@ -144,17 +151,25 @@ public:
     explicit SharedShapeCache(std::size_t capacity = 32) : capacity_(capacity) {}
     std::shared_ptr<const BuiltShape> find(const std::string& key);
     void put(std::shared_ptr<const BuiltShape> shape);
+    // くり抜き・合体の結果 (S6-6・M2-46)。部分ごとに分けず 1 つで持つ (部分の数で溢れないように)
+    std::shared_ptr<const BooleanShapes> find_boolean(const std::string& key);
+    void put_boolean(const std::string& key, std::shared_ptr<const BooleanShapes> shapes);
     std::size_t size() const;
     // 読んだモデルのファイル (エディタとメディアオブジェクトで 1 回だけ読む。S4-7)
     ModelFileCache models;
     static constexpr std::size_t kMaxSharedReliefs = 8;
+    static constexpr std::size_t kMaxSharedBooleans = 16;
 
 private:
     std::size_t capacity_;
     mutable std::mutex mutex_;
     std::list<std::shared_ptr<const BuiltShape>> lru_;  // 先頭が最近
     std::unordered_map<std::string, std::list<std::shared_ptr<const BuiltShape>>::iterator> index_;
+    std::list<std::pair<std::string, std::shared_ptr<const BooleanShapes>>> booleans_;  // 先頭が最近
 };
+
+// オブジェクトの、組み合わせる前の形 (ShapeBuilder::get で作ったもの)。無ければ null
+using BaseShapes = std::function<std::shared_ptr<const BuiltShape>(const Object&)>;
 
 // オブジェクトごとの形の作り置き。1 つのスレッドから使う (エディタ・メディアオブジェクトのインスタンスごとに持つ)
 class ShapeBuilder {
@@ -165,16 +180,17 @@ public:
     // 文字・図形・モデルのオブジェクトでなければ null。
     // 変形 (S6-5) があれば、変形の軸に垂直な面で切った形 (slice_mesh。鍵は元の鍵 + 切り方) を返す
     // (変形そのものは描くときに掛ける。外接直方体 mesh->bounds は変形する前のもの)。
-    // scene: 質感を見るシーン (materials。くり抜き・合体の中の形なら objects も)。渡すと、「形も凹凸」の質感 (M2-29) の面を
-    // 高さの画像の分だけ彫る (切る前)
+    // scene: 質感とほかのオブジェクトを見るシーン。渡すと、「形も凹凸」の質感 (M2-29) の面を高さの画像の分だけ彫る (切る前)。
+    // くり抜き・合体の段 (M2-46) があれば、組み合わせる前の形 (一番上の変形の続きの分だけ切る)
     std::shared_ptr<const BuiltShape> get(const Object& object, ShapeQuality quality, GlyphSourceFactory& factory,
-                                          const Scene* scene = nullptr);
-    // くり抜き・合体 (S6-6): group の中の形 operands (boolean_operands の順) を、それぞれの形 bases (get で作ったもの) で組み合わせる。
-    // 値 (形・変形・位置・組み合わせ方) が前回と同じなら前回のもの、共有の作り置きにあればそれ。形を閉じた立体にしたものは子ごとに作り置く。
-    // グループに変形 (M2-17) があれば、残った面を変形の軸に垂直な面で切ったもの (変形そのものは描くときに掛ける。draw_deform)
-    std::shared_ptr<const BooleanShapes> combine(const Object& group, std::span<const Object* const> operands,
-                                                 std::span<const std::shared_ptr<const BuiltShape>> bases);
-    // object の描く形。くり抜き・合体のグループの中の形なら、組み合わせた後の残った面。ほかは get と同じ
+                                          const Scene* scene = nullptr, const SceneIds* ids = nullptr);
+    // くり抜き・合体: root (くり抜き・合体のグループか、くり抜き・合体の段のある形) を組み合わせる。base_of: 中の形の、組み合わせる前の形。
+    // 値 (形・変形・位置・組み合わせ方) が前回と同じなら前回のもの、共有の作り置きにあればそれ。
+    // 段の途中の形も作り置き、変わった段から後だけを計算し直す (modifiers.cpp)。
+    // 組み合わせた後の変形は、残った面を変形の軸に垂直な面で切るだけ (変形そのものは描くときに掛ける。draw_deform)
+    std::shared_ptr<const BooleanShapes> combine(const Scene& scene, const Object& root, const BaseShapes& base_of,
+                                                 const SceneIds* ids = nullptr);
+    // object の描く形。くり抜き・合体に入っている形なら、組み合わせた後の残った面。ほかは get と同じ
     // ids: scene の id の表 (null なら順に探す。毎フレーム全部のオブジェクトで呼ぶときは渡す)
     std::shared_ptr<const BuiltShape> get_in_scene(const Scene& scene, const Object& object, ShapeQuality quality,
                                                    GlyphSourceFactory& factory, const SceneIds* ids = nullptr);
@@ -195,6 +211,7 @@ public:
     // これまでに作った回数と、共有の作り置きを使えた回数。テスト・ログ用
     int built = 0;
     int shared_hits = 0;
+    int stages = 0;  // くり抜き・合体の段を計算した回数 (M2-46)
 
 private:
     struct Slot {
@@ -236,25 +253,17 @@ private:
     std::shared_ptr<const BuiltShape> get_revolve(const Object& object, ShapeQuality quality);
     std::shared_ptr<const BuiltShape> get_sweep(const Object& object, ShapeQuality quality);
     ModelFileCache& models() { return shared_ ? shared_->models : local_models_; }
-    // グループの変形のために切る前の、組み合わせた形
-    std::shared_ptr<const BooleanShapes> combine_uncut(const Object& group, std::span<const Object* const> operands,
-                                                       std::span<const std::shared_ptr<const BuiltShape>> bases);
-
-    // くり抜き・合体のグループごとの作り置き
-    struct SolidSlot {
-        std::string key;  // 形の鍵 (版) + 変形
-        std::shared_ptr<const text3d::TextMesh> mesh;  // 変形を掛けた形
-        std::shared_ptr<const BooleanSolid> solid;
+    // くり抜き・合体に入っている形・グループごとの作り置き
+    struct StackEntry {
+        std::shared_ptr<const BooleanShapes> result;  // 組み合わせた形 (一番外のものだけ)
+        std::shared_ptr<const BooleanShapes> cut;     // 残りの変形のために切ったもの。鍵 = result の鍵 + 切り方
+        std::vector<std::shared_ptr<const StackState>> stages[2];  // 段の途中の形 ([0] 本番 [1] 粗い形)
     };
-    struct BooleanEntry {
-        std::shared_ptr<const BooleanShapes> result;
-        std::shared_ptr<const BooleanShapes> cut;  // グループの変形のために切ったもの (M2-17)。鍵 = result の鍵 + 切り方
-        std::unordered_map<std::string, SolidSlot> solids;  // 子の id + 品質 → 閉じた立体
-    };
+    friend class StackEval;  // 段の計算 (modifiers.cpp)
 
     SharedShapeCache* shared_ = nullptr;
     std::unordered_map<std::string, Entry> entries_;
-    std::unordered_map<std::string, BooleanEntry> booleans_;
+    std::unordered_map<std::string, StackEntry> stacks_;
     ModelFileCache local_models_{2};
 };
 
@@ -270,10 +279,29 @@ std::vector<const Object*> boolean_operands(std::span<const Object> objects, con
 // くり抜き・合体のグループの中で組み合わせる形か (描くのは残った面。変形は形に焼き込んである)
 bool is_boolean_operand(const Scene& scene, const Object& object, const SceneIds* ids = nullptr);
 // 描くときに頂点シェーダで掛ける変形。mesh: object の描く形 (get_in_scene。範囲をその外接直方体で決める)。
-// くり抜き・合体の中の形は、自分の変形は形に焼き込んであるので掛けず、グループの変形 (M2-17) をグループの座標で掛ける
+// くり抜き・合体に入っている形は、自分の変形は形に焼き込んであるので掛けず、一番外のグループ (M2-17)・形 (M2-46) の
+// 変形のうち、まだ形に掛けていないものを、組み合わせる座標で掛ける
 DrawDeform draw_deform(const Scene& scene, const Object& object, const text3d::TextMesh& mesh, const SceneIds* ids = nullptr);
-// くり抜き・合体のグループの変形した外接直方体 (グループの座標)。変形が無い・まだ形が無いなら nullopt
-std::optional<text3d::Bounds> deformed_group_bounds(const Object& group, const BooleanShapes* shapes);
+// 組み合わせた形 (root = グループか、くり抜き・合体の段のある形) の、残りの変形をした外接直方体 (組み合わせる座標)。
+// 残りの変形が無い・まだ形が無いなら nullopt
+std::optional<text3d::Bounds> deformed_stack_bounds(const Object& root, const BooleanShapes* shapes);
+
+// 1 フレームの間、シーンの描く形を引く (ShapeBuilder::get_in_scene と同じ。組み合わせは 1 フレームに 1 回だけ調べる)。
+// scene・ids が変わらない間だけ使う
+class SceneShapes {
+public:
+    SceneShapes(ShapeBuilder& builder, const Scene& scene, ShapeQuality quality, GlyphSourceFactory& factory, const SceneIds* ids)
+        : builder_(builder), scene_(scene), quality_(quality), factory_(factory), ids_(ids) {}
+    std::shared_ptr<const BuiltShape> get(const Object& object);
+
+private:
+    ShapeBuilder& builder_;
+    const Scene& scene_;
+    ShapeQuality quality_;
+    GlyphSourceFactory& factory_;
+    const SceneIds* ids_;
+    std::unordered_map<std::string, std::shared_ptr<const BooleanShapes>> stacks_;  // 一番外のものの id →
+};
 
 // 粗い形 (ドラッグ中) を作る種類か (文字・押し出し・回転体・スイープ・SVG のモデル)
 bool has_draft_shape(const Object& o);
