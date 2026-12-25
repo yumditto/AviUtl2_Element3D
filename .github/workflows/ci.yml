@@ -131,6 +131,13 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit 1 }
             Write-Host ("scene.{0} ({1}): {2:N0} ms" -f $e[0], $e[2], $sw.Elapsed.TotalMilliseconds)
           }
+          # 霧と光の筋 (M2-54)。使うときだけコンパイルする
+          foreach ($e in @(@("scene", "csfog", "cs_5_0", "FOG_VOLUME"), @("scene", "csfogsum", "cs_5_0", "FOG_VOLUME"), @("fog_screen", "psfogback", "ps_5_0", "FOG"), @("fog_screen", "psfogray", "ps_5_0", "FOG"), @("ao", "psaofog", "ps_5_0", "AO_FOG"))) {
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            & $fxc.FullName /nologo /O3 /D "$($e[3])=1" /E $e[1] /T $e[2] /Fo "$env:RUNNER_TEMP\$($e[0]).$($e[1]).cso" "plugin/render/shaders/$($e[0]).hlsl"
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            Write-Host ("{0}.{1} ({2}): {3:N0} ms" -f $e[0], $e[1], $e[3], $sw.Elapsed.TotalMilliseconds)
+          }
           # クリスタルを通ったライトの光 (M2-37)。使うときだけコンパイルする
           foreach ($e in @(@("csphotons", "cs_5_0"), @("vssplat", "vs_5_0"), @("pssplat", "ps_5_0"))) {
             $defs = @("/D", "CAUSTICS=1")
