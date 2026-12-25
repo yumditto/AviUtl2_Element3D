@@ -257,6 +257,22 @@ TEST_CASE("描く順: 不透明なものが先、透けるもの (クリスタ�
     CHECK(order2[3] == 2);
 }
 
+TEST_CASE("描く順: フェード中の文字も、透けるものと一緒に後に奥から (M2-41)") {
+    Scene s = test::stage_without_camera();
+    for (int i = 0; i < 4; ++i) test::golden(s, add_shape(s, BasicShapeKind::Box));
+    set_shape_material(s, s.objects[2], text3d::MaterialPreset::Crystal, {1.0f, 1.0f, 1.0f});
+    s.objects[2].transform.position = {0.0f, 0.0f, 100.0f};
+    s.objects[0].transform.position = {0.0f, 0.0f, 0.0f};
+    s.objects[1].transform.position = {0.0f, 0.0f, 300.0f};
+    const std::vector<FrameObject> objects = frame_objects(s);
+    const FrameCamera cam = make_frame_camera(active_camera(s), 960.0f, 540.0f, 540.0f);
+    const std::vector<text3d::Vec3> centers(objects.size());
+    CHECK(draw_order(objects, centers, cam) == std::vector<std::size_t>{0, 1, 3, 2});
+    // 0・1 がフェード中: 不透明な 3 が先、残りは奥から (1 → クリスタルの 2 → 0)
+    const std::vector<std::uint8_t> fading{1, 1, 0, 0};
+    CHECK(draw_order(objects, centers, cam, fading) == std::vector<std::size_t>{3, 1, 2, 0});
+}
+
 TEST_CASE("描く順: 半透明 (不透明度 < 1) の質感も透けるものとして後に奥から (M1-2)") {
     Scene s = test::stage_without_camera();
     test::golden(s, add_shape(s, BasicShapeKind::Box));  // 0: 半透明 (手前)
