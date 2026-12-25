@@ -35,7 +35,7 @@ namespace scene3d {
 enum class DeformType { Bend, Twist, Taper, Wave, Noise };
 inline constexpr int kDeformTypeCount = 5;
 enum class DeformAxis { X, Y, Z };
-inline constexpr int kMaxDeformers = 4;  // 1 つのオブジェクトに重ねられる数 (シェーダの配列の大きさ)
+inline constexpr int kMaxDeformers = 8;  // 1 つのオブジェクトに重ねられる数 (シェーダの配列の大きさ。M2-45 で 4 から増やした)
 
 // 変形 1 つ (Object::deforms、上から順に掛ける)。id はオブジェクトの中で一意 ("d1" など)。キーは "<オブジェクト>.deform.<id>.<名前>"
 struct Deformer {

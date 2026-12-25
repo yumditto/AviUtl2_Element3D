@@ -143,7 +143,7 @@ TEST_CASE("変形: ねじり・先細り・波打ち") {
     }
 }
 
-TEST_CASE("変形: 重ねる順で形が変わる・オフ・4 つまで") {
+TEST_CASE("変形: 重ねる順で形が変わる・オフ・8 つまで") {
     Deformer twist = deformer(DeformType::Twist, DeformAxis::X, 90.0f, 0.0f);
     Deformer bend = deformer(DeformType::Bend, DeformAxis::X, 90.0f, 50.0f);
     const std::vector<Deformer> tb{twist, bend}, bt{bend, twist};
@@ -155,9 +155,13 @@ TEST_CASE("変形: 重ねる順で形が変わる・オフ・4 つまで") {
     std::vector<Deformer> off{twist, bend};
     off[0].enabled = false;
     CHECK(resolve_deforms(off, kBar).size() == 1);
-    // 4 つまで
-    std::vector<Deformer> many(6, bend);
+    // 8 つまで (M2-45)
+    std::vector<Deformer> many(10, bend);
     CHECK(resolve_deforms(many, kBar).size() == static_cast<std::size_t>(kMaxDeformers));
+    // 同じ軸のねじりを分けて重ねても、1 つにまとめたものと同じ形
+    const std::vector<Deformer> parts(8, deformer(DeformType::Twist, DeformAxis::X, 22.5f, 0.0f));
+    const Deformer whole = deformer(DeformType::Twist, DeformAxis::X, 180.0f, 0.0f);
+    check_vec(deform_point(resolve_deforms(parts, kBar), p), deform_point(resolve_deforms(std::span(&whole, 1), kBar), p));
     // おかしな値のものは掛けない
     bend.amount = std::nanf("");
     CHECK(resolve_deforms(std::span(&bend, 1), kBar).empty());

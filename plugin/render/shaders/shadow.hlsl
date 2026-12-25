@@ -5,7 +5,7 @@
 
 cbuffer ShadowPass : register(b0) {
     row_major float4x4 slice_world_view_proj;
-    Deform deforms[4];  // 変形 (S6-5。scene.hlsl と同じ)
+    Deform deforms[8];  // 変形 (S6-5。scene.hlsl と同じ)
     uint deform_count;   float deform_eps;
     // 切り抜きの影 (M1-5): 平面・三面投影の範囲 (scene.hlsl と同じ)
     float proj_inv_planar; float proj_inv_box;
