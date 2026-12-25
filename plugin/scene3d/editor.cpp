@@ -2435,7 +2435,8 @@ void add_text_later() {
 
 const char* const kShapeHelp[kBasicShapeKindCount] = {"幅・高さ・奥行きのある箱", "球 (大きさを変えると楕円体)",
                                                        "Y 軸に立つ円柱",          "先が上 (-Y) の円錐",
-                                                       "両面の板",                "穴のあいた輪 (トーラス)"};
+                                                       "両面の板",                "穴のあいた輪 (トーラス)",
+                                                       "カットした宝石 (ブリリアント・ハートなど 10 種)", "六角柱の先がとがった結晶。本数を増やすと群晶 (クラスター)"};
 const char* const kLightHelp[kLightTypeCount] = {
     "太陽のように、シーン全体を同じ向きの平行な光で照らします (位置は関係なく、向きだけ)",
     "電球のように、1 点から全方向へ照らします。離れるほど暗くなります",
@@ -2499,6 +2500,8 @@ ui::ToolIcon shape_icon(BasicShapeKind kind) {
         case BasicShapeKind::Cone: return ui::ToolIcon::Cone;
         case BasicShapeKind::Plane: return ui::ToolIcon::Plane;
         case BasicShapeKind::Torus: return ui::ToolIcon::Torus;
+        case BasicShapeKind::Gem: return ui::ToolIcon::Gem;
+        case BasicShapeKind::Quartz: return ui::ToolIcon::Quartz;
     }
     return ui::ToolIcon::Box;
 }
@@ -4402,6 +4405,8 @@ void property_label_parts(const Scene& s, const std::string& target, std::string
         {"opacity", "不透明度"}, {"pivot", "中心"}, {"delay", "ディレイ"}, {"start", "始まり"}, {"duration", "長さ"},
         {"overlap", "重なり"}, {"bend", "曲げ"}, {"bend_direction", "曲げる向き"}, {"arc_rotate", "送り"},
         {"shape.size", "大きさ"}, {"shape.roundness", "角の丸み"}, {"model.depth", "奥行き"},
+        {"shape.gem.table", "テーブル"}, {"shape.gem.crown", "クラウンの高さ"}, {"shape.gem.girdle", "ガードルの厚み"},
+        {"shape.quartz.tip", "先の長さ"}, {"shape.quartz.irregular", "不揃い"}, {"shape.quartz.spread", "広がり"},
         {"wiggle_speed", "揺れ / 秒"}, {"wiggle_correlation", "そろい具合"}, {"wiggle_scale", "拡大率の揺れ"},
         {"wave_length", "波長"}, {"scatter_opacity", "不透明度のばらつき"}, {"range_start", "始まり"},
         {"range_end", "終わり"}, {"range_offset", "オフセット"}, {"type_speed", "速さ"},
@@ -4638,17 +4643,6 @@ void draw_controls_inspector() {
     }
 }
 
-// 図形の大きさの初めの値 (add_shape と同じ)
-Vec3 default_shape_size(BasicShapeKind kind) {
-    switch (kind) {
-        case BasicShapeKind::Plane: return {300.0f, 300.0f, 0.0f};
-        case BasicShapeKind::Torus: return {240.0f, 240.0f, 60.0f};
-        case BasicShapeKind::Cylinder:
-        case BasicShapeKind::Cone: return {160.0f, 240.0f, 160.0f};
-        default: return {200.0f, 200.0f, 200.0f};
-    }
-}
-
 const char* shape_size_help(BasicShapeKind kind) {
     switch (kind) {
         case BasicShapeKind::Box: return "幅・高さ・奥行き";
@@ -4657,8 +4651,66 @@ const char* shape_size_help(BasicShapeKind kind) {
         case BasicShapeKind::Cone: return "X・Z = 底の直径、Y = 高さ";
         case BasicShapeKind::Plane: return "幅・高さ (Z は使いません)";
         case BasicShapeKind::Torus: return "X・Y = 外の直径、Z = 輪の太さ";
+        case BasicShapeKind::Gem: return "X・Y = 正面から見た幅・高さ、Z = 奥行き";
+        case BasicShapeKind::Quartz: return "X・Z = 太さ、Y = 高さ (群晶では真ん中の 1 本の大きさ)";
     }
     return nullptr;
+}
+
+// 宝石 (M2-43): カットと割合
+void draw_gem_rows(Object& o) {
+    GemShape& gem = o.shape.gem;
+    const std::string id = o.id + ".shape.";
+    static const char* kCuts[kGemCutCount];
+    if (!kCuts[0]) {
+        for (int k = 0; k < kGemCutCount; ++k) kCuts[k] = gem_cut_label(static_cast<GemCut>(k));
+    }
+    const GemCut before = gem.cut;
+    if (combo_enum("カット", "宝石の削り方。変えると、大きさの比率と下の割合がそのカットの標準になります", &gem.cut, kCuts, kGemCutCount) &&
+        gem.cut != before) {
+        // 一番長い辺はそのまま。キーを打っている値は変えない
+        const GemDefaults from = gem_defaults(before), to = gem_defaults(gem.cut);
+        const auto longest = [](Vec3 v) { return std::max({v.x, v.y, v.z}); };
+        const auto free = [&](const char* name) { return !find_track(g.scene, id + name); };
+        if (free("size")) o.shape.size = to.size * (longest(o.shape.size) / longest(from.size));
+        if (free("gem.table")) gem.table = to.shape.table;
+        if (free("gem.crown")) gem.crown = to.shape.crown;
+        if (free("gem.girdle")) gem.girdle = to.shape.girdle;
+    }
+    const GemDefaults def = gem_defaults(gem.cut);
+    const bool table = gem_uses_table(gem.cut);
+    const char* none = "ローズカット・ブリオレットには無い部分です";
+    ui::begin_disabled(!table);
+    num_key("テーブル", table ? "上の平らな面の大きさ (輪郭に対する割合)" : none, &gem.table, {0.2f, 5.0f, 95.0f, "%.1f", "%"}, def.shape.table,
+            id + "gem.table");
+    num_key("クラウンの高さ", table ? "輪郭より上の部分の高さ (奥行きに対する割合)。残りが下の部分 (パビリオン)" : none, &gem.crown,
+            {0.2f, 1.0f, 95.0f, "%.1f", "%"}, def.shape.crown, id + "gem.crown");
+    ui::end_disabled();
+    const bool girdle = gem_uses_girdle(gem.cut);
+    ui::begin_disabled(!girdle);
+    num_key("ガードルの厚み", girdle ? "輪郭の帯の厚み (奥行きに対する割合)" : "ブリオレットには無い部分です", &gem.girdle,
+            {0.1f, 0.0f, 95.0f, "%.1f", "%"}, def.shape.girdle, id + "gem.girdle");
+    ui::end_disabled();
+}
+
+// 水晶 (M2-43)
+void draw_quartz_rows(Object& o) {
+    static const QuartzShape kDef;
+    QuartzShape& q = o.shape.quartz;
+    const std::string id = o.id + ".shape.quartz.";
+    int_num("本数", "2 本以上で、真ん中の結晶のまわりに生えた群晶 (クラスター) になります", &q.count, 0.1f, 1, kMaxQuartzCount, nullptr, kDef.count);
+    const bool cluster = q.count > 1;
+    ui::begin_disabled(!cluster);
+    num_key("広がり", cluster ? "一番外の結晶の傾き" : "本数が 2 以上のときに使います", &q.spread, {0.5f, 0.0f, 85.0f, "%.1f", "°"}, kDef.spread, id + "spread");
+    ui::end_disabled();
+    int_num("角の数", "柱の面の数。水晶は 6", &q.sides, 0.05f, kMinQuartzSides, kMaxQuartzSides, nullptr, kDef.sides);
+    num_key("先の長さ", "とがった部分の長さ (高さに対する割合)", &q.tip, {0.2f, 1.0f, q.double_ended ? 50.0f : 99.0f, "%.1f", "%"}, kDef.tip, id + "tip");
+    check("両端", "下の端もとがらせます。角の数 4・先の長さ 50%・不揃い 0% で正八面体", &q.double_ended);
+    num_key("不揃い", "面の大きさのばらつき。0% で正確な角柱", &q.irregular, {0.5f, 0.0f, 100.0f, "%.0f", "%"}, kDef.irregular, id + "irregular");
+    const bool random = q.irregular > 0.0f || cluster;
+    ui::begin_disabled(!random);
+    int_num("乱数", random ? "ばらつきと並び方を変える番号" : "不揃いが 0% で 1 本のときは使いません", &q.seed, 0.2f, 1, 100000, nullptr, kDef.seed);
+    ui::end_disabled();
 }
 
 void draw_shape_section(Object& o) {
@@ -4670,13 +4722,15 @@ void draw_shape_section(Object& o) {
     const BasicShapeKind before = sh.kind;
     if (combo_enum("種類", "図形の種類。大きさの意味は種類で変わります", &sh.kind, kKinds, kBasicShapeKindCount) &&
         sh.kind != before && !find_track(g.scene, o.id + ".shape.size")) {
-        sh.size = default_shape_size(sh.kind);  // 種類ごとの初めの大きさに (キーを打っていれば変えない)
+        sh.size = default_shape_size(sh.kind, sh.gem.cut);  // 種類ごとの初めの大きさに (キーを打っていれば変えない)
     }
-    vec3_key("大きさ", shape_size_help(sh.kind), &sh.size, {1.0f, 0.0f, 100000.0f, "%.1f"}, default_shape_size(sh.kind),
+    vec3_key("大きさ", shape_size_help(sh.kind), &sh.size, {1.0f, 0.0f, 100000.0f, "%.1f"}, default_shape_size(sh.kind, sh.gem.cut),
              o.id + ".shape.size", &sh.size_link);
-    const bool seg = shape_uses_segments(sh.kind);
+    if (sh.kind == BasicShapeKind::Gem) draw_gem_rows(o);
+    if (sh.kind == BasicShapeKind::Quartz) draw_quartz_rows(o);
+    const bool seg = shape_uses_segments(sh);
     ui::begin_disabled(!seg);
-    int_num("分割", seg ? "周方向の分割数。多いほどなめらかで、少し重くなります" : "立方体・平面では使いません",
+    int_num("分割", seg ? "周方向の分割数。多いほどなめらかで、少し重くなります" : "まわりに丸い所が無い形では使いません",
             &sh.segments, 0.2f, kMinShapeSegments, kMaxShapeSegments, nullptr, 48);
     ui::end_disabled();
     const bool rings = shape_uses_rings(sh.kind);

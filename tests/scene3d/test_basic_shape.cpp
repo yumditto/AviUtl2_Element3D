@@ -1,11 +1,16 @@
 #include <doctest.h>
 
+#include <algorithm>
 #include <cmath>
+#include <string>
+#include <vector>
 
 #include "../test_helpers.hpp"
 #include "camera_helpers.hpp"
 #include "scene3d/animation.hpp"
 #include "scene3d/basic_shape.hpp"
+#include "scene3d/boolean.hpp"
+#include "scene3d/object_edit.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/shape.hpp"
 
@@ -181,4 +186,242 @@ TEST_CASE("基本図形: シーンデータに書いて読み戻せ、形の作�
     o.shape.size.x = 400.0f;
     CHECK(builder.get(o, ShapeQuality::Final, fonts)->version != first->version);
     CHECK(builder.built == 2);
+}
+
+namespace {
+
+BasicShape make_gem(GemCut cut) {
+    const GemDefaults d = gem_defaults(cut);
+    BasicShape s;
+    s.kind = BasicShapeKind::Gem;
+    s.size = d.size;
+    s.gem = d.shape;
+    return s;
+}
+
+// 三角形の面と頂点の法線のずれの最大 (0 = 平らな面。ガードルだけは丸く見せるので除く)
+float worst_facet_tilt(const TriangleList& t) {
+    float worst = 0.0f;
+    for (std::size_t i = 0; i < t.size(); i += 3) {
+        const text3d::Vec3 w = text3d::triangle_winding_normal(&t[i]);
+        if (text3d::length(w) < 0.5f || std::abs(t[i].normal.z) < 1e-4f) continue;
+        for (std::size_t k = 0; k < 3; ++k) worst = std::max(worst, 1.0f + text3d::dot(text3d::normalize(w), t[i + k].normal));
+    }
+    return worst;
+}
+
+// 向きの違う平らな面の数 (ガードル = z を向かない面は数えない)
+int facet_count(const TriangleList& t) {
+    std::vector<text3d::Vec3> seen;
+    for (std::size_t i = 0; i < t.size(); i += 3) {
+        const text3d::Vec3 n = t[i].normal;
+        if (std::abs(n.z) < 1e-4f) continue;
+        bool found = false;
+        for (const text3d::Vec3& s : seen) found = found || text3d::length(s - n) < 1e-3f;
+        if (!found) seen.push_back(n);
+    }
+    return static_cast<int>(seen.size());
+}
+
+void check_solid_triangles(const TriangleList& t) {
+    REQUIRE_FALSE(t.empty());
+    text3d::test::check_triangle_winding(t);
+    CHECK(text3d::test::is_closed_manifold(t));
+    for (const text3d::MeshVertex& v : t) {
+        CHECK(text3d::length(v.normal) == doctest::Approx(1.0f).epsilon(1e-3));
+        CHECK((std::isfinite(v.uv.x) && std::isfinite(v.uv.y)));
+    }
+}
+
+}  // namespace
+
+TEST_CASE("宝石: どのカットも閉じた立体で、面が平らで、大きさが外接の箱に合う") {
+    for (int k = 0; k < kGemCutCount; ++k) {
+        CAPTURE(k);
+        BasicShape s = make_gem(static_cast<GemCut>(k));
+        for (const text3d::Vec3 size : {s.size, text3d::Vec3{317.0f, 90.0f, 55.0f}}) {
+            s.size = size;
+            const TriangleList t = triangles(s);
+            check_solid_triangles(t);
+            CHECK(worst_facet_tilt(t) < 1e-4f);
+            const text3d::Bounds b = build_basic_shape_mesh(s).bounds;
+            CHECK(b.max.x - b.min.x == doctest::Approx(size.x).epsilon(1e-3));
+            CHECK(b.max.y - b.min.y == doctest::Approx(size.y).epsilon(1e-3));
+            CHECK(b.max.z - b.min.z == doctest::Approx(size.z).epsilon(1e-3));
+        }
+    }
+}
+
+TEST_CASE("宝石: 面の数が実際のカットと同じ (どの面も隣の面に削り取られていない)") {
+    // ラウンド: テーブル 1・スター 8・ベゼル 8・アッパー 16・ローワー 16・メイン 8
+    CHECK(facet_count(triangles(make_gem(GemCut::Round))) == 57);
+    CHECK(facet_count(triangles(make_gem(GemCut::Marquise))) == 57);
+    CHECK(facet_count(triangles(make_gem(GemCut::Pear))) == 57);
+    CHECK(facet_count(triangles(make_gem(GemCut::Trilliant))) == 43);
+    CHECK(facet_count(triangles(make_gem(GemCut::Emerald))) == 1 + 8 * 6);
+    CHECK(facet_count(triangles(make_gem(GemCut::Rose))) == 1 + 24);
+    CHECK(facet_count(triangles(make_gem(GemCut::Heart))) >= 60);
+}
+
+TEST_CASE("宝石: テーブル・クラウン・ガードルが割合どおり、極端な値でも閉じた立体") {
+    BasicShape s = make_gem(GemCut::Round);
+    s.size = {200.0f, 200.0f, 100.0f};
+    s.gem.table = 60.0f;
+    s.gem.crown = 30.0f;
+    s.gem.girdle = 10.0f;
+    float table = 0.0f, top = 100.0f, bottom = -100.0f;
+    for (const text3d::MeshVertex& v : triangles(s)) {
+        if (v.pos.z < -49.99f) table = std::max(table, std::hypot(v.pos.x, v.pos.y));
+        if (std::hypot(v.pos.x, v.pos.y) > 99.9f) {
+            top = std::min(top, v.pos.z);
+            bottom = std::max(bottom, v.pos.z);
+        }
+    }
+    CHECK(table == doctest::Approx(60.0f).epsilon(1e-3));
+    CHECK(top == doctest::Approx(-20.0f).epsilon(1e-3));     // -50 + 30
+    CHECK(bottom == doctest::Approx(-10.0f).epsilon(1e-3));  // その 10 下
+    for (int k = 0; k < kGemCutCount; ++k) {
+        for (const float table_size : {0.0f, 100.0f, std::nanf("")}) {
+            for (const float crown : {0.0f, 100.0f}) {
+                for (const float girdle : {0.0f, 100.0f}) {
+                    CAPTURE(k);
+                    CAPTURE(table_size);
+                    CAPTURE(crown);
+                    CAPTURE(girdle);
+                    BasicShape bad = make_gem(static_cast<GemCut>(k));
+                    bad.gem.table = table_size;
+                    bad.gem.crown = crown;
+                    bad.gem.girdle = girdle;
+                    bad.segments = 3;
+                    check_solid_triangles(triangles(bad));
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("宝石: ハートは左右対称で上の真ん中がへこみ、テーブルはカメラ (-z) を向く") {
+    const TriangleList t = triangles(make_gem(GemCut::Heart));
+    float top = 100.0f, cleft = 100.0f;
+    bool table = false;
+    for (std::size_t i = 0; i < t.size(); ++i) {
+        top = std::min(top, t[i].pos.y);
+        if (std::abs(t[i].pos.x) < 1e-3f) cleft = std::min(cleft, t[i].pos.y);
+        table = table || t[i].normal.z < -0.999f;
+    }
+    CHECK(top == doctest::Approx(-90.0f).epsilon(1e-3));
+    CHECK(cleft > top + 15.0f);
+    CHECK(table);
+}
+
+TEST_CASE("水晶: 1 本は閉じた立体で大きさが合い、不揃い 0・角 4・両端で正八面体") {
+    BasicShape s;
+    s.kind = BasicShapeKind::Quartz;
+    s.size = default_shape_size(s.kind);
+    for (int seed = 1; seed <= 20; ++seed) {
+        for (const bool both : {false, true}) {
+            CAPTURE(seed);
+            s.quartz.seed = seed;
+            s.quartz.double_ended = both;
+            s.quartz.irregular = seed % 2 ? 100.0f : 40.0f;
+            s.quartz.tip = seed % 3 ? 22.0f : 100.0f;
+            check_solid(s);
+            const text3d::Bounds b = build_basic_shape_mesh(s).bounds;
+            CHECK(b.max.x == doctest::Approx(60.0f).epsilon(1e-3));
+            CHECK(b.min.y == doctest::Approx(-130.0f).epsilon(1e-3));
+        }
+    }
+    s.size = {200.0f, 200.0f, 200.0f};
+    s.quartz = {4, 50.0f, true, 0.0f, 1, 45.0f, 1};
+    CHECK(triangles(s).size() == 8 * 3);
+    CHECK(check_solid(s) == doctest::Approx(200.0 * 200.0 * 200.0 / 3.0).epsilon(1e-3));
+}
+
+TEST_CASE("水晶: 群晶は重なりの無い 1 つの立体で、底がそろい、同じ値なら同じ形・乱数で変わる") {
+    BasicShape s;
+    s.kind = BasicShapeKind::Quartz;
+    s.size = default_shape_size(s.kind);
+    for (const int count : {2, 5, 12, kMaxQuartzCount}) {
+        for (const float spread : {0.0f, 45.0f, 85.0f}) {
+            for (const bool both : {false, true}) {
+                if (both && count == kMaxQuartzCount) continue;
+                CAPTURE(count);
+                CAPTURE(spread);
+                CAPTURE(both);
+                s.quartz.count = count;
+                s.quartz.spread = spread;
+                s.quartz.double_ended = both;
+                const text3d::TextMesh m = build_basic_shape_mesh(s);
+                const TriangleList& t = m.glyphs[0].walls;
+                text3d::test::check_triangle_winding(t);
+                CHECK(is_closed_solid(m));
+                CHECK(worst_facet_tilt(t) < 1e-3f);
+                if (!both) CHECK(m.bounds.max.y == doctest::Approx(130.0f).epsilon(1e-3));
+                // 1 本より大きく、1 本ずつの合計より小さい
+                CHECK(-text3d::test::signed_volume(t) > 1.0);
+            }
+        }
+    }
+    s.quartz = {};
+    s.quartz.count = 5;
+    const TriangleList a = triangles(s), b = triangles(s);
+    REQUIRE(a.size() == b.size());
+    bool same = true;
+    for (std::size_t i = 0; i < a.size(); ++i) same = same && text3d::length(a[i].pos - b[i].pos) == 0.0f;
+    CHECK(same);
+    s.quartz.seed = 2;
+    const TriangleList c = triangles(s);
+    bool differs = c.size() != a.size();
+    for (std::size_t i = 0; !differs && i < a.size(); ++i) differs = text3d::length(a[i].pos - c[i].pos) > 1.0f;
+    CHECK(differs);
+}
+
+TEST_CASE("宝石・水晶: 値を保存して読み戻せ、キーで動き、鍵が変わる。ほかの図形には書かない") {
+    Scene s = test::stage_without_camera();
+    const std::string gem = add_shape(s, BasicShapeKind::Gem), quartz = add_shape(s, BasicShapeKind::Quartz);
+    CHECK(find_object(s, gem)->name == "宝石");
+    CHECK(find_object(s, gem)->shape.size.z == doctest::Approx(122.0f));
+    REQUIRE(s.objects.size() == 2);
+    s.objects[0].shape.gem = {GemCut::Heart, 61.0f, 33.0f, 7.0f};
+    s.objects[1].shape.quartz = {5, 31.0f, true, 12.0f, 9, 70.0f, 42};
+    Scene back;
+    const LoadResult r = parse_scene(write_scene(s), back);
+    REQUIRE_MESSAGE(r.ok, r.error);
+    CHECK(r.warnings.empty());
+    CHECK((find_object(back, gem)->shape.gem == find_object(s, gem)->shape.gem));
+    CHECK((find_object(back, quartz)->shape.quartz == find_object(s, quartz)->shape.quartz));
+    CHECK((find_object(back, quartz)->shape.kind == BasicShapeKind::Quartz));
+
+    // どの値も鍵に入っている (入れ忘れると、値を変えても前の形のまま)
+    const BasicShape g = find_object(s, gem)->shape, q = find_object(s, quartz)->shape;
+    const auto differs = [](const BasicShape& a, auto change) {
+        BasicShape b = a;
+        change(b);
+        return basic_shape_key(a) != basic_shape_key(b) && !same_basic_shape(a, b);
+    };
+    CHECK(differs(g, [](BasicShape& b) { b.gem.cut = GemCut::Pear; }));
+    CHECK(differs(g, [](BasicShape& b) { b.gem.table += 1.0f; }));
+    CHECK(differs(g, [](BasicShape& b) { b.gem.crown += 1.0f; }));
+    CHECK(differs(g, [](BasicShape& b) { b.gem.girdle += 1.0f; }));
+    CHECK(differs(q, [](BasicShape& b) { b.quartz.sides += 1; }));
+    CHECK(differs(q, [](BasicShape& b) { b.quartz.tip += 1.0f; }));
+    CHECK(differs(q, [](BasicShape& b) { b.quartz.double_ended = false; }));
+    CHECK(differs(q, [](BasicShape& b) { b.quartz.irregular += 1.0f; }));
+    CHECK(differs(q, [](BasicShape& b) { b.quartz.count += 1; }));
+    CHECK(differs(q, [](BasicShape& b) { b.quartz.spread += 1.0f; }));
+    CHECK(differs(q, [](BasicShape& b) { b.quartz.seed += 1; }));
+
+    const std::vector<std::string> targets = list_properties(s);
+    for (const std::string& name : {gem + ".shape.gem.table", gem + ".shape.gem.crown", gem + ".shape.gem.girdle",
+                                    quartz + ".shape.quartz.tip", quartz + ".shape.quartz.irregular", quartz + ".shape.quartz.spread"}) {
+        CAPTURE(name);
+        CHECK(std::find(targets.begin(), targets.end(), name) != targets.end());
+        CHECK(property_info(s, name).dims == 1);
+    }
+
+    Scene plain = test::stage_without_camera();
+    add_shape(plain, BasicShapeKind::Box);
+    const std::string text = write_scene(plain);
+    CHECK(text.find("\"gem\"") == std::string::npos);
+    CHECK(text.find("\"quartz\"") == std::string::npos);
 }

@@ -28,7 +28,9 @@ constexpr std::array<std::string_view, 9> kObjectTypeNames = {"empty", "text", "
 constexpr std::array<std::string_view, kSweepSectionKindCount> kSweepSectionNames = {"path", "circle"};
 constexpr std::array<std::string_view, kProfileKindCount> kProfileKindNames = {"rectangle", "ellipse", "polygon", "star", "heart",
                                                                                      "path"};
-constexpr std::array<std::string_view, kBasicShapeKindCount> kShapeKindNames = {"box", "sphere", "cylinder", "cone", "plane", "torus"};
+constexpr std::array<std::string_view, kBasicShapeKindCount> kShapeKindNames = {"box", "sphere", "cylinder", "cone", "plane", "torus", "gem", "quartz"};
+constexpr std::array<std::string_view, kGemCutCount> kGemCutNames = {"round", "princess", "emerald", "cushion", "marquise",
+                                                                     "pear", "heart", "trilliant", "rose", "briolette"};
 constexpr std::array<std::string_view, 3> kAlignNames = {"left", "center", "right"};
 constexpr std::array<std::string_view, 8> kBevelNames = {"flat", "round", "concave", "step", "double", "ogee", "groove", "bead"};
 constexpr std::array<std::string_view, 6> kEnvNames = {"studio", "warm", "neon", "sky", "dark", "atmosphere"};
@@ -453,6 +455,24 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         sr.read("roundness", o.shape.roundness);
         sr.read("round_segments", o.shape.round_segments);
         sr.read("size_link", o.shape.size_link);
+        if (const json::Value* gv = sr.get("gem")) {
+            Reader gr(*gv, sr.at("gem"), w);
+            gr.read_enum("cut", kGemCutNames, o.shape.gem.cut);
+            gr.read("table", o.shape.gem.table);
+            gr.read("crown", o.shape.gem.crown);
+            gr.read("girdle", o.shape.gem.girdle);
+        }
+        if (const json::Value* qv = sr.get("quartz")) {
+            Reader qr(*qv, sr.at("quartz"), w);
+            QuartzShape& q = o.shape.quartz;
+            qr.read("sides", q.sides);
+            qr.read("tip", q.tip);
+            qr.read("double_ended", q.double_ended);
+            qr.read("irregular", q.irregular);
+            qr.read("count", q.count);
+            qr.read("spread", q.spread);
+            qr.read("seed", q.seed);
+        }
     }
     if (const json::Value* ev = r.get("extrude")) {
         Reader er(*ev, r.at("extrude"), w);
@@ -1537,6 +1557,26 @@ json::Value scene_to_json(const Scene& s) {
             sv.set("roundness", o.shape.roundness);
             sv.set("round_segments", o.shape.round_segments);
             if (o.shape.size_link) sv.set("size_link", true);  // オンのときだけ書く
+            // 宝石・水晶の値 (M2-43)。その図形か、値を変えてあるときだけ書く (種類を戻したときに値が残るように)
+            if (o.shape.kind == BasicShapeKind::Gem || !(o.shape.gem == GemShape{})) {
+                json::Value gv;
+                gv.set("cut", name_of(kGemCutNames, o.shape.gem.cut));
+                gv.set("table", o.shape.gem.table);
+                gv.set("crown", o.shape.gem.crown);
+                gv.set("girdle", o.shape.gem.girdle);
+                sv.set("gem", std::move(gv));
+            }
+            if (const QuartzShape& q = o.shape.quartz; o.shape.kind == BasicShapeKind::Quartz || !(q == QuartzShape{})) {
+                json::Value qv;
+                qv.set("sides", q.sides);
+                qv.set("tip", q.tip);
+                qv.set("double_ended", q.double_ended);
+                qv.set("irregular", q.irregular);
+                qv.set("count", q.count);
+                qv.set("spread", q.spread);
+                qv.set("seed", q.seed);
+                sv.set("quartz", std::move(qv));
+            }
             v.set("shape", std::move(sv));
             json::Value m;
             m.set("front", o.materials.front);
