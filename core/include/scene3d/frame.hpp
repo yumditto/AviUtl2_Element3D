@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -114,9 +115,10 @@ bool has_translucent(const FrameObject& object);
 
 // 描く順 (objects の番号)。不透明なものを先にシーンの順で、透けるもの (has_translucent) を後に奥から (視点からの奥行き = 形の中心の w が
 // 大きい順) に並べる。透けるものは手前のものほど後に描き、後ろのものに重ねる (同じ奥行きならシーンの順)。
-// centers: 各オブジェクトの形の中心 (オブジェクトの座標。形がまだ無ければ原点)
+// centers: 各オブジェクトの形の中心 (オブジェクトの座標。形がまだ無ければ原点)。
+// fading: 半透明の文字がある (文字アニメのフェード中) なら 1。透けるものと同じ組に入れる (M2-41。空なら全部 0)
 std::vector<std::size_t> draw_order(const std::vector<FrameObject>& objects, const std::vector<text3d::Vec3>& centers,
-                                    const FrameCamera& camera);
+                                    const FrameCamera& camera, std::span<const std::uint8_t> fading = {});
 
 // 視点の点 (x, y: 描く大きさ width × height の px、左上が原点) に写っている一番手前のオブジェクトの id。
 // camera は make_frame_camera を同じ width・height で作ったもの。見えるもの (frame_objects) だけを、形の三角形で調べる

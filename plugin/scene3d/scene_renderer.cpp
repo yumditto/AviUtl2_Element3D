@@ -313,8 +313,36 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         two_sided[i] = has_two_sided(objects[i]) ? 1 : 0;
         if (shapes[i] && shapes[i]->relief) use_relief_textures(scene, objects[i]);
     }
-    // 不透明なものを先に、後ろが透ける質感のものを後に奥から (透けて後ろのオブジェクトが見えるように)
-    const std::vector<std::size_t> order = draw_order(objects, centers, cam);
+    // 文字アニメ: 動いている間は文字ごとに動かした頂点 (半透明の文字は後ろに並べて奥から描く)
+    // (くり抜き・合体の中の文字は動かす前の形で組み合わせるので動かさない。S6-6)
+    std::vector<AnimMesh*> moving(objects.size(), nullptr);
+    std::vector<std::uint8_t> fading(objects.size(), 0);  // 半透明の文字がある
+    for (std::size_t i = 0; i < objects.size(); ++i) {
+        const Object& object = *objects[i].object;
+        const auto& shape = shapes[i];
+        const TextAnimation& anim = object.effects.anim;
+        if (!shape || !shape->mesh || object.type != ObjectType::Text || text_anim_at_rest(anim) || is_boolean_operand(scene, object, &scene_ids)) continue;
+        AnimMesh& am = anims_[{input.owner, object.id}];
+        std::string key = text_anim_key(anim);
+        if (am.shape_version != shape->version || am.key != key || am.version == 0) {
+            const auto t0 = std::chrono::steady_clock::now();
+            am.vertices = text3d::win::to_gpu_vertices(animate_text(*shape->mesh, shape->text, anim), am.translucent);
+            am.bounds = vertex_bounds(am.vertices);
+            am.shape_version = shape->version;
+            am.key = std::move(key);
+            am.version = ++anim_version_;
+            report.anim_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            ++report.anims_built;
+        }
+        am.last_used = tick;
+        moving[i] = &am;
+        if (rays == 0 && !am.translucent.empty()) {  // レイトレーシングは順によらないので、くじが変わらないように並べ替えない
+            fading[i] = 1;
+            centers[i] = (am.bounds.min + am.bounds.max) * 0.5f;
+        }
+    }
+    // 不透明なものを先に、後ろが透ける質感のもの・フェード中の文字を後に奥から (透けて後ろのオブジェクトが見えるように)
+    const std::vector<std::size_t> order = draw_order(objects, centers, cam, fading);
     std::vector<DrawItem> items;
     items.reserve(objects.size());
     std::vector<ShadowItem> shadow_items;  // items と同じ並び (ライトの影)
@@ -346,33 +374,16 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         item.version = shape->version;
         item.cache_key = &gm;
         text3d::Bounds local = shape->mesh->bounds;  // 影の範囲を決める外接直方体 (形の座標。fo.world で変える)
-        // 文字アニメ: 動いている間は文字ごとに動かした頂点 (半透明の文字は後ろに並べて奥から描く)
-        // (くり抜き・合体の中の文字は動かす前の形で組み合わせるので動かさない。S6-6)
-        const TextAnimation& anim = fo.object->effects.anim;
-        const DrawDeform deform = draw_deform(scene, *fo.object, *shape->mesh, &scene_ids);
-        const bool operand = is_boolean_operand(scene, *fo.object, &scene_ids);
-        if (fo.object->type == ObjectType::Text && !text_anim_at_rest(anim) && !operand) {
-            AnimMesh& am = anims_[{input.owner, fo.object->id}];
-            std::string key = text_anim_key(anim);
-            if (am.shape_version != shape->version || am.key != key || am.version == 0) {
-                const auto t0 = std::chrono::steady_clock::now();
-                am.vertices = text3d::win::to_gpu_vertices(animate_text(*shape->mesh, shape->text, anim), am.translucent);
-                am.bounds = vertex_bounds(am.vertices);
-                am.shape_version = shape->version;
-                am.key = std::move(key);
-                am.version = ++anim_version_;
-                report.anim_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-                ++report.anims_built;
-            }
-            am.last_used = tick;
-            item.vertices = &am.vertices;
+        if (AnimMesh* am = moving[index]) {
+            item.vertices = &am->vertices;
             item.indices = nullptr;  // 文字アニメの頂点は 3 頂点ずつ
             item.ranges = nullptr;
-            item.version = am.version;
-            item.cache_key = &am;
-            item.translucent = &am.translucent;
-            local = am.bounds;
+            item.version = am->version;
+            item.cache_key = am;
+            item.translucent = &am->translucent;
+            local = am->bounds;
         }
+        const DrawDeform deform = draw_deform(scene, *fo.object, *shape->mesh, &scene_ids);
         // 変形 (S6-5): 範囲は変形する前の形の外接直方体で決め、頂点シェーダで掛ける。影の範囲は変形した外接直方体
         if (!deform.empty()) {
             item.deform_count = static_cast<int>(std::min<std::size_t>(deform.ops.size(), text3d::win::kMaxMeshDeforms));
