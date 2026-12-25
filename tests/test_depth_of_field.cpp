@@ -555,3 +555,23 @@ TEST_CASE("被写界深度・高品質: 平均した光は、1 枚からぼか�
         for (int x = 60; x < 100; ++x) CHECK(sum.at(x, y).x == doctest::Approx(flat).epsilon(0.25));
     }
 }
+
+TEST_CASE("被写界深度・高品質: 奥行きの範囲を 1 つの式にまとめる") {
+    DofParams p;
+    p.blur = 26.0f;
+    p.focus_range = 0.0f;
+    p.falloff = 700.0f;
+    const std::vector<DofLensSlab> slabs = dof_lens_slabs(1000.0f, p);
+    const auto radius = [&](float z) {
+        return std::find_if(slabs.begin(), slabs.end(), [&](const DofLensSlab& s) { return z < s.to; })->radius(z);
+    };
+    for (const Vec2 range : {Vec2{400.0f, 700.0f}, Vec2{900.0f, 1300.0f}, Vec2{3000.0f, 9000.0f}}) {
+        const DofLensSlab c = dof_lens_chord(slabs, range.x, range.y);
+        CHECK(c.radius(range.x) == doctest::Approx(radius(range.x)).epsilon(0.001));
+        CHECK(c.radius(range.y) == doctest::Approx(radius(range.y)).epsilon(0.001));
+    }
+    // 視点を含む範囲・幅の無い範囲でも壊れない
+    CHECK(std::isfinite(dof_lens_chord(slabs, 0.0f, 500.0f).radius(250.0f)));
+    CHECK(std::isfinite(dof_lens_chord(slabs, 800.0f, 800.0f).radius(800.0f)));
+    CHECK(dof_lens_chord({}, 1.0f, 2.0f).radius(1.5f) == 0.0f);
+}

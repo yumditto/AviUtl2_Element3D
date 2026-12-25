@@ -299,6 +299,20 @@ float dof_rim_profile(float u0, float u1, float rim) {
     return 1.0f + rim * ((rim > 0.0f ? sum * (u0 * u0 + u1 * u1) : sum) - 1.0f);
 }
 
+DofLensSlab dof_lens_chord(const std::vector<DofLensSlab>& slabs, float from, float to) {
+    // 半径 × 奥行き = offset × 奥行き + slope は、区切りの中で奥行きの 1 次式
+    const auto spread = [&](float z) {
+        for (const DofLensSlab& s : slabs) {
+            if (z < s.to) return s.offset * z + s.slope;
+        }
+        return slabs.empty() ? 0.0f : slabs.back().offset * z + slabs.back().slope;
+    };
+    from = std::max(from, 1e-3f);
+    to = std::max(to, from * 1.001f);
+    const float a = spread(from), offset = (spread(to) - a) / (to - from);
+    return {from, to, offset, a - offset * from};
+}
+
 std::vector<DofLensSlab> dof_lens_slabs(float focus_z, const DofParams& p) {
     constexpr float kFar = std::numeric_limits<float>::infinity();
     std::vector<DofLensSlab> out;

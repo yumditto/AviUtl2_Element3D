@@ -28,6 +28,8 @@ namespace scene3d {
 //         "environment.atmosphere.ground" (3)
 //   霧: "fog.density / start / range / height_base / height_fade / noise / noise_size / noise_change / light / anisotropy /
 //        ambient / glow" (1)、"fog.color" / "fog.noise_speed" (3)
+//   煙・雲: "volume.size / color / noise_speed / glow_color" (3)、"volume.density / edge / noise / noise_size / puff / noise_change /
+//        light / anisotropy / ambient / shadow / glow" (1)
 //   効果: "effects.exposure"、"effects.bloom.intensity / threshold / scatter"、
 //         "effects.glint.intensity / threshold / angle / length / spacing" (1)
 inline constexpr int kMaxPropertyDims = 3;

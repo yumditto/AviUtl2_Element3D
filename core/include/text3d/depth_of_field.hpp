@@ -127,6 +127,8 @@ struct DofLensSlab {
 };
 inline constexpr int kDofMaxLensSlabs = 12;
 std::vector<DofLensSlab> dof_lens_slabs(float focus_z, const DofParams& p);
+// 奥行き from〜to を通して 1 つの式で表す (両端で元の式と同じ)。視線を進んで描く物 (煙・雲。M2-55) に使う
+DofLensSlab dof_lens_chord(const std::vector<DofLensSlab>& slabs, float from, float to);
 
 // レンズの区切り 1 つ。位置 at (ぼけの半径 1 あたり。右・下が正) から見た絵に、区切りの形の小さなぼけを足し、weight で平均する。
 // 奥の点は at の向きへ、手前の点は逆へずれる

@@ -18,6 +18,7 @@
 // REFLECT_SURFACE・REFLECT_DRAW も定義すると、映り込み (M2-39。reflect.hlsl) の版になる: 映り込む面を書くだけ・
 // 環境の光のうち物に遮られた分を、映った物の色に置き換えて描く
 // FOG_VOLUME を定義すると、霧 (M2-54) の格子を作る版 (fog_volume.hlsl) になる
+// VOLUME を定義すると、煙・雲 (M2-55) を描く版 (volume.hlsl) になる
 struct Material {
     float3 base_color;  float metallic;
     float roughness;    float3 emission;  // 発光 (リニア HDR。core の PbrMaterial::emission)
@@ -1859,8 +1860,11 @@ float4 psmain(VSOut i) : SV_Target {
 #ifdef CAUSTICS
 #include "caustics.hlsl"
 #endif
-#ifdef FOG_VOLUME
+#if defined(FOG_VOLUME) || defined(VOLUME)
 #include "fog_volume.hlsl"
+#endif
+#ifdef VOLUME
+#include "volume.hlsl"
 #endif
 #ifdef CRYSTAL
 #include "crystal.hlsl"

@@ -714,8 +714,11 @@ bool icon_toggle(const char* id, Icon icon, bool on, const char* help_text) {
 }
 
 int tool_icon(const char* id, ToolIcon icon, const char* help_text, bool enabled, bool same_line) {
-    if (same_line) ImGui::SameLine(0.0f, px(space::xs));
-    const float s = px(kToolIconSize);
+    const float s = px(kToolIconSize), gap = px(space::xs);
+    if (same_line) {
+        const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+        if (ImGui::GetItemRectMax().x + gap + s <= right) ImGui::SameLine(0.0f, gap);
+    }
     ImGui::BeginDisabled(!enabled);
     ImGui::InvisibleButton(id, ImVec2(s, s), ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
     const bool hovered = ImGui::IsItemHovered();
@@ -882,6 +885,15 @@ int tool_icon(const char* id, ToolIcon icon, const char* help_text, bool enabled
                                    ImVec2(c.x + r * 0.1f, c.y - r * 0.5f + d), ImVec2(c.x + r * 0.75f, c.y - r * 0.5f + d), col, line);
             }
             dl->AddEllipse(ImVec2(c.x + r * 0.75f, c.y - r * 0.5f), ImVec2(w * 0.55f, w), col, 0.0f, 0, line);
+            break;
+        }
+        case ToolIcon::Cloud: {
+            // 下が平らで、上に丸い 3 つの山 (左から右へ弧をつなぐ)
+            const float base = c.y + r * 0.6f, side = r * 0.42f, top = r * 0.55f;
+            dl->PathArcTo(ImVec2(c.x - r + side, base - side), side, kPi * 0.5f, kPi * 1.45f);
+            dl->PathArcTo(ImVec2(c.x - r * 0.08f, base - r * 0.75f), top, kPi * 1.1f, kPi * 1.85f);
+            dl->PathArcTo(ImVec2(c.x + r - side, base - side), side, kPi * 1.55f, kPi * 2.5f);
+            dl->PathStroke(col, ImDrawFlags_Closed, line);
             break;
         }
         case ToolIcon::Camera:

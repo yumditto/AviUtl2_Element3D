@@ -433,6 +433,15 @@ int run() {
                 }
                 if (pass_no == 0) r.note += format("霧 %d 万升 ", (report.render.fog_cells + 5000) / 10000);
             }
+            // 煙・雲 (M2-55)。同じシーンの 2 回目は、濃さの格子を作り直さない
+            if (std::any_of(t.scene.objects.begin(), t.scene.objects.end(), [](const scene3d::Object& o) { return o.type == scene3d::ObjectType::Volume; })) {
+                if (!report.render.volume_error.empty() || report.render.volumes == 0 || (pass_no == 1 && report.render.volumes_built > 0)) {
+                    r.note += "煙・雲を描けないか、使い回せません: " + narrow(report.render.volume_error) + " ";
+                    ok = false;
+                    break;
+                }
+                if (pass_no == 0) r.note += format("煙・雲 %d 個 ", report.render.volumes);
+            }
             std::string error;
             if (t.view_grid && !scene3d::render_test::overlay_view_grid(device.Get(), context.Get(), target.Get(), renderer,
                                                                         t.scene, error)) {
