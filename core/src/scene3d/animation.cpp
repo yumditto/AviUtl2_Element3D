@@ -61,6 +61,9 @@ PropertyRef object_property(Object& o, std::string_view name) {
                 if (field == "rotation_random") return vec3_ref(s.rotation_random);
                 if (field == "scale_min") return scalar_ref(s.scale_min);
                 if (field == "scale_max") return scalar_ref(s.scale_max);
+                if (field == "slope") return scalar_ref(s.slope);
+                if (field == "align") return scalar_ref(s.align);
+                if (field == "lift") return scalar_ref(s.lift);
                 return {};
             }
             if (field == "amount") return scalar_ref(d.amount);
@@ -430,7 +433,7 @@ std::vector<std::string> list_properties(const Scene& scene) {
             if (d.combines()) continue;
             const std::string p = "deform." + d.id + ".";
             if (d.scatters()) {
-                for (const char* n : {"size", "count", "density", "spacing", "rotation", "rotation_random", "scale_min", "scale_max"}) {
+                for (const char* n : {"size", "count", "density", "spacing", "rotation", "rotation_random", "scale_min", "scale_max", "slope", "align", "lift"}) {
                     out.push_back(o.id + "." + p + n);
                 }
                 continue;

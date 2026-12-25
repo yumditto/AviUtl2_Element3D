@@ -419,6 +419,7 @@ Scene model_preset_scene(const Scene& scene, std::string_view id) {
     o.transform.position = {};
     o.boolean_op = BooleanOp::Subtract;
     std::erase_if(o.deforms, [](const Deformer& d) { return d.combines(); });  // くり抜く形は一緒に写さない (M2-46)
+    for (Deformer& d : o.deforms) d.scatter.surface.clear();  // 散布で置くオブジェクトも (M2-50)
     o.time_in = 0.0f;
     o.time_out = -1.0f;
     for (const std::string& ref : object_material_refs(o)) {

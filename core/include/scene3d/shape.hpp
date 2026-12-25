@@ -283,14 +283,17 @@ bool is_boolean_operand(const Scene& scene, const Object& object, const SceneIds
 // 変形のうち、まだ形に掛けていないものを、組み合わせる座標で掛ける
 DrawDeform draw_deform(const Scene& scene, const Object& object, const text3d::TextMesh& mesh, const SceneIds* ids = nullptr);
 // 散布 (M2-49) の写しの行列 (object の形の座標で、変形した後・ワールド行列の前に掛ける)。散布が無ければ null (そのまま 1 つ描く)。
-// くり抜き・合体に入っている形は、一番外のグループ・形の散布で並べる
+// くり抜き・合体に入っている形は、一番外のグループ・形の散布で並べる。
+// shape_of: オブジェクトの表面に置く散布 (M2-50) が、置く面を引くのに使う (空なら、表面に置く散布は無いものとする)
 std::shared_ptr<const CopyList> draw_copies(const Scene& scene, const Object& object, const text3d::TextMesh& mesh,
-                                            const SceneIds* ids = nullptr);
+                                            const ShapeLookup& shape_of, const SceneIds* ids = nullptr);
 // 描いたときの外接直方体 (形の座標。変形・散布の写しを含む)
-text3d::Bounds drawn_bounds(const Scene& scene, const Object& object, const text3d::TextMesh& mesh, const SceneIds* ids = nullptr);
+text3d::Bounds drawn_bounds(const Scene& scene, const Object& object, const text3d::TextMesh& mesh, const ShapeLookup& shape_of,
+                            const SceneIds* ids = nullptr);
 // 組み合わせた形 (root = グループか、くり抜き・合体の段のある形) の、残りの変形と散布をした外接直方体 (組み合わせる座標)。
 // どちらも無い・まだ形が無いなら nullopt。scattered = false なら散布の写しを入れない (元の 1 つだけ)
-std::optional<text3d::Bounds> deformed_stack_bounds(const Object& root, const BooleanShapes* shapes, bool scattered = true);
+std::optional<text3d::Bounds> deformed_stack_bounds(const Scene& scene, const Object& root, const BooleanShapes* shapes,
+                                                    const ShapeLookup& shape_of, bool scattered = true);
 
 // 1 フレームの間、シーンの描く形を引く (ShapeBuilder::get_in_scene と同じ。組み合わせは 1 フレームに 1 回だけ調べる)。
 // scene・ids が変わらない間だけ使う
