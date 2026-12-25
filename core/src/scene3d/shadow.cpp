@@ -278,21 +278,38 @@ ShadowItem make_shadow_item(const Bounds& local, const Mat4& world) {
     return it;
 }
 
-ShadowPlan plan_shadows(const LightRig& rig, const std::vector<ShadowItem>& items, int resolution) {
+ShadowPlan plan_shadows(const LightRig& rig, const std::vector<ShadowItem>& items, int resolution, bool in_air) {
     ShadowPlan plan;
     plan.resolution = shadow_resolution(resolution);
     plan.first.assign(rig.lights.size(), -1);
     plan.item_slices.assign(items.size(), 0);
     if (std::none_of(items.begin(), items.end(), [](const ShadowItem& it) { return it.casts; }) ||
-        std::none_of(items.begin(), items.end(), [](const ShadowItem& it) { return it.receives; })) {
+        (!in_air && std::none_of(items.begin(), items.end(), [](const ShadowItem& it) { return it.receives; }))) {
         return plan;
     }
     struct Caster {
         std::size_t item;
         std::vector<Vec3> behind;  // 平らな物: 影が落ちる先の角。空なら全体
+        bool flat = false;         // 向こう側だけに影を落とす平らな物 (in_air のときだけ使う)
     };
     std::vector<Caster> casters;
     std::vector<Vec3> behind;
+    // in_air: 平らな物の全体を入れるか、影が落ちる先だけ (無ければ入れない) にするかを決める。of: 外接直方体 → スライスの上の範囲
+    const auto settle_flat = [&](const auto& of) {
+        if (!in_air) return;
+        Rect solid;
+        for (const Caster& c : casters) {
+            if (!c.flat) solid.add(of(items[c.item].bounds));
+        }
+        std::erase_if(casters, [&](Caster& c) {
+            if (!c.flat) return false;
+            Rect all = solid;
+            all.add(of(items[c.item].bounds));
+            if (!solid.empty() && all.extent() > solid.extent() * kShadowAirGrow) return c.behind.empty();
+            c.behind.clear();
+            return false;
+        });
+    };
     const auto add_slice = [&](const ShadowSlice& s) {
         const std::size_t si = plan.slices.size();
         plan.slices.push_back(s);
@@ -309,8 +326,9 @@ ShadowPlan plan_shadows(const LightRig& rig, const std::vector<ShadowItem>& item
         for (std::size_t i = 0; i < items.size(); ++i) {
             if (!items[i].casts) continue;
             behind.clear();
-            if (items[i].flat && points_behind(l, items, i, behind) && behind.empty()) continue;
-            casters.push_back({i, behind});
+            const bool flat = items[i].flat && points_behind(l, items, i, behind);
+            if (flat && behind.empty() && !in_air) continue;
+            casters.push_back({i, behind, flat});
         }
         if (casters.empty()) continue;
         ShadowSlice s;
@@ -318,6 +336,14 @@ ShadowPlan plan_shadows(const LightRig& rig, const std::vector<ShadowItem>& item
         if (l.type == LightType::Directional) {
             // 正射影: 影を落とす物の範囲 (ライトから見た xy) にぴったり。奥行きは受ける物まで
             s.view = light_view({0.0f, 0.0f, 0.0f}, l.forward);
+            settle_flat([&](const Bounds& b) {
+                Rect r;
+                for (const Vec3& p : corners(b)) {
+                    const Vec3 v = xform(s.view, p);
+                    r.add(v.x, v.y);
+                }
+                return r;
+            });
             float z0 = kInf, z1 = -kInf;
             for (const Caster& c : casters) {
                 for (const Vec3& p : corners(items[c.item].bounds)) {
@@ -362,6 +388,23 @@ ShadowPlan plan_shadows(const LightRig& rig, const std::vector<ShadowItem>& item
             plan.first[li] = static_cast<int>(plan.slices.size());
             add_slice(s);
             continue;
+        }
+        if (l.type != LightType::Point) {
+            // スポット・エリア: 奥行き 1 の面での範囲 (光の広がりの中だけ)。横や後ろへ回り込む物は光の広がりの全体
+            const float half = l.type == LightType::Spot ? std::acos(std::clamp(l.cos_outer, -1.0f, 1.0f)) * 180.0f / kPi : 90.0f;
+            const float t = std::tan(std::min(half + 2.0f, kMaxConeHalfDeg) * kPi / 180.0f);
+            const text3d::Mat4 view = light_view(l.position, l.forward);
+            settle_flat([&](const Bounds& b) {
+                const Rect whole{-t, -t, t, t};
+                Rect r;
+                for (const Vec3& p : corners(b)) {
+                    const Vec3 v = xform(view, p);
+                    if (v.z <= 1.0f) return whole;
+                    r.add(v.x / v.z, v.y / v.z);
+                }
+                return r.within(whole);
+            });
+            if (casters.empty()) continue;
         }
         // 透視: ライトの場所から。奥はいちばん遠い物まで
         float far_z = 1.0f;

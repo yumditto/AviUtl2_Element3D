@@ -583,6 +583,7 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         if (scene.render.preview.reflection != ReflectionQuality::Off || scene.render.final.reflection != ReflectionQuality::Off) {
             text3d::win::warm_up_reflection_shaders();  // (M2-39)
         }
+        if (scene.fog.enabled) text3d::win::warm_up_fog_shaders();  // (M2-54)
         // くり抜き・合体 (S6-6) の中の形は、組み合わせた後の残った面
         const SceneIds scene_ids(scene);
         SceneShapes scene_shapes(inst->shapes, scene, ShapeQuality::Final, inst->glyphs, &scene_ids);
@@ -631,6 +632,9 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         if (!report.render.reflection_error.empty()) {
             log_once(inst, L"[scene3d] ほかの物の映り込みを描けません (環境だけを映します): " + report.render.reflection_error, true);
         }
+        if (!report.render.fog_error.empty()) {
+            log_once(inst, L"[scene3d] 霧を描けません (霧なしで描きます): " + report.render.fog_error, true);
+        }
         if (!report.render.caustic_error.empty()) {
             log_once(inst, L"[scene3d] クリスタルの集光模様を描けません (ふつうの影で描きます): " + report.render.caustic_error, true);
         }
@@ -666,6 +670,7 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
                 if (rays.built > 0) line += format(L"、木%d個 %.1fms", rays.built, rays.build_ms);
                 line += L")";
             }
+            if (report.render.fog_cells > 0) line += format(L" 霧=%d万升", (report.render.fog_cells + 5000) / 10000);
             if (report.render.caustics > 0) {
                 line += format(L" 集光模様=ライト%d%ls", report.render.caustics, report.render.caustics_drawn > 0 ? L"" : L" (使い回し)");
             }

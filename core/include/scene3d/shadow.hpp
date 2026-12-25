@@ -60,7 +60,10 @@ int shadow_resolution(int requested);
 // 影を落とすライトのスライスを決める。影を落とす物が無いライトは影なし。
 // 平らな物は、面の向こう側の受ける物に影が落ちる範囲だけをスライスに入れる。大きな床のためにスライスの範囲が広がって、
 // 上に置いた物の影が粗くなるのを防ぐ
-ShadowPlan plan_shadows(const LightRig& rig, const std::vector<ShadowItem>& items, int resolution);
+// in_air: 何も無い所にも影が見えるとき (霧。M2-54)。受ける物が無くてもスライスを作り、平らな物は、スライスの範囲が
+// ほかの物だけのときの kShadowAirGrow 倍までなら全体を入れる (それより大きい床・壁は、上と同じ扱い)
+ShadowPlan plan_shadows(const LightRig& rig, const std::vector<ShadowItem>& items, int resolution, bool in_air = false);
+inline constexpr float kShadowAirGrow = 2.0f;
 
 // 外接直方体 local (オブジェクトの座標) を world で動かした物。どれかの軸の厚みが 0 なら平らな物にする
 ShadowItem make_shadow_item(const text3d::Bounds& local, const text3d::Mat4& world);

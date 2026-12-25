@@ -424,6 +424,15 @@ int run() {
                 }
                 if (pass_no == 0) r.note += format("映り込み %d 回 ", report.render.reflections);
             }
+            // 霧 (M2-54)。霧なしの描き方に戻ったら失敗
+            if (t.scene.fog.enabled) {
+                if (!report.render.fog_error.empty() || report.render.fog_cells == 0) {
+                    r.note += "霧を描けません: " + narrow(report.render.fog_error) + " ";
+                    ok = false;
+                    break;
+                }
+                if (pass_no == 0) r.note += format("霧 %d 万升 ", (report.render.fog_cells + 5000) / 10000);
+            }
             std::string error;
             if (t.view_grid && !scene3d::render_test::overlay_view_grid(device.Get(), context.Get(), target.Get(), renderer,
                                                                         t.scene, error)) {

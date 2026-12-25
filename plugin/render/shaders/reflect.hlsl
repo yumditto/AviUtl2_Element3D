@@ -116,6 +116,10 @@ bool reflect_copy(float3 p, float3 ng, float width, out float4 color) {
         if (abs(dot(tilt, float3((at - 0.5) * float2(2.0, -2.0) * depth - here, depth - z))) > allow) return false;
     }
     color = scene_copy.SampleLevel(env_sampler, clamp(uv, 0.5 / reflect_copy_size, 1.0 - 0.5 / reflect_copy_size), log2(max(wide * 0.7, 1.0)));
+    [branch] if (fog_on != 0u) {  // 映った先には霧を掛けない (光線で調べた面と同じに)
+        float4 f = fog_at(p);
+        color.rgb = max(color.rgb - f.rgb * color.a, 0.0) / max(f.a, FOG_MIN_THROUGH);
+    }
     return color.a > 0.5;
 }
 // 環境の光。spread = 光の束の広がり (rad)

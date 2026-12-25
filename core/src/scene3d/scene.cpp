@@ -145,6 +145,7 @@ Scene copy_without_animation(const Scene& scene) {
     out.objects = scene.objects;
     out.active_camera = scene.active_camera;
     out.environment = scene.environment;
+    out.fog = scene.fog;
     out.effects = scene.effects;
     out.render = scene.render;
     // animation は写さない
@@ -405,6 +406,7 @@ Scene make_new_scene(const Settings& settings) {
     s.render.final.crystal = CrystalQuality::High;
     s.render.preview.reflection = ReflectionQuality::Standard;
     s.render.final.reflection = ReflectionQuality::High;
+    s.render.final.fog = FogQuality::High;
     return s;
 }
 
@@ -455,7 +457,7 @@ std::vector<std::string> validate(const Scene& scene) {
     const auto check_id = [&](const std::string& id, const char* what) {
         if (id.empty()) {
             problems.push_back(std::string(what) + " の id が空です");
-        } else if (id == "environment" || id.find('.') != std::string::npos) {
+        } else if (id == "environment" || id == "fog" || id.find('.') != std::string::npos) {
             problems.push_back(std::string(what) + " の id「" + id + "」は使えません");
         } else if (!ids.insert(id).second) {
             problems.push_back("id「" + id + "」が重複しています");

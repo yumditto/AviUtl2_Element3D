@@ -155,4 +155,7 @@ struct EnvMips {
 // なめらかな景色 (大気) を何度も作り直すときに速い。細かい光のある景色では、粗さの小さい所が少しぼける
 EnvMips prefilter_environment(const EnvImage& src, int levels, int samples, int soft_width = 0);
 
+// 全方向の平均の色 (色の調節を掛けた後。強さは掛けない)。霧が周りの光を散らす色 (M2-54)
+Vec3 environment_mean(const EnvMips& env, const EnvAdjust& adjust);
+
 }  // namespace text3d

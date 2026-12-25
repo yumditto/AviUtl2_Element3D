@@ -17,6 +17,7 @@
 // 求める (光は raytrace.hlsl が光線で集める)。ライトの影も、影のスライスでなく光線で調べる
 // REFLECT_SURFACE・REFLECT_DRAW も定義すると、映り込み (M2-39。reflect.hlsl) の版になる: 映り込む面を書くだけ・
 // 環境の光のうち物に遮られた分を、映った物の色に置き換えて描く
+// FOG_VOLUME を定義すると、霧 (M2-54) の格子を作る版 (fog_volume.hlsl) になる
 struct Material {
     float3 base_color;  float metallic;
     float roughness;    float3 emission;  // 発光 (リニア HDR。core の PbrMaterial::emission)
@@ -179,6 +180,9 @@ cbuffer Caustics : register(b8) {
 };
 Texture2DArray<float4> caustic_map : register(t26);
 Texture2DArray<float> caustic_depth : register(t27);  // ライトから見て初めの、ガラスでない面の奥行き
+
+// 霧 (M2-54)
+#include "fog.hlsl"
 
 #ifdef TEXTURES
 #include "texture_maps.hlsl"
@@ -1618,6 +1622,11 @@ float4 psmain(VSOut i) : SV_Target {
     // 割合はライトごとの届く光 (明るさ × 面への当たり方) で重み付けする。影を調べる所を 1 か所にする
     // (シェーダのコンパイルの時間を延ばさないため)
     // 集光模様と影の色は、床の基本色に当たった光として足す (後ろの色は分からないので、αだけでは明るくできない。M2-37)
+#ifndef RAYS
+    // 視点からこの面までの霧 (レイトレーシングは、光線で集めた光を足した後で掛ける。fog_screen.hlsl)
+    float4 fog = float4(0.0, 0.0, 0.0, 1.0);
+    [branch] if (fog_on != 0u) fog = fog_at(i.wpos);
+#endif
     bool matte = (item_flags & 2u) != 0u, glass = m.transmission > 0.0 && metal < 1.0;
     float lost = 0.0, total = 0.0;
     float3 colored = float3(0.0, 0.0, 0.0);
@@ -1669,7 +1678,13 @@ float4 psmain(VSOut i) : SV_Target {
 #endif
         direct += rad * saturate(dot(N, Ld));
     }
-    if (matte) return float4(fit_light(colored * m.base_color * exposure), total > 0.0 ? saturate(lost / total) : 0.0) * alpha;
+    if (matte) {
+        float4 cast = float4(fit_light(colored * m.base_color * exposure), total > 0.0 ? saturate(lost / total) : 0.0) * alpha;
+#ifndef RAYS
+        cast = fog_over(fog, cast);
+#endif
+        return cast;
+    }
 
     // 拡散 (非金属のみ)。周囲の光は一番ぼかしたレベルで近似する
     float3 diff = m.base_color * ((1.0 - metal) * (1.0 - saturate(m.transmission)));
@@ -1725,6 +1740,9 @@ float4 psmain(VSOut i) : SV_Target {
         float4 bg = scene_behind(i.wpos, V, N, m, ior, lod);
         float4 bb = scene_behind(i.wpos, V, N, m, ior + disp, lod);
         behind = float4(br.r, bg.g, bb.b, saturate((br.a + bg.a + bb.a) / 3.0));
+#ifndef RAYS
+        if (fog_on != 0u) behind = fog_remove(fog, behind);  // 面より手前の霧は、最後にまとめて掛ける
+#endif
     }
     // 屈折した向きの、隣の画素との差 (分散の 3 色で同じものを使う。微分は分岐の外で取る)
     float3 through = refracted_direction(V, N, clamp(m.ior, 1.0, 4.0), m.refraction);
@@ -1821,12 +1839,17 @@ float4 psmain(VSOut i) : SV_Target {
         }
     }
     return result;
-#endif
-    if (range_refract == 0u) return result * shown;
+#else
+    if (range_refract == 0u) return fog_over(fog, result * shown);
     // 写しを読む範囲は混ぜずに上書きする。厚みのある面の後ろの物は曲げて足したので、まっすぐの絵は薄くする分だけ残す
     float4 straight = scene_copy.Load(int3(i.pos.xy, 0));
     result.rgb += behind.rgb * scene_color;
-    return result * shown + straight * (volume || crystal ? 1.0 - shown : 1.0 - result.a * shown);
+    if (volume || crystal) {  // 後ろの絵ごと置き換えるので、後ろが透ける分にも霧を掛ける
+        if (fog_on != 0u) result = fog_cover(fog, result);
+        return result * shown + straight * (1.0 - shown);
+    }
+    return fog_over(fog, result * shown) + straight * (1.0 - result.a * shown);
+#endif  // RAYS
 #endif  // REFLECT_SURFACE
 }
 
@@ -1835,6 +1858,9 @@ float4 psmain(VSOut i) : SV_Target {
 #endif
 #ifdef CAUSTICS
 #include "caustics.hlsl"
+#endif
+#ifdef FOG_VOLUME
+#include "fog_volume.hlsl"
 #endif
 #ifdef CRYSTAL
 #include "crystal.hlsl"

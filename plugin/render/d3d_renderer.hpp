@@ -29,6 +29,7 @@
 #include "text3d/caustics.hpp"
 #include "text3d/copies.hpp"
 #include "text3d/environment.hpp"
+#include "text3d/fog.hpp"
 #include "text3d/mesh.hpp"
 #include "text3d/pbr.hpp"
 #include "text3d/refraction.hpp"
@@ -114,6 +115,9 @@ bool crystal_shaders_ready();
 // 映り込み (M2-39) のシェーダも同じ
 void warm_up_reflection_shaders();
 bool reflection_shaders_ready();
+// 霧 (M2-54) のシェーダも同じ
+void warm_up_fog_shaders();
+bool fog_shaders_ready();
 
 // 半透明の文字 1 つ分の頂点の範囲。描くときに奥から順に並べ、文字ごとに「深度だけ → 色」の 2 回描く
 struct TranslucentRange {
@@ -229,6 +233,7 @@ struct SceneLight {
     float source_radius = 0.0f;
     // 配光 (M2-23): FrameParams::light_profiles の番号 (-1 なら使わない)。使うときは half_right・half_up が右・上の向き (長さ 1)
     int profile = -1;
+    float fog = 1.0f;  // 霧を照らす強さ (M2-54)
 };
 
 // クリスタルを通った光の絵 1 枚 (M2-37。core の scene3d::plan_caustics)
@@ -329,6 +334,13 @@ struct FrameParams {
     int reflection = 0;            // core の kReflectionOff など
     // クリスタルを通ったライトの光 (M2-37。集光模様と色の付いた影)。空なら、クリスタルの影はふつうの物と同じ濃さ
     std::vector<SceneCaustics> caustics;
+    // 霧と光の筋 (M2-54。core/include/text3d/fog.hpp・docs/m2-volume.md)。params.density 0 なら霧なし。質感 (view_mode 0) のときだけ。
+    // シェーダを待つかは wait_crystal と同じ (RenderReport::fog_pending)
+    struct Fog {
+        FogParams params;
+        FogQuality quality = FogQuality::Standard;
+        bool backdrop = true;  // 何も無い所にも敷く。false なら描いた物に掛かる分だけ
+    } fog;
     // 側面の溝 (core/include/text3d/side_groove.hpp)。[縁の番号 (0 = 文字, 1〜4 = 縁取り。5 本目からは 4 と同じ)]。
     // count 0 ならなし。底まで切った溝 (cut) の底は groove_inlays の質感。side_z は TextMesh::side_z (縁ごとの側面の奥行きの範囲)
     std::array<SideGrooveParams, kEffectBorderLayers + 1> side_grooves{};
@@ -387,6 +399,10 @@ struct RenderReport {
     int caustics = 0;                 // 使った絵の数 (ライトの数)
     int caustics_drawn = 0;           // そのうち、今回描いた数 (前の絵のまま使えれば 0)
     std::wstring caustic_error;       // 使えずに、ふつうの影で描いた理由
+    // 霧 (M2-54)
+    int fog_cells = 0;                // 格子の点の数 (使わなければ 0)
+    bool fog_pending = false;         // シェーダを作っている途中 (wait_crystal が false のとき)
+    std::wstring fog_error;           // 使えずに、霧なしで描いた理由
     // 質感の画像 (M1-5)
     int textures = 0;                 // 使った画像の数 (スロットの数)
     TextureStats texture_stats;       // 今回読んだ・送った数と時間
@@ -658,6 +674,16 @@ private:
     void draw_caustic_depth(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items, const std::vector<MeshBuffer*>& buffers,
                             const std::vector<ItemPlan>& plans, const FrameParams& params, std::size_t index);
     void release_caustics();
+    // 霧 (M2-54)
+    static bool draws_fog(const FrameParams& params);
+    bool ensure_fog(const FrameParams& params, RenderReport& report);
+    void release_fog();
+    // 立体の格子に霧を書く (1 フレームに 1 回)。影のスライスを描いてから呼ぶ
+    void build_fog(ID3D11DeviceContext* ctx, const FrameParams& params, bool shadows, RenderReport& report);
+    void bind_fog(ID3D11DeviceContext* ctx, bool compute = false) const;  // シェーダに置く (霧が無ければ外す)
+    static void unbind_fog(ID3D11DeviceContext* ctx, bool compute = false);
+    // 何も無い所の霧を、描いた絵の下に敷く (環境の背景の前に)
+    void draw_fog_backdrop(ID3D11DeviceContext* ctx);
     void wait_for_gpu(ID3D11DeviceContext* ctx, ID3D11Query* query) const;
     // 粒が消えた画素を早く終える (M2-36。ray_stop.hlsl の cbuffer RayStop)
     struct RayStopConstants {
@@ -869,6 +895,17 @@ private:
     Microsoft::WRL::ComPtr<ID3D11RasterizerState> rs_shadow_;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> shadow_cmp_;    // 比べて 2×2 を線形補間 (LESS_EQUAL、端で止める)
     Microsoft::WRL::ComPtr<ID3D11SamplerState> point_clamp_;   // 遮る物を探す (Gather)
+    // 霧 (M2-54)。使うときだけ作り、使わなくなって kRayKeepRenders 回描いたら放す
+    Microsoft::WRL::ComPtr<ID3D11ComputeShader> fog_cs_, fog_sum_cs_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> fog_back_ps_, fog_ray_ps_, fog_ao_ps_[2];
+    Microsoft::WRL::ComPtr<ID3D11Buffer> fog_cb_;
+    Microsoft::WRL::ComPtr<ID3D11BlendState> blend_fog_ao_, blend_fog_ray_;
+    // [0] = 区切りの中で散らす光と濃さ、[1] = 手前から足した光と、奥の光が届く割合
+    std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 2> fog_srv_;
+    std::array<Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView>, 2> fog_uav_;
+    FogGrid fog_grid_;
+    bool fog_ready_ = false;  // 今のフレームの格子がある
+    int fog_idle_ = 0;        // 霧を使わずに描いた回数
     // 影のスライス (R32 の配列。スライスごとに DSV)
     std::uint64_t mesh_serial_ = 0;  // MeshBuffer::serial の最後の番号
     int shadow_res_ = 0;

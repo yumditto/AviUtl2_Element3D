@@ -125,6 +125,12 @@ uint2 crystal_pixel_at(uint i) {
     return uint2(tile % tiles, tile / tiles) * 8u + bits;
 }
 
+// ガラスの面 (front) から先、at までの霧 (M2-54)。視線の先へまっすぐ進むとみなす。rgb は露出前
+float4 glass_fog(float4 front, float4 at) {
+    float t = max(front.a, FOG_MIN_THROUGH);
+    return float4(max(at.rgb - front.rgb, 0.0) / (t * max(exposure, 1e-6)), saturate(at.a / t));
+}
+
 #define CRYSTAL_GROUP 64
 [numthreads(CRYSTAL_GROUP, 1, 1)]
 void cscrystal() {
@@ -142,6 +148,7 @@ void cscrystal() {
     GlassRay r = (GlassRay)0;
     uint sp = 0u, rays = 0u, samples = 0u, own = 0u;  // own: 初めに当たった物 (写しならその 1 つ)
     bool alive = false, first = false;
+    float4 fog = float4(0.0, 0.0, 0.0, 1.0);  // ガラスの面までの霧
 
     // 1 回に進むのは光線 1 本。1 画素は多くても crystal_samples × (crystal_rays + GLASS_STACK) 本で終わる
     [loop] for (;;) {
@@ -260,18 +267,25 @@ void cscrystal() {
                     alive = false;
                     continue;
                 }
+                if (fog_on != 0u) fog = fog_at(s.p);
             }
             float d0 = dielectric_specular_f0(s.m);
             f0 = lerp(float3(d0, d0, d0), s.m.base_color, metal);
             [branch] if (!glass) {
                 float4 seen;
                 alive = false;
+                [branch] if (fog_on != 0u && (r.state & (GLASS_INSIDE | GLASS_MIRROR)) == 0u) {  // ガラスとこの面の間の霧
+                    float4 air = glass_fog(fog, fog_at(s.p));
+                    got += r.weight * air.rgb;
+                    r.weight *= air.a;
+                }
                 mirror = glass_mirror(f0, max(rough, sqrt(min(r.spread * 0.25, 1.0))), dot(n, v));
                 if ((r.state & GLASS_INSIDE) == 0u && glass_copy(s.p, r.width, dot(n, v), waves ? float3(0.0, 0.0, 0.0) : r.fan * hit.t, seen)) {
                     // 後ろの絵の写しに見えていれば、その色 (画像・影・模様もそのまま)。環境の映り込みは見る向きで変わるので、
                     // 視点から見た分を引いて、この光線から見た分 (下の bounced) に入れ替える
                     float3 eye = normalize(s.p - eye_pos);
                     float3 there = glass_mirror(f0, rough, -dot(n, eye)) * glass_sky(reflect(eye, n), 2.0 * rough * rough) * env_reflection;
+                    if (fog_on != 0u) seen.rgb = fog_remove(fog_at(s.p), seen).rgb;  // 霧は上でまとめて掛けてある
                     got += r.weight * max(seen.rgb / max(exposure, 1e-6) - there, 0.0);
                     if ((r.state & GLASS_CLEAR) != 0u) got_see += min(r.weight.r, min(r.weight.g, r.weight.b)) * (1.0 - seen.a);
                 } else {
@@ -284,6 +298,12 @@ void cscrystal() {
             } else {
                 lit = !first && !back;
             }
+        }
+
+        [branch] if (miss && fog_on != 0u && (r.state & GLASS_MIRROR) == 0u) {  // 周りへ抜けた: 一番奥までの霧
+            float4 air = glass_fog(fog, fog_lookup((float2(crystal_corner + px) + 0.5) / crystal_size, FOG_FAR));
+            got += r.weight * air.rgb;
+            r.weight *= air.a;
         }
 
         // ライトの光: 周りへ抜けた光線には光る所が見え、面にはハイライトと拡散が出る
