@@ -3829,6 +3829,66 @@ TestScene letters_fade_behind() {
                 frame_of(s, 0.0, nullptr));
 }
 
+// 91. 強い変形 (M2-42): 厚い形を強く曲げても、面の明暗が裏返らない。
+//     上 = 厚い箱・厚い文字・球を 170 度、下 = 箱 (奥へ 170 度)・箱 (300 度)・先細り 180 % とねじり
+TestScene deform_strong() {
+    Scene s = make_default_stage(base_settings());
+    const auto deform = [](Object& o, DeformType type, DeformAxis axis, float amount, float direction, float base) {
+        Deformer d = make_deformer(type);
+        d.id = next_deformer_id(o.deforms);
+        d.axis = axis;
+        d.amount = amount;
+        d.direction = direction;
+        d.base = base;
+        o.deforms.push_back(std::move(d));
+    };
+    Material matte;
+    matte.base_color = {0.1f, 0.25f, 0.4f};
+    matte.metallic = 0.0f;
+    matte.roughness = 0.6f;
+    const std::string clay = add_material(s, std::move(matte));
+    const auto box = [&](Vec3 position, Vec3 size, Vec3 rotation) -> Object& {
+        Object& o = shape(s, BasicShapeKind::Box, position, MaterialPreset::WhitePlastic);
+        assign_slot_material(s, o, 0, clay);
+        o.shape.size = size;
+        o.transform.rotation = rotation;
+        return o;
+    };
+    deform(box({-420.0f, -160.0f, 0.0f}, {260.0f, 220.0f, 120.0f}, {-15.0f, 25.0f, 0.0f}), DeformType::Bend, DeformAxis::X, 170.0f, 0.0f, 50.0f);
+    {
+        Object t;
+        t.id = make_unique_id(s, "o");
+        t.name = "文字";
+        t.type = ObjectType::Text;
+        t.text.string = "BO";
+        t.text.font = "Arial";
+        t.text.size = 260.0f;
+        t.text.depth = 70.0f;
+        t.bevel.width = t.bevel.depth = 6.0f;
+        t.materials = {add_material(s, "金", MaterialPreset::Gold), {}, {}, {}};
+        t.transform.position = {0.0f, -160.0f, 0.0f};
+        t.transform.rotation = {-15.0f, 20.0f, 0.0f};
+        deform(t, DeformType::Bend, DeformAxis::X, 170.0f, 0.0f, 50.0f);
+        s.objects.push_back(std::move(t));
+    }
+    {
+        Object& ball = shape(s, BasicShapeKind::Sphere, {420.0f, -160.0f, 0.0f}, MaterialPreset::RedMetal);
+        ball.shape.size = {240.0f, 240.0f, 240.0f};
+        deform(ball, DeformType::Bend, DeformAxis::X, 170.0f, 0.0f, 50.0f);
+    }
+    deform(box({-420.0f, 170.0f, 0.0f}, {260.0f, 160.0f, 200.0f}, {-30.0f, 25.0f, 0.0f}), DeformType::Bend, DeformAxis::X, 170.0f, 90.0f, 50.0f);
+    deform(box({0.0f, 170.0f, 0.0f}, {300.0f, 120.0f, 100.0f}, {-20.0f, 25.0f, 0.0f}), DeformType::Bend, DeformAxis::X, 300.0f, 0.0f, 50.0f);
+    {
+        Object& horn = box({420.0f, 170.0f, 0.0f}, {120.0f, 260.0f, 120.0f}, {-15.0f, 25.0f, 0.0f});
+        deform(horn, DeformType::Taper, DeformAxis::Y, 180.0f, 0.0f, 100.0f);
+        deform(horn, DeformType::Twist, DeformAxis::Y, 120.0f, 0.0f, 100.0f);
+    }
+    light(s, LightType::Directional, {-300.0f, -500.0f, -700.0f}, {0.0f, 0.0f, 0.0f});
+    light(s, LightType::Ambient, {0.0f, -400.0f, 0.0f}, {}).light.intensity = 0.3f;
+    remove_unused_materials(s);
+    return make("deform_strong", "強い変形: 厚い箱・文字・球を 170 度・奥へ 170 度・300 度・先細りとねじり", frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -3916,6 +3976,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(gem_cuts());
     v.push_back(quartz_clusters());
     v.push_back(letters_fade_behind());
+    v.push_back(deform_strong());
     return v;
 }
 

@@ -564,6 +564,36 @@ TEST_CASE("変形: ノイズの外接直方体") {
     }
 }
 
+TEST_CASE("変形: 厚い形を強く曲げても、内側が弧の中心を越えて裏返らない (M2-42)") {
+    // 260 x 220 の箱を 170 度: 弧の半径は 87.6 で、内側の面 (中心の線から 110) は中心の向こうになる
+    const Bounds box{{-130.0f, -110.0f, -60.0f}, {130.0f, 110.0f, 60.0f}};
+    for (const float angle : {170.0f, -170.0f, 360.0f, 30.0f}) {
+        CAPTURE(angle);
+        const auto ops = resolve_deforms(std::vector<Deformer>{deformer(DeformType::Bend, DeformAxis::X, angle, 50.0f)}, box);
+        const float eps = deform_epsilon(ops, box);
+        const float radius = 260.0f / (std::abs(angle) * kPi / 180.0f);
+        int flipped = 0;
+        for (int i = 0; i <= 20; ++i) {
+            for (int j = 0; j <= 20; ++j) {
+                const Vec3 p{-130.0f + 13.0f * static_cast<float>(i), -110.0f + 11.0f * static_cast<float>(j), 60.0f};
+                // 曲げる面の中の向きは変わらないので、奥を向いた面は奥を向いたまま
+                if (!(deform_normal(ops, p, {0.0f, 0.0f, 1.0f}, eps).z > 0.99f)) ++flipped;
+                // 弧の中心から 1 割より離れた所は、そのまま円弧 (半径 = 弧の半径 - 中心の線からの距離)
+                const float w = angle > 0.0f ? -p.y : p.y;  // 上が内側
+                const Vec3 q = deform_point(ops, p);
+                const float r = std::hypot(q.x, q.y + (angle > 0.0f ? radius : -radius));
+                if (w < radius * 0.9f) {
+                    CHECK(r == doctest::Approx(radius - w).epsilon(0.002));
+                } else {
+                    CHECK(r <= radius * 0.101f);
+                    CHECK(r > 0.0f);
+                }
+            }
+        }
+        CHECK(flipped == 0);
+    }
+}
+
 TEST_CASE("変形: ノイズのシーンデータとキー") {
     Scene s;
     const std::string id = add_shape(s, BasicShapeKind::Box);
