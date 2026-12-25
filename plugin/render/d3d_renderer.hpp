@@ -789,7 +789,9 @@ private:
     BloomLevel ray_first_;                 // 前に見たときの、足した絵
     std::array<BloomLevel, 2> ray_stop_;   // 終えた画素 = 足した重みの逆数、続けている画素 = 0。[0] が今の値
     // クリスタルの中を通る光 (M2-35)。使うときだけ作り、使わなくなって kRayKeepRenders 回描いたら放す
-    Microsoft::WRL::ComPtr<ID3D11PixelShader> crystal_ps_;
+    Microsoft::WRL::ComPtr<ID3D11ComputeShader> crystal_cs_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> crystal_next_;  // 次に見る画素の番号 (M2-38)
+    Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> crystal_next_uav_, crystal_light_uav_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> crystal_cb_, crystal_scene_cb_;  // b7、b0 (文字の質感の効果も入った値)
     BloomLevel crystal_light_;          // 結果 (出力の大きさ)
     Microsoft::WRL::ComPtr<ID3D11Texture2D> crystal_depth_;  // 絵の写しと同じときの深度

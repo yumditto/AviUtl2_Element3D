@@ -120,9 +120,9 @@ jobs:
           }
           # クリスタルの中を通る光 (M2-35)。使うときだけコンパイルする
           $sw = [System.Diagnostics.Stopwatch]::StartNew()
-          & $fxc.FullName /nologo /O3 /D CRYSTAL=1 /E pscrystal /T ps_5_0 /Fo "$env:RUNNER_TEMP\scene.pscrystal.cso" "plugin/render/shaders/scene.hlsl"
+          & $fxc.FullName /nologo /O3 /D CRYSTAL=1 /E cscrystal /T cs_5_0 /Fo "$env:RUNNER_TEMP\scene.cscrystal.cso" "plugin/render/shaders/scene.hlsl"
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          Write-Host ("scene.pscrystal (CRYSTAL): {0:N0} ms" -f $sw.Elapsed.TotalMilliseconds)
+          Write-Host ("scene.cscrystal (CRYSTAL): {0:N0} ms" -f $sw.Elapsed.TotalMilliseconds)
           # ほかの物の映り込み (M2-39)。使うときだけコンパイルする
           foreach ($e in @(@("psreflect", "ps_5_0", "REFLECT_SURFACE"), @("csreflect", "cs_5_0", "REFLECT"), @("csreflectblur", "cs_5_0", "REFLECT"), @("psmain", "ps_5_0", "REFLECT_DRAW"))) {
             $sw = [System.Diagnostics.Stopwatch]::StartNew()
