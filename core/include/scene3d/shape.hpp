@@ -274,7 +274,7 @@ inline bool has_shape(const Object& o) {
 }
 // くり抜き・合体のグループ (S6-6): 形の無いグループで boolean がオン
 inline bool is_boolean_group(const Object& o) { return o.type == ObjectType::Empty && o.boolean; }
-// group の中で組み合わせる形: 直接の子で、形があり、表示しているもの (objects の順 = 一覧の順。1 つめが元)
+// group の中で組み合わせる形: 直接の子で、形があり、表示していて出す範囲の中のもの (objects の順 = 一覧の順。1 つめが元)
 std::vector<const Object*> boolean_operands(std::span<const Object> objects, const Object& group);
 // くり抜き・合体のグループの中で組み合わせる形か (描くのは残った面。変形は形に焼き込んである)
 bool is_boolean_operand(const Scene& scene, const Object& object, const SceneIds* ids = nullptr);

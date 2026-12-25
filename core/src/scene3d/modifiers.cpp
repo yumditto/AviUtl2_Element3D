@@ -207,13 +207,13 @@ std::vector<const Object*> boolean_operands(std::span<const Object> objects, con
     std::vector<const Object*> out;
     if (!is_boolean_group(group)) return out;
     for (const Object& o : objects) {
-        if (o.parent == group.id && o.visible && has_shape(o)) out.push_back(&o);
+        if (o.parent == group.id && o.visible && o.in_range && has_shape(o)) out.push_back(&o);
     }
     return out;
 }
 
 bool is_boolean_operand(const Scene& scene, const Object& object, const SceneIds* ids) {
-    if (object.parent.empty() || !object.visible || !has_shape(object)) return false;
+    if (object.parent.empty() || !object.visible || !object.in_range || !has_shape(object)) return false;
     const Object* parent = find_object(scene, object.parent, ids);
     return parent && is_boolean_group(*parent);
 }

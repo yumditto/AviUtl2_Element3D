@@ -354,6 +354,29 @@ TEST_CASE("くり抜き・合体のグループ: まとめると 1 つめが元�
     CHECK(is_boolean_group(*find_object(s, e)));
 }
 
+TEST_CASE("くり抜き・合体のグループ: 出す範囲の外の形は組み合わせない (表示オフと同じ)") {
+    BoxMinusCylinder t;
+    t.find_object_mut(t.cyl).time_in = 1.0f;
+    t.find_object_mut(t.cyl).time_out = 2.0f;
+    NoGlyphs f;
+    ShapeBuilder b;
+    const auto triangles = [&](double time) {
+        const Scene now = evaluate(t.scene, time);
+        CHECK(boolean_operands(now.objects, *find_object(now, t.group)).size() == (time >= 1.0 && time < 2.0 ? 2u : 1u));
+        return b.get_in_scene(now, *find_object(now, t.box), ShapeQuality::Final, f)->mesh->triangle_count;
+    };
+    const std::size_t holed = triangles(1.5);
+    CHECK(triangles(0.5) < holed);  // 穴の無い箱
+    CHECK(triangles(2.0) == triangles(0.5));
+    CHECK(triangles(1.0) == holed);
+    // 元が範囲の外: 次の形が元になる
+    t.find_object_mut(t.box).time_in = 5.0f;
+    const Scene now = evaluate(t.scene, 1.5);
+    const auto ops = boolean_operands(now.objects, *find_object(now, t.group));
+    REQUIRE(ops.size() == 1);
+    CHECK(ops[0]->id == t.cyl);
+}
+
 TEST_CASE("くり抜き・合体のグループ: 描く形は残った面。値が同じなら作り直さない") {
     BoxMinusCylinder t;
     NoGlyphs f;
