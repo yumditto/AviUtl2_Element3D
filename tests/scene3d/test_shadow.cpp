@@ -227,6 +227,30 @@ TEST_CASE("影: 床の平面は、下に受ける物が無ければ影の画像�
     }
 }
 
+TEST_CASE("影: 霧があるときは、受ける物が無くてもスライスを作り、小さい平らな物も入れる (M2-54)") {
+    for (const LightType type : {LightType::Directional, LightType::Spot}) {
+        ShadeLight l;
+        l.type = type;
+        l.position = {0.0f, -1000.0f, 0.0f};
+        l.forward = {0.0f, 1.0f, 0.0f};
+        l.cos_outer = std::cos(0.9f);
+        l.cos_inner = std::cos(0.8f);
+        l.shadows = true;
+        LightRig rig;
+        rig.lights.push_back(l);
+        const ShadowItem box = item({{-50, -100, -50}, {50, 0, 50}}, true, false);
+        const ShadowItem board = item({{60, -20, -40}, {120, -20, 40}}, true, false);
+        const ShadowItem floor = item({{-900, 10, -900}, {900, 10, 900}}, true, false);
+        CHECK(plan_shadows(rig, {box}, 2048).slices.empty());
+        CHECK(plan_shadows(rig, {box}, 2048, true).slices.size() == 1);
+        CHECK(plan_shadows(rig, {board}, 2048, true).slices.size() == 1);  // 平らな物だけ
+        // 小さい板は全体が入り、大きな床は (上の物の影を粗くするので) 入らない
+        const ShadowPlan p = plan_shadows(rig, {box, board, floor}, 2048, true);
+        REQUIRE(p.slices.size() == 1);
+        CHECK(p.item_slices == std::vector<std::uint64_t>{1, 1, 0});
+    }
+}
+
 TEST_CASE("影: ライトの斜めにある物も、近い面で切れない") {
     // ポイントの面の角の方向 (軸ごとの差が同じ) にある箱。まっすぐの距離で近い面を決めると切れていた
     ShadeLight l;

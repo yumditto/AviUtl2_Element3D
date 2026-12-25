@@ -114,6 +114,11 @@ private:
     std::uint64_t tick_ = 0;
     std::shared_ptr<const text3d::EnvMips> env_;
     std::vector<std::shared_ptr<const LightProfile>> light_profiles_;  // 描いている間、表を持っておく
+    struct {
+        std::uint64_t id = 0;  // EnvMips::id
+        text3d::EnvAdjust adjust;
+        Vec3 color;
+    } env_mean_;  // 環境の平均の色 (霧に使う。M2-54)
 };
 
 // 用意してある環境を先に作っておく (最初の描画で数百 ms 止まらないように)

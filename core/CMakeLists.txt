@@ -25,6 +25,7 @@ add_library(text3d_core STATIC
   src/pbr.cpp
   src/surface_shader.cpp
   src/noise.cpp
+  src/fog.cpp
   src/preset_file.cpp
   src/ray_sampling.cpp
   src/crystal_light.cpp
@@ -75,6 +76,7 @@ add_library(scene3d_core STATIC
   src/scene3d/keyframe_edit.cpp
   src/scene3d/light.cpp
   src/scene3d/light_profile.cpp
+  src/scene3d/fog.cpp
   src/scene3d/shadow.cpp
   src/scene3d/light_caustics.cpp
   src/scene3d/json.cpp

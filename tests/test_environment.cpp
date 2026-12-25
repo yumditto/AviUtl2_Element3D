@@ -253,3 +253,19 @@ TEST_CASE("小さな鏡の球のちらつき: 1 画素が映す範囲をなら�
         CHECK(std::sqrt(after) < 0.7 * std::sqrt(before));
     }
 }
+
+TEST_CASE("環境: 全方向の平均の色 (霧が散らす周りの光)") {
+    EnvImage img;
+    img.width = 64;
+    img.height = 32;
+    img.texels.assign(64 * 32, Vec3{0.2f, 0.4f, 0.8f});
+    const EnvMips env = prefilter_environment(img, 3, 16);
+    EnvAdjust a;
+    Vec3 m = environment_mean(env, a);
+    CHECK(m.x == doctest::Approx(0.2f).epsilon(1e-3));
+    CHECK(m.z == doctest::Approx(0.8f).epsilon(1e-3));
+    a.tint = {0.5f, 1.0f, 1.0f};
+    m = environment_mean(env, a);
+    CHECK(m.x == doctest::Approx(0.1f).epsilon(1e-2));
+    CHECK(environment_mean(EnvMips{}, a).x == 0.0f);
+}

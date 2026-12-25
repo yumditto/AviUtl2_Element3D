@@ -104,7 +104,7 @@ static_assert(std::size(kEnvNames) == text3d::kEnvPresetCount, "EnvPreset と合
 // エディタはシーン全体 (カメラ・ライティング・環境・効果・設定) を受け持つ
 // Object = 一覧のオブジェクト (sel_id)。ダイアログの文字 (_text) は Text
 // Material = 質感の一覧で選んだシーンの質感、Preset = 質感の一覧で選んだプリセット (M1-3)
-enum class Selection { None, Text, TextAnim, Object, Camera, Lighting, Environment, Effects, Controls, Settings, Material, Preset };
+enum class Selection { None, Text, TextAnim, Object, Camera, Lighting, Environment, Fog, Effects, Controls, Settings, Material, Preset };
 // 質感の一覧の左の列 (M1-3)
 enum class MaterialList { Scene, Presets, Unused };
 // 質感を運ぶドラッグ＆ドロップの種類。中身は「m:<質感の id>」か「p:<プリセットの番号>」
@@ -133,6 +133,7 @@ struct Editor {
     bool view_light = false;  // 今の視点の絵は、動かしている間の軽い絵 (止まったら描き直す)
     bool crystal_pending = false;  // クリスタルのシェーダを作っている途中 (できたら視点を描き直す。M2-35)
     bool reflection_pending = false;  // 映り込みのシェーダも (M2-39)
+    bool fog_pending = false;  // 霧のシェーダも (M2-54)
     double view_ms = 0.0;
     SceneRenderer renderer;
 
@@ -1313,6 +1314,7 @@ bool ensure_imgui() {
         text3d::win::warm_up_style_shaders();  // 質感のシェーダーの種類を選んだときに待たないように、裏で作っておく
         text3d::win::warm_up_crystal_shaders();
         text3d::win::warm_up_reflection_shaders();
+        text3d::win::warm_up_fog_shaders();
     } catch (...) {
         // スレッドを作れなければ使うときに作る
     }
@@ -1398,9 +1400,11 @@ void render_view(bool moving) {
     if (!g.renderer.render(g.view_tex.Get(), in, report)) {
         g.status = L"描画に失敗: " + report.render.error;
     }
-    if (moving && (report.render.crystals > 0 || report.render.reflections > 0)) g.view_light = true;  // クリスタル・映り込みも、動かしている間は軽く描く
+    // クリスタル・映り込み・霧も、動かしている間は軽く描く
+    if (moving && (report.render.crystals > 0 || report.render.reflections > 0 || report.render.fog_cells > 0)) g.view_light = true;
     g.crystal_pending = report.render.crystal_pending;
     g.reflection_pending = report.render.reflection_pending;
+    g.fog_pending = report.render.fog_pending;
     if (const int width = static_cast<int>(report.render.backdrop_width); width != g.backdrop_width) {
         g.backdrop_width = width;
         g.extra_frames = std::max(g.extra_frames, 2);  // 右の設定の知らせ (draw_backdrop_note) を出し直す
@@ -2648,6 +2652,7 @@ void draw_outliner() {
         scene_row("視点", Selection::Camera);
         scene_row("ライティング", Selection::Lighting);
         scene_row("環境", Selection::Environment);
+        scene_row("霧", Selection::Fog);
         scene_row("効果", Selection::Effects);
         scene_row("コントロール", Selection::Controls);
         scene_row("設定", Selection::Settings);
@@ -4207,6 +4212,57 @@ void draw_environment_inspector() {
     ui::end_disabled();
 }
 
+// 霧と光の筋 (M2-54。docs/m2-volume.md)
+void draw_fog_inspector() {
+    static const Fog kDef;
+    Fog& f = g.eval.fog;
+    if (!ui::section("霧")) return;
+    check("霧を出す", "シーン全体に霧を掛けます。ライトの光が物で切れた所は、光の筋になります。細かさは「設定」の品質の「霧」で選びます", &f.enabled);
+    const auto help = [&f](const char* text) { return unless(f.enabled, "「霧を出す」をオンにすると使えます", text); };
+    ui::begin_disabled(!f.enabled);
+    const ui::Num rate{0.5f, 0.0f, 1000.0f, "%.0f", "%"};
+    srgb_key("色", help("霧の粒の色。照らす光の色に掛かります"), &f.color, "fog.color");
+    num_key("濃さ", help("1000px 先の物が隠れる割合"), &f.density, {0.2f, 0.0f, 100.0f, "%.1f", "%"}, kDef.density, "fog.density");
+    num_key("始まりの距離", help("視点からこの距離までは霧が出ません"), &f.start, {5.0f, 0.0f, 100000.0f, "%.0f", "px"}, kDef.start, "fog.start");
+    num_key("終わりの距離", help("これより遠くには霧がありません。短いほど、光の筋が細かくなります"), &f.range, {10.0f, 1.0f, 100000.0f, "%.0f", "px"}, kDef.range,
+            "fog.range");
+    ui::end_disabled();
+    if (ui::section("高さ##fog")) {
+        ui::begin_disabled(!f.enabled);
+        num_key("薄くなる高さ", help("「基準の高さ」からこれだけ上がると、ほとんど消えます。0 でどの高さも同じ濃さ"), &f.height_fade,
+                {2.0f, 0.0f, 100000.0f, "%.0f", "px"}, kDef.height_fade, "fog.height_fade");
+        const bool layered = f.height_fade > 0.0f;
+        ui::begin_disabled(!layered);
+        num_key("基準の高さ", help(unless(layered, "「薄くなる高さ」が 0 より大きいときに使います", "この高さ (Y) より上ほど薄くなります。床の Y に合わせると、床にたまる霧になります")),
+                &f.height_base, {1.0f, 0.0f, 0.0f, "%.0f", "px"}, kDef.height_base, "fog.height_base");
+        ui::end_disabled();
+        ui::end_disabled();
+    }
+    if (ui::section("ムラ##fog")) {
+        ui::begin_disabled(!f.enabled);
+        num_key("強さ##mottle", help("濃い所と薄い所を作ります。0% で一様な霧。上げるほど描くのが重くなります"), &f.noise, {0.5f, 0.0f, 100.0f, "%.0f", "%"}, kDef.noise,
+                "fog.noise");
+        const bool mottled = f.noise > 0.0f;
+        const auto mottle_help = [&](const char* text) { return help(unless(mottled, "ムラの「強さ」が 0% より大きいときに使います", text)); };
+        ui::begin_disabled(!mottled);
+        num_key("大きさ##mottle", mottle_help("濃い所のまとまりの大きさ"), &f.noise_size, {2.0f, 10.0f, 100000.0f, "%.0f", "px"}, kDef.noise_size, "fog.noise_size");
+        vec3_key("流れ", mottle_help("ムラが動く向きと、1 秒に進む距離 (px/秒)"), &f.noise_speed, {0.5f, 0.0f, 0.0f, "%.0f"}, kDef.noise_speed, "fog.noise_speed");
+        num_key("変化", mottle_help("その場で形が変わる速さ。360° で元の形に戻ります"), &f.noise_change, {0.2f, -3600.0f, 3600.0f, "%.0f", "°/秒"}, kDef.noise_change,
+                "fog.noise_change");
+        ui::end_disabled();
+        ui::end_disabled();
+    }
+    if (ui::section("光##fog")) {
+        ui::begin_disabled(!f.enabled);
+        num_key("ライトの光", help("ライトが霧を照らす強さ。光の筋の明るさになります。ライトごとの強さは、ライトの設定の「光の筋」で変えます"), &f.light, rate, kDef.light, "fog.light");
+        num_key("向きの偏り", help("＋ ほど、光源の方を見たときに霧が明るくなります。0% でどの向きから見ても同じ"), &f.anisotropy, {0.5f, -95.0f, 95.0f, "%.0f", "%"},
+                kDef.anisotropy, "fog.anisotropy");
+        num_key("周りの光", help("環境と環境光が霧を照らす強さ"), &f.ambient, rate, kDef.ambient, "fog.ambient");
+        num_key("発光", help("光がなくても、霧の「色」で光らせる強さ"), &f.glow, rate, kDef.glow, "fog.glow");
+        ui::end_disabled();
+    }
+}
+
 void draw_settings_inspector() {
     static const Settings kDef;
     Settings& s = g.eval.settings;
@@ -4299,6 +4355,14 @@ void draw_settings_inspector() {
                    "「高品質」は映った縁がなめらかになり、映った金属の中にもほかのオブジェクトが映ります。\n"
                    "エディタで動かしている間は、軽く描きます"),
                    &q.reflection, kReflectionNames, kReflectionQualityCount);
+        static const char* const kFogNames[] = {"軽い", "標準", "高品質"};  // FogQuality の順
+        static_assert(std::size(kFogNames) == kFogQualityCount);
+        ui::end_disabled();  // 霧はレイトレースでも使う
+        combo_enum("霧",
+                   "霧と光の筋の細かさ。上げるほど光の筋の縁がくっきりし、GPU のメモリを多く使います。\n"
+                   "霧を出していないシーンでは、どれを選んでも重さは同じです。エディタで動かしている間は「軽い」で描きます",
+                   &q.fog, kFogNames, kFogQualityCount);
+        ui::begin_disabled(!raster);
         static const char* const kDofNames[] = {"軽い", "標準", "高品質"};  // DofQuality の順
         combo_enum("被写界深度",
                    unless(raster, kRasterOnly,
@@ -4426,7 +4490,7 @@ void property_label_parts(const Scene& s, const std::string& target, std::string
         {"light.color", "色"}, {"light.intensity", "強さ"}, {"light.cone", "コーン角"}, {"light.feather", "フェザー"},
         {"light.target", "注視点"}, {"light.width", "幅"}, {"light.height", "高さ"}, {"light.radius", "半径"}, {"light.falloff_distance", "減衰の距離"},
         {"light.shadow_darkness", "影の暗さ"}, {"light.shadow_diffusion", "影の拡散"},
-        {"light.caustics", "集光模様"},
+        {"light.caustics", "集光模様"}, {"light.fog", "光の筋"},
         {"scale", "拡大率"}, {"base_color", "色"}, {"emission", "発光"}, {"metallic", "金属感"},
         {"roughness", "粗さ"}, {"exposure", "露出"}, {"bloom.intensity", "ブルームの強さ"},
         {"bloom.threshold", "ブルームのしきい値"}, {"bloom.scatter", "ブルームの広がり"},
@@ -4493,6 +4557,21 @@ void property_label_parts(const Scene& s, const std::string& target, std::string
         if (name == "background.blur") what = "背景のぼかし";
         if (name == "background.brightness") what = "背景の明るさ";
         if (name == "background.opacity") what = "背景の不透明度";
+    } else if (id == "fog") {
+        who = "霧";
+        if (name == "density") what = "濃さ";
+        if (name == "start") what = "始まりの距離";
+        if (name == "range") what = "終わりの距離";
+        if (name == "height_fade") what = "薄くなる高さ";
+        if (name == "height_base") what = "基準の高さ";
+        if (name == "noise") what = "ムラの強さ";
+        if (name == "noise_size") what = "ムラの大きさ";
+        if (name == "noise_speed") what = "ムラの流れ";
+        if (name == "noise_change") what = "ムラの変化";
+        if (name == "light") what = "ライトの光";
+        if (name == "anisotropy") what = "向きの偏り";
+        if (name == "ambient") what = "周りの光";
+        if (name == "glow") what = "発光";
     } else if (id == "effects") {
         who = "効果";
     } else {
@@ -5276,7 +5355,15 @@ void draw_light_section(Object& o) {
         ui::end_disabled();
     }
     if (l.type == LightType::Directional) ui::note("太陽のように、どこにも同じ向き・同じ強さで当たります");
-    if (l.type == LightType::Ambient) ui::note("周りの景色の映り込み (HDRI) は「環境」で変えます");
+    if (l.type == LightType::Ambient) {
+        ui::note("周りの景色の映り込み (HDRI) は「環境」で変えます");
+    } else {
+        const bool fog = g.eval.fog.enabled;
+        ui::begin_disabled(!fog);
+        num_key("光の筋", unless(fog, "「霧」の「霧を出す」がオンのときに使えます", "このライトが霧を照らす強さ。物の明るさは変わりません。影を落とすライトでは、物で切れた所が筋になります"),
+                &l.fog, {1.0f, 0.0f, 1000.0f, "%.0f", "%"}, kDef.fog, id + ".light.fog");
+        ui::end_disabled();
+    }
 }
 
 // 3 桁ごとに , を入れる
@@ -7911,6 +7998,9 @@ void draw_inspector() {
         case Selection::Environment:
             draw_environment_inspector();
             return;
+        case Selection::Fog:
+            draw_fog_inspector();
+            return;
         case Selection::Controls:
             draw_controls_inspector();
             return;
@@ -9357,6 +9447,7 @@ std::vector<TimelineGroup> timeline_groups() {
 // 持ち主の行を押したとき: 一覧・右の設定でそれを選ぶ
 Selection timeline_group_selection(const std::string& id) {
     if (id == "environment") return Selection::Environment;
+    if (id == "fog") return Selection::Fog;
     if (id == "effects") return Selection::Effects;
     for (const TextAnimator& a : g.scene.text_animators) {
         if (a.id == id) return Selection::TextAnim;
@@ -11111,6 +11202,7 @@ void frame() {
 
     if (g.crystal_pending && text3d::win::crystal_shaders_ready()) g.view_dirty = true;
     if (g.reflection_pending && text3d::win::reflection_shaders_ready()) g.view_dirty = true;
+    if (g.fog_pending && text3d::win::fog_shaders_ready()) g.view_dirty = true;
     render_view(interacting || g.playing || g.wheel_pending);
 
     const float clear[4] = {0.08f, 0.08f, 0.09f, 1.0f};
@@ -11124,7 +11216,7 @@ void frame() {
     if (!g.deferred.empty() || g.pending_commit || g.live_push) PostMessageW(g.hwnd, WM_APP_DEFERRED, 0, 0);
     if (g.extra_frames > 0) --g.extra_frames;
     const bool keep = interacting || g.playing || ImGui::GetIO().WantTextInput || g.extra_frames > 0 || g.wheel_pending ||
-                      (g.worker && !g.worker->idle()) || (g.has_doc && (g.thumbs.pending() || g.model_thumbs.pending() || g.crystal_pending || g.reflection_pending)) || g.env_thumbs.pending();
+                      (g.worker && !g.worker->idle()) || (g.has_doc && (g.thumbs.pending() || g.model_thumbs.pending() || g.crystal_pending || g.reflection_pending || g.fog_pending)) || g.env_thumbs.pending();
     if (keep) {
         SetTimer(g.hwnd, kFrameTimer, kFrameTimerMs, nullptr);
     } else {

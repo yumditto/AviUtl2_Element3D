@@ -661,4 +661,17 @@ EnvMips prefilter_environment(const EnvImage& src, int levels, int samples, int 
     return out;
 }
 
+Vec3 environment_mean(const EnvMips& env, const EnvAdjust& adjust) {
+    if (env.empty()) return {};
+    const EnvImage& soft = env.levels.back();
+    Vec3 sum;
+    float area = 0.0f;
+    for (int y = 0; y < soft.height; ++y) {
+        const float w = std::sin((static_cast<float>(y) + 0.5f) / static_cast<float>(soft.height) * kPi);
+        for (int x = 0; x < soft.width; ++x) sum = sum + adjust_environment_color(soft.at(x, y), adjust, env.average) * w;
+        area += w * static_cast<float>(soft.width);
+    }
+    return area > 0.0f ? sum * (1.0f / area) : Vec3{};
+}
+
 }  // namespace text3d

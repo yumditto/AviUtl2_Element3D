@@ -20,6 +20,7 @@
 #include "text3d/bevel.hpp"
 #include "text3d/border.hpp"
 #include "text3d/environment.hpp"
+#include "text3d/fog.hpp"
 #include "text3d/gradient.hpp"
 #include "text3d/layout.hpp"
 #include "text3d/math.hpp"
@@ -256,6 +257,8 @@ struct LightProps {
     float shadow_diffusion = 0.0f;
     // クリスタルを通った光の強さ (%)。集光模様と、影に付く色 (M2-37。docs/m2-crystal.md)。0 ならクリスタルの影もふつうの物と同じ濃さ
     float caustics = 100.0f;
+    // 霧を照らす強さ (%)。光の筋の明るさ (M2-54。docs/m2-volume.md)。0 ならこのライトは霧を照らさない。物の明るさは変えない
+    float fog = 100.0f;
     // 注視点を向ける (M2-3。ディレクショナル・スポット・エリア)。オンなら回転は使わず、いつも位置から target へ照らす
     // (After Effects のライトの「目標点」と同じ)。target は位置と同じ座標 (親があれば親の座標)。キーを打てる
     // ポイントライトは配光を使っているときだけ
@@ -618,6 +621,38 @@ struct Environment {
     friend bool operator==(const Environment&, const Environment&) = default;
 };
 
+// 霧と光の筋 (M2-54。docs/m2-volume.md)。シーン全体に 1 つ。割合は %
+struct Fog {
+    bool enabled = false;
+    Vec3 color{1.0f, 1.0f, 1.0f};  // sRGB
+    float density = 30.0f;         // 1000 px 先の物が霧に隠れる割合
+    float start = 0.0f;            // 視点からこの距離までは霧なし (px)
+    float range = 5000.0f;         // 霧のある一番遠い距離 (px)
+    float height_base = 0.0f;      // この高さ (Y) より上ほど薄くする
+    float height_fade = 0.0f;      // ほとんど無くなるまでの高さ (px)。0 ならどの高さも同じ
+    // ムラ
+    float noise = 0.0f;
+    float noise_size = 400.0f;              // 模様の大きさ (px)
+    Vec3 noise_speed{40.0f, 0.0f, 0.0f};    // 流れる速さ (px/秒)
+    float noise_change = 20.0f;             // 形が変わる速さ (度/秒。360 度で元の形に戻る)
+    // 光
+    float light = 100.0f;       // ライトの光を散らす強さ (光の筋の明るさ)
+    float anisotropy = 30.0f;   // 散らす向きの偏り。大きいほど、光源の方を見たときに明るい (-95〜95)
+    float ambient = 100.0f;     // 周りの光 (環境と環境光) を散らす強さ
+    float glow = 0.0f;          // 光らせる強さ (ライトがなくても「色」で見える)
+    // 模様が流れた量 (px) と、変わった量 (度)。速さを時間で足した値で、evaluate が入れる (保存しない)
+    Vec3 noise_moved;
+    float noise_turned = 0.0f;
+    friend bool operator==(const Fog& a, const Fog& b) {
+        const auto same = [](const Vec3& x, const Vec3& y) { return x.x == y.x && x.y == y.y && x.z == y.z; };
+        return a.enabled == b.enabled && same(a.color, b.color) && a.density == b.density && a.start == b.start && a.range == b.range &&
+               a.height_base == b.height_base && a.height_fade == b.height_fade && a.noise == b.noise && a.noise_size == b.noise_size &&
+               same(a.noise_speed, b.noise_speed) && a.noise_change == b.noise_change && a.light == b.light &&
+               a.anisotropy == b.anisotropy && a.ambient == b.ambient && a.glow == b.glow && same(a.noise_moved, b.noise_moved) &&
+               a.noise_turned == b.noise_turned;
+    }
+};
+
 // 画面全体の効果。ブルーム・グリントは text3d の部品 (core/include/text3d/bloom.hpp) の値をそのまま持つ
 struct Bloom {
     float intensity = 0.0f;  // 0 ならなし
@@ -670,6 +705,10 @@ enum class ReflectionQuality {
 };
 inline constexpr int kReflectionQualityCount = 3;
 
+// 霧の細かさ (M2-54。text3d::fog_grid)
+using FogQuality = text3d::FogQuality;
+inline constexpr int kFogQualityCount = 3;
+
 // 描画の品質。プレビュー用と出力用の 2 組を持つ (効果の細かい設定は S3 で足す)
 struct RenderQuality {
     int msaa = 4;
@@ -683,6 +722,7 @@ struct RenderQuality {
     int ray_passes = 0;
     CrystalQuality crystal = CrystalQuality::Light;
     ReflectionQuality reflection = ReflectionQuality::Off;
+    FogQuality fog = FogQuality::Standard;
 };
 struct RenderSettings {
     RenderQuality preview{4, 1, 2048};
@@ -865,6 +905,7 @@ struct Scene {
     std::string active_camera;  // 描画カメラ (本体に出すカメラ) のオブジェクトの id。空・無ければ先頭のカメラ
     // ライトは objects の中 (type == Light。S4-5)。1 つも無ければ既定のキーライトで照らす (light.hpp)
     Environment environment;
+    Fog fog;
     Effects effects;
     RenderSettings render;
     std::vector<Track> animation;

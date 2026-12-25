@@ -50,6 +50,7 @@ constexpr std::array<std::string_view, kApertureShapeCount> kApertureShapeNames 
 constexpr std::array<std::string_view, kDofQualityCount> kDofQualityNames = {"light", "standard", "high"};
 constexpr std::array<std::string_view, kCrystalQualityCount> kCrystalQualityNames = {"light", "standard", "high"};
 constexpr std::array<std::string_view, kReflectionQualityCount> kReflectionQualityNames = {"off", "standard", "high"};
+constexpr std::array<std::string_view, kFogQualityCount> kFogQualityNames = {"light", "standard", "high"};
 constexpr std::array<std::string_view, kLightTypeCount> kLightNames = {"directional", "point", "spot", "area", "ambient"};
 constexpr std::array<std::string_view, kLightFalloffCount> kFalloffNames = {"none", "smooth", "inverseSquare"};
 constexpr std::array<std::string_view, 2> kAreaShapeNames = {"rectangle", "disc"};
@@ -610,6 +611,7 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         lr.read("falloff_distance", l.falloff_distance);
         lr.read("aim", l.aim);
         lr.read("target", l.target);
+        lr.read("fog", l.fog);
         if (const json::Value* f = lr.get("ies")) l.ies = read_asset_path(*f, lr.at("ies"), w);
         if (const json::Value* sv = lr.get("shadow")) {
             Reader sr(*sv, lr.at("shadow"), w);
@@ -895,6 +897,7 @@ RenderQuality read_quality(const json::Value& v, const std::string& path, std::v
     r.read("ray_passes", q.ray_passes);
     r.read_enum("crystal", kCrystalQualityNames, q.crystal);
     r.read_enum("reflection", kReflectionQualityNames, q.reflection);
+    r.read_enum("fog", kFogQualityNames, q.fog);
     return q;
 }
 
@@ -1290,6 +1293,25 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
                 br.read("brightness", s.environment.background.brightness);
                 br.read("opacity", s.environment.background.opacity);
             }
+        }
+        if (const json::Value* e = r.get("fog")) {  // M2-54
+            Reader fr(*e, "fog", w);
+            Fog& f = s.fog;
+            fr.read("enabled", f.enabled);
+            fr.read("color", f.color);
+            fr.read("density", f.density);
+            fr.read("start", f.start);
+            fr.read("range", f.range);
+            fr.read("height_base", f.height_base);
+            fr.read("height_fade", f.height_fade);
+            fr.read("noise", f.noise);
+            fr.read("noise_size", f.noise_size);
+            fr.read("noise_speed", f.noise_speed);
+            fr.read("noise_change", f.noise_change);
+            fr.read("light", f.light);
+            fr.read("anisotropy", f.anisotropy);
+            fr.read("ambient", f.ambient);
+            fr.read("glow", f.glow);
         }
         if (const json::Value* e = r.get("effects")) {
             Reader er(*e, "effects", w);
@@ -1784,6 +1806,7 @@ json::Value scene_to_json(const Scene& s) {
                 sv.set("diffusion", l.shadow_diffusion);
                 if (l.caustics != 100.0f) sv.set("caustics", l.caustics);  // 初めの値なら書かない (前の版と同じ文字のまま)
                 lv.set("shadow", std::move(sv));
+                if (l.fog != 100.0f) lv.set("fog", l.fog);  // 初めの値なら書かない
             }
             v.set("light", std::move(lv));
         }
@@ -1832,6 +1855,30 @@ json::Value scene_to_json(const Scene& s) {
         root.set("environment", std::move(e));
     }
     {
+        Fog f = s.fog;
+        f.noise_moved = {};  // 時間で決まる値は書かない
+        f.noise_turned = 0.0f;
+        if (f != Fog{}) {
+            json::Value e;
+            e.set("enabled", f.enabled);
+            e.set("color", vec3(f.color));
+            e.set("density", f.density);
+            e.set("start", f.start);
+            e.set("range", f.range);
+            e.set("height_base", f.height_base);
+            e.set("height_fade", f.height_fade);
+            e.set("noise", f.noise);
+            e.set("noise_size", f.noise_size);
+            e.set("noise_speed", vec3(f.noise_speed));
+            e.set("noise_change", f.noise_change);
+            e.set("light", f.light);
+            e.set("anisotropy", f.anisotropy);
+            e.set("ambient", f.ambient);
+            e.set("glow", f.glow);
+            root.set("fog", std::move(e));
+        }
+    }
+    {
         json::Value e;
         e.set("exposure", s.effects.exposure);
         json::Value b;
@@ -1864,6 +1911,7 @@ json::Value scene_to_json(const Scene& s) {
             if (q.ray_passes != 0) v.set("ray_passes", q.ray_passes);
             if (q.crystal != CrystalQuality::Light) v.set("crystal", name_of(kCrystalQualityNames, q.crystal));
             if (q.reflection != ReflectionQuality::Off) v.set("reflection", name_of(kReflectionQualityNames, q.reflection));
+            if (q.fog != FogQuality::Standard) v.set("fog", name_of(kFogQualityNames, q.fog));
             return v;
         };
         json::Value r;

@@ -26,6 +26,7 @@ add_executable(text3d_core_tests
   test_pbr.cpp
   test_surface_shader.cpp
   test_noise.cpp
+  test_fog.cpp
   test_ray_sampling.cpp
   test_crystal_light.cpp
   test_reflection.cpp
@@ -94,6 +95,7 @@ add_executable(scene3d_core_tests
   scene3d/test_keyframe_edit.cpp
   scene3d/test_light.cpp
   scene3d/test_light_caustics.cpp
+  scene3d/test_scene_fog.cpp
   scene3d/test_light_profile.cpp
   scene3d/test_model.cpp
   scene3d/test_model_slots.cpp

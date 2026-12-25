@@ -159,6 +159,7 @@ LightRig resolve_lights(const Scene& scene) {
         const float inner = outer * (1.0f - std::clamp(finite_or(p.feather, 0.0f), 0.0f, 100.0f) / 100.0f);
         l.cos_outer = std::cos(outer / kDeg);
         l.cos_inner = std::cos(inner / kDeg);
+        l.fog = std::max(finite_or(p.fog, 100.0f), 0.0f) / 100.0f;
         // 影: 落とすライトは一覧の順に kMaxShadowLights まで
         if (p.casts_shadows) {
             int count = 0;

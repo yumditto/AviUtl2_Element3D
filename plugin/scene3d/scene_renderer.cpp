@@ -8,6 +8,7 @@
 #include "common.hpp"
 #include "env_loader.hpp"
 #include "plugin_state.hpp"
+#include "scene3d/fog.hpp"
 #include "scene3d/frame.hpp"
 #include "scene3d/light.hpp"
 #include "scene3d/light_caustics.hpp"
@@ -248,6 +249,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         g.cos_inner = l.cos_inner;
         g.shadow_darkness = l.shadow_darkness;
         g.source_radius = l.source_radius;
+        g.fog = l.fog;
         if (const std::shared_ptr<const LightProfile> profile = load_light_profile(l.ies, project_file())) {  // 配光 (M2-23)
             if (profile->ok()) {
                 auto it = std::find(light_profiles_.begin(), light_profiles_.end(), profile);
@@ -263,6 +265,15 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         p.lights.push_back(g);
     }
     p.ambient = rig.ambient;
+    // 霧と光の筋 (M2-54)。周りから来る光 = 環境の平均の色 + 環境光
+    if (scene.fog.enabled && !input.uv_checker) {
+        const text3d::EnvMips& env = p.environment ? *p.environment : text3d::win::default_environment();
+        const text3d::EnvAdjust adjust = text3d::sanitized(p.env_adjust);
+        if (env_mean_.id != env.id || !(env_mean_.adjust == adjust)) env_mean_ = {env.id, adjust, text3d::environment_mean(env, adjust)};
+        p.fog.params = fog_params(scene.fog, env_mean_.color * (p.env_intensity * adjust.diffuse), rig.ambient);
+        p.fog.quality = input.moving ? text3d::FogQuality::Light : input.quality.fog;
+        p.fog.backdrop = input.geometry == nullptr;  // 3D配置 では、本体の物の手前に何も無い所の霧を敷かない
+    }
     // 効果: 露出・ブルーム・グリント (値の意味は 3Dtext のダイアログと同じ。グリントの長さ・間隔は画像の高さに対する割合)
     const Effects& fx = scene.effects;
     p.exposure = std::isfinite(fx.exposure) ? std::max(fx.exposure, 0.0f) : 1.0f;
@@ -477,7 +488,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
             shadow_items[i].casts = f.cast;
             shadow_items[i].receives = f.receive || f.only;
         }
-        shadows = plan_shadows(rig, shadow_items, input.quality.shadow_map);
+        shadows = plan_shadows(rig, shadow_items, input.quality.shadow_map, p.fog.params.visible());
         const ShadowPlan& plan = shadows;
         p.shadow_resolution = plan.resolution;
         for (std::size_t li = 0; li < p.lights.size() && li < plan.first.size(); ++li) {

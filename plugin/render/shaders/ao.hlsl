@@ -122,6 +122,19 @@ float4 psaoblur(float4 pos : SV_Position) : SV_Target {
     return float4(wsum > 0.0 ? sum / wsum : c, 0.0, 0.0, 1.0);
 }
 
+#ifdef AO_FOG
+// 霧 (M2-54) のある絵に掛ける。暗くするのは面の色だけで、手前の霧が足した光は暗くしない
+// (混ぜ方: 色 = 出力 + 色 × 出力のα。色 = T c + S なので、T c f + S = 色 × f + S (1 - f))
+SamplerState env_sampler : register(s0);
+#include "fog.hlsl"
+float4 psaofog(float4 pos : SV_Position) : SV_Target {
+    int2 p = int2(pos.xy);
+    float f = 1.0 - saturate(strength) * (1.0 - ao_src.Load(int3(p, 0)).r), d = load_depth(p);
+    if (d >= 1.0) return float4(0.0, 0.0, 0.0, 1.0);
+    return float4(fog_lookup(pos.xy / size, view_z(d)).rgb * (1.0 - f), f);
+}
+#endif
+
 // 掛け算の合成 (色 = 色 × 出力、α = α × 1)
 float4 psaoapply(float4 pos : SV_Position) : SV_Target {
     float ao = ao_src.Load(int3(int2(pos.xy), 0)).r;

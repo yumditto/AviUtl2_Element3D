@@ -26,6 +26,8 @@ namespace scene3d {
 //         "environment.saturation" / "environment.contrast" (1)、"environment.color" (3)
 //         "environment.atmosphere.sun_elevation / sun_size / sun_intensity / air / dust / ozone" (1)、
 //         "environment.atmosphere.ground" (3)
+//   霧: "fog.density / start / range / height_base / height_fade / noise / noise_size / noise_change / light / anisotropy /
+//        ambient / glow" (1)、"fog.color" / "fog.noise_speed" (3)
 //   効果: "effects.exposure"、"effects.bloom.intensity / threshold / scatter"、
 //         "effects.glint.intensity / threshold / angle / length / spacing" (1)
 inline constexpr int kMaxPropertyDims = 3;
@@ -75,6 +77,8 @@ inline float apply_key_ease(const Key& key, float t) { return apply_ease_curve(k
 // トラックの time での値を out に入れる (out はキーの値の次元数にそろえる)。
 // 最初のキーより前は最初の値、最後のキーより後は最後の値。キーが無ければ false
 bool sample_track(const Track& track, double time, std::vector<float>& out);
+// トラックの値を 0 秒から time まで足した値 (速さ → 進んだ量)。キーが無ければ false
+bool integrate_track(const Track& track, double time, std::vector<double>& out);
 
 //---------------------------------------------------------------------
 //	その瞬間のシーン

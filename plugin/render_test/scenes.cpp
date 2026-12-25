@@ -4674,6 +4674,135 @@ TestScene scatter_preview() {
     return t;
 }
 
+// 104. 霧 (M2-54): 奥へ並ぶ柱が、遠いほど・低いほど霧に隠れる。環境の背景にも掛かる。ムラは時間で流れた後の形
+TestScene fog_depth() {
+    Scene s = make_default_stage(base_settings());
+    s.environment.preset = text3d::EnvPreset::Sky;
+    s.environment.background.show = true;
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 260.0f, 3000.0f}, MaterialPreset::Plastic);
+    floor.shape.size = {12000.0f, 8000.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    front_material(s, floor).base_color = {0.12f, 0.16f, 0.1f};
+    for (int i = 0; i < 5; ++i) {
+        const float t = static_cast<float>(i), z = 700.0f * t;
+        for (const float x : {-520.0f, 520.0f}) {
+            Object& o = shape(s, BasicShapeKind::Box, {x, 0.0f, z}, x < 0.0f ? MaterialPreset::RedMetal : MaterialPreset::Gold);
+            o.shape.size = {150.0f, 520.0f, 150.0f};
+            o.transform.rotation = {0.0f, 20.0f * t, 0.0f};
+        }
+    }
+    light(s, LightType::Directional, {-500.0f, -800.0f, -600.0f}, {0.0f, 0.0f, 0.0f}).light.shadow_diffusion = 60.0f;
+    s.fog.enabled = true;
+    s.fog.density = 45.0f;
+    s.fog.start = 700.0f;
+    s.fog.range = 9000.0f;
+    s.fog.height_base = 260.0f;
+    s.fog.height_fade = 700.0f;
+    s.fog.noise = 80.0f;
+    s.fog.noise_size = 500.0f;
+    set_camera(s, {0.0f, -120.0f, -1100.0f}, {0.0f, -20.0f, 1000.0f});
+    return make("fog_depth", "霧: 奥へ並ぶ柱が遠いほど隠れる・上ほど薄い・ムラ・何も無い所と環境の背景にも掛かる", frame_of(s, 1.5, nullptr));
+}
+
+// 105. 光の筋 (M2-54): 文字のすぐ後ろのスポットの光が、文字のすき間から手前へ筋になって広がる。右は配光 (IES) の形が霧に出る。
+// 環境の背景は無く、霧は透明な画像のαになる
+TestScene fog_shafts() {
+    Scene s = make_default_stage(base_settings());
+    s.environment.intensity = 0.05f;
+    add_dialog_text(s);
+    TextLook look = text_look("RAY");
+    look.transform.position = {-160.0f, 0.0f, 0.0f};
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 330.0f, 200.0f}, MaterialPreset::BlackPlastic);
+    floor.shape.size = {4000.0f, 3000.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    Object& lamp = light(s, LightType::Spot, {-160.0f, -20.0f, 190.0f}, {-160.0f, 0.0f, 0.0f});
+    lamp.light.cone = 150.0f;
+    lamp.light.intensity = 8.0f;
+    lamp.light.radius = 300.0f;
+    lamp.light.color = {1.0f, 0.78f, 0.45f};
+    Object& down = light(s, LightType::Point, {700.0f, -420.0f, 100.0f}, {});
+    down.light.ies.path = "light_downlight.ies";
+    down.light.aim = true;
+    down.light.target = {700.0f, 330.0f, 101.0f};
+    down.light.intensity = 1.5f;
+    down.light.color = {0.55f, 0.75f, 1.0f};
+    down.light.fog = 200.0f;
+    s.fog.enabled = true;
+    s.fog.density = 30.0f;
+    s.fog.range = 4000.0f;
+    s.fog.anisotropy = 45.0f;
+    s.fog.ambient = 50.0f;
+    set_camera(s, {150.0f, -60.0f, -1300.0f}, {0.0f, -20.0f, 0.0f});
+    return make("fog_shafts", "光の筋: 文字のすき間から手前へ広がるスポットの光・霧に出る配光 (IES) の形。霧は透明な画像のαになる", frame_of(s, 0.0, &look));
+}
+
+// 106. 霧とほかの描き方 (M2-54): 81 と同じシーンに霧。クリスタルの奥・映り込み・フェード中の文字・半透明・すき間の陰りが、霧の中で浮かない
+TestScene fog_mix() {
+    TestScene t = reflect_mix();
+    t.name = "fog_mix";
+    t.about = "霧とほかの描き方: クリスタルの中と奥・屈折の写し・映り込み・フェード中の文字・半透明・すき間の陰り・影だけの床";
+    t.quality.ssaa = 1;
+    t.quality.crystal = CrystalQuality::Standard;
+    t.quality.reflection = ReflectionQuality::Standard;
+    t.quality.fog = FogQuality::High;
+    Scene& s = t.scene;
+    s.environment.background.show = true;
+    s.effects.ao.strength = 0.8f;
+    Object& pane = shape(s, BasicShapeKind::Box, {-560.0f, -190.0f, -160.0f}, MaterialPreset::Glass);
+    pane.shape.size = {240.0f, 240.0f, 40.0f};
+    Object& base = shape(s, BasicShapeKind::Plane, {0.0f, 228.0f, -520.0f}, MaterialPreset::WhitePlastic);
+    base.shape.size = {2600.0f, 500.0f, 0.0f};
+    base.transform.rotation = {90.0f, 0.0f, 0.0f};
+    base.shadow.only = true;
+    s.fog.enabled = true;
+    s.fog.color = {0.75f, 0.88f, 1.0f};
+    s.fog.density = 55.0f;
+    s.fog.start = 500.0f;
+    s.fog.range = 3000.0f;
+    return t;
+}
+
+// 107. 霧とレイトレース・被写界深度 (M2-54): 71 と同じシーンに霧。レンズの位置を変えた何十回で同じ格子を使う
+TestScene fog_rays() {
+    TestScene t = ray_dof();
+    t.name = "fog_rays";
+    t.about = "霧とレイトレース・被写界深度: 71 (ray_dof) に霧。奥の光る球ほど霧に隠れ、影だけの床と背景にも掛かる";
+    t.scene.fog.enabled = true;
+    t.scene.fog.density = 50.0f;
+    t.scene.fog.range = 4000.0f;
+    return t;
+}
+
+// 108. 窓から差す日差し (M2-54): 壁の窓を通った平行な光が、霧の中で筋になる。影を受ける物は無く、薄い板 (厚みなし) と球の影も霧に伸びる
+TestScene fog_sun() {
+    Scene s = make_default_stage(base_settings());
+    s.environment.intensity = 0.12f;
+    const auto block = [&s](Vec3 position, Vec3 size, MaterialPreset preset) {
+        Object& o = shape(s, BasicShapeKind::Box, position, preset);
+        o.shape.size = size;
+        o.shadow.receive = false;
+    };
+    block({-700.0f, -1160.0f, 500.0f}, {60.0f, 1500.0f, 4600.0f}, MaterialPreset::WhitePlastic);  // 窓の上
+    block({-700.0f, 1410.0f, 500.0f}, {60.0f, 3000.0f, 4600.0f}, MaterialPreset::WhitePlastic);     // 窓の下
+    for (int i = 0; i < 12; ++i) block({-700.0f, -250.0f, -1700.0f + 400.0f * static_cast<float>(i)}, {60.0f, 340.0f, 190.0f}, MaterialPreset::WhitePlastic);
+    Object& board = shape(s, BasicShapeKind::Plane, {-260.0f, 0.0f, 250.0f}, MaterialPreset::Gold);  // 厚みなし
+    board.shape.size = {200.0f, 200.0f, 0.0f};
+    board.transform.rotation = {0.0f, 70.0f, 0.0f};
+    board.shadow.receive = false;
+    Object& ball = shape(s, BasicShapeKind::Sphere, {-120.0f, 60.0f, -80.0f}, MaterialPreset::Chrome);
+    ball.shape.size = {170.0f, 170.0f, 170.0f};
+    ball.shadow.receive = false;
+    Object& sun = light(s, LightType::Directional, {-1000.0f, -480.0f, 100.0f}, {0.0f, 0.0f, 0.0f});
+    sun.light.intensity = 2.5f;
+    sun.light.color = {1.0f, 0.88f, 0.65f};
+    s.fog.enabled = true;
+    s.fog.density = 40.0f;
+    s.fog.range = 4000.0f;
+    set_camera(s, {520.0f, -120.0f, -1250.0f}, {-240.0f, 40.0f, 200.0f});
+    return make("fog_sun", "窓から差す日差し: 壁の窓を通った平行な光が霧の中で筋になる・厚みの無い板と球の影も霧に伸びる (影を受ける物は無い)",
+                frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -4776,6 +4905,11 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(scatter_groups());
     v.push_back(scatter_inside());
     v.push_back(scatter_preview());
+    v.push_back(fog_depth());
+    v.push_back(fog_shafts());
+    v.push_back(fog_mix());
+    v.push_back(fog_rays());
+    v.push_back(fog_sun());
     return v;
 }
 
