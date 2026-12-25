@@ -10,12 +10,14 @@
 #include "plugin_state.hpp"
 #include "scene3d/frame.hpp"
 #include "scene3d/light.hpp"
+#include "scene3d/light_caustics.hpp"
 #include "scene3d/relief.hpp"
 #include "scene3d/shadow.hpp"
 #include "scene3d/text_look.hpp"
 #include "text3d/crystal_light.hpp"
 #include "text3d/reflection.hpp"
 #include "text3d/ray_sampling.hpp"
+#include "text3d/refraction.hpp"
 #include "text3d/supersample.hpp"
 
 namespace scene3d::plugin {
@@ -57,6 +59,20 @@ void use_relief_textures(const Scene& scene, FrameObject& object) {
     change_faces(object.materials.text);
     for (text3d::FaceMaterials& f : object.materials.borders) change_faces(f);
     for (text3d::PbrMaterial& m : object.model_materials) change(m);
+}
+
+// 光が通る質感 (クリスタル・ガラス) がある物か。影だけの物は自分を描かないので除く
+bool has_glass(const DrawItem& item, const FrameParams& params) {
+    if (item.shadow_only) return false;
+    const auto glass = [](const text3d::PbrMaterial& m) { return text3d::light_passes(m); };
+    const auto faces = [&](const text3d::FaceMaterials& f) { return glass(f.front) || glass(f.bevel) || glass(f.side) || glass(f.back); };
+    if (item.materials && (faces(item.materials->text) || std::any_of(item.materials->borders.begin(), item.materials->borders.end(), faces))) return true;
+    if (item.range_materials && std::any_of(item.range_materials->begin(), item.range_materials->end(), glass)) return true;
+    // 底まで切った溝の底
+    for (std::size_t i = 0; item.text_effects && i < params.side_grooves.size(); ++i) {
+        if (params.side_grooves[i].count > 0 && params.side_grooves[i].cut && glass(params.groove_inlays[i].material)) return true;
+    }
+    return false;
 }
 }  // namespace
 
@@ -413,13 +429,15 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     }
     report.objects = static_cast<int>(items.size());
     // ライトの影 (S4-6): 影を落とす物の範囲に合わせてスライスを決め、物ごとにどのスライスへ描くかを決める
+    ShadowPlan shadows;
     {
         for (std::size_t i = 0; i < items.size(); ++i) {
             const ShadowFlags& f = item_objects[i]->shadow;
             shadow_items[i].casts = f.cast;
             shadow_items[i].receives = f.receive || f.only;
         }
-        const ShadowPlan plan = plan_shadows(rig, shadow_items, input.quality.shadow_map);
+        shadows = plan_shadows(rig, shadow_items, input.quality.shadow_map);
+        const ShadowPlan& plan = shadows;
         p.shadow_resolution = plan.resolution;
         for (std::size_t li = 0; li < p.lights.size() && li < plan.first.size(); ++li) {
             p.lights[li].shadow_first = plan.first[li];
@@ -465,6 +483,16 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         if (e.shine.strength > 0.0f) p.shine_center = text3d::shine_center(mesh.bounds, e.shine);
         p.patterns = e.patterns;
         break;
+    }
+    // クリスタルを通ったライトの光 (M2-37): ライトごとに、クリスタルとその周りを写す範囲を決める
+    if (crystal > text3d::kCrystalOff) {
+        std::vector<bool> glass(items.size());
+        for (std::size_t i = 0; i < items.size(); ++i) glass[i] = has_glass(items[i], p);
+        const CausticPlan plan = plan_caustics(rig, shadow_items, glass, shadows);
+        for (std::size_t li = 0; li < plan.first.size(); ++li) {
+            if (plan.first[li] < 0) continue;
+            p.caustics.push_back({plan.frames[static_cast<std::size_t>(plan.first[li])], static_cast<int>(li), rig.lights[li].caustics});
+        }
     }
     report.prepare_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_prepare).count();
     const bool ok = renderer_.render(target, items, p, report.render);

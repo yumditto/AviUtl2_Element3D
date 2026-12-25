@@ -3266,6 +3266,7 @@ void crystal_stage(Scene& s, float floor_y) {
     Object& sun = light(s, LightType::Directional, {-500.0f, -900.0f, -500.0f}, {0.0f, 0.0f, 0.0f});
     sun.light.intensity = 0.8f;
     sun.light.shadow_diffusion = 20.0f;
+    sun.light.caustics = 0.0f;  // 中を通る光だけを見る (集光模様は 75〜)
     s.effects.bloom.intensity = 0.35f;
     s.effects.bloom.threshold = 1.2f;
     s.effects.glint.intensity = 0.35f;
@@ -3400,6 +3401,162 @@ TestScene crystal_mix() {
     return t;
 }
 
+// 集光模様の舞台 (M2-37): 灰色のつやの無い床と壁を、弱い環境の光で暗めにする
+void caustic_stage(Scene& s, float floor_y, bool wall) {
+    s.environment.intensity = 0.3f;
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, floor_y, 300.0f}, MaterialPreset::WhitePlastic);
+    floor.shape.size = {5000.0f, 3400.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    front_material(s, floor).base_color = {0.32f, 0.31f, 0.3f};
+    front_material(s, floor).roughness = 0.9f;
+    if (!wall) return;
+    Object& back = shape(s, BasicShapeKind::Plane, {0.0f, floor_y - 600.0f, 420.0f}, MaterialPreset::WhitePlastic);
+    back.shape.size = {5000.0f, 1200.0f, 0.0f};
+    front_material(s, back).base_color = {0.28f, 0.3f, 0.34f};
+    front_material(s, back).roughness = 0.9f;
+}
+
+// 75. 集光模様と色の付いた影 (M2-37): 斜めからの日差しの中に、球・ダイヤの形・赤い宝石・三角柱・重ねた色ガラスの板を置く。
+// 球の影の中に明るい点、ダイヤの周りに虹の付いた光の筋、赤い宝石の下に赤い模様、板の影は板の色 (重なる所は掛けた色)。粒は出ない
+TestScene crystal_caustics() {
+    Scene s = make_default_stage(base_settings());
+    caustic_stage(s, 200.0f, false);
+    Object& sun = light(s, LightType::Directional, {-300.0f, -900.0f, 260.0f}, {0.0f, 0.0f, 0.0f});
+    sun.light.intensity = 1.2f;
+    sun.light.shadow_diffusion = 12.0f;
+    shape(s, BasicShapeKind::Sphere, {-640.0f, 40.0f, -20.0f}, MaterialPreset::Crystal).shape.size = {250.0f, 250.0f, 250.0f};
+    crystal_gem(s, {-290.0f, 0.0f, -20.0f}, {-24.0f, 12.0f, 0.0f}, 150.0f, 8);
+    Object& ruby = crystal_gem(s, {30.0f, 40.0f, -20.0f}, {-40.0f, 10.0f, 12.0f}, 120.0f, 12);
+    Material red = crystal({0.95f, 0.06f, 0.14f}, 80.0f, 0.02f);
+    red.ior = 1.77f;
+    ruby.materials.front = add_material(s, std::move(red));
+    Object& prism = shape(s, BasicShapeKind::Cylinder, {290.0f, 20.0f, -20.0f}, MaterialPreset::Crystal);
+    prism.shape.size = {110.0f, 230.0f, 110.0f};
+    prism.shape.segments = 3;
+    prism.transform.rotation = {90.0f, 20.0f, 0.0f};
+    Material clear = crystal({1.0f, 1.0f, 1.0f}, 0.0f, 0.0f);
+    clear.dispersion = 0.12f;
+    prism.materials.front = add_material(s, std::move(clear));
+    const Vec3 tints[2] = {{0.15f, 0.45f, 1.0f}, {1.0f, 0.85f, 0.1f}};
+    for (int i = 0; i < 2; ++i) {
+        const float t = static_cast<float>(i);
+        Object& plate = shape(s, BasicShapeKind::Box, {530.0f + 80.0f * t, 60.0f - 40.0f * t, 40.0f + 40.0f * t}, MaterialPreset::Crystal);
+        plate.shape.size = {170.0f, 200.0f, 10.0f};
+        plate.transform.rotation = {-60.0f, 12.0f, 0.0f};
+        plate.materials.front = add_material(s, crystal(tints[i], 0.0f, 0.0f));
+    }
+    remove_unused_materials(s);
+    set_camera(s, {40.0f, -640.0f, -1150.0f}, {20.0f, 90.0f, -60.0f});
+    TestScene t = make("crystal_caustics", "集光模様と色の付いた影 (標準): 球の影の中の明るい点・ダイヤの周りの虹の筋・赤い宝石の赤い模様・三角柱の虹・色ガラスの板の色の影",
+                       frame_of(s, 0.0, nullptr));
+    t.quality.ssaa = 2;
+    t.quality.crystal = CrystalQuality::Standard;
+    return t;
+}
+
+// 76. ポイント・スポット・エリアの集光模様 (M2-37): 3 つのライトが、それぞれの前のクリスタルを照らす。スポットは円錐の外へ光が漏れず、
+// エリアの模様はぼけ、箱はその後ろの床への光を遮る (箱の上にも模様が出る)。鏡の球には、床の模様も映る
+TestScene crystal_caustics_lamps() {
+    Scene s = make_default_stage(base_settings());
+    caustic_stage(s, 200.0f, true);
+    const auto lamp = [&](LightType type, Vec3 at, Vec3 aim, Vec3 color, float intensity) -> Object& {
+        Object& o = light(s, type, at, aim);
+        o.light.color = color;
+        o.light.intensity = intensity;
+        o.light.radius = 600.0f;
+        o.light.falloff_distance = 900.0f;
+        return o;
+    };
+    lamp(LightType::Point, {-620.0f, -420.0f, 60.0f}, {}, {1.0f, 0.8f, 0.55f}, 1.2f).light.shadow_diffusion = 8.0f;
+    Object& spot = lamp(LightType::Spot, {80.0f, -640.0f, 160.0f}, {0.0f, 100.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, 2.0f);
+    spot.light.cone = 32.0f;
+    spot.light.feather = 20.0f;
+    spot.light.shadow_diffusion = 6.0f;
+    Object& panel = lamp(LightType::Area, {620.0f, -520.0f, 120.0f}, {560.0f, 100.0f, 0.0f}, {0.55f, 0.75f, 1.0f}, 2.5f);
+    panel.light.width = panel.light.height = 70.0f;
+    shape(s, BasicShapeKind::Sphere, {-520.0f, 30.0f, -20.0f}, MaterialPreset::Crystal).shape.size = {210.0f, 210.0f, 210.0f};
+    Object& ring = golden(s, add_extrude(s, ProfileKind::Star));
+    ring.transform.position = {0.0f, 40.0f, 0.0f};
+    ring.transform.rotation = {60.0f, 0.0f, 15.0f};
+    ring.extrude.size = {240.0f, 240.0f, 60.0f};
+    ring.bevel.width = ring.bevel.depth = 25.0f;
+    ring.bevel.profile = text3d::BevelProfile::Round;
+    ring.materials.front = add_material(s, crystal({0.6f, 0.95f, 0.75f}, 60.0f, 0.02f));
+    crystal_gem(s, {540.0f, 20.0f, -10.0f}, {-20.0f, 0.0f, 0.0f}, 130.0f, 10);
+    for (const Vec3 at : {Vec3{-430.0f, 165.0f, -150.0f}, Vec3{-40.0f, 170.0f, -90.0f}}) {
+        Object& box = shape(s, BasicShapeKind::Box, at, MaterialPreset::WhitePlastic);
+        box.shape.size = {60.0f, 60.0f, 60.0f};
+        box.transform.rotation = {0.0f, 30.0f, 0.0f};
+    }
+    Object& mirror = shape(s, BasicShapeKind::Sphere, {-300.0f, 125.0f, -70.0f}, MaterialPreset::Chrome);
+    mirror.shape.size = {150.0f, 150.0f, 150.0f};
+    front_material(s, mirror).roughness = 0.0f;
+    remove_unused_materials(s);
+    set_camera(s, {0.0f, -640.0f, -1100.0f}, {0.0f, 90.0f, -40.0f});
+    TestScene t = make("crystal_caustics_lamps", "ポイント・スポット・エリアの集光模様: スポットは円錐の外へ漏れない・エリアはぼける・箱が光を遮り、箱の上にも模様が出る・鏡の球に床の模様が映る",
+                       frame_of(s, 0.0, nullptr));
+    t.quality.ssaa = 2;
+    t.quality.crystal = CrystalQuality::Standard;
+    t.quality.reflection = ReflectionQuality::Standard;
+    return t;
+}
+
+// 77. 影だけの床と、文字の集光模様 (M2-37、高品質): クリスタルの文字 (右の 2 つはフェード中)・金の箱・すりガラスの球・影を落とさない球を、
+// 影だけの床に置く。文字の色の影と光の筋が背景の上に足され、フェード中の文字の影は薄く、金の箱の影は濃いまま。すりガラスはぼける。
+// 影を落とさない球は床を変えない
+TestScene crystal_caustics_text() {
+    Scene s = make_default_stage(base_settings());
+    s.environment.intensity = 0.5f;
+    s.environment.background.show = true;
+    s.environment.background.brightness = 0.8f;
+    s.environment.background.blur = 0.8f;
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 180.0f, 200.0f}, MaterialPreset::WhitePlastic);
+    floor.shape.size = {4000.0f, 3000.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    floor.shadow.only = true;
+    front_material(s, floor).base_color = {0.25f, 0.25f, 0.25f};  // 足す光の明るさ。背景の床の明るさに合わせる
+    Object& sun = light(s, LightType::Directional, {-250.0f, -600.0f, 700.0f}, {0.0f, 0.0f, 0.0f});
+    sun.light.shadow_diffusion = 8.0f;
+    sun.light.caustics = 150.0f;
+    const std::string blue = add_material(s, crystal({0.3f, 0.65f, 1.0f}, 0.0f, 0.02f));
+    Object text;
+    text.id = make_unique_id(s, "o");
+    text.name = "文字";
+    text.type = ObjectType::Text;
+    text.text.string = "GEMS";
+    text.text.font = "Arial";
+    text.text.size = 300.0f;
+    text.text.depth = 60.0f;
+    text.bevel.width = text.bevel.depth = 14.0f;
+    text.bevel.profile = text3d::BevelProfile::Round;
+    text.materials = {blue, blue, blue, blue};
+    text.transform.position = {-60.0f, 40.0f, 60.0f};
+    text.transform.rotation = {-14.0f, 0.0f, 0.0f};
+    s.objects.push_back(std::move(text));
+    TextAnimator fade = make_text_animator(TextAnimKind::Range, "textanim1");
+    fade.range_start = 50.0f;
+    fade.range_end = 100.0f;
+    fade.position = fade.rotation = {0.0f, 0.0f, 0.0f};
+    fade.scale = 100.0f;
+    fade.range_shape = text3d::RangeShape::Square;
+    fade.opacity = 45.0f;
+    s.text_animators.push_back(fade);
+    Object& frost = shape(s, BasicShapeKind::Sphere, {470.0f, 70.0f, 20.0f}, MaterialPreset::Crystal);
+    frost.shape.size = {180.0f, 180.0f, 180.0f};
+    frost.materials.front = add_material(s, crystal({1.0f, 0.55f, 0.75f}, 90.0f, 0.3f));
+    Object& ghost = shape(s, BasicShapeKind::Sphere, {-640.0f, 70.0f, 20.0f}, MaterialPreset::Crystal);
+    ghost.shape.size = {180.0f, 180.0f, 180.0f};
+    ghost.shadow.cast = false;
+    shape(s, BasicShapeKind::Box, {-430.0f, 140.0f, -60.0f}, MaterialPreset::Gold).shape.size = {70.0f, 80.0f, 70.0f};
+    remove_unused_materials(s);
+    set_camera(s, {0.0f, -560.0f, -1050.0f}, {-40.0f, 60.0f, -20.0f});
+    TestScene t = make("crystal_caustics_text", "影だけの床の集光模様 (高品質): 文字の色の影と光の筋が背景の上に足される・金の箱の影は濃いまま・すりガラスはぼける・影を落とさない球は何も落とさない",
+                       frame_of(s, 0.0, nullptr));
+    t.quality.ssaa = 2;
+    t.quality.crystal = CrystalQuality::High;
+    return t;
+}
+
 // 80. 映り込みの標準 (M2-39): 金の文字・鏡の球・つやのある黒い床・粗い銅の筒に、色の付いた箱と文字どうしが映る。
 // 画面の外の箱 (右の手前) も鏡の球に映り、粗い筒には接した所ほどくっきり、離れるほどぼけて映る。粒は出ない
 TestScene reflect_metals() {
@@ -3503,7 +3660,7 @@ TestScene reflect_mix() {
     twist.axis = DeformAxis::Y;
     twist.amount = 180.0f;
     bar.deforms.push_back(std::move(twist));
-    light(s, LightType::Directional, {-300.0f, -700.0f, -600.0f}, {0.0f, 0.0f, 0.0f});
+    light(s, LightType::Directional, {-300.0f, -700.0f, -600.0f}, {0.0f, 0.0f, 0.0f}).light.caustics = 0.0f;  // 集光模様は 75〜77 で見る
     remove_unused_materials(s);
     set_camera(s, {-60.0f, -160.0f, -1200.0f}, {0.0f, -20.0f, 0.0f});
     TestScene t = make("reflect_mix", "映り込みの高品質: 鏡の壁とつやのある床に、フェード中の文字・クリスタル・半透明の金属・クリアコート・トゥーン・木目の画像・ねじった棒が映る",
@@ -3625,6 +3782,9 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(ray_early());
     v.push_back(crystal_gems());
     v.push_back(crystal_mix());
+    v.push_back(crystal_caustics());
+    v.push_back(crystal_caustics_lamps());
+    v.push_back(crystal_caustics_text());
     v.push_back(reflect_metals());
     v.push_back(reflect_mix());
     v.push_back(reflect_dof());

@@ -29,6 +29,7 @@ add_executable(text3d_core_tests
   test_ray_sampling.cpp
   test_crystal_light.cpp
   test_reflection.cpp
+  test_caustics.cpp
   test_refraction.cpp
   test_shine.cpp
   test_supersample.cpp
@@ -88,6 +89,7 @@ add_executable(scene3d_core_tests
   scene3d/test_number_input.cpp
   scene3d/test_keyframe_edit.cpp
   scene3d/test_light.cpp
+  scene3d/test_light_caustics.cpp
   scene3d/test_light_profile.cpp
   scene3d/test_model.cpp
   scene3d/test_model_slots.cpp

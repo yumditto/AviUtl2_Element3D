@@ -67,6 +67,7 @@ struct ShadeLight {
     bool shadows = false;
     float shadow_darkness = 1.0f;
     float source_radius = 0.0f;
+    float caustics = 1.0f;  // クリスタルを通った光の強さ (0 なら作らない。light_caustics.hpp)
     // 配光 (M2-23)。resolve_lights は使うファイルだけを入れる。描く側が読んで profile に入れる (読めなければ null = 配光なし)
     AssetPath ies;
     std::shared_ptr<const LightProfile> profile;

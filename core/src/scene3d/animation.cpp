@@ -92,6 +92,7 @@ PropertyRef object_property(Object& o, std::string_view name) {
         if (name == "light.falloff_distance") return scalar_ref(l.falloff_distance);
         if (name == "light.shadow_darkness") return scalar_ref(l.shadow_darkness);
         if (name == "light.shadow_diffusion") return scalar_ref(l.shadow_diffusion);
+        if (name == "light.caustics") return scalar_ref(l.caustics);
         if (name == "light.target") return vec3_ref(l.target);
         return {};
     }
@@ -429,7 +430,7 @@ std::vector<std::string> list_properties(const Scene& scene) {
         if (o.type == ObjectType::Light) {
             add(o.id, {"light.color", "light.intensity", "light.cone", "light.feather", "light.width", "light.height",
                        "light.radius", "light.falloff_distance", "light.shadow_darkness", "light.shadow_diffusion",
-                       "light.target"});
+                       "light.caustics", "light.target"});
         }
         if (o.type == ObjectType::Extrude) {
             add(o.id, {"extrude.size", "extrude.inner", "extrude.corner", "extrude.frame", "bevel.width", "bevel.depth"});

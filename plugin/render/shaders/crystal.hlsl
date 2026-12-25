@@ -265,7 +265,7 @@ float4 pscrystal(float4 pos : SV_Position) : SV_Target {
                     }
                     sum += rad * disc * (spec_scale / (wide * wide));
                 } else {
-                    if ((s.flags & RAY_RECEIVES_SHADOW) != 0u) rad *= lerp(1.0, shadow_visibility(lights[li], at, n, 0.0), saturate(lights[li].shadow_darkness));
+                    if ((s.flags & RAY_RECEIVES_SHADOW) != 0u) rad *= lerp(1.0, shadow_visibility(lights[li], at, n, 0.0) + caustic_light(li, at, n), saturate(lights[li].shadow_darkness));
                     sum += rad * (albedo * saturate(dot(n, ld)) + ggx_highlight(n, v, ls, f0, sharp) * spec_scale);
                 }
             }

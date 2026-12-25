@@ -164,6 +164,20 @@ Texture2DArray<float> light_profiles : register(t13);  // 配光 (IES。core の
 Texture2D<float4> crystal_light : register(t19);  // クリスタルの中を通る光 (crystal.hlsl の結果。M2-35)
 Texture2D<float4> scene_copy : register(t2);  // ここまでに描いた絵の写し (乗算済み・露出済み、ミップ付き。M1-6)
 
+// クリスタルを通ったライトの光 (M2-37。core の caustics.hpp): ライトから見た絵。値 = 届いた光 ÷ 何も遮らないときの光
+struct CausticView {
+    row_major float4x4 mat;  // ワールド → 絵のクリップ
+    float texel;             // 1 px の幅 (透視は奥行き 1 あたり)
+    float strength;          // 光の強さ (ライトの「集光模様」)
+    uint ortho; uint pad;
+};
+cbuffer Caustics : register(b8) {
+    CausticView caustic_views[8];  // core の scene3d::kMaxShadowLights
+    uint4 caustic_of[8];           // ライトの番号 → caustic_views の番号 + 1 (0 なら無し)
+};
+Texture2DArray<float4> caustic_map : register(t26);
+Texture2DArray<float> caustic_depth : register(t27);  // ライトから見て初めの、ガラスでない面の奥行き
+
 #ifdef TEXTURES
 #include "texture_maps.hlsl"
 #endif
@@ -1001,14 +1015,35 @@ float shadow_visibility(Light l, float3 P, float3 N, float noise) {
     return lit / float(taps);
 }
 
-// 影の暗さを掛けた、光が届く割合 (影を受けないものは 1)
-float light_shadow(Light l, float3 P, float3 N, float noise) {
-    if ((item_flags & 1u) == 0u || l.shadow_first < 0) return 1.0;
+// クリスタルを通ってその点に届く、li 番目のライトの光の割合 (M2-37)。shadow_visibility に足す
+float3 caustic_light(uint li, float3 P, float3 N) {
+    uint k = caustic_of[li >> 2][li & 3u];
+    [branch] if (k == 0u) return float3(0.0, 0.0, 0.0);
+    CausticView v = caustic_views[k - 1u];
+    float3 L = lights[li].type == 0u ? -lights[li].forward : normalize(lights[li].position - P);
+    float cos_t = dot(N, L);
+    float4 c = mul(v.mat, float4(P, 1.0));
+    float2 uv = float2(0.5 + 0.5 * c.x / c.w, 0.5 - 0.5 * c.y / c.w);
+    if (cos_t <= 0.0 || c.w <= 1e-4 || any(uv < 0.0) || any(uv > 1.0)) return float3(0.0, 0.0, 0.0);
+    // ふつうの物の陰には届かない。自分の影を避けるために、法線の向きと光の向きへ少しずらして調べる
+    float tan_t = min(sqrt(max(1.0 - cos_t * cos_t, 0.0)) / max(cos_t, 1e-3), 10.0);
+    float px = v.texel * (v.ortho != 0u ? 1.0 : c.w);
+    float4 b = mul(v.mat, float4(P + N * px + L * (px * (1.0 + tan_t)), 1.0));
+    float lit = caustic_depth.SampleCmpLevelZero(shadow_cmp, float3(0.5 + 0.5 * b.x / b.w, 0.5 - 0.5 * b.y / b.w, float(k - 1u)), b.z / b.w);
+    return caustic_map.SampleLevel(env_sampler, float3(uv, float(k - 1u)), 0.0).rgb * (v.strength * lit);
+}
+
+// 影の暗さを掛けた、li 番目のライトの光が届く割合 (影を受けないものは 1)。glass: ガラスの面 (集光模様は受けない)
+float3 light_shadow(uint li, float3 P, float3 N, float noise, bool glass) {
+    Light l = lights[li];
+    if ((item_flags & 1u) == 0u || l.shadow_first < 0) return float3(1.0, 1.0, 1.0);
 #ifdef RAYS
-    return lerp(1.0, ray_light_visibility(l, P), saturate(l.shadow_darkness));
+    float3 seen = ray_light_visibility(l, P);  // レイトレーシングには、集光模様はまだ入れていない
 #else
-    return lerp(1.0, shadow_visibility(l, P, N, noise), saturate(l.shadow_darkness));
+    float3 seen = shadow_visibility(l, P, N, noise);
+    [branch] if (!glass) seen += caustic_light(li, P, N);
 #endif
+    return lerp(float3(1.0, 1.0, 1.0), seen, saturate(l.shadow_darkness));
 }
 
 // GGX ハイライト (遮蔽項は 1/4 で近似)。L: 表面から光へ (長さ 1)
@@ -1207,11 +1242,11 @@ float4 glitter_flake(float3 p, float3 n, float density, float pixel) {
 // ---- サブサーフェス ----
 static const float THROUGH_BEND = 0.3;  // core の kThroughBend
 
-float3 subsurface_light(Style st, float n_dot_l, float v_dot_through, float shadow) {
+float3 subsurface_light(Style st, float n_dot_l, float v_dot_through, float3 shadow) {
     float3 w = saturate(st.params.y) * saturate(st.color);
     float3 wrapped = max(n_dot_l + w, 0.0) / ((1.0 + w) * (1.0 + w));
     float through = st.params.z * pow(max(v_dot_through, 1e-6), 3.0);
-    float reach = 1.0 + (shadow - 1.0) * saturate(n_dot_l * 4.0);
+    float3 reach = 1.0 + (shadow - 1.0) * saturate(n_dot_l * 4.0);
     return (lerp(saturate(n_dot_l).xxx, wrapped, saturate(st.params.x)) + max(st.color, 0.0) * through) * reach;
 }
 
@@ -1564,15 +1599,17 @@ float4 psmain(VSOut i) : SV_Target {
     // 影だけ (影だけの床。Element 3D の Matte Shadow): 自分は見えず、ライトの光が影で減った割合をαで出す (色は黒)。
     // 割合はライトごとの届く光 (明るさ × 面への当たり方) で重み付けする。影を調べる所を 1 か所にする
     // (シェーダのコンパイルの時間を延ばさないため)
-    bool matte = (item_flags & 2u) != 0u;
+    // 集光模様と影の色は、床の基本色に当たった光として足す (後ろの色は分からないので、αだけでは明るくできない。M2-37)
+    bool matte = (item_flags & 2u) != 0u, glass = m.transmission > 0.0 && metal < 1.0;
     float lost = 0.0, total = 0.0;
+    float3 colored = float3(0.0, 0.0, 0.0);
     [loop] for (uint li = 0; li < light_count; ++li) {
         float3 Ld, Ls;
         float spec_scale;
         float3 rad = sample_light(lights[li], i.wpos, N, V, rough, Ld, Ls, spec_scale);
         if (max(rad.r, max(rad.g, rad.b)) <= 0.0) continue;
 #ifdef TEXTURES
-        float k = light_shadow(lights[li], i.wpos, face_n, noise);
+        float3 k = light_shadow(li, i.wpos, face_n, noise, glass);
 #ifdef STYLES
         if (scatter) {
             direct += rad * subsurface_light(st, dot(N, Ld), -dot(V, normalize(Ld + N * THROUGH_BEND)), k);
@@ -1580,12 +1617,14 @@ float4 psmain(VSOut i) : SV_Target {
 #endif
         if (tex_on(4u) || tex_on(8u)) k *= saturate(dot(face_n, Ld) * 10.0);  // 法線マップで傾いても、光に背を向けた面は照らさない
 #else
-        float k = light_shadow(lights[li], i.wpos, N, noise);  // ライトの影 (S4-6)。暗さを掛けた届く割合
+        float3 k = light_shadow(li, i.wpos, N, noise, glass);  // ライトの影 (S4-6)。暗さを掛けた届く割合
 #endif
         if (matte) {
             float wgt = dot(rad, float3(0.2126, 0.7152, 0.0722)) * saturate(dot(N, Ld));
+            float least = saturate(min(k.r, min(k.g, k.b)));
             total += wgt;
-            lost += wgt * (1.0 - k);
+            lost += wgt * (1.0 - least);
+            colored += rad * (saturate(dot(N, Ld)) * (k - least));
             continue;
         }
         rad *= k;
@@ -1612,7 +1651,7 @@ float4 psmain(VSOut i) : SV_Target {
 #endif
         direct += rad * saturate(dot(N, Ld));
     }
-    if (matte) return float4(0.0, 0.0, 0.0, total > 0.0 ? saturate(lost / total) : 0.0) * alpha;
+    if (matte) return float4(fit_light(colored * m.base_color * exposure), total > 0.0 ? saturate(lost / total) : 0.0) * alpha;
 
     // 拡散 (非金属のみ)。周囲の光は一番ぼかしたレベルで近似する
     float3 diff = m.base_color * ((1.0 - metal) * (1.0 - saturate(m.transmission)));
@@ -1773,8 +1812,11 @@ float4 psmain(VSOut i) : SV_Target {
 #endif  // REFLECT_SURFACE
 }
 
-#if defined(RAYS) || defined(CRYSTAL) || defined(REFLECT) || defined(REFLECT_SURFACE) || defined(REFLECT_DRAW)
+#if defined(RAYS) || defined(CRYSTAL) || defined(REFLECT) || defined(REFLECT_SURFACE) || defined(REFLECT_DRAW) || defined(CAUSTICS)
 #include "raytrace.hlsl"
+#endif
+#ifdef CAUSTICS
+#include "caustics.hlsl"
 #endif
 #ifdef CRYSTAL
 #include "crystal.hlsl"

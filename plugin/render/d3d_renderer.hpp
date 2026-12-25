@@ -12,9 +12,11 @@
 #include <wrl/client.h>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -24,6 +26,7 @@
 #include "text3d/atmosphere.hpp"
 #include "text3d/bloom.hpp"
 #include "text3d/camera.hpp"
+#include "text3d/caustics.hpp"
 #include "text3d/environment.hpp"
 #include "text3d/mesh.hpp"
 #include "text3d/pbr.hpp"
@@ -224,6 +227,13 @@ struct SceneLight {
     int profile = -1;
 };
 
+// クリスタルを通った光の絵 1 枚 (M2-37。core の scene3d::plan_caustics)
+struct SceneCaustics {
+    CausticFrame frame;
+    int light = 0;          // FrameParams::lights の番号
+    float strength = 1.0f;  // 光の強さ (ライトの「集光模様」)
+};
+
 // 配光の表 (core の scene3d::LightProfile)。全部同じ大きさにする。id が同じなら送り直さない。texels は描き終わるまで持つこと
 struct LightProfileImage {
     std::uint64_t id = 0;
@@ -313,6 +323,8 @@ struct FrameParams {
     // 映り込み (M2-39。docs/m2-reflection.md): 金属・つやのある面に、ほかの物を映す。0 = 環境だけ、1 = 標準、2 = 高品質。
     // 質感 (view_mode 0) で、ray_passes が 0 のときだけ。シェーダを待つかは wait_crystal と同じ (RenderReport::reflection_pending)
     int reflection = 0;            // core の kReflectionOff など
+    // クリスタルを通ったライトの光 (M2-37。集光模様と色の付いた影)。空なら、クリスタルの影はふつうの物と同じ濃さ
+    std::vector<SceneCaustics> caustics;
     // 側面の溝 (core/include/text3d/side_groove.hpp)。[縁の番号 (0 = 文字, 1〜4 = 縁取り。5 本目からは 4 と同じ)]。
     // count 0 ならなし。底まで切った溝 (cut) の底は groove_inlays の質感。side_z は TextMesh::side_z (縁ごとの側面の奥行きの範囲)
     std::array<SideGrooveParams, kEffectBorderLayers + 1> side_grooves{};
@@ -366,6 +378,10 @@ struct RenderReport {
     int reflections = 0;              // 光線で調べた回数 (不透明な物はまとめて 1 回、透ける物は 1 つずつ)
     bool reflection_pending = false;  // シェーダを作っている途中
     std::wstring reflection_error;    // 使えなかった理由
+    // クリスタルを通ったライトの光 (M2-37)
+    int caustics = 0;                 // 使った絵の数 (ライトの数)
+    int caustics_drawn = 0;           // そのうち、今回描いた数 (前の絵のまま使えれば 0)
+    std::wstring caustic_error;       // 使えずに、ふつうの影で描いた理由
     // 質感の画像 (M1-5)
     int textures = 0;                 // 使った画像の数 (スロットの数)
     TextureStats texture_stats;       // 今回読んだ・送った数と時間
@@ -628,6 +644,14 @@ private:
     // reflect_position_・reflect_normals_ に書いてある面から光線を出して、映った物の色を reflect_seen_ に書く。rect: 調べる範囲
     void trace_reflection(ID3D11DeviceContext* ctx, const ScreenRect& rect, const FrameParams& params, RenderReport& report);
     HRESULT ensure_depth_copy();  // 絵の写し (copy_scene) と同じときの深度の入れ物
+    // クリスタルを通ったライトの光 (M2-37) を caustic_map_ に描く。前と同じ場面なら描き直さない。effects: 文字の質感の効果の値
+    // (同じ場面かを比べる)。描く先・シェーダは変わったままになる
+    bool ensure_caustics(int size, int count, std::wstring& error);
+    void draw_caustics(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items, const std::vector<MeshBuffer*>& buffers,
+                       const std::vector<ItemPlan>& plans, const FrameParams& params, std::span<const std::byte> effects, RenderReport& report);
+    void draw_caustic_depth(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items, const std::vector<MeshBuffer*>& buffers,
+                            const std::vector<ItemPlan>& plans, const FrameParams& params, std::size_t index);
+    void release_caustics();
     void wait_for_gpu(ID3D11DeviceContext* ctx, ID3D11Query* query) const;
     // 粒が消えた画素を早く終える (M2-36。ray_stop.hlsl の cbuffer RayStop)
     struct RayStopConstants {
@@ -781,6 +805,23 @@ private:
     Microsoft::WRL::ComPtr<ID3D11DepthStencilView> reflect_dsv_;
     bool reflecting_ = false;               // 今描いている物は、映り込みを読む版で描く
     int lens_view_ = 0;                     // レンズの位置をずらした何枚目か
+    // クリスタルを通ったライトの光 (M2-37)。使うときだけ作り、クリスタルと一緒に放す
+    Microsoft::WRL::ComPtr<ID3D11ComputeShader> photon_cs_;
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> splat_vs_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> splat_ps_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> photons_cb_, caustics_cb_;  // b7 (caustics.hlsl)、b8 (scene.hlsl)
+    Microsoft::WRL::ComPtr<ID3D11Buffer> splats_, splat_args_;       // 落ちた点の並びと、描く数
+    Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> splats_uav_, splat_args_uav_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> splats_srv_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> caustic_map_, caustic_depth_;  // ライトごとの絵と、ガラスでない面の奥行き
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> caustic_map_srv_, caustic_depth_srv_;
+    std::vector<Microsoft::WRL::ComPtr<ID3D11RenderTargetView>> caustic_rtv_;
+    std::vector<Microsoft::WRL::ComPtr<ID3D11DepthStencilView>> caustic_dsv_;
+    int caustic_size_ = 0;
+    std::vector<unsigned char> caustic_key_;  // 描いてある場面。同じなら描き直さない。空 = 描き直す
+    bool caustics_ready_ = false;             // 今のフレームの絵がある
+    bool caustics_tried_ = false;             // 今のフレームで描こうとした (被写界深度の高品質は 1 フレームに何回も描く)
+    std::vector<std::byte> ray_materials_;    // ray_scene_ に渡した質感の表 (同じ場面かを比べる)
     std::vector<std::size_t> ray_objects_;  // items の番号 → ray_scene_ に渡した番号
     UINT instances_ = 1;                // 物を描く回数 (奥行きの区切りの数)
     Microsoft::WRL::ComPtr<ID3D11BlendState> blend_multiply_;  // AO を色に掛ける
