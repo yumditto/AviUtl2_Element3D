@@ -100,11 +100,11 @@ TEST_CASE("ボリューム: 模様は 1 周の変化で戻り、画像は繰り�
     CHECK(high < 1.6f);
     CHECK(std::abs(sum / count) < 0.03);
     // 画像を補間した値は、式の値とほぼ同じ (描画は画像を引く)
-    const int n = 64;
+    constexpr int n = 64;
     const auto image = volume_noise_image(n);
     REQUIRE(image.size() == static_cast<std::size_t>(n) * n * n * 2);
     const auto at = [&](int x, int y, int z) {
-        const auto w = [n](int v) { return static_cast<std::size_t>((v % n + n) % n); };
+        const auto w = [](int v) { return static_cast<std::size_t>((v % n + n) % n); };
         return static_cast<float>(image[(w(z) * n * n + w(y) * n + w(x)) * 2]) / 32767.0f;
     };
     float worst = 0.0f;
