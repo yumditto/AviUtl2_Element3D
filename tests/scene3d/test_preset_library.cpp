@@ -202,6 +202,20 @@ TEST_CASE("プリセット: 読めないもの・種類の違うもの・関係�
     CHECK_FALSE(save_stored_preset(utf8(t.dir / "Material" / "a.png"), PresetKind::Material, "a", Scene{}, "").error.empty());
 }
 
+TEST_CASE("プリセット: 前に「\\u8d64」のような名前で保存した質感は、名前を直して読む") {
+    const TempDir t;
+    Scene s;
+    s.materials.push_back({});
+    s.materials[0].id = "m1";
+    s.materials[0].name = R"(\u8d64 1)";
+    t.write("Material/a/preset.json", write_preset_text(PresetKind::Material, s.materials[0].name, s));
+    std::vector<std::string> bad;
+    const std::vector<StoredPreset> list = list_stored_presets(utf8(t.dir / "Material"), PresetKind::Material, bad);
+    REQUIRE(list.size() == 1);
+    CHECK(list[0].name == "赤 1");
+    CHECK(list[0].scene.materials.at(0).name == "赤 1");
+}
+
 TEST_CASE("プリセット: 環境は全部の値と画像を保存する") {
     const TempDir t;
     const std::string image = t.write("空/夕焼け.hdr", "hdr");

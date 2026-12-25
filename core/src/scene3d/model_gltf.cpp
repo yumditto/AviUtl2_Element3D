@@ -18,6 +18,7 @@
 #include <unordered_set>
 
 #include "model_internal.hpp"
+#include "scene3d/json.hpp"
 #include "text3d/pbr.hpp"
 
 namespace scene3d {
@@ -40,6 +41,9 @@ cgltf_result read_callback(const cgltf_memory_options*, const cgltf_file_options
 }
 
 void release_callback(const cgltf_memory_options*, const cgltf_file_options*, void* data) { std::free(data); }
+
+// 質感・メッシュの名前。cgltf は JSON に書いてある形のまま返す (日本語を \uXXXX と書くソフトがある)
+std::string name_of(const char* raw) { return raw ? json::unescape(raw) : std::string(); }
 
 const char* result_message(cgltf_result r) {
     switch (r) {
@@ -109,7 +113,7 @@ struct MaterialReader {
     }
 
     void read(const cgltf_material& m) {
-        out.name = m.name ? m.name : "";
+        out.name = name_of(m.name);
         out.double_sided = m.double_sided != 0;
         if (m.has_pbr_metallic_roughness) {
             const cgltf_pbr_metallic_roughness& p = m.pbr_metallic_roughness;
@@ -382,8 +386,7 @@ struct Loader {
         dst.material = part.material;
         if (mesh < 0) {
             // ノードの名前 (Blender などの一覧に出るオブジェクトの名前)、無ければメッシュの名前
-            const char* name = node.name && node.name[0] ? node.name : node.mesh->name;
-            mesh = names.add(file, name ? name : "");
+            mesh = names.add(file, name_of(node.name && node.name[0] ? node.name : node.mesh->name));
         }
         detail::begin_mesh_run(dst, static_cast<std::uint32_t>(mesh));
         const auto base = static_cast<std::uint32_t>(dst.positions.size());
@@ -427,7 +430,10 @@ ModelFile parse_gltf(const void* bytes, std::size_t size, const std::string& pat
     }
     for (cgltf_size i = 0; i < data->buffers_count; ++i) {
         // cgltf は uri の %20 だけを直す (JSON のエスケープは直さないので、日本語の名前の .bin が見つからないことがある)
-        if (char* uri = data->buffers[i].uri; uri && std::strncmp(uri, "data:", 5) != 0) uri[cgltf_decode_string(uri)] = '\0';
+        if (char* uri = data->buffers[i].uri; uri && std::strncmp(uri, "data:", 5) != 0) {
+            const std::string name = json::unescape(uri);  // 直すと短くなるだけなので、同じ場所に書き戻せる
+            std::memcpy(uri, name.c_str(), name.size() + 1);
+        }
     }
     r = cgltf_load_buffers(&options, data, path.c_str());
     if (r != cgltf_result_success) {

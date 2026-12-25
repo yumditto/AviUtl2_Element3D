@@ -87,6 +87,49 @@ TEST_CASE("glTF のメッシュ: ノードごと。同じ名前には番号を�
     CHECK(f.parts[0].runs == std::vector<MeshRun>{{0, 0}, {1, 1}, {2, 2}});
 }
 
+TEST_CASE("glTF の名前: JSON のエスケープを直して読み、直す前に保存した割り当ても外れない") {
+    const std::string json = R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1,2,3]}],
+"nodes":[{"mesh":0,"name":"\u8d64\u3044\u8eca"},{"mesh":0,"name":"\u8d64\u3044\u8eca","translation":[2,0,0]},{"mesh":0,"name":"A\\B","translation":[4,0,0]},
+{"mesh":0,"name":"plain","translation":[6,0,0]}],
+"meshes":[{"name":"Data","primitives":[{"attributes":{"POSITION":0},"material":0}]}],"materials":[{"name":"\u5857\u88c5"}],
+"buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],
+"bufferViews":[{"buffer":0,"byteLength":36}],
+"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}]})";
+    const ModelFile f = parse_gltf(json.data(), json.size(), "a.gltf");
+    REQUIRE(f.ok());
+    CHECK(f.meshes == std::vector<std::string>{"赤い車", "赤い車 (2)", "A\\B", "plain"});
+    REQUIRE(f.materials.size() == 1);
+    CHECK(f.materials[0].name == "塗装");
+
+    // 前の保存: 名前がファイルに書いてある形のまま (plain_names なし)
+    const auto saved = [](const char* file, const char* names) {
+        std::string text = R"({"format":7,"materials":[{"id":"m1","name":"\\u5857\\u88c5"},{"id":"m2","name":"金"}],"objects":[{"id":"o1","type":"model",
+"model":{"file":{"path":")" + std::string(file) + R"("},"materials":["m1"],"slots":[{"id":"s1","material":"m2"}],"meshes":[)";
+        return text + names + "]}}]}";
+    };
+    constexpr const char* kOldNames = R"x({"mesh":"\\u8d64\\u3044\\u8eca (2)","slot":"s1"},{"mesh":"A\\\\B","slot":"s1"},{"mesh":"plain","slot":"s1"})x";
+    Scene s;
+    REQUIRE(parse_scene(saved("m/a.gltf", kOldNames), s).ok);
+    CHECK(model_mesh_slots(f, find(s, "o1").model) == std::vector<int>{-1, 0, 0, 0});
+    CHECK(s.materials[0].name == "塗装");
+
+    // 今の形で保存し直しても同じ (「A\B」を 2 回直さない)
+    const std::string text = write_scene(s);
+    CHECK(text.find("\"plain_names\": true") != std::string::npos);
+    Scene back;
+    const auto r = parse_scene(text, back);
+    REQUIRE(r.ok);
+    CHECK(r.warnings.empty());
+    CHECK(find(back, "o1").model.meshes == find(s, "o1").model.meshes);
+    CHECK(model_mesh_slots(f, find(back, "o1").model) == std::vector<int>{-1, 0, 0, 0});
+
+    // OBJ の名前は前からファイルのまま。直さない・印も書かない
+    Scene obj;
+    REQUIRE(parse_scene(saved("m/a.obj", R"({"mesh":"A\\\\B","slot":"s1"})"), obj).ok);
+    CHECK(find(obj, "o1").model.meshes[0].mesh == "A\\\\B");
+    CHECK(write_scene(obj).find("plain_names") == std::string::npos);
+}
+
 TEST_CASE("質感スロット: メッシュに割り当てると、そのメッシュの面だけ質感が替わる") {
     const ModelFile f = parse_obj(robot(), "robot.obj");
     Scene s;

@@ -85,6 +85,32 @@ namespace {
 
 constexpr int kMaxDepth = 256;
 
+void append_utf8(std::string& out, std::uint32_t cp) {
+    if (cp < 0x80) {
+        out += static_cast<char>(cp);
+    } else if (cp < 0x800) {
+        out += static_cast<char>(0xC0 | (cp >> 6));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+        out += static_cast<char>(0xE0 | (cp >> 12));
+        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    } else {
+        out += static_cast<char>(0xF0 | (cp >> 18));
+        out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    }
+}
+
+// s の at から \uXXXX が書いてあればその値、無ければ負
+std::int32_t unicode_escape_at(std::string_view s, std::size_t at) {
+    if (at + 6 > s.size() || s[at] != '\\' || s[at + 1] != 'u') return -1;
+    std::uint32_t v = 0;
+    const auto r = std::from_chars(s.data() + at + 2, s.data() + at + 6, v, 16);
+    return r.ec == std::errc{} && r.ptr == s.data() + at + 6 ? static_cast<std::int32_t>(v) : -1;
+}
+
 class Parser {
 public:
     explicit Parser(std::string_view text) : s_(text) {}
@@ -239,24 +265,6 @@ private:
         }
     }
 
-    static void append_utf8(std::string& out, std::uint32_t cp) {
-        if (cp < 0x80) {
-            out += static_cast<char>(cp);
-        } else if (cp < 0x800) {
-            out += static_cast<char>(0xC0 | (cp >> 6));
-            out += static_cast<char>(0x80 | (cp & 0x3F));
-        } else if (cp < 0x10000) {
-            out += static_cast<char>(0xE0 | (cp >> 12));
-            out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-            out += static_cast<char>(0x80 | (cp & 0x3F));
-        } else {
-            out += static_cast<char>(0xF0 | (cp >> 18));
-            out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
-            out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-            out += static_cast<char>(0x80 | (cp & 0x3F));
-        }
-    }
-
     bool hex4(std::uint32_t& out) {
         if (pos_ + 4 > s_.size()) return fail("\\u の後ろに 16 進 4 桁がありません");
         out = 0;
@@ -369,6 +377,49 @@ private:
 }  // namespace
 
 Value parse(std::string_view text, ParseError* error) { return Parser(text).run(error); }
+
+std::string unescape(std::string_view raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (std::size_t i = 0; i < raw.size();) {
+        if (raw[i] != '\\' || i + 1 == raw.size()) {
+            out += raw[i++];
+            continue;
+        }
+        if (const std::int32_t cp = unicode_escape_at(raw, i); cp >= 0) {
+            i += 6;
+            if (cp >= 0xD800 && cp <= 0xDFFF) {
+                const std::int32_t low = cp <= 0xDBFF ? unicode_escape_at(raw, i) : -1;
+                const bool pair = low >= 0xDC00 && low <= 0xDFFF;
+                if (pair) i += 6;
+                append_utf8(out, pair ? 0x10000u + (static_cast<std::uint32_t>(cp - 0xD800) << 10) + static_cast<std::uint32_t>(low - 0xDC00)
+                                      : 0xFFFDu);
+            } else if (cp != 0) {
+                append_utf8(out, static_cast<std::uint32_t>(cp));
+            }
+            continue;
+        }
+        const char e = raw[i + 1];
+        switch (e) {
+            case '"': case '\\': case '/': out += e; break;
+            case 'b': out += '\b'; break;
+            case 'f': out += '\f'; break;
+            case 'n': out += '\n'; break;
+            case 'r': out += '\r'; break;
+            case 't': out += '\t'; break;
+            default: out += '\\'; out += e; break;
+        }
+        i += 2;
+    }
+    return out;
+}
+
+bool has_unicode_escape(std::string_view text) {
+    for (std::size_t at = text.find("\\u"); at != std::string_view::npos; at = text.find("\\u", at + 1)) {
+        if (unicode_escape_at(text, at) >= 0) return true;
+    }
+    return false;
+}
 
 //---------------------------------------------------------------------
 //	書く
