@@ -23,6 +23,7 @@
 #include "scene3d/pbr_set.hpp"
 #include "scene3d/shape.hpp"
 #include "scene3d/text_look.hpp"
+#include "scene3d/motes.hpp"
 #include "scene3d/volume.hpp"
 
 namespace scene3d::render_test {
@@ -4929,6 +4930,113 @@ TestScene volume_dof(bool lens) {
     return t;
 }
 
+Object& motes(Scene& s, MotesPreset preset, Vec3 position, Vec3 size) {
+    add_motes(s, preset);
+    Object& o = s.objects.back();
+    o.transform.position = position;
+    o.motes.size = size;
+    return o;
+}
+
+// 115. 日差しの中のほこり (M2-56): 108 (fog_sun) と同じ部屋に、薄い霧とほこり。光の筋の中のほこりだけが明るい。環境の背景は無く、
+// ほこりは透明な画像のαになる
+TestScene motes_dust() {
+    TestScene t = fog_sun();
+    t.name = "motes_dust";
+    t.about = "日差しの中のほこり: 窓を通った光に当たる粒だけが明るく、板と球の影に入った粒は暗い。粒は透明な画像のαになる";
+    t.scene.fog.density = 12.0f;
+    Object& dust = motes(t.scene, MotesPreset::Dust, {-160.0f, 0.0f, 100.0f}, {1000.0f, 1000.0f, 1600.0f});
+    dust.motes.count = 6000.0f;
+    dust.motes.mote_size = 5.0f;
+    return t;
+}
+
+// 116. 雪 (M2-56): 流れた後の並び・透ける板の手前と奥・雲の手前と奥・床に近い粒は切れずに消える・縁のなめらかさ (MSAA)・範囲の形 (円柱)
+TestScene motes_snow() {
+    Scene s = make_default_stage(base_settings());
+    s.environment.preset = text3d::EnvPreset::Sky;
+    s.environment.background.show = true;
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 300.0f, 400.0f}, MaterialPreset::Plastic);
+    floor.shape.size = {5000.0f, 4000.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    front_material(s, floor).base_color = {0.1f, 0.14f, 0.2f};
+    Object& ball = shape(s, BasicShapeKind::Sphere, {-420.0f, 130.0f, 100.0f}, MaterialPreset::RedMetal);
+    ball.shape.size = {340.0f, 340.0f, 340.0f};
+    for (const float z : {-350.0f, 350.0f}) {
+        Object& pane = shape(s, BasicShapeKind::Box, {z < 0.0f ? 60.0f : 420.0f, 40.0f, z}, MaterialPreset::Plastic);
+        pane.shape.size = {260.0f, 460.0f, 12.0f};
+        Material& m = front_material(s, pane);
+        m.base_color = {0.9f, 0.45f, 0.1f};
+        m.opacity = 0.6f;
+        m.alpha_mode = AlphaMode::Blend;
+    }
+    volume(s, VolumePreset::Cloud, {-60.0f, -230.0f, 250.0f}, {900.0f, 240.0f, 300.0f});
+    Object& snow = motes(s, MotesPreset::Snow, {0.0f, -60.0f, 100.0f}, {2400.0f, 1100.0f, 2000.0f});
+    snow.motes.shape = text3d::VolumeShape::Cylinder;
+    snow.motes.mote_size = 12.0f;
+    light(s, LightType::Directional, {-600.0f, -900.0f, -350.0f}, {0.0f, 0.0f, 0.0f});
+    set_camera(s, {0.0f, -40.0f, -1300.0f}, {0.0f, 0.0f, 0.0f});
+    TestScene t = make("motes_snow", "雪: 流れた後の並び・透ける板と雲の手前と奥・床に近い粒は切れずに消える・範囲は円柱", frame_of(s, 1.5, nullptr));
+    t.quality.ssaa = 1;
+    return t;
+}
+
+// 117. 浮遊物とほかの描き方 (M2-56): 111 (volume_mix) と同じシーンに光の粒。クリスタル・屈折・映り込み・フェード中の文字・煙・雲の間に挟まる
+TestScene motes_mix() {
+    TestScene t = volume_mix();
+    t.name = "motes_mix";
+    t.about = "浮遊物とほかの描き方: 霧・煙・雲・クリスタルの奥・屈折の写し・半透明・フェード中の文字の間の光の粒 (ブルーム)";
+    Object& dots = motes(t.scene, MotesPreset::Glow, {0.0f, 0.0f, 0.0f}, {1700.0f, 800.0f, 1200.0f});
+    dots.motes.count = 500.0f;
+    t.scene.effects.bloom.intensity = 0.6f;
+    return t;
+}
+
+// 118. 浮遊物とレイトレース・被写界深度 (M2-56): 71 (ray_dof) と同じシーンに光の粒。レンズの位置を変えた何十回で、奥の粒ほどぼける
+TestScene motes_rays() {
+    TestScene t = ray_dof();
+    t.name = "motes_rays";
+    t.about = "浮遊物とレイトレース・被写界深度: 71 (ray_dof) に光の粒。最初に見える面の手前に重なり、ピントから離れた粒ほどぼける";
+    Object& dots = motes(t.scene, MotesPreset::Glow, {0.0f, 0.0f, 100.0f}, {1500.0f, 800.0f, 1800.0f});
+    dots.motes.count = 200.0f;
+    return t;
+}
+
+// 119・120. 玉ぼけ (M2-56): ピントから離れた光の粒が、絞りの形 (六角形) に広がる。標準 (粒を広げて薄くする) と、高品質 (レンズの位置をずらす)。
+// 奥の粒は手前の物に隠れる
+TestScene motes_dof(bool lens) {
+    Scene s = make_default_stage(base_settings());
+    s.environment.intensity = 0.3f;
+    for (int i = 0; i < 3; ++i) {
+        const float t = static_cast<float>(i);
+        Object& box = shape(s, BasicShapeKind::Box, {-420.0f + 420.0f * t, 60.0f - 60.0f * t, -500.0f + 500.0f * t}, MaterialPreset::Chrome);
+        box.shape.size = {130.0f, 260.0f + 100.0f * t, 130.0f};
+        box.transform.rotation = {0.0f, 30.0f, 10.0f};
+    }
+    Object& dots = motes(s, MotesPreset::Glow, {0.0f, 0.0f, 500.0f}, {2600.0f, 1400.0f, 3200.0f});
+    dots.motes.count = 400.0f;
+    dots.motes.glow = 1500.0f;
+    dots.motes.soft = 40.0f;
+    light(s, LightType::Directional, {-500.0f, -800.0f, -600.0f}, {0.0f, 0.0f, 0.0f});
+    set_camera(s, {0.0f, -80.0f, -1500.0f}, {0.0f, 0.0f, 0.0f});
+    CameraProps& cam = render_camera(s);
+    cam.dof = true;
+    cam.f_stop = 1.0f;
+    cam.focus_range = 200.0f;
+    cam.blur_max = 40.0f;
+    cam.blur_near = 40.0f;
+    cam.aperture_shape = ApertureShape::Polygon;
+    cam.blades = 6;
+    cam.blade_rotation = 15.0f;
+    TestScene t = make(lens ? "motes_dof_lens" : "motes_dof", lens ? "玉ぼけの高品質: motes_dof と同じ物を、レンズの位置をずらして描く"
+                                                                   : "玉ぼけ: ピントから離れた光の粒が六角形に広がる。奥の粒は手前の物に隠れる", frame_of(s, 0.0, nullptr));
+    if (lens) {
+        t.quality.dof = DofQuality::High;
+        t.quality.dof_views = 37;
+    }
+    return t;
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -5042,6 +5150,12 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(volume_rays());
     v.push_back(volume_dof(false));
     v.push_back(volume_dof(true));
+    v.push_back(motes_dust());
+    v.push_back(motes_snow());
+    v.push_back(motes_mix());
+    v.push_back(motes_rays());
+    v.push_back(motes_dof(false));
+    v.push_back(motes_dof(true));
     return v;
 }
 

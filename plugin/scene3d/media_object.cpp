@@ -587,6 +587,9 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         if (std::any_of(scene.objects.begin(), scene.objects.end(), [](const Object& o) { return o.type == ObjectType::Volume; })) {
             text3d::win::warm_up_volume_shaders();  // (M2-55)
         }
+        if (std::any_of(scene.objects.begin(), scene.objects.end(), [](const Object& o) { return o.type == ObjectType::Motes; })) {
+            text3d::win::warm_up_motes_shaders();  // (M2-56)
+        }
         // くり抜き・合体 (S6-6) の中の形は、組み合わせた後の残った面
         const SceneIds scene_ids(scene);
         SceneShapes scene_shapes(inst->shapes, scene, ShapeQuality::Final, inst->glyphs, &scene_ids);
@@ -641,6 +644,9 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         if (!report.render.volume_error.empty()) {
             log_once(inst, L"[scene3d] 煙・雲を描けません (煙・雲なしで描きます): " + report.render.volume_error, true);
         }
+        if (!report.render.motes_error.empty()) {
+            log_once(inst, L"[scene3d] 浮遊物を描けません (浮遊物なしで描きます): " + report.render.motes_error, true);
+        }
         if (!report.render.caustic_error.empty()) {
             log_once(inst, L"[scene3d] クリスタルの集光模様を描けません (ふつうの影で描きます): " + report.render.caustic_error, true);
         }
@@ -681,6 +687,7 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
                 line += format(L" 煙・雲=%d個", report.render.volumes);
                 if (report.render.volumes_built > 0) line += format(L" (作り直し %d)", report.render.volumes_built);
             }
+            if (report.render.motes > 0) line += format(L" 浮遊物=%d粒 (%.1fms)", report.render.motes, report.motes_ms);
             if (report.render.caustics > 0) {
                 line += format(L" 集光模様=ライト%d%ls", report.render.caustics, report.render.caustics_drawn > 0 ? L"" : L" (使い回し)");
             }

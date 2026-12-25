@@ -145,6 +145,13 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit 1 }
             Write-Host ("scene.{0} (VOLUME): {1:N0} ms" -f $e[0], $sw.Elapsed.TotalMilliseconds)
           }
+          # 空気中の浮遊物 (M2-56)。使うときだけコンパイルする
+          foreach ($e in @(@("csmotes", "cs_5_0"), @("vsmotes", "vs_5_0"), @("psmotes", "ps_5_0"), @("psmotesalpha", "ps_5_0"))) {
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            & $fxc.FullName /nologo /O3 /D MOTES=1 /E $e[0] /T $e[1] /Fo "$env:RUNNER_TEMP\scene.$($e[0]).cso" "plugin/render/shaders/scene.hlsl"
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            Write-Host ("scene.{0} (MOTES): {1:N0} ms" -f $e[0], $sw.Elapsed.TotalMilliseconds)
+          }
           # クリスタルを通ったライトの光 (M2-37)。使うときだけコンパイルする
           foreach ($e in @(@("csphotons", "cs_5_0"), @("vssplat", "vs_5_0"), @("pssplat", "ps_5_0"))) {
             $defs = @("/D", "CAUSTICS=1")

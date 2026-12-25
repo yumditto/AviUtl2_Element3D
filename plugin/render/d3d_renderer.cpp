@@ -3,6 +3,7 @@
 #include <d3dcompiler.h>
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -271,6 +272,8 @@ constexpr UINT kVolumeSrvs = 7;
 constexpr UINT kVolumeSampler = 13;     // s13・s14 (繰り返し・端で止める)
 constexpr UINT kVolumeUav = 1;          // u1・u2 (値・光。u0 は fog_volume.hlsl)
 static_assert(kFogSrv + 1 == kVolumeSrvFirst);
+// 空気中の浮遊物 (motes.hlsl。M2-56) は、煙・雲と同じ所を使う: b10・u1・t30〜t34 (粒・届いた光・質感・深度・MSAA の深度)。t30・t31 は VS も
+constexpr UINT kMotesCb = kVolumeCb, kMotesUav = kVolumeUav, kMotesSrvFirst = kVolumeSrvFirst, kMotesVsSrvs = 2;
 // 1 度に GPU へ渡す束の数と、落ちた点を入れておける数 (束 1 つの枝ごとに 1 点。入りきらない弱い光は捨てる)
 constexpr UINT kPhotonBatch = 1u << 16, kPhotonGroup = 64u, kSplatRoom = kPhotonBatch * 4u;
 constexpr UINT kCrystalGroups = 2048;    // クリスタルを並べて追う組の数 (64 画素ずつ。M2-38)。GPU が一度に持てる数より多ければよい (余った組はすぐ終わる)
@@ -467,6 +470,29 @@ struct VolumeConstants {
     float exposure;
 };
 static_assert(sizeof(VolumeConstants) == 352);
+
+// motes.hlsl の cbuffer Motes (b10。M2-56)
+struct MotesConstants {
+    float view_proj[16];
+    float eye[3];
+    float exposure;
+    float wide[2];
+    float px[2];
+    float lens_at[2];
+    float jitter[2];
+    float blur;
+    float scale;
+    float depth_a, depth_b;
+    float area;
+    float rim;
+    float max_alpha;
+    std::uint32_t samples;
+    std::uint32_t first, count;
+    std::uint32_t pad[2];
+    DofEdges edges;
+};
+static_assert(sizeof(MotesConstants) == 160 + 4 * kDofEdges);
+static_assert(sizeof(MoteDot) == 32 && sizeof(MoteLook) == 48);
 
 struct SceneConstants {
     float world_view_proj[16];
@@ -693,6 +719,7 @@ public:
                                   : file == "fog.hlsl"        ? &shaders::k_fog
                                   : file == "fog_volume.hlsl" ? &shaders::k_fog_volume
                                   : file == "volume.hlsl"     ? &shaders::k_volume
+                                  : file == "motes.hlsl"      ? &shaders::k_motes
                                                               : nullptr;
         if (!text) return E_FAIL;
         *data = text->data();
@@ -993,6 +1020,29 @@ std::shared_future<std::shared_ptr<const VolumeBlobs>> volume_blobs_future() {
     return g_volume_blobs;
 }
 
+struct MotesBlobs {
+    ComPtr<ID3DBlob> cs, vs, ps, alpha_ps;
+    std::wstring error;
+};
+std::shared_future<std::shared_ptr<const MotesBlobs>> g_motes_blobs;
+
+std::shared_future<std::shared_ptr<const MotesBlobs>> motes_blobs_future() {
+    const std::lock_guard lock(g_blob_mutex);
+    if (!g_motes_blobs.valid()) {
+        g_motes_blobs = std::async(std::launch::async, [] {
+                            static constexpr D3D_SHADER_MACRO defines[] = {{"MOTES", "1"}, {nullptr, nullptr}};
+                            auto b = std::make_shared<MotesBlobs>();
+                            const auto build = [&](const char* entry, const char* target, ComPtr<ID3DBlob>& out) {
+                                return compile(shaders::k_scene, entry, target, out, b->error, defines);
+                            };
+                            build("csmotes", "cs_5_0", b->cs) && build("vsmotes", "vs_5_0", b->vs) && build("psmotes", "ps_5_0", b->ps) &&
+                                build("psmotesalpha", "ps_5_0", b->alpha_ps);
+                            return std::shared_ptr<const MotesBlobs>(std::move(b));
+                        }).share();
+    }
+    return g_motes_blobs;
+}
+
 std::shared_future<std::shared_ptr<const ShaderBlobs>> g_blobs;
 
 std::shared_future<std::shared_ptr<const ShaderBlobs>> shader_blobs_future() {
@@ -1058,6 +1108,7 @@ struct StateSnapshot {
     ComPtr<ID3D11Buffer> vs_volume_cb, ps_volume_cb;        // b10・t30〜t36・s13・s14 (煙・雲。M2-55)
     ComPtr<ID3D11ShaderResourceView> ps_volume[kVolumeSrvs], cs_volume[kVolumeSrvs];
     ComPtr<ID3D11SamplerState> ps_volume_samplers[2], cs_volume_samplers[2];
+    ComPtr<ID3D11ShaderResourceView> vs_motes[kMotesVsSrvs];  // 頂点シェーダの t30・t31 (空気中の浮遊物。M2-56)
     ComPtr<ID3D11RasterizerState> rs;
     UINT viewport_count = 0;
     D3D11_VIEWPORT viewport0{};
@@ -1124,6 +1175,7 @@ struct StateSnapshot {
             ctx->PSGetSamplers(kVolumeSampler + i, 1, &ps_volume_samplers[i]);
             ctx->CSGetSamplers(kVolumeSampler + i, 1, &cs_volume_samplers[i]);
         }
+        for (UINT i = 0; i < kMotesVsSrvs; ++i) ctx->VSGetShaderResources(kMotesSrvFirst + i, 1, &vs_motes[i]);
         ctx->RSGetState(&rs);
         viewport_count = 1;
         ctx->RSGetViewports(&viewport_count, &viewport0);
@@ -1185,6 +1237,7 @@ struct StateSnapshot {
         add(std::equal(std::begin(ps_volume_samplers), std::end(ps_volume_samplers), std::begin(o.ps_volume_samplers)) &&
                 std::equal(std::begin(cs_volume_samplers), std::end(cs_volume_samplers), std::begin(o.cs_volume_samplers)),
             L"Sampler13-14");
+        add(std::equal(std::begin(vs_motes), std::end(vs_motes), std::begin(o.vs_motes)), L"VS_SRV30-31");
         add(rs == o.rs, L"Rasterizer");
         add(viewport_count == o.viewport_count && viewport0.TopLeftX == o.viewport0.TopLeftX &&
                 viewport0.TopLeftY == o.viewport0.TopLeftY && viewport0.Width == o.viewport0.Width &&
@@ -1304,6 +1357,10 @@ public:
             ID3D11SamplerState* volume_samplers[2] = {snap_.ps_volume_samplers[i].Get(), snap_.cs_volume_samplers[i].Get()};
             ctx_->PSSetSamplers(kVolumeSampler + i, 1, &volume_samplers[0]);
             ctx_->CSSetSamplers(kVolumeSampler + i, 1, &volume_samplers[1]);
+        }
+        for (UINT i = 0; i < kMotesVsSrvs; ++i) {
+            ID3D11ShaderResourceView* motes_srv = snap_.vs_motes[i].Get();
+            ctx_->VSSetShaderResources(kMotesSrvFirst + i, 1, &motes_srv);
         }
         ctx_->RSSetState(snap_.rs.Get());
         ctx_->RSSetViewports(viewport_count_, viewports_);
@@ -1609,6 +1666,19 @@ void warm_up_volume_shaders() {
 
 bool volume_shaders_ready() {
     const std::shared_future<std::shared_ptr<const VolumeBlobs>> b = volume_blobs_future();
+    return b.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+}
+
+void warm_up_motes_shaders() {
+    try {
+        motes_blobs_future();
+    } catch (...) {
+        // スレッドを作れなければ使うときに作る
+    }
+}
+
+bool motes_shaders_ready() {
+    const std::shared_future<std::shared_ptr<const MotesBlobs>> b = motes_blobs_future();
     return b.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
 }
 
@@ -3462,7 +3532,7 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         ctx->End(q_begin_.Get());
     }
 
-    caustics_ready_ = caustics_tried_ = fog_ready_ = volumes_ready_ = false;
+    caustics_ready_ = caustics_tried_ = fog_ready_ = volumes_ready_ = motes_ready_ = false;
     // 0. 頂点バッファと、質感ごとの描く範囲 (M1-2。影と色の両方で使う)
     std::vector<MeshBuffer*> buffers(items.size(), nullptr);
     std::vector<ItemPlan> plans(items.size());
@@ -3518,13 +3588,16 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
     const bool fog = draws_fog(params) && ensure_fog(params, report);
     // 煙・雲 (M2-55) も同じ
     const bool volumes = draws_volumes(params) && ensure_volumes(params, report);
+    // 空気中の浮遊物 (M2-56) も同じ
+    const bool motes = draws_motes(params) && ensure_motes(params, report);
+    const bool in_air = fog || volumes || motes;
 
-    // 1. ライトの影のスライス (S4-6)。影を受ける物か霧・煙・雲があり、影を落とすライトがあるときだけ
+    // 1. ライトの影のスライス (S4-6)。影を受ける物か霧・煙・雲・浮遊物があり、影を落とすライトがあるときだけ
     const int slice_count = std::min(static_cast<int>(params.shadow_slices.size()), kMaxShadowSlices);
-    const bool shadows = slice_count > 0 && (fog || volumes || std::any_of(items.begin(), items.end(), [](const DrawItem& it) {
+    const bool shadows = slice_count > 0 && (in_air || std::any_of(items.begin(), items.end(), [](const DrawItem& it) {
         return it.receive_shadows || it.shadow_only;
     }));
-    if (shadows && (!rays || fog || volumes)) {  // レイトレーシングは影も光線で調べる (霧・煙・雲の中の影は同じ絵を使う)
+    if (shadows && (!rays || in_air)) {  // レイトレーシングは影も光線で調べる (霧・煙・雲・浮遊物に落ちる影は同じ絵を使う)
         const int res = std::clamp(params.shadow_resolution, 256, 4096);
         if (!ensure_shadow_maps(res, slice_count, report)) return false;
         draw_shadow_maps(ctx, items, buffers, plans, params, report);
@@ -3550,6 +3623,7 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
     }
     if (fog) build_fog(ctx, params, shadows, report);
     if (volumes) build_volumes(ctx, params, shadows, report);
+    if (motes) build_motes(ctx, params, shadows, report);
 
     // 2. メッシュを描いて HDR の絵 (resolved_) を作る。被写界深度の高品質なら、レンズの位置をずらした何十枚もの平均。
     // レイトレーシングも、光線の向きを変えた何十枚もの平均
@@ -4204,19 +4278,20 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
         reflecting_ = false;
         ctx->RSSetState(rs_default);
     };
-    // 煙・雲 (M2-55)。透ける物の間に、奥から順に重ねる。すき間の陰りは、煙・雲を暗くしないように、最初の 1 つの前に済ませる
-    // (それより手前の透ける物には掛からない)。レイトレーシングは、光を集めた後に重ねる (draw_view)
+    // 煙・雲 (M2-55) と浮遊物 (M2-56)。透ける物の間に、奥から順に重ねる。すき間の陰りは、煙・雲・浮遊物を暗くしないように、
+    // 最初の 1 つの前に済ませる (それより手前の透ける物には掛からない)。レイトレーシングは、光を集めた後に重ねる (draw_view)
     ao_done_ = false;
-    const std::vector<std::size_t> airs = volumes_ready_ && !ray_ ? volume_order(params) : std::vector<std::size_t>{};
-    std::size_t next_air = 0;
+    std::size_t next_air = ray_ ? params.airs.size() : 0;
     const auto draw_airs = [&](std::size_t item_index) {
-        const std::size_t first = next_air;
-        for (; next_air < airs.size() && params.volumes[airs[next_air]].before <= item_index; ++next_air) {
+        bool any = false;
+        for (; next_air < params.airs.size() && params.airs[next_air].before <= item_index; ++next_air) {
+            const AirPass& air = params.airs[next_air];
+            if (!draws_air(air)) continue;
             if (!ao_done_) run_ao(ctx, params, msaa_ > 1 ? color_ms_rtv_.Get() : resolved_rtv_.Get(), report);
-            ao_done_ = true;
-            draw_volume(ctx, params, airs[next_air], false);
+            ao_done_ = any = true;
+            draw_air(ctx, params, air);
         }
-        if (next_air == first) return;
+        if (!any) return;
         copies.drawn({{-1.0f, -1.0f}, {1.0f, 1.0f}});
         back_to_scene();
     };
@@ -4274,6 +4349,10 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
 void Renderer::draw_view(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items, const FrameParams& params,
                          const std::vector<MeshBuffer*>& buffers, const std::vector<ItemPlan>& plans, bool shadows, bool refraction,
                          const DofParams& dof, const DofLensView* view, RenderReport& report) {
+    motes_late_ = dof_enabled(dof);
+    const auto late_motes = [&] {  // 浮遊物は粒ごとにぼかすので、絵をぼかした後に重ねる
+        if (motes_ready_ && motes_late_) draw_motes(ctx, params, 0, static_cast<std::uint32_t>(params.motes.size()), view, dof.max_alpha);
+    };
     if (ray_) {
         if (ray_->timed) ctx->End(ray_times_[0].Get());
         for (ray_->band = 0; ray_->band < ray_->bands; ++ray_->band) {
@@ -4295,8 +4374,11 @@ void Renderer::draw_view(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& 
             if (params.fog.backdrop) draw_fog_backdrop(ctx);
             unbind_fog(ctx);
         }
-        if (volumes_ready_) {  // 最初に見える面の手前の煙・雲 (M2-55)
-            for (const std::size_t i : volume_order(params)) draw_volume(ctx, params, i, false);
+        // 最初に見える面の手前の煙・雲 (M2-55) と浮遊物 (M2-56)
+        for (const AirPass& air : params.airs) {
+            if (draws_air(air)) draw_air(ctx, params, air);
+        }
+        if (volumes_ready_ || motes_ready_) {
             ID3D11RenderTargetView* rtv = resolved_rtv_.Get();
             ctx->OMSetRenderTargets(1, &rtv, nullptr);
         }
@@ -4307,6 +4389,7 @@ void Renderer::draw_view(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& 
             for (std::size_t i = 0; i < params.volumes.size(); ++i) draw_volume(ctx, params, i, true);
         }
         run_dof(ctx, params, dof, view, report);  // すき間の陰り (run_ao) は、光線が本当に調べているので掛けない
+        late_motes();
         return;
     }
     draw_items(ctx, items, params, buffers, plans, shadows, refraction, report);
@@ -4318,6 +4401,7 @@ void Renderer::draw_view(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& 
         for (std::size_t i = 0; i < params.volumes.size(); ++i) draw_volume(ctx, params, i, true);
     }
     run_dof(ctx, params, dof, view, report);  // 被写界深度 (陰りの後)
+    late_motes();
 }
 
 // ---- 被写界深度の高品質 (M2-25d) ----
@@ -5670,15 +5754,11 @@ void Renderer::build_volumes(ID3D11DeviceContext* ctx, const FrameParams& params
     report.volumes = static_cast<int>(params.volumes.size());
 }
 
-std::vector<std::size_t> Renderer::volume_order(const FrameParams& params) const {
-    std::vector<std::size_t> order(params.volumes.size());
-    std::iota(order.begin(), order.end(), std::size_t{0});
-    const auto depth = [&](std::size_t i) { return (params.view_proj * (params.volumes[i].world * Vec4{0.0f, 0.0f, 0.0f, 1.0f})).w; };
-    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-        const std::size_t x = params.volumes[a].before, y = params.volumes[b].before;
-        return x != y ? x < y : depth(a) > depth(b);
-    });
-    return order;
+bool Renderer::draws_air(const AirPass& air) const { return air.volume >= 0 ? volumes_ready_ : motes_ready_ && !motes_late_; }
+
+void Renderer::draw_air(ID3D11DeviceContext* ctx, const FrameParams& params, const AirPass& air) {
+    if (air.volume >= 0) draw_volume(ctx, params, static_cast<std::size_t>(air.volume), false);
+    else draw_motes(ctx, params, air.first, air.count, nullptr, 1.0f);
 }
 
 void Renderer::draw_volume(ID3D11DeviceContext* ctx, const FrameParams& params, std::size_t index, bool depth) {
@@ -5724,6 +5804,210 @@ void Renderer::draw_volume(ID3D11DeviceContext* ctx, const FrameParams& params, 
     ctx->OMSetDepthStencilState(ds_off_.Get(), 0);
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     if (depth) ctx->OMSetRenderTargets(0, nullptr, nullptr);
+}
+
+// ---- 空気中の浮遊物 (M2-56。docs/m2-volume.md) ----
+
+bool Renderer::draws_motes(const FrameParams& params) { return !params.motes.empty() && !params.mote_looks.empty() && params.view_mode == 0; }
+
+bool Renderer::ensure_motes(const FrameParams& params, RenderReport& report) {
+    HRESULT hr = S_OK;
+    if (!motes_cs_) {
+        if (device_->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) {
+            report.motes_error = L"Direct3D 11 に対応した GPU が要ります";
+            return false;
+        }
+        if (!params.wait_crystal && !motes_shaders_ready()) {
+            report.motes_pending = true;
+            return false;
+        }
+        const std::shared_ptr<const MotesBlobs> b = motes_blobs_future().get();
+        if (!b->error.empty()) {
+            report.motes_error = b->error;
+            return false;
+        }
+        D3D11_BUFFER_DESC cb{};
+        cb.Usage = D3D11_USAGE_DYNAMIC;
+        cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        cb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        cb.ByteWidth = sizeof(MotesConstants);
+        hr = device_->CreateBuffer(&cb, nullptr, motes_cb_.ReleaseAndGetAddressOf());
+        if (SUCCEEDED(hr)) hr = device_->CreateVertexShader(b->vs->GetBufferPointer(), b->vs->GetBufferSize(), nullptr, motes_vs_.ReleaseAndGetAddressOf());
+        if (SUCCEEDED(hr)) hr = device_->CreatePixelShader(b->ps->GetBufferPointer(), b->ps->GetBufferSize(), nullptr, motes_ps_.ReleaseAndGetAddressOf());
+        if (SUCCEEDED(hr)) hr = device_->CreatePixelShader(b->alpha_ps->GetBufferPointer(), b->alpha_ps->GetBufferSize(), nullptr, motes_alpha_ps_.ReleaseAndGetAddressOf());
+        // 色だけ・不透明度だけ・不透明度だけ (大きいほうを残す)
+        D3D11_BLEND_DESC bd{};
+        D3D11_RENDER_TARGET_BLEND_DESC& rt = bd.RenderTarget[0];
+        rt.BlendEnable = TRUE;
+        rt.SrcBlend = rt.SrcBlendAlpha = D3D11_BLEND_ONE;
+        rt.DestBlend = rt.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+        rt.BlendOp = rt.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        rt.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
+        if (SUCCEEDED(hr)) hr = device_->CreateBlendState(&bd, blend_motes_[0].ReleaseAndGetAddressOf());
+        rt.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALPHA;
+        if (SUCCEEDED(hr)) hr = device_->CreateBlendState(&bd, blend_motes_[1].ReleaseAndGetAddressOf());
+        rt.BlendOpAlpha = D3D11_BLEND_OP_MAX;
+        if (SUCCEEDED(hr)) hr = device_->CreateBlendState(&bd, blend_motes_[2].ReleaseAndGetAddressOf());
+        if (SUCCEEDED(hr)) hr = device_->CreateComputeShader(b->cs->GetBufferPointer(), b->cs->GetBufferSize(), nullptr, &motes_cs_);
+    }
+    // 粒の数は毎フレーム少し変わるので、余裕を持たせて作り直しを減らす
+    const auto room = [](std::size_t want) { return std::bit_ceil(std::max<std::size_t>(want, 1024)); };
+    const auto upload_buffer = [&](std::size_t count, UINT stride, ComPtr<ID3D11Buffer>& buffer, ComPtr<ID3D11ShaderResourceView>& srv) {
+        buffer.Reset();
+        srv.Reset();
+        D3D11_BUFFER_DESC bd{};
+        bd.ByteWidth = static_cast<UINT>(count) * stride;
+        bd.Usage = D3D11_USAGE_DYNAMIC;
+        bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        bd.StructureByteStride = stride;
+        if (SUCCEEDED(hr)) hr = device_->CreateBuffer(&bd, nullptr, &buffer);
+        if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(buffer.Get(), nullptr, &srv);
+        report.resources_recreated = true;
+    };
+    if (SUCCEEDED(hr) && motes_room_ < params.motes.size()) {
+        const std::size_t count = room(params.motes.size());
+        upload_buffer(count, sizeof(MoteDot), motes_dots_, motes_dots_srv_);
+        motes_lit_srv_.Reset();
+        motes_lit_uav_.Reset();
+        D3D11_BUFFER_DESC bd{};
+        bd.ByteWidth = static_cast<UINT>(count) * 8;
+        bd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        ComPtr<ID3D11Buffer> lit;
+        if (SUCCEEDED(hr)) hr = device_->CreateBuffer(&bd, nullptr, &lit);
+        D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
+        sv.Format = kColorFormat;
+        sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+        sv.Buffer.NumElements = static_cast<UINT>(count);
+        if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(lit.Get(), &sv, &motes_lit_srv_);
+        D3D11_UNORDERED_ACCESS_VIEW_DESC uv{};
+        uv.Format = kColorFormat;
+        uv.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+        uv.Buffer.NumElements = static_cast<UINT>(count);
+        if (SUCCEEDED(hr)) hr = device_->CreateUnorderedAccessView(lit.Get(), &uv, &motes_lit_uav_);
+        motes_room_ = SUCCEEDED(hr) ? count : 0;
+    }
+    if (SUCCEEDED(hr) && motes_looks_room_ < params.mote_looks.size()) {
+        const std::size_t count = std::bit_ceil(std::max<std::size_t>(params.mote_looks.size(), 8));
+        upload_buffer(count, sizeof(MoteLook), motes_looks_, motes_looks_srv_);
+        motes_looks_room_ = SUCCEEDED(hr) ? count : 0;
+    }
+    if (FAILED(hr)) {
+        report.motes_error = hr_text(L"浮遊物の準備に失敗", hr);
+        release_motes();
+        return false;
+    }
+    return true;
+}
+
+void Renderer::release_motes() {
+    motes_dots_.Reset();
+    motes_dots_srv_.Reset();
+    motes_lit_srv_.Reset();
+    motes_lit_uav_.Reset();
+    motes_room_ = 0;
+    motes_ready_ = false;
+}
+
+void Renderer::build_motes(ID3D11DeviceContext* ctx, const FrameParams& params, bool shadows, RenderReport& report) {
+    if (!bind_air_lights(ctx, params, shadows)) return;
+    MotesConstants c{};
+    c.eye[0] = params.eye.x;
+    c.eye[1] = params.eye.y;
+    c.eye[2] = params.eye.z;
+    c.exposure = params.exposure;
+    c.count = static_cast<std::uint32_t>(params.motes.size());
+    const auto fill = [&](ID3D11Buffer* buffer, const void* data, std::size_t bytes) {
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(ctx->Map(buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
+        std::memcpy(mapped.pData, data, bytes);
+        ctx->Unmap(buffer, 0);
+        return true;
+    };
+    if (fill(motes_cb_.Get(), &c, sizeof(c)) && fill(motes_dots_.Get(), params.motes.data(), params.motes.size() * sizeof(MoteDot)) &&
+        fill(motes_looks_.Get(), params.mote_looks.data(), params.mote_looks.size() * sizeof(MoteLook))) {
+        bind_fog(ctx, true);
+        ID3D11Buffer* cb = motes_cb_.Get();
+        ctx->CSSetConstantBuffers(kMotesCb, 1, &cb);
+        ID3D11ShaderResourceView* srvs[3] = {motes_dots_srv_.Get(), nullptr, motes_looks_srv_.Get()};
+        ctx->CSSetShaderResources(kMotesSrvFirst, 3, srvs);
+        ID3D11UnorderedAccessView* uav = motes_lit_uav_.Get();
+        ctx->CSSetUnorderedAccessViews(kMotesUav, 1, &uav, nullptr);
+        ctx->CSSetShader(motes_cs_.Get(), nullptr, 0);
+        ctx->Dispatch((c.count + 63) / 64, 1, 1);
+        uav = nullptr;
+        ctx->CSSetUnorderedAccessViews(kMotesUav, 1, &uav, nullptr);
+        srvs[0] = srvs[2] = nullptr;
+        ctx->CSSetShaderResources(kMotesSrvFirst, 3, srvs);
+        unbind_fog(ctx, true);
+        motes_ready_ = true;
+        report.motes = static_cast<int>(c.count);
+    }
+    unbind_air_lights(ctx);
+}
+
+void Renderer::draw_motes(ID3D11DeviceContext* ctx, const FrameParams& params, std::uint32_t first, std::uint32_t count, const DofLensView* view,
+                          float max_alpha) {
+    const auto& m = params.view_proj.m;
+    const Vec3 across{m[0][0], m[0][1], m[0][2]}, down{m[1][0], m[1][1], m[1][2]}, z{m[2][0], m[2][1], m[2][2]}, w{m[3][0], m[3][1], m[3][2]};
+    MotesConstants c{};
+    copy_matrix(c.view_proj, params.view_proj);
+    c.wide[0] = length(across);
+    c.wide[1] = length(down);
+    c.px[0] = 2.0f * static_cast<float>(ssaa_) / static_cast<float>(width_);
+    c.px[1] = 2.0f * static_cast<float>(ssaa_) / static_cast<float>(height_);
+    if (lens_) {
+        c.lens_at[0] = lens_->at.x;
+        c.lens_at[1] = lens_->at.y;
+        c.jitter[0] = lens_->jitter.x;
+        c.jitter[1] = lens_->jitter.y;
+    }
+    c.blur = view ? view->size : 1.0f;
+    c.scale = static_cast<float>(ssaa_);
+    // 深度 → 奥行き (put_volume と同じ)
+    c.depth_a = dot(z, w) / std::max(dot(w, w), 1e-20f);
+    c.depth_b = m[2][3] - c.depth_a * m[3][3];
+    // ぼけの形。高品質の 1 回分は、レンズの区切りの形 (縁の明るさは、足すときの重みに入っている)
+    c.edges = view ? dof_edges(*view) : dof_edges(params.dof.shape);
+    c.area = dof_edges_radius(c.edges);
+    c.rim = view ? 0.0f : std::clamp(params.dof.shape.rim, -1.0f, 1.0f);
+    c.samples = static_cast<std::uint32_t>(msaa_);
+    c.first = first;
+    c.count = count;
+    c.max_alpha = max_alpha;
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(ctx->Map(motes_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return;
+    std::memcpy(mapped.pData, &c, sizeof(c));
+    ctx->Unmap(motes_cb_.Get(), 0);
+
+    begin_glow_passes(ctx);
+    ctx->RSSetState(rs_nocull_.Get());
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    const D3D11_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(width_), static_cast<float>(height_), 0.0f, 1.0f};
+    ctx->RSSetViewports(1, &vp);
+    // 深度はシェーダが読んで、物に近い所をなめらかに消す。ぼかした後の絵は MSAA でない
+    ID3D11RenderTargetView* rtv = msaa_ > 1 && !motes_late_ ? color_ms_rtv_.Get() : resolved_rtv_.Get();
+    ctx->OMSetRenderTargets(1, &rtv, nullptr);
+    ID3D11Buffer* cb = motes_cb_.Get();
+    ctx->VSSetConstantBuffers(kMotesCb, 1, &cb);
+    ctx->PSSetConstantBuffers(kMotesCb, 1, &cb);
+    ID3D11ShaderResourceView* from[kMotesVsSrvs] = {motes_dots_srv_.Get(), motes_lit_srv_.Get()};
+    ctx->VSSetShaderResources(kMotesSrvFirst, kMotesVsSrvs, from);
+    ID3D11ShaderResourceView* depth[2] = {msaa_ > 1 ? nullptr : depth_srv_.Get(), msaa_ > 1 ? depth_srv_.Get() : nullptr};
+    ctx->PSSetShaderResources(kMotesSrvFirst + 3, 2, depth);
+    ctx->VSSetShader(motes_vs_.Get(), nullptr, 0);
+    // 色と不透明度は互いに影響しないので、全部の粒を 2 回描いても、1 粒ずつ重ねたのと同じになる
+    ctx->OMSetBlendState(blend_motes_[0].Get(), nullptr, 0xffffffff);
+    ctx->PSSetShader(motes_ps_.Get(), nullptr, 0);
+    ctx->Draw(count * 6, 0);
+    ctx->OMSetBlendState(blend_motes_[max_alpha > 1.0f ? 2 : 1].Get(), nullptr, 0xffffffff);
+    ctx->PSSetShader(motes_alpha_ps_.Get(), nullptr, 0);
+    ctx->Draw(count * 6, 0);
+    from[0] = from[1] = depth[0] = depth[1] = nullptr;
+    ctx->VSSetShaderResources(kMotesSrvFirst, kMotesVsSrvs, from);
+    ctx->PSSetShaderResources(kMotesSrvFirst + 3, 2, depth);
+    ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
 }
 
 // ---- クリスタルを通ったライトの光 (M2-37。集光模様と色の付いた影。docs/m2-crystal.md) ----
@@ -6132,6 +6416,11 @@ bool Renderer::render(ID3D11Texture2D* target, const std::vector<DrawItem>& item
         volume_idle_ = 0;
     } else if (!volume_cells_.empty() && ++volume_idle_ > kRayKeepRenders) {
         release_volumes();
+    }
+    if (draws_motes(params)) {
+        motes_idle_ = 0;
+    } else if (motes_room_ > 0 && ++motes_idle_ > kRayKeepRenders) {
+        release_motes();
     }
     if (ray_traced(params) && !ensure_ray_shaders(report.ray_error)) {  // 使えなければ今までの描き方で描く
         FrameParams plain = params;

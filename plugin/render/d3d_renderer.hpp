@@ -30,6 +30,7 @@
 #include "text3d/copies.hpp"
 #include "text3d/environment.hpp"
 #include "text3d/fog.hpp"
+#include "text3d/motes.hpp"
 #include "text3d/volume.hpp"
 #include "text3d/mesh.hpp"
 #include "text3d/pbr.hpp"
@@ -122,6 +123,9 @@ bool fog_shaders_ready();
 // 煙・雲 (M2-55) のシェーダも同じ
 void warm_up_volume_shaders();
 bool volume_shaders_ready();
+// 空気中の浮遊物 (M2-56) も同じ
+void warm_up_motes_shaders();
+bool motes_shaders_ready();
 
 // 半透明の文字 1 つ分の頂点の範囲。描くときに奥から順に並べ、文字ごとに「深度だけ → 色」の 2 回描く
 struct TranslucentRange {
@@ -257,7 +261,16 @@ struct SceneVolume {
     float shadow = 1.0f;           // 自分の影の濃さ
     Vec3 ambient;                  // 周りから来る光 (リニア。color を掛ける)
     Vec3 glow;                     // 光る色 (リニア)
-    std::size_t before = 0;        // render() の items のこの番号の物の前に描く (物の数以上なら最後)。不透明な物はそれより前に並んでいること
+};
+
+// 空気中の浮遊物の質感 (M2-56。core/include/text3d/motes.hpp・docs/m2-volume.md)。motes.hlsl の MoteLook と同じ並び
+struct MoteLook {
+    Vec3 color{1.0f, 1.0f, 1.0f};  // 散らす光に掛ける色 (リニア)
+    float light = 1.0f;            // ライトの光を散らす強さ
+    Vec3 ambient;                  // 周りから来る光 (リニア。color を掛ける)
+    float anisotropy = 0.0f;       // 散らす向きの偏り (FogParams と同じ)
+    Vec3 glow;                     // 光る色 (リニア)
+    float soft = 0.0f;             // 粒のぼかし (0〜1)
 };
 
 // 配光の表 (core の scene3d::LightProfile)。全部同じ大きさにする。id が同じなら送り直さない。texels は描き終わるまで持つこと
@@ -362,6 +375,12 @@ struct FrameParams {
     // シェーダを待つかは wait_crystal と同じ (RenderReport::volume_pending)
     std::vector<SceneVolume> volumes;
     FogQuality volume_quality = FogQuality::Standard;
+    // 空気中の浮遊物 (M2-56)。質感のときだけ。全部の浮遊物の粒を 1 つにまとめて、奥から並べたもの (sort_motes)。
+    // シェーダを待つかは wait_crystal と同じ (RenderReport::motes_pending)
+    std::vector<MoteDot> motes;
+    std::vector<MoteLook> mote_looks;  // [MoteDot::look]
+    // 煙・雲と粒を描く順 (air_passes)。before は render() の items の番号 (物の数以上なら最後)。不透明な物はそれより前に並んでいること
+    std::vector<AirPass> airs;
     // 側面の溝 (core/include/text3d/side_groove.hpp)。[縁の番号 (0 = 文字, 1〜4 = 縁取り。5 本目からは 4 と同じ)]。
     // count 0 ならなし。底まで切った溝 (cut) の底は groove_inlays の質感。side_z は TextMesh::side_z (縁ごとの側面の奥行きの範囲)
     std::array<SideGrooveParams, kEffectBorderLayers + 1> side_grooves{};
@@ -429,6 +448,10 @@ struct RenderReport {
     int volumes_built = 0;            // そのうち、濃さの格子を作り直した数 (形・ムラが同じなら前のまま)
     bool volume_pending = false;      // シェーダを作っている途中
     std::wstring volume_error;        // 使えずに、煙・雲なしで描いた理由
+    // 空気中の浮遊物 (M2-56)
+    int motes = 0;                    // 描いた粒の数
+    bool motes_pending = false;       // シェーダを作っている途中
+    std::wstring motes_error;         // 使えずに、浮遊物なしで描いた理由
     // 質感の画像 (M1-5)
     int textures = 0;                 // 使った画像の数 (スロットの数)
     TextureStats texture_stats;       // 今回読んだ・送った数と時間
@@ -722,7 +745,18 @@ private:
     bool put_volume(ID3D11DeviceContext* ctx, const FrameParams& params, std::size_t index);  // cbuffer Volume を書く
     // 今の絵に重ねる。depth: 色の代わりに、煙・雲が見え始める所の奥行きを深度に書く
     void draw_volume(ID3D11DeviceContext* ctx, const FrameParams& params, std::size_t index, bool depth);
-    std::vector<std::size_t> volume_order(const FrameParams& params) const;  // 描く順 (before の順、同じなら奥から)
+    // 煙・雲と浮遊物を、params.airs の順に描く
+    bool draws_air(const AirPass& air) const;
+    void draw_air(ID3D11DeviceContext* ctx, const FrameParams& params, const AirPass& air);
+    // 空気中の浮遊物 (M2-56)
+    static bool draws_motes(const FrameParams& params);
+    bool ensure_motes(const FrameParams& params, RenderReport& report);
+    void release_motes();
+    // 粒ごとに届く光を求める (1 フレームに 1 回)。影のスライスと霧の格子ができてから呼ぶ
+    void build_motes(ID3D11DeviceContext* ctx, const FrameParams& params, bool shadows, RenderReport& report);
+    // 粒の first から count 個を、今の絵に重ねる。view: 被写界深度の高品質で描いている 1 回 (無ければ null)、max_alpha: DofParams::max_alpha
+    void draw_motes(ID3D11DeviceContext* ctx, const FrameParams& params, std::uint32_t first, std::uint32_t count, const DofLensView* view,
+                    float max_alpha);
     void wait_for_gpu(ID3D11DeviceContext* ctx, ID3D11Query* query) const;
     // 粒が消えた画素を早く終える (M2-36。ray_stop.hlsl の cbuffer RayStop)
     struct RayStopConstants {
@@ -961,8 +995,20 @@ private:
     Microsoft::WRL::ComPtr<ID3D11SamplerState> linear_wrap_;
     std::vector<VolumeCells> volume_cells_;  // [FrameParams::volumes の番号]
     bool volumes_ready_ = false;             // 今のフレームの格子がある
-    bool ao_done_ = false;                   // すき間の陰りを、煙・雲の前に掛け終えた
+    bool ao_done_ = false;                   // すき間の陰りを、煙・雲・浮遊物の前に掛け終えた
     int volume_idle_ = 0;
+    // 空気中の浮遊物 (M2-56)。放し方は霧と同じ
+    Microsoft::WRL::ComPtr<ID3D11ComputeShader> motes_cs_;
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> motes_vs_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> motes_ps_, motes_alpha_ps_;  // 色・不透明度
+    Microsoft::WRL::ComPtr<ID3D11Buffer> motes_cb_, motes_dots_, motes_looks_;
+    Microsoft::WRL::ComPtr<ID3D11BlendState> blend_motes_[3];  // 色・不透明度・何十枚も平均する絵の不透明度 (1 を超えることがある)
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> motes_dots_srv_, motes_looks_srv_, motes_lit_srv_;
+    Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> motes_lit_uav_;
+    std::size_t motes_room_ = 0, motes_looks_room_ = 0;  // 入る数
+    bool motes_ready_ = false;                           // 今のフレームの光がある
+    bool motes_late_ = false;                            // 被写界深度でぼかした後に描く (粒ごとにぼかすため)
+    int motes_idle_ = 0;
     // 影のスライス (R32 の配列。スライスごとに DSV)
     std::uint64_t mesh_serial_ = 0;  // MeshBuffer::serial の最後の番号
     int shadow_res_ = 0;

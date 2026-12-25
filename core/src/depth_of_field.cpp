@@ -373,6 +373,40 @@ std::vector<DofLensSlab> dof_lens_slabs(float focus_z, const DofParams& p) {
     return out;
 }
 
+DofEdges dof_edges(const DofShape& shape) {
+    const float aspect = std::clamp(shape.aspect, 0.1f, 10.0f);
+    const float sx = std::min(aspect, 1.0f), sy = std::min(1.0f / aspect, 1.0f);
+    DofEdges out{};
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        const float a = kTau * static_cast<float>(i) / static_cast<float>(kDofEdges), x = std::cos(a) / sx, y = std::sin(a) / sy;
+        out[i] = dof_shape_edge(shape, std::atan2(y, x)) / std::hypot(x, y);
+    }
+    return out;
+}
+
+DofEdges dof_edges(const DofLensView& view) {
+    // 一番外の輪の点が輪郭に並んでいる。向きごとに、輪郭の辺と交わる所を探す
+    constexpr std::size_t kFirst = 2 * kDofMaxRings * (kDofMaxRings - 1), kCount = 4 * kDofMaxRings;
+    DofEdges out{};
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        const float angle = kTau * static_cast<float>(i) / static_cast<float>(kDofEdges), x = std::cos(angle), y = std::sin(angle);
+        for (std::size_t j = 0; j < kCount; ++j) {
+            const DofPoint &a = view.points[kFirst + j], &b = view.points[kFirst + (j + 1) % kCount];
+            const float dx = b.x - a.x, dy = b.y - a.y, cross = x * dy - y * dx;
+            if (std::abs(cross) < 1e-9f) continue;
+            const float along = (a.x * y - a.y * x) / cross, reach = (a.x * dy - a.y * dx) / cross;
+            if (along >= -1e-4f && along <= 1.0001f) out[i] = std::max(out[i], reach);
+        }
+    }
+    return out;
+}
+
+float dof_edges_radius(const DofEdges& edges) {
+    float sum = 0.0f;
+    for (const float e : edges) sum += e * e;
+    return std::sqrt(sum / static_cast<float>(edges.size()));
+}
+
 int dof_ray_lens_count(int passes) {
     int best = 7;
     for (int m = 1;; ++m) {

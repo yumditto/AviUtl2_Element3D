@@ -442,6 +442,15 @@ int run() {
                 }
                 if (pass_no == 0) r.note += format("煙・雲 %d 個 ", report.render.volumes);
             }
+            // 空気中の浮遊物 (M2-56)
+            if (std::any_of(t.scene.objects.begin(), t.scene.objects.end(), [](const scene3d::Object& o) { return o.type == scene3d::ObjectType::Motes; })) {
+                if (!report.render.motes_error.empty() || report.render.motes == 0) {
+                    r.note += "浮遊物を描けません: " + narrow(report.render.motes_error) + " ";
+                    ok = false;
+                    break;
+                }
+                if (pass_no == 0) r.note += format("浮遊物 %d 粒 ", report.render.motes);
+            }
             std::string error;
             if (t.view_grid && !scene3d::render_test::overlay_view_grid(device.Get(), context.Get(), target.Get(), renderer,
                                                                         t.scene, error)) {

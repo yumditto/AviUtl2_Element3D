@@ -120,6 +120,28 @@ PropertyRef object_property(Object& o, std::string_view name) {
         if (name == "volume.ambient") return scalar_ref(c.ambient);
         if (name == "volume.shadow") return scalar_ref(c.shadow);
         if (name == "volume.glow") return scalar_ref(c.glow);
+    }
+    if (o.type == ObjectType::Motes) {  // 空気中の浮遊物 (M2-56)
+        MotesProps& c = o.motes;
+        if (name == "motes.size") return vec3_ref(c.size);
+        if (name == "motes.edge") return scalar_ref(c.edge);
+        if (name == "motes.count") return scalar_ref(c.count);
+        if (name == "motes.mote_size") return scalar_ref(c.mote_size);
+        if (name == "motes.size_random") return scalar_ref(c.size_random);
+        if (name == "motes.color") return vec3_ref(c.color);
+        if (name == "motes.opacity") return scalar_ref(c.opacity);
+        if (name == "motes.soft") return scalar_ref(c.soft);
+        if (name == "motes.flow") return vec3_ref(c.flow);
+        if (name == "motes.flow_random") return scalar_ref(c.flow_random);
+        if (name == "motes.sway") return scalar_ref(c.sway);
+        if (name == "motes.sway_speed") return scalar_ref(c.sway_speed);
+        if (name == "motes.twinkle") return scalar_ref(c.twinkle);
+        if (name == "motes.twinkle_speed") return scalar_ref(c.twinkle_speed);
+        if (name == "motes.light") return scalar_ref(c.light);
+        if (name == "motes.anisotropy") return scalar_ref(c.anisotropy);
+        if (name == "motes.ambient") return scalar_ref(c.ambient);
+        if (name == "motes.glow_color") return vec3_ref(c.glow_color);
+        if (name == "motes.glow") return scalar_ref(c.glow);
         return {};
     }
     if (o.type == ObjectType::Light) {
@@ -509,6 +531,11 @@ std::vector<std::string> list_properties(const Scene& scene) {
                        "volume.puff", "volume.noise_speed", "volume.noise_change", "volume.light", "volume.anisotropy",
                        "volume.ambient", "volume.shadow", "volume.glow_color", "volume.glow"});
         }
+        if (o.type == ObjectType::Motes) {
+            add(o.id, {"motes.size", "motes.edge", "motes.count", "motes.mote_size", "motes.size_random", "motes.color", "motes.opacity",
+                       "motes.soft", "motes.flow", "motes.flow_random", "motes.sway", "motes.sway_speed", "motes.twinkle",
+                       "motes.twinkle_speed", "motes.light", "motes.anisotropy", "motes.ambient", "motes.glow_color", "motes.glow"});
+        }
         if (o.type == ObjectType::Light) {
             add(o.id, {"light.color", "light.intensity", "light.cone", "light.feather", "light.width", "light.height",
                        "light.radius", "light.falloff_distance", "light.shadow_darkness", "light.shadow_diffusion",
@@ -777,36 +804,45 @@ bool integrate_track(const Track& track, double time, std::vector<double>& out) 
 //---------------------------------------------------------------------
 namespace {
 
-// 霧・煙の模様が、流れる速さ・変わる速さで time までに進んだ量。速さにキーがあれば、速さを足していく
-// (今の速さ × 時間にすると、速さを変えたときに模様が飛ぶ)。コントロールの値はその瞬間しか分からないので、今の速さ × 時間
-void move_pattern(const Scene& base, double time, const std::string& prefix, Vec3 speed, float change, Vec3& moved_out, float& turned_out) {
-    const auto moved = [&](const std::string& target, std::initializer_list<float> now, std::initializer_list<float*> to) {
-        std::vector<double> sum;
-        const auto bound = [&](const Control& c) {
-            return std::any_of(c.bindings.begin(), c.bindings.end(), [&](const ControlBinding& b) { return b.target == target; });
-        };
-        if (std::none_of(base.controls.begin(), base.controls.end(), bound)) {
-            for (const Track& t : base.animation) {
-                if (t.target == target && t.keys.size() > 1) integrate_track(t, time, sum);
-            }
-        }
-        std::size_t i = 0;
-        for (float* f : to) {
-            const double v = i < sum.size() ? sum[i] : static_cast<double>(now.begin()[i]) * time;
-            *f = std::isfinite(v) ? static_cast<float>(v) : 0.0f;
-            ++i;
-        }
+// 速さの値 target (今は now) で time までに進んだ量。速さにキーがあれば、速さを足していく
+// (今の速さ × 時間にすると、速さを変えたときに模様や粒が飛ぶ)。コントロールの値はその瞬間しか分からないので、今の速さ × 時間
+void move_by(const Scene& base, double time, const std::string& target, std::initializer_list<float> now, std::initializer_list<float*> to) {
+    std::vector<double> sum;
+    const auto bound = [&](const Control& c) {
+        return std::any_of(c.bindings.begin(), c.bindings.end(), [&](const ControlBinding& b) { return b.target == target; });
     };
-    moved(prefix + "noise_speed", {speed.x, speed.y, speed.z}, {&moved_out.x, &moved_out.y, &moved_out.z});
-    moved(prefix + "noise_change", {change}, {&turned_out});
+    if (std::none_of(base.controls.begin(), base.controls.end(), bound)) {
+        for (const Track& t : base.animation) {
+            if (t.target == target && t.keys.size() > 1) integrate_track(t, time, sum);
+        }
+    }
+    std::size_t i = 0;
+    for (float* f : to) {
+        const double v = i < sum.size() ? sum[i] : static_cast<double>(now.begin()[i]) * time;
+        *f = std::isfinite(v) ? static_cast<float>(v) : 0.0f;
+        ++i;
+    }
 }
+void move_by(const Scene& base, double time, const std::string& target, Vec3 now, Vec3& to) {
+    move_by(base, time, target, {now.x, now.y, now.z}, {&to.x, &to.y, &to.z});
+}
+void move_by(const Scene& base, double time, const std::string& target, float now, float& to) { move_by(base, time, target, {now}, {&to}); }
 
 void move_patterns(Scene& scene, const Scene& base, double time) {
     if (!std::isfinite(time)) return;
-    if (Fog& f = scene.fog; f.enabled && f.noise > 0.0f) move_pattern(base, time, "fog.", f.noise_speed, f.noise_change, f.noise_moved, f.noise_turned);
+    if (Fog& f = scene.fog; f.enabled && f.noise > 0.0f) {
+        move_by(base, time, "fog.noise_speed", f.noise_speed, f.noise_moved);
+        move_by(base, time, "fog.noise_change", f.noise_change, f.noise_turned);
+    }
     for (Object& o : scene.objects) {
         if (VolumeProps& c = o.volume; o.type == ObjectType::Volume && c.noise > 0.0f) {
-            move_pattern(base, time, o.id + ".volume.", c.noise_speed, c.noise_change, c.noise_moved, c.noise_turned);
+            move_by(base, time, o.id + ".volume.noise_speed", c.noise_speed, c.noise_moved);
+            move_by(base, time, o.id + ".volume.noise_change", c.noise_change, c.noise_turned);
+        }
+        if (MotesProps& c = o.motes; o.type == ObjectType::Motes) {
+            move_by(base, time, o.id + ".motes.flow", c.flow, c.flow_moved);
+            move_by(base, time, o.id + ".motes.sway_speed", c.sway_speed, c.sway_turned);
+            move_by(base, time, o.id + ".motes.twinkle_speed", c.twinkle_speed, c.twinkle_turned);
         }
     }
 }

@@ -65,6 +65,7 @@
 #include "scene3d/scene_io.hpp"
 #include "scene3d/shape_worker.hpp"
 #include "scene3d/text_look.hpp"
+#include "scene3d/motes.hpp"
 #include "scene3d/volume.hpp"
 #include "scene_renderer.hpp"
 #include "scene_store.hpp"
@@ -137,6 +138,7 @@ struct Editor {
     bool reflection_pending = false;  // 映り込みのシェーダも (M2-39)
     bool fog_pending = false;  // 霧のシェーダも (M2-54)
     bool volume_pending = false;  // 煙・雲のシェーダも (M2-55)
+    bool motes_pending = false;   // 浮遊物のシェーダも (M2-56)
     double view_ms = 0.0;
     SceneRenderer renderer;
 
@@ -267,6 +269,7 @@ struct Editor {
     BasicShapeKind tool_shape = BasicShapeKind::Box;  // 一覧の上の図形のアイコンで追加する図形 (右クリックで選ぶ)
     LightType tool_light = LightType::Point;          // 一覧の上のライトのアイコンで追加するライト (右クリックで選ぶ)
     VolumePreset tool_volume = VolumePreset::Smoke;   // 一覧の上の煙・雲のアイコンで追加するもの (右クリックで選ぶ。M2-55)
+    MotesPreset tool_motes = MotesPreset::Dust;       // 浮遊物のアイコンも (M2-56)
     ProfileKind tool_profile = ProfileKind::Star;     // 一覧の上の押し出しのアイコンで追加する形 (右クリックで選ぶ)
     // 視点のギズモ (S4-3)
     GizmoMode gizmo_mode = GizmoMode::Move;
@@ -1320,6 +1323,7 @@ bool ensure_imgui() {
         text3d::win::warm_up_reflection_shaders();
         text3d::win::warm_up_fog_shaders();
         text3d::win::warm_up_volume_shaders();
+        text3d::win::warm_up_motes_shaders();
     } catch (...) {
         // スレッドを作れなければ使うときに作る
     }
@@ -1419,6 +1423,7 @@ void render_view(bool moving) {
     g.reflection_pending = report.render.reflection_pending;
     g.fog_pending = report.render.fog_pending;
     g.volume_pending = report.render.volume_pending;
+    g.motes_pending = report.render.motes_pending;
     if (const int width = static_cast<int>(report.render.backdrop_width); width != g.backdrop_width) {
         g.backdrop_width = width;
         g.extra_frames = std::max(g.extra_frames, 2);  // 右の設定の知らせ (draw_backdrop_note) を出し直す
@@ -1791,6 +1796,13 @@ void add_light_later(LightType type) {
 void add_volume_later(VolumePreset preset) {
     later([preset] {
         select_object(add_volume(g.scene, preset));
+        structure_changed();
+    });
+}
+
+void add_motes_later(MotesPreset preset) {
+    later([preset] {
+        select_object(add_motes(g.scene, preset));
         structure_changed();
     });
 }
@@ -2503,6 +2515,11 @@ const char* const kVolumeHelp[kVolumePresetCount] = {
     "立ちのぼる煙。物として置き、大きさ・濃さ・流れを変えられます",
     "もこもこした雲。物として置き、大きさ・濃さ・流れを変えられます",
 };
+const char* const kMotesHelp[kMotesPresetCount] = {
+    "ライトの光に照らされて見えるほこり。光の筋の中に置くと、当たった粒だけが光ります",
+    "またたきながら漂う、光る粒。ブルームや被写界深度 (玉ぼけ) と組み合わせると映えます",
+    "揺れながら降る雪",
+};
 const char* const kTextAddHelp = "本体のダイアログの文字を 3D で置きます (1 つだけ)";
 const char* const kTextAddedHelp = "3Dテキストはもう追加しています (ダイアログの文字は 1 つだけ)";
 
@@ -2527,6 +2544,13 @@ void add_object_menu() {
         for (int k = 0; k < kVolumePresetCount; ++k) {
             const auto preset = static_cast<VolumePreset>(k);
             if (ui::command(volume_preset_label(preset), nullptr, kVolumeHelp[k])) add_volume_later(preset);
+        }
+        ui::end_submenu();
+    }
+    if (ui::begin_submenu("浮遊物")) {
+        for (int k = 0; k < kMotesPresetCount; ++k) {
+            const auto preset = static_cast<MotesPreset>(k);
+            if (ui::command(motes_preset_label(preset), nullptr, kMotesHelp[k])) add_motes_later(preset);
         }
         ui::end_submenu();
     }
@@ -2633,6 +2657,22 @@ void draw_add_tools() {
         for (int k = 0; k < kVolumePresetCount; ++k) {
             const auto preset = static_cast<VolumePreset>(k);
             if (ui::menu_item(volume_preset_label(preset), kVolumeHelp[k], preset == g.tool_volume)) g.tool_volume = preset;
+        }
+        ui::end_menu();
+    }
+    static std::string motes_help;
+    static MotesPreset help_motes = MotesPreset::Snow;
+    if (motes_help.empty() || help_motes != g.tool_motes) {
+        help_motes = g.tool_motes;
+        motes_help = std::string(motes_preset_label(g.tool_motes)) + "を追加 (右クリックで浮遊物を選ぶ)";
+    }
+    const int motes_click = ui::tool_icon("##add_motes", ui::ToolIcon::Motes, motes_help.c_str(), true, true);
+    if (motes_click == 1) add_motes_later(g.tool_motes);
+    if (motes_click == 2) ui::open_menu("##motes_kind");
+    if (ui::begin_menu("##motes_kind")) {
+        for (int k = 0; k < kMotesPresetCount; ++k) {
+            const auto preset = static_cast<MotesPreset>(k);
+            if (ui::menu_item(motes_preset_label(preset), kMotesHelp[k], preset == g.tool_motes)) g.tool_motes = preset;
         }
         ui::end_menu();
     }
@@ -4545,6 +4585,12 @@ void property_label_parts(const Scene& s, const std::string& target, std::string
         {"volume.noise_speed", "ムラの流れ"}, {"volume.noise_change", "ムラの変化"}, {"volume.light", "ライトの光"},
         {"volume.anisotropy", "向きの偏り"}, {"volume.ambient", "周りの光"}, {"volume.shadow", "自分の影"},
         {"volume.glow_color", "発光の色"}, {"volume.glow", "発光"},
+        // 浮遊物 (M2-56)
+        {"motes.size", "範囲の大きさ"}, {"motes.edge", "縁のぼかし"}, {"motes.count", "数"}, {"motes.mote_size", "粒の大きさ"},
+        {"motes.size_random", "大きさのばらつき"}, {"motes.color", "色"}, {"motes.opacity", "不透明度"}, {"motes.soft", "粒のぼかし"},
+        {"motes.flow", "流れ"}, {"motes.flow_random", "流れのばらつき"}, {"motes.sway", "ゆらぎ"}, {"motes.sway_speed", "ゆらぎの速さ"},
+        {"motes.twinkle", "またたき"}, {"motes.twinkle_speed", "またたきの速さ"}, {"motes.light", "ライトの光"},
+        {"motes.anisotropy", "向きの偏り"}, {"motes.ambient", "周りの光"}, {"motes.glow_color", "発光の色"}, {"motes.glow", "発光"},
         {"scale", "拡大率"}, {"base_color", "色"}, {"emission", "発光"}, {"metallic", "金属感"},
         {"roughness", "粗さ"}, {"exposure", "露出"}, {"bloom.intensity", "ブルームの強さ"},
         {"bloom.threshold", "ブルームのしきい値"}, {"bloom.scatter", "ブルームの広がり"},
@@ -6848,6 +6894,52 @@ void draw_volume_sections(Object& o) {
     }
 }
 
+// 空気中の浮遊物 (M2-56。docs/m2-volume.md)
+void draw_motes_sections(Object& o) {
+    static const MotesProps kDef;
+    MotesProps& m = o.motes;
+    const std::string id = o.id + ".motes.";
+    const ui::Num rate{0.5f, 0.0f, 10000.0f, "%.0f", "%"}, percent{0.5f, 0.0f, 100.0f, "%.0f", "%"};
+    if (ui::section("範囲")) {
+        static const char* const kShapes[] = {volume_shape_label(text3d::VolumeShape::Box), volume_shape_label(text3d::VolumeShape::Sphere),
+                                              volume_shape_label(text3d::VolumeShape::Cylinder)};
+        combo_enum("形", "粒が漂う範囲の形。円柱は縦向きです", &m.shape, kShapes, static_cast<int>(std::size(kShapes)));
+        vec3_key("大きさ", "範囲の幅・高さ・奥行き (px)。流れて端に着いた粒は、反対側から入り直します", &m.size, {1.0f, 1.0f, 100000.0f, "%.0f"}, kDef.size, id + "size");
+        num_key("縁のぼかし", "範囲の端に向かって粒を薄くします。流れる粒が端で急に出たり消えたりしません", &m.edge, percent, kDef.edge, id + "edge");
+    }
+    if (ui::section("粒")) {
+        num_key("数", "範囲に漂う粒の数。増やしても、前からある粒は動きません", &m.count, {2.0f, 0.0f, static_cast<float>(text3d::kMaxMotes), "%.0f", "個"}, kDef.count, id + "count");
+        num_key("大きさ##mote", "粒の直径。画面で 1px より小さくなる粒は、ちらつかないように 1px に広げて薄くします", &m.mote_size, {0.05f, 0.0f, 10000.0f, "%.1f", "px"}, kDef.mote_size, id + "mote_size");
+        num_key("大きさのばらつき", "粒ごとの大きさの違い。100% で 0〜2 倍", &m.size_random, percent, kDef.size_random, id + "size_random");
+        srgb_key("色", "粒の色。照らす光の色に掛かります", &m.color, id + "color");
+        num_key("不透明度", "後ろを隠す割合。小さなほこりは下げて「ライトの光」を上げると、光の当たった粒だけが見えます", &m.opacity, percent, kDef.opacity, id + "opacity");
+        num_key("ぼかし", "粒の縁のやわらかさ。0% で縁のはっきりした丸になります", &m.soft, percent, kDef.soft, id + "soft");
+        int_num("乱数", "並び方を変える番号", &m.seed, 0.2f, 1, 100000, nullptr, kDef.seed);
+    }
+    if (ui::section("動き##motes")) {
+        vec3_key("流れ", "粒が動く向きと、1 秒に進む距離 (px/秒)。Y が ＋ で下へ、－ で上へ流れます。範囲は動きません", &m.flow, {0.5f, 0.0f, 0.0f, "%.0f"}, kDef.flow, id + "flow");
+        num_key("流れのばらつき", "粒ごとの速さの違い。100% で 0〜2 倍", &m.flow_random, percent, kDef.flow_random, id + "flow_random");
+        num_key("ゆらぎ", "粒がふらふら揺れる幅", &m.sway, {0.5f, 0.0f, 10000.0f, "%.0f", "px"}, kDef.sway, id + "sway");
+        ui::begin_disabled(!(m.sway > 0.0f));
+        num_key("ゆらぎの速さ", unless(m.sway > 0.0f, "「ゆらぎ」が 0px より大きいときに使います", "揺れる速さ。およそ 360° で 1 往復します"), &m.sway_speed, {0.5f, -36000.0f, 36000.0f, "%.0f", "°/秒"}, kDef.sway_speed, id + "sway_speed");
+        ui::end_disabled();
+        num_key("またたき", "粒ごとに明るくなったり消えたりします。100% で消えるまで暗くなります", &m.twinkle, percent, kDef.twinkle, id + "twinkle");
+        ui::begin_disabled(!(m.twinkle > 0.0f));
+        num_key("またたきの速さ", unless(m.twinkle > 0.0f, "「またたき」が 0% より大きいときに使います", "明るさが変わる速さ。およそ 360° で 1 回またたきます"), &m.twinkle_speed, {0.5f, -36000.0f, 36000.0f, "%.0f", "°/秒"}, kDef.twinkle_speed, id + "twinkle_speed");
+        ui::end_disabled();
+    }
+    if (ui::section("光##motes")) {
+        num_key("ライトの光", "ライトが粒を照らす強さ。物の影に入った粒は暗くなります", &m.light, rate, kDef.light, id + "light");
+        num_key("向きの偏り", "＋ ほど、光源の方を見たときに明るくなります。0% でどの向きから見ても同じ", &m.anisotropy, {0.5f, -95.0f, 95.0f, "%.0f", "%"}, kDef.anisotropy, id + "anisotropy");
+        num_key("周りの光", "環境と環境光が照らす強さ", &m.ambient, rate, kDef.ambient, id + "ambient");
+        num_key("発光", "光がなくても光らせる強さ", &m.glow, rate, kDef.glow, id + "glow");
+        const bool glows = m.glow > 0.0f || find_track(g.scene, id + "glow");
+        ui::begin_disabled(!glows);
+        srgb_key("発光の色", unless(glows, "「発光」が 0% より大きいときに使います", "光らせる色"), &m.glow_color, id + "glow_color");
+        ui::end_disabled();
+    }
+}
+
 // 一覧で選んだオブジェクト (ダイアログの文字のほか)
 void draw_object_inspector() {
     Object* o = eval_object(g.sel_id);
@@ -6925,6 +7017,7 @@ void draw_object_inspector() {
         if (ui::section("質感")) draw_shape_material_section(*o);
     }
     if (o->type == ObjectType::Volume) draw_volume_sections(*o);
+    if (o->type == ObjectType::Motes) draw_motes_sections(*o);
     if (o->type == ObjectType::Model) draw_model_sections(*o);
     if (o->type == ObjectType::Extrude) draw_extrude_sections(*o);
     if (o->type == ObjectType::Revolve) draw_revolve_sections(*o);
@@ -8316,6 +8409,7 @@ std::string view_target_at(float x, float y, ImVec2 size, bool deeper) {
     // 煙・雲 (M2-55): 後ろの物を半分より多く隠しているか、後ろに何も無ければ、そちらを選ぶ
     std::string id = pick_volume(g.shown, camera, size.x, size.y, x, y, hit ? hit->depth : std::numeric_limits<float>::infinity());
     if (id.empty() && hit) id = hit->id;
+    if (id.empty()) id = pick_motes(g.shown, camera, size.x, size.y, x, y);  // 浮遊物 (M2-56) は、ほかに何も無い所の粒だけ
     if (id.empty()) return {};
     const std::string active = g.sel == Selection::Text ? std::string(kTextObjectId) : g.sel == Selection::Object ? g.sel_id : std::string();
     return click_target(g.shown, id, active, deeper);
@@ -8572,6 +8666,7 @@ Body body_of(const Scene& scene, const Object& o, bool scattered) {
             // 組み合わせの一番外が o の中にあるときだけ (o が、ほかの形をくり抜くグループなら、中の形ごとに囲む)
             if (root && root->id != o.id && !is_ancestor(scene, o.id, root->id)) root = nullptr;
             if (x.type == ObjectType::Volume) return &keep.emplace_back(volume_bounds(x.volume));
+            if (x.type == ObjectType::Motes) return &keep.emplace_back(motes_bounds(x.motes));
             if (const auto b2 = stack_box(root)) return root == &x ? &keep.emplace_back(model_draw_bounds(x, *b2)) : nullptr;
             std::shared_ptr<const BuiltShape> sh = g.worker ? g.worker->shape(x.id) : nullptr;
             if (!sh || !sh->mesh || sh->mesh->empty()) return nullptr;
@@ -8582,6 +8677,10 @@ Body body_of(const Scene& scene, const Object& o, bool scattered) {
     }
     if (o.type == ObjectType::Volume) {  // 煙・雲 (M2-55) は範囲
         b.bounds = volume_bounds(o.volume);
+        return b;
+    }
+    if (o.type == ObjectType::Motes) {  // 浮遊物 (M2-56) も
+        b.bounds = motes_bounds(o.motes);
         return b;
     }
     const std::shared_ptr<const BuiltShape> shape = g.worker ? g.worker->shape(o.id) : nullptr;
@@ -8726,13 +8825,13 @@ Transform snap_move(const Scene& scene, const Object& o, Transform t, ImVec2 siz
     moved.transform = t;
     const Body mb = body_of(scene, moved);
     std::vector<Body> others;
-    // 動いているもの (選んでいるもの・その中身) とグループ (中身の枠と重なる)、輪郭がぼけた煙・雲には吸い付かない
+    // 動いているもの (選んでいるもの・その中身) とグループ (中身の枠と重なる)、輪郭のない煙・雲と浮遊物には吸い付かない
     const auto moving = [&](const Object& x) {
         if (x.id == o.id || is_picked(x.id) || is_ancestor(g.shown, o.id, x.id)) return true;
         return std::any_of(g.picked.begin(), g.picked.end(), [&](const std::string& p) { return is_ancestor(g.shown, p, x.id); });
     };
     for (const Object& x : g.shown.objects) {
-        if (is_group(x) || x.type == ObjectType::Light || x.type == ObjectType::Camera || x.type == ObjectType::Volume || moving(x) || !is_visible(g.shown, x)) continue;
+        if (is_group(x) || x.type == ObjectType::Light || x.type == ObjectType::Camera || x.type == ObjectType::Volume || x.type == ObjectType::Motes || moving(x) || !is_visible(g.shown, x)) continue;
         others.push_back(body_of(g.shown, x));
     }
     const GizmoFrame& f = g.gizmo_drag.frame;
@@ -11314,6 +11413,7 @@ void frame() {
     if (g.reflection_pending && text3d::win::reflection_shaders_ready()) g.view_dirty = true;
     if (g.fog_pending && text3d::win::fog_shaders_ready()) g.view_dirty = true;
     if (g.volume_pending && text3d::win::volume_shaders_ready()) g.view_dirty = true;
+    if (g.motes_pending && text3d::win::motes_shaders_ready()) g.view_dirty = true;
     render_view(interacting || g.playing || g.wheel_pending);
 
     const float clear[4] = {0.08f, 0.08f, 0.09f, 1.0f};
@@ -11327,7 +11427,7 @@ void frame() {
     if (!g.deferred.empty() || g.pending_commit || g.live_push) PostMessageW(g.hwnd, WM_APP_DEFERRED, 0, 0);
     if (g.extra_frames > 0) --g.extra_frames;
     const bool keep = interacting || g.playing || ImGui::GetIO().WantTextInput || g.extra_frames > 0 || g.wheel_pending ||
-                      (g.worker && !g.worker->idle()) || (g.has_doc && (g.thumbs.pending() || g.model_thumbs.pending() || g.crystal_pending || g.reflection_pending || g.fog_pending || g.volume_pending)) || g.env_thumbs.pending();
+                      (g.worker && !g.worker->idle()) || (g.has_doc && (g.thumbs.pending() || g.model_thumbs.pending() || g.crystal_pending || g.reflection_pending || g.fog_pending || g.volume_pending || g.motes_pending)) || g.env_thumbs.pending();
     if (keep) {
         SetTimer(g.hwnd, kFrameTimer, kFrameTimerMs, nullptr);
     } else {

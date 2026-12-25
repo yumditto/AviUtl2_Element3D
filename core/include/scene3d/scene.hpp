@@ -219,7 +219,7 @@ struct Material {
 
 // Shape = 基本図形 (S4-2、basic_shape.hpp)、Light = ライト (S4-5、light.hpp)、Model = 読み込んだモデル (S4-7、model.hpp)、
 // Extrude = 2D の形の押し出し (S6-1、profile.hpp)、Revolve = 回転体 (S6-3、revolve.hpp)、Sweep = スイープ (S6-4、sweep.hpp)
-enum class ObjectType { Empty, Text, Shape, Light, Model, Extrude, Revolve, Sweep, Camera, Volume };
+enum class ObjectType { Empty, Text, Shape, Light, Model, Extrude, Revolve, Sweep, Camera, Volume, Motes };
 
 // ライトの種類 (S4-5)。ポイント = 1 点から全方向、ディレクショナル = 平行な光 (向きだけ)、スポット = 円錐、
 // エリア = 面 (長方形・円) から前へ、環境光 = どこにも同じだけ当たる光 (影の部分の底上げ)
@@ -538,6 +538,38 @@ struct VolumeProps {
     float noise_turned = 0.0f;
 };
 
+// 空気中の浮遊物 (type == Motes のオブジェクト。M2-56。docs/m2-volume.md)。場所・向き・大きさはオブジェクトの位置・回転・拡大率。割合は %
+struct MotesProps {
+    text3d::VolumeShape shape = text3d::VolumeShape::Box;  // 範囲の形
+    Vec3 size{1600.0f, 900.0f, 1200.0f};                   // 範囲の大きさ (px)
+    float edge = 20.0f;                                    // 縁のぼかし
+    // 粒
+    float count = 2000.0f;      // 数 (四捨五入)
+    int seed = 1;
+    float mote_size = 3.0f;     // 直径 (px)
+    float size_random = 70.0f;  // 大きさのばらつき (100 = 0〜2 倍)
+    Vec3 color{1.0f, 0.96f, 0.9f};  // sRGB
+    float opacity = 20.0f;
+    float soft = 60.0f;         // 粒のぼかし
+    // 動き
+    Vec3 flow{8.0f, -5.0f, 0.0f};  // 流れる速さ (px/秒。物の向き)
+    float flow_random = 100.0f;    // 流れのばらつき (100 = 0〜2 倍)
+    float sway = 30.0f;            // ゆらぎの幅 (px)
+    float sway_speed = 40.0f;      // ゆらぎの速さ (度/秒。およそ 360 度で 1 往復)
+    float twinkle = 40.0f;         // またたき
+    float twinkle_speed = 90.0f;   // またたきの速さ (度/秒)
+    // 光
+    float light = 1000.0f;     // ライトの光を散らす強さ
+    float anisotropy = 40.0f;  // 散らす向きの偏り (-95〜95)
+    float ambient = 100.0f;    // 周りの光 (環境と環境光) を散らす強さ
+    Vec3 glow_color{1.0f, 0.75f, 0.4f};  // sRGB
+    float glow = 0.0f;                   // 光らせる強さ
+    // 流れた量 (px) と、ゆらぎ・またたきが進んだ量 (度)。evaluate が入れる (保存しない)
+    Vec3 flow_moved;
+    float sway_turned = 0.0f;
+    float twinkle_turned = 0.0f;
+};
+
 // カメラの値 (type == Camera のオブジェクト。M2-1)。位置はオブジェクトの位置
 struct CameraProps : DofProps {
     Vec3 target{0.0f, 0.0f, 0.0f};  // 注視点 (位置と同じ座標)
@@ -581,6 +613,8 @@ struct Object {
     CameraProps camera;
     // type == Volume のときだけ使う (煙・雲。M2-55)
     VolumeProps volume;
+    // type == Motes のときだけ使う (空気中の浮遊物。M2-56)
+    MotesProps motes;
     // ライトの影 (ライトでないもの。S4-6)
     ShadowFlags shadow;
     // 変形 (形のあるもの。S6-5、deform.hpp)。上から順に掛ける (kMaxDeformers まで)。ダイアログの文字もシーンデータに持つ

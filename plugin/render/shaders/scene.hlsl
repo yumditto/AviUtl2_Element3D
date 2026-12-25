@@ -19,6 +19,7 @@
 // 環境の光のうち物に遮られた分を、映った物の色に置き換えて描く
 // FOG_VOLUME を定義すると、霧 (M2-54) の格子を作る版 (fog_volume.hlsl) になる
 // VOLUME を定義すると、煙・雲 (M2-55) を描く版 (volume.hlsl) になる
+// MOTES を定義すると、空気中の浮遊物 (M2-56) を描く版 (motes.hlsl) になる
 struct Material {
     float3 base_color;  float metallic;
     float roughness;    float3 emission;  // 発光 (リニア HDR。core の PbrMaterial::emission)
@@ -1860,11 +1861,14 @@ float4 psmain(VSOut i) : SV_Target {
 #ifdef CAUSTICS
 #include "caustics.hlsl"
 #endif
-#if defined(FOG_VOLUME) || defined(VOLUME)
+#if defined(FOG_VOLUME) || defined(VOLUME) || defined(MOTES)
 #include "fog_volume.hlsl"
 #endif
 #ifdef VOLUME
 #include "volume.hlsl"
+#endif
+#ifdef MOTES
+#include "motes.hlsl"
 #endif
 #ifdef CRYSTAL
 #include "crystal.hlsl"

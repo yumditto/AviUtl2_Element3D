@@ -896,6 +896,12 @@ int tool_icon(const char* id, ToolIcon icon, const char* help_text, bool enabled
             dl->PathStroke(col, ImDrawFlags_Closed, line);
             break;
         }
+        case ToolIcon::Motes: {
+            // 大きさの違う、ばらばらに漂う粒
+            constexpr float kDots[][3] = {{-0.6f, -0.45f, 0.2f}, {0.2f, -0.75f, 0.12f}, {0.65f, -0.15f, 0.26f}, {-0.1f, 0.05f, 0.14f}, {-0.7f, 0.5f, 0.13f}, {0.15f, 0.7f, 0.22f}};
+            for (const auto& d : kDots) dl->AddCircleFilled(ImVec2(c.x + r * d[0], c.y + r * d[1]), std::max(r * d[2], 1.0f), col);
+            break;
+        }
         case ToolIcon::Camera:
             camera_glyph(dl, c, r, col, line, false);
             break;

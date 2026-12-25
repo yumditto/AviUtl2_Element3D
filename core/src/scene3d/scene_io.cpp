@@ -24,8 +24,8 @@ namespace {
 //	enum の名前 (シーンファイルに書く名前。並びは enum と同じ)
 //---------------------------------------------------------------------
 constexpr std::array<std::string_view, kBooleanOpCount> kBooleanOpNames = {"subtract", "union", "intersect"};
-constexpr std::array<std::string_view, 10> kObjectTypeNames = {"empty", "text", "shape", "light", "model", "extrude", "revolve",
-                                                               "sweep", "camera", "volume"};
+constexpr std::array<std::string_view, 11> kObjectTypeNames = {"empty", "text", "shape", "light", "model", "extrude", "revolve",
+                                                               "sweep", "camera", "volume", "motes"};
 constexpr std::array<std::string_view, 3> kVolumeShapeNames = {"box", "sphere", "cylinder"};
 constexpr std::array<std::string_view, kSweepSectionKindCount> kSweepSectionNames = {"path", "circle"};
 constexpr std::array<std::string_view, kProfileKindCount> kProfileKindNames = {"rectangle", "ellipse", "polygon", "star", "heart",
@@ -616,6 +616,31 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         vr.read("shadow", c.shadow);
         vr.read("glow_color", c.glow_color);
         vr.read("glow", c.glow);
+    }
+    if (const json::Value* mv = r.get("motes")) {  // 空気中の浮遊物 (M2-56)
+        Reader mr(*mv, r.at("motes"), w);
+        MotesProps& c = o.motes;
+        mr.read_enum("shape", kVolumeShapeNames, c.shape);
+        mr.read("size", c.size);
+        mr.read("edge", c.edge);
+        mr.read("count", c.count);
+        mr.read("seed", c.seed);
+        mr.read("mote_size", c.mote_size);
+        mr.read("size_random", c.size_random);
+        mr.read("color", c.color);
+        mr.read("opacity", c.opacity);
+        mr.read("soft", c.soft);
+        mr.read("flow", c.flow);
+        mr.read("flow_random", c.flow_random);
+        mr.read("sway", c.sway);
+        mr.read("sway_speed", c.sway_speed);
+        mr.read("twinkle", c.twinkle);
+        mr.read("twinkle_speed", c.twinkle_speed);
+        mr.read("light", c.light);
+        mr.read("anisotropy", c.anisotropy);
+        mr.read("ambient", c.ambient);
+        mr.read("glow_color", c.glow_color);
+        mr.read("glow", c.glow);
     }
     if (const json::Value* lv = r.get("light")) {
         Reader lr(*lv, r.at("light"), w);
@@ -1818,6 +1843,31 @@ json::Value scene_to_json(const Scene& s) {
             vv.set("glow_color", vec3(c.glow_color));
             vv.set("glow", c.glow);
             v.set("volume", std::move(vv));
+        } else if (o.type == ObjectType::Motes) {
+            const MotesProps& c = o.motes;
+            json::Value mv;
+            mv.set("shape", name_of(kVolumeShapeNames, c.shape));
+            mv.set("size", vec3(c.size));
+            mv.set("edge", c.edge);
+            mv.set("count", c.count);
+            mv.set("seed", c.seed);
+            mv.set("mote_size", c.mote_size);
+            mv.set("size_random", c.size_random);
+            mv.set("color", vec3(c.color));
+            mv.set("opacity", c.opacity);
+            mv.set("soft", c.soft);
+            mv.set("flow", vec3(c.flow));
+            mv.set("flow_random", c.flow_random);
+            mv.set("sway", c.sway);
+            mv.set("sway_speed", c.sway_speed);
+            mv.set("twinkle", c.twinkle);
+            mv.set("twinkle_speed", c.twinkle_speed);
+            mv.set("light", c.light);
+            mv.set("anisotropy", c.anisotropy);
+            mv.set("ambient", c.ambient);
+            mv.set("glow_color", vec3(c.glow_color));
+            mv.set("glow", c.glow);
+            v.set("motes", std::move(mv));
         } else if (o.type == ObjectType::Light) {
             const LightProps& l = o.light;
             json::Value lv;
