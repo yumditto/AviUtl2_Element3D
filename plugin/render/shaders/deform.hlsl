@@ -74,11 +74,19 @@ float3 deform_noise(Deform d, float3 p) {
     return d.axis * sum;
 }
 
+// 曲げの内側が弧の中心を越えて裏返らないようにする (M2-42)
+float bend_inner(float w, float k) {
+    float s = 1.0 - k * w;
+    if (s < 0.1) w = (1.0 - 0.01 / (0.2 - s)) / k;
+    return w;
+}
+
 float3 apply_deform(Deform d, float3 p) {
     float3 q = p - d.center;
     float t = dot(q, d.axis);
     if (d.type == 0u) {
-        float w = dot(q, d.u);
+        float w0 = dot(q, d.u);
+        float w = bend_inner(w0, d.amount / d.length);
         float dd = t - d.base;
         float dc = clamp(dd, d.lo - d.base, d.hi - d.base);
         float th = d.amount * dc / d.length;
@@ -88,7 +96,7 @@ float3 apply_deform(Deform d, float3 p) {
         float e = dd - dc;  // 範囲の外: 端の向きにまっすぐ
         float along = d.base + dc * s - w * sn + e * cs;
         float w2 = dc * vv + w * cs + e * sn;
-        p += d.axis * (along - t) + d.u * (w2 - w);
+        p += d.axis * (along - t) + d.u * (w2 - w0);
     } else if (d.type == 1u) {
         float th = d.amount * (t - d.base) / d.length;
         float sn = sin(th), cs = cos(th);

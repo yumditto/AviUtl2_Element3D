@@ -214,12 +214,23 @@ std::vector<DeformOp> resolve_deforms(std::span<const Deformer> list, const Boun
     return ops;
 }
 
+namespace {
+// 曲げの内側 (中心の線から w、曲がり k = 1/半径)。1 - k w は軸の向きの縮み方で、弧の中心を越えると負 = 形が裏返る。
+// 中心の手前 (kBendInner) からなめらかに縮めて、中心を越えないようにする (厚い形を強く曲げたときだけ効く。M2-42)
+constexpr float kBendInner = 0.1f;
+float bend_inner(float w, float k) {
+    const float s = 1.0f - k * w;
+    return s < kBendInner ? (1.0f - kBendInner * kBendInner / (2.0f * kBendInner - s)) / k : w;
+}
+}  // namespace
+
 Vec3 apply_deform(const DeformOp& op, Vec3 p) {
     const Vec3 q = p - op.center;
     const float t = dot(q, op.axis);
     switch (static_cast<DeformType>(op.type)) {
     case DeformType::Bend: {
-        const float w = dot(q, op.u);
+        const float w0 = dot(q, op.u);
+        const float w = bend_inner(w0, op.amount / op.length);
         const float d = t - op.base;
         const float dc = std::clamp(d, op.lo - op.base, op.hi - op.base);
         const float th = op.amount * dc / op.length;
@@ -233,7 +244,7 @@ Vec3 apply_deform(const DeformOp& op, Vec3 p) {
         const float e = d - dc;  // 範囲の外: 端の向きにまっすぐ
         const float along = op.base + dc * s - w * sn + e * cs;
         const float w2 = dc * vv + w * cs + e * sn;
-        p = p + op.axis * (along - t) + op.u * (w2 - w);
+        p = p + op.axis * (along - t) + op.u * (w2 - w0);
         break;
     }
     case DeformType::Twist: {
