@@ -324,6 +324,13 @@ std::vector<std::string> paste_objects_impl(Scene& scene, std::string_view text,
         }
         for (Deformer& d : copy.deforms) {  // くり抜き・合体の形 (M2-46)
             if (const auto f = objects.find(d.object); d.combines() && f != objects.end()) d.object = f->second;
+            // 散布で置くオブジェクト (M2-50): 一緒に写せばその写し、写さなければ同じ物 (貼り付け先に無ければ未選択)
+            std::string& on = d.scatter.surface;
+            if (const auto f = objects.find(on); f != objects.end()) {
+                on = f->second;
+            } else if (!find_object(scene, on)) {
+                on.clear();
+            }
         }
         remap_materials(copy, materials, scene);
         scene.objects.push_back(std::move(copy));

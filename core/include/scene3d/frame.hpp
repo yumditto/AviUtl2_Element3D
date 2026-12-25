@@ -123,9 +123,10 @@ std::vector<std::size_t> draw_order(const std::vector<FrameObject>& objects, con
 // 視点の点 (x, y: 描く大きさ width × height の px、左上が原点) に写っている一番手前のオブジェクトの id。
 // camera は make_frame_camera を同じ width・height で作ったもの。見えるもの (frame_objects) だけを、形の三角形で調べる
 // (裏向きの面も当てる)。mesh_of: オブジェクトの形 (まだ無ければ null)。文字アニメで動かした形ではなく動かす前の形で
-// 当てる。当たらなければ空
+// 当てる。当たらなければ空。
+// shape_of: オブジェクトの表面に置く散布 (M2-50) の写しに当てるのに使う (draw_copies。空なら、表面に置く散布は元の 1 つに当てる)
 std::string pick_object(const Scene& scene, const FrameCamera& camera, float width, float height, float x, float y,
-                        const std::function<const text3d::TextMesh*(const Object&)>& mesh_of);
+                        const std::function<const text3d::TextMesh*(const Object&)>& mesh_of, const ShapeLookup& shape_of = {});
 
 // 視点の点に写っている一番手前の面 (M1-3。質感のドラッグ＆ドロップで、離した所の枠を決める)
 struct SurfaceHit {
@@ -139,11 +140,12 @@ struct SurfaceHit {
 };
 // pick_object と同じ当て方で、当たった面も返す。当たらなければ空
 std::optional<SurfaceHit> pick_surface(const Scene& scene, const FrameCamera& camera, float width, float height, float x,
-                                       float y, const std::function<const text3d::TextMesh*(const Object&)>& mesh_of);
+                                       float y, const std::function<const text3d::TextMesh*(const Object&)>& mesh_of,
+                                       const ShapeLookup& shape_of = {});
 // 文字のオブジェクトの形 mesh で、視点の点に写っている一番手前の文字 (縁取りは除く) の番号 (ExtrudedGlyph::text_index =
 // 制御文字を除いた文字列の位置)。当たらなければ -1 (M2-10: 文字ごとに選ぶ)
 int pick_letter(const Scene& scene, const Object& object, const text3d::TextMesh& mesh, const FrameCamera& camera,
-                float width, float height, float x, float y);
+                float width, float height, float x, float y, const ShapeLookup& shape_of = {});
 // 形 mesh の text_index の文字 (縁取りは除く) の外接直方体 (オブジェクトの座標、変形の前)。形の無い文字なら nullopt
 std::optional<text3d::Bounds> letter_bounds(const text3d::TextMesh& mesh, std::size_t text_index);
 

@@ -56,7 +56,9 @@ constexpr std::array<std::string_view, 2> kAreaShapeNames = {"rectangle", "disc"
 constexpr std::array<std::string_view, kDeformTypeCount> kDeformTypeNames = {"bend", "twist", "taper", "wave", "noise", "boolean", "scatter"};
 constexpr std::array<std::string_view, 2> kNoiseKindNames = {"smooth", "ridged"};
 constexpr std::array<std::string_view, 3> kDeformAxisNames = {"x", "y", "z"};
-constexpr std::array<std::string_view, kScatterAreaCount> kScatterAreaNames = {"box", "cylinder", "sphere"};
+constexpr std::array<std::string_view, kScatterAreaCount> kScatterAreaNames = {"box", "cylinder", "sphere", "surface"};
+constexpr std::array<std::string_view, kSurfaceFacingCount> kSurfaceFacingNames = {"all", "up", "front"};
+constexpr std::array<std::string_view, kSurfaceContactCount> kSurfaceContactNames = {"bottom", "back", "pivot"};
 constexpr std::array<std::string_view, 2> kScatterByNames = {"count", "density"};
 constexpr std::array<std::string_view, kTextAnimKindCount> kTextAnimKindNames = {"entrance", "delay",   "arc",   "wiggle",
                                                                                 "wave",     "scatter", "range", "typewriter"};
@@ -656,6 +658,13 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
             dr.read("rotation_random", s.rotation_random);
             dr.read("scale_min", s.scale_min);
             dr.read("scale_max", s.scale_max);
+            // オブジェクトの表面 (M2-50)
+            dr.read("surface", s.surface);
+            dr.read_enum("facing", kSurfaceFacingNames, s.facing);
+            dr.read("slope", s.slope);
+            dr.read("align", s.align);
+            dr.read_enum("contact", kSurfaceContactNames, s.contact);
+            dr.read("lift", s.lift);
         }
         dr.read("direction", d.direction);
         dr.read("base", d.base);
@@ -1432,6 +1441,16 @@ json::Value scene_to_json(const Scene& s) {
                         dv.set("rotation_random", vec3(f.rotation_random));
                         dv.set("scale_min", f.scale_min);
                         dv.set("scale_max", f.scale_max);
+                        static const ScatterSettings kDef;
+                        if (f.on_surface() || f.surface != kDef.surface || f.facing != kDef.facing || f.slope != kDef.slope || f.align != kDef.align ||
+                            f.contact != kDef.contact || f.lift != kDef.lift) {  // オブジェクトの表面 (M2-50)
+                            dv.set("surface", f.surface);
+                            dv.set("facing", std::string(kSurfaceFacingNames[static_cast<std::size_t>(f.facing)]));
+                            dv.set("slope", f.slope);
+                            dv.set("align", f.align);
+                            dv.set("contact", std::string(kSurfaceContactNames[static_cast<std::size_t>(f.contact)]));
+                            dv.set("lift", f.lift);
+                        }
                         dv.set("amount", 0.0f);  // くり抜き・合体と同じく、前の版で曲がらないように
                         list.push_back(std::move(dv));
                         continue;

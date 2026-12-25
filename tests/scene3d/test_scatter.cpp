@@ -75,7 +75,7 @@ struct Built {
     }
     const text3d::TextMesh& mesh(const std::string& id) const { return *shapes.at(id)->mesh; }
     std::shared_ptr<const CopyList> copies(const Scene& scene, const std::string& id) const {
-        return draw_copies(scene, *find_object(scene, id), mesh(id), &ids);
+        return draw_copies(scene, *find_object(scene, id), mesh(id), {}, &ids);
     }
 };
 
@@ -415,7 +415,7 @@ TEST_CASE("散布: くり抜き・合体のグループは組み合わせた形�
         CHECK(text3d::length(world_of(wb, cb->items[i], point - Vec3{30.0f, 0.0f, 0.0f}) - g) < 0.01f);
     }
     // 外接直方体: 写しを入れる・入れない
-    const text3d::Bounds one = built.mesh(a).bounds, many = drawn_bounds(s, object_of(s, a), built.mesh(a));
+    const text3d::Bounds one = built.mesh(a).bounds, many = drawn_bounds(s, object_of(s, a), built.mesh(a), {});
     CHECK(many.max.x - many.min.x > (one.max.x - one.min.x) * 3.0f);
 }
 

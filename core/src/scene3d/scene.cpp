@@ -431,6 +431,9 @@ bool remove_object(Scene& scene, std::string_view id) {
         if (o.parent == id) o.parent.clear();
         // この形を使うくり抜き・合体の段も (M2-46)
         std::erase_if(o.deforms, [&](const Deformer& d) { return d.combines() && d.object == id; });
+        for (Deformer& d : o.deforms) {  // この表面に置いている散布 (M2-50) は、置くオブジェクトが未選択に戻る
+            if (d.scatter.surface == id) d.scatter.surface.clear();
+        }
     }
     // 描画カメラを消した: 残ったカメラの先頭を描画カメラにする (無ければ空)
     if (scene.active_camera == id) {

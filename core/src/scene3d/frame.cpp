@@ -408,7 +408,7 @@ std::vector<std::size_t> draw_order(const std::vector<FrameObject>& objects, con
 }
 
 std::optional<SurfaceHit> pick_surface(const Scene& scene, const FrameCamera& camera, float width, float height, float x,
-                                       float y, const std::function<const text3d::TextMesh*(const Object&)>& mesh_of) {
+                                       float y, const std::function<const text3d::TextMesh*(const Object&)>& mesh_of, const ShapeLookup& shape_of) {
     std::optional<SurfaceHit> hit;
     float nearest = std::numeric_limits<float>::infinity();
     const SceneIds ids(scene);
@@ -417,7 +417,7 @@ std::optional<SurfaceHit> pick_surface(const Scene& scene, const FrameCamera& ca
         if (!mesh || mesh->empty()) continue;
         // 変形 (S6-5) と散布 (M2-49): 描くときと同じく頂点を動かし、写しごとに当てる
         const DrawDeform deform = draw_deform(scene, *fo.object, *mesh, &ids);
-        const std::shared_ptr<const CopyList> copies = draw_copies(scene, *fo.object, *mesh, &ids);
+        const std::shared_ptr<const CopyList> copies = draw_copies(scene, *fo.object, *mesh, shape_of, &ids);
         float best = nearest;
         text3d::FaceId face;
         std::uint32_t material = text3d::kNoGlyphMaterial;
@@ -449,17 +449,17 @@ std::optional<SurfaceHit> pick_surface(const Scene& scene, const FrameCamera& ca
 }
 
 std::string pick_object(const Scene& scene, const FrameCamera& camera, float width, float height, float x, float y,
-                        const std::function<const text3d::TextMesh*(const Object&)>& mesh_of) {
-    const std::optional<SurfaceHit> hit = pick_surface(scene, camera, width, height, x, y, mesh_of);
+                        const std::function<const text3d::TextMesh*(const Object&)>& mesh_of, const ShapeLookup& shape_of) {
+    const std::optional<SurfaceHit> hit = pick_surface(scene, camera, width, height, x, y, mesh_of, shape_of);
     return hit ? hit->id : std::string();
 }
 
 int pick_letter(const Scene& scene, const Object& object, const text3d::TextMesh& mesh, const FrameCamera& camera,
-                float width, float height, float x, float y) {
+                float width, float height, float x, float y, const ShapeLookup& shape_of) {
     if (mesh.glyphs.empty()) return -1;
     const SceneIds ids(scene);
     const DrawDeform deform = draw_deform(scene, object, mesh, &ids);
-    const std::shared_ptr<const CopyList> copies = draw_copies(scene, object, mesh, &ids);
+    const std::shared_ptr<const CopyList> copies = draw_copies(scene, object, mesh, shape_of, &ids);
     MovedLists moved(deform);
     int hit = -1;
     float nearest = std::numeric_limits<float>::infinity();

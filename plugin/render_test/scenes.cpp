@@ -4404,6 +4404,127 @@ TestScene scatter_rays() {
     return ray_traced(make("scatter_rays", "散布した宝石・金の球・箱のレイトレーシング: 写しどうしの映り込み・屈折・影", frame_of(scatter_gems(), 0.0, nullptr)));
 }
 
+// 100. ほかのオブジェクトの表面に置く散布 (M2-50): でこぼこの地面の草 (半分だけ沿わせる)・球の全部の面のとげ・文字の前面に貼った星・
+// 隠した輪の面に並べた金の粒・くり抜いた台の上のピン (穴には立たない)・曲げた板の上のタイル
+ScatterSettings& scatter_on(Object& o, const std::string& target, float count) {
+    ScatterSettings& f = scatter(o, ScatterArea::Surface, ScatterSettings{}.size, count);
+    f.surface = target;
+    return f;
+}
+
+TestScene scatter_surface() {
+    Scene s = make_default_stage(base_settings());
+    {
+        Object& ground = shape(s, BasicShapeKind::Box, {0.0f, 260.0f, 150.0f}, MaterialPreset::WhitePlastic);
+        ground.shape.size = {2600.0f, 20.0f, 1500.0f};
+        front_material(s, ground).base_color = {0.1f, 0.075f, 0.05f};
+        Deformer hills = make_deformer(DeformType::Noise);
+        hills.id = next_deformer_id(ground.deforms);
+        hills.amount = 110.0f;
+        hills.wavelength = 520.0f;
+        hills.detail = 1;
+        hills.axes = {0.0f, 100.0f, 0.0f};
+        ground.deforms.push_back(hills);
+        const std::string on = ground.id;
+        Object& grass = shape(s, BasicShapeKind::Cone, {}, MaterialPreset::GreenMetal);
+        grass.shape.size = {16.0f, 80.0f, 16.0f};
+        ScatterSettings& f = scatter_on(grass, on, 900.0f);
+        f.align = 50.0f;
+        f.rotation_random = {12.0f, 180.0f, 12.0f};
+        f.scale_min = 50.0f;
+        f.scale_max = 140.0f;
+    }
+    {
+        Object& ball = shape(s, BasicShapeKind::Sphere, {-560.0f, 30.0f, -60.0f}, MaterialPreset::RedMetal);
+        ball.shape.size = {200.0f, 200.0f, 200.0f};
+        const std::string on = ball.id;
+        Object& spike = shape(s, BasicShapeKind::Cone, {}, MaterialPreset::Silver);
+        spike.shape.size = {20.0f, 55.0f, 20.0f};
+        ScatterSettings& f = scatter_on(spike, on, 90.0f);
+        f.facing = SurfaceFacing::All;
+        f.spacing = 32.0f;
+    }
+    {
+        Object t;
+        t.id = make_unique_id(s, "o");
+        t.name = "文字";
+        t.type = ObjectType::Text;
+        t.text.string = "GO";
+        t.text.font = "Arial";
+        t.text.size = 330.0f;
+        t.text.depth = 60.0f;
+        t.bevel.width = t.bevel.depth = 6.0f;
+        t.materials = {add_material(s, "面", MaterialPreset::BlueMetal), {}, {}, {}};
+        t.transform.position = {-60.0f, -90.0f, 60.0f};
+        t.transform.rotation = {-8.0f, 18.0f, 0.0f};
+        const std::string on = t.id;
+        s.objects.push_back(std::move(t));
+        Object& star = golden(s, add_extrude(s, ProfileKind::Star));
+        star.extrude.size = {30.0f, 30.0f, 10.0f};
+        star.bevel.width = star.bevel.depth = 2.0f;
+        ScatterSettings& f = scatter_on(star, on, 90.0f);
+        f.facing = SurfaceFacing::Front;
+        f.slope = 5.0f;
+        f.contact = SurfaceContact::Back;
+        f.spacing = 26.0f;
+        f.scale_min = 60.0f;
+    }
+    {
+        Object& ring = shape(s, BasicShapeKind::Torus, {470.0f, -210.0f, 0.0f}, MaterialPreset::Gold);
+        ring.shape.size = {260.0f, 260.0f, 60.0f};
+        ring.transform.rotation = {20.0f, -30.0f, 0.0f};
+        ring.visible = false;  // 面だけを使う
+        const std::string on = ring.id;
+        Object& bead = shape(s, BasicShapeKind::Sphere, {}, MaterialPreset::Gold);
+        bead.shape.size = {22.0f, 22.0f, 22.0f};
+        ScatterSettings& f = scatter_on(bead, on, 260.0f);
+        f.facing = SurfaceFacing::All;
+        f.spacing = 17.0f;
+        f.scale_min = 40.0f;
+        f.scale_max = 110.0f;
+    }
+    {
+        Object& plate = shape(s, BasicShapeKind::Box, {390.0f, 90.0f, -180.0f}, MaterialPreset::Silver);
+        plate.shape.size = {330.0f, 40.0f, 240.0f};
+        plate.transform.rotation = {24.0f, 12.0f, 0.0f};
+        const std::string on = plate.id;
+        Object& hole = shape(s, BasicShapeKind::Cylinder, {-50.0f, 0.0f, 0.0f}, MaterialPreset::Gold);
+        hole.shape.size = {130.0f, 200.0f, 130.0f};
+        hole.parent = on;
+        add_boolean_step(s, on, hole.id, BooleanOp::Subtract);
+        Object& pin = shape(s, BasicShapeKind::Cylinder, {}, MaterialPreset::RedMetal);
+        pin.shape.size = {14.0f, 40.0f, 14.0f};
+        ScatterSettings& f = scatter_on(pin, on, 0.0f);
+        f.by_density = true;
+        f.density = 9.0f;
+        f.spacing = 18.0f;
+        f.scale_min = 60.0f;
+        f.scale_max = 140.0f;
+    }
+    {
+        Object& arch = shape(s, BasicShapeKind::Box, {-440.0f, -300.0f, 260.0f}, MaterialPreset::WhitePlastic);
+        arch.shape.size = {620.0f, 12.0f, 140.0f};
+        Deformer bend = make_deformer(DeformType::Bend);
+        bend.id = next_deformer_id(arch.deforms);
+        bend.amount = -130.0f;
+        arch.deforms.push_back(bend);
+        const std::string on = arch.id;
+        Object& tile = shape(s, BasicShapeKind::Box, {}, MaterialPreset::BlueMetal);
+        tile.shape.size = {34.0f, 34.0f, 8.0f};
+        ScatterSettings& f = scatter_on(tile, on, 60.0f);
+        f.facing = SurfaceFacing::All;
+        f.contact = SurfaceContact::Back;
+        f.spacing = 40.0f;
+        f.lift = 14.0f;
+        f.scale_min = f.scale_max = 100.0f;
+    }
+    light(s, LightType::Directional, {-500.0f, -800.0f, -500.0f}, {0.0f, 150.0f, 100.0f});
+    light(s, LightType::Point, {150.0f, -60.0f, -350.0f}, {}).light.intensity = 0.5f;
+    remove_unused_materials(s);
+    set_camera(s, {0.0f, -260.0f, -1150.0f}, {0.0f, 0.0f, 0.0f});
+    return make("scatter_surface", "表面に置く散布: でこぼこの地面の草・球のとげ・文字の前面の星・隠した輪の金の粒・くり抜いた台のピン・曲げた板から浮かせたタイル", frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -4502,6 +4623,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(scatter_crystal());
     v.push_back(scatter_dof());
     v.push_back(scatter_rays());
+    v.push_back(scatter_surface());
     return v;
 }
 

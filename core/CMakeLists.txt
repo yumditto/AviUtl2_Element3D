@@ -98,6 +98,7 @@ add_library(scene3d_core STATIC
   src/scene3d/boolean.cpp
   src/scene3d/modifiers.cpp
   src/scene3d/scatter.cpp
+  src/scene3d/scatter_surface.cpp
   src/scene3d/profile.cpp
   src/scene3d/revolve.cpp
   src/scene3d/sweep.cpp

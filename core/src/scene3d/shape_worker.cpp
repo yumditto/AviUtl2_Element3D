@@ -1,9 +1,13 @@
 #include "scene3d/shape_worker.hpp"
 
+#include <algorithm>
+#include <string_view>
 #include <unordered_set>
 #include <utility>
 
 #include "scene3d/frame.hpp"
+#include "scene3d/hierarchy.hpp"
+#include "scene3d/scatter_surface.hpp"
 
 namespace scene3d {
 
@@ -28,10 +32,17 @@ void ShapeWorker::request(const Scene& scene, bool interacting, const std::strin
     r.interacting = interacting;
     r.project_file = project_file;
     const SceneIds ids(scene);
+    // 散布が表面を使うもの (M2-50) は、隠していても組み合わせる
+    const std::vector<std::string_view> surfaces = scatter_surface_ids(scene);
+    const auto wanted = [&](const Object& o) {
+        return is_visible(scene, o, &ids) || std::any_of(surfaces.begin(), surfaces.end(), [&](std::string_view s) { return s == o.id || is_ancestor(scene, s, o.id); });
+    };
     for (const Object& o : scene.objects) {
         if (has_shape(o)) r.objects.push_back(o);
-        if (is_boolean_group(o) && is_visible(scene, o, &ids)) r.groups.push_back(o);
-        if ((is_boolean_group(o) || (has_shape(o) && !o.deforms.empty())) && stack_root(scene, o, &ids).object == &o && is_visible(scene, o, &ids)) r.stacks.push_back(o.id);
+        const bool group = is_boolean_group(o);
+        if (!(group || (has_shape(o) && !o.deforms.empty())) || !wanted(o)) continue;
+        if (group) r.groups.push_back(o);
+        if (stack_root(scene, o, &ids).object == &o) r.stacks.push_back(o.id);
     }
     if (has_relief(scene)) r.materials = scene.materials;
     {

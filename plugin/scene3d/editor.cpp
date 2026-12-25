@@ -60,6 +60,7 @@
 #include "text3d/ray_sampling.hpp"
 #include "text3d/surface_shader.hpp"
 #include "text3d/tessellate.hpp"
+#include "scene3d/scatter_surface.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/shape_worker.hpp"
 #include "scene3d/text_look.hpp"
@@ -350,6 +351,9 @@ struct Editor {
     std::vector<std::function<void()>> deferred;  // フレームの外で行う処理
 };
 Editor g;
+
+// オブジェクトの最新の形 (まだ無ければ null)。描画・枠・当たり判定と、散布で置く面 (M2-50) に使う
+std::shared_ptr<const BuiltShape> worker_shape(const Object& o) { return g.worker ? g.worker->shape(o.id) : nullptr; }
 
 //---------------------------------------------------------------------
 //	小物
@@ -1388,7 +1392,7 @@ void render_view(bool moving) {
     in.camera = &view;
     in.uv_checker = g.uv_checker;
     in.guard = text3d::win::StateGuard::Manual;  // 自前のデバイスなので軽い方で
-    in.shape_of = [](const Object& o) { return g.worker ? g.worker->shape(o.id) : nullptr; };
+    in.shape_of = worker_shape;
     SceneRenderReport report;
     if (!g.renderer.render(g.view_tex.Get(), in, report)) {
         g.status = L"描画に失敗: " + report.render.error;
@@ -4379,6 +4383,9 @@ std::string deform_value_label(DeformType type, const std::string& field) {
         if (field == "rotation_random") return "ランダム回転";
         if (field == "scale_min") return "最小の拡大率";
         if (field == "scale_max") return "最大の拡大率";
+        if (field == "slope") return "傾きの上限";
+        if (field == "align") return "面に沿わせる";
+        if (field == "lift") return "面からの高さ";
     }
     if (field == "direction") return "向き";
     if (field == "base") return "基点";
@@ -6156,15 +6163,16 @@ struct ScatterTotal {
 };
 ScatterTotal scatter_total(const Object& host) {
     ScatterTotal t;
+    const SceneIds ids(g.eval);
     for (const Object& x : g.eval.objects) {
         if (!g.worker || !has_shape(x)) continue;
         const std::shared_ptr<const BuiltShape> shape = g.worker->shape(x.id);
         if (!shape || !shape->mesh || shape->mesh->empty()) continue;
-        const std::shared_ptr<const CopyList> copies = draw_copies(g.eval, x, *shape->mesh);
+        const std::shared_ptr<const CopyList> copies = draw_copies(g.eval, x, *shape->mesh, worker_shape, &ids);
         if (!copies) continue;
         const std::size_t triangles = copies->items.size() * shape->mesh->triangle_count;
         t.scene_triangles += triangles;
-        const Object* root = stack_root(g.eval, x).object;
+        const Object* root = stack_root(g.eval, x, &ids).object;
         if ((root ? root : &x)->id != host.id) continue;
         t.copies = std::max(t.copies, copies->items.size());
         t.triangles += triangles;
@@ -6172,24 +6180,81 @@ ScatterTotal scatter_total(const Object& host) {
     return t;
 }
 
+// 散布で置く面 (M2-50): 一覧から選ぶ。置けないものは薄くして理由を出す
+void scatter_surface_row(const Object& o, ScatterSettings& s) {
+    const Object* now = find_object(g.eval, s.surface);
+    ui::prop_row("置く面", "写しを置くオブジェクト。グループなら、中の見えている形全部に置きます。表示をオフにしても置けます");
+    if (!ui::begin_combo("##scatter_surface", now ? object_label(*now) : "未選択")) return;
+    const Object* host = find_object(g.eval, o.id);
+    const SceneIds ids(g.eval);
+    bool changed = false;
+    for (const TreeRow& row : tree_rows(g.eval)) {  // 開いたときだけ作る
+        const Object& x = g.eval.objects[row.index];
+        if (x.id == o.id || !(has_shape(x) || is_group(x))) continue;
+        std::string name;
+        for (int i = 0; i < row.depth; ++i) name += "　";  // 一覧と同じ字下げ
+        name += object_label(x);
+        const bool usable = host && can_scatter_on(g.eval, *host, x, &ids);
+        ImGui::PushID(x.id.c_str());
+        ui::begin_disabled(!usable);
+        if (ui::menu_item(name.c_str(), usable ? nullptr : "散布したものと、このオブジェクトのくり抜き・合体に使っている形には置けません", now == &x) && now != &x) {
+            s.surface = x.id;
+            changed = true;
+        }
+        ui::end_disabled();
+        ImGui::PopID();
+    }
+    ui::end_combo();
+    if (changed) track(true);
+}
+
+// 散布で、表面に置くときの設定 (M2-50)
+void draw_scatter_surface(const Object& o, ScatterSettings& s, const ScatterSettings& r, const std::string& key) {
+    static const char* const kFacings[kSurfaceFacingCount] = {surface_facing_label(SurfaceFacing::All), surface_facing_label(SurfaceFacing::Up),
+                                                              surface_facing_label(SurfaceFacing::Front)};
+    static const char* const kContacts[kSurfaceContactCount] = {
+        surface_contact_label(SurfaceContact::Bottom), surface_contact_label(SurfaceContact::Back), surface_contact_label(SurfaceContact::Pivot)};
+    scatter_surface_row(o, s);
+    combo_enum("面の向き", "上 = 上を向いた面 (地面・岩の上)、正面 = 置く面のオブジェクトの正面 (文字の前面)、すべて = 全部の面", &s.facing, kFacings,
+               kSurfaceFacingCount);
+    const bool limited = s.facing != SurfaceFacing::All;
+    ui::begin_disabled(!limited);
+    num_key("傾きの上限", unless(limited, "「面の向き」が「すべて」のときは使いません", "「面の向き」から、この角度まで傾いた面に置きます"), &s.slope,
+            {0.5f, 0.0f, 180.0f, "%.1f", "°"}, r.slope, key + "slope");
+    ui::end_disabled();
+    num_key("面に沿わせる", "100% で面に垂直に立てます。0% では、傾いた面でもまっすぐ上に立てます", &s.align, {0.5f, 0.0f, 100.0f, "%.0f", "%"}, r.align,
+            key + "align");
+    combo_enum("付ける所", "写しのどこを面に付けるか。底 = 面に立てる、背面 = 面に貼る (平らな星や文字)、ピボット = ピボットを面の上に置く", &s.contact, kContacts,
+               kSurfaceContactCount);
+    num_key("面からの高さ", "面から離す距離。負の値で埋めます", &s.lift, {0.5f, -100000.0f, 100000.0f, "%.1f", "px"}, r.lift, key + "lift");
+}
+
 // 散布のモディファイア (M2-49) の中身。key: キーの名前の始め
 void draw_scatter_modifier(const Object& o, Deformer& d, const Deformer& def, const std::string& key) {
     static const char* const kAreas[kScatterAreaCount] = {scatter_area_label(ScatterArea::Box), scatter_area_label(ScatterArea::Cylinder),
-                                                          scatter_area_label(ScatterArea::Sphere)};
+                                                          scatter_area_label(ScatterArea::Sphere), scatter_area_label(ScatterArea::Surface)};
     static const char* const kBy[] = {"数", "密度"};
     ScatterSettings& s = d.scatter;
     const ScatterSettings& r = def.scatter;
     const ui::Num angle{0.5f, -36000.0f, 36000.0f, "%.1f", "°"}, length{1.0f, 0.0f, 100000.0f, "%.1f", "px"};
-    combo_enum("範囲の形", "写しを並べる範囲の形。真ん中はピボットです", &s.area, kAreas, kScatterAreaCount);
-    vec3_key("範囲", "範囲の横・縦・奥行き。縦を 0 にすると平らな地面に並びます (「ピボットを底へ」で底がそろいます)", &s.size, length, r.size,
-             key + "size");
+    combo_enum("範囲の形", "写しを並べる範囲の形。直方体・円柱・球の真ん中はピボットです。オブジェクトの表面 = ほかのオブジェクトの上に置きます", &s.area, kAreas,
+               kScatterAreaCount);
+    const bool surface = s.on_surface();
+    if (surface) {
+        draw_scatter_surface(o, s, r, key);
+    } else {
+        vec3_key("範囲", "範囲の横・縦・奥行き。縦を 0 にすると平らな地面に並びます (「ピボットを底へ」で底がそろいます)", &s.size, length, r.size,
+                 key + "size");
+    }
     int by = s.by_density ? 1 : 0;
-    ui::prop_row("数の決め方", "数 = 決まった数だけ置く、密度 = 範囲の広さに合わせて数を決める");
+    ui::prop_row("数の決め方", surface ? "数 = 決まった数だけ置く、密度 = 置く面の広さに合わせて数を決める"
+                                       : "数 = 決まった数だけ置く、密度 = 範囲の広さに合わせて数を決める");
     const ui::Edit e = ui::combo("##scatter_by", &by, kBy, 2);
     if (e.changed) s.by_density = by == 1;
     track(e);
     if (s.by_density) {
-        num_key("密度", "100 px の立方体の中に置く数 (範囲に厚みの無い向きがあれば、100 px の正方形の中の数)", &s.density,
+        num_key("密度", surface ? "面の 100 px の正方形の中に置く数"
+                                 : "100 px の立方体の中に置く数 (範囲に厚みの無い向きがあれば、100 px の正方形の中の数)", &s.density,
                 {0.01f, 0.0f, 10000.0f, "%.2f", "個"}, r.density, key + "density");
     } else {
         num_key("数", "置く数。増やしても、前からある写しは動きません", &s.count, {0.5f, 0.0f, static_cast<float>(kMaxCopies), "%.0f", "個"},
@@ -6209,13 +6274,33 @@ void draw_scatter_modifier(const Object& o, Deformer& d, const Deformer& def, co
     }
     const Object* shown = find_object(g.eval, o.id);
     if (!shown || !d.enabled) return;
+    if (surface) {
+        if (s.surface.empty()) {
+            ui::note("「置く面」を選びます。選ぶまでは、元の 1 つだけを描きます");
+            return;
+        }
+        if (!scatter_surface_object(g.eval, *shown, s)) {
+            ui::warn("「置く面」が散布してあるか、このオブジェクトのくり抜き・合体に使われているので置けません。元の 1 つだけを描きます");
+            return;
+        }
+    }
     const ScatterTotal total = scatter_total(*shown);
     const int target = scatter_target(s);
-    if (total.copies == 0 && target > 0) return;  // 形がまだ無い
     char buf[160];
+    if (surface) {
+        if (total.copies == 0) ui::note("置ける面がありません。「面の向き」か「傾きの上限」を変えると置けます");
+        else if (static_cast<int>(total.copies) < target) {
+            std::snprintf(buf, sizeof(buf), "%d 個のうち %zu 個を置いています (間隔が広いか、向きの合う面が少ないため)", target, total.copies);
+            ui::note(buf);
+        } else if (s.by_density && total.copies >= static_cast<std::size_t>(kMaxCopies)) {
+            std::snprintf(buf, sizeof(buf), "写しは %d 個までです", kMaxCopies);
+            ui::warn(buf);
+        }
+    }
+    if (total.copies == 0 && (target > 0 || surface)) return;  // 形がまだ無い・置ける所が無い
     std::snprintf(buf, sizeof(buf), "写し %zu 個・三角形の合計 %zu", total.copies, total.triangles);
     ui::note(buf);
-    if (static_cast<int>(total.copies) < target) {
+    if (!surface && static_cast<int>(total.copies) < target) {
         std::snprintf(buf, sizeof(buf), "間隔が広くて入りきらないので、%d 個のうち %zu 個を置いています", target, total.copies);
         ui::note(buf);
     }
@@ -7972,7 +8057,7 @@ std::string view_target_at(float x, float y, ImVec2 size, bool deeper) {
             if (!shape || !shape->mesh) return nullptr;
             keep.push_back(shape);
             return shape->mesh.get();
-        });
+        }, worker_shape);
     if (id.empty()) return {};
     const std::string active = g.sel == Selection::Text ? std::string(kTextObjectId) : g.sel == Selection::Object ? g.sel_id : std::string();
     return click_target(g.shown, id, active, deeper);
@@ -8006,7 +8091,7 @@ bool toggle_letter_at(float x, float y, ImVec2 size) {
     if (!owner || !g.worker) return false;
     const std::shared_ptr<const BuiltShape> shape = g.worker->shape(owner->id);
     if (!shape || !shape->mesh) return false;
-    const int i = pick_letter(g.shown, *owner, *shape->mesh, view_camera(size), size.x, size.y, x, y);
+    const int i = pick_letter(g.shown, *owner, *shape->mesh, view_camera(size), size.x, size.y, x, y, worker_shape);
     if (i < 0) return false;
     sync_letters();
     const auto it = std::find(g.letters.begin(), g.letters.end(), i);
@@ -8125,7 +8210,7 @@ void handle_material_drop(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
             if (!shape || !shape->mesh) return nullptr;
             keep.push_back(shape);
             return shape->mesh.get();
-        });
+        }, worker_shape);
     if (!hit) {
         g.drop_hint = "立体の上で離すと、その面に割り当てます";
         return;
@@ -8221,7 +8306,7 @@ Body body_of(const Scene& scene, const Object& o, bool scattered) {
             // 変形したくり抜き・合体 (M2-17・M2-46) は、組み合わせる座標で変形した外接直方体 (中の形ごとに囲むと回転の分だけ大きくなる)
             const auto stack_box = [&](const Object* root) -> std::optional<text3d::Bounds> {
                 if (!root || root->deforms.empty() || !g.worker) return std::nullopt;
-                return deformed_stack_bounds(*root, g.worker->boolean(root->id).get(), scattered || root != &o);
+                return deformed_stack_bounds(scene, *root, g.worker->boolean(root->id).get(), worker_shape, scattered || root != &o);
             };
             const Object* root = stack_root(scene, x).object;
             // 組み合わせの一番外が o の中にあるときだけ (o が、ほかの形をくり抜くグループなら、中の形ごとに囲む)
@@ -8229,7 +8314,7 @@ Body body_of(const Scene& scene, const Object& o, bool scattered) {
             if (const auto b2 = stack_box(root)) return root == &x ? &keep.emplace_back(model_draw_bounds(x, *b2)) : nullptr;
             std::shared_ptr<const BuiltShape> sh = g.worker ? g.worker->shape(x.id) : nullptr;
             if (!sh || !sh->mesh || sh->mesh->empty()) return nullptr;
-            const text3d::Bounds moved = scattered || root != &o ? drawn_bounds(scene, x, *sh->mesh) : draw_deform(scene, x, *sh->mesh).shape_box(sh->mesh->bounds);
+            const text3d::Bounds moved = scattered || root != &o ? drawn_bounds(scene, x, *sh->mesh, worker_shape) : draw_deform(scene, x, *sh->mesh).shape_box(sh->mesh->bounds);
             return &keep.emplace_back(model_draw_bounds(x, moved));  // モデルは見た目の大きさにする
         });
         b.bounds = box ? *box : text3d::Bounds{o.transform.pivot, o.transform.pivot};
@@ -8238,7 +8323,7 @@ Body body_of(const Scene& scene, const Object& o, bool scattered) {
     const std::shared_ptr<const BuiltShape> shape = g.worker ? g.worker->shape(o.id) : nullptr;
     if (shape && shape->mesh && !shape->mesh->empty()) {
         // 変形 (S6-5) したものは変形した形を囲む
-        const text3d::Bounds box = scattered ? drawn_bounds(scene, o, *shape->mesh) : draw_deform(scene, o, *shape->mesh).shape_box(shape->mesh->bounds);
+        const text3d::Bounds box = scattered ? drawn_bounds(scene, o, *shape->mesh, worker_shape) : draw_deform(scene, o, *shape->mesh).shape_box(shape->mesh->bounds);
         b.bounds = model_draw_bounds(o, box);  // モデルは見た目の大きさにする (形は基準の大きさ)
     } else {
         b.bounds = {o.transform.pivot, o.transform.pivot};

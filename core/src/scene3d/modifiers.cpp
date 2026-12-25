@@ -9,6 +9,7 @@
 #include "scene3d/frame.hpp"
 #include "scene3d/hierarchy.hpp"
 #include "scene3d/object_edit.hpp"
+#include "scene3d/scatter_surface.hpp"
 #include "scene3d/shape.hpp"
 
 namespace scene3d {
@@ -322,7 +323,8 @@ DrawDeform draw_deform(const Scene& scene, const Object& object, const TextMesh&
 namespace {
 
 // 一番外の形かグループ host の散布の写し。range: host の変形の範囲 (組み合わせる座標)、to: 写しを返す座標 → 組み合わせる座標
-std::shared_ptr<const CopyList> host_copies(const Object& host, const Bounds& range, const Mat4& to) {
+std::shared_ptr<const CopyList> host_copies(const Scene& scene, const Object& host, const Bounds& range, const Mat4& to,
+                                            const ShapeLookup& shape_of, const SceneIds* ids) {
     const Deformer* step = can_combine(host) ? scatter_step(host) : nullptr;
     if (!step) return nullptr;
     // 散らす範囲・ピボット・後ろの変形は px。モデルの組み合わせる座標は、見た目の大きさを掛ける前
@@ -336,12 +338,23 @@ std::shared_ptr<const CopyList> host_copies(const Object& host, const Bounds& ra
     for (int i = 0; i < 3; ++i) {
         for (float& v : r.to.m[i]) v *= unit;
     }
+    // ほかのオブジェクトの表面に置く (M2-50)。置けるオブジェクトが無ければ、元の 1 つだけを描く
+    if (step->scatter.on_surface()) {
+        const Object* target = shape_of ? scatter_surface_object(scene, host, step->scatter, ids) : nullptr;
+        if (!target) return nullptr;
+        r.surface = make_surface_request(scene, host, step->scatter, *target, shape_of, ids);
+    }
     const std::span<const Deformer> after = std::span<const Deformer>(host.deforms).subspan(shape_deforms(host).size() + 1);
     if (!after.empty()) {
         // 後ろの変形の範囲: 変形する前の形を、散らす範囲の分だけ広げた箱 (種や数を変えても動かない)
         const auto half = [](float v) { return std::isfinite(v) ? std::max(v, 0.0f) * 0.5f : 0.0f; };
         const Vec3 around{half(r.settings.size.x), half(r.settings.size.y), half(r.settings.size.z)};
-        const Bounds field{range.min * unit - around, range.max * unit + around};
+        Bounds field{range.min * unit - around, range.max * unit + around};
+        if (r.surface) {  // 置く面を、形の大きさの分だけ広げた箱
+            const Vec3 half_size = (range.max - range.min) * (unit * 0.5f);
+            const Bounds b = surface_bounds(*r.surface).value_or(Bounds{r.pivot, r.pivot});
+            field = {b.min - half_size, b.max + half_size};
+        }
         r.ops = resolve_deforms(after, field);
         r.eps = deform_epsilon(r.ops, field);
     }
@@ -350,24 +363,26 @@ std::shared_ptr<const CopyList> host_copies(const Object& host, const Bounds& ra
 
 }  // namespace
 
-std::shared_ptr<const CopyList> draw_copies(const Scene& scene, const Object& object, const TextMesh& mesh, const SceneIds* ids) {
+std::shared_ptr<const CopyList> draw_copies(const Scene& scene, const Object& object, const TextMesh& mesh, const ShapeLookup& shape_of,
+                                            const SceneIds* ids) {
     const StackRoot root = stack_root(scene, object, ids);
-    if (!root.object) return host_copies(object, mesh.bounds, {});
-    return host_copies(*root.object, mesh.group_bounds ? *mesh.group_bounds : mesh.bounds, root.to);
+    if (!root.object) return host_copies(scene, object, mesh.bounds, {}, shape_of, ids);
+    return host_copies(scene, *root.object, mesh.group_bounds ? *mesh.group_bounds : mesh.bounds, root.to, shape_of, ids);
 }
 
-Bounds drawn_bounds(const Scene& scene, const Object& object, const TextMesh& mesh, const SceneIds* ids) {
+Bounds drawn_bounds(const Scene& scene, const Object& object, const TextMesh& mesh, const ShapeLookup& shape_of, const SceneIds* ids) {
     const Bounds box = draw_deform(scene, object, mesh, ids).shape_box(mesh.bounds);
-    const std::shared_ptr<const CopyList> copies = draw_copies(scene, object, mesh, ids);
+    const std::shared_ptr<const CopyList> copies = draw_copies(scene, object, mesh, shape_of, ids);
     return copies ? copies_bounds(*copies, box) : box;
 }
 
-std::optional<Bounds> deformed_stack_bounds(const Object& root, const BooleanShapes* shapes, bool scattered) {
+std::optional<Bounds> deformed_stack_bounds(const Scene& scene, const Object& root, const BooleanShapes* shapes, const ShapeLookup& shape_of,
+                                            bool scattered) {
     if (!shapes) return std::nullopt;
     for (const auto& p : shapes->parts) {
         if (!p || !p->mesh || !p->mesh->group_bounds) continue;
         const std::vector<DeformOp> ops = resolve_deforms(remaining_deforms(root, *p->mesh), *p->mesh->group_bounds);
-        const std::shared_ptr<const CopyList> copies = scattered ? host_copies(root, *p->mesh->group_bounds, {}) : nullptr;
+        const std::shared_ptr<const CopyList> copies = scattered ? host_copies(scene, root, *p->mesh->group_bounds, {}, shape_of, nullptr) : nullptr;
         if (ops.empty() && !copies) return std::nullopt;
         const Bounds box = deformed_bounds(ops, *p->mesh->group_bounds);
         return copies ? copies_bounds(*copies, box) : box;

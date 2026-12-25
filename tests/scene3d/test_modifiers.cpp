@@ -540,7 +540,7 @@ TEST_CASE("モディファイアのくり抜き: 裏のスレッドの結果が�
     REQUIRE(res.get() != nullptr);
     CHECK(res->ok);
     CHECK(res->ids == std::vector<std::string>{t.box, t.hole});
-    CHECK(deformed_stack_bounds(t[t.box], res.get()));
+    CHECK(deformed_stack_bounds(t.scene, t[t.box], res.get(), {}));
     // 段をオフにすると、組み合わせる前の形に戻る
     t[t.box].deforms[1].enabled = false;
     worker.request(t.scene, false);
