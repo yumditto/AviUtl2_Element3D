@@ -4608,6 +4608,58 @@ TestScene scatter_groups() {
     return make("scatter_groups", "グループの散布: 葉を散らした木を地面へ散らす・草と石と花を割合を変えて混ぜる・箱と金の球と半透明の球を混ぜて弧に曲げる", frame_of(s, 0.0, nullptr));
 }
 
+// 102. 散布の軽量化 (M2-52): カメラもポイントライトも、岩と箱と半透明の球の群れの中。画面の外の写しと、影の絵 (6 面) の 1 枚ずつに
+// 入らない写しを描かなくても、画面の縁で欠けない・影が消えない・透ける球が奥から重なる
+TestScene scatter_inside() {
+    Scene s = make_default_stage(base_settings());
+    {
+        Object& ground = shape(s, BasicShapeKind::Box, {0.0f, 330.0f, 0.0f}, MaterialPreset::WhitePlastic);
+        ground.shape.size = {4200.0f, 20.0f, 4200.0f};
+        front_material(s, ground).base_color = {0.35f, 0.3f, 0.26f};
+    }
+    {
+        Object& rock = shape(s, BasicShapeKind::Sphere, {0.0f, 0.0f, 0.0f}, MaterialPreset::WhitePlastic);
+        rock.shape.size = {60.0f, 46.0f, 52.0f};
+        rock.shape.segments = 14;
+        rock.shape.rings = 8;
+        front_material(s, rock).base_color = {0.5f, 0.47f, 0.42f};
+        Deformer dents = make_deformer(DeformType::Noise);
+        dents.id = next_deformer_id(rock.deforms);
+        dents.amount = 12.0f;
+        dents.wavelength = 50.0f;
+        rock.deforms.push_back(dents);
+        ScatterSettings& f = scatter(rock, ScatterArea::Box, {3600.0f, 1500.0f, 3600.0f}, 2200.0f);
+        f.spacing = 70.0f;
+        f.rotation_random = {180.0f, 180.0f, 180.0f};
+        f.scale_min = 40.0f;
+        f.scale_max = 200.0f;
+    }
+    {
+        Object& bar = shape(s, BasicShapeKind::Box, {0.0f, 0.0f, 0.0f}, MaterialPreset::Gold);  // 細長い物は、真ん中が画面の外でも端が写る
+        bar.shape.size = {14.0f, 700.0f, 14.0f};
+        ScatterSettings& f = scatter(bar, ScatterArea::Cylinder, {2600.0f, 900.0f, 2600.0f}, 90.0f);
+        f.spacing = 160.0f;
+        f.rotation_random = {60.0f, 180.0f, 60.0f};
+        f.seed = 3;
+    }
+    {
+        Object& bubble = shape(s, BasicShapeKind::Sphere, {0.0f, 0.0f, 0.0f}, MaterialPreset::Plastic);
+        bubble.shape.size = {110.0f, 110.0f, 110.0f};
+        Material& m = front_material(s, bubble);
+        m.base_color = {0.2f, 0.55f, 0.95f};
+        m.opacity = 0.45f;
+        m.alpha_mode = AlphaMode::Blend;
+        ScatterSettings& f = scatter(bubble, ScatterArea::Sphere, {2400.0f, 1000.0f, 2400.0f}, 160.0f);
+        f.spacing = 130.0f;
+        f.seed = 8;
+    }
+    Object& lamp = light(s, LightType::Point, {-330.0f, -260.0f, 120.0f}, {});
+    lamp.light.intensity *= 2.0f;
+    remove_unused_materials(s);
+    set_camera(s, {-60.0f, -40.0f, -260.0f}, {60.0f, 20.0f, 400.0f});
+    return make("scatter_inside", "散布の軽量化: カメラとポイントライトが群れの中。画面の外・影の絵の外の写しを省いても、縁で欠けず影も消えない", frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -4708,6 +4760,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(scatter_rays());
     v.push_back(scatter_surface());
     v.push_back(scatter_groups());
+    v.push_back(scatter_inside());
     return v;
 }
 

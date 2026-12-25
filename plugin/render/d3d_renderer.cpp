@@ -2050,33 +2050,68 @@ HRESULT Renderer::create_copy_buffer(std::size_t count, const CopyMatrix* data, 
     return hr;
 }
 
-std::uint32_t Renderer::bind_copies(ID3D11DeviceContext* ctx, const DrawItem& item, const Mat4* sort) {
+std::uint32_t Renderer::bind_copies(ID3D11DeviceContext* ctx, const DrawItem& item, const Mat4& clip, CopyOrder order, const Vec2& margin,
+                                    bool keep) {
     copies_ = 1;
     if (!item.copies) return 0;
     const std::vector<CopyMatrix>& list = item.copies->items;
-    copies_ = static_cast<UINT>(list.size());
-    if (list.empty()) return 0;
     ID3D11ShaderResourceView* srv = nullptr;
-    if (sort && list.size() > 1) {
-        if (copy_sorted_.count < list.size()) create_copy_buffer(list.size() + list.size() / 2, nullptr, copy_sorted_);
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        if (copy_sorted_.buffer && SUCCEEDED(ctx->Map(copy_sorted_.buffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-            auto* out = static_cast<CopyMatrix*>(mapped.pData);
-            for (const std::uint32_t i : copies_back_to_front(*item.copies, *sort, item.center)) *out++ = list[i];
-            ctx->Unmap(copy_sorted_.buffer.Get(), 0);
-            srv = copy_sorted_.srv.Get();
+    const auto bind = [&](std::uint32_t count) {
+        copies_ = srv ? count : 0;  // メモリ不足などで作れなければ、この物は描かない
+        ctx->VSSetShaderResources(kCopiesSrv, 1, &srv);
+        ctx->PSSetShaderResources(kCopiesSrv, 1, &srv);
+        return copies_;
+    };
+    std::array<float, 25> view{};
+    if (keep) {
+        std::memcpy(view.data(), &clip.m[0][0], sizeof(float) * 16);
+        const Bounds& b = item.copy_box;
+        const float rest[9] = {b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z, margin.x, margin.y, static_cast<float>(order)};
+        std::copy(std::begin(rest), std::end(rest), view.begin() + 16);
+        for (PickedCopies& p : picked_copies_) {
+            if (p.serial != item.copies->serial || p.view != view) continue;
+            if (p.buffer.last_used != copy_tick_) copies_in_view_ += p.count;
+            p.buffer.last_used = copy_tick_;
+            srv = p.buffer.srv.Get();
+            return bind(p.count);
         }
     }
-    if (!srv) {
+    const std::vector<std::uint32_t> draws = copies_to_draw(*item.copies, item.copy_box, clip, order, margin);
+    if (keep) copies_in_view_ += draws.size();
+    const auto count = static_cast<std::uint32_t>(draws.size());
+    const auto write = [&](CopyBuffer& b) {
+        if (draws.empty()) return true;
+        if (b.count < draws.size() && FAILED(create_copy_buffer(draws.size() + draws.size() / 4, nullptr, b))) return false;
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(ctx->Map(b.buffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
+        auto* out = static_cast<CopyMatrix*>(mapped.pData);
+        for (const std::uint32_t i : draws) *out++ = list[i];
+        ctx->Unmap(b.buffer.Get(), 0);
+        return true;
+    };
+    if ((order == CopyOrder::All || order == CopyOrder::Listed) && draws.size() == list.size()) {
         CopyBuffer& b = copy_buffers_[item.copies->serial];
         if (!b.buffer) create_copy_buffer(list.size(), list.data(), b);
         b.last_used = copy_tick_;
         srv = b.srv.Get();
+    } else if (keep) {
+        // 視点が動いている間は毎回選び直すので、前の前より古いものを書き直して使う
+        auto old = std::find_if(picked_copies_.begin(), picked_copies_.end(),
+                                [&](const PickedCopies& p) { return p.buffer.last_used + 1 < copy_tick_ && p.buffer.count >= draws.size(); });
+        if (old == picked_copies_.end()) old = picked_copies_.insert(old, PickedCopies{});
+        if (write(old->buffer)) {
+            old->serial = item.copies->serial;
+            old->view = view;
+            old->count = count;
+            old->buffer.last_used = copy_tick_;
+            srv = old->buffer.srv.Get();
+        } else {
+            picked_copies_.erase(old);
+        }
+    } else if (!draws.empty() && write(copy_scratch_)) {
+        srv = copy_scratch_.srv.Get();
     }
-    if (!srv) copies_ = 0;  // メモリ不足など: この物は描かない
-    ctx->VSSetShaderResources(kCopiesSrv, 1, &srv);
-    ctx->PSSetShaderResources(kCopiesSrv, 1, &srv);
-    return copies_;
+    return bind(count);
 }
 
 // 物を描く。写し (散布) と、被写界深度の高品質の奥行きの区切りの数だけ重ねて描く
@@ -3144,7 +3179,7 @@ void Renderer::draw_shadow_maps(ID3D11DeviceContext* ctx, const std::vector<Draw
             }
             std::memcpy(mapped.pData, &c.constants, sizeof(c.constants));
             ctx->Unmap(shadow_pass_cb_.Get(), 0);
-            bind_copies(ctx, items[c.index]);
+            bind_copies(ctx, items[c.index], slice.view_proj * items[c.index].world);
             if (!plan.any_hidden && !plan.any_clip) {
                 const UINT n = draw_mesh(ctx, *mb, std::numeric_limits<UINT>::max());  // 半透明の文字も影を落とす (薄くはしない)
                 report.shadow_triangles += n / 3 * std::size_t{copies_};
@@ -3702,10 +3737,11 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
             c.item_flags |= 4u | (first << 8) | (count << 16);
             instances_ = count;
         }
-        // 写し (散布 M2-49)。混ぜて重ねる物は奥から
+        // 写し (散布 M2-49)。混ぜて重ねる物は奥から、ほかは手前から (隠れる画素を塗らずに済むように。M2-52)。
+        // レイトレースで混ぜる物は、写しの番号でくじを引く (scene.hlsl)。番号がずれると、カメラを動かしたときに粒がちらつくので全部描く
         const bool blends = item.blend || std::any_of(plan.segments.begin(), plan.segments.end(), [](const DrawSegment& s) { return s.state.pass == DrawPass::Blend; });
-        const Mat4 to_clip = params.view_proj * item.world;
-        c.copy_count = bind_copies(ctx, item, blends && !ray_ ? &to_clip : nullptr);
+        const CopyOrder order = !blends ? CopyOrder::FrontToBack : ray_ ? CopyOrder::All : CopyOrder::BackToFront;
+        c.copy_count = bind_copies(ctx, item, params.view_proj * item.world, order, lens_ ? lens_->margin : Vec2{}, true);
         put_deforms(item, c.deforms, c.deform_count, c.deform_eps);
         put_deform_space(item, c.deform_space, c.deform_in_group);
         c.proj_inv_planar = item.projection.inv_planar;
@@ -4099,6 +4135,10 @@ void Renderer::draw_lens_views(ID3D11DeviceContext* ctx, const std::vector<DrawI
     LensDraw draw;
     draw.slabs = blurred ? dof_lens_slabs(params.dof_focus_z, params.dof) : std::vector<DofLensSlab>{{0.0f, 1e9f, 0.0f, 0.0f}};
     draw.reach = blurred ? dof_max_radius(params.dof) : 0.0f;
+    for (const DofLensView& v : views) {
+        draw.margin.x = std::max(draw.margin.x, (std::abs(v.at.x) * draw.reach * 1.05f + std::abs(v.jitter.x)) * std::abs(px));
+        draw.margin.y = std::max(draw.margin.y, (std::abs(v.at.y) * draw.reach * 1.05f + std::abs(v.jitter.y)) * std::abs(py));
+    }
     LensConstants c{};
     for (std::size_t i = 0; i < draw.slabs.size() && i < kDofMaxLensSlabs; ++i) {
         const DofLensSlab& s = draw.slabs[i];
@@ -5070,7 +5110,7 @@ void Renderer::draw_caustic_depth(ID3D11DeviceContext* ctx, const std::vector<Dr
         sc.proj_center[0] = item.projection.center.x;
         sc.proj_center[1] = item.projection.center.y;
         sc.proj_center[2] = item.projection.center.z;
-        sc.copy_count = bind_copies(ctx, item);
+        sc.copy_count = bind_copies(ctx, item, view_proj * item.world);
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (FAILED(ctx->Map(shadow_pass_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) continue;
         std::memcpy(mapped.pData, &sc, sizeof(sc));
@@ -5310,6 +5350,8 @@ bool Renderer::render(ID3D11Texture2D* target, const std::vector<DrawItem>& item
     // 使わなくなった写しの並びを捨てる (値が動いている間は毎フレーム新しい並びになる)
     ++copy_tick_;
     std::erase_if(copy_buffers_, [this](const auto& b) { return b.second.last_used + kCopyKeepRenders < copy_tick_; });
+    std::erase_if(picked_copies_, [this](const PickedCopies& p) { return p.buffer.last_used + kCopyKeepRenders < copy_tick_; });
+    copies_in_view_ = 0;
     if (ray_traced(params) || traces_crystals(params) || traces_reflections(params)) {
         ray_idle_ = 0;
     } else if ((ray_targets_[0].tex || crystal_light_.tex || reflect_work_.tex) && ++ray_idle_ > kRayKeepRenders) {
@@ -5381,6 +5423,7 @@ bool Renderer::render(ID3D11Texture2D* target, const std::vector<DrawItem>& item
         }
     }
     const auto t_submitted = std::chrono::steady_clock::now();
+    report.copies_in_view = copies_in_view_;
     report.submit_ms = std::chrono::duration<double, std::milli>(t_submitted - t_start).count();
     if (ok && params.measure_gpu) {
         // GPU の完了を待つ (最大 500ms。レイトレーシングは長くかかるので 2 分)。検証用なので待つ。本番では次のフレームで読むなど待たない形にする

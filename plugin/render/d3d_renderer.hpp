@@ -194,7 +194,7 @@ struct DrawItem {
     Bounds bounds;  // 動かした・変形した後の外接直方体 (ワールド。写しがあれば全部)。後ろの物の屈折で写しを取り直すか決める (M1-6)
     // 写し (散布 M2-49): この物を、行列を変えて何度も描く (変形した後・world の前に掛ける)。null なら 1 つだけ
     std::shared_ptr<const CopyList> copies;
-    Vec3 center;  // 形の真ん中 (形の座標)。透ける写しを奥から並べるため
+    Bounds copy_box;  // 写し 1 つ分の、変形した後の形が必ず入る箱 (形の座標)。画面の外の写しを省き、奥行きの順に並べるため
 };
 
 // ライト 1 つ (core の scene3d::ShadeLight と同じ値。plugin/render は scene3d に依存しないので写す)。
@@ -354,6 +354,7 @@ struct RenderReport {
     double submit_ms = 0.0;
     double wait_ms = 0.0;     // measure_gpu のとき、GPU の完了を待った時間
     std::size_t triangles = 0;
+    std::size_t copies_in_view = 0;   // 視点の絵に描いた散布の写しの数 (画面の外は描かない。M2-52)
     // 初回・変化時のログ用
     D3D11_TEXTURE2D_DESC target_desc{};
     bool resources_recreated = false;
@@ -598,6 +599,7 @@ private:
         Vec2 at;            // レンズの位置 (ぼけの半径 1 px あたりの、クリップ座標のずれ)
         Vec2 jitter;        // クリップ座標
         float reach = 0.0f;  // 一番大きいぼけの半径 (出力の px)
+        Vec2 margin;         // どの回でも、絵がこれより大きくはずれない幅 (クリップ座標、w に対する割合)
     };
     bool ensure_lens(RenderReport& report);
     void draw_lens_views(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items, const FrameParams& params,
@@ -838,11 +840,22 @@ private:
         std::uint64_t last_used = 0;  // 最後に使った描画の番号 (copy_tick_)
     };
     HRESULT create_copy_buffer(std::size_t count, const CopyMatrix* data, CopyBuffer& out) const;
-    // 物の写しを頂点・ピクセルシェーダに置き、draw が描く数を決める。シェーダの copy_count に入れる数を返す (0 なら写しではない)。
-    // sort: 奥から手前へ並べるときの、写しを掛けた後の座標 → クリップ
-    std::uint32_t bind_copies(ID3D11DeviceContext* ctx, const DrawItem& item, const Mat4* sort = nullptr);
-    std::unordered_map<std::uint64_t, CopyBuffer> copy_buffers_;
-    CopyBuffer copy_sorted_;       // 奥から並べた写し (描くたびに書き直す)
+    // 物の写しのうち画面に掛かるもの (M2-52) を頂点・ピクセルシェーダに置き、draw が描く数を決める。
+    // シェーダの copy_count に入れる数を返す (0 なら、写しではないか、描くものが無い)。
+    // clip: 写しを掛けた後の座標 → 描く先のクリップ。keep: 同じ値でもう一度描くので、選んだ写しを覚えておく (視点の絵)
+    std::uint32_t bind_copies(ID3D11DeviceContext* ctx, const DrawItem& item, const Mat4& clip, CopyOrder order = CopyOrder::Listed,
+                              const Vec2& margin = {}, bool keep = false);
+    // 選んだ写しを書いたバッファ
+    struct PickedCopies {
+        std::uint64_t serial = 0;       // CopyList::serial
+        std::array<float, 25> view{};   // 選び方を決める値
+        std::uint32_t count = 0;
+        CopyBuffer buffer;
+    };
+    std::unordered_map<std::uint64_t, CopyBuffer> copy_buffers_;  // 全部の写し
+    std::vector<PickedCopies> picked_copies_;
+    CopyBuffer copy_scratch_;      // 覚えておかない分 (描くたびに書き直す)
+    std::size_t copies_in_view_ = 0;  // この render で視点の絵に描いた写しの数
     std::uint64_t copy_tick_ = 0;  // render の回数
     UINT copies_ = 1;              // 今の物の写しの数
     Microsoft::WRL::ComPtr<ID3D11BlendState> blend_multiply_;  // AO を色に掛ける

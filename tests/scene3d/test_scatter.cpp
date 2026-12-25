@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <optional>
 #include <ostream>
@@ -23,6 +24,7 @@
 #include "scene3d/shape.hpp"
 
 using namespace scene3d;
+using text3d::CopyOrder;
 using text3d::Mat4;
 using text3d::Vec3;
 
@@ -256,7 +258,95 @@ TEST_CASE("写しの行列: 点・法線・外接直方体・奥からの順") {
     Mat4 depth;  // w = z
     depth.m[3][2] = 1.0f;
     depth.m[3][3] = 0.0f;
-    CHECK(copies_back_to_front(list, depth, {}) == std::vector<std::uint32_t>{1, 2, 0});
+    CHECK(copies_to_draw(list, box, depth, CopyOrder::BackToFront) == std::vector<std::uint32_t>{1, 2, 0});
+    CHECK(copies_to_draw(list, box, depth, CopyOrder::FrontToBack) == std::vector<std::uint32_t>{0, 2, 1});
+    CHECK(copies_to_draw(list, box, depth, CopyOrder::Listed) == std::vector<std::uint32_t>{0, 1, 2});
+}
+
+TEST_CASE("描く写しを選ぶ: 画面に掛かるものは残し、離れたものは省く (M2-52)") {
+    // カメラは写しの並びの中。右下へ少し向けた透視と、ライトの影と同じ正射影
+    const text3d::Bounds box{{-6.0f, -30.0f, -4.0f}, {9.0f, 2.0f, 5.0f}};
+    CopyList list;
+    ScatterSettings s;
+    s.size = {900.0f, 700.0f, 900.0f};
+    s.count = 6000.0f;  // 分けて並べて調べる数
+    s.rotation_random = {180.0f, 180.0f, 180.0f};
+    s.scale_min = 20.0f;
+    s.scale_max = 300.0f;
+    list.items = place_copies(*make_spots({s, {}, {}, 1.0f, nullptr}), {})->items;
+    REQUIRE(list.items.size() == 6000);
+    Mat4 lens;  // x・y を 1.5 倍、w = z
+    lens.m[0][0] = lens.m[1][1] = 1.5f;
+    lens.m[3][2] = 1.0f;
+    lens.m[3][3] = 0.0f;
+    Mat4 flat;
+    flat.m[0][0] = flat.m[1][1] = 1.0f / 200.0f;
+    const Mat4 turn = text3d::make_transform(text3d::rotation_xyz(15.0f, 40.0f, 5.0f), {30.0f, -20.0f, 60.0f});
+    for (const Mat4& clip : {lens * turn, flat * turn}) {
+        for (const float margin : {0.0f, 0.2f}) {
+            const std::vector<std::uint32_t> draws = copies_to_draw(list, box, clip, CopyOrder::Listed, {margin, 0.0f});
+            std::vector<char> drawn(list.items.size());
+            for (const std::uint32_t k : draws) drawn[k] = 1;
+            std::size_t touching = 0, missed = 0, far_off = 0;
+            for (std::size_t k = 0; k < list.items.size(); ++k) {
+                const Mat4 m = clip * text3d::to_mat4(list.items[k]);
+                bool in = false;
+                float left = 1e9f, right = 1e9f, top = 1e9f, bottom = 1e9f;  // 端より外へ出ている量の、一番小さい所
+                for (int i = 0; i < 9 * 9 * 9; ++i) {  // 箱の中の点
+                    const auto at = [&](float a, float b, int n) { return a + (b - a) * static_cast<float>(n) / 8.0f; };
+                    const text3d::Vec4 p = m * text3d::Vec4{at(box.min.x, box.max.x, i % 9), at(box.min.y, box.max.y, i / 9 % 9), at(box.min.z, box.max.z, i / 81), 1.0f};
+                    const float w = p.w * (1.0f + margin);
+                    in = in || (std::abs(p.x) <= w && std::abs(p.y) <= p.w);
+                    left = std::min(left, -p.x - w);
+                    right = std::min(right, p.x - w);
+                    top = std::min(top, -p.y - p.w);
+                    bottom = std::min(bottom, p.y - p.w);
+                }
+                touching += in;
+                missed += in && !drawn[k];
+                far_off += drawn[k] && std::max({left, right, top, bottom}) > 0.02f * std::abs(m.m[3][3]) + 0.02f;
+            }
+            CHECK(touching > 100);
+            CHECK(missed == 0);
+            CHECK(far_off == 0);  // 端の外にあると分かるものは、残さない
+            CHECK(draws.size() < list.items.size() / 2);
+            // 順だけを変えても、選ぶものは同じ
+            for (const CopyOrder order : {CopyOrder::FrontToBack, CopyOrder::BackToFront}) {
+                std::vector<std::uint32_t> other = copies_to_draw(list, box, clip, order, {margin, 0.0f});
+                const text3d::Vec3 mid = (box.min + box.max) * 0.5f;
+                const auto depth = [&](std::uint32_t k) {
+                    const text3d::Vec3 p = text3d::copy_point(list.items[k], mid);
+                    return clip.m[3][0] * p.x + clip.m[3][1] * p.y + clip.m[3][2] * p.z + clip.m[3][3];
+                };
+                float worst = 0.0f;
+                for (std::size_t i = 1; i < other.size(); ++i) {
+                    const float step = depth(other[i]) - depth(other[i - 1]);
+                    worst = std::max(worst, order == CopyOrder::BackToFront ? step : -step);
+                }
+                CHECK(worst < (order == CopyOrder::BackToFront ? 1e-3f : 3.0f));
+                std::sort(other.begin(), other.end());
+                CHECK(other == draws);
+            }
+        }
+    }
+    // 正面を向いた同じ平面の写しは、奥行きの丸めの差があっても並びのまま (重なりの上下が入れ替わらない)
+    CopyList plane;
+    for (int i = 0; i < 50; ++i) plane.items.push_back(text3d::to_copy(text3d::make_transform(text3d::Mat3{}, {0.0f, 0.0f, 500.0f + 1e-3f * static_cast<float>(i * 7 % 5)})));
+    const std::vector<std::uint32_t> kept = copies_to_draw(plane, box, lens, CopyOrder::FrontToBack);
+    CHECK(kept.size() == 50);
+    CHECK(std::is_sorted(kept.begin(), kept.end()));
+    // 「全部」は画面の外の写しも省かず、並びのまま (レイトレースのくじは写しの番号で引く)
+    CopyList beside = plane;
+    beside.items[3].m[0][3] = 1e6f;
+    CHECK(copies_to_draw(beside, box, lens, CopyOrder::Listed).size() == 49);
+    const std::vector<std::uint32_t> all = copies_to_draw(beside, box, lens, CopyOrder::All);
+    CHECK(all.size() == 50);
+    CHECK(std::is_sorted(all.begin(), all.end()));
+    // 数でない値の行列は、省かずに並びのまま
+    Mat4 broken;
+    broken.m[3][3] = std::numeric_limits<float>::quiet_NaN();
+    CHECK(copies_to_draw(list, box, broken, CopyOrder::BackToFront).size() == list.items.size());
+    CHECK(copies_to_draw(CopyList{}, box, lens, CopyOrder::FrontToBack).empty());
 }
 
 TEST_CASE("散布より後ろの変形: 写しの場所と向きだけを動かす") {
