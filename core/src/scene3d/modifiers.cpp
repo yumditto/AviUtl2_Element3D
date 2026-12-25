@@ -66,11 +66,16 @@ bool has_boolean_steps(const Scene& scene, const Object& host, const SceneIds* i
 }
 
 bool is_disabled_tool(const Scene& scene, const Object& object, const SceneIds* ids) {
-    if (object.parent.empty()) return false;
-    const Object* host = find_object(scene, object.parent, ids);
-    if (!host || !has_shape(*host) || !has_shape(object)) return false;
-    const int i = boolean_step_of(*host, object.id);
-    return i >= 0 && !host->deforms[static_cast<std::size_t>(i)].enabled;
+    const Object* cur = &object;
+    for (int depth = 0; depth < kMaxDepth && !cur->parent.empty(); ++depth) {
+        const Object* host = find_object(scene, cur->parent, ids);
+        if (!host || !has_shape(*host) || !has_shape(*cur)) return false;
+        const int i = boolean_step_of(*host, cur->id);
+        if (i < 0) return false;
+        if (!host->deforms[static_cast<std::size_t>(i)].enabled) return true;
+        cur = host;  // 組み合わせる形の中の形も、一緒に消える
+    }
+    return false;
 }
 
 const Object* boolean_host(const Scene& scene, const Object& object, const SceneIds* ids) {
@@ -386,6 +391,14 @@ TriangleList to_owner(TriangleList list, const Mat4& to, const Mat4& from) {
     return list;
 }
 
+// 組み合わせていない状態の、持ち主 k の面 (持ち主の形の座標)。無ければ null
+std::shared_ptr<const TextMesh> owner_mesh(const StackState& s, std::size_t k) {
+    const StackOwner& o = s.owners[k];
+    if (s.mesh || k >= s.parts.size() || !o.base || !o.base->mesh) return s.mesh;
+    const std::optional<Mat4> back = inverse_transform(o.to);
+    return std::make_shared<TextMesh>(make_boolean_part(*o.base->mesh, to_owner(s.parts[k], o.to, back ? *back : Mat4{})));
+}
+
 }  // namespace
 
 class StackEval {
@@ -501,12 +514,7 @@ StackState StackEval::joined(const StackState& from, const std::vector<Input>& r
         if (!pieces) return;
         for (std::size_t k = 0; k < s.owners.size(); ++k) {
             const StackOwner& o = s.owners[k];
-            std::shared_ptr<const TextMesh> mesh = s.mesh;
-            if (!mesh && k < s.parts.size() && o.base && o.base->mesh) {
-                const std::optional<Mat4> back = inverse_transform(o.to);
-                mesh = std::make_shared<TextMesh>(make_boolean_part(*o.base->mesh, to_owner(s.parts[k], o.to, back ? *back : Mat4{})));
-            }
-            out.loose.push_back({{o.id, in.matrix * o.to, o.base}, std::move(mesh), s.usable()});
+            out.loose.push_back({{o.id, in.matrix * o.to, o.base}, owner_mesh(s, k), s.usable()});
         }
     };
     std::size_t first = 0;
@@ -696,7 +704,7 @@ std::shared_ptr<const BooleanShapes> StackEval::shapes_of(const StackState& stat
             entries.push_back({&o, std::make_shared<TextMesh>(make_boolean_part(source, std::move(tris[k]))), true});
         }
     } else {
-        for (const StackOwner& o : state.owners) entries.push_back({&o, state.mesh, state.usable()});
+        for (std::size_t k = 0; k < state.owners.size(); ++k) entries.push_back({&state.owners[k], owner_mesh(state, k), state.usable()});
     }
     for (const LooseShape& l : state.loose) entries.push_back({&l.owner, l.mesh, l.closed});
     const auto rank = [&](const Entry& e) { return std::find(order_.begin(), order_.end(), e.owner->id) - order_.begin(); };

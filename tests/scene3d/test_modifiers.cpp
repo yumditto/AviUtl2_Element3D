@@ -372,6 +372,12 @@ TEST_CASE("モディファイア: くり抜く形の中のくり抜き (入れ�
     d = drawn(t.scene);
     CHECK(d.closed());
     check_winding(d.tris);
+    // 外の段をオフ: くり抜く形も、その中のくり抜く形も描かない
+    t[t.box].deforms[0].enabled = false;
+    CHECK(is_disabled_tool(t.scene, t[inner]));
+    d = drawn(t.scene);
+    CHECK(d.objects == 1);
+    CHECK(d.volume == doctest::Approx(solid).epsilon(0.001));
 
     // グループの中の形にモディファイアのくり抜きがあっても、組み合わせてからグループに入る
     Holed g;
