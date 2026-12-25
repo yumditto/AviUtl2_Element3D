@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <ostream>
 #include <string>
@@ -14,6 +15,7 @@
 #include "scene3d/animation.hpp"
 #include "scene3d/hierarchy.hpp"
 #include "scene3d/light.hpp"
+#include "scene3d/model_preview.hpp"
 #include "scene3d/scatter_surface.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/shape_worker.hpp"
@@ -393,4 +395,105 @@ TEST_CASE("グループの散布: 保存・読み込み・キー・複製・削�
     t.scene.animation.push_back(track);
     CHECK(Built(evaluate(t.scene, 0.0)).worlds(t.leaf).size() == 10);
     CHECK(Built(evaluate(t.scene, 1.0)).worlds(t.leaf).size() == 30);
+}
+
+TEST_CASE("プレビューの数: 並びはそのまま、先頭から割合の分だけ描く (M2-53)") {
+    CHECK(preview_copy_count(100.0f, 7) == 7);
+    CHECK(preview_copy_count(50.0f, 7) == 4);
+    CHECK(preview_copy_count(10.0f, 1000) == 100);
+    CHECK(preview_copy_count(1.0f, 5) == 1);  // 1 個は残す
+    CHECK(preview_copy_count(-20.0f, 5) == 1);
+    CHECK(preview_copy_count(500.0f, 5) == 5);
+    CHECK(preview_copy_count(std::numeric_limits<float>::quiet_NaN(), 5) == 5);
+    CHECK(preview_copy_count(25.0f, 0) == 0);
+
+    // full の先頭と同じ行列か
+    const auto starts = [](const CopyList& part, const CopyList& full) {
+        return part.items.size() <= full.items.size() && std::memcmp(part.items.data(), full.items.data(), part.items.size() * sizeof(CopyMatrix)) == 0;
+    };
+    Tree t;
+    ScatterSettings& f = scatter_in(t.scene, t.group, 60.0f);
+    const auto trunks = Built(t.scene).copies(t.trunk), leaves = Built(t.scene).copies(t.leaf);
+    f.preview = 25.0f;
+    Built built(t.scene);
+    const auto some_trunks = built.copies(t.trunk), some_leaves = built.copies(t.leaf);
+    CHECK(some_trunks->items.size() == 15);
+    CHECK(starts(*some_trunks, *trunks));
+    CHECK(some_leaves->items.size() == 15);  // 幹と葉が同じ組だけ残る
+    CHECK(starts(*some_leaves, *leaves));
+    // 全部の並び・置けた数・枠は変わらない
+    const Object& leaf = object_of(t.scene, t.leaf);
+    const auto shape = built.shapes.get(leaf);
+    SceneCopies copies(t.scene, {}, &built.ids);
+    CHECK(copies.get_all(leaf, *shape->mesh)->serial == leaves->serial);
+    CHECK(copies.placed(object_of(t.scene, t.group)) == 60);
+    const text3d::Bounds box = copies.drawn_bounds(leaf, *shape->mesh);
+    f.preview = 100.0f;
+    const text3d::Bounds before = SceneCopies(t.scene, {}, &built.ids).drawn_bounds(leaf, *shape->mesh);
+    CHECK(std::memcmp(&box, &before, sizeof(box)) == 0);
+    // 混ぜるときは、どの種類も同じ割合で減る
+    f.mix = true;
+    const std::size_t all_trunks = built.copies(t.trunk)->items.size(), all_leaves = built.copies(t.leaf)->items.size();
+    CHECK(all_trunks + all_leaves == 60);
+    f.preview = 50.0f;
+    CHECK(built.copies(t.trunk)->items.size() == (all_trunks + 1) / 2);
+    CHECK(built.copies(t.leaf)->items.size() == (all_leaves + 1) / 2);
+    // 出力: 全部に戻す
+    draw_all_copies(t.scene);
+    CHECK(built.copies(t.trunk)->items.size() == all_trunks);
+}
+
+TEST_CASE("プレビューの数: 散布の中の散布は段ごとに減り、面に付ける高さは変わらない (M2-53)") {
+    Tree t;
+    const std::string ground = add(t.scene, BasicShapeKind::Box, {2000.0f, 20.0f, 2000.0f}, {0.0f, 400.0f, 0.0f});
+    ScatterSettings& leaves = scatter_in(t.scene, t.leaf, 40.0f, {200.0f, 700.0f, 200.0f});  // 葉が幹より下まで散る
+    ScatterSettings& trees = scatter_on(t.scene, t.group, ground, 20.0f);
+    const auto trunks = Built(t.scene).copies(t.trunk), all = Built(t.scene).copies(t.leaf);
+    REQUIRE(trunks->items.size() == 20);
+    REQUIRE(all->items.size() == 800);
+    leaves.preview = 10.0f;
+    CHECK(Built(t.scene).copies(t.leaf)->items.size() == 80);
+    const auto same = Built(t.scene).copies(t.trunk);  // 葉を減らしても、木の高さはそのまま
+    REQUIRE(same->items.size() == 20);
+    CHECK(std::memcmp(same->items.data(), trunks->items.data(), 20 * sizeof(CopyMatrix)) == 0);
+    trees.preview = 50.0f;
+    CHECK(Built(t.scene).copies(t.leaf)->items.size() == 40);
+    CHECK(Built(t.scene).copies(t.trunk)->items.size() == 10);
+    // 1 本目の木の、残った葉は同じ所
+    CHECK(std::memcmp(Built(t.scene).copies(t.leaf)->items.data(), all->items.data(), 4 * sizeof(CopyMatrix)) == 0);
+}
+
+TEST_CASE("プレビューの数: 描いていない写しはクリックで当たらない。保存・読み込み・プリセットの絵 (M2-53)") {
+    Scene s;
+    const std::string ball = add(s, BasicShapeKind::Sphere, {20.0f, 20.0f, 20.0f});
+    ScatterSettings& f = scatter_in(s, ball, 30.0f, {1000.0f, 600.0f, 0.0f});
+    f.spacing = 60.0f;
+    const FrameCamera cam = make_frame_camera(active_camera(s), 1920.0f, 1080.0f, 1080.0f);
+    const std::vector<Mat4> worlds = Built(s).worlds(ball);
+    REQUIRE(worlds.size() == 30);
+    const auto hits = [&] {
+        Built built(s);
+        int n = 0;
+        for (const Mat4& m : worlds) {
+            const Vec3 at = move(m, {});
+            const text3d::Vec4 c = cam.view_proj * text3d::Vec4{at.x, at.y, at.z, 1.0f};
+            const float x = (c.x / c.w * 0.5f + 0.5f) * 1920.0f, y = (0.5f - c.y / c.w * 0.5f) * 1080.0f;
+            const auto mesh_of = [&](const Object& o) -> const text3d::TextMesh* { return built.shapes.get(o)->mesh.get(); };
+            if (pick_object(s, cam, 1920.0f, 1080.0f, x, y, mesh_of, [&](const Object& o) { return built.shapes.get(o); }) == ball) ++n;
+        }
+        return n;
+    };
+    CHECK(hits() == 30);
+    CHECK(write_scene_compact(s).find("\"preview\":100") == std::string::npos);  // 初めの値は書かない
+    f.preview = 20.0f;
+    CHECK(hits() == 6);
+    Scene back;
+    REQUIRE(parse_scene(write_scene_compact(s), back).ok);
+    CHECK(object_of(back, ball).deforms[0].scatter.preview == 20.0f);
+    CHECK(write_scene_compact(back) == write_scene_compact(s));
+    // プリセットの小さな絵は全部描く
+    Built built(s);
+    const Scene small_scene = make_model_preview_scene(s, [&](const Object& o) { return has_shape(o) ? built.shapes.get(o).get() : nullptr; });
+    REQUIRE(find_object(small_scene, ball));
+    CHECK(find_object(small_scene, ball)->deforms[0].scatter.preview == 100.0f);
 }

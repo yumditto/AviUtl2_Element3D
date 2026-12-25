@@ -85,6 +85,12 @@ std::vector<const Object*> mix_choices(const Scene& scene, const Object& group, 
     return out;
 }
 
+void draw_all_copies(Scene& scene) {
+    for (Object& o : scene.objects) {
+        for (Deformer& d : o.deforms) d.scatter.preview = 100.0f;
+    }
+}
+
 // 散布を持つ物 1 つ分
 struct SceneCopies::Host {
     // 写しの所へ持っていく、ひとまとまり
@@ -94,6 +100,7 @@ struct SceneCopies::Host {
         float from = 0.0f, below = 1.0f;
     };
     std::shared_ptr<const SpotList> spots;  // 無ければ散布しない
+    float preview = 100.0f;  // ScatterSettings::preview
     Mat3 posed;
     int seed = 1;
     bool mix = false;
@@ -140,7 +147,7 @@ float SceneCopies::lowest(const Object& host, const Object& within, const Vec3& 
         if (!p.shape || !p.shape->mesh || p.shape->mesh->empty()) continue;
         p.height = Height{down, -dot(down, from)}.through(to);
         p.deform = draw_deform(scene_, o, *p.shape->mesh, ids_);
-        if (group) p.copies = get(o, *p.shape->mesh, &host);  // 中の散布
+        if (group) p.copies = get_all(o, *p.shape->mesh, &host);  // 中の散布 (プレビューでも、付ける高さは出力と同じにする)
         append_raw(key, p.shape->version);
         append_vec(key, p.height.row);
         append_raw(key, p.height.base);
@@ -201,6 +208,7 @@ const SceneCopies::Host& SceneCopies::host(const Object& o, const Bounds* range)
         r.eps = deform_epsilon(r.ops, field);
     }
     h->spots = make_spots(r);
+    h->preview = s.preview;
     h->seed = s.seed;
     h->mix = s.mix && is_plain_group(o);
     const auto low = [&](const Object& within, const Vec3& anchor) {
@@ -223,10 +231,14 @@ const SceneCopies::Host& SceneCopies::host(const Object& o, const Bounds* range)
     return keep();
 }
 
-std::shared_ptr<const CopyList> SceneCopies::collect(const Object& root, const Mat4& to, const Bounds& range, const Object* object, const Object* stop) {
+std::shared_ptr<const CopyList> SceneCopies::collect(const Object& root, const Mat4& to, const Bounds& range, const Object* object, const Object* stop, bool all) {
     cut_ = false;
     if (stop && (stop->id == root.id || is_inside(scene_, root, *stop, ids_))) return nullptr;
     bool cut = false;  // host() の中でも、中の散布を引く
+    const auto shown = [all](const Host& h, std::shared_ptr<const CopyList> list) {
+        const std::size_t count = all ? list->items.size() : preview_copy_count(h.preview, list->items.size());
+        return first_copies(std::move(list), count);
+    };
     std::shared_ptr<const CopyList> out;
     if (!is_plain_group(root)) {
         const Host& h = host(root, &range);
@@ -236,7 +248,7 @@ std::shared_ptr<const CopyList> SceneCopies::collect(const Object& root, const M
             for (int i = 0; i < 3; ++i) {
                 for (float& v : px.m[i]) v *= unit;
             }
-            out = place_copies(*h.spots, {px, h.whole.anchor, h.posed, h.whole.lowest, h.seed, 0.0f, 1.0f});
+            out = shown(h, place_copies(*h.spots, {px, h.whole.anchor, h.posed, h.whole.lowest, h.seed, 0.0f, 1.0f}));
         }
     }
     // 囲んでいるふつうのグループ
@@ -254,7 +266,7 @@ std::shared_ptr<const CopyList> SceneCopies::collect(const Object& root, const M
         }
         const Mat4 px = object ? with_unit(matrix_to(scene_, *object, cur, ids_), draw_unit(*object))
                                : with_unit(matrix_to(scene_, root, cur, ids_), draw_unit(root));
-        const std::shared_ptr<const CopyList> list = place_copies(*h.spots, {px, part->anchor, h.posed, part->lowest, h.seed, part->from, part->below});
+        const std::shared_ptr<const CopyList> list = shown(h, place_copies(*h.spots, {px, part->anchor, h.posed, part->lowest, h.seed, part->from, part->below}));
         if (!out) {
             out = list;
             continue;
@@ -266,19 +278,23 @@ std::shared_ptr<const CopyList> SceneCopies::collect(const Object& root, const M
     return out;
 }
 
-std::shared_ptr<const CopyList> SceneCopies::get(const Object& object, const TextMesh& mesh, const Object* stop) {
+std::shared_ptr<const CopyList> SceneCopies::find(const Object& object, const TextMesh& mesh, const Object* stop, bool all) {
     const StackRoot root = stack_root(scene_, object, ids_);
-    if (!root.object) return collect(object, {}, mesh.bounds, &object, stop);
-    return collect(*root.object, root.to, mesh.group_bounds ? *mesh.group_bounds : mesh.bounds, &object, stop);
+    if (!root.object) return collect(object, {}, mesh.bounds, &object, stop, all);
+    return collect(*root.object, root.to, mesh.group_bounds ? *mesh.group_bounds : mesh.bounds, &object, stop, all);
 }
 
+std::shared_ptr<const CopyList> SceneCopies::get(const Object& object, const TextMesh& mesh, const Object* stop) { return find(object, mesh, stop, false); }
+
+std::shared_ptr<const CopyList> SceneCopies::get_all(const Object& object, const TextMesh& mesh, const Object* stop) { return find(object, mesh, stop, true); }
+
 std::shared_ptr<const CopyList> SceneCopies::get_stack(const Object& root, const Bounds& range, const Object* stop) {
-    return collect(root, {}, range, nullptr, stop);
+    return collect(root, {}, range, nullptr, stop, true);
 }
 
 Bounds SceneCopies::drawn_bounds(const Object& object, const TextMesh& mesh, const Object* stop) {
     const Bounds box = draw_deform(scene_, object, mesh, ids_).shape_box(mesh.bounds);
-    const std::shared_ptr<const CopyList> copies = get(object, mesh, stop);
+    const std::shared_ptr<const CopyList> copies = get_all(object, mesh, stop);
     return copies ? copies_bounds(*copies, box) : box;
 }
 
