@@ -31,6 +31,11 @@ struct BooleanStep {
 };
 // くり抜き・合体の段を持てる・段の形に使えるもの: 形のあるもの (ふつうのグループ・ライト・カメラは使えない) と、くり抜き・合体のグループ
 bool can_combine(const Object& object);
+// ふつうのグループ (くり抜き・合体でない)
+bool is_plain_group(const Object& object);
+// 散布を持てるもの: can_combine とふつうのグループ (中の形全部を 1 組にするか、1 つずつ混ぜて並べる。M2-51)。
+// ふつうのグループの段は、散布とそれより後ろの変形 (並びを動かす) だけを使う
+bool can_scatter(const Object& object);
 // host の、有効で、組み合わせる形が使える段 (上から順)。ids: scene の id の表 (null なら順に探す)
 std::vector<BooleanStep> boolean_steps(const Scene& scene, const Object& host, const SceneIds* ids = nullptr);
 // host のくり抜き・合体の段のうち、tool を指すもの (オフの段も含む。先のもの)。無ければ -1
@@ -64,7 +69,7 @@ int scatter_step_count(const Object& host);
 const Deformer* scatter_step(const Object& root);
 // 形に掛ける変形の範囲 (散布があれば、その前まで)
 std::span<const Deformer> shape_deforms(const Object& root);
-// 段の番号 index を 1 つ上 (step < 0)・下へ動かせるか (散布はくり抜き・合体より前に置けない)
+// 段の番号 index を 1 つ上 (step < 0)・下へ動かせるか (散布はくり抜き・合体より前に置けない。ふつうのグループの変形は、使わなくなるので散布より前に置けない)
 bool can_move_step(const Object& host, std::size_t index, int step);
 // 散布の段がくり抜き・合体の段より前にあれば、最後のくり抜き・合体のすぐ後ろへ移す (読み込んだとき)。移したら true
 bool order_scatter_step(Object& host);

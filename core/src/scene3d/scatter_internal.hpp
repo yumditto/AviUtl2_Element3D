@@ -9,18 +9,21 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "scene3d/scatter.hpp"
+#include "scene3d/scene.hpp"
 #include "text3d/math.hpp"
 
 namespace scene3d::scatter_detail {
 
 // 写しの値の種類 (番号を変えると今までの並びが変わる。足すときは後ろへ)。表面に置くときは、
 // kPosX = 面の上の場所 (面積の合計の何割目か)、kPosY・kPosZ = 三角形の中の場所
-enum Channel : std::uint32_t { kPosX, kPosY, kPosZ, kRotX, kRotY, kRotZ, kScale };
+// kPick = グループの中のどれを置くか
+enum Channel : std::uint32_t { kPosX, kPosY, kPosZ, kRotX, kRotY, kRotZ, kScale, kPick };
 
 // 種・番号・値の種類 → 0 以上 1 未満 (PCG のかき混ぜ方。整数だけなので、どの CPU でも同じ)
 inline std::uint32_t mix(std::uint32_t v) {
@@ -114,34 +117,53 @@ inline void append_mat(std::string& k, const text3d::Mat4& m) {  // 上の 3 行
     }
 }
 void append_ops(std::string& k, std::span<const DeformOp> ops);
-void append_settings_key(std::string& k, const ScatterSettings& s, const text3d::Vec3& pivot);
+void append_settings_key(std::string& k, const ScatterSettings& s);
 // 置く座標での並びを決める値 (carry は入れない)
 void append_surface_key(std::string& k, const ScatterSettings& s, const SurfaceRequest& r);
 
-// 最近作ったもの。どのスレッドからでも呼べる
+// 最近作ったもの。keep 個までと、それより多くても大きさの合計が budget を超えない間は覚えておく。どのスレッドからでも呼べる
 template <class T>
 class Recent {
 public:
-    explicit Recent(std::size_t keep) : keep_(keep) {}
+    explicit Recent(std::size_t keep, std::size_t budget = 0) : keep_(keep), budget_(budget) {}
     std::optional<T> find(const std::string& key) {
         const std::lock_guard lock(mutex_);
-        for (auto it = list_.begin(); it != list_.end(); ++it) {
-            if (it->first != key) continue;
-            list_.splice(list_.begin(), list_, it);
-            return list_.front().second;
-        }
-        return std::nullopt;
+        const auto it = index_.find(key);
+        if (it == index_.end()) return std::nullopt;
+        list_.splice(list_.begin(), list_, it->second);
+        return it->second->value;
     }
-    void put(std::string key, const T& value) {
+    void put(std::string key, const T& value, std::size_t size = 0) {
         const std::lock_guard lock(mutex_);
-        list_.emplace_front(std::move(key), value);
-        if (list_.size() > keep_) list_.pop_back();
+        if (index_.contains(key)) return;  // ほかのスレッドが先に作った
+        list_.push_front({std::move(key), value, size});
+        index_.emplace(list_.front().key, list_.begin());
+        used_ += size;
+        while (list_.size() > keep_ && (budget_ == 0 || used_ > budget_ || list_.size() > kMaxEntries)) {
+            used_ -= list_.back().size;
+            index_.erase(list_.back().key);
+            list_.pop_back();
+        }
     }
 
 private:
-    std::size_t keep_;
+    static constexpr std::size_t kMaxEntries = 4096;
+    struct Entry {
+        std::string key;
+        T value;
+        std::size_t size;
+    };
+    std::size_t keep_, budget_, used_ = 0;
     std::mutex mutex_;
-    std::list<std::pair<std::string, T>> list_;
+    std::list<Entry> list_;  // 新しい順
+    std::unordered_map<std::string_view, typename std::list<Entry>::iterator> index_;  // 鍵は list_ の中の文字列
 };
+
+// 親をたどる (scatter_surface.cpp)。値を変えた写しのオブジェクトも渡せるように、id で比べる。行列は px (モデルの見た目の大きさは掛けない)
+const Object* parent_of(const Scene& scene, const Object& o, const SceneIds* ids);
+bool is_inside(const Scene& scene, const Object& ancestor, const Object& o, const SceneIds* ids);  // o が ancestor の中 (自分は入れない)
+text3d::Mat4 matrix_to(const Scene& scene, const Object& o, const Object* stop, const SceneIds* ids);  // o の座標 → 親 stop の座標 (null ならワールド)
+text3d::Mat4 with_unit(text3d::Mat4 m, float s);  // 形の座標の大きさ (model_draw_scale) を先に掛ける
+float draw_unit(const Object& o);                 // model_draw_scale。使えない値なら 1
 
 }  // namespace scene3d::scatter_detail

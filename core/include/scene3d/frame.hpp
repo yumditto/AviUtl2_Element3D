@@ -124,7 +124,7 @@ std::vector<std::size_t> draw_order(const std::vector<FrameObject>& objects, con
 // camera は make_frame_camera を同じ width・height で作ったもの。見えるもの (frame_objects) だけを、形の三角形で調べる
 // (裏向きの面も当てる)。mesh_of: オブジェクトの形 (まだ無ければ null)。文字アニメで動かした形ではなく動かす前の形で
 // 当てる。当たらなければ空。
-// shape_of: オブジェクトの表面に置く散布 (M2-50) の写しに当てるのに使う (draw_copies。空なら、表面に置く散布は元の 1 つに当てる)
+// shape_of: オブジェクトの表面に置く散布 (M2-50) の写しに当てるのに使う (SceneCopies。空なら、表面に置く散布は元の 1 つに当てる)
 std::string pick_object(const Scene& scene, const FrameCamera& camera, float width, float height, float x, float y,
                         const std::function<const text3d::TextMesh*(const Object&)>& mesh_of, const ShapeLookup& shape_of = {});
 

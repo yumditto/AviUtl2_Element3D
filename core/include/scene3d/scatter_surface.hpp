@@ -31,7 +31,8 @@ const char* surface_facing_label(SurfaceFacing facing);     // すべて・上�
 const char* surface_contact_label(SurfaceContact contact);  // 底・背面・ピボット
 
 // host の写しを target の表面に置けるか。形のあるもの・くり抜き・合体のグループ・ふつうのグループ (中の形全部) に置ける。
-// 自分・自分と組み合わせている形・散布してあるもの (写しの上には置けない) は使えない
+// 自分・自分の中のもの・自分と組み合わせている形・散布してあるもの (写しの上には置けない) は使えない。
+// host も一緒に散らすグループの中のもの (散らす木の、幹に置く葉など) は使える (M2-51)
 bool can_scatter_on(const Scene& scene, const Object& host, const Object& target, const SceneIds* ids = nullptr);
 // host の散布の設定 s が指す、置けるオブジェクト。無い・置けないなら null (元の 1 つだけを描く)
 const Object* scatter_surface_object(const Scene& scene, const Object& host, const ScatterSettings& s, const SceneIds* ids = nullptr);
@@ -51,21 +52,19 @@ struct SurfacePiece {
 struct SurfaceRequest {
     std::vector<SurfacePiece> pieces;
     std::optional<text3d::Mat4> carry;  // 置く座標 → 散らす物のピボットの座標 (px)。拡大率 0 で見えないなら無い
-    text3d::Mat3 posed;        // ピボットの座標 (px) → 立てた向き (上が -y。散らす物の回転・拡大率と、散布の「回転」を掛けたもの)
-    float lowest = 0.0f;       // 立てた向きで、ピボットから面に付ける所までの y
+    text3d::Mat3 posed;        // ピボットの座標 (px) → 立てた向き (上が -y。散らす物の回転・拡大率と、散布の「回転」を掛けたもの)。所の向きの前に掛ける
     text3d::Vec3 up{0.0f, -1.0f, 0.0f};     // ワールドの上 (置く座標)
     text3d::Vec3 front{0.0f, 0.0f, -1.0f};  // 置くオブジェクトの正面 (置く座標)
 };
-// target は scatter_surface_object の結果。形がまだ無いものは入れない
+// target は scatter_surface_object の結果。形がまだ無いものは入れない。host の形は見ない
 std::shared_ptr<const SurfaceRequest> make_surface_request(const Scene& scene, const Object& host, const ScatterSettings& s,
                                                            const Object& target, const ShapeLookup& shape_of, const SceneIds* ids = nullptr);
 // 置く面全部を囲む外接直方体 (散らす物のピボットの座標)。面が無ければ nullopt
 std::optional<text3d::Bounds> surface_bounds(const SurfaceRequest& r);
 
-// 写しの行列 (ピボットの座標 → 置く座標)。r.carry は使わない
-std::vector<CopyMatrix> surface_matrices(const ScatterSettings& s, const SurfaceRequest& r, const text3d::Vec3& pivot);
-// 同じく、ピボットの座標へ戻したもの。置く座標での並びは作り置く。anchor: 面に付ける点 (ピボットの座標。写しの行列で移すと面の上の点になる)
-std::vector<CopyMatrix> carried_surface_matrices(const ScatterSettings& s, const SurfaceRequest& r, const text3d::Vec3& pivot,
-                                                 text3d::Vec3* anchor);
+// 写しを置く所 (置く座標)。r.carry は使わない
+std::vector<CopySpot> surface_spots(const ScatterSettings& s, const SurfaceRequest& r);
+// 同じく、散らす物のピボットの座標へ移したもの。置く座標での並びは作り置く
+std::vector<CopySpot> carried_surface_spots(const ScatterSettings& s, const SurfaceRequest& r);
 
 }  // namespace scene3d

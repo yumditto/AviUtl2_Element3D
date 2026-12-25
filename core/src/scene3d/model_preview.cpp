@@ -9,6 +9,7 @@
 #include "scene3d/frame.hpp"
 #include "scene3d/material_preview.hpp"
 #include "scene3d/model.hpp"
+#include "scene3d/scene_copies.hpp"
 
 namespace scene3d {
 
@@ -23,10 +24,11 @@ constexpr Vec3 kEye{0.45f, -0.35f, -1.0f};  // 見る方向 (少し右の上か�
 Scene make_model_preview_scene(const Scene& scene, const std::function<const BuiltShape*(const Object&)>& shape_of) {
     // 形の外接直方体の角 (ワールド)
     std::vector<Vec3> corners;
+    SceneCopies copies(scene, {});
     for (const Object& o : scene.objects) {
         const BuiltShape* shape = shape_of(o);
         if (!shape || !shape->mesh || shape->mesh->empty() || !is_visible(scene, o)) continue;
-        const text3d::Bounds box = model_draw_bounds(o, drawn_bounds(scene, o, *shape->mesh, {}));
+        const text3d::Bounds box = model_draw_bounds(o, copies.drawn_bounds(o, *shape->mesh));
         const text3d::Mat4 world = world_matrix(scene, o);
         for (int c = 0; c < 8; ++c) {
             const text3d::Vec4 p = world * text3d::Vec4{(c & 1) ? box.max.x : box.min.x, (c & 2) ? box.max.y : box.min.y,

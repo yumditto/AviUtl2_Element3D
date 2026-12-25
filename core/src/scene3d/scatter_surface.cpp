@@ -26,8 +26,47 @@ using text3d::MeshVertex;
 using text3d::Vec3;
 
 namespace {
-
 constexpr int kMaxDepth = 64;
+}
+
+//---------------------------------------------------------------------
+//	オブジェクトのつながり
+//---------------------------------------------------------------------
+const Object* scatter_detail::parent_of(const Scene& scene, const Object& o, const SceneIds* ids) {
+    return o.parent.empty() ? nullptr : find_object(scene, o.parent, ids);
+}
+
+bool scatter_detail::is_inside(const Scene& scene, const Object& ancestor, const Object& o, const SceneIds* ids) {
+    const Object* cur = parent_of(scene, o, ids);
+    for (int depth = 0; cur && depth < kMaxDepth; ++depth, cur = parent_of(scene, *cur, ids)) {
+        if (cur->id == ancestor.id) return true;
+    }
+    return false;
+}
+
+Mat4 scatter_detail::matrix_to(const Scene& scene, const Object& o, const Object* stop, const SceneIds* ids) {
+    Mat4 m;
+    const Object* cur = &o;
+    for (int depth = 0; cur && !(stop && cur->id == stop->id) && depth < kMaxDepth; ++depth, cur = parent_of(scene, *cur, ids)) {
+        m = cur == &o ? transform_matrix(cur->transform) : transform_matrix(cur->transform) * m;
+    }
+    return m;
+}
+
+Mat4 scatter_detail::with_unit(Mat4 m, float s) {
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) m.m[i][j] *= s;
+    }
+    return m;
+}
+
+float scatter_detail::draw_unit(const Object& o) {
+    const float s = model_draw_scale(o);
+    return std::isfinite(s) && s > 0.0f ? s : 1.0f;
+}
+
+namespace {
+
 constexpr double kDensityArea = 100.0 * 100.0;   // 密度の 1 マス (px²)
 constexpr std::uint32_t kMaxTries = 400000;      // 面の向き・間隔に合わない番号を飛ばしながら試す回数の上限
 constexpr std::uint32_t kGiveUp = 20000;         // 1 つも置けないまま、この回数でやめる (向きの合う面が無い)
@@ -70,21 +109,6 @@ Mat3 shortest_turn(const Vec3& a, const Vec3& b, const Vec3& side) {
              {v.z * v.x * k - v.y, v.z * v.y * k + v.x, v.z * v.z * k + c}}};
 }
 
-//---------------------------------------------------------------------
-//	オブジェクトのつながり
-//---------------------------------------------------------------------
-const Object* parent_of(const Scene& scene, const Object& o, const SceneIds* ids) {
-    return o.parent.empty() ? nullptr : find_object(scene, o.parent, ids);
-}
-
-bool is_inside(const Scene& scene, const Object& ancestor, const Object& o, const SceneIds* ids) {
-    const Object* cur = parent_of(scene, o, ids);
-    for (int depth = 0; cur && depth < kMaxDepth; ++depth, cur = parent_of(scene, *cur, ids)) {
-        if (cur == &ancestor) return true;
-    }
-    return false;
-}
-
 // a と b の、一番近い共通の親 (自分も含む)。無ければ null (ワールド)
 const Object* common_parent(const Scene& scene, const Object& a, const Object& b, const SceneIds* ids) {
     const Object* cur = &a;
@@ -92,16 +116,6 @@ const Object* common_parent(const Scene& scene, const Object& a, const Object& b
         if (cur->id == b.id || is_inside(scene, *cur, b, ids)) return cur;
     }
     return nullptr;
-}
-
-// o の座標 → 親 stop の座標 (null ならワールド)。o が stop なら単位行列
-Mat4 matrix_to(const Scene& scene, const Object& o, const Object* stop, const SceneIds* ids) {
-    Mat4 m;
-    const Object* cur = &o;
-    for (int depth = 0; cur && cur != stop && depth < kMaxDepth; ++depth, cur = parent_of(scene, *cur, ids)) {
-        m = cur == &o ? transform_matrix(cur->transform) : transform_matrix(cur->transform) * m;
-    }
-    return m;
 }
 
 // o の親の座標 → 親 stop の座標 (親が stop なら単位行列) と、その拡大率
@@ -118,20 +132,22 @@ ParentMatrix parent_matrix(const Scene& scene, const Object& o, const Object* st
     return r;
 }
 
-Mat4 with_unit(Mat4 m, float s) {  // 形の座標の大きさ (model_draw_scale) を先に掛ける
-    for (int i = 0; i < 3; ++i) {
-        for (int j = 0; j < 3; ++j) m.m[i][j] *= s;
-    }
-    return m;
-}
-
 // 組み合わせの一番外 (組み合わせていなければ自分)
 const Object& outermost(const Scene& scene, const Object& o, const SceneIds* ids) {
     const StackRoot root = stack_root(scene, o, ids);
     return root.object ? *root.object : o;
 }
 
-bool scattered(const Object& root) { return can_combine(root) && scatter_step(root); }
+// o が散布で写しになっていて、そこに host の写しは置けないか。host も一緒に散らすグループの散布は数えない
+bool scattered(const Scene& scene, const Object& host, const Object& o, const SceneIds* ids) {
+    const Object& root = outermost(scene, o, ids);
+    if (!is_plain_group(root) && scatter_step(root)) return true;
+    const Object* cur = &root;
+    for (int depth = 0; cur && depth < kMaxDepth; ++depth, cur = parent_of(scene, *cur, ids)) {
+        if (is_plain_group(*cur) && scatter_step(*cur) && !is_inside(scene, *cur, host, ids)) return true;
+    }
+    return false;
+}
 
 // target の表面になる形。中のものは、target より下で隠していないものだけ (target 自身は隠していてもよい)
 std::vector<const Object*> surface_objects(const Scene& scene, const Object& target, const Object& host, const SceneIds* ids) {
@@ -151,7 +167,7 @@ std::vector<const Object*> surface_objects(const Scene& scene, const Object& tar
             }
             if (hidden) continue;
         }
-        if (root.id == host.id || scattered(root)) continue;
+        if (root.id == host.id || is_inside(scene, host, o, ids) || scattered(scene, host, o, ids)) continue;
         out.push_back(&o);
     }
     return out;
@@ -285,65 +301,6 @@ SurfacePoint surface_point(const std::vector<PieceTable>& tables, double total, 
     return out;
 }
 
-//---------------------------------------------------------------------
-//	散らす物の、面に付ける所
-//---------------------------------------------------------------------
-// host の形の、向き down (ピボットの座標) に一番遠い所までの長さ (ピボットから)
-float lowest_point(const Scene& scene, const Object& host, const Vec3& down, const Vec3& pivot, const ShapeLookup& shape_of, const SceneIds* ids) {
-    struct Part {
-        std::shared_ptr<const BuiltShape> shape;
-        Mat4 to;
-        DrawDeform deform;
-    };
-    std::vector<Part> parts;
-    std::string key;
-    append_vec(key, down);
-    append_vec(key, pivot);
-    float unit = model_draw_scale(host);
-    if (!std::isfinite(unit) || unit <= 0.0f) unit = 1.0f;
-    for (const Object& o : scene.objects) {
-        if (!has_shape(o)) continue;
-        const StackRoot root = stack_root(scene, o, ids);
-        if (o.id != host.id && !(root.object && root.object->id == host.id)) continue;
-        Part p;
-        p.shape = shape_of(o);
-        if (!p.shape || !p.shape->mesh || p.shape->mesh->empty()) continue;
-        for (int i = 0; i < 3; ++i) {
-            for (int j = 0; j < 4; ++j) p.to.m[i][j] = (root.object ? root.to.m[i][j] : p.to.m[i][j]) * unit;
-        }
-        p.deform = draw_deform(scene, o, *p.shape->mesh, ids);
-        append_raw(key, p.shape->version);
-        append_mat(key, p.to);
-        append_ops(key, p.deform.ops);
-        parts.push_back(std::move(p));
-    }
-    static Recent<float> recent(16);
-    if (const auto found = recent.find(key)) return *found;
-    float most = -std::numeric_limits<float>::infinity();
-    for (const Part& p : parts) {
-        const Vec3 row{down.x * p.to.m[0][0] + down.y * p.to.m[1][0] + down.z * p.to.m[2][0],
-                       down.x * p.to.m[0][1] + down.y * p.to.m[1][1] + down.z * p.to.m[2][1],
-                       down.x * p.to.m[0][2] + down.y * p.to.m[1][2] + down.z * p.to.m[2][2]};
-        const float base = down.x * p.to.m[0][3] + down.y * p.to.m[1][3] + down.z * p.to.m[2][3] - dot(down, pivot);
-        for (const auto* glyphs : {&p.shape->mesh->glyphs, &p.shape->mesh->borders}) {
-            for (const text3d::ExtrudedGlyph& g : *glyphs) {
-                for (const text3d::TriangleList* list : {&g.walls, &g.caps}) {
-                    if (p.deform.empty()) {
-                        for (const MeshVertex& v : *list) most = std::max(most, dot(row, v.pos) + base);
-                    } else {
-                        text3d::TriangleList moved = *list;
-                        p.deform.move(moved);
-                        for (const MeshVertex& v : moved) most = std::max(most, dot(row, v.pos) + base);
-                    }
-                }
-            }
-        }
-    }
-    if (!std::isfinite(most)) most = 0.0f;
-    recent.put(std::move(key), most);
-    return most;
-}
-
 }  // namespace
 
 const char* surface_facing_label(SurfaceFacing facing) {
@@ -366,8 +323,8 @@ const char* surface_contact_label(SurfaceContact contact) {
 
 bool can_scatter_on(const Scene& scene, const Object& host, const Object& target, const SceneIds* ids) {
     if (host.id == target.id || !(has_shape(target) || is_group(target))) return false;
-    const Object& root = outermost(scene, target, ids);
-    return root.id != host.id && !scattered(root);
+    if (is_plain_group(host) && is_inside(scene, host, target, ids)) return false;
+    return outermost(scene, target, ids).id != host.id && !scattered(scene, host, target, ids);
 }
 
 const Object* scatter_surface_object(const Scene& scene, const Object& host, const ScatterSettings& s, const SceneIds* ids) {
@@ -388,7 +345,7 @@ std::vector<std::string> scatter_surface_choices(const Scene& scene, const Objec
 std::vector<std::string_view> scatter_surface_ids(const Scene& scene) {
     std::vector<std::string_view> out;
     for (const Object& o : scene.objects) {
-        const Deformer* step = can_combine(o) ? scatter_step(o) : nullptr;
+        const Deformer* step = can_scatter(o) ? scatter_step(o) : nullptr;
         if (step && step->scatter.on_surface() && !step->scatter.surface.empty()) out.push_back(step->scatter.surface);
     }
     return out;
@@ -441,7 +398,6 @@ std::shared_ptr<const SurfaceRequest> make_surface_request(const Scene& scene, c
     }
     r->posed = own * text3d::rotation_xyz(more.x, more.y, more.z);
     if (s.contact == SurfaceContact::Back) r->posed = Mat3{{{1, 0, 0}, {0, 0, 1}, {0, -1, 0}}} * r->posed;  // 奥 (+z) → 下 (+y)
-    if (s.contact != SurfaceContact::Pivot) r->lowest = lowest_point(scene, host, row_of(r->posed, 1), finite_or(t.pivot, {}), shape_of, ids);
     return r;
 }
 
@@ -467,8 +423,7 @@ void scatter_detail::append_surface_key(std::string& k, const ScatterSettings& s
     if (s.facing != SurfaceFacing::All) append_raw(k, s.slope);
     if (s.facing == SurfaceFacing::Front) append_vec(k, r.front);
     if (s.facing == SurfaceFacing::Up || s.align < 100.0f) append_vec(k, r.up);
-    for (const float f : {s.align, s.lift, r.lowest}) append_raw(k, f);
-    for (int i = 0; i < 3; ++i) append_vec(k, row_of(r.posed, i));
+    for (const float f : {s.align, s.lift}) append_raw(k, f);
     for (const SurfacePiece& p : r.pieces) {
         append_raw(k, p.shape->version);
         append_mat(k, p.to);
@@ -477,8 +432,8 @@ void scatter_detail::append_surface_key(std::string& k, const ScatterSettings& s
     }
 }
 
-std::vector<CopyMatrix> surface_matrices(const ScatterSettings& s, const SurfaceRequest& r, const Vec3& pivot) {
-    std::vector<CopyMatrix> out;
+std::vector<CopySpot> surface_spots(const ScatterSettings& s, const SurfaceRequest& r) {
+    std::vector<CopySpot> out;
     const std::vector<PieceTable> tables = piece_tables(r);
     double area = 0.0, total = 0.0;
     for (const PieceTable& t : tables) {
@@ -530,34 +485,30 @@ std::vector<CopyMatrix> surface_matrices(const ScatterSettings& s, const Surface
                 if (text3d::length(stand) > 1e-4f) frame = shortest_turn(p.normal, text3d::normalize(stand), column_of(frame, 0)) * frame;
             }
             const std::uint32_t i = first + static_cast<std::uint32_t>(k);
-            const Mat3 spin = frame * scaled(vary.rotation(i), vary.scale(i));
-            const Mat3 rs = spin * r.posed;
-            const Vec3 at = p.at + p.normal * lift - spin * Vec3{0.0f, r.lowest, 0.0f};
-            out.push_back(text3d::to_copy(text3d::make_transform(rs, at - rs * pivot)));
+            out.push_back({frame * scaled(vary.rotation(i), vary.scale(i)), p.at + p.normal * lift, i});
         }
         first += static_cast<std::uint32_t>(points.size());
     }
     return out;
 }
 
-std::vector<CopyMatrix> carried_surface_matrices(const ScatterSettings& s, const SurfaceRequest& r, const Vec3& pivot, Vec3* anchor) {
-    const std::optional<Mat4> unposed = inverse_transform(text3d::make_transform(r.posed, {}));
-    if (!r.carry || !unposed) return {};  // 拡大率 0: 見えない
-    if (anchor) *anchor = pivot + linear_of(*unposed) * Vec3{0.0f, r.lowest, 0.0f};
-    static Recent<std::shared_ptr<const std::vector<CopyMatrix>>> recent(8);
+std::vector<CopySpot> carried_surface_spots(const ScatterSettings& s, const SurfaceRequest& r) {
+    if (!r.carry) return {};  // 拡大率 0: 見えない
+    static Recent<std::shared_ptr<const std::vector<CopySpot>>> recent(8);
     std::string key;
-    append_settings_key(key, s, pivot);
+    append_settings_key(key, s);
     append_surface_key(key, s, r);
-    std::shared_ptr<const std::vector<CopyMatrix>> placed;
+    std::shared_ptr<const std::vector<CopySpot>> placed;
     if (const auto found = recent.find(key)) {
         placed = *found;
     } else {
-        placed = std::make_shared<const std::vector<CopyMatrix>>(surface_matrices(s, r, pivot));
+        placed = std::make_shared<const std::vector<CopySpot>>(surface_spots(s, r));
         recent.put(std::move(key), placed);
     }
-    std::vector<CopyMatrix> out;
+    const Mat3 turn = linear_of(*r.carry);
+    std::vector<CopySpot> out;
     out.reserve(placed->size());
-    for (const CopyMatrix& c : *placed) out.push_back(text3d::to_copy(*r.carry * text3d::to_mat4(c)));
+    for (const CopySpot& c : *placed) out.push_back({turn * c.turn, point_of(*r.carry, c.at), c.number});
     return out;
 }
 
