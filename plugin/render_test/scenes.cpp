@@ -4088,6 +4088,43 @@ TestScene modifiers() {
     return make("modifiers", "形のモディファイア: 穴 → 曲げ と 曲げ → 穴・溝を彫った文字・交互に 5 段・入れ子・重なり・オフの段・影", frame_of(s, 0.0, nullptr));
 }
 
+// 94. くり抜き・合体のグループの中の「始め・終わり」(M2-48)。1.5 秒の絵。左 = 範囲の中の円柱 (1〜2 秒) は穴を開ける。
+// 真ん中 = 範囲の外の円柱 (2〜3 秒) は開けない。右 = 元の球が範囲の外 (0〜1 秒) なので、次の箱が元になり、円柱が穴を開ける
+TestScene boolean_range() {
+    Scene s = make_default_stage(base_settings());
+    const auto group = [&s](float x) {
+        const std::string id = add_boolean_group(s);
+        Object& g = object(s, id);
+        g.transform.position = {x, 0.0f, 0.0f};
+        g.transform.rotation = {-25.0f, 35.0f, 0.0f};
+        return id;
+    };
+    const auto member = [&s](const std::string& gid, BasicShapeKind kind, Vec3 size, MaterialPreset preset, float in, float out) -> Object& {
+        Object& o = shape(s, kind, {}, preset);
+        o.shape.size = size;
+        o.parent = gid;
+        o.boolean_op = BooleanOp::Subtract;
+        o.time_in = in;
+        o.time_out = out;
+        return o;
+    };
+    const auto box_and_hole = [&](const std::string& gid, float in, float out) {
+        Object& box = shape(s, BasicShapeKind::Box, {}, MaterialPreset::Gold);
+        box.shape.size = {220.0f, 220.0f, 220.0f};
+        box.parent = gid;
+        member(gid, BasicShapeKind::Cylinder, {130.0f, 400.0f, 130.0f}, MaterialPreset::RedMetal, in, out).transform.rotation = {90.0f, 0.0f, 0.0f};
+    };
+    box_and_hole(group(-390.0f), 1.0f, 2.0f);
+    box_and_hole(group(0.0f), 2.0f, 3.0f);
+    const std::string g = group(390.0f);
+    member(g, BasicShapeKind::Sphere, {300.0f, 300.0f, 300.0f}, MaterialPreset::BlueMetal, 0.0f, 1.0f);
+    box_and_hole(g, 1.0f, 2.0f);
+    light(s, LightType::Directional, {-300.0f, -800.0f, -400.0f}, {0.0f, 150.0f, 100.0f});
+    light(s, LightType::Ambient, {0.0f, -400.0f, 0.0f}, {}).light.intensity = 0.3f;
+    remove_unused_materials(s);
+    return make("boolean_range", "くり抜き・合体のグループの「始め・終わり」: 範囲の外の形は穴を開けない・元が範囲の外なら次の形が元", frame_of(s, 1.5, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -4180,6 +4217,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(deform_strong());
     v.push_back(deform_stack());
     v.push_back(modifiers());
+    v.push_back(boolean_range());
     return v;
 }
 
