@@ -3771,6 +3771,64 @@ TestScene quartz_clusters() {
     return t;
 }
 
+// 90. フェード中の文字の後ろ (M2-41): 一覧で文字より後にある物も、透けた文字の後ろに見える。
+//     左 = 不透明な棒、中 = 半透明の板 (文字の奥と手前)、右 = 2 つの文字が前後に重なる (前の文字が一覧で先)。
+//     床の影だけの面も文字より後
+TestScene letters_fade_behind() {
+    Scene s = make_default_stage(base_settings());
+    const auto text = [&](const char* string, Vec3 position, MaterialPreset preset) {
+        Object t;
+        t.id = make_unique_id(s, "o");
+        t.name = "文字";
+        t.type = ObjectType::Text;
+        t.text.string = string;
+        t.text.font = "Arial";
+        t.text.size = 190.0f;
+        t.text.depth = 40.0f;
+        t.bevel.width = t.bevel.depth = 4.0f;
+        t.transform.position = position;
+        t.materials = {add_material(s, "文字", preset), {}, {}, {}};
+        s.objects.push_back(std::move(t));
+    };
+    text("AB", {-420.0f, 0.0f, 0.0f}, MaterialPreset::Gold);
+    text("CD", {0.0f, 0.0f, 0.0f}, MaterialPreset::WhitePlastic);
+    text("EF", {420.0f, 40.0f, 0.0f}, MaterialPreset::Gold);
+    text("GH", {440.0f, -40.0f, 160.0f}, MaterialPreset::BlueMetal);
+    TextAnimator fade = make_text_animator(TextAnimKind::Range, "textanim1");
+    fade.range_start = 0.0f;
+    fade.range_end = 100.0f;
+    fade.position = fade.rotation = {0.0f, 0.0f, 0.0f};
+    fade.scale = 100.0f;
+    fade.range_shape = text3d::RangeShape::Square;
+    fade.opacity = 45.0f;
+    s.text_animators.push_back(fade);
+    for (const float y : {-45.0f, 45.0f}) {
+        shape(s, BasicShapeKind::Box, {-420.0f, y, 150.0f}, MaterialPreset::RedMetal).shape.size = {360.0f, 40.0f, 40.0f};
+    }
+    const auto plate = [&](Vec3 position, Vec3 color) {
+        Material m;
+        m.base_color = color;
+        m.metallic = 0.0f;
+        m.roughness = 0.5f;
+        m.alpha_mode = AlphaMode::Blend;
+        m.opacity = 0.6f;
+        Object& o = shape(s, BasicShapeKind::Box, position, MaterialPreset::WhitePlastic);
+        o.shape.size = {330.0f, 70.0f, 10.0f};
+        assign_slot_material(s, o, 0, add_material(s, std::move(m)));
+    };
+    plate({0.0f, 50.0f, -120.0f}, {0.1f, 0.8f, 0.2f});
+    plate({0.0f, -50.0f, 150.0f}, {0.9f, 0.3f, 0.05f});
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 150.0f, 100.0f}, MaterialPreset::WhitePlastic);
+    floor.shape.size = {2400.0f, 1200.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    floor.shadow.only = true;
+    light(s, LightType::Directional, {-250.0f, -700.0f, -500.0f}, {0.0f, 0.0f, 0.0f});
+    light(s, LightType::Ambient, {0.0f, -400.0f, 0.0f}, {}).light.intensity = 0.3f;
+    remove_unused_materials(s);
+    return make("letters_fade_behind", "フェード中の文字の後ろに、一覧で後にある不透明な棒・半透明の板・別の文字が見える (手前の板は文字の上)",
+                frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -3857,6 +3915,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(reflect_dof());
     v.push_back(gem_cuts());
     v.push_back(quartz_clusters());
+    v.push_back(letters_fade_behind());
     return v;
 }
 

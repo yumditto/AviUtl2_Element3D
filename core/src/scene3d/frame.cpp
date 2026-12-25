@@ -348,12 +348,12 @@ bool has_translucent(const FrameObject& object) {
 }
 
 std::vector<std::size_t> draw_order(const std::vector<FrameObject>& objects, const std::vector<text3d::Vec3>& centers,
-                                    const FrameCamera& camera) {
+                                    const FrameCamera& camera, std::span<const std::uint8_t> fading) {
     std::vector<std::size_t> order;
     std::vector<std::pair<float, std::size_t>> see;
     order.reserve(objects.size());
     for (std::size_t i = 0; i < objects.size(); ++i) {
-        if (!has_translucent(objects[i])) {
+        if (!has_translucent(objects[i]) && !(i < fading.size() && fading[i])) {
             order.push_back(i);
             continue;
         }
