@@ -12,6 +12,7 @@
 #include "scene3d/light.hpp"
 #include "scene3d/light_caustics.hpp"
 #include "scene3d/relief.hpp"
+#include "scene3d/scene_copies.hpp"
 #include "scene3d/shadow.hpp"
 #include "scene3d/text_look.hpp"
 #include "text3d/crystal_light.hpp"
@@ -344,9 +345,10 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     // 散布 (M2-49) の写し
     std::vector<std::shared_ptr<const CopyList>> copies(objects.size());
     std::size_t copied_triangles = 0;
+    SceneCopies scattered(scene, input.shape_of, &scene_ids);
     for (std::size_t i = 0; i < objects.size(); ++i) {
         if (!shapes[i] || !shapes[i]->mesh || shapes[i]->mesh->empty()) continue;
-        copies[i] = draw_copies(scene, *objects[i].object, *shapes[i]->mesh, input.shape_of, &scene_ids);
+        copies[i] = scattered.get(*objects[i].object, *shapes[i]->mesh);
         if (copies[i]) copied_triangles += copies[i]->items.size() * shapes[i]->mesh->triangle_count;
     }
     // 3D配置では形を 1 枚ずつ本体へ渡すので、三角形の合計を抑える。どの散布も同じ割合で減らす (組み合わせた形の部分どうしは写しの数が同じなので、そろったまま)

@@ -433,6 +433,7 @@ bool remove_object(Scene& scene, std::string_view id) {
         std::erase_if(o.deforms, [&](const Deformer& d) { return d.combines() && d.object == id; });
         for (Deformer& d : o.deforms) {  // この表面に置いている散布 (M2-50) は、置くオブジェクトが未選択に戻る
             if (d.scatter.surface == id) d.scatter.surface.clear();
+            std::erase_if(d.scatter.weights, [&](const MixWeight& w) { return w.object == id; });  // 混ぜる割合 (M2-51)
         }
     }
     // 描画カメラを消した: 残ったカメラの先頭を描画カメラにする (無ければ空)

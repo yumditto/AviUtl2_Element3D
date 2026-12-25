@@ -1,5 +1,5 @@
 #pragma once
-// 3Dシーン core: 散布 (M2-49)。1 つの形の写しを、範囲の中に大量に並べる
+// 3Dシーン core: 散布 (M2-49)。形かグループの写しを、範囲の中に大量に並べる
 //
 // 「散布」はモディファイアの段 (Deformer::scatter)。写しの場所・回転・大きさは「種・写しの番号」だけで決まる
 // (乱数を順に引かない) ので、数を増やしても前からある写しは動かず、保存した値から毎回同じ並びになる。
@@ -11,8 +11,8 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
-#include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "text3d/camera.hpp"
@@ -39,6 +39,12 @@ inline constexpr int kSurfaceFacingCount = 3;
 enum class SurfaceContact { Bottom, Back, Pivot };
 inline constexpr int kSurfaceContactCount = 3;
 inline constexpr int kMaxCopies = 10000;  // 1 つの散布の写しの上限
+inline constexpr std::size_t kMaxNestedCopies = 100000;  // 散布の中の散布を掛け合わせた、1 つの形の写しの上限
+
+struct MixWeight {
+    std::string object;  // グループの直接の子の id
+    float weight = 1.0f;
+};
 
 struct ScatterSettings {
     ScatterArea area = ScatterArea::Box;
@@ -59,6 +65,15 @@ struct ScatterSettings {
     float align = 100.0f;                            // 面に沿わせる強さ (%)。100 = 面に垂直に立てる、0 = 上 (ワールド) に立てる
     SurfaceContact contact = SurfaceContact::Bottom;
     float lift = 0.0f;                               // 面から離す高さ (px。負で埋める)
+    // グループの散布 (M2-51)。false = 中の物を 1 組にして並べる、true = 写しごとに、直接の子から 1 つを選んで並べる
+    bool mix = false;
+    std::vector<MixWeight> weights;                  // 選ばれる割合 (無いものは 1)
+    float weight(std::string_view object) const {
+        for (const MixWeight& w : weights) {
+            if (w.object == object) return w.weight;
+        }
+        return 1.0f;
+    }
     bool on_surface() const { return area == ScatterArea::Surface; }
 };
 const char* scatter_area_label(ScatterArea area);  // 直方体・円柱・球・オブジェクトの表面
@@ -69,27 +84,45 @@ int scatter_target(const ScatterSettings& s);
 // 密度で決まる数 (上限を掛ける前)。表面に置くときは 0
 double scatter_density_count(const ScatterSettings& s);
 
-// 写しの行列 (ピボット pivot のまわり。px)
-std::vector<CopyMatrix> scatter_matrices(const ScatterSettings& s, const text3d::Vec3& pivot);
-
-// 散布より後ろの変形を写しに掛ける: 写しのピボットの場所を動かし、そこでの向きと大きさの変わり方に合わせて回す・拡大する
-// (写し 1 つずつの形は曲げない)。eps: 変わり方を求めるときにずらす距離
-void deform_copies(std::span<CopyMatrix> copies, std::span<const DeformOp> ops, const text3d::Vec3& pivot, float eps);
+// 写しを置く所 1 つ分。どの形を置くかにはよらない (グループの中の形は、同じ所を使う。M2-51)
+struct CopySpot {
+    text3d::Mat3 turn;         // 写しの向きと大きさ
+    text3d::Vec3 at;           // 場所 (散布を持つ物のピボットの座標。px)
+    std::uint32_t number = 0;  // 写しの番号 (間隔などで置けなかった番号は飛ぶ)
+};
+struct SpotList {
+    std::vector<CopySpot> items;
+    std::uint64_t serial = 0;  // 中身が同じなら同じ番号
+};
 
 struct SurfaceRequest;  // scatter_surface.hpp
 
-// 写し全部を求める値。形の座標 (描く座標) の行列にして返す
-struct CopyRequest {
+// 置く所を決める値
+struct SpotRequest {
     ScatterSettings settings;
-    text3d::Vec3 pivot;
-    std::vector<DeformOp> ops;  // 散布より後ろの変形 (ピボットと同じ座標)
-    float eps = 1.0f;
-    text3d::Mat4 to;            // 形の座標 → ピボットの座標
+    text3d::Vec3 center;        // 範囲の真ん中 (ピボット)
+    std::vector<DeformOp> ops;  // 散布より後ろの変形 (ピボットと同じ座標)。所の場所と向きを動かす (写し 1 つずつの形は曲げない)
+    float eps = 1.0f;           // 変形の向きの変わり方を求めるときにずらす距離
     std::shared_ptr<const SurfaceRequest> surface;  // オブジェクトの表面に置くとき (area == Surface なら要る)
 };
-// 同じ値なら前に作った並びを返す (最近の分だけ覚えておく。どのスレッドからでも呼べる)
-std::shared_ptr<const CopyList> make_copies(const CopyRequest& request);
-// 先頭の count 個だけにした並び (count 以下ならそのまま)。make_copies と同じく、前に作ったものがあれば返す
+// 同じ値なら前に作った並びを返す (最近の分だけ覚えておく。どのスレッドからでも呼べる。place_copies なども同じ)
+std::shared_ptr<const SpotList> make_spots(const SpotRequest& request);
+
+// 置く所へ形を持っていくときの値
+struct CopyPlacement {
+    text3d::Mat4 to;           // 形の座標 → 散布を持つ物のピボットの座標 (px)
+    text3d::Vec3 anchor;       // 所へ持っていく点 (ピボットの座標)
+    text3d::Mat3 posed;        // 所の向きの前に掛ける回転・拡大 (表面に置くとき。SurfaceRequest::posed)
+    float lowest = 0.0f;       // posed を掛けた向きで、anchor から面に付ける所までの y
+    // 番号ごとの乱数 (0 以上 1 未満) がこの間の所だけに置く (グループの中の物を混ぜるとき)
+    int seed = 1;
+    float from = 0.0f, below = 1.0f;
+};
+std::shared_ptr<const CopyList> place_copies(const SpotList& spots, const CopyPlacement& placement);
+
+// 散布の中の散布: outer の写しの 1 つずつに、inner を全部並べる (outer の順)。合わせて limit 個まで
+std::shared_ptr<const CopyList> nest_copies(const CopyList& outer, const CopyList& inner, std::size_t limit);
+// 先頭の count 個だけにした並び (count 以下ならそのまま)
 std::shared_ptr<const CopyList> first_copies(std::shared_ptr<const CopyList> copies, std::size_t count);
 
 }  // namespace scene3d

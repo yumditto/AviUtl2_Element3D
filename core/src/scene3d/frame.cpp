@@ -1,6 +1,7 @@
 #include "scene3d/frame.hpp"
 
 #include "scene3d/model.hpp"
+#include "scene3d/scene_copies.hpp"
 #include "scene3d/shape.hpp"
 
 #include <algorithm>
@@ -412,12 +413,13 @@ std::optional<SurfaceHit> pick_surface(const Scene& scene, const FrameCamera& ca
     std::optional<SurfaceHit> hit;
     float nearest = std::numeric_limits<float>::infinity();
     const SceneIds ids(scene);
+    SceneCopies scattered(scene, shape_of, &ids);
     for (const FrameObject& fo : frame_objects(scene)) {
         const text3d::TextMesh* mesh = mesh_of ? mesh_of(*fo.object) : nullptr;
         if (!mesh || mesh->empty()) continue;
         // 変形 (S6-5) と散布 (M2-49): 描くときと同じく頂点を動かし、写しごとに当てる
         const DrawDeform deform = draw_deform(scene, *fo.object, *mesh, &ids);
-        const std::shared_ptr<const CopyList> copies = draw_copies(scene, *fo.object, *mesh, shape_of, &ids);
+        const std::shared_ptr<const CopyList> copies = scattered.get(*fo.object, *mesh);
         float best = nearest;
         text3d::FaceId face;
         std::uint32_t material = text3d::kNoGlyphMaterial;
@@ -459,7 +461,7 @@ int pick_letter(const Scene& scene, const Object& object, const text3d::TextMesh
     if (mesh.glyphs.empty()) return -1;
     const SceneIds ids(scene);
     const DrawDeform deform = draw_deform(scene, object, mesh, &ids);
-    const std::shared_ptr<const CopyList> copies = draw_copies(scene, object, mesh, shape_of, &ids);
+    const std::shared_ptr<const CopyList> copies = SceneCopies(scene, shape_of, &ids).get(object, mesh);
     MovedLists moved(deform);
     int hit = -1;
     float nearest = std::numeric_limits<float>::infinity();

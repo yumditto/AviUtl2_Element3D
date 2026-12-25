@@ -331,6 +331,12 @@ std::vector<std::string> paste_objects_impl(Scene& scene, std::string_view text,
             } else if (!find_object(scene, on)) {
                 on.clear();
             }
+            // グループの中の物を混ぜる割合 (M2-51)。中の物は一緒に写る
+            std::vector<MixWeight> weights;
+            for (const MixWeight& w : d.scatter.weights) {
+                if (const auto f = objects.find(w.object); f != objects.end()) weights.push_back({f->second, w.weight});
+            }
+            d.scatter.weights = std::move(weights);
         }
         remap_materials(copy, materials, scene);
         scene.objects.push_back(std::move(copy));

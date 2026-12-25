@@ -665,6 +665,15 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
             dr.read("align", s.align);
             dr.read_enum("contact", kSurfaceContactNames, s.contact);
             dr.read("lift", s.lift);
+            // グループの中の物を混ぜる (M2-51)
+            dr.read("mix", s.mix);
+            each(dr, "weights", [&](const json::Value& wv, const std::string& wp) {
+                Reader wr(wv, wp, w);
+                MixWeight m;
+                wr.read("object", m.object);
+                wr.read("weight", m.weight);
+                if (!m.object.empty()) s.weights.push_back(std::move(m));
+            });
         }
         dr.read("direction", d.direction);
         dr.read("base", d.base);
@@ -1450,6 +1459,17 @@ json::Value scene_to_json(const Scene& s) {
                             dv.set("align", f.align);
                             dv.set("contact", std::string(kSurfaceContactNames[static_cast<std::size_t>(f.contact)]));
                             dv.set("lift", f.lift);
+                        }
+                        if (f.mix) dv.set("mix", true);  // グループの中の物を混ぜる (M2-51)
+                        if (!f.weights.empty()) {
+                            json::Array weights;
+                            for (const MixWeight& m : f.weights) {
+                                json::Value mv;
+                                mv.set("object", m.object);
+                                mv.set("weight", m.weight);
+                                weights.push_back(std::move(mv));
+                            }
+                            dv.set("weights", std::move(weights));
                         }
                         dv.set("amount", 0.0f);  // くり抜き・合体と同じく、前の版で曲がらないように
                         list.push_back(std::move(dv));

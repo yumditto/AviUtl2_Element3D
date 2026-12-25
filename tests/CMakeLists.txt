@@ -60,6 +60,7 @@ add_executable(scene3d_core_tests
   scene3d/test_modifiers.cpp
   scene3d/test_scatter.cpp
   scene3d/test_scatter_surface.cpp
+  scene3d/test_scatter_group.cpp
   scene3d/test_color_space.cpp
   scene3d/test_frame.cpp
   scene3d/test_frame_cost.cpp

@@ -18,6 +18,7 @@
 #include "scene3d/modifiers.hpp"
 #include "scene3d/object_edit.hpp"
 #include "scene3d/scatter.hpp"
+#include "scene3d/scene_copies.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/shape.hpp"
 
@@ -75,9 +76,16 @@ struct Built {
     }
     const text3d::TextMesh& mesh(const std::string& id) const { return *shapes.at(id)->mesh; }
     std::shared_ptr<const CopyList> copies(const Scene& scene, const std::string& id) const {
-        return draw_copies(scene, *find_object(scene, id), mesh(id), {}, &ids);
+        return SceneCopies(scene, {}, &ids).get(*find_object(scene, id), mesh(id));
     }
 };
+
+// 範囲に散らした写し。ピボットの座標のまま
+std::vector<CopyMatrix> scatter_matrices(const ScatterSettings& s, const Vec3& pivot) {
+    CopyPlacement p;
+    p.anchor = pivot;
+    return place_copies(*make_spots({s, pivot, {}, 1.0f, nullptr}), p)->items;
+}
 
 Vec3 center_of(const CopyMatrix& c, Vec3 pivot = {}) { return text3d::copy_point(c, pivot); }
 float scale_of(const CopyMatrix& c) { return text3d::length({c.m[0][0], c.m[1][0], c.m[2][0]}); }
@@ -415,7 +423,7 @@ TEST_CASE("散布: くり抜き・合体のグループは組み合わせた形�
         CHECK(text3d::length(world_of(wb, cb->items[i], point - Vec3{30.0f, 0.0f, 0.0f}) - g) < 0.01f);
     }
     // 外接直方体: 写しを入れる・入れない
-    const text3d::Bounds one = built.mesh(a).bounds, many = drawn_bounds(s, object_of(s, a), built.mesh(a), {});
+    const text3d::Bounds one = built.mesh(a).bounds, many = SceneCopies(s, {}).drawn_bounds(object_of(s, a), built.mesh(a));
     CHECK(many.max.x - many.min.x > (one.max.x - one.min.x) * 3.0f);
 }
 

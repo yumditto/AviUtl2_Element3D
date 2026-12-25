@@ -4525,6 +4525,89 @@ TestScene scatter_surface() {
     return make("scatter_surface", "表面に置く散布: でこぼこの地面の草・球のとげ・文字の前面の星・隠した輪の金の粒・くり抜いた台のピン・曲げた板から浮かせたタイル", frame_of(s, 0.0, nullptr));
 }
 
+// 101. グループの散布 (M2-51): 葉を散らした木を、さらに地面へ散らす (散布の中の散布)・草と石と花 (茎 + 花のグループ) を割合を変えて混ぜる・
+// 箱と金の球と半透明の球を混ぜて、並びを弧に曲げる
+Object& member(Scene& s, const std::string& group, BasicShapeKind kind, Vec3 at, Vec3 size, MaterialPreset preset) {
+    Object& o = shape(s, kind, at, preset);
+    o.shape.size = size;
+    o.parent = group;
+    return o;
+}
+
+TestScene scatter_groups() {
+    Scene s = make_default_stage(base_settings());
+    std::string ground_id;
+    {
+        Object& ground = shape(s, BasicShapeKind::Box, {0.0f, 260.0f, 250.0f}, MaterialPreset::WhitePlastic);
+        ground.shape.size = {3000.0f, 20.0f, 1700.0f};
+        front_material(s, ground).base_color = {0.05f, 0.09f, 0.03f};
+        Deformer hills = make_deformer(DeformType::Noise);
+        hills.id = next_deformer_id(ground.deforms);
+        hills.amount = 130.0f;
+        hills.wavelength = 700.0f;
+        hills.detail = 1;
+        hills.axes = {0.0f, 100.0f, 0.0f};
+        ground.deforms.push_back(hills);
+        ground_id = ground.id;
+    }
+    {
+        const std::string tree = add_group(s);
+        front_material(s, member(s, tree, BasicShapeKind::Cylinder, {0.0f, -60.0f, 0.0f}, {16.0f, 140.0f, 16.0f}, MaterialPreset::WhitePlastic)).base_color = {0.16f, 0.07f, 0.03f};
+        Object& crown = member(s, tree, BasicShapeKind::Sphere, {0.0f, -170.0f, 0.0f}, {120.0f, 150.0f, 120.0f}, MaterialPreset::WhitePlastic);
+        front_material(s, crown).base_color = {0.02f, 0.07f, 0.02f};
+        const std::string on = crown.id;
+        Object& leaf = member(s, tree, BasicShapeKind::Cone, {}, {22.0f, 34.0f, 6.0f}, MaterialPreset::GreenMetal);
+        ScatterSettings& l = scatter_on(leaf, on, 90.0f);
+        l.facing = SurfaceFacing::All;
+        l.align = 70.0f;
+        ScatterSettings& f = scatter_on(object(s, tree), ground_id, 34.0f);
+        f.align = 0.0f;
+        f.spacing = 170.0f;
+        f.lift = -10.0f;
+        f.scale_min = 60.0f;
+        f.scale_max = 130.0f;
+        f.seed = 5;
+    }
+    {
+        const std::string field = add_group(s);
+        const std::string grass = member(s, field, BasicShapeKind::Cone, {-200.0f, 0.0f, 0.0f}, {9.0f, 44.0f, 9.0f}, MaterialPreset::GreenMetal).id;
+        const std::string rock = member(s, field, BasicShapeKind::Sphere, {300.0f, 90.0f, 0.0f}, {46.0f, 30.0f, 38.0f}, MaterialPreset::Silver).id;
+        const std::string flower = add_group(s);
+        object(s, flower).parent = field;
+        object(s, flower).transform.position = {0.0f, -400.0f, 0.0f};
+        member(s, flower, BasicShapeKind::Cylinder, {0.0f, -25.0f, 0.0f}, {3.0f, 50.0f, 3.0f}, MaterialPreset::GreenMetal);
+        member(s, flower, BasicShapeKind::Sphere, {0.0f, -56.0f, 0.0f}, {24.0f, 14.0f, 24.0f}, MaterialPreset::RedMetal);
+        ScatterSettings& f = scatter_on(object(s, field), ground_id, 900.0f);
+        f.mix = true;
+        f.weights = {{grass, 7.0f}, {rock, 0.6f}, {flower, 1.5f}};
+        f.align = 40.0f;
+        f.rotation_random = {10.0f, 180.0f, 10.0f};
+    }
+    {
+        const std::string chain = add_group(s);
+        Object& c = object(s, chain);
+        c.transform.position = {0.0f, -330.0f, 0.0f};
+        ScatterSettings& f = scatter(c, ScatterArea::Box, {1300.0f, 40.0f, 60.0f}, 44.0f);
+        f.mix = true;
+        f.spacing = 34.0f;
+        f.rotation_random = {180.0f, 180.0f, 180.0f};
+        Deformer bend = make_deformer(DeformType::Bend);
+        bend.id = next_deformer_id(c.deforms);
+        bend.amount = -100.0f;
+        c.deforms.push_back(bend);
+        member(s, chain, BasicShapeKind::Box, {}, {34.0f, 34.0f, 34.0f}, MaterialPreset::BlueMetal);
+        member(s, chain, BasicShapeKind::Sphere, {0.0f, 100.0f, 0.0f}, {38.0f, 38.0f, 38.0f}, MaterialPreset::Gold);
+        Material& bubble = front_material(s, member(s, chain, BasicShapeKind::Sphere, {0.0f, -100.0f, 0.0f}, {54.0f, 54.0f, 54.0f}, MaterialPreset::Plastic));
+        bubble.base_color = {0.95f, 0.25f, 0.35f};
+        bubble.opacity = 0.45f;
+        bubble.alpha_mode = AlphaMode::Blend;
+    }
+    light(s, LightType::Directional, {-500.0f, -800.0f, -500.0f}, {0.0f, 150.0f, 100.0f});
+    remove_unused_materials(s);
+    set_camera(s, {0.0f, -240.0f, -1150.0f}, {0.0f, 0.0f, 0.0f});
+    return make("scatter_groups", "グループの散布: 葉を散らした木を地面へ散らす・草と石と花を割合を変えて混ぜる・箱と金の球と半透明の球を混ぜて弧に曲げる", frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -4624,6 +4707,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(scatter_dof());
     v.push_back(scatter_rays());
     v.push_back(scatter_surface());
+    v.push_back(scatter_groups());
     return v;
 }
 
