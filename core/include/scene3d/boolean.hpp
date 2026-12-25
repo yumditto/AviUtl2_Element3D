@@ -30,8 +30,29 @@ bool boolean_op_from_name(std::string_view name, BooleanOp& out);
 // 中身は Manifold。1 つのスレッドから使う
 struct BooleanSolid;
 std::shared_ptr<const BooleanSolid> make_boolean_solid(const text3d::TextMesh& mesh);
+// 途中の形 (M2-46): 組み合わせた結果 (boolean_triangles の組み合わせる座標のもの) を、続けて変形した面から作る。
+// parts[k] = 持ち主 k の面。座標は全部同じ (組み合わせる座標) なので、境目の点は float まで同じで、1 つの立体になる
+std::shared_ptr<const BooleanSolid> make_boolean_solid(std::span<const text3d::TriangleList> parts);
 // 閉じた立体にできた (くり抜き・合体に使える)
 bool is_closed(const BooleanSolid& solid);
+// 面の持ち主の数 (形 1 つから作ったものは 1)
+std::size_t owner_count(const BooleanSolid& solid);
+
+// 組み合わせる立体 1 つ (段ごとの作り置き用)
+struct BooleanOperand {
+    std::shared_ptr<const BooleanSolid> solid;  // null・閉じていないものは使わない。同じ立体を 2 回入れない (持ち主を分けられない)
+    text3d::Mat4 matrix;                        // 立体の座標 → 組み合わせる座標
+    BooleanOp op = BooleanOp::Subtract;         // 1 つめ (元) では使わない
+};
+// 組み合わせた結果 (中身は Manifold)。面は boolean_triangles で取り出す
+struct BooleanOutcome;
+// operands[0] を元に、順に組み合わせる。元が使えない・組み合わせられなければ null
+std::shared_ptr<const BooleanOutcome> combine_solids(std::span<const BooleanOperand> operands);
+// 残った面を、持ち主ごとに (operands の順 × その立体の持ち主の順に並べた通し番号)。
+// owner_to: 持ち主の形の座標 → 組み合わせる座標。渡すと、それぞれの持ち主の座標で返す (描く形)。空なら組み合わせる座標のまま
+std::vector<text3d::TriangleList> boolean_triangles(const BooleanOutcome& outcome, std::span<const text3d::Mat4> owner_to = {});
+// 残った面 tris を、source (持ち主の元の形) の形の情報 (文字の範囲など) を持つ形にする
+text3d::TextMesh make_boolean_part(const text3d::TextMesh& source, text3d::TriangleList&& tris);
 
 struct BooleanInput {
     const text3d::TextMesh* mesh = nullptr;  // null・空なら使わない

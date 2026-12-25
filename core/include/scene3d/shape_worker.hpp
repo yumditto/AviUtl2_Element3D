@@ -32,10 +32,10 @@ public:
     // scene の文字・図形・モデルの形を頼む (前の頼みは捨てる)。project_file: モデルのファイルを探す基準 (UTF-8)
     void request(const Scene& scene, bool interacting, const std::string& project_file = {});
     // object の最新の形 (粗い形のことも、少し古い値の形のこともある)。まだ無ければ null。
-    // くり抜き・合体のグループの中の形は、組み合わせた後の残った面 (S6-6)
+    // くり抜き・合体に入っている形は、組み合わせた後の残った面 (S6-6・M2-46)
     std::shared_ptr<const BuiltShape> shape(const std::string& object_id) const;
-    // くり抜き・合体のグループの最新の結果 (エディタの表示用)。まだ無ければ null
-    std::shared_ptr<const BooleanShapes> boolean(const std::string& group_id) const;
+    // くり抜き・合体の最新の結果 (エディタの表示用)。root_id: グループか、くり抜き・合体の段のある形 (一番外のもの)。まだ無ければ null
+    std::shared_ptr<const BooleanShapes> boolean(const std::string& root_id) const;
     // 頼まれた形をすべて作り終えている
     bool idle() const;
     // 作り終えるまで待つ (テスト用)
@@ -48,7 +48,8 @@ public:
 private:
     struct Request {
         std::vector<Object> objects;  // 形を持つオブジェクトだけ
-        std::vector<Object> groups;   // くり抜き・合体のグループ (S6-6)
+        std::vector<Object> groups;   // くり抜き・合体のグループ (S6-6。見えるものだけ)
+        std::vector<std::string> stacks;  // くり抜き・合体の段のある形のうち、一番外のもの (M2-46。見えるものだけ)
         std::vector<Material> materials;  // 高さの画像で形を彫る質感 (M2-29) があるときだけ、全部の質感
         bool interacting = false;
         std::string project_file;

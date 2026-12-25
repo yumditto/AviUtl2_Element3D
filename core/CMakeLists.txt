@@ -95,6 +95,7 @@ add_library(scene3d_core STATIC
   src/scene3d/convex_solid.cpp
   src/scene3d/gem_shape.cpp
   src/scene3d/boolean.cpp
+  src/scene3d/modifiers.cpp
   src/scene3d/profile.cpp
   src/scene3d/revolve.cpp
   src/scene3d/sweep.cpp

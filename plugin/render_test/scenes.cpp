@@ -18,6 +18,7 @@
 #include "scene3d/model.hpp"
 #include "scene3d/material_edit.hpp"
 #include "scene3d/material_preset.hpp"
+#include "scene3d/modifiers.hpp"
 #include "scene3d/object_edit.hpp"
 #include "scene3d/pbr_set.hpp"
 #include "scene3d/shape.hpp"
@@ -3987,6 +3988,106 @@ TestScene deform_stack() {
     return make("deform_stack", "変形を 8 つまで重ねる: 8 つのねじり = 1 つのねじり・6 つ重ねた文字・8 つ重ねた棒・影", frame_of(s, 0.0, nullptr));
 }
 
+// 93. 形のモディファイアの「くり抜き・合体」(M2-46)。上の段 = 順番: 穴を 3 つ開けてから曲げた板 (穴も曲がる)、曲げてから穴を開けた板
+// (穴はまっすぐ)、文字を曲げてから溝を彫り、全体をねじる。下の段 = くり抜き・合体と変形を交互に 5 段・くり抜く形の中のくり抜き・重なり → 先細り、
+// オフの段 (くり抜かず、くり抜く形も描かない)。影も同じ形で落ちる
+TestScene modifiers() {
+    Scene s = make_default_stage(base_settings());
+    const auto deform = [&s](const std::string& id, DeformType type, DeformAxis axis, float amount) -> Deformer& {
+        Object& o = object(s, id);
+        Deformer d = make_deformer(type);
+        d.id = next_deformer_id(o.deforms);
+        d.axis = axis;
+        d.amount = amount;
+        o.deforms.push_back(std::move(d));
+        return o.deforms.back();
+    };
+    const auto body = [&s](Vec3 position, Vec3 size, Vec3 rotation, MaterialPreset preset) {
+        Object& o = shape(s, BasicShapeKind::Box, position, preset);
+        o.shape.size = size;
+        o.transform.rotation = rotation;
+        return o.id;
+    };
+    // host の中に形を足して、組み合わせる段を一番下に足す
+    const auto combine = [&s](const std::string& host, BooleanOp op, BasicShapeKind kind, Vec3 position, Vec3 size, Vec3 rotation,
+                              MaterialPreset preset) {
+        Object& o = shape(s, kind, position, preset);
+        o.shape.size = size;
+        o.transform.rotation = rotation;
+        o.parent = host;
+        const std::string id = o.id;
+        add_boolean_step(s, host, id, op);
+        return id;
+    };
+    for (const bool cut_first : {true, false}) {
+        const std::string plate = body({cut_first ? -450.0f : -90.0f, -190.0f, 0.0f}, {330.0f, 130.0f, 50.0f}, {-35.0f, 0.0f, 0.0f}, MaterialPreset::Gold);
+        const auto bend = [&] { deform(plate, DeformType::Bend, DeformAxis::X, 150.0f).direction = 90.0f; };
+        if (!cut_first) bend();
+        for (const float x : {-100.0f, 0.0f, 100.0f}) {
+            combine(plate, BooleanOp::Subtract, BasicShapeKind::Cylinder, {cut_first ? x : x * 0.75f, 0.0f, 0.0f}, {64.0f, 600.0f, 64.0f},
+                    {90.0f, 0.0f, 0.0f}, MaterialPreset::RedMetal);
+        }
+        if (cut_first) bend();
+    }
+    {
+        Object t;
+        t.id = make_unique_id(s, "o");
+        t.name = "文字";
+        t.type = ObjectType::Text;
+        t.text.string = "MOD";
+        t.text.font = "Arial";
+        t.text.size = 200.0f;
+        t.text.depth = 60.0f;
+        t.bevel.width = t.bevel.depth = 5.0f;
+        Border edge;
+        edge.width = 8.0f;
+        edge.material = add_material(s, "銀", MaterialPreset::Silver);
+        t.borders.push_back(edge);
+        t.materials = {add_material(s, "青", MaterialPreset::BlueMetal), {}, {}, {}};
+        t.transform.position = {360.0f, -190.0f, 0.0f};
+        const std::string id = t.id;
+        s.objects.push_back(std::move(t));
+        deform(id, DeformType::Bend, DeformAxis::X, -60.0f);
+        combine(id, BooleanOp::Subtract, BasicShapeKind::Box, {0.0f, 0.0f, -40.0f}, {700.0f, 26.0f, 60.0f}, {0.0f, 0.0f, 0.0f}, MaterialPreset::RedMetal);
+        deform(id, DeformType::Twist, DeformAxis::X, 50.0f);
+    }
+    {
+        // ねじり → 横穴 → 曲げ → 球を合体 → 先細り
+        const std::string column = body({-480.0f, 150.0f, 0.0f}, {90.0f, 330.0f, 90.0f}, {-10.0f, 20.0f, 0.0f}, MaterialPreset::Silver);
+        deform(column, DeformType::Twist, DeformAxis::Y, 90.0f);
+        combine(column, BooleanOp::Subtract, BasicShapeKind::Cylinder, {0.0f, -40.0f, 0.0f}, {56.0f, 300.0f, 56.0f}, {90.0f, 0.0f, 0.0f}, MaterialPreset::RedMetal);
+        deform(column, DeformType::Bend, DeformAxis::Y, 60.0f);
+        combine(column, BooleanOp::Union, BasicShapeKind::Sphere, {30.0f, 120.0f, 0.0f}, {150.0f, 150.0f, 150.0f}, {}, MaterialPreset::PinkGold);
+        deform(column, DeformType::Taper, DeformAxis::Y, 45.0f);
+    }
+    {
+        // くり抜く形 (円柱) を、先に箱でくり抜いておく = 穴の中に箱の形が残る
+        const std::string block = body({-160.0f, 160.0f, 0.0f}, {220.0f, 220.0f, 120.0f}, {-20.0f, 30.0f, 0.0f}, MaterialPreset::BlueMetal);
+        const std::string tool = combine(block, BooleanOp::Subtract, BasicShapeKind::Cylinder, {0.0f, 0.0f, 0.0f}, {170.0f, 300.0f, 170.0f}, {90.0f, 0.0f, 0.0f}, MaterialPreset::Gold);
+        combine(tool, BooleanOp::Subtract, BasicShapeKind::Box, {0.0f, 0.0f, 0.0f}, {60.0f, 400.0f, 60.0f}, {0.0f, 45.0f, 0.0f}, MaterialPreset::RedMetal);
+        deform(block, DeformType::Twist, DeformAxis::X, 40.0f);
+    }
+    {
+        const std::string gem = body({170.0f, 160.0f, 0.0f}, {200.0f, 200.0f, 200.0f}, {-25.0f, 35.0f, 0.0f}, MaterialPreset::GreenMetal);
+        combine(gem, BooleanOp::Intersect, BasicShapeKind::Sphere, {}, {260.0f, 260.0f, 260.0f}, {}, MaterialPreset::Gold);
+        deform(gem, DeformType::Taper, DeformAxis::Y, 60.0f).base = 100.0f;
+    }
+    {
+        const std::string plain = body({450.0f, 160.0f, 0.0f}, {170.0f, 170.0f, 170.0f}, {-25.0f, 35.0f, 0.0f}, MaterialPreset::Copper);
+        combine(plain, BooleanOp::Subtract, BasicShapeKind::Sphere, {0.0f, 0.0f, -85.0f}, {120.0f, 120.0f, 120.0f}, {}, MaterialPreset::Gold);
+        combine(plain, BooleanOp::Subtract, BasicShapeKind::Cylinder, {}, {260.0f, 300.0f, 260.0f}, {}, MaterialPreset::Gold);
+        object(s, plain).deforms.back().enabled = false;
+    }
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 330.0f, 100.0f}, MaterialPreset::WhitePlastic);
+    floor.shape.size = {2400.0f, 1600.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    floor.shadow.only = true;
+    light(s, LightType::Directional, {-300.0f, -800.0f, -400.0f}, {0.0f, 150.0f, 100.0f});
+    light(s, LightType::Ambient, {0.0f, -400.0f, 0.0f}, {}).light.intensity = 0.3f;
+    remove_unused_materials(s);
+    return make("modifiers", "形のモディファイア: 穴 → 曲げ と 曲げ → 穴・溝を彫った文字・交互に 5 段・入れ子・重なり・オフの段・影", frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -4078,6 +4179,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(letters_fade_behind());
     v.push_back(deform_strong());
     v.push_back(deform_stack());
+    v.push_back(modifiers());
     return v;
 }
 

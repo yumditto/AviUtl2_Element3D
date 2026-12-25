@@ -2283,14 +2283,31 @@ const KindStyle& kind_style(ObjectKind kind) {
     }
 }
 
-// くり抜き・合体の中の形の、組み合わせ方 (元・引く・足す・重なり)。scene の id を指す
+// くり抜き・合体の中の形の、組み合わせ方 (元・引く・足す・重なり。モディファイアがオフなら「オフ」)。scene の id を指す
+constexpr const char* kBadgeOff = "オフ";
 std::unordered_map<std::string_view, const char*> boolean_badges(const Scene& scene) {
     std::unordered_map<std::string_view, const char*> out;
     for (const Object& o : scene.objects) {
+        if (has_shape(o)) {  // モディファイアの「くり抜き・合体」(M2-46)
+            for (std::size_t i = 0; i < o.deforms.size(); ++i) {
+                const Deformer& d = o.deforms[i];
+                if (d.type != DeformType::Boolean || boolean_step_of(o, d.object) != static_cast<int>(i)) continue;
+                if (const Object* tool = find_object(scene, d.object); tool && tool->parent == o.id) {
+                    out[tool->id] = d.enabled ? boolean_op_label(d.op) : kBadgeOff;
+                }
+            }
+            continue;
+        }
         const std::vector<const Object*> ops = boolean_operands(scene.objects, o);
         for (std::size_t i = 0; i < ops.size(); ++i) out[ops[i]->id] = i == 0 ? "元" : boolean_op_label(ops[i]->boolean_op);
     }
     return out;
+}
+
+// 印の説明 (一覧・タイムライン)
+std::string badge_help(const char* badge) {
+    if (badge == kBadgeOff) return "親のモディファイアの「くり抜き・合体」がオフなので、組み合わせず、描きません";
+    return std::string("「") + badge + "」は、くり抜き・合体での組み合わせ方";
 }
 
 // 一覧・タイムラインのまとまりの見せ方 (M2-14)。木の並びの行ごとに、背景に重ねる帯 (外側のまとまりから) と、親子の線。
@@ -2379,7 +2396,7 @@ void object_row(Object& o, float right, const TreeRow& row, const char* badge) {
         std::string dropped;
         if (ui::drop_target(kDragObjects, &dropped)) set_parent_later(split_ids(dropped), o.id);
     }
-    if (badge) ui::help((std::string("「") + badge + "」は、くり抜き・合体での組み合わせ方 (一番上の形が元)").c_str());
+    if (badge) ui::help(badge_help(badge).c_str());
     if (ui::begin_item_menu("##menu")) {
         if (!selected) select_object(o.id);  // 選んでいない行なら、その行だけを選ぶ
         object_menu();
@@ -3007,8 +3024,9 @@ void parent_row(const std::string& id) {
 }
 
 void draw_object_shadow_section(ShadowFlags& f);  // 下で定義 (オブジェクトの影)
-void draw_deform_section(Object& o);              // 下で定義 (変形。S6-5)
+void draw_modifier_section(Object& o);            // 下で定義 (モディファイア。S6-5・M2-46)
 
+bool in_boolean(const Object& o);                // 下で定義 (くり抜き・合体の中の形か)
 void draw_boolean_operand_section(Object& o);
 void draw_kerning_section(const Object& shown);  // 下で定義 (文字ごとのカーニング。M2-10)
 
@@ -3043,11 +3061,11 @@ void draw_text_inspector() {
     }
     ui::begin_disabled(locked);
     draw_dialog_items(false);
-    // くり抜き・合体・変形・ライトの影はシーンデータに持つ (ダイアログに項目が無い)
-    if (Object* slot = eval_object(kTextObjectId); slot && is_boolean_operand(g.eval, *slot) && ui::section("くり抜き・合体")) {
+    // くり抜き・合体・モディファイア・ライトの影はシーンデータに持つ (ダイアログに項目が無い)
+    if (Object* slot = eval_object(kTextObjectId); slot && in_boolean(*slot) && ui::section("くり抜き・合体")) {
         draw_boolean_operand_section(*slot);
     }
-    if (Object* slot = eval_object(kTextObjectId); slot && ui::section("変形")) draw_deform_section(*slot);
+    if (Object* slot = eval_object(kTextObjectId); slot && ui::section("モディファイア")) draw_modifier_section(*slot);
     if (const Object* shown = find_object(g.shown, kTextObjectId); shown && ui::section("カーニング")) {
         draw_kerning_section(*shown);
     }
@@ -4488,7 +4506,7 @@ void property_label_parts(const Scene& s, const std::string& target, std::string
                     what += " (" + letter_label(o.kerning.text, l.index) + ")";
                 }
             }
-            // 変形 (S6-5): deform.<id>.<名前> → 「変形1 (曲げ) の角度」
+            // 変形 (S6-5): deform.<id>.<名前> → 「1. 曲げの角度」(右の設定の見出しと同じ番号)
             if (name.rfind("deform.", 0) == 0) {
                 const std::size_t d2 = name.find('.', 7);
                 const std::string did = name.substr(7, d2 == std::string::npos ? std::string::npos : d2 - 7);
@@ -4497,7 +4515,7 @@ void property_label_parts(const Scene& s, const std::string& target, std::string
                     const Deformer& d = o.deforms[i];
                     if (d.id != did) continue;
                     what = deform_value_label(d.type, field);
-                    what = "変形" + std::to_string(i + 1) + " (" + deform_type_label(d.type) + ") の" + what;
+                    what = std::to_string(i + 1) + ". " + deform_type_label(d.type) + "の" + what;
                 }
             }
         }
@@ -5919,6 +5937,7 @@ const char* deform_type_help(DeformType type) {
     case DeformType::Taper: return "軸に沿って先を細く (太く) します";
     case DeformType::Wave: return "軸に沿って波のようにうねらせます";
     case DeformType::Noise: return "ノイズの模様に沿って表面をでこぼこにします (岩・溶けた形)";
+    case DeformType::Boolean: return "ほかの形で、ここまでの形をくり抜く・足す・重なった所だけ残す";
     }
     return "";
 }
@@ -5984,45 +6003,158 @@ void draw_kerning_section(const Object& shown) {
     ui::end_disabled();
 }
 
-void draw_deform_section(Object& o) {
+const char* const kBooleanOpLabels[kBooleanOpCount] = {"引く", "足す", "重なり"};
+
+// くり抜き・合体のモディファイア (M2-46) を足す: 新しい図形。すぐに動かせるように、くり抜く形を選ぶ
+Body body_of(const Scene& scene, const Object& o);
+void add_boolean_shape_later(const std::string& host, BasicShapeKind kind) {
+    later([host, kind] {
+        const Object* o = find_object(g.eval, host);
+        if (!o) return;
+        const std::string tool = add_boolean_shape(g.scene, host, kind, BooleanOp::Subtract, body_of(g.eval, *o).bounds);
+        if (tool.empty()) return;
+        g.collapsed.erase(host);  // 入れた先を開いて見せる
+        select_object(tool);
+        structure_changed();
+    });
+}
+// ほかのオブジェクトを使う (見た目の場所を保って、host の中へ移す)
+void add_boolean_object_later(const std::string& host, const std::string& tool) {
+    later([host, tool] {
+        const bool added = hierarchy_op(
+            [&](Scene& s) { return !add_boolean_object(s, host, tool, BooleanOp::Subtract, g.time, host_controls()).empty(); });
+        if (!added) return;
+        g.collapsed.erase(host);
+        select_object(tool);
+    });
+}
+
+// 「モディファイアを追加」のメニュー
+void add_modifier_menu(Object& o) {
     static const DeformType kTypes[] = {DeformType::Bend, DeformType::Twist, DeformType::Taper, DeformType::Wave,
                                         DeformType::Noise};
+    static_assert(kMaxDeformers == 8 && kMaxBooleanSteps == 16, "下の説明の数と合わせる");
+    const bool room = deform_count(o) < kMaxDeformers;
+    for (const DeformType t : kTypes) {
+        if (ui::command(deform_type_label(t), nullptr, room ? deform_type_help(t) : "曲げ・ねじり・先細り・波打ち・ノイズは、合わせて 8 つまでです", room)) {
+            Deformer d = make_deformer(t);
+            d.id = next_deformer_id(o.deforms);
+            o.deforms.push_back(std::move(d));
+            track(true);
+        }
+    }
+    if (!has_shape(o)) return;  // グループは、中の形で組み合わせる
+    ui::menu_separator();
+    if (boolean_step_count(o) >= kMaxBooleanSteps) {
+        ui::command(deform_type_label(DeformType::Boolean), nullptr, "くり抜き・合体は 16 までです", false);
+        return;
+    }
+    if (!ui::begin_submenu(deform_type_label(DeformType::Boolean))) return;
+    for (int k = 0; k < kBasicShapeKindCount; ++k) {
+        const auto kind = static_cast<BasicShapeKind>(k);
+        const bool solid = kind != BasicShapeKind::Plane;
+        if (ui::command(shape_kind_label(kind), nullptr,
+                        solid ? "新しい図形でくり抜きます。図形はこのオブジェクトの中に入ります" : "厚みが無いので使えません", solid)) {
+            add_boolean_shape_later(o.id, kind);
+        }
+    }
+    const std::vector<std::string> others = boolean_tool_choices(g.eval, o);
+    if (!others.empty()) ui::menu_separator();
+    for (const std::string& id : others) {
+        const Object* x = find_object(g.eval, id);
+        const bool locked = is_locked(g.eval, *x);
+        ImGui::PushID(id.c_str());
+        if (ui::command(object_label(*x), nullptr,
+                        locked ? "ロック中は使えません" : "このオブジェクトの中へ移して、くり抜きに使います (見た目の場所は変わりません)", !locked)) {
+            add_boolean_object_later(o.id, id);
+        }
+        ImGui::PopID();
+    }
+    ui::end_submenu();
+}
+
+// prefix で始まる値にキーがあるか
+bool has_keys_under(const std::string& prefix) {
+    return std::any_of(g.scene.animation.begin(), g.scene.animation.end(),
+                       [&](const Track& t) { return !t.keys.empty() && t.target.rfind(prefix, 0) == 0; });
+}
+
+// くり抜き・合体に使う形 o の注意 (隠れている・閉じていない・重なっていない)。d: o を使う段
+void boolean_tool_notes(const Object& o, const Deformer& d) {
+    if (!o.visible || !o.in_range) {
+        ui::note(o.visible ? "出す範囲の外なので、今は組み合わせていません" : "「表示」がオフなので、組み合わせていません");
+        return;
+    }
+    const StackRoot root = stack_root(g.eval, o);
+    const std::shared_ptr<const BooleanShapes> res = g.worker && root.object ? g.worker->boolean(root.object->id) : nullptr;
+    if (!res) return;
+    if (!res->is_closed(o.id)) {
+        ui::warn("閉じた立体ではないので組み合わせに使えません (そのまま出します)");
+        return;
+    }
+    const std::shared_ptr<const BuiltShape>* part = res->find(o.id);
+    if (d.enabled && d.op == BooleanOp::Subtract && part && *part && (*part)->mesh && (*part)->mesh->empty()) {
+        ui::note("元の形と重なっていないので、くり抜かれていません");
+    }
+}
+
+// くり抜き・合体のモディファイアの中身
+void draw_boolean_modifier(Deformer& d, const Object* tool) {
+    combo_enum("組み合わせ方", "ここまでの形との組み合わせ方。引く = くり抜く、足す = 合体、重なり = 重なった所だけ残す", &d.op,
+               kBooleanOpLabels, kBooleanOpCount);
+    if (!tool) return;
+    ui::prop_row("形", "組み合わせる形。一覧ではこのオブジェクトの中にあります。場所・大きさ・質感 (切り口の質感) はこの形の設定で変えます");
+    if (ui::button(object_label(*tool), "この形を選びます")) later([id = tool->id] { select_object(id); });
+    boolean_tool_notes(*tool, d);
+}
+
+// くり抜き・合体のモディファイアの結果と注意 (一番下に出す)
+void draw_modifier_result(const Object& o) {
+    const std::vector<BooleanStep> steps = boolean_steps(g.eval, o);
+    if (steps.empty()) return;
+    bool moving = false;
+    for (const BooleanStep& s : steps) moving |= has_keys_under(s.tool->id + ".");
+    for (std::size_t i = 0; i < steps.back().index && !moving; ++i) moving = has_keys_under(o.id + ".deform." + o.deforms[i].id + ".");
+    if (moving) ui::note("くり抜き・合体に使う形か、それより上の変形にキーがあるので、動いている間は形を計算し直します (重くなります)。");
+    const StackRoot root = stack_root(g.eval, o);
+    const std::shared_ptr<const BooleanShapes> res = g.worker && root.object ? g.worker->boolean(root.object->id) : nullptr;
+    if (!res) return;
+    if (!res->is_closed(o.id)) ui::warn("閉じた立体ではないので、くり抜き・合体を使えません (組み合わせずにそのまま出します)");
+    if (!res->ok || root.object->id != o.id) return;
+    char buf[96];
+    std::snprintf(buf, sizeof(buf), "三角形 %zu・組み合わせ %.1f ms", res->triangles, res->build_ms);
+    ui::note(buf);
+}
+
+// モディファイア: 変形 (S6-5) と「くり抜き・合体」(M2-46)。上から順に掛かる
+void draw_modifier_section(Object& o) {
     static const char* const kAxes[] = {"X", "Y", "Z"};
     std::vector<Deformer>& list = o.deforms;
-    static_assert(kMaxDeformers == 8, "下の説明の数と合わせる");
-    const bool full = static_cast<int>(list.size()) >= kMaxDeformers;
-    ui::begin_disabled(full);
-    if (ui::button("変形を追加", full ? "変形は 8 つまでです" : "種類を選んで追加します。上から順に掛かります")) {
-        ui::open_menu("##add_deform");
-    }
-    ui::end_disabled();
-    if (ui::begin_menu("##add_deform")) {
-        for (const DeformType t : kTypes) {
-            if (ui::menu_item(deform_type_label(t), deform_type_help(t))) {
-                Deformer d = make_deformer(t);
-                d.id = next_deformer_id(list);
-                list.push_back(std::move(d));
-                track(true);
-            }
-        }
+    if (ui::button("モディファイアを追加", "種類を選んで追加します。上から順に掛かります")) ui::open_menu("##add_modifier");
+    if (ui::begin_menu("##add_modifier")) {
+        add_modifier_menu(o);
         ui::end_menu();
     }
     if (list.empty()) {
-        ui::note("まだありません。「変形を追加」で曲げ・ねじり・先細り・波打ち・ノイズを重ねます。");
+        ui::note(has_shape(o) ? "まだありません。曲げ・ねじり・先細り・波打ち・ノイズ・くり抜き・合体を、好きな順に重ねます。"
+                              : "まだありません。組み合わせた形全体に、曲げ・ねじり・先細り・波打ち・ノイズを重ねます。");
         return;
     }
     int remove = -1, move_up = -1;
     for (int i = 0; i < static_cast<int>(list.size()); ++i) {
         Deformer& d = list[static_cast<std::size_t>(i)];
         const Deformer def = make_deformer(d.type);
+        const Object* tool = d.type == DeformType::Boolean ? find_object(g.eval, d.object) : nullptr;
         ImGui::PushID(d.id.c_str());
-        char title[96];
-        std::snprintf(title, sizeof(title), "%d. %s%s###deform", i + 1, deform_type_label(d.type), d.enabled ? "" : " (オフ)");
-        if (!ui::section(title)) {
+        std::string title = std::to_string(i + 1) + ". " + deform_type_label(d.type);
+        if (tool) title += std::string(" (") + object_label(*tool) + ")";
+        title += std::string(d.enabled ? "" : " (オフ)") + "###deform";
+        if (!ui::section(title.c_str())) {
             ImGui::PopID();
             continue;
         }
-        check("使う", "オフにすると、この変形を掛けません", &d.enabled);
+        check("使う", d.type == DeformType::Boolean ? "オフにすると、組み合わせず、組み合わせる形も描きません" : "オフにすると、この変形を掛けません",
+              &d.enabled);
         ui::begin_disabled(i == 0);
         if (ui::small_button("上へ", "先に掛けます")) move_up = i;
         ui::end_disabled();
@@ -6031,7 +6163,15 @@ void draw_deform_section(Object& o) {
         if (ui::small_button("下へ", "後に掛けます")) move_up = i + 1;
         ui::end_disabled();
         ImGui::SameLine();
-        if (ui::small_button("削除", "この変形とそのキーを消します")) remove = i;
+        if (ui::small_button("削除", d.type == DeformType::Boolean ? "組み合わせをやめます。形は、中のふつうのオブジェクトとして残ります"
+                                                                   : "この変形とそのキーを消します")) {
+            remove = i;
+        }
+        if (d.type == DeformType::Boolean) {
+            draw_boolean_modifier(d, tool);
+            ImGui::PopID();
+            continue;
+        }
         if (d.type != DeformType::Noise) {
             combo_enum("軸", "変形の軸 (形の座標)。この向きに沿って曲げ・ねじり・先細り・波打ちが変わります", &d.axis, kAxes, 3);
         }
@@ -6075,6 +6215,7 @@ void draw_deform_section(Object& o) {
                      {0.5f, -1000.0f, 1000.0f, "%.0f", "%"}, def.axes, key + "axes");
             break;
         }
+        case DeformType::Boolean: break;  // 上で出した
         }
         if (d.type == DeformType::Noise) {  // 基点は無い
             ImGui::PopID();
@@ -6091,12 +6232,12 @@ void draw_deform_section(Object& o) {
         list.erase(list.begin() + remove);
     }
     if (move_up > 0 || remove >= 0) track(true);
+    draw_modifier_result(o);
 }
 
 //---------------------------------------------------------------------
 //	くり抜き・合体 (S6-6)
 //---------------------------------------------------------------------
-const char* const kBooleanOpLabels[kBooleanOpCount] = {"引く", "足す", "重なり"};
 const char* const kBooleanOpHelp =
     "上の形 (ここまでに組み合わせた形) との組み合わせ方。引く = くり抜く、足す = 合体、重なり = 重なった所だけ残す";
 
@@ -6121,16 +6262,33 @@ void draw_boolean_operand_rows(Object& o, std::size_t index, std::size_t count, 
     ui::begin_disabled(index + 1 >= count);
     if (ui::small_button("下へ", "1 つ下へ")) move_sibling_later(o.id, 1);
     ui::end_disabled();
-    if (res && index < res->closed.size() && res->ids[index] == o.id && !res->closed[index]) {
+    if (res && !res->is_closed(o.id)) {
         ui::warn(index == 0 ? "閉じた立体ではないので元にできません (組み合わせずにそのまま出します)"
                             : "閉じた立体ではないので組み合わせに使えません (そのまま出します)");
     }
 }
 
-// くり抜き・合体のグループの中の形の設定 (右の設定の「くり抜き・合体」)
+// くり抜き・合体の中の形か: グループの中 (S6-6)・親のモディファイアの「くり抜き・合体」で使う形 (M2-46。オフのものも)
+bool in_boolean(const Object& o) {
+    if (is_boolean_operand(g.eval, o)) return true;
+    const Object* host = o.parent.empty() ? nullptr : find_object(g.eval, o.parent);
+    return host && has_shape(*host) && has_shape(o) && boolean_step_of(*host, o.id) >= 0;
+}
+
+// くり抜き・合体の中の形の設定 (右の設定の「くり抜き・合体」)
 void draw_boolean_operand_section(Object& o) {
-    const Object* grp = find_object(g.eval, o.parent);
+    Object* grp = eval_object(o.parent);
     if (!grp) return;
+    if (const int step = has_shape(*grp) ? boolean_step_of(*grp, o.id) : -1; step >= 0) {
+        Deformer& d = grp->deforms[static_cast<std::size_t>(step)];
+        combo_enum("組み合わせ方", "元の形との組み合わせ方。引く = くり抜く、足す = 合体、重なり = 重なった所だけ残す", &d.op, kBooleanOpLabels,
+                   kBooleanOpCount);
+        check("使う", "オフにすると、組み合わせず、この形も描きません", &d.enabled);
+        ui::prop_row("元の形", "この形でくり抜く・足す相手。掛ける順番は、元の形の「モディファイア」で変えます");
+        if (ui::button(object_label(*grp), "元の形を選びます")) later([id = grp->id] { select_object(id); });
+        boolean_tool_notes(o, d);
+        return;
+    }
     const std::vector<const Object*> ops = boolean_operands(g.eval.objects, *grp);
     const auto it = std::find_if(ops.begin(), ops.end(), [&](const Object* x) { return x->id == o.id; });
     if (it == ops.end()) return;
@@ -6284,8 +6442,8 @@ void draw_object_inspector() {
     }
     // くり抜き・合体 (S6-6): グループのオン・オフと中の形の一覧 / 中の形の組み合わせ方
     if (is_group(*o) && ui::section("くり抜き・合体")) draw_boolean_group_section(*o);
-    if (is_boolean_group(*o) && ui::section("変形")) draw_deform_section(*o);  // 組み合わせた形全体に掛ける (M2-17)
-    if (is_boolean_operand(g.eval, *o) && ui::section("くり抜き・合体")) draw_boolean_operand_section(*o);
+    if (is_boolean_group(*o) && ui::section("モディファイア")) draw_modifier_section(*o);  // 組み合わせた形全体に掛ける (M2-17)
+    if (in_boolean(*o) && ui::section("くり抜き・合体")) draw_boolean_operand_section(*o);
     if (o->type == ObjectType::Shape) {
         if (ui::section("形")) draw_shape_section(*o);
         if (ui::section("質感")) draw_shape_material_section(*o);
@@ -6295,7 +6453,7 @@ void draw_object_inspector() {
     if (o->type == ObjectType::Revolve) draw_revolve_sections(*o);
     if (o->type == ObjectType::Sweep) draw_sweep_sections(*o);
     if (has_shape(*o)) {
-        if (ui::section("変形")) draw_deform_section(*o);
+        if (ui::section("モディファイア")) draw_modifier_section(*o);
         if (ui::section("影")) draw_object_shadow_section(o->shadow);
     }
     ui::end_disabled();
@@ -7920,13 +8078,13 @@ Body body_of(const Scene& scene, const Object& o) {
     if (is_group(o)) {
         std::deque<text3d::Bounds> keep;  // 調べ終わるまで外接直方体を持っておく
         const std::optional<text3d::Bounds> box = subtree_bounds(scene, o, [&](const Object& x) -> const text3d::Bounds* {
-            // 変形したくり抜き・合体 (M2-17) は、グループの座標で変形した外接直方体 (中の形ごとに囲むと回転の分だけ大きくなる)
-            const auto group_box = [](const Object* gr) -> std::optional<text3d::Bounds> {
-                if (!gr || !is_boolean_group(*gr) || gr->deforms.empty() || !g.worker) return std::nullopt;
-                return deformed_group_bounds(*gr, g.worker->boolean(gr->id).get());
+            // 変形したくり抜き・合体 (M2-17・M2-46) は、組み合わせる座標で変形した外接直方体 (中の形ごとに囲むと回転の分だけ大きくなる)
+            const auto stack_box = [](const Object* root) -> std::optional<text3d::Bounds> {
+                if (!root || root->deforms.empty() || !g.worker) return std::nullopt;
+                return deformed_stack_bounds(*root, g.worker->boolean(root->id).get());
             };
-            if (const auto b2 = group_box(&x)) return &keep.emplace_back(*b2);
-            if (is_boolean_operand(scene, x) && group_box(find_object(scene, x.parent))) return nullptr;
+            const Object* root = is_boolean_group(x) ? &x : stack_root(scene, x).object;
+            if (const auto b2 = stack_box(root)) return root == &x ? &keep.emplace_back(model_draw_bounds(x, *b2)) : nullptr;
             std::shared_ptr<const BuiltShape> sh = g.worker ? g.worker->shape(x.id) : nullptr;
             if (!sh || !sh->mesh || sh->mesh->empty()) return nullptr;
             const text3d::Bounds moved = draw_deform(scene, x, *sh->mesh).shape_box(sh->mesh->bounds);
@@ -8931,7 +9089,7 @@ void timeline_name_help(const TimelineGroup& gr, const char* how) {
     if (!ImGui::IsItemHovered()) return;
     std::string text;
     if (gr.object) text = std::string(kind_style(gr.kind).label) + "\n";
-    if (gr.badge) text += std::string("右の「") + gr.badge + "」は、くり抜き・合体での組み合わせ方 (一番上の形が元)\n";
+    if (gr.badge) text += badge_help(gr.badge) + "\n";
     text += how;
     ui::help(text.c_str());
 }

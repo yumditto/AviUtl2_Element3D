@@ -473,6 +473,10 @@ bool set_parent_keep_world(Scene& scene, std::string_view id_view, std::string_v
     o->transform.position = t.position;
     o->transform.rotation = t.rotation;
     o->transform.scale = t.scale;
+    // 前の親のくり抜き・合体の段から外す (M2-46)
+    if (Object* before = find_object_mut(scene, o->parent)) {
+        std::erase_if(before->deforms, [&](const Deformer& d) { return !d.deforms() && d.object == id; });
+    }
     o->parent = parent;
     return true;
 }

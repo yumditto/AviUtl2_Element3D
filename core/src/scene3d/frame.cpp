@@ -469,7 +469,7 @@ std::vector<FrameObject> frame_objects(const Scene& scene) {
     out.reserve(scene.objects.size());
     const SceneIds ids(scene);  // 親・質感を id の表で探す (オブジェクトごとに全部を調べない。S4-8)
     for (const Object& o : scene.objects) {
-        if (!has_shape(o) || !is_visible(scene, o, &ids)) continue;
+        if (!has_shape(o) || !is_visible(scene, o, &ids) || is_disabled_tool(scene, o, &ids)) continue;
         text3d::Mat4 world = world_matrix(scene, o, &ids);
         // glTF・OBJ の形は基準の大きさで作ってあるので、見た目の大きさを掛ける (形の座標 → オブジェクトの座標)
         if (const float s = model_draw_scale(o); s != 1.0f) {
