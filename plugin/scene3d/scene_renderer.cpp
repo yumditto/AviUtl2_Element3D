@@ -386,6 +386,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         const DrawDeform deform = draw_deform(scene, *fo.object, *shape->mesh, &scene_ids);
         // 変形 (S6-5): 範囲は変形する前の形の外接直方体で決め、頂点シェーダで掛ける。影の範囲は変形した外接直方体
         if (!deform.empty()) {
+            static_assert(kMaxDeformers == text3d::win::kMaxMeshDeforms, "core とシェーダの、重ねられる数を合わせる");
             item.deform_count = static_cast<int>(std::min<std::size_t>(deform.ops.size(), text3d::win::kMaxMeshDeforms));
             item.deform_eps = deform.eps;
             item.deform_in_group = deform.in_group;  // くり抜き・合体のグループの変形 (M2-17)

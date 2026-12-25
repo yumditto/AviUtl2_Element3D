@@ -145,7 +145,7 @@ struct GpuDeform {
     float phase;
 };
 static_assert(sizeof(GpuDeform) == 80);
-static_assert(kMaxMeshDeforms == 4, "scene.hlsl / shadow.hlsl の deforms[] の数と合わせる");
+static_assert(kMaxMeshDeforms == 8, "scene.hlsl / shadow.hlsl の deforms[] の数と合わせる");
 
 // グループの座標で掛ける変形 (M2-17) の行列 (scene.hlsl / shadow.hlsl の deform_to・deform_from)。行ごと、4 行目は (0, 0, 0, 1) なので持たない
 struct GpuDeformSpace {

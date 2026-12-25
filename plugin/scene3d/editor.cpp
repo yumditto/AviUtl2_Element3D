@@ -5989,9 +5989,10 @@ void draw_deform_section(Object& o) {
                                         DeformType::Noise};
     static const char* const kAxes[] = {"X", "Y", "Z"};
     std::vector<Deformer>& list = o.deforms;
+    static_assert(kMaxDeformers == 8, "下の説明の数と合わせる");
     const bool full = static_cast<int>(list.size()) >= kMaxDeformers;
     ui::begin_disabled(full);
-    if (ui::button("変形を追加", full ? "変形は 4 つまでです" : "種類を選んで追加します。上から順に掛かります")) {
+    if (ui::button("変形を追加", full ? "変形は 8 つまでです" : "種類を選んで追加します。上から順に掛かります")) {
         ui::open_menu("##add_deform");
     }
     ui::end_disabled();

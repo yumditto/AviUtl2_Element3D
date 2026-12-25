@@ -131,7 +131,7 @@ enum class StateGuard : int { Swap = 0, Manual = 1 };
 
 // 変形 1 つ (S6-5。core の scene3d::DeformOp と同じ値。plugin/render は scene3d に依存しないので写す)。
 // type: 0 曲げ, 1 ねじり, 2 先細り, 3 波打ち, 4 ノイズ。式は deform.hlsl の apply_deform (core の apply_deform を写したもの)
-inline constexpr int kMaxMeshDeforms = 4;
+inline constexpr int kMaxMeshDeforms = 8;
 struct MeshDeform {
     int type = 0;
     Vec3 axis, u, v, center;

@@ -97,7 +97,7 @@ cbuffer Scene : register(b0) {
     uint4 letter_flags;        // x: 文字のグラデーションも掛けるか (ビット 番号 - 1)
     uint4 letter_ids[32];      // 文字列での位置ごとの番号 (0 = 変えない)。4 ビットずつ、1 つの uint に 8 文字
     // 変形 (S6-5)。上から順に掛ける。deform_eps: 法線を求めるときにずらす距離
-    Deform deforms[4];
+    Deform deforms[8];
     uint deform_count;   float deform_eps;
     // 平面・三面投影の範囲 (core の ProjectionFrame。M1-4)
     float proj_inv_planar; float proj_inv_box;

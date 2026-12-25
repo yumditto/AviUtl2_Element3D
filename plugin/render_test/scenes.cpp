@@ -3923,6 +3923,70 @@ TestScene deform_strong() {
     return make("deform_strong", "強い変形: 厚い箱・文字・球を 170 度・奥へ 170 度・300 度・先細りとねじり", frame_of(s, 0.0, nullptr));
 }
 
+// 92. 変形を 5 つ以上重ねる (M2-45): 左 = 22.5 度のねじりを 8 つ重ねた柱、その右 = 180 度のねじり 1 つの柱 (同じ形に見える)、
+// 右 = 6 つ重ねた文字 (先細り → ねじり → 曲げ → 波打ち → ノイズ → 曲げ)、下 = 8 つ重ねた棒。影も同じ形で落ちる
+TestScene deform_stack() {
+    Scene s = make_default_stage(base_settings());
+    const auto deform = [](Object& o, DeformType type, DeformAxis axis, float amount, float base) -> Deformer& {
+        Deformer d = make_deformer(type);
+        d.id = next_deformer_id(o.deforms);
+        d.axis = axis;
+        d.amount = amount;
+        d.base = base;
+        o.deforms.push_back(std::move(d));
+        return o.deforms.back();
+    };
+    for (const bool many : {true, false}) {
+        Object& column = shape(s, BasicShapeKind::Box, {many ? -560.0f : -360.0f, -40.0f, 0.0f}, MaterialPreset::Gold);
+        column.shape.size = {90.0f, 420.0f, 90.0f};
+        column.transform.rotation = {15.0f, 20.0f, 0.0f};
+        for (int i = 0; i < (many ? 8 : 1); ++i) deform(column, DeformType::Twist, DeformAxis::Y, many ? 22.5f : 180.0f, 50.0f);
+    }
+    {
+        Object t;
+        t.id = make_unique_id(s, "o");
+        t.name = "文字";
+        t.type = ObjectType::Text;
+        t.text.string = "STACK";
+        t.text.font = "Arial";
+        t.text.size = 240.0f;
+        t.text.depth = 50.0f;
+        t.bevel.width = t.bevel.depth = 6.0f;
+        Border edge;
+        edge.width = 8.0f;
+        edge.material = add_material(s, "銀", MaterialPreset::Silver);
+        t.borders.push_back(edge);
+        t.materials = {add_material(s, "赤", MaterialPreset::RedMetal), {}, {}, {}};
+        t.transform.position = {250.0f, -120.0f, 0.0f};
+        deform(t, DeformType::Taper, DeformAxis::X, 40.0f, 0.0f);
+        deform(t, DeformType::Twist, DeformAxis::X, 40.0f, 50.0f);
+        deform(t, DeformType::Bend, DeformAxis::X, -60.0f, 50.0f);
+        Deformer& wave = deform(t, DeformType::Wave, DeformAxis::X, 14.0f, 0.0f);
+        wave.wavelength = 260.0f;
+        Deformer& noise = deform(t, DeformType::Noise, DeformAxis::X, 10.0f, 50.0f);
+        noise.wavelength = 120.0f;
+        deform(t, DeformType::Bend, DeformAxis::X, 50.0f, 50.0f).direction = 90.0f;
+        s.objects.push_back(std::move(t));
+    }
+    {
+        // 曲げ (60 度) を 6 つ → ねじり → 先細り: 上限の 8 つ
+        Object& rod = shape(s, BasicShapeKind::Box, {200.0f, 210.0f, 0.0f}, MaterialPreset::Chrome);
+        rod.shape.size = {700.0f, 40.0f, 40.0f};
+        rod.transform.rotation = {30.0f, 0.0f, 0.0f};
+        for (int i = 0; i < 6; ++i) deform(rod, DeformType::Bend, DeformAxis::X, i % 2 == 0 ? 60.0f : -30.0f, 50.0f).direction = i % 2 == 0 ? 90.0f : 0.0f;
+        deform(rod, DeformType::Twist, DeformAxis::X, 360.0f, 50.0f);
+        deform(rod, DeformType::Taper, DeformAxis::X, 80.0f, 50.0f);
+    }
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 330.0f, 100.0f}, MaterialPreset::WhitePlastic);
+    floor.shape.size = {2400.0f, 1600.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    floor.shadow.only = true;
+    light(s, LightType::Directional, {-300.0f, -800.0f, -400.0f}, {0.0f, 150.0f, 100.0f});
+    light(s, LightType::Ambient, {0.0f, -400.0f, 0.0f}, {}).light.intensity = 0.3f;
+    remove_unused_materials(s);
+    return make("deform_stack", "変形を 8 つまで重ねる: 8 つのねじり = 1 つのねじり・6 つ重ねた文字・8 つ重ねた棒・影", frame_of(s, 0.0, nullptr));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -4013,6 +4077,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(material_thumb_gem());
     v.push_back(letters_fade_behind());
     v.push_back(deform_strong());
+    v.push_back(deform_stack());
     return v;
 }
 
