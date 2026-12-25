@@ -507,11 +507,7 @@ std::shared_ptr<const BuiltShape> ShapeBuilder::get_base(const Object& object, S
         // 基本図形: 1ms 未満で作れるので、粗い形は作らず共有の作り置きも使わない
         Slot& slot = entries_[object.id].slots[0];
         const BasicShape& b = object.shape;
-        if (slot.shape && slot.basic.kind == b.kind && slot.basic.size.x == b.size.x && slot.basic.size.y == b.size.y &&
-            slot.basic.size.z == b.size.z && slot.basic.segments == b.segments && slot.basic.rings == b.rings &&
-            slot.basic.roundness == b.roundness && slot.basic.round_segments == b.round_segments) {
-            return slot.shape;
-        }
+        if (slot.shape && same_basic_shape(slot.basic, b)) return slot.shape;
         std::string key = basic_shape_key(object.shape);
         slot.basic = object.shape;
         if (slot.shape && slot.key == key) return slot.shape;

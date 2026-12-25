@@ -778,6 +778,30 @@ int tool_icon(const char* id, ToolIcon icon, const char* help_text, bool enabled
             dl->AddEllipse(c, ImVec2(r, r * 0.6f), col, 0.0f, 0, line);
             dl->AddEllipse(c, ImVec2(r * 0.4f, r * 0.2f), col, 0.0f, 0, line);
             break;
+        case ToolIcon::Gem: {
+            // 横から見たブリリアントカット: 上の台形と、下の先へ集まる線
+            const float girdle = c.y - r * 0.3f, top = c.y - r * 0.8f, w = r * 0.55f;
+            const ImVec2 tip(c.x, c.y + r * 0.9f), left(c.x - r, girdle), right(c.x + r, girdle);
+            const ImVec2 outline[5] = {ImVec2(c.x - w, top), ImVec2(c.x + w, top), right, tip, left};
+            dl->AddPolyline(outline, 5, col, ImDrawFlags_Closed, line);
+            dl->AddLine(left, right, col, line);
+            dl->AddLine(ImVec2(c.x - r * 0.35f, girdle), tip, col, line);
+            dl->AddLine(ImVec2(c.x + r * 0.35f, girdle), tip, col, line);
+            break;
+        }
+        case ToolIcon::Quartz: {
+            // 先のとがった六角柱 (手前の 1 面と左右の面)
+            const float w = r * 0.6f, in = r * 0.25f, shoulder = c.y - r * 0.35f, bottom = c.y + r;
+            const ImVec2 tip(c.x, c.y - r);
+            const ImVec2 outline[5] = {tip, ImVec2(c.x + w, shoulder), ImVec2(c.x + w, bottom), ImVec2(c.x - w, bottom),
+                                       ImVec2(c.x - w, shoulder)};
+            dl->AddPolyline(outline, 5, col, ImDrawFlags_Closed, line);
+            for (const float side : {-in, in}) {
+                dl->AddLine(tip, ImVec2(c.x + side, shoulder), col, line);
+                dl->AddLine(ImVec2(c.x + side, shoulder), ImVec2(c.x + side, bottom), col, line);
+            }
+            break;
+        }
         case ToolIcon::Light:
             light_glyph(dl, c, r, col, line, false);
             break;

@@ -151,7 +151,7 @@ float icon_width();
 // Extrude* = 押し出しの 2D の形 (S6-1。scene3d::ProfileKind と同じ並び)、Revolve = 回転体 (S6-3)、Sweep = スイープ (S6-4)
 enum class ToolIcon { Box, Sphere, Cylinder, Cone, Plane, Torus, Text, Light, Model,
                       ExtrudeRectangle, ExtrudeEllipse, ExtrudePolygon, ExtrudeStar, ExtrudeHeart, ExtrudePath, Revolve, Sweep,
-                      Camera };
+                      Camera, Gem, Quartz };
 // ライトの印 (太陽の形: 丸と光の線)。一覧の上のアイコンと視点のライトの印で共通。r: 半径 (px)
 void light_glyph(ImDrawList* dl, ImVec2 center, float r, ImU32 col, float line, bool filled);
 // カメラの印 (箱と右のレンズ)。一覧の上のアイコンと視点のカメラの印で共通 (M2-1)。r: 半分の幅 (px)。

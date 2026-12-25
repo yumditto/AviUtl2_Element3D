@@ -176,6 +176,31 @@ TEST_CASE("UV: 基本図形は面ごと・一周で 0〜1、外から見て左�
     }
 }
 
+TEST_CASE("UV: 宝石・水晶の面は、外から見て左右が裏返らず、つぶれない") {
+    std::vector<BasicShape> shapes;
+    for (int k = 0; k < kGemCutCount; ++k) {
+        BasicShape s;
+        s.kind = BasicShapeKind::Gem;
+        s.gem = gem_defaults(static_cast<GemCut>(k)).shape;
+        s.size = gem_defaults(static_cast<GemCut>(k)).size;
+        shapes.push_back(s);
+    }
+    for (const int count : {1, 6}) {
+        BasicShape s;
+        s.kind = BasicShapeKind::Quartz;
+        s.size = default_shape_size(s.kind);
+        s.quartz.count = count;
+        shapes.push_back(s);
+    }
+    for (std::size_t i = 0; i < shapes.size(); ++i) {
+        CAPTURE(i);
+        const Count c = count_facing(build_basic_shape_mesh(shapes[i]).glyphs[0].walls);
+        CHECK(c.good > 0);
+        CHECK(c.mirrored == 0);
+        CHECK(c.flat == 0);
+    }
+}
+
 TEST_CASE("UV: 箱の前の面は左上が (0, 0)・右下が (1, 1)、板は表と裏で同じ uv") {
     const TriangleList box = build_basic_shape_mesh(shape(BasicShapeKind::Box)).glyphs[0].walls;
     for (const MeshVertex& v : box) {

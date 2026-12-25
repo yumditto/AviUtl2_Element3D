@@ -71,6 +71,13 @@ PropertyRef object_property(Object& o, std::string_view name) {
         // 図形の大きさ・丸みは形を作り直す (図形は 1ms 未満で作れるので「重い」にはしない)
         if (name == "shape.size") return vec3_ref(o.shape.size);
         if (name == "shape.roundness") return scalar_ref(o.shape.roundness);
+        // 宝石・水晶 (M2-43)。水晶の群晶は結晶どうしを合わせるので少し掛かるが、数 ms なので同じ扱い
+        if (name == "shape.gem.table") return scalar_ref(o.shape.gem.table);
+        if (name == "shape.gem.crown") return scalar_ref(o.shape.gem.crown);
+        if (name == "shape.gem.girdle") return scalar_ref(o.shape.gem.girdle);
+        if (name == "shape.quartz.tip") return scalar_ref(o.shape.quartz.tip);
+        if (name == "shape.quartz.irregular") return scalar_ref(o.shape.quartz.irregular);
+        if (name == "shape.quartz.spread") return scalar_ref(o.shape.quartz.spread);
         return {};
     }
     if (o.type == ObjectType::Model) {
@@ -420,7 +427,11 @@ std::vector<std::string> list_properties(const Scene& scene) {
                 out.push_back(o.id + "." + p + "offset");
             }
         }
-        if (o.type == ObjectType::Shape) add(o.id, {"shape.size", "shape.roundness"});
+        if (o.type == ObjectType::Shape) {
+            add(o.id, {"shape.size", "shape.roundness"});
+            if (o.shape.kind == BasicShapeKind::Gem) add(o.id, {"shape.gem.table", "shape.gem.crown", "shape.gem.girdle"});
+            if (o.shape.kind == BasicShapeKind::Quartz) add(o.id, {"shape.quartz.tip", "shape.quartz.irregular", "shape.quartz.spread"});
+        }
         if (o.type == ObjectType::Model) add(o.id, {"model.depth", "bevel.width", "bevel.depth"});
         if (o.type == ObjectType::Revolve) add(o.id, {"revolve.angle"});
         if (o.type == ObjectType::Sweep) {

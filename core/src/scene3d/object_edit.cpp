@@ -71,6 +71,8 @@ const char* shape_kind_label(BasicShapeKind kind) {
         case BasicShapeKind::Cone: return "円錐";
         case BasicShapeKind::Plane: return "平面";
         case BasicShapeKind::Torus: return "円環";
+        case BasicShapeKind::Gem: return "宝石";
+        case BasicShapeKind::Quartz: return "水晶";
     }
     return "図形";
 }
@@ -81,9 +83,7 @@ std::string add_shape(Scene& scene, BasicShapeKind kind) {
     o.type = ObjectType::Shape;
     o.name = shape_kind_label(kind);
     o.shape.kind = kind;
-    if (kind == BasicShapeKind::Plane) o.shape.size = {300.0f, 300.0f, 0.0f};
-    if (kind == BasicShapeKind::Torus) o.shape.size = {240.0f, 240.0f, 60.0f};
-    if (kind == BasicShapeKind::Cylinder || kind == BasicShapeKind::Cone) o.shape.size = {160.0f, 240.0f, 160.0f};
+    o.shape.size = default_shape_size(kind);
     scene.objects.push_back(std::move(o));
     return scene.objects.back().id;
 }

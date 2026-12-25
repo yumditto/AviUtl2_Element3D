@@ -3704,6 +3704,73 @@ TestScene reflect_dof() {
     return t;
 }
 
+// 図形の宝石・水晶 (M2-43) に、光が通る質感を付けて置く
+Object& cut_stone(Scene& s, BasicShapeKind kind, Vec3 position, Vec3 rotation, Material m) {
+    add_shape(s, kind);
+    Object& o = s.objects.back();
+    o.transform.position = position;
+    o.transform.rotation = rotation;
+    o.materials.front = add_material(s, std::move(m));
+    return o;
+}
+
+// 83. 宝石のカット (M2-43): 図形の「宝石」10 種を 2 段に並べ、クリスタルの標準で描く。輪郭と面の並びがカットごとに違い、
+// どの面も平らで、奥の面 (パビリオン) が中に折り重なって見える
+TestScene gem_cuts() {
+    Scene s = make_default_stage(base_settings());
+    crystal_stage(s, 330.0f);
+    const Vec3 colors[kGemCutCount] = {{1.0f, 1.0f, 1.0f},   {0.75f, 0.9f, 1.0f},  {0.15f, 0.8f, 0.4f}, {1.0f, 0.75f, 0.2f}, {0.7f, 0.4f, 1.0f},
+                                       {0.2f, 0.45f, 1.0f}, {0.95f, 0.08f, 0.2f}, {0.2f, 0.85f, 0.9f}, {0.8f, 0.1f, 0.15f}, {1.0f, 0.6f, 0.75f}};
+    for (int i = 0; i < kGemCutCount; ++i) {
+        const Vec3 at{-560.0f + 280.0f * static_cast<float>(i % 5), i < 5 ? -170.0f : 130.0f, 0.0f};
+        Material m = crystal(colors[i], i == 0 ? 0.0f : 60.0f, 0.02f);
+        m.ior = 1.77f;
+        Object& o = cut_stone(s, BasicShapeKind::Gem, at, {-24.0f, 14.0f, 0.0f}, std::move(m));
+        const GemDefaults d = gem_defaults(static_cast<GemCut>(i));
+        o.shape.gem = d.shape;
+        o.shape.size = d.size * 1.2f;
+    }
+    remove_unused_materials(s);
+    set_camera(s, {0.0f, -60.0f, -1350.0f}, {0.0f, 0.0f, 0.0f});
+    TestScene t = make("gem_cuts", "宝石のカット 10 種 (クリスタルの標準): 上の段 ラウンド・プリンセス・エメラルド・クッション・マーキス、下の段 ペア・ハート・トリリアント・ローズ・ブリオレット。面が平らで奥の面が折り重なる",
+                       frame_of(s, 0.0, nullptr));
+    t.quality.ssaa = 2;
+    t.quality.crystal = CrystalQuality::Standard;
+    return t;
+}
+
+// 84. 水晶 (M2-43): 1 本・群晶 (12 本)・両端のとがった群晶・正八面体・金属の群晶。重なった結晶は 1 つの立体に合わせてあるので、
+// 中に余計な面が見えない
+TestScene quartz_clusters() {
+    Scene s = make_default_stage(base_settings());
+    crystal_stage(s, 180.0f);
+    Object& one = cut_stone(s, BasicShapeKind::Quartz, {-600.0f, 20.0f, 0.0f}, {0.0f, 18.0f, 0.0f}, crystal({0.95f, 0.97f, 1.0f}, 60.0f, 0.02f));
+    one.shape.size = {130.0f, 320.0f, 112.0f};
+    Object& cluster = cut_stone(s, BasicShapeKind::Quartz, {-220.0f, 20.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, crystal({0.6f, 0.35f, 0.95f}, 60.0f, 0.02f));
+    cluster.shape.size = {120.0f, 320.0f, 104.0f};
+    cluster.shape.quartz.count = 12;
+    Object& star = cut_stone(s, BasicShapeKind::Quartz, {130.0f, -20.0f, 0.0f}, {0.0f, 0.0f, 20.0f}, crystal({0.35f, 0.75f, 1.0f}, 60.0f, 0.02f));
+    star.shape.size = {60.0f, 340.0f, 52.0f};
+    star.shape.quartz.count = 9;
+    star.shape.quartz.double_ended = true;
+    star.shape.quartz.spread = 85.0f;
+    Object& octa = cut_stone(s, BasicShapeKind::Quartz, {430.0f, 30.0f, -40.0f}, {-10.0f, 25.0f, 0.0f}, crystal({0.3f, 0.9f, 0.5f}, 60.0f, 0.02f));
+    octa.shape.size = {170.0f, 240.0f, 170.0f};
+    octa.shape.quartz = {4, 50.0f, true, 0.0f, 1, 45.0f, 1};
+    Object& metal = cut_stone(s, BasicShapeKind::Quartz, {700.0f, 60.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, {});
+    set_slot_material(s, metal, kSlotFront, MaterialPreset::Gold, {1.0f, 1.0f, 1.0f});
+    metal.shape.size = {80.0f, 240.0f, 70.0f};
+    metal.shape.quartz.count = 7;
+    metal.shape.quartz.seed = 3;
+    remove_unused_materials(s);
+    set_camera(s, {0.0f, -260.0f, -1300.0f}, {0.0f, 20.0f, 0.0f});
+    TestScene t = make("quartz_clusters", "水晶 (クリスタルの標準): 1 本・紫の群晶・両端のとがった水色の群晶・緑の正八面体・金の群晶。重なった所の中に余計な面が無い",
+                       frame_of(s, 0.0, nullptr));
+    t.quality.ssaa = 2;
+    t.quality.crystal = CrystalQuality::Standard;
+    return t;
+}
+
 // 90. フェード中の文字の後ろ (M2-41): 一覧で文字より後にある物も、透けた文字の後ろに見える。
 //     左 = 不透明な棒、中 = 半透明の板 (文字の奥と手前)、右 = 2 つの文字が前後に重なる (前の文字が一覧で先)。
 //     床の影だけの面も文字より後
@@ -3906,6 +3973,8 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(reflect_metals());
     v.push_back(reflect_mix());
     v.push_back(reflect_dof());
+    v.push_back(gem_cuts());
+    v.push_back(quartz_clusters());
     v.push_back(letters_fade_behind());
     v.push_back(deform_strong());
     return v;

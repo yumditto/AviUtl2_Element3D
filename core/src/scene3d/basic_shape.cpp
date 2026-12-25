@@ -307,9 +307,22 @@ void build_torus(const BasicShape& s, TriangleList& out) {
 
 }  // namespace
 
-bool shape_uses_segments(BasicShapeKind kind) {
-    return kind == BasicShapeKind::Sphere || kind == BasicShapeKind::Cylinder || kind == BasicShapeKind::Cone ||
-           kind == BasicShapeKind::Torus;
+text3d::Vec3 default_shape_size(BasicShapeKind kind, GemCut cut) {
+    switch (kind) {
+        case BasicShapeKind::Plane: return {300.0f, 300.0f, 0.0f};
+        case BasicShapeKind::Torus: return {240.0f, 240.0f, 60.0f};
+        case BasicShapeKind::Cylinder:
+        case BasicShapeKind::Cone: return {160.0f, 240.0f, 160.0f};
+        case BasicShapeKind::Gem: return gem_defaults(cut).size;
+        case BasicShapeKind::Quartz: return {120.0f, 260.0f, 104.0f};  // 正六角形 (幅 : 奥行き = 2 : √3)
+        default: return {200.0f, 200.0f, 200.0f};
+    }
+}
+
+bool shape_uses_segments(const BasicShape& shape) {
+    if (shape.kind == BasicShapeKind::Gem) return gem_uses_segments(shape.gem.cut);
+    return shape.kind == BasicShapeKind::Sphere || shape.kind == BasicShapeKind::Cylinder || shape.kind == BasicShapeKind::Cone ||
+           shape.kind == BasicShapeKind::Torus;
 }
 
 bool shape_uses_rings(BasicShapeKind kind) { return kind == BasicShapeKind::Sphere || kind == BasicShapeKind::Torus; }
@@ -327,6 +340,8 @@ text3d::TextMesh build_basic_shape_mesh(const BasicShape& shape) {
         case BasicShapeKind::Cone: build_cone(shape, tris); break;
         case BasicShapeKind::Plane: build_plane(shape, tris); break;
         case BasicShapeKind::Torus: build_torus(shape, tris); break;
+        case BasicShapeKind::Gem: tris = build_gem(shape.gem, shape.size, shape.segments); break;
+        case BasicShapeKind::Quartz: tris = build_quartz(shape.quartz, shape.size); break;
     }
     text3d::TextMesh mesh;
     if (tris.empty()) return mesh;
@@ -346,12 +361,29 @@ text3d::TextMesh build_basic_shape_mesh(const BasicShape& shape) {
     return mesh;
 }
 
+bool same_basic_shape(const BasicShape& a, const BasicShape& b) {
+    return a.kind == b.kind && a.size.x == b.size.x && a.size.y == b.size.y && a.size.z == b.size.z && a.segments == b.segments &&
+           a.rings == b.rings && a.roundness == b.roundness && a.round_segments == b.round_segments && a.gem == b.gem &&
+           a.quartz == b.quartz;
+}
+
 std::string basic_shape_key(const BasicShape& s) {
-    char buf[192];
+    char buf[256];
     std::snprintf(buf, sizeof(buf), "shape|%d|%g|%g|%g|%d|%d|%g|%d", static_cast<int>(s.kind), static_cast<double>(s.size.x),
                   static_cast<double>(s.size.y), static_cast<double>(s.size.z), s.segments, s.rings,
                   static_cast<double>(s.roundness), s.round_segments);
-    return buf;
+    std::string key = buf;
+    if (s.kind == BasicShapeKind::Gem) {
+        std::snprintf(buf, sizeof(buf), "|gem|%d|%g|%g|%g", static_cast<int>(s.gem.cut), static_cast<double>(s.gem.table),
+                      static_cast<double>(s.gem.crown), static_cast<double>(s.gem.girdle));
+        key += buf;
+    } else if (s.kind == BasicShapeKind::Quartz) {
+        const QuartzShape& q = s.quartz;
+        std::snprintf(buf, sizeof(buf), "|quartz|%d|%g|%d|%g|%d|%g|%d", q.sides, static_cast<double>(q.tip), q.double_ended ? 1 : 0,
+                      static_cast<double>(q.irregular), q.count, static_cast<double>(q.spread), q.seed);
+        key += buf;
+    }
+    return key;
 }
 
 }  // namespace scene3d

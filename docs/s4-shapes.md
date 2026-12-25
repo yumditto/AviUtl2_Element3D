@@ -14,6 +14,10 @@
 | 円錐 | x・z = 底の直径、y = 高さ | 先が上 (-y) | 底の縁 |
 | 平面 | x × y | カメラ (-z) を向く。裏からも見える | - |
 | 円環 | x・y = 外の直径、z = 輪の太さ | xy の面 (正面から穴が見える) | - |
+| 宝石 (M2-43) | 幅・高さ・奥行き (外接の箱) | 上の面がカメラ (-z) を向く | - |
+| 水晶 (M2-43) | x・z = 太さ、y = 高さ (群晶では真ん中の 1 本) | 先が上 (-y) | - |
+
+宝石のカットと水晶の群晶は [m2-gems.md](m2-gems.md)。
 
 - 分割: まわり (`segments`、既定 48)、縦・輪の太さのまわり (`rings`、既定 24)、丸みの分割 (`round_segments`、既定 6)。
 - 角の丸みが大きすぎるときは収まる大きさに縮める (立方体は一番短い辺の半分まで)。
@@ -27,7 +31,7 @@
 ![基本図形](images/s4-2-shapes.png)
 
 ## シーンデータ
-`objects[]` の `type` に `shape` を足した。`shape` {`kind` (`box` `sphere` `cylinder` `cone` `plane` `torus`) `size` `segments` `rings` `roundness` `round_segments`}、
+`objects[]` の `type` に `shape` を足した。`shape` {`kind` (`box` `sphere` `cylinder` `cone` `plane` `torus` `gem` `quartz`) `size` `segments` `rings` `roundness` `round_segments`}、
 `materials` {`front`}。項目を足しただけなので版 (format) は 2 のまま。
 
 ## エディタ: 一覧 (左)
