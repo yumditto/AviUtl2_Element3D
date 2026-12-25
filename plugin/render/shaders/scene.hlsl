@@ -56,6 +56,8 @@ struct Light {
 
 // 変形 (S6-5。struct Deform と apply_deform)
 #include "deform.hlsl"
+// 写し (散布 M2-49)
+#include "copies.hlsl"
 
 cbuffer Scene : register(b0) {
     row_major float4x4 world_view_proj;
@@ -69,7 +71,7 @@ cbuffer Scene : register(b0) {
     // シャイン (core/include/text3d/shine.hpp)。shine_strength 0 ならなし
     float2 shine_dir;     float shine_center;   float shine_width;
     float3 shine_color;   float shine_softness;
-    float shine_strength; uint shine_mask;      uint item_flags;  float shine_pad;  // item_flags: bit 0 影を受ける、bit 1 影だけ、bit 2 レンズの位置をずらして描いている、bit 8〜 最初の奥行きの区切り
+    float shine_strength; uint shine_mask;      uint item_flags;  uint copy_count;  // copy_count: 写しの数 (copies.hlsl。0 なら写しでなく 1 つ)。item_flags: bit 0 影を受ける、bit 1 影だけ、bit 2 レンズの位置をずらして描いている、bit 8〜15 最初の奥行きの区切り、bit 16〜23 区切りの数
     Pattern patterns[4];  // core の kMaxSurfacePatterns
     // 多色グラデーション (core/include/text3d/gradient.hpp)。grad_count 0 ならなし
     float4 grad_stops[8];   // rgb = 色 (リニア), a = 位置 (0〜1)。位置の小さい順
@@ -227,6 +229,7 @@ struct VSOut {
     float3 rest : RESTPOS;
     nointerpolation float4 gbox : GLYPHBOX;
     nointerpolation uint letter : LETTER;
+    nointerpolation uint copy : COPY;  // 写しの番号
     float2 uv   : TEXCOORD;
 #ifdef LENS
     float2 clip : SV_ClipDistance;
@@ -268,12 +271,15 @@ float3 from_deform_space(float3 p) {
     return deform_in_group != 0u ? float3(dot(deform_from[0], q), dot(deform_from[1], q), dot(deform_from[2], q)) : p;
 }
 
-#ifdef LENS
 VSOut vsmain(VSIn i, uint instance : SV_InstanceID) {
-#else
-VSOut vsmain(VSIn i) {
-#endif
     VSOut o;
+    // 描く番号 = 写しの番号 × 奥行きの区切りの数 + 区切り (混ぜて重ねる写しを、区切りごとでなく写しごとに奥から重ねる)
+#ifdef LENS
+    uint slabs = max((item_flags >> 16) & 255u, 1u);
+    uint copy = instance / slabs;
+#else
+    uint copy = instance;
+#endif
     float3 pos = i.pos, nrm = i.nrm;
     if (deform_count > 0u) {
         float3 p = to_deform_space(i.pos), n = i.nrm;
@@ -283,22 +289,34 @@ VSOut vsmain(VSIn i) {
         if (deform_in_group != 0u) nrm = normalize(deform_to[0].xyz * nrm.x + deform_to[1].xyz * nrm.y + deform_to[2].xyz * nrm.z);
         pos = from_deform_space(pos);
     }
+    float3 object_nrm = nrm;
+    [branch] if (copy_count > 0u) {
+        pos = copy_point(copy, pos);
+        nrm = normalize(copy_normal(copy, nrm));
+    }
     o.pos  = mul(world_view_proj, float4(pos, 1.0));
 #ifdef LENS
-    float4 slab = lens_slabs[min((item_flags >> 8) + instance, 11u)];
+    float4 slab = lens_slabs[min(((item_flags >> 8) & 255u) + instance % slabs, 11u)];
     o.clip = float2(o.pos.w - slab.x, slab.y - o.pos.w);
     o.pos.xy += (slab.z * o.pos.w + slab.w) * lens_at + lens_jitter * o.pos.w;
 #endif
     o.wpos = mul(world, float4(pos, 1.0)).xyz;
     o.opos = i.pos;  // シャイン・模様は変形する前の位置で (形に貼り付く)
-    o.onrm = nrm;
+    o.onrm = object_nrm;
     o.nrm  = mul((float3x3)world, nrm);
     o.face = i.face;
     o.rest = i.rest;
     o.gbox = i.gbox;
     o.letter = i.letter;
+    o.copy = copy;
     o.uv = i.uv;
     return o;
+}
+
+// 形の座標の法線を、写しと world で回す
+float3 to_world_normal(float3 n, uint copy) {
+    [branch] if (copy_count > 0u) n = copy_normal(copy, n);
+    return normalize(mul((float3x3)world, n));
 }
 
 static const float PI = 3.14159265;
@@ -1387,7 +1405,7 @@ float4 psmain(VSOut i) : SV_Target {
     if (view_mode == 0 && (patterned || grooved)) {
         // 傷や模様・側面の溝: 動かす前の位置で法線・色・粗さを変え、法線を world で回す
         apply_patterns(slot, i.rest, on, m);
-        N = normalize(mul((float3x3)world, on));
+        N = to_world_normal(on, i.copy);
     }
     apply_text_glow(paint, m);  // 文字本体の発光
     // 虹色の映り込み: 膜の強さと厚さ (色は下で見る角度から決める)。質感の値を、文字の効果があれば置き換える
@@ -1482,7 +1500,7 @@ float4 psmain(VSOut i) : SV_Target {
         layer_cover = lerp(flake.w, glitter_coverage(st.params.x), far);
     }
     if (coat) {
-        layer_n = normalize(mul((float3x3)world, smooth_on));
+        layer_n = to_world_normal(smooth_on, i.copy);
 #ifdef TEXTURES
         if (cut) layer_n = visible_normal(carved_side(layer_n, V, dpx, dpy), face_n, V);
 #endif
@@ -1781,8 +1799,8 @@ float4 psmain(VSOut i) : SV_Target {
 #ifdef RAYS
     // 半透明は混ぜずに、不透明度のくじに当たった回だけ描く (何十回も平均すると同じ割合になる)。
     // 文字の不透明度は文字ごとに同じくじ (文字全体を 1 枚の板のように薄くする)、質感の不透明度は表の面と裏の面で別のくじ
-    clip(alpha - ray_lottery(1000u + env_pad.x * 64u + i.letter * 4096u) - 1e-6);
-    clip(m.opacity - ray_lottery(2000u + env_pad.x * 64u + (dot(i.nrm, V) < 0.0 ? 32u : 0u) + (slot & 31u)) - 1e-6);
+    clip(alpha - ray_lottery(1000u + env_pad.x * 64u + i.letter * 4096u + i.copy * 0x9e3779b1u) - 1e-6);
+    clip(m.opacity - ray_lottery(2000u + env_pad.x * 64u + i.copy * 0x9e3779b1u + (dot(i.nrm, V) < 0.0 ? 32u : 0u) + (slot & 31u)) - 1e-6);
     ray_lobes.reflected *= ray_keep;
     ray_lobes.diffused *= ray_keep;
     ray_lobes.through *= ray_keep.g;

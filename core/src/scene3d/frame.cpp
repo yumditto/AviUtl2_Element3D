@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <unordered_map>
 
 namespace scene3d {
 
@@ -260,15 +261,20 @@ ScreenVertex to_screen(const text3d::Mat4& m, text3d::Vec3 p, float width, float
 // 形の外接直方体が点を覆うか (視点の後ろにかかるときは覆うとみなす)
 bool bounds_may_hit(const text3d::Mat4& m, const text3d::Bounds& b, float width, float height, float x, float y) {
     float lo_x = 1e30f, lo_y = 1e30f, hi_x = -1e30f, hi_y = -1e30f;
+    int behind = 0;
     for (int i = 0; i < 8; ++i) {
         const text3d::Vec3 p{(i & 1) ? b.max.x : b.min.x, (i & 2) ? b.max.y : b.min.y, (i & 4) ? b.max.z : b.min.z};
         const ScreenVertex s = to_screen(m, p, width, height);
-        if (s.w <= 0.0f) return true;
+        if (s.w <= 0.0f) {
+            ++behind;
+            continue;
+        }
         lo_x = std::min(lo_x, s.x);
         lo_y = std::min(lo_y, s.y);
         hi_x = std::max(hi_x, s.x);
         hi_y = std::max(hi_y, s.y);
     }
+    if (behind > 0) return behind < 8;  // 視点をまたぐものは調べる。全部後ろなら写らない
     return x >= lo_x && x <= hi_x && y >= lo_y && y <= hi_y;
 }
 
@@ -312,6 +318,41 @@ void hit_triangles(const text3d::Mat4& m, const text3d::TriangleList& tris, cons
         }
     }
 }
+
+// 形を描く行列ごとに fn(行列) を呼ぶ (散布があれば写しごとに。点の近くに無いものは飛ばす)
+template <class Fn>
+void each_place(const text3d::Mat4& m, const DrawDeform& deform, const CopyList* copies, const text3d::Bounds& bounds, float width,
+                float height, float x, float y, Fn&& fn) {
+    if (!copies) {
+        if (bounds_may_hit(deform.box_matrix(m), deform.box(bounds), width, height, x, y)) fn(m);
+        return;
+    }
+    const text3d::Bounds box = deform.shape_box(bounds);
+    if (copies->items.empty() || !bounds_may_hit(m, copies_bounds(*copies, box), width, height, x, y)) return;
+    for (const CopyMatrix& c : copies->items) {
+        const text3d::Mat4 at = m * to_mat4(c);
+        if (bounds_may_hit(at, box, width, height, x, y)) fn(at);
+    }
+}
+
+// 形の面の頂点を変形したもの (変形が無ければ元のまま)。写しが多くても、変形は 1 回だけ
+class MovedLists {
+public:
+    explicit MovedLists(const DrawDeform& deform) : deform_(deform) {}
+    const text3d::TriangleList& operator()(const text3d::TriangleList& list) {
+        if (deform_.empty()) return list;
+        const auto [it, added] = lists_.try_emplace(&list);
+        if (added) {
+            it->second = list;
+            deform_.move(it->second);
+        }
+        return it->second;
+    }
+
+private:
+    const DrawDeform& deform_;
+    std::unordered_map<const text3d::TriangleList*, text3d::TriangleList> lists_;
+};
 
 }  // namespace
 
@@ -374,10 +415,9 @@ std::optional<SurfaceHit> pick_surface(const Scene& scene, const FrameCamera& ca
     for (const FrameObject& fo : frame_objects(scene)) {
         const text3d::TextMesh* mesh = mesh_of ? mesh_of(*fo.object) : nullptr;
         if (!mesh || mesh->empty()) continue;
-        const text3d::Mat4 m = camera.view_proj * fo.world;
-        // 変形 (S6-5): 描くときと同じく頂点を動かして当てる
+        // 変形 (S6-5) と散布 (M2-49): 描くときと同じく頂点を動かし、写しごとに当てる
         const DrawDeform deform = draw_deform(scene, *fo.object, *mesh, &ids);
-        if (!bounds_may_hit(deform.box_matrix(m), deform.box(mesh->bounds), width, height, x, y)) continue;
+        const std::shared_ptr<const CopyList> copies = draw_copies(scene, *fo.object, *mesh, &ids);
         float best = nearest;
         text3d::FaceId face;
         std::uint32_t material = text3d::kNoGlyphMaterial;
@@ -386,24 +426,20 @@ std::optional<SurfaceHit> pick_surface(const Scene& scene, const FrameCamera& ca
         const auto keep = [&](const text3d::TriangleList& list) {
             for (std::size_t i = 0; i < 3; ++i) triangle[i] = list[corners[i]].pos;
         };
-        text3d::TriangleList moved;
-        const auto deformed = [&](const text3d::TriangleList& list) -> const text3d::TriangleList& {
-            if (deform.empty()) return list;
-            moved = list;
-            deform.move(moved);
-            return moved;
-        };
-        for (const auto* list : {&mesh->glyphs, &mesh->borders}) {
-            for (const text3d::ExtrudedGlyph& g : *list) {
-                const float before = best;
-                hit_triangles(m, deformed(g.walls), g.indices, width, height, x, y, best, &face, &corners);
-                const float walls = best;
-                if (walls < before) keep(g.walls);
-                hit_triangles(m, deformed(g.caps), {}, width, height, x, y, best, &face, &corners);
-                if (best < walls) keep(g.caps);
-                if (best < before) material = g.material;
+        MovedLists moved(deform);
+        each_place(camera.view_proj * fo.world, deform, copies.get(), mesh->bounds, width, height, x, y, [&](const text3d::Mat4& m) {
+            for (const auto* list : {&mesh->glyphs, &mesh->borders}) {
+                for (const text3d::ExtrudedGlyph& g : *list) {
+                    const float before = best;
+                    hit_triangles(m, moved(g.walls), g.indices, width, height, x, y, best, &face, &corners);
+                    const float walls = best;
+                    if (walls < before) keep(g.walls);
+                    hit_triangles(m, moved(g.caps), {}, width, height, x, y, best, &face, &corners);
+                    if (best < walls) keep(g.caps);
+                    if (best < before) material = g.material;
+                }
             }
-        }
+        });
         if (best < nearest) {
             nearest = best;
             hit = SurfaceHit{fo.object->id, face, material, best, triangle};
@@ -422,27 +458,23 @@ int pick_letter(const Scene& scene, const Object& object, const text3d::TextMesh
                 float width, float height, float x, float y) {
     if (mesh.glyphs.empty()) return -1;
     const SceneIds ids(scene);
-    const text3d::Mat4 m = camera.view_proj * world_matrix(scene, object, &ids);
     const DrawDeform deform = draw_deform(scene, object, mesh, &ids);
-    if (!bounds_may_hit(deform.box_matrix(m), deform.box(mesh.bounds), width, height, x, y)) return -1;
-    text3d::TriangleList moved;
-    const auto deformed = [&](const text3d::TriangleList& list) -> const text3d::TriangleList& {
-        if (deform.empty()) return list;
-        moved = list;
-        deform.move(moved);
-        return moved;
-    };
+    const std::shared_ptr<const CopyList> copies = draw_copies(scene, object, mesh, &ids);
+    MovedLists moved(deform);
     int hit = -1;
     float nearest = std::numeric_limits<float>::infinity();
-    for (const text3d::ExtrudedGlyph& g : mesh.glyphs) {
-        float best = nearest;
-        hit_triangles(m, deformed(g.walls), g.indices, width, height, x, y, best);
-        hit_triangles(m, deformed(g.caps), {}, width, height, x, y, best);
-        if (best < nearest) {
-            nearest = best;
-            hit = static_cast<int>(g.text_index);
+    const text3d::Mat4 place = camera.view_proj * world_matrix(scene, object, &ids);
+    each_place(place, deform, copies.get(), mesh.bounds, width, height, x, y, [&](const text3d::Mat4& m) {
+        for (const text3d::ExtrudedGlyph& g : mesh.glyphs) {
+            float best = nearest;
+            hit_triangles(m, moved(g.walls), g.indices, width, height, x, y, best);
+            hit_triangles(m, moved(g.caps), {}, width, height, x, y, best);
+            if (best < nearest) {
+                nearest = best;
+                hit = static_cast<int>(g.text_index);
+            }
         }
-    }
+    });
     return hit;
 }
 

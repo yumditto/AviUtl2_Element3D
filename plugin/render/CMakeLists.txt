@@ -4,7 +4,7 @@
 # シェーダ (.hlsl) は実行時に D3DCompile でコンパイルする。
 # ソースを C++ の文字列として埋め込むヘッダを構成時に作る (.hlsl を変えたら再構成される)。
 # 文法は CI の Windows ジョブで fxc にかけて確かめる (.github/workflows/ci.yml)
-set(_shaders scene background post bloom ao dof shadow texture_maps deform raytrace crystal reflect caustics ray_stop)  # texture_maps・deform・raytrace・crystal・reflect・caustics は scene・shadow が #include する
+set(_shaders scene background post bloom ao dof shadow texture_maps deform copies raytrace crystal reflect caustics ray_stop)  # texture_maps・deform・copies・raytrace・crystal・reflect・caustics は scene・shadow が #include する
 set(_shader_header ${CMAKE_CURRENT_BINARY_DIR}/generated/render_shaders.hpp)
 set(_content "#pragma once\n// 自動生成 (plugin/render/CMakeLists.txt)。編集しないこと\n#include <string>\n#include <string_view>\n\nnamespace text3d::win::shaders {\n")
 string(APPEND _content "template <std::size_t N>\nstd::string join(const std::string_view (&parts)[N]) {\n    std::string s;\n    for (const std::string_view p : parts) s += p;\n    return s;\n}\n")

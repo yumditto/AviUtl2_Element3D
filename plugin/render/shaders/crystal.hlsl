@@ -12,7 +12,7 @@ Texture2DMS<float> crystal_depth_ms : register(t21);
 
 cbuffer Crystal : register(b7) {
     // 画面の点 (x, y) (−1〜1、上が +) を通る光線 = origin から dir + right・x + up・y へ (奥行き 1 あたり。core の crystal_view)
-    float3 crystal_dir;    uint crystal_instance;
+    float3 crystal_dir;    uint crystal_root;     // この物だけを調べるときに、木をたどり始める所 (ray_root)
     float3 crystal_right;  uint crystal_samples;  // 1 画素の中を見る回数の上限
     float3 crystal_up;     uint crystal_rays;     // 1 回に飛ばす光線の上限
     float3 crystal_origin; float crystal_least;   // これより弱い枝はたどらず、ぼかした環境の光で済ませる
@@ -140,7 +140,7 @@ void cscrystal() {
     bool counted = false, waves = false;
     GlassRay stack[GLASS_STACK];
     GlassRay r = (GlassRay)0;
-    uint sp = 0u, rays = 0u, samples = 0u;
+    uint sp = 0u, rays = 0u, samples = 0u, own = 0u;  // own: 初めに当たった物 (写しならその 1 つ)
     bool alive = false, first = false;
 
     // 1 回に進むのは光線 1 本。1 画素は多くても crystal_samples × (crystal_rays + GLASS_STACK) 本で終わる
@@ -208,7 +208,7 @@ void cscrystal() {
             }
             alive = true;
         }
-        ray_root = first ? RAY_LEAF | crystal_instance : 0u;  // 初めは、この物の面だけを探す
+        ray_root = first ? crystal_root : 0u;  // 初めは、この物の面だけを探す
         RayHit hit;
         hit.t = 0.0;
         hit.instance = RAY_NONE;
@@ -252,6 +252,7 @@ void cscrystal() {
             tilt = glass_curve(hit) * r.width;
             glass = s.m.transmission > 0.0 && metal < 1.0;
             if (first) {
+                own = hit.instance;
                 // 手前の物に隠れた所は見ない
                 float z;
                 glass_uv(s.p, z);
@@ -356,7 +357,7 @@ void cscrystal() {
             }
         } else {
             // ガラスの境目
-            if (hit.instance != crystal_instance && s.m.opacity < 1.0) {  // 消えかけのガラスは、曲げ方と色を薄くする
+            if (hit.instance != own && s.m.opacity < 1.0) {  // 消えかけのガラスは、曲げ方と色を薄くする
                 s.m.refraction *= s.m.opacity;
                 s.m.base_color = lerp(float3(1.0, 1.0, 1.0), s.m.base_color, s.m.opacity);
             }

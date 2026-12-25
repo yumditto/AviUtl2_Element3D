@@ -2,6 +2,8 @@
 // 行列はワールド → スライスのクリップ (core の scene3d::ShadowSlice::view_proj × オブジェクトのワールド行列)
 // 変形 (S6-5。struct Deform と apply_deform)
 #include "deform.hlsl"
+// 写し (散布 M2-49)
+#include "copies.hlsl"
 
 cbuffer ShadowPass : register(b0) {
     row_major float4x4 slice_world_view_proj;
@@ -13,6 +15,7 @@ cbuffer ShadowPass : register(b0) {
     uint deform_in_group;  // くり抜き・合体のグループの変形 (M2-17。scene.hlsl と同じ)
     float4 deform_to[3];
     float4 deform_from[3];
+    uint copy_count; uint3 copy_pad;  // 写しの数 (0 なら写しでなく 1 つ)
 };
 
 // 重ねた変形 (core の scene3d::deform_point と同じ)
@@ -33,8 +36,14 @@ float3 from_deform_space(float3 p) {
 
 float3 deformed(float3 p) { return from_deform_space(deform_point(to_deform_space(p))); }
 
-float4 vsshadow(float3 pos : POSITION) : SV_Position {
-    return mul(slice_world_view_proj, float4(deformed(pos), 1.0));
+float3 placed(float3 p, uint copy) {
+    p = deformed(p);
+    [branch] if (copy_count > 0u) p = copy_point(copy, p);
+    return p;
+}
+
+float4 vsshadow(float3 pos : POSITION, uint copy : SV_InstanceID) : SV_Position {
+    return mul(slice_world_view_proj, float4(placed(pos, copy), 1.0));
 }
 
 // 切り抜き・半透明の画像がある質感の影 (M1-5): 画像の不透明度が足りない画素は影を落とさない
@@ -57,9 +66,9 @@ struct MaskOut {
     float2 uv   : TEXCOORD;
 };
 
-MaskOut vsshadowmask(MaskIn i) {
+MaskOut vsshadowmask(MaskIn i, uint copy : SV_InstanceID) {
     MaskOut o;
-    o.pos = mul(slice_world_view_proj, float4(deformed(i.pos), 1.0));
+    o.pos = mul(slice_world_view_proj, float4(placed(i.pos, copy), 1.0));
     o.rest = i.rest;
     o.uv = i.uv;
     return o;

@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "scene3d/boolean.hpp"
+#include "scene3d/scatter.hpp"
 #include "text3d/camera.hpp"
 #include "text3d/math.hpp"
 #include "text3d/mesh.hpp"
@@ -33,12 +34,13 @@
 
 namespace scene3d {
 
-// Boolean (M2-46) は歪めるのではなく、くり抜き・合体の段 (modifiers.hpp)。同じ並びに入れて、上から順に掛ける
-enum class DeformType { Bend, Twist, Taper, Wave, Noise, Boolean };
-inline constexpr int kDeformTypeCount = 6;
+// Boolean (M2-46) と Scatter (M2-49) は歪めるのではなく、くり抜き・合体と散布の段 (modifiers.hpp)。同じ並びに入れて、上から順に掛ける
+enum class DeformType { Bend, Twist, Taper, Wave, Noise, Boolean, Scatter };
+inline constexpr int kDeformTypeCount = 7;
 enum class DeformAxis { X, Y, Z };
 inline constexpr int kMaxDeformers = 8;  // 1 つのオブジェクトに重ねられる数 (シェーダの配列の大きさ。M2-45 で 4 から増やした)
 inline constexpr int kMaxBooleanSteps = 16;  // くり抜き・合体の段の数 (変形とは別に数える)
+inline constexpr int kMaxScatterSteps = 1;   // 散布の段の数
 
 // 変形 1 つ (Object::deforms、上から順に掛ける)。id はオブジェクトの中で一意 ("d1" など)。キーは "<オブジェクト>.deform.<id>.<名前>"
 struct Deformer {
@@ -59,15 +61,18 @@ struct Deformer {
     // くり抜き・合体だけ: 組み合わせる形 (オブジェクトの id。このオブジェクトの直接の子) と、組み合わせ方
     std::string object;
     BooleanOp op = BooleanOp::Subtract;
-    bool deforms() const { return type != DeformType::Boolean; }  // 形を歪めるもの
+    ScatterSettings scatter;  // 散布だけ
+    bool deforms() const { return type != DeformType::Boolean && type != DeformType::Scatter; }  // 形を歪めるもの
+    bool combines() const { return type == DeformType::Boolean; }                                // 形を組み合わせるもの
+    bool scatters() const { return type == DeformType::Scatter; }                                // 写しを並べるもの
 };
 
 // 種類ごとの初めの値 (エディタで足したとき)。id は呼ぶ側が付ける
 Deformer make_deformer(DeformType type);
 // オブジェクトの中で使っていない id ("d1", "d2", ...)
 std::string next_deformer_id(std::span<const Deformer> list);
-const char* deform_type_label(DeformType type);  // 曲げ・ねじり・先細り・波打ち・ノイズ・くり抜き・合体
-const char* deform_type_name(DeformType type);   // シーンファイルの名前 bend / twist / taper / wave / noise / boolean
+const char* deform_type_label(DeformType type);  // 曲げ・ねじり・先細り・波打ち・ノイズ・くり抜き・合体・散布
+const char* deform_type_name(DeformType type);   // シーンファイルの名前 bend / twist / taper / wave / noise / boolean / scatter
 bool deform_type_from_name(std::string_view name, DeformType& out);
 
 // 変形を、形の外接直方体から決めた値 (形の座標)。描くとき (シェーダの定数) と、当たり判定・外接直方体に使う。
@@ -90,7 +95,7 @@ struct DeformOp {
 
 // 0 度・90 度の向き (軸に垂直)
 void deform_frame(DeformAxis axis, text3d::Vec3& u0, text3d::Vec3& v0);
-// 有効な変形 (enabled・値が有限。くり抜き・合体の段は除く) を最大 kMaxDeformers 個。rest: 形の外接直方体
+// 有効な変形 (enabled・値が有限。くり抜き・合体と散布の段は除く) を最大 kMaxDeformers 個。rest: 形の外接直方体
 std::vector<DeformOp> resolve_deforms(std::span<const Deformer> list, const text3d::Bounds& rest);
 // 変形 1 つを掛けた点
 text3d::Vec3 apply_deform(const DeformOp& op, text3d::Vec3 p);

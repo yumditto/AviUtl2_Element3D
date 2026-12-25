@@ -93,6 +93,7 @@ Deformer make_deformer(DeformType type) {
         d.wavelength = 150.0f;
         break;
     case DeformType::Boolean:
+    case DeformType::Scatter:
         d.amount = 0.0f;
         break;
     }
@@ -126,6 +127,7 @@ const char* deform_type_label(DeformType type) {
     case DeformType::Wave: return "波打ち";
     case DeformType::Noise: return "ノイズ";
     case DeformType::Boolean: return "くり抜き・合体";
+    case DeformType::Scatter: return "散布";
     }
     return "";
 }
@@ -138,6 +140,7 @@ const char* deform_type_name(DeformType type) {
     case DeformType::Wave: return "wave";
     case DeformType::Noise: return "noise";
     case DeformType::Boolean: return "boolean";
+    case DeformType::Scatter: return "scatter";
     }
     return "bend";
 }
@@ -213,7 +216,8 @@ std::vector<DeformOp> resolve_deforms(std::span<const Deformer> list, const Boun
             op.phase = text3d::degrees_to_radians(std::fmod(d.phase, 360.0f));
             break;
         }
-        case DeformType::Boolean: continue;
+        case DeformType::Boolean:
+        case DeformType::Scatter: continue;
         }
         ops.push_back(op);
     }
@@ -275,7 +279,8 @@ Vec3 apply_deform(const DeformOp& op, Vec3 p) {
         p = p + Vec3{op.axis.x * n.x, op.axis.y * n.y, op.axis.z * n.z};
         break;
     }
-    case DeformType::Boolean: break;
+    case DeformType::Boolean:
+    case DeformType::Scatter: break;
     }
     return p;
 }

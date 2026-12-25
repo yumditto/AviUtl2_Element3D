@@ -4201,6 +4201,209 @@ TestScene modifier_groups() {
     return make("modifier_groups", "グループのモディファイア: 溝を彫った文字を曲げて穴を開けてねじる・十字のグループでくり抜く・合体 → 波打ち → 重なり", frame_of(s, 0.0, nullptr));
 }
 
+// 散布 (M2-49) を足して、設定を返す
+ScatterSettings& scatter(Object& o, ScatterArea area, Vec3 size, float count) {
+    if (add_scatter_step(o).empty()) throw std::runtime_error("見た目のテスト: 散布を足せない: " + o.id);
+    ScatterSettings& f = o.deforms.back().scatter;
+    f.area = area;
+    f.size = size;
+    f.count = count;
+    return f;
+}
+
+// ピボットを底にして地面 y へ置く (「ピボットを底へ」と同じ)
+void stand_on(Object& o, float x, float y, float z) {
+    o.transform.pivot = {0.0f, o.shape.size.y * 0.5f, 0.0f};
+    o.transform.position = {x, y, z};
+}
+
+// 96. 散布 (M2-49): 地面の草・でこぼこの岩 (密度・間隔)・空の星・溝を彫った輪 (グループの散布を曲げて並べる)・
+// 奥から重なる半透明の球・縁取りとグラデーションの文字。どれも影を落とし、影を受ける
+TestScene scatter_field() {
+    Scene s = make_default_stage(base_settings());
+    Object& ground = shape(s, BasicShapeKind::Box, {0.0f, 240.0f, 100.0f}, MaterialPreset::WhitePlastic);
+    ground.shape.size = {2600.0f, 20.0f, 1500.0f};
+    front_material(s, ground).base_color = {0.1f, 0.075f, 0.05f};
+    {
+        Object& grass = shape(s, BasicShapeKind::Cone, {}, MaterialPreset::GreenMetal);
+        grass.shape.size = {18.0f, 90.0f, 18.0f};
+        stand_on(grass, 0.0f, 230.0f, 60.0f);
+        ScatterSettings& f = scatter(grass, ScatterArea::Cylinder, {2000.0f, 0.0f, 1000.0f}, 400.0f);
+        f.rotation_random = {14.0f, 180.0f, 14.0f};
+        f.scale_min = 50.0f;
+        f.scale_max = 150.0f;
+    }
+    {
+        Object& rock = shape(s, BasicShapeKind::Sphere, {}, MaterialPreset::Silver);
+        rock.shape.size = {120.0f, 80.0f, 100.0f};
+        stand_on(rock, 0.0f, 240.0f, 0.0f);
+        front_material(s, rock).roughness = 0.7f;
+        Deformer rough = make_deformer(DeformType::Noise);
+        rough.id = next_deformer_id(rock.deforms);
+        rough.amount = 22.0f;
+        rough.wavelength = 60.0f;
+        rock.deforms.push_back(rough);
+        ScatterSettings& f = scatter(rock, ScatterArea::Box, {1800.0f, 0.0f, 900.0f}, 0.0f);
+        f.by_density = true;
+        f.density = 0.1f;
+        f.spacing = 220.0f;
+        f.seed = 3;
+        f.scale_min = 50.0f;
+        f.scale_max = 130.0f;
+    }
+    {
+        Object& star = golden(s, add_extrude(s, ProfileKind::Star));
+        star.extrude.size = {60.0f, 60.0f, 16.0f};
+        star.bevel.width = star.bevel.depth = 5.0f;
+        star.transform.position = {0.0f, -300.0f, 100.0f};
+        ScatterSettings& f = scatter(star, ScatterArea::Box, {1700.0f, 260.0f, 300.0f}, 60.0f);
+        f.rotation_random = {180.0f, 180.0f, 180.0f};
+        f.scale_min = 40.0f;
+    }
+    {
+        const std::string group = add_boolean_group(s);
+        object(s, group).transform.position = {0.0f, 60.0f, -60.0f};
+        Object& disc = shape(s, BasicShapeKind::Cylinder, {}, MaterialPreset::RedMetal);
+        disc.shape.size = {70.0f, 40.0f, 70.0f};
+        disc.parent = group;
+        Object& slot = shape(s, BasicShapeKind::Box, {}, MaterialPreset::Gold);
+        slot.shape.size = {30.0f, 100.0f, 30.0f};
+        slot.parent = group;
+        slot.boolean_op = BooleanOp::Subtract;
+        Object& g = object(s, group);
+        ScatterSettings& f = scatter(g, ScatterArea::Box, {700.0f, 0.0f, 0.0f}, 40.0f);
+        f.spacing = 45.0f;
+        f.rotation_random = {60.0f, 0.0f, 0.0f};
+        f.scale_min = f.scale_max = 90.0f;
+        Deformer arch = make_deformer(DeformType::Bend);  // 散布より後ろ: 並びだけを弧に曲げる
+        arch.id = next_deformer_id(g.deforms);
+        arch.amount = 200.0f;
+        g.deforms.push_back(arch);
+    }
+    {
+        Object& bubble = shape(s, BasicShapeKind::Sphere, {620.0f, -20.0f, -60.0f}, MaterialPreset::Plastic);
+        bubble.shape.size = {90.0f, 90.0f, 90.0f};
+        Material& m = front_material(s, bubble);
+        m.base_color = {0.15f, 0.45f, 0.95f};
+        m.opacity = 0.45f;
+        m.alpha_mode = AlphaMode::Blend;
+        scatter(bubble, ScatterArea::Sphere, {340.0f, 340.0f, 340.0f}, 24.0f).spacing = 50.0f;
+    }
+    {
+        Object t;
+        t.id = make_unique_id(s, "o");
+        t.name = "文字";
+        t.type = ObjectType::Text;
+        t.text.string = "GO";
+        t.text.font = "Arial";
+        t.text.size = 110.0f;
+        t.text.depth = 30.0f;
+        t.bevel.width = t.bevel.depth = 4.0f;
+        t.borders.push_back({});
+        t.borders.back().width = 6.0f;
+        t.borders.back().material = add_material(s, "縁", MaterialPreset::BlueMetal);
+        t.materials = {add_material(s, "面", MaterialPreset::Gold), {}, {}, {}};
+        t.transform.position = {-640.0f, -20.0f, -80.0f};
+        ScatterSettings& f = scatter(t, ScatterArea::Box, {360.0f, 300.0f, 200.0f}, 9.0f);
+        f.spacing = 130.0f;
+        f.rotation_random = {10.0f, 40.0f, 20.0f};
+        s.objects.push_back(std::move(t));
+    }
+    light(s, LightType::Directional, {-500.0f, -800.0f, -500.0f}, {0.0f, 150.0f, 100.0f});
+    light(s, LightType::Point, {150.0f, -60.0f, -250.0f}, {}).light.intensity = 0.5f;
+    remove_unused_materials(s);
+    set_camera(s, {0.0f, -160.0f, -1150.0f}, {0.0f, 20.0f, 0.0f});
+    return make("scatter_field", "散布: 草 400・でこぼこの岩 (密度・間隔)・星・曲げて並べたグループの輪・奥から重なる半透明の球・縁取りの文字と、その影", frame_of(s, 0.0, nullptr));
+}
+
+// 散布した宝石・金の球・色の箱・光る粒を、つやのある黒い床に置く (97・99 で使う)
+Scene scatter_gems() {
+    Scene s = make_default_stage(base_settings());
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 180.0f, 200.0f}, MaterialPreset::BlackPlastic);
+    floor.shape.size = {2600.0f, 1800.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    front_material(s, floor).roughness = 0.1f;
+    {
+        Object& gem = crystal_gem(s, {-20.0f, 60.0f, -140.0f}, {}, 70.0f, 8);
+        gem.materials.front = add_material(s, crystal({0.6f, 0.85f, 1.0f}, 80.0f, 0.0f));
+        ScatterSettings& f = scatter(gem, ScatterArea::Box, {1000.0f, 160.0f, 240.0f}, 12.0f);
+        f.spacing = 130.0f;
+        f.rotation_random = {60.0f, 180.0f, 60.0f};
+    }
+    {
+        Object& ball = shape(s, BasicShapeKind::Sphere, {}, MaterialPreset::Gold);
+        ball.shape.size = {90.0f, 90.0f, 90.0f};
+        stand_on(ball, 0.0f, 180.0f, 160.0f);
+        front_material(s, ball).roughness = 0.05f;
+        ScatterSettings& f = scatter(ball, ScatterArea::Box, {1500.0f, 0.0f, 500.0f}, 30.0f);
+        f.spacing = 110.0f;
+        f.scale_min = 60.0f;
+        f.scale_max = 160.0f;
+    }
+    {
+        Object& box = shape(s, BasicShapeKind::Box, {}, MaterialPreset::WhitePlastic);
+        box.shape.size = {60.0f, 200.0f, 60.0f};
+        stand_on(box, 0.0f, 180.0f, 430.0f);
+        front_material(s, box).base_color = {0.9f, 0.1f, 0.08f};
+        ScatterSettings& f = scatter(box, ScatterArea::Box, {1800.0f, 0.0f, 100.0f}, 14.0f);
+        f.spacing = 100.0f;
+    }
+    Object& sun = light(s, LightType::Directional, {-400.0f, -900.0f, -500.0f}, {0.0f, 0.0f, 0.0f});
+    sun.light.intensity = 0.9f;
+    sun.light.shadow_diffusion = 20.0f;
+    remove_unused_materials(s);
+    set_camera(s, {0.0f, -190.0f, -1050.0f}, {0.0f, 50.0f, 0.0f});
+    return s;
+}
+
+// 97. 散布 (M2-49) とクリスタル・映り込み・集光模様: 宝石の中と後ろに、ほかの写しが曲がって見える。床と金の球に写しが映る。
+// 宝石の写しごとに、集光模様と色の付いた影が落ちる
+TestScene scatter_crystal() {
+    TestScene t = make("scatter_crystal", "散布した宝石・金の球・箱: 中を通る光・床と金への映り込み・写しごとの集光模様", frame_of(scatter_gems(), 0.0, nullptr));
+    t.quality.crystal = CrystalQuality::Standard;
+    t.quality.reflection = ReflectionQuality::Standard;
+    return t;
+}
+
+// 98. 散布 (M2-49) と被写界深度の高品質: レンズの位置を変えた何十枚のどれでも、全部の写しが同じ所に出る
+TestScene scatter_dof() {
+    Scene s = make_default_stage(base_settings());
+    s.environment.preset = text3d::EnvPreset::Neon;
+    set_camera(s, {0.0f, -100.0f, -1000.0f}, {0.0f, 0.0f, 0.0f});
+    Object& box = shape(s, BasicShapeKind::Box, {0.0f, 40.0f, 0.0f}, MaterialPreset::Copper);
+    box.shape.size = {70.0f, 70.0f, 70.0f};
+    ScatterSettings& f = scatter(box, ScatterArea::Box, {1100.0f, 300.0f, 1100.0f}, 40.0f);
+    f.spacing = 120.0f;
+    f.rotation_random = {180.0f, 180.0f, 180.0f};
+    Object& veil = shape(s, BasicShapeKind::Sphere, {260.0f, -60.0f, -200.0f}, MaterialPreset::Plastic);
+    veil.shape.size = {110.0f, 110.0f, 110.0f};
+    front_material(s, veil).base_color = {0.2f, 0.9f, 0.4f};
+    front_material(s, veil).opacity = 0.5f;
+    front_material(s, veil).alpha_mode = AlphaMode::Blend;
+    scatter(veil, ScatterArea::Sphere, {400.0f, 300.0f, 700.0f}, 9.0f).spacing = 90.0f;
+    Object& spark = shape(s, BasicShapeKind::Sphere, {0.0f, -200.0f, 1400.0f}, MaterialPreset::Emissive);
+    spark.shape.size = {26.0f, 26.0f, 26.0f};
+    front_material(s, spark).emission = {1.0f, 0.6f, 0.25f};
+    front_material(s, spark).emission_strength = 40.0f;
+    scatter(spark, ScatterArea::Box, {2600.0f, 900.0f, 300.0f}, 30.0f).spacing = 150.0f;
+    light(s, LightType::Directional, {-400.0f, -900.0f, -500.0f}, {0.0f, 0.0f, 0.0f});
+    CameraProps& cam = render_camera(s);
+    cam.dof = true;
+    cam.f_stop = 0.7f;
+    cam.focus_range = 100.0f;
+    cam.blur_max = 60.0f;
+    cam.blur_near = 80.0f;
+    remove_unused_materials(s);
+    TestScene t = make("scatter_dof", "散布と被写界深度の高品質: 手前と奥の銅の箱・半透明の球・遠くの光の粒", frame_of(s, 0.0, nullptr));
+    t.quality.dof = DofQuality::High;
+    return t;
+}
+
+// 99. 散布 (M2-49) とレイトレーシング: 写しどうしが、床・金の球・宝石の中に映る
+TestScene scatter_rays() {
+    return ray_traced(make("scatter_rays", "散布した宝石・金の球・箱のレイトレーシング: 写しどうしの映り込み・屈折・影", frame_of(scatter_gems(), 0.0, nullptr)));
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -4295,6 +4498,10 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(modifiers());
     v.push_back(boolean_range());
     v.push_back(modifier_groups());
+    v.push_back(scatter_field());
+    v.push_back(scatter_crystal());
+    v.push_back(scatter_dof());
+    v.push_back(scatter_rays());
     return v;
 }
 

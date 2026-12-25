@@ -141,12 +141,12 @@ float3 ray_inverse(float3 d) {
     float3 a = float3(abs(d.x) < 1e-20 ? 1e-20 : d.x, abs(d.y) < 1e-20 ? 1e-20 : d.y, abs(d.z) < 1e-20 ? 1e-20 : d.z);
     return 1.0 / a;
 }
-#define RAY_STACK 48        // core の kMeshBvhDepth + kSceneBvhDepth + 2
+#define RAY_STACK 52        // core の kMeshBvhDepth + kSceneBvhDepth + 2
 #define RAY_LEAF 0x80000000u
 #define RAY_LEAVE 0xffffffffu
 #define RAY_END 0xfffffffeu
 
-static uint ray_root = 0u;  // 木をたどり始める所 (0 = 全部の物、RAY_LEAF | 番号 = その物だけ)
+static uint ray_root = 0u;  // 木をたどり始める所 (0 = 全部の物、RAY_LEAF | 番号 = その物だけ、写しのある物 (散布) はその写しだけの木の根)
 
 RayHit trace_ray(float3 origin, float3 direction, float t_min, float t_max, bool shadow) {
     uint stack[RAY_STACK];

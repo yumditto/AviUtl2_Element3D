@@ -2038,7 +2038,7 @@ void move_objects_later(std::vector<std::string> ids, std::string target, DropPl
 }
 
 // 吸着・整列で使う形の外接直方体とワールド行列 (グループは中身全体。形の無いものはピボットの点)
-Body body_of(const Scene& scene, const Object& o);
+Body body_of(const Scene& scene, const Object& o, bool scattered = true);
 
 // Ctrl+G: 選んでいるものを新しいグループにまとめる。原点は中身の外接直方体の中心。
 // boolean があれば、くり抜き・合体のグループにまとめる (一覧の順で 1 つめが元、ほかはその組み合わせ方。S6-6)
@@ -2291,7 +2291,7 @@ std::unordered_map<std::string_view, const char*> boolean_badges(const Scene& sc
         if (can_combine(o)) {  // モディファイアの「くり抜き・合体」(M2-46)
             for (std::size_t i = 0; i < o.deforms.size(); ++i) {
                 const Deformer& d = o.deforms[i];
-                if (d.type != DeformType::Boolean || boolean_step_of(o, d.object) != static_cast<int>(i)) continue;
+                if (!d.combines() || boolean_step_of(o, d.object) != static_cast<int>(i)) continue;
                 if (const Object* tool = find_object(scene, d.object); tool && tool->parent == o.id) {
                     out[tool->id] = d.enabled ? boolean_op_label(d.op) : kBadgeOff;
                 }
@@ -2972,13 +2972,14 @@ bool vec3_row(const char* label, const char* help, Vec3* v, const ui::Num& n, Ve
     return e.changed;
 }
 
-Body body_of(const Scene& scene, const Object& o);
+Body body_of(const Scene& scene, const Object& o, bool scattered);
 
-// 形 (グループは中身全体) の外接直方体 (オブジェクトの座標)。まだ無ければ nullopt
+// 形 (グループは中身全体) の外接直方体 (オブジェクトの座標)。まだ無ければ nullopt。
+// 自分の散布の写しは入れない (ピボットを合わせる相手は、元の 1 つ)
 std::optional<text3d::Bounds> local_bounds(const std::string& id) {
     const Object* o = find_object(g.shown, id);
     if (!o) return std::nullopt;
-    const text3d::Bounds b = body_of(g.shown, *o).bounds;
+    const text3d::Bounds b = body_of(g.shown, *o, false).bounds;
     if (same_vec3(b.min, b.max)) return std::nullopt;
     return b;
 }
@@ -4368,6 +4369,16 @@ std::string deform_value_label(DeformType type, const std::string& field) {
         if (field == "phase") return "変化";
         if (field == "axes") return "軸ごとの強さ";
         if (field == "offset") return "ずらし";
+    }
+    if (type == DeformType::Scatter) {
+        if (field == "size") return "範囲";
+        if (field == "count") return "数";
+        if (field == "density") return "密度";
+        if (field == "spacing") return "間隔";
+        if (field == "rotation") return "回転";
+        if (field == "rotation_random") return "ランダム回転";
+        if (field == "scale_min") return "最小の拡大率";
+        if (field == "scale_max") return "最大の拡大率";
     }
     if (field == "direction") return "向き";
     if (field == "base") return "基点";
@@ -5937,6 +5948,7 @@ const char* deform_type_help(DeformType type) {
     case DeformType::Wave: return "軸に沿って波のようにうねらせます";
     case DeformType::Noise: return "ノイズの模様に沿って表面をでこぼこにします (岩・溶けた形)";
     case DeformType::Boolean: return "ほかの形で、ここまでの形をくり抜く・足す・重なった所だけ残す";
+    case DeformType::Scatter: return "ここまでの形の写しを、範囲の中に大量に並べます (草・岩・木・星)";
     }
     return "";
 }
@@ -6005,12 +6017,12 @@ void draw_kerning_section(const Object& shown) {
 const char* const kBooleanOpLabels[kBooleanOpCount] = {"引く", "足す", "重なり"};
 
 // くり抜き・合体のモディファイア (M2-46) を足す: 新しい図形。すぐに動かせるように、くり抜く形を選ぶ
-Body body_of(const Scene& scene, const Object& o);
+Body body_of(const Scene& scene, const Object& o, bool scattered);
 void add_boolean_shape_later(const std::string& host, BasicShapeKind kind) {
     later([host, kind] {
         const Object* o = find_object(g.eval, host);
         if (!o) return;
-        const std::string tool = add_boolean_shape(g.scene, host, kind, BooleanOp::Subtract, body_of(g.eval, *o).bounds);
+        const std::string tool = add_boolean_shape(g.scene, host, kind, BooleanOp::Subtract, body_of(g.eval, *o, false).bounds);
         if (tool.empty()) return;
         g.collapsed.erase(host);  // 入れた先を開いて見せる
         select_object(tool);
@@ -6043,6 +6055,16 @@ void add_modifier_menu(Object& o) {
         }
     }
     ui::menu_separator();
+    static_assert(kMaxScatterSteps == 1, "下の説明の数と合わせる");
+    const bool inside = in_boolean(o), first = scatter_step_count(o) < kMaxScatterSteps;
+    if (ui::command(deform_type_label(DeformType::Scatter), nullptr,
+                    inside  ? "くり抜き・合体の中の形では使えません。一番外の形かグループに追加します"
+                    : first ? deform_type_help(DeformType::Scatter)
+                            : "散布は 1 つまでです",
+                    first && !inside) &&
+        !add_scatter_step(o).empty()) {
+        track(true);
+    }
     if (boolean_step_count(o) >= kMaxBooleanSteps) {
         ui::command(deform_type_label(DeformType::Boolean), nullptr, "くり抜き・合体は 16 までです", false);
         return;
@@ -6127,7 +6149,89 @@ void draw_modifier_result(const Object& o) {
     ui::note(buf);
 }
 
-// モディファイア: 変形 (S6-5) と「くり抜き・合体」(M2-46)。上から順に掛かる
+// 散布の結果: 置けた写しの数と、描く三角形の合計 (組み合わせた形は中の形の分も)
+struct ScatterTotal {
+    std::size_t copies = 0, triangles = 0;
+    std::size_t scene_triangles = 0;  // シーンの散布全部の分
+};
+ScatterTotal scatter_total(const Object& host) {
+    ScatterTotal t;
+    for (const Object& x : g.eval.objects) {
+        if (!g.worker || !has_shape(x)) continue;
+        const std::shared_ptr<const BuiltShape> shape = g.worker->shape(x.id);
+        if (!shape || !shape->mesh || shape->mesh->empty()) continue;
+        const std::shared_ptr<const CopyList> copies = draw_copies(g.eval, x, *shape->mesh);
+        if (!copies) continue;
+        const std::size_t triangles = copies->items.size() * shape->mesh->triangle_count;
+        t.scene_triangles += triangles;
+        const Object* root = stack_root(g.eval, x).object;
+        if ((root ? root : &x)->id != host.id) continue;
+        t.copies = std::max(t.copies, copies->items.size());
+        t.triangles += triangles;
+    }
+    return t;
+}
+
+// 散布のモディファイア (M2-49) の中身。key: キーの名前の始め
+void draw_scatter_modifier(const Object& o, Deformer& d, const Deformer& def, const std::string& key) {
+    static const char* const kAreas[kScatterAreaCount] = {scatter_area_label(ScatterArea::Box), scatter_area_label(ScatterArea::Cylinder),
+                                                          scatter_area_label(ScatterArea::Sphere)};
+    static const char* const kBy[] = {"数", "密度"};
+    ScatterSettings& s = d.scatter;
+    const ScatterSettings& r = def.scatter;
+    const ui::Num angle{0.5f, -36000.0f, 36000.0f, "%.1f", "°"}, length{1.0f, 0.0f, 100000.0f, "%.1f", "px"};
+    combo_enum("範囲の形", "写しを並べる範囲の形。真ん中はピボットです", &s.area, kAreas, kScatterAreaCount);
+    vec3_key("範囲", "範囲の横・縦・奥行き。縦を 0 にすると平らな地面に並びます (「ピボットを底へ」で底がそろいます)", &s.size, length, r.size,
+             key + "size");
+    int by = s.by_density ? 1 : 0;
+    ui::prop_row("数の決め方", "数 = 決まった数だけ置く、密度 = 範囲の広さに合わせて数を決める");
+    const ui::Edit e = ui::combo("##scatter_by", &by, kBy, 2);
+    if (e.changed) s.by_density = by == 1;
+    track(e);
+    if (s.by_density) {
+        num_key("密度", "100 px の立方体の中に置く数 (範囲に厚みの無い向きがあれば、100 px の正方形の中の数)", &s.density,
+                {0.01f, 0.0f, 10000.0f, "%.2f", "個"}, r.density, key + "density");
+    } else {
+        num_key("数", "置く数。増やしても、前からある写しは動きません", &s.count, {0.5f, 0.0f, static_cast<float>(kMaxCopies), "%.0f", "個"},
+                r.count, key + "count");
+    }
+    num_key("間隔", "写しの場所どうしを、これより近づけません (大きさは見ません)。入りきらない分は置きません", &s.spacing, length, r.spacing,
+            key + "spacing");
+    int_num("乱数", "並び方を変える番号。場所・回転・大きさが別の並びになります", &s.seed, 0.2f, 1, 100000, nullptr, r.seed);
+    vec3_key("回転", "写し全部を、同じだけその場で回します", &s.rotation, angle, r.rotation, key + "rotation");
+    vec3_key("ランダム回転", "写しごとに、± この角度までばらばらに回します", &s.rotation_random, angle, r.rotation_random, key + "rotation_random");
+    const ui::Num scale = {0.5f, 0.0f, 100000.0f, "%.1f", "%"};
+    num_key("最小の拡大率", "写しごとの大きさを、最小と最大の間でばらばらにします", &s.scale_min, scale, r.scale_min, key + "scale_min");
+    num_key("最大の拡大率", "写しごとの大きさを、最小と最大の間でばらばらにします", &s.scale_max, scale, r.scale_max, key + "scale_max");
+    if (in_boolean(o)) {
+        ui::warn("くり抜き・合体の中の形なので、この散布は使いません。一番外の形かグループに追加します");
+        return;
+    }
+    const Object* shown = find_object(g.eval, o.id);
+    if (!shown || !d.enabled) return;
+    const ScatterTotal total = scatter_total(*shown);
+    const int target = scatter_target(s);
+    if (total.copies == 0 && target > 0) return;  // 形がまだ無い
+    char buf[160];
+    std::snprintf(buf, sizeof(buf), "写し %zu 個・三角形の合計 %zu", total.copies, total.triangles);
+    ui::note(buf);
+    if (static_cast<int>(total.copies) < target) {
+        std::snprintf(buf, sizeof(buf), "間隔が広くて入りきらないので、%d 個のうち %zu 個を置いています", target, total.copies);
+        ui::note(buf);
+    }
+    if (s.by_density && scatter_density_count(s) > kMaxCopies) {
+        std::snprintf(buf, sizeof(buf), "写しは %d 個までです (この密度では %.0f 個)", kMaxCopies, scatter_density_count(s));
+        ui::warn(buf);
+    }
+    constexpr std::size_t kHeavyTriangles = 3000000;
+    if (total.triangles > kHeavyTriangles) ui::warn("三角形の合計が多いので重くなります。数か、形の細かさ (分割・ベベルの段) を減らすと軽くなります");
+    if (g.has_host_time && g.host_time.host_space && total.scene_triangles > kHostCopyTriangles) {
+        std::snprintf(buf, sizeof(buf), "3D配置では、シーンの散布の三角形を合わせて %zu までに減らして描きます", kHostCopyTriangles);
+        ui::warn(buf);
+    }
+}
+
+// モディファイア: 変形 (S6-5) と「くり抜き・合体」(M2-46)・「散布」(M2-49)。上から順に掛かる
 void draw_modifier_section(Object& o) {
     static const char* const kAxes[] = {"X", "Y", "Z"};
     std::vector<Deformer>& list = o.deforms;
@@ -6137,15 +6241,17 @@ void draw_modifier_section(Object& o) {
         ui::end_menu();
     }
     if (list.empty()) {
-        ui::note(has_shape(o) ? "まだありません。曲げ・ねじり・先細り・波打ち・ノイズ・くり抜き・合体を、好きな順に重ねます。"
-                              : "まだありません。組み合わせた形全体に、変形とくり抜き・合体を、好きな順に重ねます。");
+        ui::note(has_shape(o) ? "まだありません。曲げ・ねじり・先細り・波打ち・ノイズ・くり抜き・合体・散布を、好きな順に重ねます。"
+                              : "まだありません。組み合わせた形全体に、変形・くり抜き・合体・散布を、好きな順に重ねます。");
         return;
     }
     int remove = -1, move_up = -1;
+    const Deformer* scatter = in_boolean(o) ? nullptr : scatter_step(o);
+    const std::size_t scatter_at = scatter ? static_cast<std::size_t>(scatter - list.data()) : list.size();
     for (int i = 0; i < static_cast<int>(list.size()); ++i) {
         Deformer& d = list[static_cast<std::size_t>(i)];
         const Deformer def = make_deformer(d.type);
-        const Object* tool = d.type == DeformType::Boolean ? find_object(g.eval, d.object) : nullptr;
+        const Object* tool = d.combines() ? find_object(g.eval, d.object) : nullptr;
         ImGui::PushID(d.id.c_str());
         std::string title = std::to_string(i + 1) + ". " + deform_type_label(d.type);
         if (tool) title += std::string(" (") + object_label(*tool) + ")";
@@ -6154,29 +6260,39 @@ void draw_modifier_section(Object& o) {
             ImGui::PopID();
             continue;
         }
-        check("使う", d.type == DeformType::Boolean ? "オフにすると、組み合わせず、組み合わせる形も描きません" : "オフにすると、この変形を掛けません",
+        check("使う",
+              d.combines()   ? "オフにすると、組み合わせず、組み合わせる形も描きません"
+              : d.scatters() ? "オフにすると、写しを並べず、元の 1 つだけを描きます"
+                             : "オフにすると、この変形を掛けません",
               &d.enabled);
-        ui::begin_disabled(i == 0);
-        if (ui::small_button("上へ", "先に掛けます")) move_up = i;
+        // 散布は、くり抜き・合体より後ろにだけ置ける (M2-49)
+        const auto at = static_cast<std::size_t>(i);
+        const bool up = can_move_step(o, at, -1), down = can_move_step(o, at, 1);
+        const char* const kOrder = "散布は、くり抜き・合体より下にだけ置けます";
+        ui::begin_disabled(!up);
+        if (ui::small_button("上へ", !up && i > 0 ? kOrder : "先に掛けます")) move_up = i;
         ui::end_disabled();
         ImGui::SameLine();
-        ui::begin_disabled(i + 1 >= static_cast<int>(list.size()));
-        if (ui::small_button("下へ", "後に掛けます")) move_up = i + 1;
+        ui::begin_disabled(!down);
+        if (ui::small_button("下へ", !down && at + 1 < list.size() ? kOrder : "後に掛けます")) move_up = i + 1;
         ui::end_disabled();
         ImGui::SameLine();
-        if (ui::small_button("削除", d.type == DeformType::Boolean ? "組み合わせをやめます。形は、中のふつうのオブジェクトとして残ります"
-                                                                   : "この変形とそのキーを消します")) {
+        if (ui::small_button("削除", d.combines()   ? "組み合わせをやめます。形は、中のふつうのオブジェクトとして残ります"
+                                     : d.scatters() ? "散布とそのキーを消します (元の 1 つに戻ります)"
+                                                    : "この変形とそのキーを消します")) {
             remove = i;
         }
-        if (d.type == DeformType::Boolean) {
-            draw_boolean_modifier(d, tool);
+        const std::string key = o.id + ".deform." + d.id + ".";
+        if (!d.deforms()) {
+            if (d.combines()) draw_boolean_modifier(d, tool);
+            else draw_scatter_modifier(o, d, def, key);
             ImGui::PopID();
             continue;
         }
+        if (at > scatter_at) ui::note("散布より下なので、写しの場所と向きに掛けます (写し 1 つずつの形は変えません)");
         if (d.type != DeformType::Noise) {
             combo_enum("軸", "変形の軸 (形の座標)。この向きに沿って曲げ・ねじり・先細り・波打ちが変わります", &d.axis, kAxes, 3);
         }
-        const std::string key = o.id + ".deform." + d.id + ".";
         const ui::Num angle{0.5f, -36000.0f, 36000.0f, "%.1f", "°"};
         switch (d.type) {
         case DeformType::Bend:
@@ -6216,7 +6332,8 @@ void draw_modifier_section(Object& o) {
                      {0.5f, -1000.0f, 1000.0f, "%.0f", "%"}, def.axes, key + "axes");
             break;
         }
-        case DeformType::Boolean: break;  // 上で出した
+        case DeformType::Boolean:
+        case DeformType::Scatter: break;  // 上で出した
         }
         if (d.type == DeformType::Noise) {  // 基点は無い
             ImGui::PopID();
@@ -6485,7 +6602,7 @@ void draw_object_inspector() {
 //---------------------------------------------------------------------
 //	整列 (2 つ以上選んでいるとき)
 //---------------------------------------------------------------------
-Body body_of(const Scene& scene, const Object& o);
+Body body_of(const Scene& scene, const Object& o, bool scattered);
 
 struct AlignItem {
     std::string id;
@@ -8094,17 +8211,17 @@ void handle_model_drop(ImVec2 pos, ImVec2 size) {
 }
 
 // 吸着・整列・選んだものの枠で使う形の外接直方体とワールド行列。グループは中身全体 (見えるもの)、
-// 形がまだ無いものはピボットの点
-Body body_of(const Scene& scene, const Object& o) {
+// 形がまだ無いものはピボットの点。scattered = false なら、o の散布 (M2-49) の写しを入れない (元の 1 つだけ)
+Body body_of(const Scene& scene, const Object& o, bool scattered) {
     Body b;
     b.world = world_matrix(scene, o);
     if (is_group(o)) {
         std::deque<text3d::Bounds> keep;  // 調べ終わるまで外接直方体を持っておく
         const std::optional<text3d::Bounds> box = subtree_bounds(scene, o, [&](const Object& x) -> const text3d::Bounds* {
             // 変形したくり抜き・合体 (M2-17・M2-46) は、組み合わせる座標で変形した外接直方体 (中の形ごとに囲むと回転の分だけ大きくなる)
-            const auto stack_box = [](const Object* root) -> std::optional<text3d::Bounds> {
+            const auto stack_box = [&](const Object* root) -> std::optional<text3d::Bounds> {
                 if (!root || root->deforms.empty() || !g.worker) return std::nullopt;
-                return deformed_stack_bounds(*root, g.worker->boolean(root->id).get());
+                return deformed_stack_bounds(*root, g.worker->boolean(root->id).get(), scattered || root != &o);
             };
             const Object* root = stack_root(scene, x).object;
             // 組み合わせの一番外が o の中にあるときだけ (o が、ほかの形をくり抜くグループなら、中の形ごとに囲む)
@@ -8112,7 +8229,7 @@ Body body_of(const Scene& scene, const Object& o) {
             if (const auto b2 = stack_box(root)) return root == &x ? &keep.emplace_back(model_draw_bounds(x, *b2)) : nullptr;
             std::shared_ptr<const BuiltShape> sh = g.worker ? g.worker->shape(x.id) : nullptr;
             if (!sh || !sh->mesh || sh->mesh->empty()) return nullptr;
-            const text3d::Bounds moved = draw_deform(scene, x, *sh->mesh).shape_box(sh->mesh->bounds);
+            const text3d::Bounds moved = scattered || root != &o ? drawn_bounds(scene, x, *sh->mesh) : draw_deform(scene, x, *sh->mesh).shape_box(sh->mesh->bounds);
             return &keep.emplace_back(model_draw_bounds(x, moved));  // モデルは見た目の大きさにする
         });
         b.bounds = box ? *box : text3d::Bounds{o.transform.pivot, o.transform.pivot};
@@ -8121,7 +8238,7 @@ Body body_of(const Scene& scene, const Object& o) {
     const std::shared_ptr<const BuiltShape> shape = g.worker ? g.worker->shape(o.id) : nullptr;
     if (shape && shape->mesh && !shape->mesh->empty()) {
         // 変形 (S6-5) したものは変形した形を囲む
-        const text3d::Bounds box = draw_deform(scene, o, *shape->mesh).shape_box(shape->mesh->bounds);
+        const text3d::Bounds box = scattered ? drawn_bounds(scene, o, *shape->mesh) : draw_deform(scene, o, *shape->mesh).shape_box(shape->mesh->bounds);
         b.bounds = model_draw_bounds(o, box);  // モデルは見た目の大きさにする (形は基準の大きさ)
     } else {
         b.bounds = {o.transform.pivot, o.transform.pivot};

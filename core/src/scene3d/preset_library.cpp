@@ -418,7 +418,7 @@ Scene model_preset_scene(const Scene& scene, std::string_view id) {
     o.locked = false;
     o.transform.position = {};
     o.boolean_op = BooleanOp::Subtract;
-    std::erase_if(o.deforms, [](const Deformer& d) { return !d.deforms(); });  // くり抜く形は一緒に写さない (M2-46)
+    std::erase_if(o.deforms, [](const Deformer& d) { return d.combines(); });  // くり抜く形は一緒に写さない (M2-46)
     o.time_in = 0.0f;
     o.time_out = -1.0f;
     for (const std::string& ref : object_material_refs(o)) {

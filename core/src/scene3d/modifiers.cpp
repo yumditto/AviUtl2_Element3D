@@ -46,7 +46,7 @@ bool can_combine(const Object& object) { return has_shape(object) || is_boolean_
 int boolean_step_of(const Object& host, std::string_view tool) {
     for (std::size_t i = 0; i < host.deforms.size(); ++i) {
         const Deformer& d = host.deforms[i];
-        if (d.type == DeformType::Boolean && d.object == tool) return static_cast<int>(i);
+        if (d.combines() && d.object == tool) return static_cast<int>(i);
     }
     return -1;
 }
@@ -56,7 +56,7 @@ std::vector<BooleanStep> boolean_steps(const Scene& scene, const Object& host, c
     if (!can_combine(host)) return out;
     for (std::size_t i = 0; i < host.deforms.size(); ++i) {
         const Deformer& d = host.deforms[i];
-        if (d.type != DeformType::Boolean || !d.enabled || boolean_step_of(host, d.object) != static_cast<int>(i)) continue;
+        if (!d.combines() || !d.enabled || boolean_step_of(host, d.object) != static_cast<int>(i)) continue;
         const Object* tool = find_object(scene, d.object, ids);
         if (tool && usable_tool(host, *tool)) out.push_back({i, tool});
     }
@@ -123,7 +123,8 @@ std::string add_boolean_step(Scene& scene, std::string_view host_id, std::string
     d.id = next_deformer_id(host->deforms);
     d.object = tool->id;
     d.op = op;
-    host->deforms.push_back(d);
+    // 散布があれば、そのすぐ前へ
+    host->deforms.insert(std::find_if(host->deforms.begin(), host->deforms.end(), [](const Deformer& x) { return x.scatters(); }), d);
     return d.id;
 }
 
@@ -131,7 +132,47 @@ int deform_count(const Object& host) {
     return static_cast<int>(std::count_if(host.deforms.begin(), host.deforms.end(), [](const Deformer& d) { return d.deforms(); }));
 }
 
-int boolean_step_count(const Object& host) { return static_cast<int>(host.deforms.size()) - deform_count(host); }
+int boolean_step_count(const Object& host) {
+    return static_cast<int>(std::count_if(host.deforms.begin(), host.deforms.end(), [](const Deformer& d) { return d.combines(); }));
+}
+
+int scatter_step_count(const Object& host) {
+    return static_cast<int>(std::count_if(host.deforms.begin(), host.deforms.end(), [](const Deformer& d) { return d.scatters(); }));
+}
+
+const Deformer* scatter_step(const Object& root) {
+    const auto it = std::find_if(root.deforms.begin(), root.deforms.end(), [](const Deformer& d) { return d.scatters() && d.enabled; });
+    return it == root.deforms.end() ? nullptr : &*it;
+}
+
+std::span<const Deformer> shape_deforms(const Object& root) {
+    const std::span<const Deformer> all = root.deforms;
+    const Deformer* s = scatter_step(root);
+    return s ? all.first(static_cast<std::size_t>(s - all.data())) : all;
+}
+
+bool can_move_step(const Object& host, std::size_t index, int step) {
+    const std::size_t upper = step < 0 ? index - 1 : index;  // 入れかわる 2 つの、上の段
+    if ((step < 0 && index == 0) || upper + 1 >= host.deforms.size()) return false;
+    return !(host.deforms[upper].combines() && host.deforms[upper + 1].scatters());
+}
+
+bool order_scatter_step(Object& host) {
+    std::vector<Deformer>& list = host.deforms;
+    const auto at = std::find_if(list.begin(), list.end(), [](const Deformer& d) { return d.scatters(); });
+    const auto last = std::find_if(list.rbegin(), list.rend(), [](const Deformer& d) { return d.combines(); }).base();
+    if (at >= last) return false;
+    std::rotate(at, at + 1, last);
+    return true;
+}
+
+std::string add_scatter_step(Object& host) {
+    if (!can_combine(host) || scatter_step_count(host) >= kMaxScatterSteps) return {};
+    Deformer d = make_deformer(DeformType::Scatter);
+    d.id = next_deformer_id(host.deforms);
+    host.deforms.push_back(d);
+    return d.id;
+}
 
 std::vector<std::string> boolean_tool_choices(const Scene& scene, const Object& host) {
     std::vector<std::string> out;
@@ -188,11 +229,11 @@ std::string add_boolean_shape(Scene& scene, std::string_view host_id, BasicShape
 int prune_boolean_steps(Scene& scene) {
     int removed = 0;
     for (Object& host : scene.objects) {
-        if (std::none_of(host.deforms.begin(), host.deforms.end(), [](const Deformer& d) { return !d.deforms(); })) continue;
+        if (std::none_of(host.deforms.begin(), host.deforms.end(), [](const Deformer& d) { return d.combines(); })) continue;
         std::vector<Deformer> kept;
         for (std::size_t i = 0; i < host.deforms.size(); ++i) {
             const Deformer& d = host.deforms[i];
-            if (!d.deforms()) {
+            if (d.combines()) {
                 const Object* tool = find_object(scene, d.object);
                 if (!tool || tool->parent != host.id || boolean_step_of(host, d.object) != static_cast<int>(i)) {
                     ++removed;
@@ -243,10 +284,10 @@ bool BooleanShapes::is_closed(std::string_view id) const {
 //---------------------------------------------------------------------
 namespace {
 
-// まだ形に掛けていない変形
+// まだ形に掛けていない変形 (散布より後ろは、形ではなく写しに掛けるので除く)
 std::vector<Deformer> remaining_deforms(const Object& root, const TextMesh& mesh) {
     std::vector<Deformer> out;
-    for (const Deformer& d : root.deforms) {
+    for (const Deformer& d : shape_deforms(root)) {
         if (!d.deforms()) continue;
         if (std::find(mesh.baked_deforms.begin(), mesh.baked_deforms.end(), d.id) != mesh.baked_deforms.end()) continue;
         out.push_back(d);
@@ -263,7 +304,7 @@ DrawDeform draw_deform(const Scene& scene, const Object& object, const TextMesh&
     if (!root.object || root.object == &object) {
         if (object.deforms.empty()) return d;
         const Bounds& range = root.object && mesh.group_bounds ? *mesh.group_bounds : mesh.bounds;
-        d.ops = mesh.baked_deforms.empty() ? resolve_deforms(object.deforms, range) : resolve_deforms(remaining_deforms(object, mesh), range);
+        d.ops = mesh.baked_deforms.empty() ? resolve_deforms(shape_deforms(object), range) : resolve_deforms(remaining_deforms(object, mesh), range);
         d.eps = deform_epsilon(d.ops, range);
         return d;
     }
@@ -278,13 +319,58 @@ DrawDeform draw_deform(const Scene& scene, const Object& object, const TextMesh&
     return d;
 }
 
-std::optional<Bounds> deformed_stack_bounds(const Object& root, const BooleanShapes* shapes) {
+namespace {
+
+// 一番外の形かグループ host の散布の写し。range: host の変形の範囲 (組み合わせる座標)、to: 写しを返す座標 → 組み合わせる座標
+std::shared_ptr<const CopyList> host_copies(const Object& host, const Bounds& range, const Mat4& to) {
+    const Deformer* step = can_combine(host) ? scatter_step(host) : nullptr;
+    if (!step) return nullptr;
+    // 散らす範囲・ピボット・後ろの変形は px。モデルの組み合わせる座標は、見た目の大きさを掛ける前
+    float unit = model_draw_scale(host);
+    if (!std::isfinite(unit) || unit <= 0.0f) unit = 1.0f;
+    CopyRequest r;
+    r.settings = step->scatter;
+    const Vec3 pivot = host.transform.pivot;
+    r.pivot = std::isfinite(pivot.x) && std::isfinite(pivot.y) && std::isfinite(pivot.z) ? pivot : Vec3{};
+    r.to = to;
+    for (int i = 0; i < 3; ++i) {
+        for (float& v : r.to.m[i]) v *= unit;
+    }
+    const std::span<const Deformer> after = std::span<const Deformer>(host.deforms).subspan(shape_deforms(host).size() + 1);
+    if (!after.empty()) {
+        // 後ろの変形の範囲: 変形する前の形を、散らす範囲の分だけ広げた箱 (種や数を変えても動かない)
+        const auto half = [](float v) { return std::isfinite(v) ? std::max(v, 0.0f) * 0.5f : 0.0f; };
+        const Vec3 around{half(r.settings.size.x), half(r.settings.size.y), half(r.settings.size.z)};
+        const Bounds field{range.min * unit - around, range.max * unit + around};
+        r.ops = resolve_deforms(after, field);
+        r.eps = deform_epsilon(r.ops, field);
+    }
+    return make_copies(r);
+}
+
+}  // namespace
+
+std::shared_ptr<const CopyList> draw_copies(const Scene& scene, const Object& object, const TextMesh& mesh, const SceneIds* ids) {
+    const StackRoot root = stack_root(scene, object, ids);
+    if (!root.object) return host_copies(object, mesh.bounds, {});
+    return host_copies(*root.object, mesh.group_bounds ? *mesh.group_bounds : mesh.bounds, root.to);
+}
+
+Bounds drawn_bounds(const Scene& scene, const Object& object, const TextMesh& mesh, const SceneIds* ids) {
+    const Bounds box = draw_deform(scene, object, mesh, ids).shape_box(mesh.bounds);
+    const std::shared_ptr<const CopyList> copies = draw_copies(scene, object, mesh, ids);
+    return copies ? copies_bounds(*copies, box) : box;
+}
+
+std::optional<Bounds> deformed_stack_bounds(const Object& root, const BooleanShapes* shapes, bool scattered) {
     if (!shapes) return std::nullopt;
     for (const auto& p : shapes->parts) {
         if (!p || !p->mesh || !p->mesh->group_bounds) continue;
         const std::vector<DeformOp> ops = resolve_deforms(remaining_deforms(root, *p->mesh), *p->mesh->group_bounds);
-        if (ops.empty()) return std::nullopt;
-        return deformed_bounds(ops, *p->mesh->group_bounds);
+        const std::shared_ptr<const CopyList> copies = scattered ? host_copies(root, *p->mesh->group_bounds, {}) : nullptr;
+        if (ops.empty() && !copies) return std::nullopt;
+        const Bounds box = deformed_bounds(ops, *p->mesh->group_bounds);
+        return copies ? copies_bounds(*copies, box) : box;
     }
     return std::nullopt;
 }

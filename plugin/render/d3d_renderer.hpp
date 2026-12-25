@@ -27,6 +27,7 @@
 #include "text3d/bloom.hpp"
 #include "text3d/camera.hpp"
 #include "text3d/caustics.hpp"
+#include "text3d/copies.hpp"
 #include "text3d/environment.hpp"
 #include "text3d/mesh.hpp"
 #include "text3d/pbr.hpp"
@@ -190,7 +191,10 @@ struct DrawItem {
     // 同じ変形を CPU で頂点に掛けるもの (位置と法線を書き換える)。レイトレーシングで描き、変形があるときに入れる (M2-34)
     std::function<void(Vec3&, Vec3&)> deform_vertex;
     ProjectionFrame projection;  // 平面・三面投影の範囲 (M1-4。形の座標)
-    Bounds bounds;  // 動かした・変形した後の外接直方体 (ワールド)。後ろの物の屈折で写しを取り直すか決める (M1-6)
+    Bounds bounds;  // 動かした・変形した後の外接直方体 (ワールド。写しがあれば全部)。後ろの物の屈折で写しを取り直すか決める (M1-6)
+    // 写し (散布 M2-49): この物を、行列を変えて何度も描く (変形した後・world の前に掛ける)。null なら 1 つだけ
+    std::shared_ptr<const CopyList> copies;
+    Vec3 center;  // 形の真ん中 (形の座標)。透ける写しを奥から並べるため
 };
 
 // ライト 1 つ (core の scene3d::ShadeLight と同じ値。plugin/render は scene3d に依存しないので写す)。
@@ -627,7 +631,7 @@ private:
     };
     bool ensure_ray_queues(std::wstring& error);
     // 光線で調べる形と質感を用意する
-    bool prepare_rays(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items, const FrameParams& params,
+    bool prepare_rays(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items, const std::vector<ItemPlan>& plans, const FrameParams& params,
                       const std::vector<MeshBuffer*>& buffers, RenderReport& report);
     bool put_ray_constants(ID3D11DeviceContext* ctx, const FrameParams& params, const RayPass& ray);
     void trace_rays(ID3D11DeviceContext* ctx, const FrameParams& params);
@@ -826,6 +830,21 @@ private:
     std::vector<std::byte> ray_materials_;    // ray_scene_ に渡した質感の表 (同じ場面かを比べる)
     std::vector<std::size_t> ray_objects_;  // items の番号 → ray_scene_ に渡した番号
     UINT instances_ = 1;                // 物を描く回数 (奥行きの区切りの数)
+    // 写し (散布 M2-49) の行列。CopyList::serial ごとに 1 つ
+    struct CopyBuffer {
+        Microsoft::WRL::ComPtr<ID3D11Buffer> buffer;
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
+        std::size_t count = 0;        // 入る数
+        std::uint64_t last_used = 0;  // 最後に使った描画の番号 (copy_tick_)
+    };
+    HRESULT create_copy_buffer(std::size_t count, const CopyMatrix* data, CopyBuffer& out) const;
+    // 物の写しを頂点・ピクセルシェーダに置き、draw が描く数を決める。シェーダの copy_count に入れる数を返す (0 なら写しではない)。
+    // sort: 奥から手前へ並べるときの、写しを掛けた後の座標 → クリップ
+    std::uint32_t bind_copies(ID3D11DeviceContext* ctx, const DrawItem& item, const Mat4* sort = nullptr);
+    std::unordered_map<std::uint64_t, CopyBuffer> copy_buffers_;
+    CopyBuffer copy_sorted_;       // 奥から並べた写し (描くたびに書き直す)
+    std::uint64_t copy_tick_ = 0;  // render の回数
+    UINT copies_ = 1;              // 今の物の写しの数
     Microsoft::WRL::ComPtr<ID3D11BlendState> blend_multiply_;  // AO を色に掛ける
     Microsoft::WRL::ComPtr<ID3D11BlendState> blend_under_;     // 今ある絵の下に敷く (環境を背景に。M2-20)
     Microsoft::WRL::ComPtr<ID3D11SamplerState> border_zero_;     // グリントの筋 (画像の外は 0)

@@ -51,7 +51,7 @@ struct Bvh {
 };
 // 深さの上限。シェーダのスタック (raytrace.hlsl の STACK_SIZE) に収めるため、超えそうな所は数で半分に分ける
 inline constexpr int kMeshBvhDepth = 32;
-inline constexpr int kSceneBvhDepth = 14;
+inline constexpr int kSceneBvhDepth = 18;  // 写し (散布 M2-49) が何万個あっても入る深さ
 // 外接直方体の集まりから木を作る (分け方は表面積の見積もり = SAH。数の多い形はコアに分けて作るが、結果は変わらない)
 Bvh build_bvh(std::span<const Bounds> boxes, int leaf_size, int max_depth);
 
