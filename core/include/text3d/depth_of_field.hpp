@@ -155,6 +155,14 @@ int dof_ray_lens_count(int passes);
 // 区切りの中の小さなぼけの設定
 DofParams dof_view_params(const DofParams& p, const DofLensView& view);
 
+// 形の中心から縁までの長さ (縦横比も入れる)。右から時計回りに kDofEdges 方向。1 つの点のぼけを直接描く物 (浮遊物。M2-56) に使う
+inline constexpr int kDofEdges = 128;
+using DofEdges = std::array<float, kDofEdges>;
+DofEdges dof_edges(const DofShape& shape);
+DofEdges dof_edges(const DofLensView& view);  // 区切りの形 (at が中心、size が 1)
+// 形と同じ面積の円の半径
+float dof_edges_radius(const DofEdges& edges);
+
 // 重み saturate(x)
 inline float dof_saturate(float x) { return x < 0.0f ? 0.0f : (x > 1.0f ? 1.0f : x); }
 

@@ -67,6 +67,7 @@ struct SceneRenderReport {
     double convert_ms = 0.0;    // その時間 (頂点バッファの作成は render.* に含まれる)
     int anims_built = 0;        // 文字アニメで動かした頂点を作った数 (作り置きに無かった)
     double anim_ms = 0.0;       // その時間
+    double motes_ms = 0.0;      // 空気中の浮遊物 (M2-56) の粒を作って並べた時間
     int shadow_lights = 0;      // 影を落としたライトの数 (S4-6)
     std::size_t copies = 0;           // 描いた写し (散布 M2-49) の数
     std::size_t copies_left_out = 0;  // 3D配置の上限 (kHostCopyTriangles) で描かなかった写しの数

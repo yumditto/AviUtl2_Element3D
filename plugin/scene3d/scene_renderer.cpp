@@ -19,6 +19,7 @@
 #include "scene3d/scene_copies.hpp"
 #include "scene3d/shadow.hpp"
 #include "scene3d/text_look.hpp"
+#include "scene3d/motes.hpp"
 #include "scene3d/volume.hpp"
 #include "text3d/crystal_light.hpp"
 #include "text3d/reflection.hpp"
@@ -384,7 +385,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     }
     // 不透明なものを先に、後ろが透ける質感のもの・フェード中の文字を後に奥から (透けて後ろのオブジェクトが見えるように)
     const std::vector<std::size_t> order = draw_order(objects, centers, cam, fading);
-    std::vector<std::pair<std::size_t, float>> see_through;  // 後ろが透ける物の、items の番号と奥行き (draw_order と同じ測り方)
+    std::vector<text3d::AirItem> see_through;  // 後ろが透ける物の、items の番号と奥行き (draw_order と同じ測り方)
     const auto depth_of = [&](const text3d::Mat4& world, text3d::Vec3 c) { return (cam.view_proj * (world * text3d::Vec4{c.x, c.y, c.z, 1.0f})).w; };
     std::vector<DrawItem> items;
     items.reserve(objects.size());
@@ -472,7 +473,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         if (!deform.empty() || item.copies) shadow_items.back().flat = false;  // 曲げた平面は自分にも、写しは写しどうしで影を落とす
         item.bounds = shadow_items.back().bounds;
         item_objects.push_back(fo.object);
-        if (item.blend || fading[index]) see_through.emplace_back(items.size(), depth_of(fo.world, centers[index]));
+        if (item.blend || fading[index]) see_through.push_back({items.size(), depth_of(fo.world, centers[index])});
         if (input.geometry) {
             const bool both = two_sided[index] || (item.ranges && std::any_of(item.ranges->begin(), item.ranges->end(),
                                                                               [](const text3d::MaterialRange& r) { return r.double_sided; }));
@@ -491,8 +492,9 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         }
     }
     report.objects = static_cast<int>(items.size());
-    // 煙・雲 (M2-55): 後ろが透ける物の間に、奥から順に挟む。3D配置 では出さない (本体の物との前後が決まらない)
+    // 煙・雲 (M2-55) と浮遊物 (M2-56): 後ろが透ける物の間に、奥から順に挟む。3D配置 では出さない (本体の物との前後が決まらない)
     if (!input.uv_checker && !input.geometry) {
+        std::vector<text3d::AirVolume> volumes;
         for (const Object& o : scene.objects) {
             if (o.type != ObjectType::Volume || !is_visible(scene, o, &scene_ids)) continue;
             const VolumeLook look = volume_look(o.volume, environment_color(), rig.ambient);
@@ -510,11 +512,27 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
             v.ambient = look.ambient;
             v.glow = look.glow;
             const float depth = depth_of(world, {});
-            const auto nearer = std::find_if(see_through.begin(), see_through.end(), [&](const auto& s) { return s.second < depth; });
-            v.before = nearer == see_through.end() ? items.size() : nearer->first;
+            volumes.push_back({text3d::air_before(see_through, items.size(), depth), depth});
             p.volumes.push_back(v);
         }
         p.volume_quality = input.moving ? text3d::FogQuality::Light : input.quality.fog;
+        const auto t0 = std::chrono::steady_clock::now();
+        text3d::MoteView seen;
+        seen.view_proj = p.view_proj;
+        seen.width = static_cast<float>(out_w);
+        seen.height = static_cast<float>(out_h);
+        seen.focus_z = p.dof_focus_z;
+        seen.dof = p.dof;
+        for (const Object& o : scene.objects) {
+            if (o.type != ObjectType::Motes || !is_visible(scene, o, &scene_ids)) continue;
+            const MotesLook look = motes_look(o.motes, environment_color(), rig.ambient);
+            if (!look.visible()) continue;
+            text3d::place_motes(text3d::make_motes(look.params), world_matrix(scene, o, &scene_ids), seen, static_cast<std::uint32_t>(p.mote_looks.size()), p.motes);
+            p.mote_looks.push_back({look.color, look.light, look.ambient, look.anisotropy, look.glow, look.soft});
+        }
+        text3d::sort_motes(p.motes);
+        p.airs = text3d::air_passes(volumes, p.motes, see_through, items.size());
+        if (!p.motes.empty()) report.motes_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     }
     // ライトの影 (S4-6): 影を落とす物の範囲に合わせてスライスを決め、物ごとにどのスライスへ描くかを決める
     ShadowPlan shadows;
@@ -524,7 +542,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
             shadow_items[i].casts = f.cast;
             shadow_items[i].receives = f.receive || f.only;
         }
-        shadows = plan_shadows(rig, shadow_items, input.quality.shadow_map, p.fog.params.visible() || !p.volumes.empty());
+        shadows = plan_shadows(rig, shadow_items, input.quality.shadow_map, p.fog.params.visible() || !p.airs.empty());
         const ShadowPlan& plan = shadows;
         p.shadow_resolution = plan.resolution;
         for (std::size_t li = 0; li < p.lights.size() && li < plan.first.size(); ++li) {

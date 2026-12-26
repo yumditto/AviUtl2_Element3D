@@ -501,6 +501,31 @@ TEST_CASE("被写界深度・高品質: レンズの区切りは、合わせる�
     CHECK(dof_lens_views({}, 1).size() == 7u);
 }
 
+TEST_CASE("被写界深度: 向きごとの縁までの長さは、形の輪郭と同じ") {
+    DofShape s;
+    for (const float e : dof_edges(s)) CHECK(e == doctest::Approx(1.0f));
+    CHECK(dof_edges_radius(dof_edges(s)) == doctest::Approx(1.0f));
+    s.blades = 6;
+    s.rotation_deg = 15.0f;
+    s.aspect = 0.5f;
+    const DofEdges edges = dof_edges(s);
+    CHECK(edges[32] == doctest::Approx(dof_shape_edge(s, 0.5f * 3.14159265f)).epsilon(0.001));  // 真下は縮まない
+    CHECK(edges[0] == doctest::Approx(0.5f * dof_shape_edge(s, 0.0f)).epsilon(0.001));
+    // 正六角形の面積は円の 0.827 倍
+    CHECK(dof_edges_radius(edges) == doctest::Approx(std::sqrt(0.827f * 0.5f)).epsilon(0.005));
+    // レンズの区切り: 面積の合計が元の形と同じ
+    float sum = 0.0f;
+    for (const DofLensView& v : dof_lens_views(s, 37)) {
+        const DofEdges cell = dof_edges(v);
+        for (const float e : cell) {
+            CHECK(e > 0.2f);
+            CHECK(e <= 1.001f);
+        }
+        sum += dof_edges_radius(cell) * dof_edges_radius(cell) * v.size * v.size;
+    }
+    CHECK(sum == doctest::Approx(0.827f * 0.5f).epsilon(0.02));
+}
+
 TEST_CASE("被写界深度・レイトレーシング: 頼んだ回数の 85% 以上を使う、一番細かい分け方") {
     CHECK(dof_ray_lens_count(1) == 7);
     CHECK(dof_ray_lens_count(16) == 7);
