@@ -1978,7 +1978,7 @@ void trim_picked(bool start) {
         Object* o = id == kTextObjectId ? nullptr : eval_object(id);  // 3Dテキストの範囲は本体のオブジェクトの長さ
         if (!o) continue;
         if (start) {
-            if (o->time_out >= 0.0f && t >= static_cast<double>(o->time_out) - 1e-6) {
+            if (o->time_out >= 0.0f && time_reached(t, static_cast<double>(o->time_out))) {
                 blocked = true;
                 continue;
             }
@@ -1986,7 +1986,8 @@ void trim_picked(bool start) {
             move_edge_keys(g.scene, one, static_cast<double>(o->time_in), t, key_tolerance());  // 端のキーもついていく
             o->time_in = static_cast<float>(t);
         } else {
-            if (t <= static_cast<double>(o->time_in) + 1e-6) {
+            const double in = o->time_in;
+            if (t <= in + same_time_width(in)) {
                 blocked = true;
                 continue;
             }

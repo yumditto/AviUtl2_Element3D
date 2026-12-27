@@ -78,13 +78,9 @@ int set_key(Scene& scene, std::string_view target, double time, std::span<const 
     Key k;
     k.t = time;
     k.v.assign(value.begin(), value.end());
-    // 新しいキーのイージングは、その前のキーと同じにする (無ければ直線)
+    // 新しいキーのイージングは、その前のキーと同じにする (無ければ直線)。形 (中継点・Elastic・Bounce) と反転も全部写す
     for (const Key& other : track->keys) {
-        if (other.t < time) {
-            k.ease = other.ease;
-            k.bezier = other.bezier;
-            k.curve = other.curve;
-        }
+        if (other.t < time) static_cast<EaseCurve&>(k) = other;
     }
     track->keys.push_back(std::move(k));
     sort_keys(*track);

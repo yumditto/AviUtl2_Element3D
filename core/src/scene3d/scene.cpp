@@ -195,8 +195,9 @@ const Object* active_camera_object(const Scene& scene) {
 }
 
 bool object_in_range(const Object& object, double time) {
-    if (std::isfinite(object.time_in) && time < static_cast<double>(object.time_in) - kSameTime) return false;
-    if (std::isfinite(object.time_out) && object.time_out >= 0.0f && time >= static_cast<double>(object.time_out) - kSameTime) {
+    const double in = object.time_in;
+    if (std::isfinite(in) && time < in - same_time_width(in)) return false;  // 時間が NaN なら出す
+    if (std::isfinite(object.time_out) && object.time_out >= 0.0f && time_reached(time, static_cast<double>(object.time_out))) {
         return false;
     }
     return true;
