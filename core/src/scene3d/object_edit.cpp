@@ -468,10 +468,9 @@ std::string split_object(Scene& scene, std::string_view id_view, double time) {
     const std::string id(id_view);
     const Object* src = find_object(scene, id);
     if (!src || src->id == kTextObjectId || !std::isfinite(time)) return {};
-    constexpr double kEps = 1e-6;
     const double in = src->time_in;
     const bool has_out = src->time_out >= 0.0f;
-    if (!(time > in + kEps) || (has_out && !(time < static_cast<double>(src->time_out) - kEps))) return {};
+    if (!(time > in + same_time_width(in)) || (has_out && time_reached(time, static_cast<double>(src->time_out)))) return {};
     const std::string name = src->name;
     const float out = src->time_out;
     // 分けた両方の端にキーを置く (12/22 ゆむさん): 動いている値 (キーのあるトラック) に今の時間のキーを足してから複製し、
@@ -479,15 +478,15 @@ std::string split_object(Scene& scene, std::string_view id_view, double time) {
     const std::vector<std::string> one{id};
     const std::vector<std::string> front_ids = with_descendants(scene, one);
     for (Track& tr : scene.animation) {
-        if (owned_by(tr.target, front_ids)) insert_split_key(tr, time, kEps);
+        if (owned_by(tr.target, front_ids)) insert_split_key(tr, time, kSameTime);
     }
     const std::string copy = duplicate_object(scene, id);  // src は動くので、ここからは id で探す
     if (copy.empty()) return {};
     const std::vector<std::string> copy_one{copy};
     const std::vector<std::string> back_ids = with_descendants(scene, copy_one);
     for (Track& tr : scene.animation) {
-        if (owned_by(tr.target, front_ids)) std::erase_if(tr.keys, [&](const Key& k) { return k.t > time + kEps; });
-        if (owned_by(tr.target, back_ids)) std::erase_if(tr.keys, [&](const Key& k) { return k.t < time - kEps; });
+        if (owned_by(tr.target, front_ids)) std::erase_if(tr.keys, [&](const Key& k) { return k.t > time + kSameTime; });
+        if (owned_by(tr.target, back_ids)) std::erase_if(tr.keys, [&](const Key& k) { return k.t < time - kSameTime; });
     }
     const auto find = [&scene](const std::string& x) -> Object* {
         for (Object& o : scene.objects) {

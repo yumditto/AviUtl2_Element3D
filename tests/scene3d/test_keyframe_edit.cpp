@@ -1,5 +1,6 @@
 #include <doctest.h>
 
+#include <array>
 #include <vector>
 
 #include "scene3d/keyframe_edit.hpp"
@@ -74,6 +75,31 @@ TEST_CASE("キー編集: 新しいキーのイージングは前のキーと同�
     find_track(s, t)->keys[0].ease = Ease::OutCubic;
     set_key(s, t, 2.0, a, kTol);
     CHECK(find_track(s, t)->keys[1].ease == Ease::OutCubic);
+    // 反転・Elastic・Bounce・ベジェ曲線の形も全部同じ (M2-57b)
+    Key& first = find_track(s, t)->keys[0];
+    first.ease = Ease::Elastic;
+    first.reverse = true;
+    first.elastic = {0.3f, 0.7f, 1.1f};
+    first.bounce = {0.4f, 0.6f};
+    first.bezier = {0.1f, 0.2f, 0.3f, 0.9f};
+    first.curve = {CurvePoint{0.5f, 0.7f, 0.4f, 0.6f, 0.6f, 0.8f, true}};
+    const float b[] = {5.0f};
+    const int added = set_key(s, t, 0.5, b, kTol);
+    REQUIRE(added == 1);
+    const Key& k = find_track(s, t)->keys[1];
+    CHECK(k.t == 0.5);
+    CHECK(k.v == std::vector<float>{5.0f});
+    CHECK(k.ease == Ease::Elastic);
+    CHECK(k.reverse);
+    CHECK(k.elastic.peak == 0.3f);
+    CHECK(k.elastic.decay == 0.7f);
+    CHECK(k.elastic.amplitude == 1.1f);
+    CHECK(k.bounce.x == 0.4f);
+    CHECK(k.bounce.y == 0.6f);
+    CHECK(k.bezier == std::array<float, 4>{0.1f, 0.2f, 0.3f, 0.9f});
+    REQUIRE(k.curve.size() == 1);
+    CHECK(k.curve[0].split);
+    remove_key(s, t, 1);
     // 「止める」も同じ: 止めている途中にキーを足しても、その後ろが勝手に動き出さない (M2-57)
     find_track(s, t)->keys[0].ease = Ease::Hold;
     set_key(s, t, 1.0, a, kTol);

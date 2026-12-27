@@ -1104,6 +1104,31 @@ TEST_CASE("エディタの文字アニメ: 範囲") {
     CHECK(moved.triangles.size() == text3d::concat_triangles(mesh).size());
 }
 
+TEST_CASE("エディタの文字アニメ: 一度に切り替わる時間は、始まりがどのフレームでも遅れない (M2-57b)") {
+    // 始まりは float なので、1/30 秒の倍数にぴったりの値にならない。前は、始まりによって 1 フレーム遅れて出ていた
+    TextAnimator type = make_text_animator(TextAnimKind::Typewriter, "textanim1");
+    type.type_speed = 10.0f;  // 30 fps で 3 フレームに 1 文字
+    type.type_fade = 0.0f;
+    TextAnimator pop = make_text_animator(TextAnimKind::Entrance, "textanim1");
+    pop.duration = 0.0f;  // 長さ 0 の登場 = 始まりで全部の文字が一度に出る
+    int late = 0, early = 0, pop_wrong = 0;
+    for (int first = 0; first < 3000; first += 7) {
+        type.start = static_cast<float>(first / 30.0);
+        for (int r = 0; r < 12; ++r) {
+            const int frame = first + r * 3;
+            if (typewriter_transforms(type, 12, frame / 30.0)[static_cast<std::size_t>(r)].opacity != 1.0f) ++late;
+            if (typewriter_transforms(type, 12, (frame - 1) / 30.0)[static_cast<std::size_t>(r)].opacity != 0.0f) ++early;
+        }
+        if (first % 5 != 0) continue;
+        pop.start = type.start;
+        if (!text_anim_at_rest(anim_layer_at(pop, "ABC", first / 30.0))) ++pop_wrong;
+        if (text_anim_at_rest(anim_layer_at(pop, "ABC", (first - 1) / 30.0))) ++pop_wrong;
+    }
+    CHECK(late == 0);
+    CHECK(early == 0);
+    CHECK(pop_wrong == 0);
+}
+
 TEST_CASE("エディタの文字アニメ: タイプライター") {
     TextAnimator a = make_text_animator(TextAnimKind::Typewriter, "textanim1");
     a.start = 1.0f;
