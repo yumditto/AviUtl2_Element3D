@@ -18,6 +18,7 @@
 #include "media_object.hpp"
 #include "plugin_state.hpp"
 #include "scene_renderer.hpp"
+#include "shader_code.hpp"
 #include "text3d/parallel.hpp"
 #include "user_presets.hpp"
 
@@ -86,7 +87,8 @@ EXTERN_C __declspec(dllexport) void RegisterPlugin(HOST_APP_TABLE* host) {
         }
     }
     try {
-        // シェーダのコンパイル (数百 ms〜数秒) も裏で始める。最初にオブジェクトを置いたときに待たないように
+        // シェーダの用意も裏で始める (実行時にコンパイルするときは数秒かかる)。最初にオブジェクトを置いたときに待たないように
+        log_info(L"[scene3d] シェーダ: " + text3d::win::shader_code_status().note);
         text3d::win::warm_up_shaders();
         g_env_warmup = std::thread([] { warm_up_environment(); });
     } catch (...) {

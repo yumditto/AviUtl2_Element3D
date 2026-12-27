@@ -1,7 +1,6 @@
 #include "host_space_gpu.hpp"
 
 #include <d3d11_1.h>
-#include <d3dcompiler.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -11,23 +10,13 @@
 #include <limits>
 
 #include "common.hpp"
+#include "shader_code.hpp"
 
 namespace scene3d::plugin::host_space_gpu {
 
 namespace {
 
 using Microsoft::WRL::ComPtr;
-
-// 深度は使わないので、奥行きの面で切られないように真ん中にする (手前は core で切ってある)
-constexpr char kShader[] = R"(
-cbuffer Params : register(b0) { row_major float4x4 m; };
-float4 vsmain(float3 pos : POSITION) : SV_Position {
-    float4 p = mul(m, float4(pos, 1.0));
-    p.z = 0.5 * p.w;
-    return p;
-}
-float4 psmain() : SV_Target { return 0.0; }
-)";
 
 struct State {
     ComPtr<ID3D11Device> device;
@@ -56,11 +45,11 @@ bool ensure(ID3D11Device* device, std::wstring& error) {
     const UINT flags = (device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0
                            ? static_cast<UINT>(D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED)
                            : 0u;
-    ComPtr<ID3DBlob> vs, ps, log;
-    const auto compile = [&](const char* entry, const char* target, ComPtr<ID3DBlob>& out) {
-        return SUCCEEDED(D3DCompile(kShader, sizeof(kShader) - 1, "scene3d_host_space", nullptr, nullptr, entry, target, 0, 0,
-                                    &out, &log));
-    };
+    ComPtr<ID3DBlob> vs, ps;
+    if (!text3d::win::load_shader("host_space", "vsmain", "vs_5_0", vs, error) ||
+        !text3d::win::load_shader("host_space", "psmain", "ps_5_0", ps, error)) {
+        return false;
+    }
     const D3D11_INPUT_ELEMENT_DESC element = {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0};
     D3D11_BUFFER_DESC cb{};
     cb.ByteWidth = sizeof(text3d::Mat4);
@@ -75,7 +64,6 @@ bool ensure(ID3D11Device* device, std::wstring& error) {
     dd.DepthEnable = FALSE;
     if (FAILED(device1->CreateDeviceContextState(flags, &level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device), nullptr,
                                                  &s.context)) ||
-        !compile("vsmain", "vs_5_0", vs) || !compile("psmain", "ps_5_0", ps) ||
         FAILED(device->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &s.vs)) ||
         FAILED(device->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &s.ps)) ||
         FAILED(device->CreateInputLayout(&element, 1, vs->GetBufferPointer(), vs->GetBufferSize(), &s.layout)) ||

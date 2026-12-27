@@ -6,6 +6,7 @@
 #include <wrl/client.h>
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 
 #include "scene3d/animation.hpp"
@@ -36,6 +37,7 @@ struct PluginState {
     EDIT_HANDLE* edit = nullptr;
     Microsoft::WRL::ComPtr<IDWriteFactory2> dwrite;
     SharedShapeCache shapes{32};  // 本番の形 (エディタとメディアオブジェクトで共有)
+    std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();  // プラグインが読み込まれた時間 (最初の絵までを測る)
 };
 PluginState& state();
 

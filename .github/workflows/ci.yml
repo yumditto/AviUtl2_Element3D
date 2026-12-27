@@ -60,116 +60,28 @@ jobs:
         with:
           submodules: true
       - name: Configure
-        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DSCENE3D_WARNINGS_AS_ERRORS=ON
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DSCENE3D_WARNINGS_AS_ERRORS=ON -DSCENE3D_PRECOMPILE_SHADERS=ON
       - name: Build
         run: cmake --build build --config Release
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
-      - name: シェーダを fxc でコンパイルできるか確かめる
+      # 一覧 (plugin/render/shaders.cmake) の全部を 1 つずつコンパイルして時間を出し、プラグインに入れた中間コードと比べる (M2-58)。
+      # シェーダを変えたら、この時間を前後で比べる
+      - name: シェーダを確かめる (コンパイルの時間・入れ忘れ)
         shell: pwsh
         run: |
-          $fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\fxc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
-          if (-not $fxc) { Write-Error "fxc.exe が見つかりません"; exit 1 }
-          Write-Host "fxc: $($fxc.FullName)"
-          $entries = @{
-            "scene" = @(@("vsmain", "vs_5_0"), @("psmain", "ps_5_0"))
-            "background" = @(@("vsmain", "vs_5_0"), @("psbackground", "ps_5_0"))
-            "post"  = @(@("vsmain", "vs_5_0"), @("psmain", "ps_5_0"))
-            "bloom" = @(@("vsmain", "vs_5_0"), @("psprefilter", "ps_5_0"), @("psdown", "ps_5_0"), @("psup", "ps_5_0"), @("psglintbright", "ps_5_0"), @("psglintrowmax", "ps_5_0"), @("psglintselect", "ps_5_0"), @("psglintstreak", "ps_5_0"))
-            "ao"    = @(@("vsmain", "vs_5_0"), @("psao", "ps_5_0"), @("psaoblur", "ps_5_0"), @("psaoapply", "ps_5_0"))
-            "dof"   = @(@("vsmain", "vs_5_0"), @("psdofsplit", "ps_5_0"), @("psdoffar", "ps_5_0"), @("psdoftile", "ps_5_0"), @("psdofspread", "ps_5_0"), @("psdofnear", "ps_5_0"), @("psdofapply", "ps_5_0"), @("psdofadd", "ps_5_0"), @("psdofmean", "ps_5_0"))
-            "ray_stop" = @(@("psraynoise", "ps_5_0"), @("psraystop", "ps_5_0"), @("psrayhide", "ps_5_0"), @("psrayadd", "ps_5_0"), @("psraymean", "ps_5_0"))
-            "shadow" = @(,@("vsshadow", "vs_5_0"))  # 1 つだけの配列は , を付けないと平らになる
-          }
-          # 1 つずつコンパイルの時間を出す (プラグインは起動時に同じものを D3DCompile する。置いてから出るまでの待ちに効く)
-          $total = 0.0
-          foreach ($s in $entries.Keys) {
-            foreach ($e in $entries[$s]) {
-              $sw = [System.Diagnostics.Stopwatch]::StartNew()
-              & $fxc.FullName /nologo /O3 /E $e[0] /T $e[1] /Fo "$env:RUNNER_TEMP\$s.$($e[0]).cso" "plugin/render/shaders/$s.hlsl"
-              if ($LASTEXITCODE -ne 0) { exit 1 }
-              $ms = $sw.Elapsed.TotalMilliseconds
-              $total += $ms
-              Write-Host ("compile {0}.{1}: {2:N0} ms" -f $s, $e[0], $ms)
-            }
-          }
-          Write-Host ("compile total: {0:N0} ms" -f $total)
-          # 質感の画像を読む版 (M1-5)
-          foreach ($e in @(@("scene", "psmain", "ps_5_0"), @("shadow", "vsshadowmask", "vs_5_0"), @("shadow", "psshadowmask", "ps_5_0"))) {
-            $sw = [System.Diagnostics.Stopwatch]::StartNew()
-            & $fxc.FullName /nologo /O3 /D TEXTURES=1 /E $e[1] /T $e[2] /Fo "$env:RUNNER_TEMP\$($e[0]).$($e[1]).tex.cso" "plugin/render/shaders/$($e[0]).hlsl"
-            if ($LASTEXITCODE -ne 0) { exit 1 }
-            Write-Host ("{0}.{1} (TEXTURES): {2:N0} ms" -f $e[0], $e[1], $sw.Elapsed.TotalMilliseconds)
-          }
-          # シェーダーの種類 (トゥーンなど) も描く版 (M2-26)
-          $sw = [System.Diagnostics.Stopwatch]::StartNew()
-          & $fxc.FullName /nologo /O3 /D TEXTURES=1 /D STYLES=1 /E psmain /T ps_5_0 /Fo "$env:RUNNER_TEMP\scene.psmain.style.cso" "plugin/render/shaders/scene.hlsl"
+          & build/plugin/render_test/Release/scene3d_render_test.exe --shaders
+          exit $LASTEXITCODE
+      # 実行時にコンパイルする道 (fxc の無い環境・開発用の環境変数) でも同じ絵になるか。最初の絵までの時間も並べて出る
+      - name: 最初の絵までの時間 (ビルド時のシェーダ・実行時のコンパイル)
+        shell: pwsh
+        run: |
+          $exe = "build/plugin/render_test/Release/scene3d_render_test.exe"
+          & $exe --only text_gold --out "$env:RUNNER_TEMP\first-built"
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          Write-Host ("scene.psmain (STYLES): {0:N0} ms" -f $sw.Elapsed.TotalMilliseconds)
-          # 被写界深度の高品質で使う頂点シェーダ (M2-25d)
-          $sw = [System.Diagnostics.Stopwatch]::StartNew()
-          & $fxc.FullName /nologo /O3 /D LENS=1 /E vsmain /T vs_5_0 /Fo "$env:RUNNER_TEMP\scene.vsmain.lens.cso" "plugin/render/shaders/scene.hlsl"
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          Write-Host ("scene.vsmain (LENS): {0:N0} ms" -f $sw.Elapsed.TotalMilliseconds)
-          # レイトレーシング (M2-34)。使うときだけコンパイルする
-          foreach ($e in @(@("psrays", "ps_5_0"), @("csraytrace", "cs_5_0"), @("csraylist", "cs_5_0"), @("psraymix", "ps_5_0"))) {
-            $sw = [System.Diagnostics.Stopwatch]::StartNew()
-            & $fxc.FullName /nologo /O3 /D TEXTURES=1 /D STYLES=1 /D RAYS=1 /E $e[0] /T $e[1] /Fo "$env:RUNNER_TEMP\scene.$($e[0]).cso" "plugin/render/shaders/scene.hlsl"
-            if ($LASTEXITCODE -ne 0) { exit 1 }
-            Write-Host ("scene.{0} (RAYS): {1:N0} ms" -f $e[0], $sw.Elapsed.TotalMilliseconds)
-          }
-          # クリスタルの中を通る光 (M2-35)。使うときだけコンパイルする
-          $sw = [System.Diagnostics.Stopwatch]::StartNew()
-          & $fxc.FullName /nologo /O3 /D CRYSTAL=1 /E cscrystal /T cs_5_0 /Fo "$env:RUNNER_TEMP\scene.cscrystal.cso" "plugin/render/shaders/scene.hlsl"
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          Write-Host ("scene.cscrystal (CRYSTAL): {0:N0} ms" -f $sw.Elapsed.TotalMilliseconds)
-          # ほかの物の映り込み (M2-39)。使うときだけコンパイルする
-          foreach ($e in @(@("psreflect", "ps_5_0", "REFLECT_SURFACE"), @("csreflect", "cs_5_0", "REFLECT"), @("csreflectblur", "cs_5_0", "REFLECT"), @("psmain", "ps_5_0", "REFLECT_DRAW"))) {
-            $sw = [System.Diagnostics.Stopwatch]::StartNew()
-            $defines = if ($e[2] -eq "REFLECT") { @("/D", "REFLECT=1") } else { @("/D", "TEXTURES=1", "/D", "STYLES=1", "/D", "$($e[2])=1") }
-            & $fxc.FullName /nologo /O3 @defines /E $e[0] /T $e[1] /Fo "$env:RUNNER_TEMP\scene.$($e[0]).$($e[2]).cso" "plugin/render/shaders/scene.hlsl"
-            if ($LASTEXITCODE -ne 0) { exit 1 }
-            Write-Host ("scene.{0} ({1}): {2:N0} ms" -f $e[0], $e[2], $sw.Elapsed.TotalMilliseconds)
-          }
-          # 霧と光の筋 (M2-54)。使うときだけコンパイルする
-          foreach ($e in @(@("scene", "csfog", "cs_5_0", "FOG_VOLUME"), @("scene", "csfogsum", "cs_5_0", "FOG_VOLUME"), @("fog_screen", "psfogback", "ps_5_0", "FOG"), @("fog_screen", "psfogray", "ps_5_0", "FOG"), @("ao", "psaofog", "ps_5_0", "AO_FOG"))) {
-            $sw = [System.Diagnostics.Stopwatch]::StartNew()
-            & $fxc.FullName /nologo /O3 /D "$($e[3])=1" /E $e[1] /T $e[2] /Fo "$env:RUNNER_TEMP\$($e[0]).$($e[1]).cso" "plugin/render/shaders/$($e[0]).hlsl"
-            if ($LASTEXITCODE -ne 0) { exit 1 }
-            Write-Host ("{0}.{1} ({2}): {3:N0} ms" -f $e[0], $e[1], $e[3], $sw.Elapsed.TotalMilliseconds)
-          }
-          # 煙・雲 (M2-55)。使うときだけコンパイルする
-          foreach ($e in @(@("csvolume", "cs_5_0"), @("csvolumelight", "cs_5_0"), @("vsvolume", "vs_5_0"), @("psvolume", "ps_5_0"), @("psvolumedepth", "ps_5_0"))) {
-            $sw = [System.Diagnostics.Stopwatch]::StartNew()
-            & $fxc.FullName /nologo /O3 /D VOLUME=1 /E $e[0] /T $e[1] /Fo "$env:RUNNER_TEMP\scene.$($e[0]).cso" "plugin/render/shaders/scene.hlsl"
-            if ($LASTEXITCODE -ne 0) { exit 1 }
-            Write-Host ("scene.{0} (VOLUME): {1:N0} ms" -f $e[0], $sw.Elapsed.TotalMilliseconds)
-          }
-          # 空気中の浮遊物 (M2-56)。使うときだけコンパイルする
-          foreach ($e in @(@("csmotes", "cs_5_0"), @("vsmotes", "vs_5_0"), @("psmotes", "ps_5_0"), @("psmotesalpha", "ps_5_0"))) {
-            $sw = [System.Diagnostics.Stopwatch]::StartNew()
-            & $fxc.FullName /nologo /O3 /D MOTES=1 /E $e[0] /T $e[1] /Fo "$env:RUNNER_TEMP\scene.$($e[0]).cso" "plugin/render/shaders/scene.hlsl"
-            if ($LASTEXITCODE -ne 0) { exit 1 }
-            Write-Host ("scene.{0} (MOTES): {1:N0} ms" -f $e[0], $sw.Elapsed.TotalMilliseconds)
-          }
-          # クリスタルを通ったライトの光 (M2-37)。使うときだけコンパイルする
-          foreach ($e in @(@("csphotons", "cs_5_0"), @("vssplat", "vs_5_0"), @("pssplat", "ps_5_0"))) {
-            $defs = @("/D", "CAUSTICS=1")
-            if ($e[0] -eq "csphotons") { $defs += @("/D", "PHOTONS=1") }
-            $sw = [System.Diagnostics.Stopwatch]::StartNew()
-            & $fxc.FullName /nologo /O3 @defs /E $e[0] /T $e[1] /Fo "$env:RUNNER_TEMP\scene.$($e[0]).cso" "plugin/render/shaders/scene.hlsl"
-            if ($LASTEXITCODE -ne 0) { exit 1 }
-            Write-Host ("scene.{0} (CAUSTICS): {1:N0} ms" -f $e[0], $sw.Elapsed.TotalMilliseconds)
-          }
-          # AO・被写界深度は深度が MSAA のときの版も
-          foreach ($e in @("psao", "psaoblur")) {
-            & $fxc.FullName /nologo /O3 /D AO_MSAA=1 /E $e /T ps_5_0 /Fo "$env:RUNNER_TEMP\ao.$e.msaa.cso" "plugin/render/shaders/ao.hlsl"
-            if ($LASTEXITCODE -ne 0) { exit 1 }
-          }
-          foreach ($e in @("psdofsplit", "psdofapply")) {
-            & $fxc.FullName /nologo /O3 /D DOF_MSAA=1 /E $e /T ps_5_0 /Fo "$env:RUNNER_TEMP\dof.$e.msaa.cso" "plugin/render/shaders/dof.hlsl"
-            if ($LASTEXITCODE -ne 0) { exit 1 }
-          }
+          $env:SCENE3D_RUNTIME_SHADERS = "$pwd\plugin\render\shaders"
+          & $exe --only text_gold --out "$env:RUNNER_TEMP\first-runtime"
+          exit $LASTEXITCODE
       - name: 成果物をまとめる (プラグインとカメラ効果スクリプト)
         shell: pwsh
         run: |

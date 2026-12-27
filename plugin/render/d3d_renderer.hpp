@@ -104,12 +104,13 @@ GpuVertices to_gpu_vertices(const TextMesh& mesh, std::vector<std::uint32_t>& in
 // 変形のために細かく切った形 (M2-28) は隣り合う三角形が多く、頂点シェーダの仕事が約 1/4〜1/6 になる
 void share_vertices(GpuVertices& vertices, std::vector<std::uint32_t>& indices);
 
-// シェーダのコンパイルを裏のスレッドで始める (プロセスで 1 回。起動時に呼ぶと最初の描画で待たない)
+// シェーダの用意 (ビルド時のものを読む。無ければコンパイルする。shader_code.hpp) を裏のスレッドで始める
+// (プロセスで 1 回。起動時に呼ぶと最初の描画で待たない)
 void warm_up_shaders();
-// シェーダーの種類 (M2-26。トゥーンなど) も描く版のコンパイルを裏のスレッドで始める (プロセスで 1 回)。
+// シェーダーの種類 (M2-26。トゥーンなど) も描く版の用意を裏のスレッドで始める (プロセスで 1 回)。
 // 標準だけのプロジェクトで無駄に作らないよう、エディタを開いたときに呼ぶ (呼ばなくても、使うときに作る)
 void warm_up_style_shaders();
-// レイトレーシング (M2-34) のシェーダのコンパイルを裏のスレッドで始める (プロセスで 1 回。数秒かかるので、使うシーンを開いたときに呼ぶ)
+// レイトレーシング (M2-34) のシェーダの用意を裏のスレッドで始める (プロセスで 1 回。コンパイルすると数秒かかるので、使うシーンを開いたときに呼ぶ)
 void warm_up_ray_shaders();
 // クリスタルの中を通る光 (M2-35) のシェーダも同じ。ready: 作り終えたか (まだ始めていなければ始める)
 void warm_up_crystal_shaders();
@@ -410,8 +411,8 @@ struct RenderReport {
     // 初回・変化時のログ用
     D3D11_TEXTURE2D_DESC target_desc{};
     bool resources_recreated = false;
-    double shader_compile_ms = -1.0;  // 今回コンパイルした場合だけ
-    double shader_build_ms = -1.0;    // シェーダをコンパイルした時間 (プロセスで 1 回。裏のスレッドで作ったときも入る)
+    double shader_compile_ms = -1.0;  // シェーダの用意を待った時間 (今回デバイスの物を作った場合だけ)
+    double shader_build_ms = -1.0;    // シェーダの用意にかかった時間 (プロセスで 1 回。裏のスレッドの分も入る。ビルド時のものは読むだけ)
     double env_upload_ms = -1.0;      // 今回環境マップを GPU へ送った場合だけ (既定の環境を作る時間を含む)
     int shadow_slices = 0;            // 描いた影のスライスの数 (S4-6)
     int shadow_reused = 0;            // 前の絵のまま使った影のスライスの数 (M2-24)

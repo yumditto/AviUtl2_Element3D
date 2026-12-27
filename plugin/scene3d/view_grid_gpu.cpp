@@ -1,15 +1,17 @@
 #include "view_grid_gpu.hpp"
 
-#include <d3dcompiler.h>
+#include <d3d11.h>
 #include <wrl/client.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <utility>
 
 #include "imgui_impl_dx11.h"
+#include "shader_code.hpp"
 #include "ui_theme.hpp"
 
 namespace scene3d::plugin::view_grid_gpu {
@@ -18,49 +20,7 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-// ImGui の頂点シェーダの出力 (imgui_impl_dx11.cpp の PS_INPUT と同じ並び)。
-// uv.x = 線の奥行き (z / w)、uv.y = 線の幅の向きの位置 (-1〜1。縁を薄くする)
-constexpr char kShader[] = R"(
-cbuffer GridParams : register(b0) {
-    float2 origin;      // 視点の絵の左上 (フレームバッファの px)
-    float2 to_texel;    // フレームバッファの px → 深度のテクセル
-    float2 limit;       // 深度の大きさ (テクセル)
-    float near_z;
-    float far_z;
-    float half_width;   // 線の幅の半分 (フレームバッファの px)
-    float use_depth;    // 0 なら深度で切らない (まだ描いていない・大きさが合わない)
-    float2 pad;
-};
-struct PS_INPUT {
-    float4 pos : SV_POSITION;
-    float4 col : COLOR0;
-    float2 uv  : TEXCOORD0;
-};
-#if GRID_MSAA
-Texture2DMS<float> scene_depth : register(t1);
-#else
-Texture2D<float> scene_depth : register(t1);
-#endif
-// クリップ座標の z / w → 視点からの奥行き (text3d::perspective_px の逆)
-float linear_depth(float z) { return near_z * far_z / max(far_z - z * (far_z - near_z), 1e-6); }
-float4 main(PS_INPUT input) : SV_Target {
-    if (use_depth > 0.5) {
-        int2 p = int2((input.pos.xy - origin) * to_texel);
-        if (p.x >= 0 && p.y >= 0 && p.x < (int)limit.x && p.y < (int)limit.y) {
-#if GRID_MSAA
-            float d = scene_depth.Load(p, 0);
-#else
-            float d = scene_depth.Load(int3(p, 0));
-#endif
-            // 物の面より奥の線は描かない (床に置いた物の接する所がちらつかないよう、少しだけ余裕を持つ)
-            if (d < 1.0 && linear_depth(input.uv.x) > linear_depth(d) * 1.002 + 0.05) discard;
-        }
-    }
-    float a = saturate((1.0 - abs(input.uv.y)) * half_width);
-    return float4(input.col.rgb, input.col.a * a);
-}
-)";
-
+// shaders/view_grid.hlsl の cbuffer GridParams
 struct Params {
     float origin[2];
     float to_texel[2];
@@ -90,14 +50,12 @@ struct Begin {
     float half_width;  // ImGui の座標の px
 };
 
-bool compile(ID3D11Device* device, bool msaa, ComPtr<ID3D11PixelShader>& out) {
-    const D3D_SHADER_MACRO defines[] = {{"GRID_MSAA", msaa ? "1" : "0"}, {nullptr, nullptr}};
-    ComPtr<ID3DBlob> code, error;
-    if (FAILED(D3DCompile(kShader, sizeof(kShader) - 1, "scene3d_view_grid", defines, nullptr, "main", "ps_5_0", 0, 0, &code,
-                          &error))) {
-        return false;
-    }
-    return SUCCEEDED(device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &out));
+bool create(ID3D11Device* device, bool msaa, ComPtr<ID3D11PixelShader>& out) {
+    const D3D_SHADER_MACRO defines[] = {{"GRID_MSAA", "1"}, {nullptr, nullptr}};
+    ComPtr<ID3DBlob> code;
+    std::wstring error;
+    return text3d::win::load_shader("view_grid", "psgrid", "ps_5_0", code, error, msaa ? defines : nullptr) &&
+           SUCCEEDED(device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &out));
 }
 
 void on_begin(const ImDrawList*, const ImDrawCmd* cmd) {
@@ -154,7 +112,7 @@ bool init(ID3D11Device* device, std::function<text3d::win::DepthView()> depth) {
     bd.Usage = D3D11_USAGE_DYNAMIC;
     bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    if (!compile(device, false, s->ps[0]) || !compile(device, true, s->ps[1]) ||
+    if (!create(device, false, s->ps[0]) || !create(device, true, s->ps[1]) ||
         FAILED(device->CreateBuffer(&bd, nullptr, &s->cb))) {
         delete s;
         return false;

@@ -1,7 +1,5 @@
 #include "d3d_renderer.hpp"
 
-#include <d3dcompiler.h>
-
 #include <algorithm>
 #include <bit>
 #include <chrono>
@@ -18,7 +16,7 @@
 #include <numeric>
 #include <utility>
 
-#include "render_shaders.hpp"
+#include "shader_code.hpp"
 #include "text3d/ambient_occlusion.hpp"
 #include "text3d/bloom.hpp"
 #include "text3d/crystal_light.hpp"
@@ -698,54 +696,9 @@ std::wstring hr_text(const wchar_t* what, HRESULT hr) {
     return buf;
 }
 
-std::wstring to_wide(const char* s, size_t n) {
-    std::wstring w;
-    for (size_t i = 0; i < n && s[i]; ++i) w.push_back(static_cast<wchar_t>(static_cast<unsigned char>(s[i])));
-    return w;
-}
-
-// 埋め込んだシェーダの #include "texture_maps.hlsl"・"deform.hlsl"・"raytrace.hlsl" など
-class ShaderInclude final : public ID3DInclude {
-public:
-    HRESULT STDMETHODCALLTYPE Open(D3D_INCLUDE_TYPE, LPCSTR name, LPCVOID, LPCVOID* data, UINT* bytes) override {
-        const std::string_view file = name;
-        const std::string* text = file == "texture_maps.hlsl" ? &shaders::k_texture_maps
-                                  : file == "deform.hlsl"     ? &shaders::k_deform
-                                  : file == "copies.hlsl"     ? &shaders::k_copies
-                                  : file == "raytrace.hlsl"   ? &shaders::k_raytrace
-                                  : file == "crystal.hlsl"    ? &shaders::k_crystal
-                                  : file == "reflect.hlsl"    ? &shaders::k_reflect
-                                  : file == "caustics.hlsl"   ? &shaders::k_caustics
-                                  : file == "fog.hlsl"        ? &shaders::k_fog
-                                  : file == "fog_volume.hlsl" ? &shaders::k_fog_volume
-                                  : file == "volume.hlsl"     ? &shaders::k_volume
-                                  : file == "motes.hlsl"      ? &shaders::k_motes
-                                                              : nullptr;
-        if (!text) return E_FAIL;
-        *data = text->data();
-        *bytes = static_cast<UINT>(text->size());
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE Close(LPCVOID) override { return S_OK; }
-};
-
-bool compile(const std::string& src, const char* entry, const char* target, ComPtr<ID3DBlob>& out,
-             std::wstring& error, const D3D_SHADER_MACRO* defines = nullptr) {
-    ShaderInclude include;
-    ComPtr<ID3DBlob> err;
-    const HRESULT hr = D3DCompile(src.data(), src.size(), "text3d_bspike", defines, &include, entry, target,
-                                  D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &out, &err);
-    if (FAILED(hr)) {
-        error = hr_text(L"シェーダのコンパイルに失敗", hr);
-        if (err) error += L": " + to_wide(static_cast<const char*>(err->GetBufferPointer()), err->GetBufferSize());
-        return false;
-    }
-    return true;
-}
-
-// シェーダの中間コード (デバイスによらない)。D3DCompile は 25 回で数百 ms〜数秒かかるので、
-// プロセスで 1 回だけ作り、メディアオブジェクトとエディタの両方の Renderer で使う。
-// 起動時に warm_up_shaders() で裏のスレッドで作り始め、最初の描画で待つ時間を減らす
+// シェーダの中間コード (デバイスによらない)。ふだんはビルド時に作ったものを読むだけ (shader_code.hpp。M2-58)。
+// 実行時にコンパイルすると数秒かかるので、プロセスで 1 回だけ用意し、メディアオブジェクトとエディタの両方の Renderer で使う。
+// 起動時に warm_up_shaders() で裏のスレッドで用意し始め、最初の描画で待つ時間を減らす
 struct ShaderBlobs {
     ComPtr<ID3DBlob> vs, ps, post_vs, post_ps, bloom_vs, bloom_pre, bloom_down, bloom_up, glint_bright, glint_rowmax,
         glint_select, glint_streak, ao_ps[2], ao_blur[2], ao_apply, dof_split[2], dof_far, dof_tile,
@@ -757,41 +710,36 @@ struct ShaderBlobs {
 void compile_all(ShaderBlobs& b) {
     const auto t0 = std::chrono::steady_clock::now();
 
-    const std::string& scene = shaders::k_scene;
-    const std::string& ao = shaders::k_ao;
     const D3D_SHADER_MACRO ao_msaa[] = {{"AO_MSAA", "1"}, {nullptr, nullptr}};
-    const std::string& dof = shaders::k_dof;
     const D3D_SHADER_MACRO dof_msaa[] = {{"DOF_MSAA", "1"}, {nullptr, nullptr}};
-    const std::string& post = shaders::k_post;
-    const std::string& bloom = shaders::k_bloom;
-    if (!compile(scene, "vsmain", "vs_5_0", b.vs, b.error) ||
-        !compile(scene, "psmain", "ps_5_0", b.ps, b.error) ||
-        !compile(post, "vsmain", "vs_5_0", b.post_vs, b.error) ||
-        !compile(post, "psmain", "ps_5_0", b.post_ps, b.error) ||
-        !compile(bloom, "vsmain", "vs_5_0", b.bloom_vs, b.error) ||
-        !compile(bloom, "psprefilter", "ps_5_0", b.bloom_pre, b.error) ||
-        !compile(bloom, "psdown", "ps_5_0", b.bloom_down, b.error) ||
-        !compile(bloom, "psup", "ps_5_0", b.bloom_up, b.error) ||
-        !compile(bloom, "psglintbright", "ps_5_0", b.glint_bright, b.error) ||
-        !compile(bloom, "psglintrowmax", "ps_5_0", b.glint_rowmax, b.error) ||
-        !compile(bloom, "psglintselect", "ps_5_0", b.glint_select, b.error) ||
-        !compile(bloom, "psglintstreak", "ps_5_0", b.glint_streak, b.error) ||
-        !compile(ao, "psao", "ps_5_0", b.ao_ps[0], b.error) ||
-        !compile(ao, "psao", "ps_5_0", b.ao_ps[1], b.error, ao_msaa) ||
-        !compile(ao, "psaoblur", "ps_5_0", b.ao_blur[0], b.error) ||
-        !compile(ao, "psaoblur", "ps_5_0", b.ao_blur[1], b.error, ao_msaa) ||
-        !compile(ao, "psaoapply", "ps_5_0", b.ao_apply, b.error) ||
-        !compile(dof, "psdofsplit", "ps_5_0", b.dof_split[0], b.error) ||
-        !compile(dof, "psdofsplit", "ps_5_0", b.dof_split[1], b.error, dof_msaa) ||
-        !compile(dof, "psdoffar", "ps_5_0", b.dof_far, b.error) ||
-        !compile(dof, "psdoftile", "ps_5_0", b.dof_tile, b.error) ||
-        !compile(dof, "psdofspread", "ps_5_0", b.dof_spread, b.error) ||
-        !compile(dof, "psdofnear", "ps_5_0", b.dof_near, b.error) ||
-        !compile(dof, "psdofapply", "ps_5_0", b.dof_apply[0], b.error) ||
-        !compile(dof, "psdofapply", "ps_5_0", b.dof_apply[1], b.error, dof_msaa) ||
-        !compile(shaders::k_background, "vsmain", "vs_5_0", b.background_vs, b.error) ||
-        !compile(shaders::k_background, "psbackground", "ps_5_0", b.background_ps, b.error) ||
-        !compile(shaders::k_shadow, "vsshadow", "vs_5_0", b.shadow_vs, b.error)) {
+    if (!load_shader("scene", "vsmain", "vs_5_0", b.vs, b.error) ||
+        !load_shader("scene", "psmain", "ps_5_0", b.ps, b.error) ||
+        !load_shader("post", "vsmain", "vs_5_0", b.post_vs, b.error) ||
+        !load_shader("post", "psmain", "ps_5_0", b.post_ps, b.error) ||
+        !load_shader("bloom", "vsmain", "vs_5_0", b.bloom_vs, b.error) ||
+        !load_shader("bloom", "psprefilter", "ps_5_0", b.bloom_pre, b.error) ||
+        !load_shader("bloom", "psdown", "ps_5_0", b.bloom_down, b.error) ||
+        !load_shader("bloom", "psup", "ps_5_0", b.bloom_up, b.error) ||
+        !load_shader("bloom", "psglintbright", "ps_5_0", b.glint_bright, b.error) ||
+        !load_shader("bloom", "psglintrowmax", "ps_5_0", b.glint_rowmax, b.error) ||
+        !load_shader("bloom", "psglintselect", "ps_5_0", b.glint_select, b.error) ||
+        !load_shader("bloom", "psglintstreak", "ps_5_0", b.glint_streak, b.error) ||
+        !load_shader("ao", "psao", "ps_5_0", b.ao_ps[0], b.error) ||
+        !load_shader("ao", "psao", "ps_5_0", b.ao_ps[1], b.error, ao_msaa) ||
+        !load_shader("ao", "psaoblur", "ps_5_0", b.ao_blur[0], b.error) ||
+        !load_shader("ao", "psaoblur", "ps_5_0", b.ao_blur[1], b.error, ao_msaa) ||
+        !load_shader("ao", "psaoapply", "ps_5_0", b.ao_apply, b.error) ||
+        !load_shader("dof", "psdofsplit", "ps_5_0", b.dof_split[0], b.error) ||
+        !load_shader("dof", "psdofsplit", "ps_5_0", b.dof_split[1], b.error, dof_msaa) ||
+        !load_shader("dof", "psdoffar", "ps_5_0", b.dof_far, b.error) ||
+        !load_shader("dof", "psdoftile", "ps_5_0", b.dof_tile, b.error) ||
+        !load_shader("dof", "psdofspread", "ps_5_0", b.dof_spread, b.error) ||
+        !load_shader("dof", "psdofnear", "ps_5_0", b.dof_near, b.error) ||
+        !load_shader("dof", "psdofapply", "ps_5_0", b.dof_apply[0], b.error) ||
+        !load_shader("dof", "psdofapply", "ps_5_0", b.dof_apply[1], b.error, dof_msaa) ||
+        !load_shader("background", "vsmain", "vs_5_0", b.background_vs, b.error) ||
+        !load_shader("background", "psbackground", "ps_5_0", b.background_ps, b.error) ||
+        !load_shader("shadow", "vsshadow", "vs_5_0", b.shadow_vs, b.error)) {
         return;
     }
     b.compile_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -805,9 +753,9 @@ struct TextureBlobs {
 
 void compile_textured(TextureBlobs& b) {
     const D3D_SHADER_MACRO defines[] = {{"TEXTURES", "1"}, {nullptr, nullptr}};
-    if (compile(shaders::k_scene, "psmain", "ps_5_0", b.scene_ps, b.error, defines) &&
-        compile(shaders::k_shadow, "vsshadowmask", "vs_5_0", b.shadow_vs, b.error, defines)) {
-        compile(shaders::k_shadow, "psshadowmask", "ps_5_0", b.shadow_ps, b.error, defines);
+    if (load_shader("scene", "psmain", "ps_5_0", b.scene_ps, b.error, defines) &&
+        load_shader("shadow", "vsshadowmask", "vs_5_0", b.shadow_vs, b.error, defines)) {
+        load_shader("shadow", "psshadowmask", "ps_5_0", b.shadow_ps, b.error, defines);
     }
 }
 
@@ -819,7 +767,7 @@ struct StyleBlobs {
 
 void compile_styled(StyleBlobs& b) {
     const D3D_SHADER_MACRO defines[] = {{"TEXTURES", "1"}, {"STYLES", "1"}, {nullptr, nullptr}};
-    compile(shaders::k_scene, "psmain", "ps_5_0", b.scene_ps, b.error, defines);
+    load_shader("scene", "psmain", "ps_5_0", b.scene_ps, b.error, defines);
 }
 
 std::mutex g_blob_mutex;
@@ -846,9 +794,9 @@ const LensBlobs& lens_blobs() {
     static const LensBlobs blobs = [] {
         LensBlobs b;
         const D3D_SHADER_MACRO defines[] = {{"LENS", "1"}, {nullptr, nullptr}};
-        if (compile(shaders::k_scene, "vsmain", "vs_5_0", b.vs, b.error, defines) &&
-            compile(shaders::k_dof, "psdofadd", "ps_5_0", b.add_ps, b.error)) {
-            compile(shaders::k_dof, "psdofmean", "ps_5_0", b.mean_ps, b.error);
+        if (load_shader("scene", "vsmain", "vs_5_0", b.vs, b.error, defines) &&
+            load_shader("dof", "psdofadd", "ps_5_0", b.add_ps, b.error)) {
+            load_shader("dof", "psdofmean", "ps_5_0", b.mean_ps, b.error);
         }
         return b;
     }();
@@ -885,17 +833,17 @@ std::shared_future<std::shared_ptr<const RayBlobs>> ray_blobs_future() {
                           auto b = std::make_shared<RayBlobs>();
                           std::wstring trace_error;
                           std::future<bool> trace = std::async(std::launch::async, [&] {
-                              return compile(shaders::k_scene, "csraytrace", "cs_5_0", b->trace_cs, trace_error, defines) &&
-                                     compile(shaders::k_scene, "csraylist", "cs_5_0", b->list_cs, trace_error, defines) &&
-                                     compile(shaders::k_scene, "psraymix", "ps_5_0", b->mix_ps, trace_error, defines);
+                              return load_shader("scene", "csraytrace", "cs_5_0", b->trace_cs, trace_error, defines) &&
+                                     load_shader("scene", "csraylist", "cs_5_0", b->list_cs, trace_error, defines) &&
+                                     load_shader("scene", "psraymix", "ps_5_0", b->mix_ps, trace_error, defines);
                           });
-                          compile(shaders::k_scene, "psrays", "ps_5_0", b->surface_ps, b->error, defines);
+                          load_shader("scene", "psrays", "ps_5_0", b->surface_ps, b->error, defines);
                           if (!trace.get() && b->error.empty()) b->error = trace_error;
                           if (b->error.empty()) {
                               for (const auto& [entry, blob] : std::initializer_list<std::pair<const char*, ComPtr<ID3DBlob>*>>{
                                        {"psraynoise", &b->noise_ps}, {"psraystop", &b->stop_ps}, {"psrayhide", &b->hide_ps},
                                        {"psrayadd", &b->add_ps}, {"psraymean", &b->mean_ps}}) {
-                                  if (!compile(shaders::k_ray_stop, entry, "ps_5_0", *blob, b->error)) break;
+                                  if (!load_shader("ray_stop", entry, "ps_5_0", *blob, b->error)) break;
                               }
                           }
                           return std::shared_ptr<const RayBlobs>(std::move(b));
@@ -920,12 +868,12 @@ std::shared_future<std::shared_ptr<const CrystalBlobs>> crystal_blobs_future() {
                               static constexpr D3D_SHADER_MACRO photons[] = {{"CAUSTICS", "1"}, {"PHOTONS", "1"}, {nullptr, nullptr}};
                               auto b = std::make_shared<CrystalBlobs>();
                               std::future<void> caustics = std::async(std::launch::async, [&] {
-                                  if (compile(shaders::k_scene, "csphotons", "cs_5_0", b->photon_cs, b->caustic_error, photons) &&
-                                      compile(shaders::k_scene, "vssplat", "vs_5_0", b->splat_vs, b->caustic_error, splat)) {
-                                      compile(shaders::k_scene, "pssplat", "ps_5_0", b->splat_ps, b->caustic_error, splat);
+                                  if (load_shader("scene", "csphotons", "cs_5_0", b->photon_cs, b->caustic_error, photons) &&
+                                      load_shader("scene", "vssplat", "vs_5_0", b->splat_vs, b->caustic_error, splat)) {
+                                      load_shader("scene", "pssplat", "ps_5_0", b->splat_ps, b->caustic_error, splat);
                                   }
                               });
-                              compile(shaders::k_scene, "cscrystal", "cs_5_0", b->cs, b->error, defines);
+                              load_shader("scene", "cscrystal", "cs_5_0", b->cs, b->error, defines);
                               caustics.get();
                               return std::shared_ptr<const CrystalBlobs>(std::move(b));
                           }).share();
@@ -950,13 +898,13 @@ std::shared_future<std::shared_ptr<const ReflectBlobs>> reflect_blobs_future() {
                               auto b = std::make_shared<ReflectBlobs>();
                               std::wstring draw_error, trace_error;
                               std::future<bool> drawn = std::async(std::launch::async, [&] {
-                                  return compile(shaders::k_scene, "psmain", "ps_5_0", b->draw_ps, draw_error, draw);
+                                  return load_shader("scene", "psmain", "ps_5_0", b->draw_ps, draw_error, draw);
                               });
                               std::future<bool> traced = std::async(std::launch::async, [&] {
-                                  return compile(shaders::k_scene, "csreflect", "cs_5_0", b->trace_cs, trace_error, trace) &&
-                                         compile(shaders::k_scene, "csreflectblur", "cs_5_0", b->blur_cs, trace_error, trace);
+                                  return load_shader("scene", "csreflect", "cs_5_0", b->trace_cs, trace_error, trace) &&
+                                         load_shader("scene", "csreflectblur", "cs_5_0", b->blur_cs, trace_error, trace);
                               });
-                              compile(shaders::k_scene, "psreflect", "ps_5_0", b->surface_ps, b->error, surface);
+                              load_shader("scene", "psreflect", "ps_5_0", b->surface_ps, b->error, surface);
                               if (!drawn.get() && b->error.empty()) b->error = draw_error;
                               if (!traced.get() && b->error.empty()) b->error = trace_error;
                               return std::shared_ptr<const ReflectBlobs>(std::move(b));
@@ -980,12 +928,12 @@ std::shared_future<std::shared_ptr<const FogBlobs>> fog_blobs_future() {
                           static constexpr D3D_SHADER_MACRO ao[] = {{"AO_FOG", "1"}, {nullptr, nullptr}};
                           static constexpr D3D_SHADER_MACRO ao_msaa[] = {{"AO_FOG", "1"}, {"AO_MSAA", "1"}, {nullptr, nullptr}};
                           auto b = std::make_shared<FogBlobs>();
-                          if (compile(shaders::k_scene, "csfog", "cs_5_0", b->cs, b->error, volume) &&
-                              compile(shaders::k_scene, "csfogsum", "cs_5_0", b->sum_cs, b->error, volume) &&
-                              compile(shaders::k_fog_screen, "psfogback", "ps_5_0", b->back_ps, b->error) &&
-                              compile(shaders::k_fog_screen, "psfogray", "ps_5_0", b->ray_ps, b->error) &&
-                              compile(shaders::k_ao, "psaofog", "ps_5_0", b->ao_ps[0], b->error, ao)) {
-                              compile(shaders::k_ao, "psaofog", "ps_5_0", b->ao_ps[1], b->error, ao_msaa);
+                          if (load_shader("scene", "csfog", "cs_5_0", b->cs, b->error, volume) &&
+                              load_shader("scene", "csfogsum", "cs_5_0", b->sum_cs, b->error, volume) &&
+                              load_shader("fog_screen", "psfogback", "ps_5_0", b->back_ps, b->error) &&
+                              load_shader("fog_screen", "psfogray", "ps_5_0", b->ray_ps, b->error) &&
+                              load_shader("ao", "psaofog", "ps_5_0", b->ao_ps[0], b->error, ao)) {
+                              load_shader("ao", "psaofog", "ps_5_0", b->ao_ps[1], b->error, ao_msaa);
                           }
                           return std::shared_ptr<const FogBlobs>(std::move(b));
                       }).share();
@@ -1008,7 +956,7 @@ std::shared_future<std::shared_ptr<const VolumeBlobs>> volume_blobs_future() {
                              static constexpr D3D_SHADER_MACRO defines[] = {{"VOLUME", "1"}, {nullptr, nullptr}};
                              auto b = std::make_shared<VolumeBlobs>();
                              const auto build = [&](const char* entry, const char* target, ComPtr<ID3DBlob>& out) {
-                                 return compile(shaders::k_scene, entry, target, out, b->error, defines);
+                                 return load_shader("scene", entry, target, out, b->error, defines);
                              };
                              if (build("csvolume", "cs_5_0", b->cs) && build("csvolumelight", "cs_5_0", b->light_cs) &&
                                  build("vsvolume", "vs_5_0", b->vs) && build("psvolume", "ps_5_0", b->ps) && build("psvolumedepth", "ps_5_0", b->depth_ps)) {
@@ -1033,7 +981,7 @@ std::shared_future<std::shared_ptr<const MotesBlobs>> motes_blobs_future() {
                             static constexpr D3D_SHADER_MACRO defines[] = {{"MOTES", "1"}, {nullptr, nullptr}};
                             auto b = std::make_shared<MotesBlobs>();
                             const auto build = [&](const char* entry, const char* target, ComPtr<ID3DBlob>& out) {
-                                return compile(shaders::k_scene, entry, target, out, b->error, defines);
+                                return load_shader("scene", entry, target, out, b->error, defines);
                             };
                             build("csmotes", "cs_5_0", b->cs) && build("vsmotes", "vs_5_0", b->vs) && build("psmotes", "ps_5_0", b->ps) &&
                                 build("psmotesalpha", "ps_5_0", b->alpha_ps);
