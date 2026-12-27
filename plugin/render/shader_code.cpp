@@ -150,9 +150,15 @@ bool compile(const char* file, const char* entry, const char* target, const D3D_
     std::swprintf(buf, std::size(buf), L"シェーダのコンパイルに失敗 (hr=0x%08lX)", static_cast<unsigned long>(hr));
     error = buf;
     if (log) {
-        // 文字は ASCII (日本語はコメントだけ)
         const auto* s = static_cast<const char*>(log->GetBufferPointer());
-        error += L": " + widen(std::string_view(s, strnlen(s, log->GetBufferSize())));
+        std::string message(s, strnlen(s, log->GetBufferSize()));
+        // コンパイラはファイルの名前の前に今のフォルダを付ける (そこには無いので、まぎらわしい)。名前だけにする
+        if (const std::size_t at = message.find(name); at != std::string::npos) {
+            const std::size_t line = message.rfind('\n', at) + 1;  // 無ければ npos + 1 = 0
+            const std::string folder = message.substr(line, at - line);
+            for (std::size_t i = 0; !folder.empty() && (i = message.find(folder + name, i)) != std::string::npos;) message.erase(i, folder.size());
+        }
+        error += L": " + widen(message);
     }
     return false;
 }
