@@ -102,7 +102,7 @@
 ## S5-3: イージングに Elastic・Bounce・反転（12/11 要望）
 
 キーのイージングと、エディタの文字アニメ（登場・退場）の「カーブ」を同じ選び方にした
-（直線・ベジェ曲線・Elastic・Bounce・加速・減速・加減速）。ベジェ曲線・Elastic・Bounce は「曲線を編集」の窓で形を変えられ、
+（直線・ベジェ曲線・Elastic・Bounce・加速・減速・加減速・止める）。ベジェ曲線・Elastic・Bounce は「曲線を編集」の窓で形を変えられ、
 「反転」でグラフを 180 度回した形にできる（最後に行き過ぎる・跳ねる形 ⇄ 最初に行き過ぎる・跳ねる形）。
 
 - Elastic: つまみの左右 = 最初の山の時刻（揺れの速さ）、上下 = 揺れの減り方（下ほど長く揺れる）。横線 = 最初の山の高さ。
@@ -121,6 +121,7 @@
 - core: `EaseCurve`（ease・bezier・curve・reverse・elastic・bounce）。`Key` はこれを持つ。`TextAnimator::curve`。
   `apply_ease_curve` / `elastic_ease` / `bounce_ease`（animation.hpp）。
 - 文字アニメの登場・退場は、動いている間だけ曲線を 257 点の折れ線にして text3d の `Easing::Custom` で渡す。
+  「止める」だけは折れ線にすると段が斜めになるので `Easing::Hold` で渡す（M2-57）。1 文字ずつ、動き終わる時間に一度に切り替わる。
 - ダイアログの文字アニメのカーブ（3Dtext と同じ一覧）は変えていない。
 
 ### 実機で確かめること

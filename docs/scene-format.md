@@ -54,7 +54,7 @@
 - 効果: `effects.exposure`、`effects.bloom.intensity` `effects.bloom.threshold` `effects.bloom.scatter`、`effects.glint.intensity` `effects.glint.threshold` `effects.glint.angle` `effects.glint.length` `effects.glint.spacing`、`effects.ao.strength` `effects.ao.radius`
 
 ### イージング
-`linear` `hold` (次のキーまで変えない) `inQuad` `outQuad` `inOutQuad` `inCubic` `outCubic` `inOutCubic`
+`linear` `hold` (次のキーまで変えず、次のキーの時間ちょうどで切り替える。`reverse` は効かない) `inQuad` `outQuad` `inOutQuad` `inCubic` `outCubic` `inOutCubic`
 `inSine` `outSine` `inOutSine` `inBack` `outBack` `inOutBack` `bezier` (CSS の cubic-bezier と同じ) `elastic` `bounce`。
 イージングはキーに付け、そのキーから次のキーまでの動き方を決める。形の値:
 

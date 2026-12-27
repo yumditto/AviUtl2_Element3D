@@ -3636,10 +3636,14 @@ ui::Num percent(float speed, float lo, float hi) { return {speed, lo, hi, "%.1f"
 
 // 下で定義 (イージングの一覧・曲線の窓)
 const char* ease_label(Ease e);
-bool ease_menu_items(Ease& ease);
+bool ease_menu_items(Ease& ease, const char* hold_help);
 bool has_curve_shape(Ease e);
+bool curve_window_button(Ease e);
 void open_curve_for_key();
 void open_curve_for_anim(const std::string& id);
+// 「止める」の説明 (キーと、文字アニメの登場・退場で、切り替わる時間の言い方が違う。M2-57)
+constexpr const char* kHoldKeyHelp = "次のキーまで値を変えず、次のキーの時間で切り替える";
+constexpr const char* kHoldAnimHelp = "1 つずつ、動き終わる時間まで変えず、そこで一度に切り替える";
 
 // 文字アニメ (エディタ): 登場・退場とディレイを上から順に重ねる。値は ◇ でキーを打てる
 const char* text_anim_kind_label(TextAnimKind kind) {
@@ -3849,15 +3853,13 @@ void draw_text_anim_inspector() {
                     def.overlap, a.id + ".overlap");
             ui::prop_row("カーブ", "1 文字ずつのイージング。ダイアログの文字アニメの「カーブ」と同じもの");
             if (ui::begin_combo("##ease", ease_label(a.curve.ease))) {
-                const bool c = ease_menu_items(a.curve.ease);
+                const bool c = ease_menu_items(a.curve.ease, kHoldAnimHelp);
                 if (c && has_curve_shape(a.curve.ease)) open_curve_for_anim(a.id);
                 track(c);
                 ui::end_combo();
             }
-            if (has_curve_shape(a.curve.ease)) {
-                check("反転", "イージングを前後に裏返す", &a.curve.reverse);
-                if (ui::small_button("曲線を編集")) open_curve_for_anim(a.id);
-            }
+            if (has_curve_shape(a.curve.ease)) check("反転", "イージングを前後に裏返す", &a.curve.reverse);
+            if (curve_window_button(a.curve.ease)) open_curve_for_anim(a.id);
             ui::note(a.direction == text3d::AnimDirection::In ? "下の値は動き始めの状態です (そこから元の位置へ)"
                                                               : "下の値は動き終わりの状態です (元の位置から)");
         } else if (a.kind == TextAnimKind::Delay) {
@@ -4487,24 +4489,25 @@ void draw_settings_inspector() {
 //	プロパティの名前 (タイムライン・コントロールの一覧に出す)
 //---------------------------------------------------------------------
 const char* const kEaseNames[] = {
-    "直線", "止める (次のキーで切り替え)", "加速", "減速", "加減速", "加速 (強)", "減速 (強)", "加減速 (強)",
+    "直線", "止める", "加速", "減速", "加減速", "加速 (強)", "減速 (強)", "加減速 (強)",
     "加速 (なめらか)", "減速 (なめらか)", "加減速 (なめらか)", "少し戻ってから進む", "行き過ぎて戻る",
     "戻って行き過ぎる", "ベジェ曲線", "Elastic", "Bounce",
 };
 static_assert(std::size(kEaseNames) == static_cast<std::size_t>(Ease::Count), "Ease と合わせる");
 // 選べるイージング (12/10 ゆむさん指定の 5 つと順番)。加速・減速は本体の移動と同じ 2 乗。
 // ほかの種類は読み込んだキーにあれば名前を出して残す (データとしては今までどおり使える)
-// 12/11 要望で Elastic・Bounce を追加 (グラフで形を変えられる)
-constexpr Ease kEaseMenu[] = {Ease::Linear, Ease::Bezier, Ease::Elastic, Ease::Bounce, Ease::InQuad, Ease::OutQuad, Ease::InOutQuad};
+// 12/11 要望で Elastic・Bounce を追加 (グラフで形を変えられる)。12/27 指示書 01 で「止める」を最後に追加 (M2-57)
+constexpr Ease kEaseMenu[] = {Ease::Linear, Ease::Bezier,  Ease::Elastic,   Ease::Bounce,
+                              Ease::InQuad, Ease::OutQuad, Ease::InOutQuad, Ease::Hold};
 const char* ease_label(Ease e) {
     const int i = static_cast<int>(e);
     return i >= 0 && i < static_cast<int>(Ease::Count) ? kEaseNames[i] : "?";
 }
-// イージングを選ぶ一覧。選んだら true
-bool ease_menu_items(Ease& ease) {
+// イージングを選ぶ一覧。選んだら true。hold_help: 「止める」の説明 (kHoldKeyHelp か kHoldAnimHelp)
+bool ease_menu_items(Ease& ease, const char* hold_help) {
     bool changed = false;
     for (const Ease e : kEaseMenu) {
-        if (ui::menu_item(ease_label(e), nullptr, ease == e) && ease != e) {
+        if (ui::menu_item(ease_label(e), e == Ease::Hold ? hold_help : nullptr, ease == e) && ease != e) {
             ease = e;
             changed = true;
         }
@@ -9547,6 +9550,19 @@ double timeline_length() {
     return std::max({len, g.time, 1.0});
 }
 
+// 動き方のグラフの点 (横 = 時間、縦 = 進み具合。0〜1 を steps 個に分ける)。
+// 「止める」は段の角をそのまま返す (等間隔に計算すると、最後の 1 つが斜めの線になる)
+std::vector<ImVec2> ease_graph(const EaseCurve& curve, int steps) {
+    if (curve.ease == Ease::Hold) return {ImVec2(0.0f, 0.0f), ImVec2(1.0f, 0.0f), ImVec2(1.0f, 1.0f)};
+    std::vector<ImVec2> points;
+    points.reserve(static_cast<std::size_t>(steps) + 1);
+    for (int i = 0; i <= steps; ++i) {
+        const float u = static_cast<float>(i) / static_cast<float>(steps);
+        points.push_back(ImVec2(u, apply_ease_curve(curve, u)));
+    }
+    return points;
+}
+
 // キーを選んでいるときの設定 (イージング)
 void draw_key_panel() {
     Track* tr = find_track(g.scene, g.key_target);
@@ -9561,7 +9577,7 @@ void draw_key_panel() {
     const bool last = g.key_index + 1 >= static_cast<int>(tr->keys.size());
     ui::begin_disabled(last);
     if (ui::begin_combo_width("##ease", ease_label(k.ease), ImGui::GetFontSize() * ui::kEaseComboEm)) {
-        if (ease_menu_items(k.ease)) {
+        if (ease_menu_items(k.ease, kHoldKeyHelp)) {
             if (has_curve_shape(k.ease)) open_curve_for_key();
             g.view_dirty = true;
             g.pending_commit = true;
@@ -9569,9 +9585,9 @@ void draw_key_panel() {
         ui::end_combo();
     }
     ui::help(last ? "最後のキーです (イージングは次のキーまでの値の変わり方)" : "このキーから次のキーまでのイージング");
+    ImGui::SameLine();
+    if (curve_window_button(k.ease)) open_curve_for_key();
     if (has_curve_shape(k.ease)) {
-        ImGui::SameLine();
-        if (ui::small_button("曲線を編集")) open_curve_for_key();
         ImGui::SameLine();
         if (ui::check_inline("反転", &k.reverse, "イージングを前後に裏返す")) {
             g.view_dirty = true;
@@ -9585,11 +9601,11 @@ void draw_key_panel() {
     ImGui::Dummy(ImVec2(h * 1.6f, h));
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRect(p0, ImVec2(p0.x + h * 1.6f, p0.y + h), ui::color::border);
+    const std::vector<ImVec2> graph = ease_graph(last ? EaseCurve{} : k, 24);
+    const float pad = !last && k.ease == Ease::Hold ? h * 0.2f : 0.0f;  // 段の縦の線が枠と重ならないように
     ImVec2 prev = p0;
-    for (int i = 0; i <= 24; ++i) {
-        const float u = static_cast<float>(i) / 24.0f;
-        const float v = last ? u : apply_key_ease(k, u);
-        const ImVec2 q(p0.x + u * h * 1.6f, p0.y + h - std::clamp(v, -0.2f, 1.2f) * h * 0.8f - h * 0.1f);
+    for (std::size_t i = 0; i < graph.size(); ++i) {
+        const ImVec2 q(p0.x + pad + graph[i].x * (h * 1.6f - pad * 2.0f), p0.y + h - std::clamp(graph[i].y, -0.2f, 1.2f) * h * 0.8f - h * 0.1f);
         if (i > 0) dl->AddLine(prev, q, ui::color::accent, ui::px(ui::kLine));
         prev = q;
     }
@@ -9942,12 +9958,16 @@ void draw_timeline() {
         rdl->AddText(ImVec2(row.x + indent + ui::px(ui::space::xs), row.y + (row_h - ImGui::GetFontSize()) * 0.5f),
                      selected_row ? ui::color::text : ui::color::text_weak, label.c_str());
         rdl->PopClipRect();
-        // キーとキーの間に線 (動いている区間)
+        // キーとキーの間に線 (動いている区間 = 実線、止めている区間 = 破線)
         for (std::size_t k = 1; k < tr.keys.size(); ++k) {
             const float y = row.y + row_h * 0.5f;
-            const bool hold = tr.keys[k - 1].ease == Ease::Hold;
-            rdl->AddLine(ImVec2(x_of(tr.keys[k - 1].t), y), ImVec2(x_of(tr.keys[k].t), y),
-                         hold ? ui::color::border : ui::color::text_weak, ui::px(ui::kLine));
+            const float from = x_of(tr.keys[k - 1].t), to = x_of(tr.keys[k].t);
+            if (tr.keys[k - 1].ease == Ease::Hold) {
+                ui::draw_dashed_hline(rdl, from, to, y, ui::px(ui::kTimelineHoldDash), ui::px(ui::kTimelineHoldGap),
+                                      ui::color::text_weak, ui::px(ui::kLine));
+            } else {
+                rdl->AddLine(ImVec2(from, y), ImVec2(to, y), ui::color::text_weak, ui::px(ui::kLine));
+            }
         }
         for (std::size_t k = 0; k < tr.keys.size(); ++k) {
             const ImVec2 c(x_of(tr.keys[k].t), row.y + row_h * 0.5f);
@@ -9975,7 +9995,7 @@ void draw_timeline() {
             }
             if (ui::begin_menu("##keymenu")) {
                 ui::note_inline("このキーから次のキーまでのイージング");
-                if (!changed_keys && ease_menu_items(tr.keys[k].ease)) {
+                if (!changed_keys && ease_menu_items(tr.keys[k].ease, kHoldKeyHelp)) {
                     if (has_curve_shape(tr.keys[k].ease)) {
                         g.key_target = tr.target;
                         g.key_index = static_cast<int>(k);
@@ -10195,10 +10215,17 @@ void draw_timeline() {
 }
 
 //---------------------------------------------------------------------
-//	画面: イージングの曲線 (ベジェ曲線・Elastic・Bounce をグラフで編集する窓)
+//	画面: イージングの曲線 (ベジェ曲線・Elastic・Bounce をグラフで編集する窓。「止める」は形を見るだけ)
 //---------------------------------------------------------------------
 // 形をグラフで編集できる動き方か
 bool has_curve_shape(Ease e) { return e == Ease::Bezier || e == Ease::Elastic || e == Ease::Bounce; }
+// 曲線の窓に出せる動き方か (「止める」は段の形を見るだけで、編集はできない。M2-57)
+bool has_curve_window(Ease e) { return has_curve_shape(e) || e == Ease::Hold; }
+// 曲線の窓を開くボタン (窓に出せない動き方なら何も出さない)。押したら true
+bool curve_window_button(Ease e) {
+    if (has_curve_shape(e)) return ui::small_button("曲線を編集");
+    return e == Ease::Hold && ui::small_button("曲線を表示", "段の形を見る (形は決まっているので編集できません)");
+}
 
 // 窓で編集している動き方: 選んだキー、または文字アニメ (登場・退場)
 EaseCurve* curve_target() {
@@ -10243,6 +10270,7 @@ ImVec2 curve_point_pos(const EaseCurve& k, int id) {
     }
 }
 int curve_point_count(const EaseCurve& k) {
+    if (k.ease == Ease::Hold) return 0;
     if (k.ease == Ease::Elastic) return 3;
     if (k.ease == Ease::Bounce) return 1;
     return 2 + static_cast<int>(k.curve.size()) * 3;
@@ -10357,7 +10385,7 @@ void draw_curve_editor() {
     g.curve_hovered = false;
     if (!g.curve_open) return;
     EaseCurve* target = curve_target();
-    if (!target || !has_curve_shape(target->ease)) {
+    if (!target || !has_curve_window(target->ease)) {
         g.curve_open = false;
         g.curve_drag = -1;
         return;
@@ -10380,24 +10408,31 @@ void draw_curve_editor() {
     ui::help_mark(k.ease == Ease::Bezier
                       ? "・点をドラッグ: 形を変える\n・ダブルクリック: 中継点を追加\n・中継点を右クリック: ハンドル分離・削除\n"
                         "・Ctrl + ホイール: 拡大縮小\n・中ドラッグ: 移動\n・Shift: 縦か横だけ\n・Alt: グリッドに合わせる"
+                  : k.ease == Ease::Hold
+                      ? "・形は決まっているので編集できない\n・Ctrl + ホイール: 拡大縮小\n・中ドラッグ: 移動"
                   : k.ease == Ease::Elastic
                       ? "・つまみの左右: 揺れの速さ\n・つまみの上下: 揺れの減り方 (下ほど長く揺れる)\n・横線: 最初の山の高さ\n"
                         "・Ctrl + ホイール: 拡大縮小\n・中ドラッグ: 移動\n・Shift: 縦か横だけ\n・Alt: グリッドに合わせる"
                       : "・1 回目の谷をドラッグ: 左へ寄せるほど跳ねる回数が増え、下げるほど高く跳ねる\n"
                         "・Ctrl + ホイール: 拡大縮小\n・中ドラッグ: 移動\n・Shift: 縦か横だけ\n・Alt: グリッドに合わせる");
-    // 種類 (ベジェ曲線・Elastic・Bounce) と反転
-    for (const Ease e : {Ease::Bezier, Ease::Elastic, Ease::Bounce}) {
+    // 種類 (ベジェ曲線・Elastic・Bounce・止める) と反転
+    for (const Ease e : {Ease::Bezier, Ease::Elastic, Ease::Bounce, Ease::Hold}) {
+        if (e != Ease::Bezier) ui::same_line_check(ease_label(e));
         if (ui::radio(ease_label(e), k.ease == e) && k.ease != e) {
             k.ease = e;
             g.curve_drag = -1;
             changed = true;
         }
-        ImGui::SameLine();
     }
+    ui::same_line_check("反転");
+    const bool hold = k.ease == Ease::Hold;
+    ui::begin_disabled(hold);
     if (ui::check_inline("反転", &k.reverse,
-                         "グラフを 180 度回した形にする (最後に行き過ぎる・跳ねる形 ⇄ 最初に行き過ぎる・跳ねる形)")) {
+                         hold ? "「止める」は形が決まっているので反転できません"
+                              : "グラフを 180 度回した形にする (最後に行き過ぎる・跳ねる形 ⇄ 最初に行き過ぎる・跳ねる形)")) {
         changed = true;
     }
+    ui::end_disabled();
     if (k.ease == Ease::Bezier) {
         if (ui::button("中継点を追加", "いちばん広い区間の真ん中に点を追加します")) {
             // いちばん広い区間の真ん中に
@@ -10430,11 +10465,13 @@ void draw_curve_editor() {
             k.elastic = ElasticShape{};
             changed = true;
         }
-    } else {
+    } else if (k.ease == Ease::Bounce) {
         if (ui::button("リセット")) {
             k.bounce = BounceShape{};
             changed = true;
         }
+    } else {
+        ui::note_inline("形は決まっています (編集できません)");
     }
 
     // 反転したときは点も 180 度回して描く
@@ -10548,11 +10585,10 @@ void draw_curve_editor() {
     const float snap_x = show_fine_x ? fine_x : step_x, snap_y = show_fine_y ? fine_y : step_y;
     dl->PushClipRect(ImVec2(o.x + pad_l - ui::px(ui::kCurveClipMargin), o.y), ImVec2(o.x + size.x, o.y + size.y), true);
     // 曲線 (実際の計算で描く。Elastic・Bounce は細かく折れるので点を多めに)
-    const int steps = k.ease == Ease::Bezier ? 240 : 800;
+    const std::vector<ImVec2> graph = ease_graph(k, k.ease == Ease::Bezier ? 240 : 800);
     ImVec2 prev = to_screen(ImVec2(0.0f, 0.0f));
-    for (int i = 1; i <= steps; ++i) {
-        const float u = static_cast<float>(i) / static_cast<float>(steps);
-        const ImVec2 q = to_screen(ImVec2(u, apply_ease_curve(k, u)));
+    for (std::size_t i = 1; i < graph.size(); ++i) {
+        const ImVec2 q = to_screen(graph[i]);
         dl->AddLine(prev, q, ui::color::accent, ui::px(ui::kLineBold));
         prev = q;
     }

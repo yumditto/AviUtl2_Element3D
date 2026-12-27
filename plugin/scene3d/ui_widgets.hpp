@@ -223,6 +223,8 @@ bool button(const char* label, const char* help = nullptr);
 void same_line_or_wrap(float next_width, float spacing = -1.0f);
 // 次に置く button の幅で same_line_or_wrap
 void same_line_button(const char* next_label);
+// 次に置く radio・check_inline の幅で same_line_or_wrap
+void same_line_check(const char* next_label);
 bool small_button(const char* label, const char* help = nullptr);
 // 説明 (薄い色・小さい文字、折り返す)
 void note(const char* text);
@@ -242,6 +244,8 @@ float splitter(const char* id, bool vertical, ImVec2 size);
 //---------------------------------------------------------------------
 // ◇ (filled なら ◆)
 void draw_diamond(ImDrawList* dl, ImVec2 c, float r, ImU32 col, bool filled);
+// 横の破線 (x0 から x1 まで。線 dash とすき間 gap を繰り返す。見えない所は描かない)
+void draw_dashed_hline(ImDrawList* dl, float x0, float x1, float y, float dash, float gap, ImU32 col, float thickness);
 // 極座標のグラフ (配光曲線。M2-23)。幅いっぱいに置く。main・sub: 真下からの角度 (-π〜π。正 = 右) → 0〜1
 void polar_plot(const char* id, const std::function<float(float)>& main, const std::function<float(float)>& sub);
 

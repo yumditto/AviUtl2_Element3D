@@ -632,6 +632,10 @@ struct Object {
     bool in_range = true;
 };
 
+// 同じ時間とみなす幅 (秒)。フレーム番号から計算した時間の、丸めの誤差の分。値が一瞬で切り替わる所 (出す範囲の端・
+// 「止める」のキー) で使い、切り替わりが 1 フレーム遅れないようにする
+inline constexpr double kSameTime = 1e-6;
+
 // 出す範囲の中か (time_in <= time < time_out)
 bool object_in_range(const Object& object, double time);
 

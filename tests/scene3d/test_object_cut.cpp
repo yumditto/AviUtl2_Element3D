@@ -170,14 +170,16 @@ TEST_CASE("端のキー: 端と同じ時間のキーが端についていく・�
     CHECK(track_of(s, a + ".position")->keys[1].t == doctest::Approx(1.0));
 }
 
-TEST_CASE("分割の端のキー: 両方の端に今の時間のキー・範囲の外のキーは消す・動きは変わらない (直線・ベジェ・反転) (12/22)") {
-    for (const int kind : {0, 1, 2}) {
+TEST_CASE("分割の端のキー: 両方の端に今の時間のキー・範囲の外のキーは消す・動きは変わらない (直線・ベジェ・反転・止める) (12/22)") {
+    for (const int kind : {0, 1, 2, 3}) {
         CAPTURE(kind);
         Scene s = test::stage_without_camera();
         const std::string a = test::golden(s, add_shape(s, BasicShapeKind::Box));
         obj(s, a).time_out = 4.0f;
         Key k0(0.0, {0.0f, 0.0f, 0.0f});
-        if (kind >= 1) {
+        if (kind == 3) {
+            k0.ease = Ease::Hold;
+        } else if (kind >= 1) {
             k0.ease = Ease::Bezier;
             k0.bezier = {0.7f, 0.0f, 0.2f, 1.3f};
             k0.reverse = kind == 2;

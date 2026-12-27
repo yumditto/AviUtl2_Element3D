@@ -79,6 +79,9 @@ float apply_easing(Easing easing, float t) {
             return bounce_out(t);
         case Easing::Custom:
             break;  // 折れ線は apply_curve() で引く
+        case Easing::Hold:
+            // 少し手前から 1 にする: 単位ごとの t は割り算の誤差で 1 に届かないことがあり、そのままだと最後まで切り替わらない
+            return t >= 1.0f - 1e-4f ? 1.0f : 0.0f;
     }
     return t;
 }

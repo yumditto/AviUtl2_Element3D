@@ -636,6 +636,63 @@ TEST_CASE("エディタの文字アニメ: 登場・退場の動き方はキー�
     CHECK(p.custom_curve[128] == doctest::Approx(bounce_ease(BounceShape{}, 0.5f)));
 }
 
+TEST_CASE("エディタの文字アニメ: 「止める」 (登場・退場のカーブとディレイのキー) (M2-57)") {
+    TextLook look;
+    look.text.string = "ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMN";  // 40 文字
+    Scene base;
+    TextAnimator in = make_text_animator(TextAnimKind::Entrance, "textanim1");
+    in.start = 0.0f;
+    in.duration = 4.0f;
+    in.overlap = 0.0f;
+    in.curve.ease = Ease::Hold;
+    base.text_animators.push_back(in);
+    // ディレイ: 1 秒のキーで切り替わる。0.1 秒ずつ遅れるので、25 番目の文字は 3.5 秒で切り替わる
+    TextAnimator d = make_text_animator(TextAnimKind::Delay, "textanim2");
+    d.delay = 0.1f;
+    base.text_animators.push_back(d);
+    base.animation.push_back(Track{"textanim2.position", {Key{0.0, {0.0f, 0.0f, 0.0f}, Ease::Hold}, Key{1.0, {0.0f, -100.0f, 0.0f}}}});
+    // 保存して読み直しても同じ
+    Scene back;
+    const LoadResult lr = parse_scene(write_scene(base), back);
+    REQUIRE(lr.ok);
+    CHECK(lr.warnings.empty());
+    REQUIRE(back.text_animators.size() == 2);
+    CHECK(back.text_animators[0].curve.ease == Ease::Hold);
+    REQUIRE(back.animation.size() == 1);
+    CHECK(back.animation[0].keys[0].ease == Ease::Hold);
+
+    const auto layers_at = [&](double time) {
+        Scene shown = compose_text_scene(with_text(evaluate(back, time)), look);
+        apply_text_animators(back, time, shown);
+        for (const Object& o : shown.objects) {
+            if (o.type == ObjectType::Text) return o.effects.anim.layers;
+        }
+        return std::vector<TextAnimLayer>{};
+    };
+    // 登場: 0.1 秒に 1 文字ずつ切り替わる。間の値は出ない (折れ線にしない)
+    for (int frame = 0; frame <= 120; ++frame) {
+        CAPTURE(frame);
+        const std::vector<TextAnimLayer> layers = layers_at(frame / 30.0);
+        REQUIRE(layers.size() == 2);
+        CHECK(layers[0].params.easing == text3d::Easing::Hold);
+        CHECK(layers[0].params.custom_curve.empty());
+        int shown_letters = 0;
+        for (int r = 0; r < 40; ++r) {
+            const float w = text3d::anim_unit_weight(r, 40, layers[0].progress, layers[0].params);
+            CHECK((w == 0.0f || w == 1.0f));
+            if (w == 0.0f) ++shown_letters;
+        }
+        CHECK(shown_letters == frame / 3);
+    }
+    // ディレイ: 遅れた文字も、その文字の番の時間ちょうどのフレームで切り替わる
+    const std::vector<TextAnimLayer> before = layers_at(104 / 30.0), at = layers_at(105 / 30.0);
+    REQUIRE(at[1].by_rank.size() >= 40);
+    CHECK(before[1].by_rank[24].position.y == doctest::Approx(-100.0f));
+    CHECK(before[1].by_rank[25].position.y == 0.0f);
+    CHECK(at[1].by_rank[25].position.y == doctest::Approx(-100.0f));
+    CHECK(at[1].by_rank[26].position.y == 0.0f);
+}
+
 TEST_CASE("エディタの文字アニメ: 弧に並べる") {
     SquareSource src;
     text3d::TextMeshParams mp;
