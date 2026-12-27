@@ -29,6 +29,7 @@
 #include "scene3d/text_look.hpp"
 #include "scene_renderer.hpp"
 #include "scene_store.hpp"
+#include "shader_code.hpp"
 #include "text3d/parallel.hpp"
 #include "text_items.hpp"
 
@@ -170,6 +171,18 @@ void log_once(Instance* inst, const std::wstring& line, bool warn) {
     } else {
         log_info(line);
     }
+}
+
+// プロセスで最初の絵を描き終えたときに 1 回だけ、かかった時間をログに出す (シェーダの用意の重さを比べるため。M2-58)
+void log_first_picture(const text3d::win::RenderReport& report, std::chrono::steady_clock::time_point draw_start) {
+    static std::atomic<bool> done{false};
+    if (done.exchange(true)) return;
+    const auto now = std::chrono::steady_clock::now();
+    const text3d::win::ShaderCodeStatus shaders = text3d::win::shader_code_status();
+    log_info(format(L"[scene3d] 最初の絵: プラグインの読み込みから %.2f 秒 (この描画 %.0fms、シェーダ待ち %.0fms、シェーダの用意 %.0fms、ビルド時%d個 実行時%d個)",
+                    std::chrono::duration<double>(now - state().started).count(),
+                    std::chrono::duration<double, std::milli>(now - draw_start).count(), std::max(report.shader_compile_ms, 0.0),
+                    std::max(report.shader_build_ms, 0.0), shaders.loaded, shaders.compiled));
 }
 
 // 文字アニメの「時間制御」: トラックバーに付けた移動の形を、オブジェクトの長さで 65 点読んでカーブにする (3Dtext と同じ)。
@@ -654,6 +667,7 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
             log_once(inst, format(L"[scene3d] 3D配置では散布の写しを減らして描きます (三角形の合計 %zu まで。%zu 個のうち %zu 個を描きました)", kHostCopyTriangles,
                                   report.copies + report.copies_left_out, report.copies), true);
         }
+        if (ok) log_first_picture(report.render, t0);
         if (!ok) {
             log_once(inst, L"[scene3d] 描画に失敗: " + report.render.error, true);
         } else if (log_item.value) {
@@ -722,8 +736,9 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
             }
             if (want_host_space) line += host_space.log + format(L" カメラ制御=%d", camera_mode);
             if (report.render.shader_compile_ms >= 0.0) {
-                line += format(L" シェーダ待ち=%.1fms (コンパイル %.1fms)", report.render.shader_compile_ms,
-                               report.render.shader_build_ms);
+                const text3d::win::ShaderCodeStatus shaders = text3d::win::shader_code_status();
+                line += format(L" シェーダ待ち=%.1fms (用意 %.1fms、ビルド時%d個 実行時%d個)", report.render.shader_compile_ms,
+                               report.render.shader_build_ms, shaders.loaded, shaders.compiled);
             }
             if (report.render.env_upload_ms >= 0.0) line += format(L" env=%.1fms", report.render.env_upload_ms);
             log_once(inst, line, false);

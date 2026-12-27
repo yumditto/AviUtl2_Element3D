@@ -4,11 +4,14 @@
 // 基準画像 (plugin/render_test/baseline/*.png) と許容差つきで比べる。見た目が変わる変更を CI で見つけるため。
 //
 //   scene3d_render_test.exe [--out DIR] [--baseline DIR] [--assets DIR] [--only NAME] [--update]
+//   scene3d_render_test.exe --shaders
 //     --out      描いた画像・差の画像・結果 (result.txt) を書く所 (既定: 今のフォルダの render_test_out)
 //     --baseline 基準画像のフォルダ (既定: ソースの plugin/render_test/baseline)
 //     --assets   モデルのファイルのフォルダ (既定: ソースの plugin/render_test/assets)
 //     --only     名前がこれのシーンだけ
 //     --update   比べずに、描いた画像を基準画像として書く (見た目を変えた変更で、新しい見た目が正しいと確かめた後)
+//     --shaders  描かずに、一覧 (plugin/render/shaders.cmake) のシェーダを 1 つずつ実行時にコンパイルして時間を出し、
+//                ビルド時に作ったものが全部入っているかを確かめる (M2-58)
 //
 // 終了コード: 0 = 全部が許容差の中、1 = 違うシーンか基準画像の無いシーンがある、2 = 描けない (WARP を作れないなど)
 #include <windows.h>
@@ -40,6 +43,7 @@
 #include "plugin_state.hpp"
 #include "scene_renderer.hpp"
 #include "scenes.hpp"
+#include "shader_code.hpp"
 
 namespace {
 
@@ -181,9 +185,9 @@ Diff compare(const Image& actual, const Image& expected, const Tolerance& tol) {
 
 bool identical(const Image& a, const Image& b) { return a.width == b.width && a.height == b.height && a.rgb == b.rgb; }
 
-// WARP の DLL の版 (基準画像と合わなくなったとき、WARP が変わったせいかを見分けるため)
-std::string warp_version() {
-    HMODULE m = GetModuleHandleW(L"d3d10warp.dll");
+// 読み込まれている DLL の版 (基準画像と合わなくなったとき、WARP やシェーダのコンパイラが変わったせいかを見分けるため)
+std::string dll_version(const wchar_t* name) {
+    HMODULE m = GetModuleHandleW(name);
     if (!m) return "不明";
     wchar_t path[MAX_PATH] = {};
     if (!GetModuleFileNameW(m, path, MAX_PATH)) return "不明";
@@ -205,6 +209,7 @@ struct Options {
     fs::path assets = fs::path(SCENE3D_RENDER_TEST_DIR) / L"assets";
     std::wstring only;
     bool update = false;
+    bool shaders = false;
 };
 
 bool parse_options(Options& o) {
@@ -217,6 +222,8 @@ bool parse_options(Options& o) {
         const bool has_value = i + 1 < argc;
         if (a == L"--update") {
             o.update = true;
+        } else if (a == L"--shaders") {
+            o.shaders = true;
         } else if (a == L"--out" && has_value) {
             o.out = argv[++i];
         } else if (a == L"--baseline" && has_value) {
@@ -247,9 +254,49 @@ struct Result {
     std::string note;
 };
 
+// 一覧のシェーダを 1 つずつ実行時にコンパイルする (--shaders)。ビルド時に作ったものがあれば、中身も比べる
+int check_shaders() {
+    const text3d::win::ShaderCodeStatus status = text3d::win::shader_code_status();
+    print("シェーダ: " + narrow(status.note) + "\n");
+    int failed = 0, missing = 0, same = 0;
+    double total_ms = 0.0;
+    std::size_t total_bytes = 0;
+    for (const text3d::win::ShaderVariant& v : text3d::win::shader_variants()) {
+        const std::string name = std::string(v.file) + "." + v.entry + (*v.defines ? std::string(" (") + v.defines + ")" : std::string());
+        ComPtr<ID3DBlob> code;
+        std::wstring error;
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool ok = text3d::win::compile_shader(v, code, error);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        total_ms += ms;
+        if (!ok) {
+            print("失敗 " + name + ": " + narrow(error) + "\n");
+            ++failed;
+            continue;
+        }
+        std::string note;
+        if (status.built_in) {
+            const ComPtr<ID3DBlob> built = text3d::win::built_shader(v);
+            const bool equal = built && built->GetBufferSize() == code->GetBufferSize() &&
+                               std::memcmp(built->GetBufferPointer(), code->GetBufferPointer(), code->GetBufferSize()) == 0;
+            if (equal) ++same;
+            if (!built) ++missing;
+            note = !built ? "、ビルド時のものが無い" : equal ? "、ビルド時と同じ" : format("、ビルド時と違う (%zu バイト)", static_cast<std::size_t>(built->GetBufferSize()));
+        }
+        total_bytes += code->GetBufferSize();
+        print(format("compile %s: %.0f ms、%zu バイト", name.c_str(), ms, static_cast<std::size_t>(code->GetBufferSize())) + note + "\n");
+    }
+    const std::size_t count = text3d::win::shader_variants().size();
+    print(format("合計 %zu 個: %.0f ms、%.2f MB (d3dcompiler_47.dll %s)\n", count, total_ms, static_cast<double>(total_bytes) / 1048576.0,
+                 dll_version(L"d3dcompiler_47.dll").c_str()));
+    if (status.built_in) print(format("ビルド時に作ったもの: 同じ中身 %d 個、違う中身 %d 個、無い %d 個\n", same, static_cast<int>(count) - failed - missing - same, missing));
+    return failed > 0 || missing > 0 ? 1 : 0;
+}
+
 int run() {
     Options opt;
     if (!parse_options(opt)) return 2;
+    if (opt.shaders) return check_shaders();
     std::error_code ec;
     fs::create_directories(opt.out, ec);
     if (opt.update) fs::create_directories(opt.baseline, ec);
@@ -272,7 +319,7 @@ int run() {
         SUCCEEDED(dxgi_adapter->GetDesc(&adapter_desc))) {
         adapter = narrow(adapter_desc.Description);
     }
-    const std::string warp = warp_version();
+    const std::string warp = dll_version(L"d3d10warp.dll");
     print(format("描画: %s / WARP %s / 機能レベル 0x%X\n", adapter.c_str(), warp.c_str(),
                  static_cast<unsigned>(device->GetFeatureLevel())));
 
@@ -614,12 +661,18 @@ int run() {
         print("描くシーンがありません\n");
         return 2;
     }
+    // ビルド時に作ったシェーダを使うはずなのに、実行時にコンパイルしたものがあれば失敗 (一覧への足し忘れ・入れ忘れ)
+    const text3d::win::ShaderCodeStatus shaders = text3d::win::shader_code_status();
+    const bool shaders_ok = shaders.unlisted == 0 && !(shaders.built_in && shaders.compiled > 0);
+    failed = failed || !shaders_ok;
     const std::string header = format("見た目のテスト (WARP %s、%dx%d、許容差: 画素の差 %d を超える画素が %.1f%% まで・平均の差 %.1f まで)\n\n", warp.c_str(),
                                       scene3d::render_test::kImageWidth, scene3d::render_test::kImageHeight,
                                       Tolerance{}.pixel, Tolerance{}.fraction * 100.0, Tolerance{}.mean);
-    std::string footer;
+    std::string footer = "\nシェーダ: " + narrow(shaders.note) + format("。使った数: ビルド時 %d 個、実行時 %d 個 (一覧に無い %d 個)\n",
+                                                                       shaders.loaded, shaders.compiled, shaders.unlisted);
+    if (!shaders_ok) footer += "失敗: ビルド時に作っていないシェーダを使いました。plugin/render/shaders.cmake の一覧に足してください。\n";
     if (failed && !opt.update) {
-        footer = "\n違うシーンは、描いた画像 (name.png) と差の画像 (name.diff.png。許容差を超えた所が赤) を見てください。"
+        footer += "\n違うシーンは、描いた画像 (name.png) と差の画像 (name.diff.png。許容差を超えた所が赤) を見てください。"
                  "見た目を変える変更で、新しい見た目が正しければ基準画像を更新します (docs/s4-warp.md)。\n";
     }
     print("\n" + header + table + footer);

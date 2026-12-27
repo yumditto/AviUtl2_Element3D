@@ -28,6 +28,10 @@ cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 cmake --build build --config Release
 ```
 
+Windows (MSVC) のビルドでは、Windows SDK の `fxc.exe` でシェーダを中間コードにしてプラグインに入れます
+([docs/m3-foundation.md](docs/m3-foundation.md#pr-3-シェーダをビルド時に作る-m2-58))。HLSL だけを直して試すときは、ビルドし直さずに、
+環境変数 `SCENE3D_RUNTIME_SHADERS` に `plugin\render\shaders` のフォルダを入れて AviUtl2 を開きます。
+
 ## AviUtl2 SDK の版
 
 `third_party/aviutl2_sdk_mirror` は [aviutl2/aviutl2_sdk_mirror](https://github.com/aviutl2/aviutl2_sdk_mirror) の
