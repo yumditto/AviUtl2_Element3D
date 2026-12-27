@@ -34,6 +34,7 @@
 #include "height_images.hpp"
 #include "material_thumbs.hpp"
 #include "model_thumbs.hpp"
+#include "perf_panel.hpp"
 #include "view_grid_gpu.hpp"
 #include "imgui.h"
 #include "imgui_impl_dx11.h"
@@ -4354,6 +4355,8 @@ void draw_fog_inspector() {
     }
 }
 
+void stop_playback();
+
 void draw_settings_inspector() {
     static const Settings kDef;
     Settings& s = g.eval.settings;
@@ -4484,6 +4487,7 @@ void draw_settings_inspector() {
         quality(g.eval.render.final, true);
         ImGui::PopID();
     }
+    if (draw_perf_section([hwnd = g.hwnd] { InvalidateRect(hwnd, nullptr, FALSE); })) stop_playback();
 }
 
 //---------------------------------------------------------------------
@@ -11549,6 +11553,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                 follow_focus(false, nullptr);
             } else if (type == EVENT_TYPE::CHANGE_EDIT_STATE) {
                 refresh_focus();
+                if (g.edit_state != EDIT_HANDLE::EDIT_STATE_EDIT) cancel_perf();  // 本体の描画と重なると正しく測れず、本体も遅くなる
                 if (g.edit_state == EDIT_HANDLE::EDIT_STATE_EDIT && g.status.find(L"再生・出力中") != std::wstring::npos) {
                     g.status.clear();
                     if (g.has_doc) push_to_host(false);  // 止めたら、再生中に反映できなかった分を反映する
@@ -11644,6 +11649,7 @@ void editor_notify_rendered(OBJECT_HANDLE) {
 
 void editor_shutdown() {
     g.worker.reset();  // 裏のスレッドを止める
+    shutdown_perf();
     if (g.imgui_ready) {
         view_grid_gpu::shutdown();
         ImGui_ImplDX11_Shutdown();

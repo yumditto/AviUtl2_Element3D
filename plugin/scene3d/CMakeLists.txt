@@ -10,6 +10,8 @@ scene3d_add_aux2(scene3d
   host_space_gpu.cpp
   media_object.cpp
   model_thumbs.cpp
+  perf_panel.cpp
+  perf_run.cpp
   plugin_main.cpp
   plugin_state.cpp
   scene_renderer.cpp
@@ -22,3 +24,4 @@ scene3d_add_aux2(scene3d
 )
 # comdlg32: シーン・画像のファイル選択、ole32・uuid: フォルダの選択、shell32: ごみ箱・フォルダを開く
 target_link_libraries(scene3d PRIVATE scene3d::core scene3d_render scene3d_imgui comdlg32 ole32 uuid shell32)
+scene3d_set_build_id(perf_run.cpp)

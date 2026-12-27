@@ -21,6 +21,7 @@
 #include "scene3d/modifiers.hpp"
 #include "scene3d/object_edit.hpp"
 #include "scene3d/pbr_set.hpp"
+#include "scene3d/perf_scenes.hpp"
 #include "scene3d/shape.hpp"
 #include "scene3d/text_look.hpp"
 #include "scene3d/motes.hpp"
@@ -5037,6 +5038,15 @@ TestScene motes_dof(bool lens) {
     return t;
 }
 
+// 121〜125. 重さの計測の場面 (M2-59。docs/performance.md): 前の計測と比べられるよう、場面の中身が変わっていないこと
+TestScene perf_scene(PerfScene id, const char* name) {
+    const Scene base = load_perf_scene(id);
+    TestScene t = make(name, std::string("計測の場面「") + perf_scene_label(id) + "」: 前の計測と比べられるよう、中身が変わっていない",
+                       perf_scene_frame(id, base, 20));
+    t.quality = t.scene.render.final;
+    return t;
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -5156,6 +5166,11 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(motes_rays());
     v.push_back(motes_dof(false));
     v.push_back(motes_dof(true));
+    v.push_back(perf_scene(PerfScene::Text, "perf_text"));
+    v.push_back(perf_scene(PerfScene::Models, "perf_models"));
+    v.push_back(perf_scene(PerfScene::Crystal, "perf_crystal"));
+    v.push_back(perf_scene(PerfScene::Fog, "perf_fog"));
+    v.push_back(perf_scene(PerfScene::Scatter, "perf_scatter"));
     return v;
 }
 

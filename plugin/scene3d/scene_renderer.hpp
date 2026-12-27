@@ -44,6 +44,7 @@ struct SceneRenderInput {
     std::function<std::shared_ptr<const BuiltShape>(const Object&)> shape_of;
     text3d::win::StateGuard guard = text3d::win::StateGuard::Swap;
     bool measure_gpu = false;
+    int measure_wait_ms = 500;  // measure_gpu で GPU を待つ時間の上限 (FrameParams と同じ)
     std::vector<SceneGeometryItem>* geometry = nullptr;  // 描いた物の形を受け取る
     bool moving = false;       // エディタで動かしている途中か再生中 (クリスタルを軽くする。M2-35)
     bool wait_shaders = true;  // クリスタルのシェーダができるまで待つか。false なら、できるまで表面だけから計算した絵になる

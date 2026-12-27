@@ -1,0 +1,120 @@
+{
+  "format": 7,
+  "next_id": 3,
+  "settings": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "duration": 2
+  },
+  "materials": [],
+  "objects": [
+    {
+      "id": "_text",
+      "name": "3Dテキスト",
+      "type": "text",
+      "visible": true
+    },
+    {
+      "id": "c1",
+      "name": "カメラ",
+      "type": "camera",
+      "visible": true,
+      "transform": {
+        "position": [-420, -200, -1150],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "camera": {
+        "target": [0, 0, 0],
+        "fov": 40,
+        "focus": 0,
+        "aperture": 0,
+        "focus_range": 20,
+        "focus_falloff": 200,
+        "dof": false,
+        "focus_target": "look_at",
+        "blur_mode": "lens"
+      }
+    },
+    {
+      "id": "l2",
+      "name": "平行ライト",
+      "type": "light",
+      "visible": true,
+      "transform": {
+        "position": [-500, -800, -700],
+        "rotation": [-48.38558, 39.289406, 0],
+        "scale": [1, 1, 1]
+      },
+      "light": {
+        "type": "directional",
+        "color": [1, 0.97, 0.92],
+        "intensity": 1,
+        "aim": true,
+        "target": [0, 0, 0],
+        "shadow": {
+          "cast": true,
+          "darkness": 100,
+          "diffusion": 20
+        }
+      }
+    }
+  ],
+  "active_camera": "c1",
+  "environment": {
+    "preset": "studio",
+    "intensity": 1,
+    "rotation": 0
+  },
+  "effects": {
+    "exposure": 1,
+    "bloom": {
+      "intensity": 0.6,
+      "threshold": 1,
+      "scatter": 0.7
+    },
+    "glint": {
+      "intensity": 0.5,
+      "threshold": 1.5,
+      "rays": 4,
+      "angle": 45,
+      "length": 0.1,
+      "spacing": 0.05
+    },
+    "ao": {
+      "strength": 0,
+      "radius": 24
+    }
+  },
+  "render": {
+    "preview": {
+      "msaa": 4,
+      "ssaa": 1,
+      "shadow_map": 2048
+    },
+    "final": {
+      "msaa": 4,
+      "ssaa": 1,
+      "shadow_map": 2048
+    }
+  },
+  "animation": [
+    {
+      "target": "c1.position",
+      "keys": [
+        {
+          "t": 0,
+          "v": [-420, -200, -1150],
+          "ease": "linear"
+        },
+        {
+          "t": 2,
+          "v": [420, -60, -1150],
+          "ease": "linear"
+        }
+      ]
+    }
+  ],
+  "controls": []
+}

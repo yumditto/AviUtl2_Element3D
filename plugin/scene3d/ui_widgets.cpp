@@ -496,6 +496,51 @@ void value_text(const char* text) {
     ImGui::PopStyleColor();
 }
 
+void value_table(const char* id, const std::vector<std::string>& headers, const std::vector<std::vector<std::string>>& rows,
+                 const std::vector<std::string>& details) {
+    const auto cell = [](const std::string& s, bool right) {
+        if (right) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(s.c_str()).x, 0.0f));
+        ImGui::TextUnformatted(s.c_str());
+    };
+    if (!ImGui::BeginTable(id, static_cast<int>(headers.size()), ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_NoSavedSettings)) return;
+    for (std::size_t i = 0; i < headers.size(); ++i) {
+        // 数値の列は中身の幅に合わせる (ImGui に任せると、出した初めのフレームで狭くなる)
+        float w = ImGui::CalcTextSize(headers[i].c_str()).x;
+        for (const auto& row : rows) {
+            if (i < row.size()) w = std::max(w, ImGui::CalcTextSize(row[i].c_str()).x);
+        }
+        ImGui::TableSetupColumn(headers[i].c_str(), i == 0 ? ImGuiTableColumnFlags_WidthStretch : ImGuiTableColumnFlags_WidthFixed, i == 0 ? 0.0f : w);
+    }
+    ImGui::TableNextRow();
+    push_note_font();
+    ImGui::PushStyleColor(ImGuiCol_Text, color::text_weak);
+    for (std::size_t i = 0; i < headers.size(); ++i) {
+        ImGui::TableNextColumn();
+        cell(headers[i], i > 0);
+    }
+    ImGui::PopStyleColor();
+    pop_font();
+    for (std::size_t r = 0; r < rows.size(); ++r) {
+        ImGui::TableNextRow();
+        for (std::size_t i = 0; i < rows[r].size() && i < headers.size(); ++i) {
+            ImGui::TableNextColumn();
+            if (i == 0) {
+                // 行全体で説明を出す (押しても何も起きない)
+                ImGui::PushID(static_cast<int>(r));
+                ImGui::PushStyleColor(ImGuiCol_HeaderActive, color::frame_hover);
+                ImGui::PushStyleColor(ImGuiCol_HeaderHovered, color::frame_hover);
+                ImGui::Selectable(rows[r][i].c_str(), false, ImGuiSelectableFlags_SpanAllColumns);
+                ImGui::PopStyleColor(2);
+                ImGui::PopID();
+                if (r < details.size()) help(details[r].c_str());
+            } else {
+                cell(rows[r][i], true);
+            }
+        }
+    }
+    ImGui::EndTable();
+}
+
 bool check_inline(const char* label, bool* v, const char* help_text) {
     const bool c = ImGui::Checkbox(label, v);
     help(help_text);

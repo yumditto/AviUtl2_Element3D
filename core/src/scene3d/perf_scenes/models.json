@@ -1,0 +1,697 @@
+{
+  "format": 7,
+  "next_id": 23,
+  "settings": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "duration": 2
+  },
+  "materials": [
+    {
+      "id": "m3",
+      "name": "床 前面",
+      "preset": "whitePlastic",
+      "base_color": [1, 1, 1],
+      "metallic": 0,
+      "roughness": 1,
+      "emission": [0, 0, 0],
+      "textures": {
+        "base_color": {
+          "file": {
+            "path": "builtin:wood_color"
+          },
+          "scale": [5, 5]
+        },
+        "roughness": {
+          "file": {
+            "path": "builtin:wood_roughness"
+          },
+          "scale": [5, 5]
+        },
+        "normal": {
+          "file": {
+            "path": "builtin:wood_normal"
+          },
+          "scale": [5, 5]
+        }
+      }
+    },
+    {
+      "id": "m5",
+      "name": "岩 1 前面",
+      "preset": "whitePlastic",
+      "base_color": [1, 1, 1],
+      "metallic": 0,
+      "roughness": 1,
+      "emission": [0, 0, 0],
+      "textures": {
+        "base_color": {
+          "file": {
+            "path": "builtin:concrete_color"
+          },
+          "scale": [2, 2]
+        },
+        "roughness": {
+          "file": {
+            "path": "builtin:concrete_roughness"
+          },
+          "scale": [2, 2]
+        },
+        "normal": {
+          "file": {
+            "path": "builtin:concrete_normal"
+          },
+          "scale": [2, 2]
+        }
+      }
+    },
+    {
+      "id": "m7",
+      "name": "岩 2 前面",
+      "preset": "copper",
+      "base_color": [0.955, 0.638, 0.538],
+      "metallic": 1,
+      "roughness": 0.22,
+      "emission": [0, 0, 0]
+    },
+    {
+      "id": "m9",
+      "name": "つぼ 表",
+      "preset": "gold",
+      "base_color": [1, 0.766, 0.336],
+      "metallic": 1,
+      "roughness": 0.18,
+      "emission": [0, 0, 0]
+    },
+    {
+      "id": "m11",
+      "name": "ばね 表",
+      "preset": "silver",
+      "base_color": [0.972, 0.96, 0.915],
+      "metallic": 1,
+      "roughness": 0.15,
+      "emission": [0, 0, 0]
+    },
+    {
+      "id": "m13",
+      "name": "星 前面",
+      "preset": "redMetal",
+      "base_color": [0.9, 0.06, 0.045],
+      "metallic": 1,
+      "roughness": 0.2,
+      "emission": [0, 0, 0]
+    },
+    {
+      "id": "m14",
+      "name": "星 縁取り1",
+      "preset": "gold",
+      "base_color": [1, 0.766, 0.336],
+      "metallic": 1,
+      "roughness": 0.18,
+      "emission": [0, 0, 0]
+    },
+    {
+      "id": "m16",
+      "name": "波打つ輪 前面",
+      "preset": "blueMetal",
+      "base_color": [0.08, 0.3, 0.95],
+      "metallic": 1,
+      "roughness": 0.2,
+      "emission": [0, 0, 0]
+    },
+    {
+      "id": "m18",
+      "name": "角を落とした箱 前面",
+      "preset": "chrome",
+      "base_color": [0.55, 0.556, 0.554],
+      "metallic": 1,
+      "roughness": 0.05,
+      "emission": [0, 0, 0]
+    }
+  ],
+  "objects": [
+    {
+      "id": "c1",
+      "name": "カメラ",
+      "type": "camera",
+      "visible": true,
+      "transform": {
+        "position": [-300, -420, -1250],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "camera": {
+        "target": [0, 30, 0],
+        "fov": 40,
+        "focus": 0,
+        "aperture": 0,
+        "focus_range": 20,
+        "focus_falloff": 200,
+        "dof": false,
+        "focus_target": "look_at",
+        "blur_mode": "lens"
+      }
+    },
+    {
+      "id": "o2",
+      "name": "床",
+      "type": "shape",
+      "visible": true,
+      "transform": {
+        "position": [0, 220, 300],
+        "rotation": [90, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "shape": {
+        "kind": "plane",
+        "size": [4000, 3000, 0],
+        "segments": 48,
+        "rings": 24,
+        "roundness": 0,
+        "round_segments": 6
+      },
+      "materials": {
+        "front": "m3"
+      }
+    },
+    {
+      "id": "o4",
+      "name": "岩 1",
+      "type": "shape",
+      "visible": true,
+      "deforms": [
+        {
+          "id": "d1",
+          "type": "noise",
+          "amount": 34,
+          "wavelength": 110,
+          "phase": 0,
+          "noise": "smooth",
+          "detail": 2,
+          "axes": [100, 100, 100],
+          "offset": [0, 0, 0]
+        }
+      ],
+      "transform": {
+        "position": [-620, 60, 80],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "shape": {
+        "kind": "sphere",
+        "size": [320, 320, 320],
+        "segments": 256,
+        "rings": 128,
+        "roundness": 0,
+        "round_segments": 6
+      },
+      "materials": {
+        "front": "m5"
+      }
+    },
+    {
+      "id": "o6",
+      "name": "岩 2",
+      "type": "shape",
+      "visible": true,
+      "deforms": [
+        {
+          "id": "d1",
+          "type": "noise",
+          "amount": 34,
+          "wavelength": 110,
+          "phase": 0,
+          "noise": "smooth",
+          "detail": 2,
+          "axes": [100, 100, 100],
+          "offset": [0, 0, 0]
+        }
+      ],
+      "transform": {
+        "position": [640, 70, 160],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "shape": {
+        "kind": "sphere",
+        "size": [300, 300, 300],
+        "segments": 256,
+        "rings": 128,
+        "roundness": 0,
+        "round_segments": 6
+      },
+      "materials": {
+        "front": "m7"
+      }
+    },
+    {
+      "id": "o8",
+      "name": "つぼ",
+      "type": "revolve",
+      "visible": true,
+      "transform": {
+        "position": [-250, 60, -80],
+        "rotation": [0, 0, 0],
+        "scale": [1.1, 1.1, 1.1]
+      },
+      "revolve": {
+        "path": [
+          {
+            "points": [
+              [70, -160, 0, 0, -12, 30],
+              [52, -95, -4, -22, 8, 44, 1],
+              [125, 35, 0, -62, 0, 52, 1],
+              [82, 150, 28, -26, 0, 0],
+              [0, 150, 0, 0, 0, 0]
+            ],
+            "closed": false
+          }
+        ],
+        "angle": 360,
+        "segments": 256
+      },
+      "materials": {
+        "front": "m9",
+        "side": "",
+        "back": ""
+      }
+    },
+    {
+      "id": "o10",
+      "name": "ばね",
+      "type": "sweep",
+      "visible": true,
+      "transform": {
+        "position": [260, -40, 120],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "sweep": {
+        "section": [
+          {
+            "points": [
+              [0, -24, -13.255199, 0, 13.255199, 0, 1],
+              [24, 0, 0, -13.255199, 0, 13.255199, 1],
+              [0, 24, 13.255199, 0, -13.255199, 0, 1],
+              [-24, 0, 0, 13.255199, 0, -13.255199, 1]
+            ]
+          }
+        ],
+        "rail": [
+          {
+            "points": [
+              [0, -160, -88.368, 0, 88.368, 0, 1],
+              [160, 0, 0, -88.368, 0, 88.368, 1],
+              [0, 160, 88.368, 0, -88.368, 0, 1],
+              [-160, 0, 0, 88.368, 0, -88.368, 1]
+            ]
+          }
+        ],
+        "start": 0,
+        "end": 100,
+        "twist": 0,
+        "scale": 100,
+        "section_kind": "circle",
+        "radius": 16,
+        "round_ends": true,
+        "depth": 80,
+        "turns": 4
+      },
+      "materials": {
+        "front": "m11",
+        "side": "",
+        "back": ""
+      }
+    },
+    {
+      "id": "o12",
+      "name": "星",
+      "type": "extrude",
+      "visible": true,
+      "transform": {
+        "position": [0, -170, -60],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "extrude": {
+        "kind": "star",
+        "size": [300, 300, 80],
+        "sides": 5,
+        "inner": 45,
+        "corner": 10,
+        "frame": 0
+      },
+      "bevel": {
+        "profile": "round",
+        "width": 10,
+        "depth": 10,
+        "segments": 0,
+        "sides": "front",
+        "quality": "high",
+        "notch": "round"
+      },
+      "border_join": "round",
+      "borders": [
+        {
+          "width": 12,
+          "step_back": 2,
+          "thickness": 0,
+          "bevel": 3,
+          "bevel_profile": "round",
+          "material": "m14"
+        }
+      ],
+      "materials": {
+        "front": "m13",
+        "bevel": "",
+        "side": "",
+        "back": ""
+      }
+    },
+    {
+      "id": "o15",
+      "name": "波打つ輪",
+      "type": "shape",
+      "visible": true,
+      "deforms": [
+        {
+          "id": "d1",
+          "type": "wave",
+          "axis": "x",
+          "amount": 16,
+          "direction": 0,
+          "base": 0,
+          "wavelength": 90,
+          "phase": 0
+        }
+      ],
+      "transform": {
+        "position": [30, 80, -260],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "shape": {
+        "kind": "torus",
+        "size": [260, 260, 80],
+        "segments": 256,
+        "rings": 96,
+        "roundness": 0,
+        "round_segments": 6
+      },
+      "materials": {
+        "front": "m16"
+      }
+    },
+    {
+      "id": "o17",
+      "name": "角を落とした箱",
+      "type": "shape",
+      "visible": true,
+      "deforms": [
+        {
+          "id": "d1",
+          "type": "boolean",
+          "op": "subtract",
+          "object": "o19",
+          "amount": 0
+        }
+      ],
+      "transform": {
+        "position": [430, 90, -200],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "shape": {
+        "kind": "box",
+        "size": [220, 220, 220],
+        "segments": 48,
+        "rings": 24,
+        "roundness": 40,
+        "round_segments": 24
+      },
+      "materials": {
+        "front": "m18"
+      }
+    },
+    {
+      "id": "o19",
+      "name": "円柱",
+      "type": "shape",
+      "parent": "o17",
+      "visible": true,
+      "transform": {
+        "position": [0, 0, 0],
+        "rotation": [-90, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "shape": {
+        "kind": "cylinder",
+        "size": [110, 275, 110],
+        "segments": 48,
+        "rings": 24,
+        "roundness": 0,
+        "round_segments": 6
+      },
+      "materials": {
+        "front": "m18"
+      }
+    },
+    {
+      "id": "l20",
+      "name": "平行ライト",
+      "type": "light",
+      "visible": true,
+      "transform": {
+        "position": [-600, -900, -500],
+        "rotation": [-48.38558, 39.289406, 0],
+        "scale": [1, 1, 1]
+      },
+      "light": {
+        "type": "directional",
+        "color": [1, 0.96, 0.9],
+        "intensity": 0.9,
+        "aim": true,
+        "target": [0, 100, 100],
+        "shadow": {
+          "cast": true,
+          "darkness": 100,
+          "diffusion": 30
+        }
+      }
+    },
+    {
+      "id": "l21",
+      "name": "スポットライト",
+      "type": "light",
+      "visible": true,
+      "transform": {
+        "position": [800, -700, -500],
+        "rotation": [-39.80557, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "light": {
+        "type": "spot",
+        "color": [1, 0.8, 0.6],
+        "intensity": 1.2,
+        "cone": 70,
+        "feather": 30,
+        "falloff": "inverseSquare",
+        "radius": 500,
+        "falloff_distance": 1500,
+        "aim": true,
+        "target": [100, 100, 0],
+        "shadow": {
+          "cast": true,
+          "darkness": 100,
+          "diffusion": 25
+        }
+      }
+    },
+    {
+      "id": "l22",
+      "name": "ポイントライト",
+      "type": "light",
+      "visible": true,
+      "transform": {
+        "position": [-100, -420, 300],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "light": {
+        "type": "point",
+        "color": [0.5, 0.7, 1],
+        "intensity": 0.8,
+        "falloff": "inverseSquare",
+        "radius": 500,
+        "falloff_distance": 1500,
+        "shadow": {
+          "cast": true,
+          "darkness": 100,
+          "diffusion": 15
+        }
+      }
+    }
+  ],
+  "active_camera": "c1",
+  "environment": {
+    "preset": "studio",
+    "intensity": 0.6,
+    "rotation": 0
+  },
+  "effects": {
+    "exposure": 1,
+    "bloom": {
+      "intensity": 0,
+      "threshold": 1,
+      "scatter": 0.7
+    },
+    "glint": {
+      "intensity": 0,
+      "threshold": 2,
+      "rays": 4,
+      "angle": 45,
+      "length": 0.1,
+      "spacing": 0.05
+    },
+    "ao": {
+      "strength": 0.7,
+      "radius": 40
+    }
+  },
+  "render": {
+    "preview": {
+      "msaa": 4,
+      "ssaa": 1,
+      "shadow_map": 2048
+    },
+    "final": {
+      "msaa": 4,
+      "ssaa": 1,
+      "shadow_map": 2048
+    }
+  },
+  "animation": [
+    {
+      "target": "o4.rotation",
+      "keys": [
+        {
+          "t": 0,
+          "v": [0, 0, 0],
+          "ease": "linear"
+        },
+        {
+          "t": 2,
+          "v": [20, 120, 0],
+          "ease": "linear"
+        }
+      ]
+    },
+    {
+      "target": "o6.rotation",
+      "keys": [
+        {
+          "t": 0,
+          "v": [0, 0, 0],
+          "ease": "linear"
+        },
+        {
+          "t": 2,
+          "v": [20, 120, 0],
+          "ease": "linear"
+        }
+      ]
+    },
+    {
+      "target": "o8.rotation",
+      "keys": [
+        {
+          "t": 0,
+          "v": [0, 0, 0],
+          "ease": "linear"
+        },
+        {
+          "t": 2,
+          "v": [0, 180, 0],
+          "ease": "linear"
+        }
+      ]
+    },
+    {
+      "target": "o10.rotation",
+      "keys": [
+        {
+          "t": 0,
+          "v": [-60, 0, 0],
+          "ease": "linear"
+        },
+        {
+          "t": 2,
+          "v": [-60, 0, 180],
+          "ease": "linear"
+        }
+      ]
+    },
+    {
+      "target": "o12.rotation",
+      "keys": [
+        {
+          "t": 0,
+          "v": [-10, -40, 0],
+          "ease": "linear"
+        },
+        {
+          "t": 2,
+          "v": [-10, 140, 0],
+          "ease": "linear"
+        }
+      ]
+    },
+    {
+      "target": "o15.rotation",
+      "keys": [
+        {
+          "t": 0,
+          "v": [-20, 0, 0],
+          "ease": "linear"
+        },
+        {
+          "t": 2,
+          "v": [-20, 180, 0],
+          "ease": "linear"
+        }
+      ]
+    },
+    {
+      "target": "o17.rotation",
+      "keys": [
+        {
+          "t": 0,
+          "v": [0, 0, 0],
+          "ease": "linear"
+        },
+        {
+          "t": 2,
+          "v": [0, 160, 0],
+          "ease": "linear"
+        }
+      ]
+    },
+    {
+      "target": "c1.position",
+      "keys": [
+        {
+          "t": 0,
+          "v": [-300, -420, -1250],
+          "ease": "linear"
+        },
+        {
+          "t": 2,
+          "v": [300, -420, -1250],
+          "ease": "linear"
+        }
+      ]
+    }
+  ],
+  "controls": []
+}
