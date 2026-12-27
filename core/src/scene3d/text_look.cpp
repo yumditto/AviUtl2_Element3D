@@ -531,7 +531,7 @@ std::vector<text3d::AnimTransform> typewriter_transforms(const TextAnimator& a, 
         double shown = 0.0;  // 出ている割合
         if (speed > 0.0) {
             const double at = start + static_cast<double>(r) / speed;
-            shown = fade > 0.0 ? std::clamp((t - at) / fade, 0.0, 1.0) : (t >= at ? 1.0 : 0.0);
+            shown = fade > 0.0 ? std::clamp((t - at) / fade, 0.0, 1.0) : (time_reached(t, at) ? 1.0 : 0.0);
         }
         out[r].opacity = static_cast<float>(out_dir ? 1.0 - shown : shown);
     }
@@ -601,7 +601,7 @@ void apply_text_animators(const Scene& base, double time, Scene& shown) {
                 p.transform = animator_transform(a);
                 const double start = finite_or(a.start, 0.0f);
                 const double duration = std::max(finite_or(a.duration, 0.0f), 0.0f);
-                const double u = duration > 0.0 ? (time - start) / duration : (time >= start ? 1.0 : 0.0);
+                const double u = duration > 0.0 ? (time - start) / duration : (time_reached(time, start) ? 1.0 : 0.0);
                 l.progress = static_cast<float>(std::clamp(std::isfinite(u) ? u : 0.0, 0.0, 1.0));
                 // 動き方: キーと同じ曲線を折れ線にして渡す (動いている間だけ。止まっていれば形は使わない)
                 p.easing = text3d::Easing::Linear;

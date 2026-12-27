@@ -635,6 +635,11 @@ struct Object {
 // 同じ時間とみなす幅 (秒)。フレーム番号から計算した時間の、丸めの誤差の分。値が一瞬で切り替わる所 (出す範囲の端・
 // 「止める」のキー) で使い、切り替わりが 1 フレーム遅れないようにする
 inline constexpr double kSameTime = 1e-6;
+// edge のまわりで同じ時間とみなす幅。edge が float で持つ時間 (出す範囲・文字アニメの始まり) のとき、値が大きいほど
+// 丸めの誤差も大きい (32 秒を超えると kSameTime より大きくなる) ので、その分 (値の 2^-24) を足す
+inline double same_time_width(double edge) { return kSameTime + (edge < 0.0 ? -edge : edge) * 6.0e-8; }
+// time が edge に着いたか (edge ちょうどのフレームから true)
+inline bool time_reached(double time, double edge) { return time >= edge - same_time_width(edge); }
 
 // 出す範囲の中か (time_in <= time < time_out)
 bool object_in_range(const Object& object, double time);

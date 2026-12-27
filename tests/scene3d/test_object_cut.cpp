@@ -64,6 +64,34 @@ TEST_CASE("カット: 出す範囲の外は描かない (子も・始めは含�
     CHECK_FALSE(object_in_range(def, -1.0));
 }
 
+TEST_CASE("カット: 遅い時間でも、端ちょうどのフレームで切り替わる (M2-57b)") {
+    // 出す範囲は float。32 秒より後ろでは丸めの誤差が 1 マイクロ秒を超え、端が 1 フレーム遅れることがあった
+    for (const double fps : {24.0, 30000.0 / 1001.0, 30.0, 60.0}) {
+        CAPTURE(fps);
+        int wrong = 0;
+        for (int frame = 1; frame < 3600 * 60; frame += frame < 6000 ? 1 : 97) {
+            const double edge = frame / fps, before = (frame - 1) / fps;
+            Object a, b;  // 同じ時間で分けた前と後ろ
+            a.time_out = static_cast<float>(edge);
+            b.time_in = static_cast<float>(edge);
+            if (!object_in_range(a, before) || object_in_range(a, edge)) ++wrong;
+            if (object_in_range(b, before) || !object_in_range(b, edge)) ++wrong;
+        }
+        CHECK(wrong == 0);
+    }
+    // 端ちょうどでは分けられない (長さの無い物を作らない)
+    Scene s = test::stage_without_camera();
+    const std::string a = test::golden(s, add_shape(s, BasicShapeKind::Box));
+    int split = 0;
+    for (int frame = 964; frame < 1100; ++frame) {
+        obj(s, a).time_in = static_cast<float>(frame / 30.0);
+        obj(s, a).time_out = static_cast<float>((frame + 1) / 30.0);
+        if (!split_object(s, a, frame / 30.0).empty()) ++split;
+        if (!split_object(s, a, (frame + 1) / 30.0).empty()) ++split;
+    }
+    CHECK(split == 0);
+}
+
 TEST_CASE("カット: 範囲の外のライトは照らさない・描画カメラが範囲の外なら範囲の中のカメラ (M2-5)") {
     Scene s = test::stage_without_camera();
     const std::string l1 = add_light(s, LightType::Point);
