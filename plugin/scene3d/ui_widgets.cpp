@@ -1172,6 +1172,10 @@ void same_line_button(const char* next_label) {
     same_line_or_wrap(ImGui::CalcTextSize(next_label, nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2.0f);
 }
 
+void same_line_check(const char* next_label) {
+    same_line_or_wrap(ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(next_label, nullptr, true).x);
+}
+
 bool small_button(const char* label, const char* help_text) {
     const bool pressed = ImGui::SmallButton(label);
     help(help_text);
@@ -1234,6 +1238,16 @@ void draw_diamond(ImDrawList* dl, ImVec2 c, float r, ImU32 col, bool filled) {
         dl->AddQuadFilled(p[0], p[1], p[2], p[3], col);
     } else {
         dl->AddQuad(p[0], p[1], p[2], p[3], col, px(kLineBold));
+    }
+}
+
+void draw_dashed_hline(ImDrawList* dl, float x0, float x1, float y, float dash, float gap, ImU32 col, float thickness) {
+    const float step = dash + gap;
+    if (!(step > 0.0f)) return;
+    // 見えている範囲だけ (x0 からの並びは変えない)
+    const float left = std::max(x0, dl->GetClipRectMin().x), right = std::min(x1, dl->GetClipRectMax().x);
+    for (float x = x0 + std::floor(std::max(left - x0, 0.0f) / step) * step; x < right; x += step) {
+        dl->AddLine(ImVec2(x, y), ImVec2(std::min(x + dash, x1), y), col, thickness);
     }
 }
 

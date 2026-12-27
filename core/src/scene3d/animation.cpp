@@ -761,7 +761,8 @@ bool sample_track(const Track& track, double time, std::vector<float>& out) {
     const Key& a = *(it - 1);
     const double span = b.t - a.t;
     const float u = span > 0.0 ? static_cast<float>((time - a.t) / span) : 1.0f;
-    const float e = apply_key_ease(a, u);
+    // 「止める」は次のキーの時間ちょうどで切り替える (時間の丸めの誤差で 1 フレーム遅れないように、割合でなく時間で比べる)
+    const float e = a.ease == Ease::Hold ? (time >= b.t - kSameTime ? 1.0f : 0.0f) : apply_key_ease(a, u);
     out.resize(a.v.size());
     for (std::size_t i = 0; i < a.v.size(); ++i) {
         const float va = a.v[i];

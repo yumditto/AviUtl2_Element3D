@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <set>
 
@@ -246,6 +247,40 @@ TEST_CASE("文字アニメ: 時間制御のカーブ (トラックバーの移�
     // 逆向き (1 → 0) の移動はカーブも逆
     p.custom_curve = normalize_custom_curve({1.0f, 0.0f});
     CHECK(apply_curve(p, 0.25f) == doctest::Approx(0.25f));
+}
+
+TEST_CASE("文字アニメ: 「止める」は 1 つずつ、動き終わる所で一度に切り替わる (M2-57)") {
+    TextAnimParams p;
+    p.easing = Easing::Hold;
+    p.overlap = 0.0f;
+    // 4 単位、重なり 0: 1/4 ずつ順に切り替わる。間の値は出ない
+    CHECK(anim_unit_weight(0, 4, 0.0f, p) == 1.0f);
+    CHECK(anim_unit_weight(0, 4, 0.249f, p) == 1.0f);
+    CHECK(anim_unit_weight(0, 4, 0.25f, p) == 0.0f);
+    CHECK(anim_unit_weight(1, 4, 0.25f, p) == 1.0f);
+    CHECK(anim_unit_weight(1, 4, 0.5f, p) == 0.0f);
+    CHECK(anim_unit_weight(3, 4, 0.99f, p) == 1.0f);
+    // 退場は逆 (元の位置から、終わりで変形した状態へ)
+    p.direction = AnimDirection::Out;
+    CHECK(anim_unit_weight(0, 4, 0.249f, p) == 0.0f);
+    CHECK(anim_unit_weight(0, 4, 0.25f, p) == 1.0f);
+    // 数・重なりがいくつでも、終わりには全部が切り替わっている (割り算の誤差で残らない)
+    p.direction = AnimDirection::In;
+    for (const float overlap : {0.0f, 0.1f, 0.33f, 0.6f, 0.95f, 1.0f}) {
+        p.overlap = overlap;
+        int left = 0, between = 0;
+        for (const int n : {1, 2, 3, 7, 10, 33, 100, 999}) {
+            for (int r = 0; r < n; ++r) {
+                if (anim_unit_weight(r, n, 1.0f, p) != 0.0f) ++left;
+                const float w = anim_unit_weight(r, n, 0.37f, p);
+                if (w != 0.0f && w != 1.0f) ++between;
+            }
+        }
+        CAPTURE(overlap);
+        CHECK(left == 0);
+        CHECK(between == 0);
+    }
+    CHECK(apply_easing(Easing::Hold, std::numeric_limits<float>::quiet_NaN()) == 0.0f);
 }
 
 TEST_CASE("文字アニメ: 時間の正負で登場・退場") {

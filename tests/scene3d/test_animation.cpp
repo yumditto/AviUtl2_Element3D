@@ -76,6 +76,74 @@ TEST_CASE("アニメ: トラックの値") {
     CHECK_FALSE(sample_track(Track{}, 0.0, v));
 }
 
+TEST_CASE("アニメ: 「止める」は次のキーの時間ちょうどで切り替わる (M2-57)") {
+    // キーの時間はエディタがフレームに合わせた値 (round(t × fps) / fps)、描く時間はフレーム番号から計算した値。
+    // 丸めの誤差で描く時間がわずかに手前になっても、そのフレームで切り替わる
+    for (const double fps : {24.0, 30000.0 / 1001.0, 30.0, 60.0}) {
+        for (const double offset : {0.0, 0.5, 1.0}) {
+            CAPTURE(fps);
+            CAPTURE(offset);
+            int wrong = 0;
+            for (int frame = 2; frame < 1200; ++frame) {
+                const auto time_of = [&](int f) { return offset + static_cast<double>(f) / fps * 100.0 / 100.0; };
+                const auto key_time = [&](int f) { return std::round(time_of(f) * fps) / fps; };
+                if (std::abs(key_time(frame) - time_of(frame)) > 1e-9) continue;  // フレームに乗らないずらし
+                Track t;
+                t.keys.push_back(Key{key_time(0), {1.0f}, Ease::Hold});
+                t.keys.push_back(Key{key_time(frame), {2.0f}, Ease::Hold});
+                t.keys.push_back(Key{key_time(frame) + 100.0, {3.0f}});
+                std::vector<float> v;
+                sample_track(t, time_of(frame - 1), v);
+                if (v[0] != 1.0f) ++wrong;  // 1 つ前のフレームはまだ前の値
+                sample_track(t, time_of(frame), v);
+                if (v[0] != 2.0f) ++wrong;  // ちょうどのフレームで次の値
+            }
+            CHECK(wrong == 0);
+        }
+    }
+    // 途中の値は出ない。最後のキーが「止める」の区間の終わりでも同じ
+    Track t;
+    t.keys.push_back(Key{0.0, {10.0f, -5.0f}, Ease::Hold});
+    t.keys.push_back(Key{1.0, {20.0f, 5.0f}});
+    std::vector<float> v;
+    for (const double at : {0.0, 0.25, 0.5, 0.999, 1.0 - 2e-6}) {
+        CAPTURE(at);
+        REQUIRE(sample_track(t, at, v));
+        CHECK(v == std::vector<float>{10.0f, -5.0f});
+    }
+    for (const double at : {1.0 - 1e-9, 1.0, 1.5}) {
+        CAPTURE(at);
+        REQUIRE(sample_track(t, at, v));
+        CHECK(v == std::vector<float>{20.0f, 5.0f});
+    }
+    // 反転が付いていても同じ (「止める」に反転は無い)
+    t.keys[0].reverse = true;
+    REQUIRE(sample_track(t, 0.5, v));
+    CHECK(v[0] == 10.0f);
+    // 速さの値を足すとき (霧・煙の流れ): 1 秒まで 10、そこから 20
+    std::vector<double> sum;
+    REQUIRE(integrate_track(t, 3.0, sum));
+    CHECK(sum[0] == doctest::Approx(10.0 + 20.0 * 2.0));
+}
+
+TEST_CASE("アニメ: 「止める」はどの順番で計算しても同じ (M2-57)") {
+    Scene s;
+    s.animation.push_back(Track{"environment.rotation", {Key{0.0, {0.0f}, Ease::Hold}, Key{1.0, {100.0f}, Ease::Linear},
+                                                         Key{2.0, {200.0f}, Ease::Hold}, Key{3.0, {300.0f}}}});
+    const auto value_at = [&](int frame) { return evaluate(s, frame / 30.0).environment.rotation; };
+    std::vector<float> forward(120), backward(120), jumps(120);
+    for (int f = 0; f < 120; ++f) forward[static_cast<std::size_t>(f)] = value_at(f);
+    for (int f = 119; f >= 0; --f) backward[static_cast<std::size_t>(f)] = value_at(f);
+    for (int i = 0; i < 120; ++i) jumps[static_cast<std::size_t>(i * 37 % 120)] = value_at(i * 37 % 120);
+    CHECK(forward == backward);
+    CHECK(forward == jumps);
+    CHECK(forward[29] == 0.0f);
+    CHECK(forward[30] == 100.0f);
+    CHECK(forward[45] == doctest::Approx(150.0f));
+    CHECK(forward[89] == 200.0f);
+    CHECK(forward[90] == 300.0f);
+}
+
 namespace {
 Scene animated_scene() {
     Scene s = make_default_scene(Settings{});

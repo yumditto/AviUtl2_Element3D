@@ -605,7 +605,9 @@ void apply_text_animators(const Scene& base, double time, Scene& shown) {
                 l.progress = static_cast<float>(std::clamp(std::isfinite(u) ? u : 0.0, 0.0, 1.0));
                 // 動き方: キーと同じ曲線を折れ線にして渡す (動いている間だけ。止まっていれば形は使わない)
                 p.easing = text3d::Easing::Linear;
-                if (l.progress > 0.0f && l.progress < 1.0f && (a.curve.ease != Ease::Linear || a.curve.reverse)) {
+                if (a.curve.ease == Ease::Hold) {
+                    p.easing = text3d::Easing::Hold;  // 折れ線にすると段が斜めになるので、専用の計算で (M2-57)
+                } else if (l.progress > 0.0f && l.progress < 1.0f && (a.curve.ease != Ease::Linear || a.curve.reverse)) {
                     constexpr int kCurveSamples = 257;
                     p.easing = text3d::Easing::Custom;
                     p.custom_curve.resize(kCurveSamples);

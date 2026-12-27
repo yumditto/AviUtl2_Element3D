@@ -74,6 +74,10 @@ TEST_CASE("キー編集: 新しいキーのイージングは前のキーと同�
     find_track(s, t)->keys[0].ease = Ease::OutCubic;
     set_key(s, t, 2.0, a, kTol);
     CHECK(find_track(s, t)->keys[1].ease == Ease::OutCubic);
+    // 「止める」も同じ: 止めている途中にキーを足しても、その後ろが勝手に動き出さない (M2-57)
+    find_track(s, t)->keys[0].ease = Ease::Hold;
+    set_key(s, t, 1.0, a, kTol);
+    CHECK(find_track(s, t)->keys[1].ease == Ease::Hold);
 }
 
 TEST_CASE("キー編集: キーを動かすと並び直し、重なったキーは消える") {

@@ -908,7 +908,8 @@ TextAnimator read_text_animator(const json::Value& v, const std::string& path, s
         case text3d::Easing::BackOut: a.curve.ease = Ease::OutBack; break;
         case text3d::Easing::ElasticOut: a.curve.ease = Ease::Elastic; break;
         case text3d::Easing::BounceOut: a.curve.ease = Ease::Bounce; break;
-        case text3d::Easing::Custom: break;
+        case text3d::Easing::Custom:
+        case text3d::Easing::Hold: break;  // 前の形式には無い
     }
     r.read("delay", a.delay);
     r.read("bend", a.bend);
