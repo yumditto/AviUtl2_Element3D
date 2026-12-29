@@ -5,6 +5,7 @@
 //
 //   scene3d_render_test.exe [--out DIR] [--baseline DIR] [--assets DIR] [--only NAME] [--update]
 //   scene3d_render_test.exe --shaders
+//   scene3d_render_test.exe --perf [--gpu]
 //     --out      描いた画像・差の画像・結果 (result.txt) を書く所 (既定: 今のフォルダの render_test_out)
 //     --baseline 基準画像のフォルダ (既定: ソースの plugin/render_test/baseline)
 //     --assets   モデルのファイルのフォルダ (既定: ソースの plugin/render_test/assets)
@@ -12,6 +13,8 @@
 //     --update   比べずに、描いた画像を基準画像として書く (見た目を変えた変更で、新しい見た目が正しいと確かめた後)
 //     --shaders  描かずに、一覧 (plugin/render/shaders.cmake) のシェーダを 1 つずつ実行時にコンパイルして時間を出し、
 //                ビルド時に作ったものが全部入っているかを確かめる (M2-58)
+//     --perf     描いた画像を比べずに、プラグインの「計測」と同じ計測をして表を出す (M2-59。docs/performance.md)。
+//                WARP なので小さく・少ない回数で描く。--gpu を付けると、GPU で、プラグインと同じ大きさと回数で測る
 //
 // 終了コード: 0 = 全部が許容差の中、1 = 違うシーンか基準画像の無いシーンがある、2 = 描けない (WARP を作れないなど)
 #include <windows.h>
@@ -40,6 +43,7 @@
 #include "height_images.hpp"
 #include "grid_overlay.hpp"
 #include "image_io.hpp"
+#include "perf_run.hpp"
 #include "plugin_state.hpp"
 #include "scene_renderer.hpp"
 #include "scenes.hpp"
@@ -210,6 +214,8 @@ struct Options {
     std::wstring only;
     bool update = false;
     bool shaders = false;
+    bool perf = false;
+    bool gpu = false;
 };
 
 bool parse_options(Options& o) {
@@ -224,6 +230,10 @@ bool parse_options(Options& o) {
             o.update = true;
         } else if (a == L"--shaders") {
             o.shaders = true;
+        } else if (a == L"--perf") {
+            o.perf = true;
+        } else if (a == L"--gpu") {
+            o.gpu = true;
         } else if (a == L"--out" && has_value) {
             o.out = argv[++i];
         } else if (a == L"--baseline" && has_value) {
@@ -293,10 +303,53 @@ int check_shaders() {
     return failed > 0 || missing > 0 ? 1 : 0;
 }
 
+// 表をログと、CI ならジョブの概要にも出す
+void print_summary(const std::string& text) {
+    print("\n" + text);
+    wchar_t summary[MAX_PATH * 2] = {};
+    const DWORD len = GetEnvironmentVariableW(L"GITHUB_STEP_SUMMARY", summary, static_cast<DWORD>(std::size(summary)));
+    if (len > 0 && len < std::size(summary)) {
+        std::ofstream f(fs::path(summary), std::ios::binary | std::ios::app);
+        f << "## " << text << "\n";
+    }
+}
+
+// プラグインの「計測」(--perf)。1 つでも描けない場面があれば失敗
+int run_perf_scenes(bool gpu) {
+    scene3d::plugin::PerfOptions options;
+    if (!gpu) {  // CPU で描くので 1 回が長い
+        options.warp = true;
+        options.width = scene3d::render_test::kImageWidth;
+        options.height = scene3d::render_test::kImageHeight;
+        options.warm_frames = 1;
+        options.warm_seconds = 0.0;
+        options.frames = 5;
+        options.min_frames = 3;
+        options.max_seconds = 20.0;
+    }
+    int percent = -1;
+    const scene3d::plugin::PerfResult r = scene3d::plugin::run_perf(options, [&](const scene3d::plugin::PerfProgress& p) {
+        if (p.percent / 20 != percent / 20 || percent < 0) print(format("計測 %d%%\n", p.percent));
+        percent = p.percent;
+        return true;
+    });
+    if (!r.error.empty()) {
+        print(narrow(r.error) + "\n");
+        return 2;
+    }
+    print_summary(std::string("重さの計測 (") + (gpu ? "GPU" : "WARP = CPU で描いた時間。実機の値とは比べない") + ")\n\n" +
+                  scene3d::perf_table(r.machine, r.scenes));
+    const bool ok = std::all_of(r.scenes.begin(), r.scenes.end(), [&](const scene3d::PerfSceneResult& s) {
+        return s.frames >= options.min_frames && s.gpu_ms.count == s.frames && s.triangles > 0;
+    });
+    return ok && r.scenes.size() == static_cast<std::size_t>(scene3d::kPerfSceneCount) ? 0 : 1;
+}
+
 int run() {
     Options opt;
     if (!parse_options(opt)) return 2;
     if (opt.shaders) return check_shaders();
+    if (opt.perf) return run_perf_scenes(opt.gpu);
     std::error_code ec;
     fs::create_directories(opt.out, ec);
     if (opt.update) fs::create_directories(opt.baseline, ec);
@@ -675,13 +728,7 @@ int run() {
         footer += "\n違うシーンは、描いた画像 (name.png) と差の画像 (name.diff.png。許容差を超えた所が赤) を見てください。"
                  "見た目を変える変更で、新しい見た目が正しければ基準画像を更新します (docs/s4-warp.md)。\n";
     }
-    print("\n" + header + table + footer);
-    wchar_t summary[MAX_PATH * 2] = {};
-    const DWORD summary_len = GetEnvironmentVariableW(L"GITHUB_STEP_SUMMARY", summary, static_cast<DWORD>(std::size(summary)));
-    if (summary_len > 0 && summary_len < std::size(summary)) {
-        std::ofstream f(fs::path(summary), std::ios::binary | std::ios::app);
-        f << "## " << header << table << footer << "\n";
-    }
+    print_summary(header + table + footer);
     {
         std::ofstream f(opt.out / L"result.txt", std::ios::binary);
         f << (failed ? "fail\n" : "pass\n");

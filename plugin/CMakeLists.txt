@@ -26,6 +26,26 @@ function(scene3d_add_aux2 target)
   scene3d_add_plugin(${target} ".aux2" ${ARGN})
 endfunction()
 
+# 計測の結果に入れる、ビルドを見分ける印 (M2-59)。CI は "PR131-abc1234" のように渡す。無ければ手元の git のコミット
+set(SCENE3D_BUILD_ID "" CACHE STRING "プラグインのビルドを見分ける印 (空なら git のコミット)")
+if(SCENE3D_BUILD_ID STREQUAL "")
+  set(_scene3d_build_id "local")
+  find_package(Git QUIET)
+  if(Git_FOUND)
+    execute_process(COMMAND ${GIT_EXECUTABLE} rev-parse --short=7 HEAD WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+      OUTPUT_VARIABLE _sha OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE _failed)
+    if(_failed EQUAL 0)
+      set(_scene3d_build_id "local-${_sha}")
+    endif()
+  endif()
+else()
+  set(_scene3d_build_id "${SCENE3D_BUILD_ID}")
+endif()
+# コミットごとに変わる値なので、使うファイルにだけ渡す (全部のファイルを作り直さないように)
+function(scene3d_set_build_id file)
+  set_property(SOURCE ${file} APPEND PROPERTY COMPILE_DEFINITIONS "SCENE3D_BUILD_ID=\"${_scene3d_build_id}\"")
+endfunction()
+
 # 固定した版の SDK ヘッダが今のコンパイラ設定 (/W4 /permissive- /utf-8 /WX) で通るかの確認
 add_library(scene3d_sdk_check STATIC sdk_check/sdk_check.cpp)
 target_link_libraries(scene3d_sdk_check PRIVATE aviutl2_sdk text3d::core)

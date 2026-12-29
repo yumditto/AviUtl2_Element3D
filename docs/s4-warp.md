@@ -103,6 +103,7 @@
 | motes_rays | 光の粒 + `ray_dof` (M2-56): レイトレースで最初に見える面の手前に重なる・ピントから離れた粒ほどぼける |
 | motes_dof | 玉ぼけ (M2-56): ピントから離れた光の粒が絞りの形 (六角形) に広がる・奥の粒は手前の物に隠れる |
 | motes_dof_lens | 玉ぼけの高品質 (M2-56): `motes_dof` と同じ物を、レンズの位置をずらして描く |
+| perf_text・perf_models・perf_crystal・perf_fog・perf_scatter | 重さの計測の 5 つの場面 (M2-59。[performance.md](performance.md))。中身が変わると前の計測と比べられないので、変わっていないことを確かめる |
 
 大きさは 480x270 (シーンの基準 1920x1080 を縮めて描く。エディタの表示と同じ道)。フォントは Arial (どの Windows にもある)。
 モデルのファイルは `plugin/render_test/assets/` (そこにプロジェクトがあることにして相対パスで読む)。
@@ -141,9 +142,13 @@
 ```
 scene3d_render_test.exe [--out DIR] [--baseline DIR] [--assets DIR] [--only NAME] [--update]
 scene3d_render_test.exe --shaders
+scene3d_render_test.exe --perf [--gpu]
 ```
 
 `--shaders` は描かずに、一覧 (`plugin/render/shaders.cmake`) のシェーダを 1 つずつコンパイルして時間と大きさを出し、プラグインに入れた
 中間コードと比べる (M2-58)。シェーダを変えたときの、コンパイル時間の前後の比較に使う。
+
+`--perf` は絵を比べずに、プラグインの「計測」と同じ計測をして表を出す (M2-59)。WARP で 480x270・5 枚。`--gpu` を付けると、実機の GPU で
+プラグインと同じ大きさと回数で測る。描けない場面があれば終了コード 1。
 
 既定の基準画像・モデルの場所はソースのフォルダ (ビルド時に埋め込む)。終了コード 0 = 全部 OK、1 = 違う・基準なし、2 = 描けない。

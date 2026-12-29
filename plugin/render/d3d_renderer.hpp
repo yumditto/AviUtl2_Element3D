@@ -392,6 +392,7 @@ struct FrameParams {
     TextGlowParams text_glow;       // 文字本体の発光。strength 0 ならなし。点滅 (text_glow_pulse) は掛けてから渡す
     StateGuard guard = StateGuard::Swap;
     bool measure_gpu = false;  // GPU の完了を待って時間を測る (重くなる)
+    int measure_wait_ms = 500;  // その待つ時間の上限 (レイトレーシングは長く掛かるので使わない)。遅い PC の計測では長くする (M2-59)
 };
 
 struct RenderReport {

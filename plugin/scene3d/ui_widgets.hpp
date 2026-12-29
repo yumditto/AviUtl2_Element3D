@@ -93,6 +93,9 @@ Edit color_edit(const char* id, float rgb[3], const float reset[3]);
 Edit text_input(const char* id, std::string* s);
 // 値の列に文字を出す (変えられない値・ファイルの名前など。折り返す)
 void value_text(const char* text);
+// 変えられない数値の小さな表 (幅いっぱい。1 列目は名前で左、ほかは数値で右にそろえる)。details: 行にマウスを乗せたときの説明 (行の数だけ)
+void value_table(const char* id, const std::vector<std::string>& headers, const std::vector<std::vector<std::string>>& rows,
+                 const std::vector<std::string>& details);
 
 //---------------------------------------------------------------------
 //	行の外 (タイムライン・曲線の窓などの道具の並び) の部品

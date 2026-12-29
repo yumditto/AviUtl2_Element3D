@@ -1,0 +1,444 @@
+{
+  "format": 7,
+  "next_id": 18,
+  "settings": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "duration": 2
+  },
+  "materials": [
+    {
+      "id": "m3",
+      "name": "床 前面",
+      "preset": "blackPlastic",
+      "base_color": [0.16, 0.16, 0.18],
+      "metallic": 0,
+      "roughness": 0.15,
+      "emission": [0, 0, 0]
+    },
+    {
+      "id": "m5",
+      "name": "ダイヤ 前面",
+      "preset": "diamond",
+      "base_color": [1, 1, 1],
+      "metallic": 0,
+      "roughness": 0.01,
+      "emission": [0, 0, 0],
+      "ior": 2.42,
+      "transmission": 1,
+      "dispersion": 0.05,
+      "see_through": 0.7
+    },
+    {
+      "id": "m7",
+      "name": "ルビー 前面",
+      "preset": "diamond",
+      "base_color": [0.95, 0.06, 0.14],
+      "metallic": 0,
+      "roughness": 0.01,
+      "emission": [0, 0, 0],
+      "ior": 1.77,
+      "transmission": 1,
+      "dispersion": 0.05,
+      "thickness": 80,
+      "see_through": 0.7
+    },
+    {
+      "id": "m9",
+      "name": "水晶 前面",
+      "preset": "crystal",
+      "base_color": [0.8, 0.6, 1],
+      "metallic": 0,
+      "roughness": 0.03,
+      "emission": [0, 0, 0],
+      "ior": 1.55,
+      "transmission": 1,
+      "dispersion": 0.02,
+      "thickness": 100,
+      "see_through": 0.85
+    },
+    {
+      "id": "m11",
+      "name": "金の球 前面",
+      "preset": "gold",
+      "base_color": [1, 0.766, 0.336],
+      "metallic": 1,
+      "roughness": 0.05,
+      "emission": [0, 0, 0]
+    },
+    {
+      "id": "m13",
+      "name": "銀の筒 前面",
+      "preset": "silver",
+      "base_color": [0.972, 0.96, 0.915],
+      "metallic": 1,
+      "roughness": 0.1,
+      "emission": [0, 0, 0]
+    },
+    {
+      "id": "m15",
+      "name": "赤い箱 前面",
+      "preset": "whitePlastic",
+      "base_color": [0.9, 0.08, 0.08],
+      "metallic": 0,
+      "roughness": 0.3,
+      "emission": [0, 0, 0]
+    }
+  ],
+  "objects": [
+    {
+      "id": "c1",
+      "name": "カメラ",
+      "type": "camera",
+      "visible": true,
+      "transform": {
+        "position": [-200, -300, -1150],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "camera": {
+        "target": [20, 40, 0],
+        "fov": 40,
+        "focus": 0,
+        "aperture": 0,
+        "focus_range": 20,
+        "focus_falloff": 200,
+        "dof": false,
+        "focus_target": "look_at",
+        "blur_mode": "lens"
+      }
+    },
+    {
+      "id": "o2",
+      "name": "床",
+      "type": "shape",
+      "visible": true,
+      "transform": {
+        "position": [0, 220, 300],
+        "rotation": [90, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "shape": {
+        "kind": "plane",
+        "size": [5000, 3400, 0],
+        "segments": 48,
+        "rings": 24,
+        "roundness": 0,
+        "round_segments": 6
+      },
+      "materials": {
+        "front": "m3"
+      }
+    },
+    {
+      "id": "o4",
+      "name": "ダイヤ",
+      "type": "shape",
+      "visible": true,
+      "transform": {
+        "position": [-330, -10, -120],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "shape": {
+        "kind": "gem",
+        "size": [380, 380, 231.8],
+        "segments": 48,
+        "rings": 24,
+        "roundness": 0,
+        "round_segments": 6,
+        "gem": {
+          "cut": "round",
+          "table": 57,
+          "crown": 25,
+          "girdle": 5
+        }
+      },
+      "materials": {
+        "front": "m5"
+      }
+    },
+    {
+      "id": "o6",
+      "name": "ルビー",
+      "type": "shape",
+      "visible": true,
+      "transform": {
+        "position": [60, 60, -260],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "shape": {
+        "kind": "gem",
+        "size": [233.99998, 233.99998, 169],
+        "segments": 48,
+        "rings": 24,
+        "roundness": 0,
+        "round_segments": 6,
+        "gem": {
+          "cut": "princess",
+          "table": 70,
+          "crown": 15,
+          "girdle": 5
+        }
+      },
+      "materials": {
+        "front": "m7"
+      }
+    },
+    {
+      "id": "o8",
+      "name": "水晶",
+      "type": "shape",
+      "visible": true,
+      "transform": {
+        "position": [360, 60, -40],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "shape": {
+        "kind": "quartz",
+        "size": [110, 330, 110],
+        "segments": 48,
+        "rings": 24,
+        "roundness": 0,
+        "round_segments": 6,
+        "quartz": {
+          "sides": 6,
+          "tip": 22,
+          "double_ended": false,
+          "irregular": 40,
+          "count": 9,
+          "spread": 45,
+          "seed": 1
+        }
+      },
+      "materials": {
+        "front": "m9"
+      }
+    },
+    {
+      "id": "o10",
+      "name": "金の球",
+      "type": "shape",
+      "visible": true,
+      "transform": {
+        "position": [40, 20, 240],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "shape": {
+        "kind": "sphere",
+        "size": [300, 300, 300],
+        "segments": 48,
+        "rings": 24,
+        "roundness": 0,
+        "round_segments": 6
+      },
+      "materials": {
+        "front": "m11"
+      }
+    },
+    {
+      "id": "o12",
+      "name": "銀の筒",
+      "type": "shape",
+      "visible": true,
+      "transform": {
+        "position": [-640, 30, 260],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "shape": {
+        "kind": "cylinder",
+        "size": [180, 380, 180],
+        "segments": 48,
+        "rings": 24,
+        "roundness": 0,
+        "round_segments": 6
+      },
+      "materials": {
+        "front": "m13"
+      }
+    },
+    {
+      "id": "o14",
+      "name": "赤い箱",
+      "type": "shape",
+      "visible": true,
+      "transform": {
+        "position": [680, 120, 260],
+        "rotation": [0, 30, 0],
+        "scale": [1, 1, 1]
+      },
+      "shape": {
+        "kind": "box",
+        "size": [200, 200, 200],
+        "segments": 48,
+        "rings": 24,
+        "roundness": 0,
+        "round_segments": 6
+      },
+      "materials": {
+        "front": "m15"
+      }
+    },
+    {
+      "id": "l16",
+      "name": "平行ライト",
+      "type": "light",
+      "visible": true,
+      "transform": {
+        "position": [-500, -900, 200],
+        "rotation": [-48.38558, 39.289406, 0],
+        "scale": [1, 1, 1]
+      },
+      "light": {
+        "type": "directional",
+        "color": [1, 1, 1],
+        "intensity": 1.1,
+        "aim": true,
+        "target": [0, 0, 0],
+        "shadow": {
+          "cast": true,
+          "darkness": 100,
+          "diffusion": 15
+        }
+      }
+    },
+    {
+      "id": "l17",
+      "name": "スポットライト",
+      "type": "light",
+      "visible": true,
+      "transform": {
+        "position": [600, -800, -500],
+        "rotation": [-39.80557, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "light": {
+        "type": "spot",
+        "color": [1, 0.85, 0.7],
+        "intensity": 1,
+        "cone": 60,
+        "feather": 30,
+        "falloff": "inverseSquare",
+        "radius": 500,
+        "falloff_distance": 1500,
+        "aim": true,
+        "target": [0, 50, 0],
+        "shadow": {
+          "cast": true,
+          "darkness": 100,
+          "diffusion": 15
+        }
+      }
+    }
+  ],
+  "active_camera": "c1",
+  "environment": {
+    "preset": "studio",
+    "intensity": 1,
+    "rotation": 0
+  },
+  "effects": {
+    "exposure": 1,
+    "bloom": {
+      "intensity": 0.35,
+      "threshold": 1.2,
+      "scatter": 0.7
+    },
+    "glint": {
+      "intensity": 0.35,
+      "threshold": 3,
+      "rays": 4,
+      "angle": 45,
+      "length": 0.1,
+      "spacing": 0.05
+    },
+    "ao": {
+      "strength": 0,
+      "radius": 24
+    }
+  },
+  "render": {
+    "preview": {
+      "msaa": 4,
+      "ssaa": 1,
+      "shadow_map": 2048,
+      "crystal": "standard",
+      "reflection": "standard"
+    },
+    "final": {
+      "msaa": 4,
+      "ssaa": 1,
+      "shadow_map": 2048,
+      "crystal": "standard",
+      "reflection": "standard"
+    }
+  },
+  "animation": [
+    {
+      "target": "o4.rotation",
+      "keys": [
+        {
+          "t": 0,
+          "v": [-30, 0, 0],
+          "ease": "linear"
+        },
+        {
+          "t": 2,
+          "v": [-30, 120, 0],
+          "ease": "linear"
+        }
+      ]
+    },
+    {
+      "target": "o6.rotation",
+      "keys": [
+        {
+          "t": 0,
+          "v": [-30, 0, 0],
+          "ease": "linear"
+        },
+        {
+          "t": 2,
+          "v": [-30, 120, 0],
+          "ease": "linear"
+        }
+      ]
+    },
+    {
+      "target": "o8.rotation",
+      "keys": [
+        {
+          "t": 0,
+          "v": [0, 0, 0],
+          "ease": "linear"
+        },
+        {
+          "t": 2,
+          "v": [0, 90, 0],
+          "ease": "linear"
+        }
+      ]
+    },
+    {
+      "target": "c1.position",
+      "keys": [
+        {
+          "t": 0,
+          "v": [-200, -300, -1150],
+          "ease": "linear"
+        },
+        {
+          "t": 2,
+          "v": [200, -300, -1150],
+          "ease": "linear"
+        }
+      ]
+    }
+  ],
+  "controls": []
+}

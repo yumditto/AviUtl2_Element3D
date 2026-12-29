@@ -317,6 +317,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     p.wait_crystal = input.wait_shaders;
     p.guard = input.guard;
     p.measure_gpu = input.measure_gpu;
+    p.measure_wait_ms = input.measure_wait_ms;
 
     // 形 → GPU の頂点 (作り置きに無い形だけ作る)
     const std::uint64_t tick = ++tick_;

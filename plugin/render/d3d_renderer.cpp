@@ -6433,19 +6433,22 @@ bool Renderer::render(ID3D11Texture2D* target, const std::vector<DrawItem>& item
     report.copies_in_view = copies_in_view_;
     report.submit_ms = std::chrono::duration<double, std::milli>(t_submitted - t_start).count();
     if (ok && params.measure_gpu) {
-        // GPU の完了を待つ (最大 500ms。レイトレーシングは長くかかるので 2 分)。検証用なので待つ。本番では次のフレームで読むなど待たない形にする
-        const auto limit = std::chrono::milliseconds(report.ray_passes > 0 ? 120000 : 500);
+        // GPU の完了を待つ (最大 measure_wait_ms。レイトレーシングは長くかかるので 2 分)。検証用なので待つ。本番では次のフレームで読むなど待たない形にする
+        const auto limit = std::chrono::milliseconds(report.ray_passes > 0 ? 120000 : params.measure_wait_ms);
         D3D11_QUERY_DATA_TIMESTAMP_DISJOINT disjoint{};
         const auto start = std::chrono::steady_clock::now();
-        HRESULT hr = S_FALSE;
-        while ((hr = ctx->GetData(q_disjoint_.Get(), &disjoint, sizeof(disjoint), 0)) == S_FALSE) {
-            if (std::chrono::steady_clock::now() - start > limit) break;
-            Sleep(report.ray_passes > 0 ? 1 : 0);
-        }
+        const auto wait_for = [&](ID3D11Query* query, void* data, UINT size) {
+            HRESULT hr = S_FALSE;
+            while ((hr = ctx->GetData(query, data, size, 0)) == S_FALSE) {
+                if (std::chrono::steady_clock::now() - start > limit) break;
+                Sleep(report.ray_passes > 0 ? 1 : 0);
+            }
+            return hr == S_OK;
+        };
         UINT64 t0 = 0, t1 = 0;
-        if (hr == S_OK && !disjoint.Disjoint && disjoint.Frequency > 0 &&
-            ctx->GetData(q_begin_.Get(), &t0, sizeof(t0), 0) == S_OK &&
-            ctx->GetData(q_end_.Get(), &t1, sizeof(t1), 0) == S_OK && t1 >= t0) {
+        // 終わりの時刻も待つ (disjoint が先に届く環境がある。M2-59)
+        if (wait_for(q_disjoint_.Get(), &disjoint, sizeof(disjoint)) && wait_for(q_end_.Get(), &t1, sizeof(t1)) &&
+            wait_for(q_begin_.Get(), &t0, sizeof(t0)) && !disjoint.Disjoint && disjoint.Frequency > 0 && t1 >= t0) {
             const double to_ms = 1000.0 / static_cast<double>(disjoint.Frequency);
             report.gpu_ms = static_cast<double>(t1 - t0) * to_ms;
             UINT64 at[3] = {};

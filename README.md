@@ -32,6 +32,11 @@ Windows (MSVC) のビルドでは、Windows SDK の `fxc.exe` でシェーダを
 ([docs/m3-foundation.md](docs/m3-foundation.md#pr-3-シェーダをビルド時に作る-m2-58))。HLSL だけを直して試すときは、ビルドし直さずに、
 環境変数 `SCENE3D_RUNTIME_SHADERS` に `plugin\render\shaders` のフォルダを入れて AviUtl2 を開きます。
 
+## 重さの計測
+
+エディタの「シーン」→「設定」→「計測」で、決まった 5 つの場面の GPU 時間・合計時間・GPU メモリを測れます。
+描き方に関わる PR では、前後の値を [docs/performance.md](docs/performance.md) に記録します。
+
 ## AviUtl2 SDK の版
 
 `third_party/aviutl2_sdk_mirror` は [aviutl2/aviutl2_sdk_mirror](https://github.com/aviutl2/aviutl2_sdk_mirror) の

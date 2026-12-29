@@ -59,8 +59,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: true
+      # 計測の表に入れる、ビルドを見分ける印 (M2-59): PR なら PR131-abc1234、それ以外はブランチの名前とコミット
       - name: Configure
-        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DSCENE3D_WARNINGS_AS_ERRORS=ON -DSCENE3D_PRECOMPILE_SHADERS=ON
+        shell: pwsh
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          REF: ${{ github.ref_name }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          $id = ($env:PR ? "PR$env:PR" : $env:REF) + "-" + $env:SHA.Substring(0, 7)
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DSCENE3D_WARNINGS_AS_ERRORS=ON -DSCENE3D_PRECOMPILE_SHADERS=ON "-DSCENE3D_BUILD_ID=$id"
+          exit $LASTEXITCODE
       - name: Build
         run: cmake --build build --config Release
       - name: Test
@@ -112,3 +121,10 @@ jobs:
           path: ${{ runner.temp }}/render-test/
           if-no-files-found: ignore
           retention-days: 14
+      # プラグインの「計測」が最後まで動くか (docs/performance.md)。WARP は CPU で描くので、値は実機と比べない
+      - name: 重さの計測 (WARP で動作の確認)
+        if: always() && steps.render.outcome != 'skipped'
+        shell: pwsh
+        run: |
+          & build/plugin/render_test/Release/scene3d_render_test.exe --perf
+          exit $LASTEXITCODE

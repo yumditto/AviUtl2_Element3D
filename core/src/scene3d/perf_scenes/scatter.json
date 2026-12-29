@@ -1,0 +1,210 @@
+{
+  "format": 7,
+  "next_id": 7,
+  "settings": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "duration": 2
+  },
+  "materials": [
+    {
+      "id": "m3",
+      "name": "床 前面",
+      "preset": "whitePlastic",
+      "base_color": [0.12, 0.1, 0.08],
+      "metallic": 0,
+      "roughness": 0.3,
+      "emission": [0, 0, 0]
+    },
+    {
+      "id": "m5",
+      "name": "散布の輪 前面",
+      "preset": "gold",
+      "base_color": [1, 0.766, 0.336],
+      "metallic": 1,
+      "roughness": 0.18,
+      "emission": [0, 0, 0]
+    }
+  ],
+  "objects": [
+    {
+      "id": "c1",
+      "name": "カメラ",
+      "type": "camera",
+      "visible": true,
+      "transform": {
+        "position": [-300, -420, -1500],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "camera": {
+        "target": [0, 0, 500],
+        "fov": 40,
+        "focus": 0,
+        "aperture": 0,
+        "focus_range": 20,
+        "focus_falloff": 200,
+        "dof": false,
+        "focus_target": "look_at",
+        "blur_mode": "lens"
+      }
+    },
+    {
+      "id": "o2",
+      "name": "床",
+      "type": "shape",
+      "visible": true,
+      "transform": {
+        "position": [0, 260, 1500],
+        "rotation": [90, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "shape": {
+        "kind": "plane",
+        "size": [8000, 7000, 0],
+        "segments": 48,
+        "rings": 24,
+        "roundness": 0,
+        "round_segments": 6
+      },
+      "materials": {
+        "front": "m3"
+      }
+    },
+    {
+      "id": "o4",
+      "name": "散布の輪",
+      "type": "shape",
+      "visible": true,
+      "deforms": [
+        {
+          "id": "d1",
+          "type": "scatter",
+          "area": "box",
+          "size": [3200, 620, 3200],
+          "by": "count",
+          "count": 10000,
+          "density": 1,
+          "spacing": 0,
+          "seed": 1,
+          "rotation": [0, 0, 0],
+          "rotation_random": [180, 180, 180],
+          "scale_min": 60,
+          "scale_max": 140,
+          "amount": 0
+        }
+      ],
+      "transform": {
+        "position": [0, -80, 900],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "shape": {
+        "kind": "torus",
+        "size": [46, 46, 14],
+        "segments": 24,
+        "rings": 8,
+        "roundness": 0,
+        "round_segments": 6
+      },
+      "materials": {
+        "front": "m5"
+      }
+    },
+    {
+      "id": "l6",
+      "name": "平行ライト",
+      "type": "light",
+      "visible": true,
+      "transform": {
+        "position": [-700, -1200, -400],
+        "rotation": [-48.38558, 39.289406, 0],
+        "scale": [1, 1, 1]
+      },
+      "light": {
+        "type": "directional",
+        "color": [1, 0.96, 0.9],
+        "intensity": 1,
+        "aim": true,
+        "target": [0, 0, 800],
+        "shadow": {
+          "cast": true,
+          "darkness": 100,
+          "diffusion": 20
+        }
+      }
+    }
+  ],
+  "active_camera": "c1",
+  "environment": {
+    "preset": "sky",
+    "intensity": 1,
+    "rotation": 0
+  },
+  "effects": {
+    "exposure": 1,
+    "bloom": {
+      "intensity": 0,
+      "threshold": 1,
+      "scatter": 0.7
+    },
+    "glint": {
+      "intensity": 0,
+      "threshold": 2,
+      "rays": 4,
+      "angle": 45,
+      "length": 0.1,
+      "spacing": 0.05
+    },
+    "ao": {
+      "strength": 0,
+      "radius": 24
+    }
+  },
+  "render": {
+    "preview": {
+      "msaa": 4,
+      "ssaa": 1,
+      "shadow_map": 2048
+    },
+    "final": {
+      "msaa": 4,
+      "ssaa": 1,
+      "shadow_map": 2048
+    }
+  },
+  "animation": [
+    {
+      "target": "o4.rotation",
+      "keys": [
+        {
+          "t": 0,
+          "v": [0, 0, 0],
+          "ease": "linear"
+        },
+        {
+          "t": 2,
+          "v": [0, 20, 0],
+          "ease": "linear"
+        }
+      ]
+    },
+    {
+      "target": "c1.position",
+      "keys": [
+        {
+          "t": 0,
+          "v": [-300, -420, -1500],
+          "ease": "linear"
+        },
+        {
+          "t": 2,
+          "v": [300, -420, -1500],
+          "ease": "linear"
+        }
+      ]
+    }
+  ],
+  "controls": []
+}

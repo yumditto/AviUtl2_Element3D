@@ -123,6 +123,8 @@ add_library(scene3d_core STATIC
   src/scene3d/text_look.cpp
   src/scene3d/shape.cpp
   src/scene3d/shape_worker.cpp
+  src/scene3d/perf_report.cpp
+  src/scene3d/perf_scenes.cpp
 )
 add_library(scene3d::core ALIAS scene3d_core)
 target_include_directories(scene3d_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -133,3 +135,15 @@ target_link_libraries(scene3d_core PRIVATE scene3d_cgltf scene3d_nanosvg text3d_
 # くり抜き・合体 (S6-6) は Manifold。実装の詳細なので公開しない
 target_link_libraries(scene3d_core PRIVATE scene3d_manifold)
 scene3d_configure_target(scene3d_core)
+# 重さの計測の場面 (M2-59): 1 場面 1 つの JSON を、文字の並びにして中へ入れる (長い文字列は MSVC で書けないため)
+set(_perf_scene_data "// core/src/scene3d/perf_scenes/*.json から CMake が作る\n#pragma once\nnamespace scene3d::perf_scene_data {\n")
+foreach(_scene text models crystal fog scatter)
+  set(_json ${CMAKE_CURRENT_SOURCE_DIR}/src/scene3d/perf_scenes/${_scene}.json)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_json})
+  file(READ ${_json} _hex HEX)
+  string(REGEX REPLACE "(..)" "0x\\1," _bytes "${_hex}")
+  string(APPEND _perf_scene_data "inline constexpr unsigned char ${_scene}[] = {${_bytes}};\n")
+endforeach()
+string(APPEND _perf_scene_data "}\n")
+file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/perf_scene_data.hpp CONTENT "${_perf_scene_data}" @ONLY)
+target_include_directories(scene3d_core PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)

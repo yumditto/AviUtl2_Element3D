@@ -1,0 +1,559 @@
+{
+  "format": 7,
+  "next_id": 26,
+  "settings": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "duration": 2
+  },
+  "materials": [
+    {
+      "id": "m3",
+      "name": "床 前面",
+      "preset": "blackPlastic",
+      "base_color": [0.02, 0.02, 0.02],
+      "metallic": 0,
+      "roughness": 0.25,
+      "emission": [0, 0, 0]
+    },
+    {
+      "id": "m5",
+      "name": "柱 1 前面",
+      "preset": "whitePlastic",
+      "base_color": [0.8, 0.8, 0.8],
+      "metallic": 0,
+      "roughness": 0.3,
+      "emission": [0, 0, 0]
+    },
+    {
+      "id": "m7",
+      "name": "柱 2 前面",
+      "preset": "whitePlastic",
+      "base_color": [0.8, 0.8, 0.8],
+      "metallic": 0,
+      "roughness": 0.3,
+      "emission": [0, 0, 0]
+    },
+    {
+      "id": "m9",
+      "name": "柱 3 前面",
+      "preset": "whitePlastic",
+      "base_color": [0.8, 0.8, 0.8],
+      "metallic": 0,
+      "roughness": 0.3,
+      "emission": [0, 0, 0]
+    },
+    {
+      "id": "m11",
+      "name": "柱 4 前面",
+      "preset": "whitePlastic",
+      "base_color": [0.8, 0.8, 0.8],
+      "metallic": 0,
+      "roughness": 0.3,
+      "emission": [0, 0, 0]
+    },
+    {
+      "id": "m13",
+      "name": "柱 5 前面",
+      "preset": "whitePlastic",
+      "base_color": [0.8, 0.8, 0.8],
+      "metallic": 0,
+      "roughness": 0.3,
+      "emission": [0, 0, 0]
+    },
+    {
+      "id": "m15",
+      "name": "柱 6 前面",
+      "preset": "whitePlastic",
+      "base_color": [0.8, 0.8, 0.8],
+      "metallic": 0,
+      "roughness": 0.3,
+      "emission": [0, 0, 0]
+    },
+    {
+      "id": "m17",
+      "name": "柱 7 前面",
+      "preset": "whitePlastic",
+      "base_color": [0.8, 0.8, 0.8],
+      "metallic": 0,
+      "roughness": 0.3,
+      "emission": [0, 0, 0]
+    },
+    {
+      "id": "m19",
+      "name": "柱 8 前面",
+      "preset": "whitePlastic",
+      "base_color": [0.8, 0.8, 0.8],
+      "metallic": 0,
+      "roughness": 0.3,
+      "emission": [0, 0, 0]
+    },
+    {
+      "id": "m21",
+      "name": "星 前面",
+      "preset": "gold",
+      "base_color": [1, 0.766, 0.336],
+      "metallic": 1,
+      "roughness": 0.18,
+      "emission": [0, 0, 0]
+    }
+  ],
+  "objects": [
+    {
+      "id": "c1",
+      "name": "カメラ",
+      "type": "camera",
+      "visible": true,
+      "transform": {
+        "position": [-260, -80, -1250],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "camera": {
+        "target": [0, 0, 200],
+        "fov": 40,
+        "focus": 0,
+        "aperture": 0,
+        "focus_range": 20,
+        "focus_falloff": 200,
+        "dof": false,
+        "focus_target": "look_at",
+        "blur_mode": "lens"
+      }
+    },
+    {
+      "id": "o2",
+      "name": "床",
+      "type": "shape",
+      "visible": true,
+      "transform": {
+        "position": [0, 330, 700],
+        "rotation": [90, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "shape": {
+        "kind": "plane",
+        "size": [6000, 5000, 0],
+        "segments": 48,
+        "rings": 24,
+        "roundness": 0,
+        "round_segments": 6
+      },
+      "materials": {
+        "front": "m3"
+      }
+    },
+    {
+      "id": "o4",
+      "name": "柱 1",
+      "type": "shape",
+      "visible": true,
+      "transform": {
+        "position": [-520, -50, -100],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "shape": {
+        "kind": "box",
+        "size": [90, 760, 90],
+        "segments": 48,
+        "rings": 24,
+        "roundness": 0,
+        "round_segments": 6
+      },
+      "materials": {
+        "front": "m5"
+      }
+    },
+    {
+      "id": "o6",
+      "name": "柱 2",
+      "type": "shape",
+      "visible": true,
+      "transform": {
+        "position": [520, -50, -100],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "shape": {
+        "kind": "box",
+        "size": [90, 760, 90],
+        "segments": 48,
+        "rings": 24,
+        "roundness": 0,
+        "round_segments": 6
+      },
+      "materials": {
+        "front": "m7"
+      }
+    },
+    {
+      "id": "o8",
+      "name": "柱 3",
+      "type": "shape",
+      "visible": true,
+      "transform": {
+        "position": [-520, -50, 320],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "shape": {
+        "kind": "box",
+        "size": [90, 760, 90],
+        "segments": 48,
+        "rings": 24,
+        "roundness": 0,
+        "round_segments": 6
+      },
+      "materials": {
+        "front": "m9"
+      }
+    },
+    {
+      "id": "o10",
+      "name": "柱 4",
+      "type": "shape",
+      "visible": true,
+      "transform": {
+        "position": [520, -50, 320],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "shape": {
+        "kind": "box",
+        "size": [90, 760, 90],
+        "segments": 48,
+        "rings": 24,
+        "roundness": 0,
+        "round_segments": 6
+      },
+      "materials": {
+        "front": "m11"
+      }
+    },
+    {
+      "id": "o12",
+      "name": "柱 5",
+      "type": "shape",
+      "visible": true,
+      "transform": {
+        "position": [-520, -50, 740],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "shape": {
+        "kind": "box",
+        "size": [90, 760, 90],
+        "segments": 48,
+        "rings": 24,
+        "roundness": 0,
+        "round_segments": 6
+      },
+      "materials": {
+        "front": "m13"
+      }
+    },
+    {
+      "id": "o14",
+      "name": "柱 6",
+      "type": "shape",
+      "visible": true,
+      "transform": {
+        "position": [520, -50, 740],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "shape": {
+        "kind": "box",
+        "size": [90, 760, 90],
+        "segments": 48,
+        "rings": 24,
+        "roundness": 0,
+        "round_segments": 6
+      },
+      "materials": {
+        "front": "m15"
+      }
+    },
+    {
+      "id": "o16",
+      "name": "柱 7",
+      "type": "shape",
+      "visible": true,
+      "transform": {
+        "position": [-520, -50, 1160],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "shape": {
+        "kind": "box",
+        "size": [90, 760, 90],
+        "segments": 48,
+        "rings": 24,
+        "roundness": 0,
+        "round_segments": 6
+      },
+      "materials": {
+        "front": "m17"
+      }
+    },
+    {
+      "id": "o18",
+      "name": "柱 8",
+      "type": "shape",
+      "visible": true,
+      "transform": {
+        "position": [520, -50, 1160],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "shape": {
+        "kind": "box",
+        "size": [90, 760, 90],
+        "segments": 48,
+        "rings": 24,
+        "roundness": 0,
+        "round_segments": 6
+      },
+      "materials": {
+        "front": "m19"
+      }
+    },
+    {
+      "id": "o20",
+      "name": "星",
+      "type": "extrude",
+      "visible": true,
+      "transform": {
+        "position": [0, -60, 150],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "extrude": {
+        "kind": "star",
+        "size": [420, 420, 70],
+        "sides": 5,
+        "inner": 45,
+        "corner": 0,
+        "frame": 0
+      },
+      "bevel": {
+        "profile": "round",
+        "width": 4,
+        "depth": 4,
+        "segments": 0,
+        "sides": "front",
+        "quality": "high",
+        "notch": "round"
+      },
+      "border_join": "round",
+      "borders": [],
+      "materials": {
+        "front": "m21",
+        "bevel": "",
+        "side": "",
+        "back": ""
+      }
+    },
+    {
+      "id": "o22",
+      "name": "煙 1",
+      "type": "volume",
+      "visible": true,
+      "transform": {
+        "position": [-300, 0, -120],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "volume": {
+        "shape": "cylinder",
+        "size": [520, 660, 460],
+        "color": [0.8, 0.8, 0.8],
+        "density": 70,
+        "edge": 100,
+        "noise": 75,
+        "noise_size": 120,
+        "detail": 6,
+        "puff": 0,
+        "noise_speed": [0, -80, 0],
+        "noise_change": 20,
+        "light": 100,
+        "anisotropy": 30,
+        "ambient": 100,
+        "shadow": 100,
+        "glow_color": [1, 0.45, 0.12],
+        "glow": 0
+      }
+    },
+    {
+      "id": "o23",
+      "name": "煙 2",
+      "type": "volume",
+      "visible": true,
+      "transform": {
+        "position": [360, 130, -40],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "volume": {
+        "shape": "cylinder",
+        "size": [560, 400, 480],
+        "color": [0.35, 0.3, 0.28],
+        "density": 70,
+        "edge": 100,
+        "noise": 75,
+        "noise_size": 120,
+        "detail": 6,
+        "puff": 0,
+        "noise_speed": [0, -80, 0],
+        "noise_change": 20,
+        "light": 100,
+        "anisotropy": 30,
+        "ambient": 100,
+        "shadow": 100,
+        "glow_color": [1, 0.35, 0.08],
+        "glow": 40
+      }
+    },
+    {
+      "id": "l24",
+      "name": "星の後ろの光",
+      "type": "light",
+      "visible": true,
+      "transform": {
+        "position": [0, -120, 700],
+        "rotation": [-39.80557, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "light": {
+        "type": "spot",
+        "color": [1, 0.78, 0.45],
+        "intensity": 7,
+        "cone": 100,
+        "feather": 30,
+        "falloff": "inverseSquare",
+        "radius": 400,
+        "falloff_distance": 1500,
+        "aim": true,
+        "target": [0, -40, -300],
+        "shadow": {
+          "cast": true,
+          "darkness": 100,
+          "diffusion": 10
+        }
+      }
+    },
+    {
+      "id": "l25",
+      "name": "平行ライト",
+      "type": "light",
+      "visible": true,
+      "transform": {
+        "position": [-700, -900, 300],
+        "rotation": [-48.38558, 39.289406, 0],
+        "scale": [1, 1, 1]
+      },
+      "light": {
+        "type": "directional",
+        "color": [0.6, 0.75, 1],
+        "intensity": 0.8,
+        "aim": true,
+        "target": [0, 0, 200],
+        "shadow": {
+          "cast": true,
+          "darkness": 100,
+          "diffusion": 30
+        }
+      }
+    }
+  ],
+  "active_camera": "c1",
+  "environment": {
+    "preset": "studio",
+    "intensity": 0.25,
+    "rotation": 0
+  },
+  "fog": {
+    "enabled": true,
+    "color": [1, 1, 1],
+    "density": 40,
+    "start": 0,
+    "range": 5000,
+    "height_base": 330,
+    "height_fade": 1400,
+    "noise": 60,
+    "noise_size": 450,
+    "noise_speed": [40, 0, 0],
+    "noise_change": 20,
+    "light": 100,
+    "anisotropy": 40,
+    "ambient": 100,
+    "glow": 0
+  },
+  "effects": {
+    "exposure": 1,
+    "bloom": {
+      "intensity": 0,
+      "threshold": 1,
+      "scatter": 0.7
+    },
+    "glint": {
+      "intensity": 0,
+      "threshold": 2,
+      "rays": 4,
+      "angle": 45,
+      "length": 0.1,
+      "spacing": 0.05
+    },
+    "ao": {
+      "strength": 0,
+      "radius": 24
+    }
+  },
+  "render": {
+    "preview": {
+      "msaa": 4,
+      "ssaa": 1,
+      "shadow_map": 2048
+    },
+    "final": {
+      "msaa": 4,
+      "ssaa": 1,
+      "shadow_map": 2048
+    }
+  },
+  "animation": [
+    {
+      "target": "o20.rotation",
+      "keys": [
+        {
+          "t": 0,
+          "v": [0, 0, 0],
+          "ease": "linear"
+        },
+        {
+          "t": 2,
+          "v": [0, 0, 72],
+          "ease": "linear"
+        }
+      ]
+    },
+    {
+      "target": "c1.position",
+      "keys": [
+        {
+          "t": 0,
+          "v": [-260, -80, -1250],
+          "ease": "linear"
+        },
+        {
+          "t": 2,
+          "v": [260, -80, -1250],
+          "ease": "linear"
+        }
+      ]
+    }
+  ],
+  "controls": []
+}

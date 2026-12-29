@@ -9,11 +9,13 @@ add_executable(scene3d_render_test
   ${_scene3d_dir}/common.cpp
   ${_scene3d_dir}/glyph_factory.cpp
   ${_scene3d_dir}/height_images.cpp
+  ${_scene3d_dir}/perf_run.cpp
   ${_scene3d_dir}/plugin_state.cpp
   ${_scene3d_dir}/scene_renderer.cpp
   ${_scene3d_dir}/text_items.cpp
   ${_scene3d_dir}/view_grid_gpu.cpp
 )
+scene3d_set_build_id(${_scene3d_dir}/perf_run.cpp)
 target_include_directories(scene3d_render_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${_scene3d_dir})
 # 基準画像・モデルのファイルの既定の場所 (ソースのフォルダ)
 target_compile_definitions(scene3d_render_test PRIVATE SCENE3D_RENDER_TEST_DIR=L"${CMAKE_CURRENT_SOURCE_DIR}")
