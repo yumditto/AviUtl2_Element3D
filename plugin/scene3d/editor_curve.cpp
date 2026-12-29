@@ -226,14 +226,14 @@ void draw_curve_editor() {
                         "・Ctrl + ホイール: 拡大縮小\n・中ドラッグ: 移動\n・Shift: 縦か横だけ\n・Alt: グリッドに合わせる");
     // 種類 (ベジェ曲線・Elastic・Bounce・止める) と反転
     for (const Ease e : {Ease::Bezier, Ease::Elastic, Ease::Bounce, Ease::Hold}) {
-        if (e != Ease::Bezier) ui::same_line_check(ease_label(e));
+        if (e != Ease::Bezier) ui::same_line_or_wrap(ui::radio_width(ease_label(e)));
         if (ui::radio(ease_label(e), k.ease == e) && k.ease != e) {
             k.ease = e;
             g.curve_drag = -1;
             changed = true;
         }
     }
-    ui::same_line_check("反転");
+    ui::same_line_or_wrap(ui::check_width("反転"), ui::px(ui::space::l));
     const bool hold = k.ease == Ease::Hold;
     ui::begin_disabled(hold);
     if (ui::check_inline("反転", &k.reverse,

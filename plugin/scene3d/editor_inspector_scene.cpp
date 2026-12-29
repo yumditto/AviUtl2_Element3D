@@ -15,22 +15,22 @@ namespace scene3d::plugin::editor {
 void draw_effects_inspector() {
     static const Effects kDef;
     Effects& fx = g.eval.effects;
-    if (ui::section("ブルーム")) {
+    if (ui::section("ブルーム", true, percent_summary(fx.bloom.intensity))) {
         ui::note("明るい所 (発光する縁・強いハイライト) が周りににじみます");
-        num_key("強さ##bloom", "0% ならにじみません", &fx.bloom.intensity, percent(0.5f, 0.0f, 1000.0f), kDef.bloom.intensity,
+        num_key("強さ##bloom", "0% ならにじみません", &fx.bloom.intensity, percent(0.5f, 0.0f, 1000.0f).use(0.0f, 200.0f), kDef.bloom.intensity,
                 "effects.bloom.intensity");
         num_key("しきい値##bloom", "これより明るい所だけがにじみます。1 = 白", &fx.bloom.threshold,
-                {0.01f, 0.0f, 10.0f, "%.2f"}, kDef.bloom.threshold, "effects.bloom.threshold");
+                ui::Num{0.01f, 0.0f, 10.0f, "%.2f"}.use(0.0f, 4.0f), kDef.bloom.threshold, "effects.bloom.threshold");
         num_key("広がり##bloom", "にじみが広がる大きさ", &fx.bloom.scatter, percent(0.2f, 0.0f, 100.0f), kDef.bloom.scatter,
                 "effects.bloom.scatter");
     }
-    if (ui::section("グリント")) {
+    if (ui::section("グリント", true, percent_summary(fx.glint.intensity))) {
         ui::note("強いハイライトから星形に伸びる光の筋です");
-        num_key("強さ##glint", "0% なら筋は出ません", &fx.glint.intensity, percent(1.0f, 0.0f, 5000.0f), kDef.glint.intensity,
+        num_key("強さ##glint", "0% なら筋は出ません", &fx.glint.intensity, percent(1.0f, 0.0f, 5000.0f).use(0.0f, 200.0f), kDef.glint.intensity,
                 "effects.glint.intensity");
         num_key("しきい値##glint", "これより明るい所から筋が出ます。1 = 白", &fx.glint.threshold,
-                {0.01f, 0.0f, 20.0f, "%.2f"}, kDef.glint.threshold, "effects.glint.threshold");
-        int_num("本数", "1 つの光から出る筋の数", &fx.glint.rays, 0.05f, 2, text3d::kMaxGlintRays, "本", kDef.glint.rays);
+                ui::Num{0.01f, 0.0f, 20.0f, "%.2f"}.use(0.0f, 4.0f), kDef.glint.threshold, "effects.glint.threshold");
+        int_num("本数", "1 つの光から出る筋の数", &fx.glint.rays, 0.05f, 2, text3d::kMaxGlintRays, "本", kDef.glint.rays, {0, text3d::kMaxGlintRays});
         num_key("角度", "筋の向き", &fx.glint.angle, {0.5f, -360.0f, 360.0f, "%.1f", "°"}, kDef.glint.angle,
                 "effects.glint.angle");
         num_key("長さ", "筋の長さ (画像の高さに対する割合)", &fx.glint.length, percent(0.05f, 0.0f, 50.0f), kDef.glint.length,
@@ -38,12 +38,12 @@ void draw_effects_inspector() {
         num_key("間隔", "筋を出す光どうしの間隔 (画像の高さに対する割合)。0% なら間引かない (明るい所すべてから筋が出る)",
                 &fx.glint.spacing, percent(0.05f, 0.0f, 12.0f), kDef.glint.spacing, "effects.glint.spacing");
     }
-    if (ui::section("すき間の陰り")) {
+    if (ui::section("すき間の陰り", true, percent_summary(fx.ao.strength))) {
         ui::note("文字の付け根や縁取りのすき間など、光が届きにくい所を暗くします");
         num_key("強さ##ao", "0% なら暗くしません", &fx.ao.strength, percent(0.5f, 0.0f, 100.0f), kDef.ao.strength,
                 "effects.ao.strength");
         num_key("範囲##ao", "どこまでのすき間を調べるか (シーンの単位。文字の大きさ 200 なら 10〜50 くらい)", &fx.ao.radius,
-                {0.5f, 1.0f, 1000.0f, "%.1f"}, kDef.ao.radius, "effects.ao.radius");
+                ui::Num{0.5f, 1.0f, 1000.0f, "%.1f", "px"}.use(0.0f, 100.0f), kDef.ao.radius, "effects.ao.radius");
     }
 }
 
@@ -302,19 +302,19 @@ void draw_atmosphere_rows(EnvironmentAtmosphere& a) {
     num_key("太陽の高さ", "地平線からの角度。0° で日の出・日の入り、マイナスで夜になります。左右の向きは上の「回転」で変えます", &a.sky.sun_elevation,
             {0.1f, -90.0f, 90.0f, "%.1f", "°"}, def.sun_elevation, "environment.atmosphere.sun_elevation");
     num_key("太陽の大きさ", "見かけの直径 (本物は約 0.5°)。大きいほど影のふちがぼけます。0 なら太陽を描きません", &a.sky.sun_size,
-            {0.02f, 0.0f, 60.0f, "%.2f", "°"}, def.sun_size, "environment.atmosphere.sun_size");
+            ui::Num{0.02f, 0.0f, 60.0f, "%.2f", "°"}.use(0.0f, 10.0f), def.sun_size, "environment.atmosphere.sun_size");
     check("太陽で照らす", "太陽の向きと色で物を照らします。オフなら空の光だけです", &a.sun_light);
     const auto help = [&a](const char* text) { return a.sun_light ? text : "「太陽で照らす」をオンにすると使えます"; };
     ui::begin_disabled(!a.sun_light);
-    num_key("太陽の光の強さ", help("物を照らす光だけの強さ (空の明るさは変わりません)"), &a.sun_intensity, percent(0.5f, 0.0f, 1000.0f),
+    num_key("太陽の光の強さ", help("物を照らす光だけの強さ (空の明るさは変わりません)"), &a.sun_intensity, percent(0.5f, 0.0f, 1000.0f).use(0.0f, 200.0f),
             kDef.sun_intensity, "environment.atmosphere.sun_intensity");
     check("太陽の影", help("太陽の光で影を落とします"), &a.sun_shadows);
     ui::end_disabled();
-    num_key("空気の濃さ", "濃いほど空が明るく青くなり、低い太陽が赤くなります", &a.sky.air, percent(0.5f, 0.0f, 1000.0f), def.air,
+    num_key("空気の濃さ", "濃いほど空が明るく青くなり、低い太陽が赤くなります", &a.sky.air, percent(0.5f, 0.0f, 1000.0f).use(0.0f, 200.0f), def.air,
             "environment.atmosphere.air");
-    num_key("もやの濃さ", "濃いほど白くかすみ、太陽のまわりが広く光ります", &a.sky.dust, percent(1.0f, 0.0f, 10000.0f), def.dust,
+    num_key("もやの濃さ", "濃いほど白くかすみ、太陽のまわりが広く光ります", &a.sky.dust, percent(1.0f, 0.0f, 10000.0f).use(0.0f, 1000.0f), def.dust,
             "environment.atmosphere.dust");
-    num_key("オゾンの濃さ", "濃いほど、日の出・日の入りの空の上の方が青くなります", &a.sky.ozone, percent(0.5f, 0.0f, 1000.0f), def.ozone,
+    num_key("オゾンの濃さ", "濃いほど、日の出・日の入りの空の上の方が青くなります", &a.sky.ozone, percent(0.5f, 0.0f, 1000.0f).use(0.0f, 200.0f), def.ozone,
             "environment.atmosphere.ozone");
     srgb_key("地面の色", "地平線より下の色。物の下側への照り返しにもなります", &a.sky.ground, "environment.atmosphere.ground");
 }
@@ -327,35 +327,35 @@ void draw_environment_inspector() {
     if (!ui::section("環境")) return;
     ui::note("周りの景色からの光と映り込みです");
     draw_environment_grid(e);
-    num_key("明るさ", "環境からの光の強さ", &e.intensity, {0.01f, 0.0f, 16.0f, "%.2f"}, kDef.intensity, "environment.intensity");
-    num_key("回転", "景色を左右に回します", &e.rotation, {0.5f, -3600.0f, 3600.0f, "%.1f", "°"}, kDef.rotation,
+    num_key("明るさ", "環境からの光の強さ", &e.intensity, ui::Num{0.01f, 0.0f, 16.0f, "%.2f"}.use(0.0f, 2.0f), kDef.intensity, "environment.intensity");
+    num_key("回転", "景色を左右に回します", &e.rotation, ui::Num{0.5f, -3600.0f, 3600.0f, "%.1f", "°"}.use(0.0f, 360.0f), kDef.rotation,
             "environment.rotation");
     if (e.uses_atmosphere() && ui::section("大気")) draw_atmosphere_rows(e.atmosphere);
     if (ui::section("詳細##env", false)) {
         text3d::EnvAdjust& a = e.adjust;
         const text3d::EnvAdjust& def = kDef.adjust;
-        num_key("映り込みの強さ", "物に映り込む景色だけの強さ (拡散と背景は変わりません)", &a.reflection, percent(0.5f, 0.0f, 1000.0f), def.reflection,
+        num_key("映り込みの強さ", "物に映り込む景色だけの強さ (拡散と背景は変わりません)", &a.reflection, percent(0.5f, 0.0f, 1000.0f).use(0.0f, 200.0f), def.reflection,
                 "environment.reflection");
         num_key("拡散の強さ", "金属でない面を照らす、周りの光だけの強さ (映り込みと背景は変わりません)", &a.diffuse,
-                percent(0.5f, 0.0f, 1000.0f), def.diffuse, "environment.diffuse");
+                percent(0.5f, 0.0f, 1000.0f).use(0.0f, 200.0f), def.diffuse, "environment.diffuse");
         srgb_key("色", "景色に掛ける色。白で元のまま", &a.tint, "environment.color");
-        num_key("彩度", "0% で白黒になります", &a.saturation, percent(0.5f, 0.0f, 300.0f), def.saturation, "environment.saturation");
-        num_key("コントラスト", "景色の平均の明るさを中心に、明暗の差を変えます", &a.contrast, percent(0.5f, 0.0f, 300.0f), def.contrast,
+        num_key("彩度", "0% で白黒になります", &a.saturation, percent(0.5f, 0.0f, 300.0f).use(0.0f, 200.0f), def.saturation, "environment.saturation");
+        num_key("コントラスト", "景色の平均の明るさを中心に、明暗の差を変えます", &a.contrast, percent(0.5f, 0.0f, 300.0f).use(0.0f, 200.0f), def.contrast,
                 "environment.contrast");
         num_key("傾き X", "景色を前後に傾けます (回転より先に掛かります)", &a.tilt_x, {0.5f, -3600.0f, 3600.0f, "%.1f", "°"}, def.tilt_x,
                 "environment.tilt_x");
         num_key("傾き Z", "景色を左右に傾けます (回転より先に掛かります)", &a.tilt_z, {0.5f, -3600.0f, 3600.0f, "%.1f", "°"}, def.tilt_z,
                 "environment.tilt_z");
     }
-    if (!ui::section("背景")) return;
     EnvironmentBackground& bg = e.background;
+    if (!ui::section("背景", true, on_off_summary(bg.show))) return;
     check("背景に出す", "周りの景色を物の後ろに描きます。本体の画像は全面が埋まります (「3D配置」で本体の 3D 空間に置いている間は出ません)", &bg.show);
     if (bg.show) draw_backdrop_note();
     const auto help = [&bg](const char* text) { return bg.show ? text : "「背景に出す」をオンにすると使えます"; };
     ui::begin_disabled(!bg.show);
     num_key("ぼかし##bg", help("背景の景色だけをぼかします (映り込みは変わりません)"), &bg.blur, percent(0.5f, 0.0f, 100.0f),
             kDef.background.blur, "environment.background.blur");
-    num_key("明るさ##bg", help("背景の景色だけの明るさ。100% で映り込みと同じ明るさ"), &bg.brightness, percent(0.5f, 0.0f, 1000.0f),
+    num_key("明るさ##bg", help("背景の景色だけの明るさ。100% で映り込みと同じ明るさ"), &bg.brightness, percent(0.5f, 0.0f, 1000.0f).use(0.0f, 200.0f),
             kDef.background.brightness, "environment.background.brightness");
     num_key("不透明度##bg", help("下げると、下のレイヤーが透けて見えます"), &bg.opacity, percent(0.5f, 0.0f, 100.0f),
             kDef.background.opacity, "environment.background.opacity");
@@ -366,11 +366,11 @@ void draw_environment_inspector() {
 void draw_fog_inspector() {
     static const Fog kDef;
     Fog& f = g.eval.fog;
-    if (!ui::section("霧")) return;
+    if (!ui::section("霧", true, on_off_summary(f.enabled))) return;
     check("霧を出す", "シーン全体に霧を掛けます。ライトの光が物で切れた所は、光の筋になります。細かさは「設定」の品質の「霧・煙・雲」で選びます", &f.enabled);
     const auto help = [&f](const char* text) { return unless(f.enabled, "「霧を出す」をオンにすると使えます", text); };
     ui::begin_disabled(!f.enabled);
-    const ui::Num rate{0.5f, 0.0f, 1000.0f, "%.0f", "%"};
+    const ui::Num rate = ui::Num{0.5f, 0.0f, 1000.0f, "%.0f", "%"}.use(0.0f, 200.0f);
     srgb_key("色", help("霧の粒の色。照らす光の色に掛かります"), &f.color, "fog.color");
     num_key("濃さ", help("1000px 先の物が隠れる割合"), &f.density, {0.2f, 0.0f, 100.0f, "%.1f", "%"}, kDef.density, "fog.density");
     num_key("始まりの距離", help("視点からこの距離までは霧が出ません"), &f.start, {5.0f, 0.0f, 100000.0f, "%.0f", "px"}, kDef.start, "fog.start");
@@ -395,7 +395,7 @@ void draw_fog_inspector() {
         const bool mottled = f.noise > 0.0f;
         const auto mottle_help = [&](const char* text) { return help(unless(mottled, "ムラの「強さ」が 0% より大きいときに使います", text)); };
         ui::begin_disabled(!mottled);
-        num_key("大きさ##mottle", mottle_help("濃い所のまとまりの大きさ"), &f.noise_size, {2.0f, 10.0f, 100000.0f, "%.0f", "px"}, kDef.noise_size, "fog.noise_size");
+        num_key("大きさ##mottle", mottle_help("濃い所のまとまりの大きさ"), &f.noise_size, ui::Num{2.0f, 10.0f, 100000.0f, "%.0f", "px"}.use(0.0f, 1000.0f), kDef.noise_size, "fog.noise_size");
         vec3_key("流れ", mottle_help("ムラが動く向きと、1 秒に進む距離 (px/秒)"), &f.noise_speed, {0.5f, 0.0f, 0.0f, "%.0f"}, kDef.noise_speed, "fog.noise_speed");
         num_key("変化", mottle_help("その場で形が変わる速さ。360° で元の形に戻ります"), &f.noise_change, {0.2f, -3600.0f, 3600.0f, "%.0f", "°/秒"}, kDef.noise_change,
                 "fog.noise_change");

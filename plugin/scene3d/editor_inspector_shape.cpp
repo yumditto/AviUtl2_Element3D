@@ -66,12 +66,12 @@ void draw_quartz_rows(Object& o) {
     static const QuartzShape kDef;
     QuartzShape& q = o.shape.quartz;
     const std::string id = o.id + ".shape.quartz.";
-    int_num("本数", "2 本以上で、真ん中の結晶のまわりに生えた群晶 (クラスター) になります", &q.count, 0.1f, 1, kMaxQuartzCount, nullptr, kDef.count);
+    int_num("本数", "2 本以上で、真ん中の結晶のまわりに生えた群晶 (クラスター) になります", &q.count, 0.1f, 1, kMaxQuartzCount, nullptr, kDef.count, {0, kMaxQuartzCount});
     const bool cluster = q.count > 1;
     ui::begin_disabled(!cluster);
-    num_key("広がり", cluster ? "一番外の結晶の傾き" : "本数が 2 以上のときに使います", &q.spread, {0.5f, 0.0f, 85.0f, "%.1f", "°"}, kDef.spread, id + "spread");
+    num_key("広がり", cluster ? "一番外の結晶の傾き" : "本数が 2 以上のときに使います", &q.spread, ui::Num{0.5f, 0.0f, 85.0f, "%.1f", "°"}.use(0.0f, 85.0f), kDef.spread, id + "spread");
     ui::end_disabled();
-    int_num("角の数", "柱の面の数。水晶は 6", &q.sides, 0.05f, kMinQuartzSides, kMaxQuartzSides, nullptr, kDef.sides);
+    int_num("角の数", "柱の面の数。水晶は 6", &q.sides, 0.05f, kMinQuartzSides, kMaxQuartzSides, nullptr, kDef.sides, {0, kMaxQuartzSides});
     num_key("先の長さ", "とがった部分の長さ (高さに対する割合)", &q.tip, {0.2f, 1.0f, q.double_ended ? 50.0f : 99.0f, "%.1f", "%"}, kDef.tip, id + "tip");
     check("両端", "下の端もとがらせます。角の数 4・先の長さ 50%・不揃い 0% で正八面体", &q.double_ended);
     num_key("不揃い", "面の大きさのばらつき。0% で正確な角柱", &q.irregular, {0.5f, 0.0f, 100.0f, "%.0f", "%"}, kDef.irregular, id + "irregular");
@@ -101,40 +101,73 @@ void draw_shape_section(Object& o) {
     const bool seg = shape_uses_segments(sh);
     ui::begin_disabled(!seg);
     int_num("分割", seg ? "周方向の分割数。多いほどなめらかで、少し重くなります" : "まわりに丸い所が無い形では使いません",
-            &sh.segments, 0.2f, kMinShapeSegments, kMaxShapeSegments, nullptr, 48);
+            &sh.segments, 0.2f, kMinShapeSegments, kMaxShapeSegments, nullptr, 48, {0, 128});
     ui::end_disabled();
     const bool rings = shape_uses_rings(sh.kind);
     ui::begin_disabled(!rings);
     int_num("縦の分割", rings ? "球の縦方向・円環の断面の分割数" : "球・円環だけで使います", &sh.rings, 0.2f,
-            kMinShapeSegments, kMaxShapeSegments, nullptr, 24);
+            kMinShapeSegments, kMaxShapeSegments, nullptr, 24, {0, 128});
     ui::end_disabled();
     const bool round = shape_uses_roundness(sh.kind);
     ui::begin_disabled(!round);
     num_key("角の丸み", round ? "角の丸みの半径。大きすぎると収まる大きさに縮めます" : "立方体・円柱・円錐だけで使います",
-            &sh.roundness, {0.5f, 0.0f, 100000.0f, "%.1f"}, 0.0f, o.id + ".shape.roundness");
+            &sh.roundness, ui::Num{0.5f, 0.0f, 100000.0f, "%.1f", "px"}.use(0.0f, 100.0f), 0.0f, o.id + ".shape.roundness");
     ui::end_disabled();
     ui::begin_disabled(!round || sh.roundness <= 0.0f);
     int_num("丸みの分割", round ? "角の丸みの分割数 (角の丸みが 0 のときは使いません)" : "立方体・円柱・円錐だけで使います",
-            &sh.round_segments, 0.1f, 1, 32, nullptr, 6);
+            &sh.round_segments, 0.1f, 1, 32, nullptr, 6, {0, 16});
     ui::end_disabled();
+}
+
+ui::Edit bevel_profile_grid(int* value, const char* help) {
+    using text3d::BevelProfile;
+    // 格子の順番 (4 列 2 段) と、絵の線。断面の点は形ごとに 1 回だけ作る
+    constexpr BevelProfile kOrder[] = {BevelProfile::Round, BevelProfile::Flat, BevelProfile::Concave, BevelProfile::Step,
+                                       BevelProfile::Ogee,  BevelProfile::Bead, BevelProfile::Double,  BevelProfile::Groove};
+    static_assert(std::size(kOrder) == static_cast<std::size_t>(text3d::kBevelProfileCount));
+    constexpr float kCut = 11.0f, kLeft = 4.5f, kTop = 5.0f, kEnd = 20.5f;  // アイコンのマス (24) の中の、削る幅・側面と前面の場所・線の端
+    static std::vector<std::string> names;
+    static std::vector<ui::Choice> items;
+    static std::vector<std::vector<ImVec2>> lines;
+    if (items.empty()) {
+        for (const BevelProfile p : kOrder) {
+            names.push_back(bevel_profile_label(p));
+            // 下から: 側面 → 削った所 → 前面
+            std::vector<ImVec2> line{ImVec2(kLeft, kEnd)};
+            for (const text3d::BevelProfilePoint& q : text3d::sample_bevel_profile(p, p == BevelProfile::Step ? 3 : 16, kCut, kCut)) {
+                line.push_back(ImVec2(kLeft + q.inset, kTop + kCut - q.rise));
+            }
+            line.push_back(ImVec2(kEnd, kTop));
+            lines.push_back(std::move(line));
+        }
+        for (std::size_t i = 0; i < names.size(); ++i) items.push_back({names[i].c_str(), bevel_profile_dialog_value(kOrder[i])});
+    }
+    return ui::choice_grid("##bevel_profile", value, items.data(), static_cast<int>(items.size()), 4,
+                           [](ImDrawList* dl, int index, ImVec2 c, float size, ImU32 col) {
+                               const float s = size / ui::kIconGrid;
+                               for (const ImVec2& p : lines[static_cast<std::size_t>(index)]) {
+                                   dl->PathLineTo(ImVec2(c.x + p.x * s - size * 0.5f, c.y + p.y * s - size * 0.5f));
+                               }
+                               dl->PathStroke(col, ImDrawFlags_None, ui::icon_line(size));
+                           },
+                           help);
 }
 
 // ベベルの行 (SVG のモデル・押し出しで共通。文字のダイアログと同じ項目)
 void draw_bevel_rows(Object& o) {
     static const char* const kSides[] = {"なし", "前面のみ", "前後"};
     static const char* const kQuality[] = {"標準", "高", "最高"};
-    static const std::vector<SelectChoice> profiles = bevel_profile_choices();
     const std::string& id = o.id;
     combo_enum("ベベルの向き", "角を削る面。前後なら奥の面の角も削ります (縁取りのベベルも)", &o.bevel.sides, kSides, 3);
     const bool on = o.bevel.sides != text3d::BevelSides::None;
     ui::begin_disabled(!on);
     int profile = bevel_profile_dialog_value(o.bevel.profile);
-    if (select_row("ベベルの形", "角の削り方 (文字と同じ形)", &profile, profiles)) {
-        o.bevel.profile = bevel_profile_from_dialog(profile);
-    }
-    num_key("ベベルの幅", "角を削る幅 (形の内側への量)", &o.bevel.width, {0.1f, 0.0f, 1000.0f, "%.1f"}, 0.0f,
+    const ui::Edit e = bevel_profile_grid(&profile, on ? "角の削り方 (文字と同じ形)" : "「ベベルの向き」が「なし」のときは使いません");
+    if (e.changed) o.bevel.profile = bevel_profile_from_dialog(profile);
+    track(e);
+    num_key("ベベルの幅", "角を削る幅 (形の内側への量)", &o.bevel.width, ui::Num{0.1f, 0.0f, 1000.0f, "%.1f", "px"}.use(0.0f, 30.0f), 0.0f,
             id + ".bevel.width");
-    num_key("ベベルの深さ", "角を削る深さ (奥行きの方向の量)", &o.bevel.depth, {0.1f, 0.0f, 1000.0f, "%.1f"}, 0.0f,
+    num_key("ベベルの深さ", "角を削る深さ (奥行きの方向の量)", &o.bevel.depth, ui::Num{0.1f, 0.0f, 1000.0f, "%.1f", "px"}.use(0.0f, 30.0f), 0.0f,
             id + ".bevel.depth");
     combo_enum("ベベルの精度", "曲線とベベルの細かさ。高いほどきれいで重くなります", &o.bevel.quality, kQuality, 3);
     ui::end_disabled();
@@ -170,7 +203,7 @@ void draw_extrude_shape_section(Object& o) {
     if (e.kind == ProfileKind::Path) {
         // パスは描いた大きさのまま (幅・高さは使わない)。奥行きは大きさのキーの Z
         num_key("奥行き", "押し出す厚み。パスの大きさは描いた px のまま (拡大率で変えられます)", &e.size.z,
-                {1.0f, 0.0f, 100000.0f, "%.1f", "px"}, def.size.z, id + ".extrude.size");
+                ui::Num{1.0f, 0.0f, 100000.0f, "%.1f", "px"}.use(0.0f, 200.0f), def.size.z, id + ".extrude.size");
         ui::prop_row("パス", "点とハンドルで描いた輪郭。重なった輪郭は穴になります");
         if (ui::button("パスを編集", "パスの窓を開きます")) open_path_editor(id);
     } else {
@@ -180,7 +213,7 @@ void draw_extrude_shape_section(Object& o) {
     const bool sides = profile_uses_sides(e.kind);
     ui::begin_disabled(!sides);
     int_num(e.kind == ProfileKind::Star ? "角の数" : "頂点の数", sides ? "多角形の頂点・星のとがった角の数" : "多角形・星だけで使います",
-            &e.sides, 0.1f, kMinProfileSides, kMaxProfileSides, nullptr, def.sides);
+            &e.sides, 0.1f, kMinProfileSides, kMaxProfileSides, nullptr, def.sides, {0, 12});
     ui::end_disabled();
     const bool inner = profile_uses_inner(e.kind);
     ui::begin_disabled(!inner);
@@ -191,10 +224,10 @@ void draw_extrude_shape_section(Object& o) {
     ui::begin_disabled(!corner);
     num_key("角の丸め", corner ? "出た角も凹んだ角も、この半径で丸めます。大きすぎると収まる大きさに縮めます"
                                : "楕円には角がありません",
-            &e.corner, {0.2f, 0.0f, 100000.0f, "%.1f", "px"}, 0.0f, id + ".extrude.corner");
+            &e.corner, ui::Num{0.2f, 0.0f, 100000.0f, "%.1f", "px"}.use(0.0f, 100.0f), 0.0f, id + ".extrude.corner");
     ui::end_disabled();
     num_key("枠", "外の形からこの太さだけ残して中を抜きます (額縁・リング)。0 で中まで", &e.frame,
-            {0.2f, 0.0f, 100000.0f, "%.1f", "px"}, 0.0f, id + ".extrude.frame");
+            ui::Num{0.2f, 0.0f, 100000.0f, "%.1f", "px"}.use(0.0f, 100.0f), 0.0f, id + ".extrude.frame");
 }
 
 void draw_extrude_border_section(Object& o) {
@@ -221,11 +254,11 @@ void draw_extrude_border_section(Object& o) {
             ImGui::PopID();
             continue;
         }
-        num_key("太さ", "縁の太さ (1 つ内側の縁からの幅)", &b.width, {0.1f, 0.0f, 1000.0f, "%.1f", "px"}, 8.0f,
+        num_key("太さ", "縁の太さ (1 つ内側の縁からの幅)", &b.width, ui::Num{0.1f, 0.0f, 1000.0f, "%.1f", "px"}.use(0.0f, 30.0f), 8.0f,
                 o.id + ".borders." + std::to_string(i) + ".width");
-        num("奥ずらし", "内側の前面から、この縁の前面までの奥行き", &b.step_back, {0.1f, 0.0f, 1000.0f, "%.1f", "px"}, 2.0f);
-        num("厚み", "縁の厚み。0 で押し出しの奥行きと同じ", &b.thickness, {0.1f, 0.0f, 100000.0f, "%.1f", "px"}, 0.0f);
-        num("ベベル", "縁の角を削る幅と深さ。0 でなし", &b.bevel, {0.1f, 0.0f, 200.0f, "%.1f", "px"}, 0.0f);
+        num("奥ずらし", "内側の前面から、この縁の前面までの奥行き", &b.step_back, ui::Num{0.1f, 0.0f, 1000.0f, "%.1f", "px"}.use(0.0f, 30.0f), 2.0f);
+        num("厚み", "縁の厚み。0 で押し出しの奥行きと同じ", &b.thickness, ui::Num{0.1f, 0.0f, 100000.0f, "%.1f", "px"}.use(0.0f, 200.0f), 0.0f);
+        num("ベベル", "縁の角を削る幅と深さ。0 でなし", &b.bevel, ui::Num{0.1f, 0.0f, 200.0f, "%.1f", "px"}.use(0.0f, 30.0f), 0.0f);
         ui::begin_disabled(b.bevel <= 0.0f);
         int profile = bevel_profile_dialog_value(b.bevel_profile);
         if (select_row("ベベルの形", "縁の角の削り方", &profile, profiles)) b.bevel_profile = bevel_profile_from_dialog(profile);
@@ -251,8 +284,8 @@ void draw_extrude_material_section(Object& o) {
 
 void draw_extrude_sections(Object& o) {
     if (ui::section("形")) draw_extrude_shape_section(o);
-    if (ui::section("ベベル")) draw_bevel_rows(o);
-    if (ui::section("縁取り")) draw_extrude_border_section(o);
+    if (ui::section("ベベル", true, o.bevel.sides == text3d::BevelSides::None ? "なし" : bevel_profile_label(o.bevel.profile))) draw_bevel_rows(o);
+    if (ui::section("縁取り", true, count_summary(o.borders.size(), "本"))) draw_extrude_border_section(o);
     if (ui::section("質感")) draw_extrude_material_section(o);
 }
 
@@ -267,9 +300,9 @@ void draw_revolve_shape_section(Object& o) {
     ui::prop_row("断面", "回す線と輪郭 (パス)。縦の軸 (X = 0) の右側を使います。開いた線は厚みの無い面、閉じた輪郭は中の詰まった立体");
     if (ui::button("断面を編集", "パスの窓を開きます")) open_path_editor(id);
     num_key("角度", "回す角度。360 で一周。小さくすると切り口にふたをします (閉じた輪郭のとき)", &r.angle,
-            {0.5f, 0.0f, 360.0f, "%.1f", "°"}, 360.0f, id + ".revolve.angle");
+            ui::Num{0.5f, 0.0f, 360.0f, "%.1f", "°"}.use(0.0f, 360.0f), 360.0f, id + ".revolve.angle");
     int_num("分割", "一周を何面に分けるか。少ないと角のある柱・宝石のような形 (1 面が 30° を超えると平らな面)", &r.segments, 0.2f,
-            kMinRevolveSegments, kMaxRevolveSegments, nullptr, RevolveProps{}.segments);
+            kMinRevolveSegments, kMaxRevolveSegments, nullptr, RevolveProps{}.segments, {0, 128});
     const std::shared_ptr<const BuiltShape> shape = g.worker ? g.worker->shape(id) : nullptr;
     if (shape && !shape->error.empty()) ui::warn(shape->error.c_str());
 }
@@ -301,7 +334,7 @@ void draw_sweep_shape_section(Object& o) {
     combo_enum("断面", "レールに沿わせる形。パス = パスの窓で描いた形、円 = 半径の円 (丸い管。パスを描かずに作れます)",
                &w.section_kind, kSections, kSweepSectionKindCount);
     if (w.section_kind == SweepSectionKind::Circle) {
-        num_key("半径", "円の断面の半径", &w.radius, {0.2f, kMinSweepRadius, 100000.0f, "%.1f", "px"}, 24.0f,
+        num_key("半径", "円の断面の半径", &w.radius, ui::Num{0.2f, kMinSweepRadius, 100000.0f, "%.1f", "px"}.use(0.0f, 100.0f), 24.0f,
                 id + ".sweep.radius");
     } else {
         ui::prop_row("断面のパス", "原点がレールの上の点、上が手前。閉じた輪郭は中の詰まった管、開いた線は帯");
@@ -317,24 +350,24 @@ void draw_sweep_shape_section(Object& o) {
     num_key("ねじり", "レールの始めから終わりまでに断面を回す角度", &w.twist, {0.5f, -36000.0f, 36000.0f, "%.1f", "°"}, 0.0f,
             id + ".sweep.twist");
     num_key("終わりの大きさ", "レールの終わりの断面の大きさ。始めは 100% で、その間は長さに比例して変わります", &w.scale,
-            {0.5f, 0.0f, 10000.0f, "%.1f", "%"}, 100.0f, id + ".sweep.scale");
+            ui::Num{0.5f, 0.0f, 10000.0f, "%.1f", "%"}.use(0.0f, 200.0f), 100.0f, id + ".sweep.scale");
     // 奥行き・巻き数 (12/22 螺旋)
     num_key("奥行き",
             "レールを 1 周 (開いた線は端から端まで) 進む間に奥へ進む量。0 なら正面の平面のまま。円のレールと巻き数で螺旋になります",
             &w.depth, {1.0f, -1000000.0f, 1000000.0f, "%.1f", "px"}, 0.0f, id + ".sweep.depth");
     num_key("巻き数", "閉じたレール (輪) を何周するか (1〜100。半端な数なら途中で終わる)。開いた線では使いません", &w.turns,
-            {0.01f, 1.0f, kMaxSweepTurns, "%.2f", "周"}, 1.0f, id + ".sweep.turns");
+            ui::Num{0.01f, 1.0f, kMaxSweepTurns, "%.2f", "周"}.use(0.0f, 10.0f), 1.0f, id + ".sweep.turns");
     // 巻く半径 (M2-16)。閉じたレールだけ
     const bool open_rail = std::none_of(w.rail.begin(), w.rail.end(), [](const PathContour& c) { return c.closed; });
     static const char* const kOpenRail = "閉じたレール (輪) だけで使います。今のレールは開いた線です";
     const auto help = [open_rail](const char* text) { return open_rail ? kOpenRail : text; };
     ui::begin_disabled(open_rail);
     num_key("始めの半径", help("巻き始めの輪の大きさ。100% = 描いたレールのまま、0% = 輪の中心。断面の太さは変わりません"),
-            &w.coil_start, {0.5f, 0.0f, kMaxSweepCoil, "%.1f", "%"}, 100.0f, id + ".sweep.coil_start");
+            &w.coil_start, ui::Num{0.5f, 0.0f, kMaxSweepCoil, "%.1f", "%"}.use(0.0f, 200.0f), 100.0f, id + ".sweep.coil_start");
     num_key("始めの長さ", help("始めの半径から描いた大きさになるまでの長さ (巻いた全体の %)"), &w.coil_start_range,
             {0.2f, kMinSweepCoilRange, 100.0f, "%.1f", "%"}, 50.0f, id + ".sweep.coil_start_range");
     num_key("終わりの半径", help("巻き終わりの輪の大きさ。100% = 描いたレールのまま、0% = 輪の中心。断面の太さは変わりません"),
-            &w.coil_end, {0.5f, 0.0f, kMaxSweepCoil, "%.1f", "%"}, 100.0f, id + ".sweep.coil_end");
+            &w.coil_end, ui::Num{0.5f, 0.0f, kMaxSweepCoil, "%.1f", "%"}.use(0.0f, 200.0f), 100.0f, id + ".sweep.coil_end");
     num_key("終わりの長さ", help("描いた大きさから終わりの半径になるまでの長さ (巻いた全体の %)。100% で全体が円すいになります"),
             &w.coil_end_range, {0.2f, kMinSweepCoilRange, 100.0f, "%.1f", "%"}, 50.0f, id + ".sweep.coil_end_range");
     ui::end_disabled();

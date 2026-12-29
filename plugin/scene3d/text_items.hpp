@@ -99,6 +99,7 @@ std::string select_item_value(const wchar_t* item, int value, const char* curren
 
 std::vector<SelectChoice> bevel_profile_choices();  // 値はダイアログの値 (enum の番号ではない)
 int bevel_profile_dialog_value(text3d::BevelProfile profile);
+std::string bevel_profile_label(text3d::BevelProfile profile);
 text3d::BevelProfile bevel_profile_from_dialog(int value);
 std::vector<SelectChoice> bevel_notch_choices();  // 値は text3d::BevelNotch の番号
 

@@ -55,7 +55,9 @@ constexpr ImU32 shade = hex(0x000000, 128);             // 窓の後ろを暗く
 // 線と部品の細かい色
 constexpr ImU32 graph_line = hex(0x34383E);       // グラフ・パスの窓・時間の目盛りの線 (bg の上で見える濃さ)
 constexpr ImU32 graph_line_fine = hex(0x222428);  // 細かい目盛りの線
-constexpr ImU32 mark_line = hex(0x6B7079);        // チェックの四角・選ぶ丸の枠 (オフでも panel・bg の上で見えるように、3:1 以上)
+constexpr ImU32 mark_line = hex(0x6B7079);        // 選ぶ丸の枠 (選んでいなくても panel・bg の上で見えるように、3:1 以上)
+constexpr ImU32 switch_off = raised_active;       // スイッチの、オフの溝 (丸は text_weak なので、オフでも見分けられる)
+constexpr ImU32 switch_off_hover = hex(0x50565E);
 constexpr ImU32 scroll_grab = hex(0x3A3E45);      // スクロールバーのつまみ
 constexpr ImU32 tree_line = hex(0x3A3E45);        // 一覧・タイムラインの親子の線
 // 視点のグリッド (12/22。文字の色を薄く。軸の線は軸の色を薄く。端ほどさらに薄くする)
@@ -102,6 +104,13 @@ constexpr float kRadiusButton = 6.0f;  // ボタンと行
 constexpr float kRadiusCard = 8.0f;    // カード・メニュー・窓
 constexpr float kLine = 1.0f;          // 枠・区切り線の太さ
 constexpr float kLineBold = 2.0f;      // 曲線・今の時間の線の太さ
+constexpr float kIconGrid = 24.0f;     // アイコンのマス (ui_icons。1 辺 24)
+constexpr float kIconStroke = 1.6f;    // アイコンの線の太さ (マスの中の値。大きさに合わせて変わる)
+
+//---------------------------------------------------------------------
+//	動き (秒)
+//---------------------------------------------------------------------
+constexpr float kMotionSeconds = 0.12f;  // スイッチの丸の動き。画面の動きはこれより長くしない
 
 //---------------------------------------------------------------------
 //	文字の大きさ (px)
@@ -116,7 +125,16 @@ constexpr float kFontNote = 13.0f;     // 説明
 constexpr float kRowHeight = 28.0f;         // 一覧とタイムラインの行
 constexpr float kFrameHeight = 28.0f;       // 入力欄・ボタン
 constexpr float kSmallButtonHeight = 20.0f;  // 小さなボタン (行の中の「上へ」「削除」など)
-constexpr float kCheckSize = 18.0f;         // チェックの四角・選ぶ丸 (押せる高さは kFrameHeight)
+constexpr float kRadioSize = 18.0f;         // 選ぶ丸 (押せる高さは kFrameHeight)
+constexpr float kSwitchWidth = 28.0f;       // オンとオフのスイッチの溝 (押せる高さは kFrameHeight)
+constexpr float kSwitchHeight = 16.0f;
+constexpr float kSwitchPad = 2.0f;          // 溝の端と丸の間
+constexpr float kAxisLine = 2.0f;           // X・Y・Z の欄の左端の、軸の色の線
+constexpr float kChoiceHeight = 52.0f;      // 形を選ぶ部品の 1 マス (絵の下に名前)
+constexpr float kChoiceIcon = 24.0f;        // その絵の大きさ
+constexpr float kIconButton = 32.0f;        // アイコンのボタン・縦のタブ (絵は kToolGlyph)
+constexpr float kToolGlyph = 18.0f;
+constexpr float kChevronSize = 14.0f;       // 見出し・選ぶ一覧の右の ⌄ ›
 // 区画の初めの大きさと、境目のドラッグで変えられる範囲
 constexpr float kOutlinerWidth = 248.0f;  // 左: 一覧
 constexpr float kOutlinerMin = 180.0f;

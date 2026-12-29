@@ -1,5 +1,7 @@
 #include <doctest.h>
 
+#include <limits>
+
 #include "scene3d/number_input.hpp"
 
 using namespace scene3d;
@@ -84,4 +86,20 @@ TEST_CASE("大きさのリンク: 元が 0 なら同じ差を足す・範囲に�
     CHECK(d[0] == 1.0f);
     CHECK(d[1] == 2.0f);
     CHECK(d[2] == 3.0f);
+}
+
+TEST_CASE("入力欄の塗り: よく使う範囲の中の割合") {
+    CHECK(fill_ratio(0.0f, 0.0f, 100.0f) == 0.0f);
+    CHECK(fill_ratio(50.0f, 0.0f, 200.0f) == doctest::Approx(0.25f));
+    CHECK(fill_ratio(60.0f, 20.0f, 100.0f) == doctest::Approx(0.5f));  // 0 から始まらない範囲
+    // 打てる範囲はもっと広いので、外の値は端に止める
+    CHECK(fill_ratio(5000.0f, 0.0f, 200.0f) == 1.0f);
+    CHECK(fill_ratio(-10.0f, 0.0f, 200.0f) == 0.0f);
+    // 範囲が無い (位置など)・数でない値は塗らない
+    CHECK(fill_ratio(50.0f, 0.0f, 0.0f) == 0.0f);
+    CHECK(fill_ratio(50.0f, 100.0f, 0.0f) == 0.0f);
+    const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+    CHECK(fill_ratio(nan, 0.0f, 100.0f) == 0.0f);
+    CHECK(fill_ratio(50.0f, nan, 100.0f) == 0.0f);
+    CHECK(fill_ratio(inf, 0.0f, 100.0f) == 1.0f);
 }

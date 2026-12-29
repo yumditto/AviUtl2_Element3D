@@ -18,4 +18,8 @@ std::optional<double> eval_number(std::string_view text, double current);
 // 0 の値は比率では 0 のまま (平面の奥行きなど)。lo < hi なら結果を範囲に収める
 void scale_linked(float v[3], int axis, float value, float lo = 0.0f, float hi = 0.0f);
 
+// 入力欄の塗り (M2-63): 「よく使う範囲」lo〜hi の中で value がどこまで来ているか (0〜1)。範囲の外は端に止める。
+// 範囲が無い (lo >= hi)・数でない値は 0 (塗らない)
+float fill_ratio(float value, float lo, float hi);
+
 }  // namespace scene3d

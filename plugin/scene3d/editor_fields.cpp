@@ -114,10 +114,10 @@ bool vec3_key(const char* label, const char* help, Vec3* v, const ui::Num& n, Ve
     return e.changed;
 }
 // 整数 1 つ (キーを打てない)
-bool int_num(const char* label, const char* help, int* v, float speed, int lo, int hi, const char* unit, int reset) {
+bool int_num(const char* label, const char* help, int* v, float speed, int lo, int hi, const char* unit, int reset, ui::Range usual) {
     ui::prop_row(label, help);
     ImGui::PushID(label);
-    const ui::Edit e = ui::drag_int("##v", v, speed, lo, hi, unit, reset);
+    const ui::Edit e = ui::drag_int("##v", v, speed, lo, hi, unit, reset, usual);
     ImGui::PopID();
     track(e);
     return e.changed;
@@ -169,6 +169,10 @@ const char* unless(bool usable, const char* reason, const char* help) { return u
 
 // % で見せる値 (中は割合)
 ui::Num percent(float speed, float lo, float hi) { return {speed, lo, hi, "%.1f", "%", 100.0f}; }
+
+std::string count_summary(std::size_t n, const char* unit) { return n > 0 ? std::to_string(n) + unit : std::string(); }
+std::string percent_summary(float ratio) { return std::to_string(std::lround(ratio * 100.0f)) + "%"; }
+std::string on_off_summary(bool on) { return on ? "オン" : "オフ"; }
 
 // 3 桁ごとに , を入れる
 std::string with_commas(std::size_t n) {

@@ -12,7 +12,7 @@ namespace scene3d::plugin::editor {
 void draw_lighting_inspector() {
     static const Effects kFx;
     if (ui::section("明るさ")) {
-        num_key("露出", "全体の明るさ。1 でそのまま", &g.eval.effects.exposure, {0.01f, 0.0f, 8.0f, "%.2f"},
+        num_key("露出", "全体の明るさ。1 でそのまま", &g.eval.effects.exposure, ui::Num{0.01f, 0.0f, 8.0f, "%.2f"}.use(0.0f, 2.0f),
                 kFx.exposure, "effects.exposure");
     }
     if (!ui::section("ライト")) return;
@@ -171,10 +171,10 @@ void draw_light_section(Object& o) {
     num_key("強さ",
             l.type == LightType::Ambient ? "影の部分も含めて、全体を底上げする明るさ"
                                          : "光の強さ。100% で既定のキーライトと同じ明るさ",
-            &l.intensity, {1.0f, 0.0f, 10000.0f, "%.0f", "%", 100.0f}, l.type == LightType::Ambient ? 0.3f : kDef.intensity,
+            &l.intensity, ui::Num{1.0f, 0.0f, 10000.0f, "%.0f", "%", 100.0f}.use(0.0f, 200.0f), l.type == LightType::Ambient ? 0.3f : kDef.intensity,
             id + ".light.intensity");
     if (l.type == LightType::Spot) {
-        num_key("コーン角", "円錐の開きの角度", &l.cone, {0.5f, 1.0f, 179.0f, "%.1f", "°"}, kDef.cone, id + ".light.cone");
+        num_key("コーン角", "円錐の開きの角度", &l.cone, ui::Num{0.5f, 1.0f, 179.0f, "%.1f", "°"}.use(0.0f, 180.0f), kDef.cone, id + ".light.cone");
         num_key("フェザー", "縁をぼかす幅 (コーン角に対する割合)。0 でくっきり", &l.feather, {0.5f, 0.0f, 100.0f, "%.1f", "%"},
                 kDef.feather, id + ".light.feather");
     }
@@ -182,10 +182,10 @@ void draw_light_section(Object& o) {
         static const char* const kShapes[] = {"長方形", "円"};
         combo_enum("形", "光る面の形", &l.area_shape, kShapes, 2);
         const bool disc = l.area_shape == AreaShape::Disc;
-        num_key(disc ? "直径" : "幅", disc ? "光る円の直径" : "光る面の幅", &l.width, {1.0f, 0.0f, 100000.0f, "%.1f"}, kDef.width,
+        num_key(disc ? "直径" : "幅", disc ? "光る円の直径" : "光る面の幅", &l.width, ui::Num{1.0f, 0.0f, 100000.0f, "%.1f", "px"}.use(0.0f, 1000.0f), kDef.width,
                 id + ".light.width");
         ui::begin_disabled(disc);
-        num_key("高さ", disc ? "円では使いません" : "光る面の高さ", &l.height, {1.0f, 0.0f, 100000.0f, "%.1f"}, kDef.height,
+        num_key("高さ", disc ? "円では使いません" : "光る面の高さ", &l.height, ui::Num{1.0f, 0.0f, 100000.0f, "%.1f", "px"}.use(0.0f, 1000.0f), kDef.height,
                 id + ".light.height");
         ui::end_disabled();
         ui::note("面が大きいほど、映り込みのハイライトと影が広く柔らかくなります");
@@ -196,12 +196,12 @@ void draw_light_section(Object& o) {
         const bool off = l.falloff == LightFalloff::None;
         ui::begin_disabled(off);
         num_key("半径", off ? "減衰が「なし」のときは使いません" : "この距離までは暗くなりません", &l.radius,
-                {1.0f, 0.0f, 100000.0f, "%.0f"}, kDef.radius, id + ".light.radius");
+                {1.0f, 0.0f, 100000.0f, "%.0f", "px"}, kDef.radius, id + ".light.radius");
         ui::end_disabled();
         const bool smooth = l.falloff == LightFalloff::Smooth;
         ui::begin_disabled(!smooth);
         num_key("減衰の距離", smooth ? "半径の外で、光が 0 になるまでの距離" : "減衰が「なめらか」のときだけ使います",
-                &l.falloff_distance, {1.0f, 0.0f, 100000.0f, "%.0f"}, kDef.falloff_distance, id + ".light.falloff_distance");
+                &l.falloff_distance, {1.0f, 0.0f, 100000.0f, "%.0f", "px"}, kDef.falloff_distance, id + ".light.falloff_distance");
         ui::end_disabled();
     }
     if (l.type == LightType::Directional) ui::note("太陽のように、どこにも同じ向き・同じ強さで当たります");
@@ -211,7 +211,7 @@ void draw_light_section(Object& o) {
         const bool fog = g.eval.fog.enabled;
         ui::begin_disabled(!fog);
         num_key("光の筋", unless(fog, "「霧」の「霧を出す」がオンのときに使えます", "このライトが霧を照らす強さ。物の明るさは変わりません。影を落とすライトでは、物で切れた所が筋になります"),
-                &l.fog, {1.0f, 0.0f, 1000.0f, "%.0f", "%"}, kDef.fog, id + ".light.fog");
+                &l.fog, ui::Num{1.0f, 0.0f, 1000.0f, "%.0f", "%"}.use(0.0f, 200.0f), kDef.fog, id + ".light.fog");
         ui::end_disabled();
     }
 }
@@ -285,17 +285,23 @@ void draw_light_shadow_section(Object& o) {
         l.type == LightType::Directional ? "影の縁のぼけ。物から 1000px 離れた所でのぼけの半径。物に近い所ほどくっきり"
         : l.type == LightType::Area      ? "面の大きさに足す、光る所の半径。大きいほど物から離れた影がぼける"
                                          : "光る所の半径。大きいほど物から離れた影がぼける (物に近い所はくっきり)";
-    num_key("影の拡散", diffusion_help, &l.shadow_diffusion, {0.5f, 0.0f, 10000.0f, "%.1f", "px"},
+    num_key("影の拡散", diffusion_help, &l.shadow_diffusion, ui::Num{0.5f, 0.0f, 10000.0f, "%.1f", "px"}.use(0.0f, 100.0f),
             new_light_shadow_diffusion(l.type), id + ".light.shadow_diffusion");
     const RenderSettings& render = g.eval.render;
     const bool crystal = render.preview.crystal != CrystalQuality::Light || render.final.crystal != CrystalQuality::Light;
     ui::begin_disabled(!crystal);
     num_key("集光模様", unless(crystal, "設定の品質の「クリスタル」が標準か高品質のときに使えます",
                                "クリスタルを通った光の強さ。集まった所の明るい模様と、影に付く色。0% でふつうの影"),
-            &l.caustics, {1.0f, 0.0f, 1000.0f, "%.0f", "%"}, kDef.caustics, id + ".light.caustics");
+            &l.caustics, ui::Num{1.0f, 0.0f, 1000.0f, "%.0f", "%"}.use(0.0f, 200.0f), kDef.caustics, id + ".light.caustics");
     ui::end_disabled();
     ui::end_disabled();
     if (l.type == LightType::Point) ui::note("ポイントライトの影は 6 方向を調べるので、ほかのライトより重くなります");
+}
+
+std::string shadow_summary(const ShadowFlags& f) {
+    if (f.only) return "影だけ";
+    if (f.cast && f.receive) return "落とす・受ける";
+    return f.cast ? "落とす" : f.receive ? "受ける" : "なし";
 }
 
 // オブジェクトの影 (S4-6。Element 3D の物ごとの「影を落とす・受ける」と Matte Shadow)

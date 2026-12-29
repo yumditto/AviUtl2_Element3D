@@ -259,7 +259,7 @@ void draw_scatter_surface(const Object& o, ScatterSettings& s, const ScatterSett
     const bool limited = s.facing != SurfaceFacing::All;
     ui::begin_disabled(!limited);
     num_key("傾きの上限", unless(limited, "「面の向き」が「すべて」のときは使いません", "「面の向き」から、この角度まで傾いた面に置きます"), &s.slope,
-            {0.5f, 0.0f, 180.0f, "%.1f", "°"}, r.slope, key + "slope");
+            ui::Num{0.5f, 0.0f, 180.0f, "%.1f", "°"}.use(0.0f, 180.0f), r.slope, key + "slope");
     ui::end_disabled();
     num_key("面に沿わせる", "100% で面に垂直に立てます。0% では、傾いた面でもまっすぐ上に立てます", &s.align, {0.5f, 0.0f, 100.0f, "%.0f", "%"}, r.align,
             key + "align");
@@ -319,17 +319,17 @@ void draw_scatter_modifier(const Object& o, Deformer& d, const Deformer& def, co
     if (s.by_density) {
         num_key("密度", surface ? "面の 100 px の正方形の中に置く数"
                                  : "100 px の立方体の中に置く数 (範囲に厚みの無い向きがあれば、100 px の正方形の中の数)", &s.density,
-                {0.01f, 0.0f, 10000.0f, "%.2f", "個"}, r.density, key + "density");
+                ui::Num{0.01f, 0.0f, 10000.0f, "%.2f", "個"}.use(0.0f, 10.0f), r.density, key + "density");
     } else {
-        num_key("数", "置く数。増やしても、前からある写しは動きません", &s.count, {0.5f, 0.0f, static_cast<float>(kMaxCopies), "%.0f", "個"},
+        num_key("数", "置く数。増やしても、前からある写しは動きません", &s.count, ui::Num{0.5f, 0.0f, static_cast<float>(kMaxCopies), "%.0f", "個"}.use(0.0f, 1000.0f),
                 r.count, key + "count");
     }
-    num_key("間隔", "写しの場所どうしを、これより近づけません (大きさは見ません)。入りきらない分は置きません", &s.spacing, length, r.spacing,
+    num_key("間隔", "写しの場所どうしを、これより近づけません (大きさは見ません)。入りきらない分は置きません", &s.spacing, length.use(0.0f, 500.0f), r.spacing,
             key + "spacing");
     int_num("乱数", "並び方を変える番号。場所・回転・大きさが別の並びになります", &s.seed, 0.2f, 1, 100000, nullptr, r.seed);
     vec3_key("回転", "写し全部を、同じだけその場で回します", &s.rotation, angle, r.rotation, key + "rotation");
     vec3_key("ランダム回転", "写しごとに、± この角度までばらばらに回します", &s.rotation_random, angle, r.rotation_random, key + "rotation_random");
-    const ui::Num scale = {0.5f, 0.0f, 100000.0f, "%.1f", "%"};
+    const ui::Num scale = ui::Num{0.5f, 0.0f, 100000.0f, "%.1f", "%"}.use(0.0f, 200.0f);
     num_key("最小の拡大率", "写しごとの大きさを、最小と最大の間でばらばらにします", &s.scale_min, scale, r.scale_min, key + "scale_min");
     num_key("最大の拡大率", "写しごとの大きさを、最小と最大の間でばらばらにします", &s.scale_max, scale, r.scale_max, key + "scale_max");
     num("プレビューの数", "プレビューで描く写しの割合。出力では全部描きます", &s.preview,
@@ -478,7 +478,7 @@ void draw_modifier_section(Object& o) {
             break;
         case DeformType::Wave:
             num_key("振幅", "波の高さ", &d.amount, {0.5f, -10000.0f, 10000.0f, "%.1f", "px"}, def.amount, key + "amount");
-            num_key("波長", "1 つの波の長さ", &d.wavelength, {1.0f, 1.0f, 100000.0f, "%.1f", "px"}, def.wavelength,
+            num_key("波長", "1 つの波の長さ", &d.wavelength, ui::Num{1.0f, 1.0f, 100000.0f, "%.1f", "px"}.use(0.0f, 500.0f), def.wavelength,
                     key + "wavelength");
             num_key("位相", "波をずらす角度。キーで動かすと波が流れます", &d.phase, angle, def.phase, key + "phase");
             num_key("向き", deform_direction_help(d.axis), &d.direction, angle, def.direction, key + "direction");
@@ -490,10 +490,10 @@ void draw_modifier_section(Object& o) {
                        &d.noise, kKinds, 2);
             num_key("強さ", "表面をずらす量。0 で元の形", &d.amount, {0.5f, -10000.0f, 10000.0f, "%.1f", "px"}, def.amount,
                     key + "amount");
-            num_key("大きさ", "でこぼこ 1 つの大きさ", &d.wavelength, {1.0f, 1.0f, 100000.0f, "%.1f", "px"}, def.wavelength,
+            num_key("大きさ", "でこぼこ 1 つの大きさ", &d.wavelength, ui::Num{1.0f, 1.0f, 100000.0f, "%.1f", "px"}.use(0.0f, 500.0f), def.wavelength,
                     key + "wavelength");
             int_num("細かさ", "細かいでこぼこを重ねる段の数。増やすと三角形が増えて重くなります", &d.detail, 0.05f, 1,
-                    text3d::kMaxNoiseDetail, "", def.detail);
+                    text3d::kMaxNoiseDetail, "", def.detail, {0, text3d::kMaxNoiseDetail});
             num_key("変化", "でこぼこの形を変える角度。キーで動かすとうごめき、360 でちょうど元に戻ります", &d.phase, angle, def.phase,
                     key + "phase");
             vec3_key("ずらし", "でこぼこの模様の位置。キーで動かすと模様が表面を流れます", &d.offset, shift, def.offset,

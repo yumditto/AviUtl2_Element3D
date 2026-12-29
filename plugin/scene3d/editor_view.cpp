@@ -547,25 +547,26 @@ void draw_view_tools() {
     const char* const kNames[3] = {"移動", "回転", "拡大縮小"};
     // 入りきらない道具は次の行へ。視点が一番狭い幅より狭いとき (とても小さな窓) は、絵の場所を残すため折り返さずに切る
     const bool wrap = ImGui::GetContentRegionAvail().x > ui::px(ui::kViewMinWidth) - 1.0f;
-    const auto next = [wrap](const char* name, float spacing = -1.0f) {
+    const auto next = [wrap](float width, float spacing) {
         if (wrap) {
-            ui::same_line_check(name, spacing);
+            ui::same_line_or_wrap(width, spacing);
         } else {
             ImGui::SameLine(0.0f, spacing);
         }
     };
+    const float gap = ui::px(ui::space::s), wide = ui::px(ui::space::l);
     for (int i = 0; i < 3; ++i) {
-        if (i > 0) next(kNames[i]);
+        if (i > 0) next(ui::radio_width(kNames[i]), gap);
         if (ui::radio(kNames[i], g.gizmo_mode == kModes[i])) g.gizmo_mode = kModes[i];
         ui::help(gizmo_mode_help(kModes[i]));
     }
-    next("スナップ", ui::px(ui::space::l));
+    next(ui::check_width("スナップ"), wide);
     ui::check_inline("スナップ", &g.snap_grid,
                      "移動はワールドのグリッド、回転・拡大縮小は刻みで止めます。Ctrl を押している間は逆になります");
-    next("吸着");
+    next(ui::check_width("吸着"), wide);  // 名前がどちらのスイッチのものか分かるように空ける
     ui::check_inline("吸着", &g.snap_objects,
                      "移動のとき、ほかのオブジェクトの角・面の中心に吸い付き、面の上では面に接するように置きます");
-    next("刻み");
+    next(ui::button_width("刻み"), wide);
     if (ui::small_button("刻み", "スナップの刻み")) ui::open_menu("##snap_steps");
     if (ui::begin_panel_menu("##snap_steps")) {
         static const GizmoSnap kDef;
