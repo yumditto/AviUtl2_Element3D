@@ -72,16 +72,60 @@
 | `user_presets.*` | ユーザーのプリセットの保存と読み込み ([m2-presets.md](m2-presets.md)) |
 | `common.*` | ログ・文字コード・ファイルの小さな部品 |
 
-エディタ (UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)):
+### エディタ
+
+UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)。エディタの状態は 1 つの構造体 `Editor` (実体は `g`)。中身は役割ごとのファイルに分けてある (M2-61)。
+1 フレームの流れは `editor.cpp` の `frame` → `draw_ui` → 区画ごとの `draw_*`。
+
+| ファイル | 中にある物 | 主な関数 | 文書 |
+|---|---|---|---|
+| `editor.hpp`・`editor.cpp` | 窓: D3D11 と ImGui の用意、上の帯、区画の並べ方、窓のメッセージ (キーの一部も)、公開の関数 | `editor_create`・`window_proc`・`frame`・`draw_ui` | |
+| `editor_internal.hpp` | 下のファイルだけが使う共通の物: `Editor`、別のファイルから呼ぶ関数の宣言、2 つ以上のファイルが使う定数と構造体 | | |
+| `editor_host.cpp` | 本体とのやり取り: 時間、シーンを開く・保存・確定・元に戻す、ダイアログの文字の項目の書き戻し | `open_document`・`commit`・`push_to_host`・`undo`・`refresh_look`・`update_shown` | [s1-editor.md](s1-editor.md)・[s4-dialog-items.md](s4-dialog-items.md) |
+| `editor_commands.cpp` | オブジェクトの選択と、追加・複製・分割・グループ・親子・削除などの操作 | `select_object`・`picked_ids`・`add_*_later`・`duplicate_later`・`group_later`・`delete_later` | [s4-hierarchy.md](s4-hierarchy.md) |
+| `editor_fields.cpp` | 設定の 1 行 (キーの印・数値・色・選ぶ一覧) と、変えた値の確定の見張り。見た目の部品は `ui_widgets.*` | `num_key`・`vec3_key`・`check`・`combo_enum`・`track` | |
+| `editor_outliner.cpp` | 左の一覧: 行、右クリックのメニュー、追加の道具 | `draw_outliner`・`object_menu`・`draw_add_tools` | |
+| `editor_view.cpp` | 視点: 3D の絵、選択の枠、ライトとカメラの印、ドラッグで落とす所、マウスの操作、右クリックのメニュー | `render_view`・`draw_view`・`handle_view_mouse` | |
+| `editor_gizmo.cpp` | 視点のギズモ (移動・回転・拡大縮小・文字のカーニング)、吸着、外接直方体 | `handle_gizmo`・`draw_gizmo`・`snap_move`・`body_of` | [s4-gizmo.md](s4-gizmo.md) |
+| `editor_timeline.cpp` | タイムライン: 再生、時間、キーの設定、範囲のバー | `draw_timeline`・`draw_key_panel`・`seek_host` | [s2-timeline.md](s2-timeline.md) |
+| `editor_curve.cpp` | イージングの曲線の窓 | `draw_curve_editor`・`open_curve_for_key` | [s2-timeline.md](s2-timeline.md) |
+| `editor_path.cpp` | パスの窓 (押し出し・回転体の断面・スイープのレール) | `draw_path_editor`・`open_path_editor` | [s6-path.md](s6-path.md) |
+| `editor_library.cpp` | 下の区画の「質感」「モデル」の一覧 (サムネイルの格子)、PBR セットの読み込み | `draw_material_panel`・`draw_model_panel` | [m1-material-design.md](m1-material-design.md) |
+| `editor_presets.cpp` | プリセット: 質感のプリセットの鍵と操作、自作のプリセットの共通の部品 | `preset_choices`・`preset_material_of`・`save_user_preset_later` | [m2-presets.md](m2-presets.md) |
+| `editor_labels.cpp` | 値の名前 (タイムラインとコントロールの一覧に出す)、イージングの一覧。キーを打てる値を足したら、ここに名前を足す | `property_label_parts`・`ease_menu_items` | |
+
+右の設定 (選んだ物ごとの画面):
+
+| ファイル | 画面 | 主な関数 |
+|---|---|---|
+| `editor_inspector.cpp` | 入口と、オブジェクトに共通の設定 (ピボット・親・出す範囲・整列) | `draw_inspector`・`draw_object_inspector`・`draw_align_section` |
+| `editor_inspector_text.cpp` | 3Dテキスト (ダイアログの文字の項目)・文字アニメ・カーニング | `draw_text_inspector`・`item_row`・`draw_text_anim_inspector` |
+| `editor_inspector_camera.cpp` | 視点とカメラ (場所・レンズ・ピント・ぼけ)・本体のカメラ制御 | `draw_camera_inspector`・`draw_camera_*_section` |
+| `editor_inspector_light.cpp` | ライティング・ライト (場所・配光・影)・オブジェクトの影 | `draw_lighting_inspector`・`draw_light_*_section` |
+| `editor_inspector_scene.cpp` | シーン全体: 効果・環境・大気・霧・コントロール・設定 | `draw_effects_inspector`・`draw_environment_inspector`・`draw_fog_inspector`・`draw_settings_inspector` |
+| `editor_inspector_shape.cpp` | 図形・宝石・押し出し・回転体・スイープ | `draw_shape_section`・`draw_extrude_sections`・`draw_sweep_sections` |
+| `editor_inspector_model.cpp` | 読み込んだモデル (ファイル・メッシュ・質感スロット) | `draw_model_sections` |
+| `editor_inspector_modifiers.cpp` | モディファイア (変形・くり抜き・合体・散布) | `draw_modifier_section`・`draw_scatter_modifier` |
+| `editor_inspector_air.cpp` | 煙・雲、浮遊物 | `draw_volume_sections`・`draw_motes_sections` |
+| `editor_inspector_material.cpp` | 質感 (値・テクスチャ・シェーダー)、質感の枠の行、割り当て、ドラッグ | `draw_material_inspector`・`slot_material_row`・`drop_material_later` |
+
+エディタの部品:
 
 | ファイル | 役割 |
 |---|---|
-| `editor.cpp` | エディタの窓の全部 (一覧・視点・右の設定・タイムライン・曲線とパスの窓・本体とのやり取り)。次の PR で役割ごとに分ける |
 | `ui_theme.*` | 色・大きさなどの見た目の値 |
 | `ui_widgets.*` | 共通の部品 (数値の欄・ボタン・見出しなど) |
 | `view_grid_gpu.*` | 視点のグリッド |
 | `material_thumbs.*`・`model_thumbs.*`・`environment_thumbs.*` | 質感・モデル・環境の一覧の小さな絵 |
 | `perf_panel.*` | 「計測」の画面 |
+
+### エディタに新しい画面を足すとき
+
+1. 中身は新しい `editor_<画面>.cpp` に書き、`CMakeLists.txt` に足す。前からのファイルには、呼び出しだけを足す。
+2. 別のファイルから呼ぶ関数だけを `editor_internal.hpp` で宣言する (既定の引数も宣言の側に書く)。そのファイルだけの物は、無名の名前空間に置く。
+3. 画面をまたいで覚える値は `Editor` に足す。1 つの画面の中だけの値は、その `.cpp` に置く。
+4. シーンの値を変えたら `track`、一覧の並びや中身を変えたら `structure_changed` を呼ぶ。保存と元に戻すは、フレームの終わりにまとめて行われる。
+   ファイルを選ぶ窓や本体への書き込みは、`later` でフレームの外に出す。
 
 ## 計算 (core)
 
