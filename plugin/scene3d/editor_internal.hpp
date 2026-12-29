@@ -1,0 +1,740 @@
+#pragma once
+// エディタ (editor.cpp と editor_*.cpp) だけが使う、共通の物 (M2-61。どこに何があるかは docs/code-map.md)
+//   - エディタの状態 Editor と、ただ 1 つの実体 g (editor.cpp に置く)
+//   - 別のファイルから呼ぶ関数の宣言。働きは、それぞれのファイルの定義の上に書いてある
+//   - 2 つ以上のファイルが使う定数・構造体。1 つのファイルだけの物は、その .cpp の無名の名前空間に置く
+// エディタの外 (メディアオブジェクトなど) からは include しない。外へ見せる物は editor.hpp と plugin_state.hpp
+#include <d3d11.h>
+#include <dxgi1_2.h>
+#include <wrl/client.h>
+
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <span>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+#include "environment_thumbs.hpp"
+#include "glyph_factory.hpp"
+#include "material_thumbs.hpp"
+#include "model_thumbs.hpp"
+#include "imgui.h"
+#include "plugin_state.hpp"
+#include "scene3d/arrange.hpp"
+#include "scene3d/frame.hpp"
+#include "scene3d/gizmo.hpp"
+#include "scene3d/hierarchy.hpp"
+#include "scene3d/history.hpp"
+#include "scene3d/material_preview.hpp"
+#include "scene3d/model.hpp"
+#include "scene3d/motes.hpp"
+#include "scene3d/pbr_set.hpp"
+#include "scene3d/scene.hpp"
+#include "scene3d/shape_worker.hpp"
+#include "scene3d/text_look.hpp"
+#include "scene3d/volume.hpp"
+#include "scene_renderer.hpp"
+#include "text_items.hpp"
+#include "ui_theme.hpp"
+#include "ui_widgets.hpp"
+#include "user_presets.hpp"
+
+namespace scene3d::plugin::editor {
+
+using Microsoft::WRL::ComPtr;
+using text3d::Vec3;
+
+const char* const kEnvNames[] = {"スタジオ", "暖色スタジオ", "ネオン", "屋外", "黒バック", "大気"};
+static_assert(std::size(kEnvNames) == text3d::kEnvPresetCount, "EnvPreset と合わせる");
+
+// 文字はダイアログで編集する (エディタでは見るのと、質感・ベベルの形の切り替えだけ)。
+// エディタはシーン全体 (カメラ・ライティング・環境・効果・設定) を受け持つ
+// Object = 一覧のオブジェクト (sel_id)。ダイアログの文字 (_text) は Text
+// Material = 質感の一覧で選んだシーンの質感、Preset = 質感の一覧で選んだプリセット (M1-3)
+enum class Selection { None, Text, TextAnim, Object, Camera, Lighting, Environment, Fog, Effects, Controls, Settings, Material, Preset };
+// 質感の一覧の左の列 (M1-3)
+enum class MaterialList { Scene, Presets, Unused };
+// 質感を運ぶドラッグ＆ドロップの種類。中身は「m:<質感の id>」か「p:<プリセットの番号>」
+constexpr const char* kMaterialPayload = "SCENE3D_MATERIAL";
+// モデルの一覧から視点へのドラッグ (M2-33)。中身は preset.json かモデルのファイルの絶対パス
+constexpr const char* kModelPayload = "SCENE3D_MODEL";
+// 下の区画のタブ
+enum class BottomTab { Timeline, Materials, Models };
+
+struct Editor {
+    HWND hwnd = nullptr;
+
+    // 自前のデバイス (本体のデバイスを画面のスレッドから同時に使ってよいか分からないため。3Dtext と同じ)
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    ComPtr<IDXGISwapChain1> swap_chain;
+    ComPtr<ID3D11RenderTargetView> back_rtv;
+    std::wstring device_error;
+    bool imgui_ready = false;
+
+    // 視点 (3D の絵)。シーンか形か大きさが変わったときだけ描き直す
+    ComPtr<ID3D11Texture2D> view_tex;
+    ComPtr<ID3D11ShaderResourceView> view_srv;
+    ComPtr<ID3D11BlendState> view_blend;  // 視点の絵を画面に重ねる合成 (乗算済みα)
+    int view_w = 0, view_h = 0;
+    bool view_dirty = true;
+    bool view_light = false;  // 今の視点の絵は、動かしている間の軽い絵 (止まったら描き直す)
+    bool crystal_pending = false;  // クリスタルのシェーダを作っている途中 (できたら視点を描き直す。M2-35)
+    bool reflection_pending = false;  // 映り込みのシェーダも (M2-39)
+    bool fog_pending = false;  // 霧のシェーダも (M2-54)
+    bool volume_pending = false;  // 煙・雲のシェーダも (M2-55)
+    bool motes_pending = false;   // 浮遊物のシェーダも (M2-56)
+    double view_ms = 0.0;
+    SceneRenderer renderer;
+
+    std::unique_ptr<DWriteGlyphFactory> glyphs;
+    std::unique_ptr<ShapeWorker> worker;
+
+    // 開いているシーン (オブジェクトの「シーンデータ」の中身)
+    bool has_doc = false;
+    std::string loaded_data;  // 最後に読んだ・書いた「シーンデータ」(本体の Undo などで外から変わったら読み直す)
+    Scene scene;      // 編集中 (ドラッグ中の値も入る)
+    Scene committed;  // 最後に確定した値 (元に戻すの履歴に積む「操作の前」)
+    // その時のダイアログの文字の項目の値 (シーンの外の値。配置はギズモで動かした値。TextItemValues か空)。
+    // 次の操作の「前」として、元に戻すの履歴に「後」と一緒に覚える
+    HostState committed_host;
+    Scene shown;      // 描くシーン = その瞬間のシーン + ダイアログの文字
+    // 画面の右 (設定) と視点の操作は「その瞬間のシーン」(eval) を書き換え、フレームの終わりに apply_edit で
+    // scene へ戻す (アニメしている値はその時間のキーへ、していない値は元の値へ)
+    Scene eval;
+    Scene eval_before;
+    bool edited = false;
+
+    // 時間 (シーン時間、秒)。本体のカーソルに合わせる (メディアオブジェクトが描いたときに知らせる時間)
+    double time = 0.0;
+    ObjectTime host_time;
+    bool has_host_time = false;
+    std::uint64_t host_time_version = 0;
+    bool scrubbing = false;    // タイムラインで時間をドラッグ中 (本体からの時間で上書きしない)
+    bool seek_pending = false;  // 本体のカーソルを動かす
+    // エディタだけの再生 (本体は動かさない。止めたときに本体のカーソルを合わせる)
+    bool playing = false;
+    std::chrono::steady_clock::time_point play_wall{};
+    double play_from = 0.0;
+    std::chrono::steady_clock::time_point last_seek{};
+
+    // タイムラインで選んでいるキー
+    std::string key_target;
+    int key_index = -1;
+    bool key_dragging = false;
+    // 範囲のバーの真ん中のドラッグ (12/22。ずらす): 動かすオブジェクト・つかんだ所 (始めからの秒)・動かしたか
+    std::vector<std::string> slide_ids;
+    double slide_grab = 0.0;
+    bool slide_moved = false;
+    bool curve_open = false;  // 「イージングの曲線」の窓
+    int curve_drag = -1;      // 曲線の窓でドラッグ中の点 (curve_point_pos の番号)
+    std::string curve_anim;   // 曲線の窓で編集している文字アニメの id (空ならタイムラインで選んだキー)
+    // 曲線の窓の表示範囲 (Ctrl+ホイールで拡大したとき。拡大していなければ曲線に合わせて自動)
+    bool curve_zoomed = false;
+    float curve_x0 = 0.0f, curve_x1 = 1.0f, curve_y0 = -0.25f, curve_y1 = 1.25f;
+    ImVec2 curve_drag_from{0.0f, 0.0f};  // ドラッグを始めたときの点の位置 (Shift で縦か横に固定するため)
+    bool curve_hovered = false;          // 曲線の窓の上 (Alt を本体のメニューに渡さないため)
+    // 「パス」の窓 (S6-2。押し出しのパスを描く)
+    bool path_open = false;
+    std::string path_obj;      // 編集しているオブジェクトの id
+    int path_part = 0;         // スイープ (S6-4) のどちらのパスか: 0 = レール、1 = 断面 (ほかの種類は 0)
+    int path_contour = -1;     // 選んだ点 (輪郭の番号・点の番号)
+    int path_point = -1;
+    int path_drag = -1;        // ドラッグ中: 0 = 点、1 = 入るハンドル、2 = 出るハンドル、3 = ペンで足した点のハンドルを引き出す
+    bool path_pen = false;     // ペン: クリックで点を足す
+    bool path_new_contour = false;  // 次にペンで足す点から新しい輪郭を始める
+    bool path_fit = true;      // 次のフレームで表示を形に合わせる
+    float path_cx = 0.0f, path_cy = 0.0f;  // 表示の中心 (オブジェクトの px)
+    float path_zoom = 1.0f;                // 1px の画面の大きさ
+    text3d::Vec2 path_drag_from{};         // ドラッグを始めたときの、つかんだ物 (点・ハンドルの先) の位置
+    text3d::Vec2 path_grab{};              // ドラッグを始めたときのマウスの位置 (オブジェクトの px)
+    bool path_hovered = false;             // パスの窓の上 (Alt を本体のメニューに渡さないため)
+
+    // ダイアログの文字 (メディアオブジェクトが最後に描いた値)
+    TextLook look;
+    bool has_look = false;
+    std::uint64_t look_version = 0;
+    // ダイアログの文字の配置 (位置・回転・拡大率) の項目で、トラックバーに移動が付いているもの
+    // (bit 0〜6 = kTextPlaceItems の並び)。付いている値はエディタから書き換えない
+    unsigned text_moving = 0;
+    // ダイアログの文字の位置が前提にしているピボット (シーンデータの _text のピボット)。
+    // シーンデータのピボットと違う間は、見た目の場所を保つよう位置をずらして描き、確定のときにダイアログの位置も書く
+    Vec3 text_pivot_host{0.0f, 0.0f, 0.0f};
+    // ダイアログの文字の項目の値 (本体が最後に描いたときの写し。エディタで変えている間はその値)。text_item_infos の並び
+    TextItemValues items;
+    std::vector<char> item_moving;  // トラックバーに移動が付いている項目 (エディタでは見るだけ)
+    int item_editing = -1;          // エディタで変えている項目 (変え終わって書くまで本体からの値で上書きしない)
+    int item_pending = -1;          // 変え終わった項目 (選ぶ窓が閉じたらダイアログへ書く)
+    std::vector<std::size_t> pending_items;  // 次の確定で、シーンデータと同じ操作でダイアログへ書く項目
+    std::wstring text_before_reset;                  // 次の書き込みで初めの値に置き換わる文字
+    std::map<std::wstring, std::string> raw_texts;   // 置き換えた複数行の文字と、本体での書き方 (元に戻すときに書く)
+    bool pending_items_reset = false;  // pending_items は 3Dテキストの追加で初めの値にするもの (本体がまだ描いていなくても書く)
+    History history;
+    bool request_shapes = true;  // 形を頼み直す
+    bool pending_commit = false;
+    bool view_drag_changed = false;
+    bool wheel_pending = false;
+    std::chrono::steady_clock::time_point wheel_deadline{};
+    bool live_update = false;  // ドラッグ中も本体に反映
+    bool wheel_lens = false;   // ホイール: false = カメラ位置 (近づく・離れる) / true = レンズ (画角)。Ctrl で逆
+    bool lens_keep_size = true;  // 画角を変えても注視点の面の大きさを保つ (レンズ。視点を前後に動かす)
+    bool view_menu_object = false;  // 視点の右クリックのメニュー: オブジェクトの上で開いた (M2-2。一覧の行と同じメニュー)
+    bool view_host_camera = false;  // 本体のカメラで見る (本体のカメラ制御と連携しているとき)
+    // 視点のカメラ (M2-1)。エディットカメラ = 作業用の視点 (このセッションの間だけ。シーンに保存せず、元に戻すの外)。
+    // view_render なら描画カメラ (一覧のカメラで本体に出すもの) で見る (マウスで動かすと描画カメラの値が変わる)。
+    // 開いたときは描画カメラ (12/22 ゆむさん)。本体のカメラ制御と連携している間は、オフでも描画カメラで見る
+    Camera edit_cam;
+    bool view_render = true;
+    std::chrono::steady_clock::time_point last_live{};
+    bool interacting = false;
+
+    // 本体のオブジェクト
+    OBJECT_HANDLE object = nullptr;      // 開いているシーンを描いているオブジェクト (内部データを書き換える先)
+    OBJECT_HANDLE focus = nullptr;       // 選択中のオブジェクト
+    bool focus_is_ours = false;
+    std::string focus_data;              // 選択中のオブジェクトの「シーンデータ」
+    int edit_state = EDIT_HANDLE::EDIT_STATE_EDIT;
+    std::wstring status;
+
+    // 表示用の名前 (タイムライン・コントロールの一覧)。変わったときだけ作る (invalidate_labels で作り直す)
+    std::unordered_map<std::string, std::string> label_cache;
+    std::vector<std::string> targets_cache;
+    bool targets_cached = false;
+
+    // 選択
+    Selection sel = Selection::None;
+    std::string sel_id;  // sel == Object のときのオブジェクトの id
+    // 選んでいるオブジェクト (Ctrl / Shift + クリックで複数。ダイアログの文字は _text)。最後に選んだもの = sel
+    std::vector<std::string> picked;
+    std::unordered_set<std::string> collapsed;  // 一覧で閉じている親 (このセッションの間だけ覚える)
+    std::unordered_set<std::string> timeline_closed;  // タイムラインで閉じている持ち主の行 (M2-4。このセッションの間だけ)
+    bool outliner_focused = false;  // 一覧にキーボードが向いている (Delete で消す)
+    bool view_focused = false;      // 視点にキーボードが向いている
+    bool timeline_focused = false;  // タイムラインにキーボードが向いている (Alt+[ / ] を受ける)
+    BasicShapeKind tool_shape = BasicShapeKind::Box;  // 一覧の上の図形のアイコンで追加する図形 (右クリックで選ぶ)
+    LightType tool_light = LightType::Point;          // 一覧の上のライトのアイコンで追加するライト (右クリックで選ぶ)
+    VolumePreset tool_volume = VolumePreset::Smoke;   // 一覧の上の煙・雲のアイコンで追加するもの (右クリックで選ぶ。M2-55)
+    MotesPreset tool_motes = MotesPreset::Dust;       // 浮遊物のアイコンも (M2-56)
+    ProfileKind tool_profile = ProfileKind::Star;     // 一覧の上の押し出しのアイコンで追加する形 (右クリックで選ぶ)
+    // 視点のギズモ (S4-3)
+    GizmoMode gizmo_mode = GizmoMode::Move;
+    GizmoHandle gizmo_hover = GizmoHandle::None;
+    bool gizmo_dragging = false;
+    bool gizmo_pressed = false;  // 今の左ボタンはギズモの上で押した (離したときにクリックで選ばない)
+    GizmoDrag gizmo_drag;
+    std::string gizmo_id;  // 動かしているオブジェクト (ダイアログの文字なら _text)
+    // 複数選んでいるとき、一緒に動かすほかのオブジェクト (初めの値)
+    struct GizmoMember {
+        std::string id;
+        Transform start;
+        text3d::Mat3 parent;
+    };
+    std::vector<GizmoMember> gizmo_group;
+    // ギズモの持ち主を直接動かす。一緒に選んだ親の子なら false (親と一緒に動くので、直接動かすと 2 回動く)
+    bool gizmo_lead_moves = true;
+    std::string gizmo_typed;     // ドラッグ中に打った数値
+    SnapResult gizmo_hit;        // 吸い付いた所 (視点に印を出す)
+    // 文字ごとのカーニング (M2-10): 選んでいる文字 (視点で、選んでいる文字のオブジェクトの文字の上を Shift+クリック)。
+    // 持ち主の選択が外れる・文字列が変わると空にする
+    std::string letters_of;    // 文字のオブジェクトの id
+    std::string letters_text;  // 選んだときの文字列 (kerning_text)
+    std::vector<int> letters;  // 制御文字を除いた文字列の位置 (小さい順)
+    bool letter_dragging = false;
+    Kerning letter_start;          // ドラッグを始めたときのカーニング
+    text3d::Mat3 letter_linear{};  // 文字のオブジェクトの座標 → ワールドの向き (動かした量を文字の座標に直す)
+    Vec3 letter_center{};          // 選んだ文字の中心 (ワールド。ギズモの原点)
+    // スナップ・吸着 (エディタだけの設定。このセッションの間だけ覚える)
+    bool snap_grid = false;     // スナップ (Ctrl で一時的に逆)
+    bool uv_checker = false;    // 視点を UV の市松模様で描く (M1-4。視点の右クリックでオン・オフ。エディタを開いている間だけ覚える)
+    bool show_grid = true;      // 視点の床のグリッド (12/22。視点の右クリックでオン・オフ。エディタを開いている間だけ覚える)
+    bool snap_objects = false;  // 吸着
+    GizmoSnap snap_steps;       // 刻み
+    // 整列
+    bool align_to_active = false;  // 基準: 最後に選んだもの (false: 選んだもの全体)
+    Spacing spacing = Spacing::Centers;
+    // 次の確定で、シーンデータと同じ操作で書くダイアログの文字の配置 (kPlace* の mask)
+    unsigned pending_place = 0;
+
+    // 右の設定の幅・下のタイムラインの高さ (px。境目のドラッグで変える。0 なら初めの値。このセッションの間だけ覚える)
+    float inspector_w = 0.0f;
+    float timeline_h = 0.0f;
+
+    // 質感の窓 (M1-3)。下の区画のタブ・一覧の列・サムネイルの大きさはエディタの設定 (シーンに入れない。このセッションの間だけ)
+    BottomTab bottom_tab = BottomTab::Timeline;
+    MaterialList material_list = MaterialList::Scene;
+    float thumb_size = 0.0f;        // サムネイルの大きさ (100% 表示の px。0 なら初めの値)
+    std::string sel_material;       // sel == Material のときの質感の id
+    std::string sel_preset;         // sel == Preset のときのプリセットの鍵 (preset_key・user_preset_key)
+    UserPresets user_presets;       // ユーザーのプリセット (M1-8)
+    PreviewShape preview_shape = PreviewShape::Auto;  // 右の設定のプレビューの形
+    std::string renaming_material;  // 格子で名前を変えている質感の id (プリセットならプリセットの鍵)
+    std::string rename_text;
+    // モデルの一覧 (M2-33)
+    StoredPresets model_presets{PresetKind::Model, [](std::string_view name) { return model_format_of(name) != ModelFormat::Unknown; }, 2};
+    ModelThumbnails model_thumbs;
+    std::string sel_model;  // 選んでいるマス (preset.json かモデルのファイルの絶対パス)
+    bool materials_focused = false;  // 質感の一覧にキーボードが向いている (Delete・Ctrl+C など)
+    // モデルのメッシュの一覧 (M1-7) で選んでいるメッシュ (名前) と、その持ち主のオブジェクト
+    std::set<std::string> mesh_sel;
+    std::string mesh_owner;
+    std::string mesh_anchor;  // Shift の範囲の始まり
+    // 選んだメッシュの外接直方体 (視点の枠。選択・ファイル・大きさの合わせ方が変わったときだけ作る)
+    std::vector<text3d::Bounds> mesh_boxes;
+    std::weak_ptr<const ModelFile> mesh_boxes_file;  // 消したモデルを持ち続けないように weak
+    std::set<std::string> mesh_boxes_sel;
+    bool mesh_boxes_fit = true;
+    std::string drop_hint;           // 質感をドラッグ中、落とす先の説明 (視点・枠の行が書き、運んでいる吹き出しに出す)
+    MaterialThumbnails thumbs;
+    // 質感の画像 (M1-5): スロットの小さな絵とエラー (視点の描画と同じ作り置き)
+    std::shared_ptr<text3d::win::TextureCache> textures;
+    // 環境の格子 (M1-5b)。最近使った画像はエディタの設定 (ユーザーごとのファイル。シーンに入れない)
+    EnvironmentThumbnails env_thumbs;
+    std::vector<std::string> recent_env;
+    StoredPresets env_presets{PresetKind::Environment, is_image_file_name, 1};  // 環境マップのプリセット (M2-32)
+    int env_grid_frame = -1;  // 環境の格子を最後に出したフレーム (出し直したときにフォルダを読み直す)
+    bool recent_env_loaded = false;
+    std::vector<ComPtr<ID3D11ShaderResourceView>> texture_used;  // このフレームの画面に出す絵 (画面を描き終わるまで放さない)
+    std::uint64_t texture_revision = 0;
+    int backdrop_width = 0;  // 視点の背景に描いた環境の画像の横 (px)。描いていなければ 0
+    std::wstring texture_errors;  // 視点で最後に知らせた、読めない画像
+    int texture_open = -1;  // 設定を開いているスロット (TextureKind。-1 = なし)
+
+    int extra_frames = 2;  // 入力の後に描く回数 (ImGui はホバーなどの反映に 1〜2 フレーム要る)
+    bool in_frame = false;  // ImGui のフレームの途中
+    bool live_push = false;
+    std::vector<std::function<void()>> deferred;  // フレームの外で行う処理
+};
+extern Editor g;
+
+//---------------------------------------------------------------------
+//	editor_host.cpp: 本体とのやり取り: 時間・シーンを開く・保存・確定・元に戻す・ダイアログの文字の項目の書き戻し
+//---------------------------------------------------------------------
+constexpr unsigned kPlacePosition = 0x07u, kPlaceRotation = 0x38u, kPlaceScale = 0x40u;
+
+std::shared_ptr<const BuiltShape> worker_shape(const Object& o);
+std::string u8(const std::wstring& s);
+void request_frame();
+void later(std::function<void()> fn);
+double edit_fps();
+double key_tolerance();
+double snap_time(double t);
+std::span<const float> host_controls();
+void refresh_eval();
+void refresh_host_time();
+Settings host_settings();
+void refresh_focus();
+void remember_scene_fonts();
+void invalidate_labels();
+bool same_vec3(Vec3 a, Vec3 b);
+void refresh_look();
+bool host_camera_linked();
+bool showing_host_camera();
+bool viewing_render_camera();
+Camera view_cam_in(const Scene& scene);
+void update_shown();
+void set_camera_target(bool on);
+void reset_edit_camera();
+void push_to_host(bool live);
+void commit();
+bool undoable_item(std::size_t i);
+void undo();
+void redo();
+void follow_focus(bool forced, OBJECT_HANDLE forced_object);
+Object* eval_object(std::string_view id);
+Object* shown_text();
+void structure_changed();
+
+//---------------------------------------------------------------------
+//	editor_commands.cpp: オブジェクトの選択と、追加・複製・分割・グループ・親子・削除などの操作
+//---------------------------------------------------------------------
+void select_object(const std::string& id);
+std::vector<std::string> picked_ids();
+bool is_picked(const std::string& id);
+std::vector<TreeRow> outliner_rows();
+void select_all();
+void click_select(const std::string& id, bool in_list);
+const Object* letter_owner();
+void sync_letters();
+Object* kerning_slot(const Object& shown);
+void add_shape_later(BasicShapeKind kind);
+void add_extrude_later(ProfileKind kind);
+void add_revolve_later();
+void add_sweep_later();
+void add_helix_later();
+void add_light_later(LightType type);
+void add_volume_later(VolumePreset preset);
+void add_motes_later(MotesPreset preset);
+void add_camera_later();
+std::wstring choose_model_file();
+std::shared_ptr<const ModelFile> load_model(const std::string& path);
+void add_model_later();
+std::vector<std::string> picked_shapes();
+void select_added(const std::vector<std::string>& added);
+void duplicate_later();
+void copy_selection();
+void paste_later();
+bool hierarchy_op(const std::function<bool(Scene&)>& op);
+std::vector<std::string> picked_unlocked(bool* locked = nullptr);
+void trim_picked(bool start);
+void split_later();
+void set_parent_later(std::vector<std::string> ids, std::string parent);
+void move_objects_later(std::vector<std::string> ids, std::string target, DropPlace place);
+void group_later(std::optional<BooleanOp> boolean = std::nullopt);
+void ungroup_later();
+void add_group_later(bool boolean = false);
+void delete_later();
+const Object* picked_model();
+void add_text_later();
+
+//---------------------------------------------------------------------
+//	editor_fields.cpp: 設定の 1 行 (名前の左のキーの印・数値・色・選ぶ一覧) と、変えた値の確定の見張り
+//---------------------------------------------------------------------
+void track(const ui::Edit& e);
+void track(bool changed);
+void key_row(const char* label, const char* help, const std::string& target);
+void end_key_row();
+bool num(const char* label, const char* help, float* v, const ui::Num& n, float reset);
+bool num_key(const char* label, const char* help, float* v, const ui::Num& n, float reset, const std::string& target);
+void srgb_key(const char* label, const char* help, Vec3* v, const std::string& target);
+bool vec3_key(const char* label, const char* help, Vec3* v, const ui::Num& n, Vec3 reset, const std::string& target,
+              bool* link = nullptr);
+bool int_num(const char* label, const char* help, int* v, float speed, int lo, int hi, const char* unit, int reset);
+bool check(const char* label, const char* help, bool* v);
+bool text_row(const char* label, const char* help, std::string* s);
+bool option(const char* label, const char* help, bool* v);
+bool vec3_row(const char* label, const char* help, Vec3* v, const ui::Num& n, Vec3 reset);
+const char* unless(bool usable, const char* reason, const char* help);
+ui::Num percent(float speed, float lo, float hi);
+std::string with_commas(std::size_t n);
+bool select_row(const char* label, const char* help, int* value, const std::vector<SelectChoice>& choices);
+
+// 一覧から選ぶ
+template <typename Enum>
+bool combo_enum(const char* label, const char* help, Enum* value, const char* const* names, int count) {
+    ui::prop_row(label, help);
+    ImGui::PushID(label);
+    int cur = static_cast<int>(*value);
+    const ui::Edit e = ui::combo("##v", &cur, names, count);
+    if (e.changed) *value = static_cast<Enum>(cur);
+    ImGui::PopID();
+    track(e);
+    return e.changed;
+}
+
+//---------------------------------------------------------------------
+//	editor_labels.cpp: 値の名前 (タイムラインとコントロールの一覧に出す)・イージングの一覧
+//---------------------------------------------------------------------
+// 「止める」の説明 (キーと、文字アニメの登場・退場で、切り替わる時間の言い方が違う。M2-57)
+constexpr const char* kHoldKeyHelp = "次のキーまで値を変えず、次のキーの時間で切り替える";
+constexpr const char* kHoldAnimHelp = "1 つずつ、動き終わる時間まで変えず、そこで一度に切り替える";
+
+const char* const kAxisNames[] = {"X", "Y", "Z"};
+
+const char* ease_label(Ease e);
+bool ease_menu_items(Ease& ease, const char* hold_help);
+std::string letter_label(const std::string& text, int index);
+const std::string& cached_label(const std::string& target);
+const std::string& cached_value_label(const std::string& target);
+const std::string& cached_owner_label(const std::string& id);
+const std::vector<std::string>& cached_targets();
+
+//---------------------------------------------------------------------
+//	editor_view.cpp: 視点: 3D の絵・選択の枠・ライトとカメラの印・ドラッグで落とす所・マウスの操作
+//---------------------------------------------------------------------
+void render_view(bool moving);
+FrameCamera view_camera(ImVec2 size);
+std::optional<text3d::Bounds> picked_letters_bounds(const Object& owner);
+void draw_view();
+
+//---------------------------------------------------------------------
+//	editor_gizmo.cpp: 視点のギズモ (移動・回転・拡大縮小・文字のカーニング)・吸着・外接直方体
+//---------------------------------------------------------------------
+// ギズモで動かすもの (選んでいる・見えている・ロックしていない)。
+// ダイアログの文字 (text) の位置・回転・拡大率はダイアログの値なので、描くシーン (g.shown) のものを動かし、
+// 離したときにダイアログへ書く
+struct GizmoTarget {
+    const Scene* scene = nullptr;
+    const Object* object = nullptr;
+    bool text = false;
+    explicit operator bool() const { return object != nullptr; }
+};
+
+// 吸着・整列で使う形の外接直方体とワールド行列 (グループは中身全体。形の無いものはピボットの点)
+Body body_of(const Scene& scene, const Object& o, bool scattered = true);
+GizmoTarget gizmo_target();
+const char* gizmo_mode_help(GizmoMode m);
+void handle_gizmo(ImVec2 size, const GizmoFrame& frame, const GizmoTarget& target);
+std::optional<GizmoFrame> letter_gizmo(ImVec2 size, float length);
+void handle_letter_gizmo(ImVec2 size, const GizmoFrame& frame);
+void draw_gizmo(ImDrawList* dl, ImVec2 pos, const GizmoFrame& gz);
+void draw_pivot(ImDrawList* dl, ImVec2 pos, const GizmoFrame& gz);
+void draw_gizmo_amount(ImDrawList* dl, ImVec2 pos, ImVec2 size);
+void draw_snap_mark(ImDrawList* dl, ImVec2 pos, ImVec2 size);
+
+//---------------------------------------------------------------------
+//	editor_outliner.cpp: 左の一覧: 行・右クリックのメニュー・追加の道具
+//---------------------------------------------------------------------
+// 種類ごとの色 (バー・選んだときのバー・まとまりの帯) と名前 (M2-14)
+struct KindStyle {
+    ImU32 bar, picked, band;  // band: 0 ならまとまりにしない
+    const char* label;
+};
+
+// 一覧・タイムラインのまとまりの見せ方 (M2-14)。木の並びの行ごとに、背景に重ねる帯 (外側のまとまりから) と、親子の線。
+// グループ・くり抜き・合体のグループの行と中身の行に、種類の色を薄く重ねる (グループの中のグループは重なって少し濃くなる)
+struct TreeLook {
+    struct Row {
+        int depth = 0;
+        const KindStyle* kind = nullptr;  // オブジェクトの行だけ
+    };
+    struct Band {
+        std::size_t group;  // まとまりの行の番号
+        ImU32 color;
+        bool ends;  // この行で終わる
+    };
+    std::vector<Row> rows;
+    std::vector<std::vector<Band>> bands;
+    std::vector<std::vector<TreeGuide>> guides;
+
+    explicit TreeLook(std::vector<Row> list) : rows(std::move(list)), bands(rows.size()) {
+        std::vector<int> depths;
+        for (const Row& r : rows) depths.push_back(r.depth);
+        guides = tree_guides(depths);
+        std::vector<Band> inside;  // 今の行を含むまとまり
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            while (!inside.empty() && rows[inside.back().group].depth >= rows[i].depth) inside.pop_back();
+            if (rows[i].kind && rows[i].kind->band != 0) inside.push_back({i, rows[i].kind->band, false});
+            bands[i] = inside;
+            const int next = i + 1 < rows.size() ? rows[i + 1].depth : 0;
+            for (Band& b : bands[i]) b.ends = next <= rows[b.group].depth;
+        }
+    }
+    // 行 i の親子の線: 親の三角の下から、子の行へ。グループ・くり抜き・合体は種類の色。x0: 段 0 の三角の左、step: 1 段の字下げ、
+    // top〜bottom: 行の上 (前の行とのすき間も) から下まで、mid: 行の真ん中、x1: 横の線の右の端
+    void draw_guides(ImDrawList* dl, std::size_t i, float x0, float step, float top, float mid, float bottom, float x1) const {
+        for (const TreeGuide& guide : guides[i]) {
+            const Row& up = rows[guide.ancestor];
+            const bool colored = up.kind && up.kind->band != 0;
+            const ImU32 col = colored ? up.kind->picked : ui::color::border;
+            const float line = ui::px(colored ? ui::kLineBold : ui::kLine);
+            const float x = std::floor(x0 + step * static_cast<float>(up.depth) + ui::icon_width() * 0.5f);
+            dl->AddLine(ImVec2(x, top), ImVec2(x, guide.continues ? bottom : mid), col, line);
+            if (guide.joins) dl->AddLine(ImVec2(x, mid), ImVec2(x1, mid), col, line);
+        }
+    }
+};
+
+// 一覧のドラッグで運ぶもの (id を改行でつなぐ)
+constexpr char kDragObjects[] = "scene3d_objects";
+
+const char* const kLightHelp[kLightTypeCount] = {
+    "太陽のように、シーン全体を同じ向きの平行な光で照らします (位置は関係なく、向きだけ)",
+    "電球のように、1 点から全方向へ照らします。離れるほど暗くなります",
+    "懐中電灯や舞台照明のように、円錐の形に照らします",
+    "窓やソフトボックスのように、長方形か円の面から前へ柔らかく照らします",
+    "場所・向きに関係なく、影の部分も同じだけ明るくします (周りの景色の映り込みは「環境」)"};
+
+const char* const kCameraAddHelp = "今の視点の場所・向き・画角でカメラを置き、本体に出すカメラ (描画カメラ) にします";
+
+void object_menu();
+void timeline_object_menu(const Object& o);
+const char* object_label(const Object& o);
+const KindStyle& kind_style(ObjectKind kind);
+std::unordered_map<std::string_view, const char*> boolean_badges(const Scene& scene);
+std::string badge_help(const char* badge);
+std::vector<std::string> split_ids(const std::string& s);
+void add_object_menu();
+void draw_outliner();
+
+//---------------------------------------------------------------------
+//	editor_inspector.cpp: 右の設定の入口と、オブジェクトに共通の設定 (ピボット・親・出す範囲・整列)
+//---------------------------------------------------------------------
+void pivot_buttons(const std::string& id, const std::function<void(Vec3)>& set);
+void parent_row(const std::string& id);
+void draw_inspector();
+
+//---------------------------------------------------------------------
+//	editor_inspector_text.cpp: 右の設定: 3Dテキスト (ダイアログの文字の項目・文字アニメ・カーニング)
+//---------------------------------------------------------------------
+void apply_items_local();
+void draw_text_inspector();
+const char* text_anim_kind_label(TextAnimKind kind);
+void draw_text_anim_inspector();
+
+//---------------------------------------------------------------------
+//	editor_inspector_camera.cpp: 右の設定: 視点とカメラ (場所・レンズ・ピント・ぼけ)、本体のカメラ制御
+//---------------------------------------------------------------------
+const char* const kEditCameraLinked = "本体のカメラ制御と連携している間は使えません";
+
+void draw_camera_inspector();
+void draw_camera_place_section(Object& o);
+void draw_camera_lens_section(Object& o);
+void draw_camera_focus_section(Object& o);
+void draw_camera_blur_section(Object& o);
+void draw_camera_bokeh_section(Object& o);
+
+//---------------------------------------------------------------------
+//	editor_inspector_light.cpp: 右の設定: ライティングとライト (場所・配光・影)、オブジェクトの影
+//---------------------------------------------------------------------
+void draw_lighting_inspector();
+void draw_light_place_section(Object& o);
+void draw_light_section(Object& o);
+void draw_light_profile_section(Object& o);
+void draw_light_shadow_section(Object& o);
+void draw_object_shadow_section(ShadowFlags& f);
+
+//---------------------------------------------------------------------
+//	editor_inspector_scene.cpp: 右の設定: シーン全体 (効果・環境・大気・霧・コントロール・設定)
+//---------------------------------------------------------------------
+void draw_effects_inspector();
+void draw_environment_inspector();
+void draw_fog_inspector();
+void draw_settings_inspector();
+void draw_controls_inspector();
+
+//---------------------------------------------------------------------
+//	editor_inspector_shape.cpp: 右の設定: 図形・宝石・押し出し・回転体・スイープ
+//---------------------------------------------------------------------
+void draw_shape_section(Object& o);
+void draw_bevel_rows(Object& o);
+void draw_extrude_sections(Object& o);
+void draw_revolve_sections(Object& o);
+void draw_sweep_sections(Object& o);
+
+//---------------------------------------------------------------------
+//	editor_inspector_material.cpp: 右の設定: 質感 (値・テクスチャ・シェーダー)、質感の枠の行・割り当て・ドラッグ
+//---------------------------------------------------------------------
+// 運んでいる質感 (「m:<id>」か、プリセットの鍵「p:<番号>」「u:<ファイル>」)
+struct MaterialDrag {
+    std::string id;
+    std::optional<Material> make;  // プリセット: 落としたら作る新しい質感
+    std::string name;              // 運んでいる物の名前
+    const Material* made() const { return make ? &*make : nullptr; }
+};
+
+int material_users(const std::string& id);
+ImTextureID material_thumb(const Material& m, float size, bool in_row = false);
+ImTextureID preset_thumb(const std::string& key, float size);
+void select_material(const std::string& id);
+std::optional<MaterialDrag> parse_material_drag(const std::string& payload);
+MaterialDrag preset_drag(const std::string& key);
+std::string slot_name(const Object& o, int slot);
+void drop_material_later(const std::string& object_id, std::vector<int> slots, const MaterialDrag& drag);
+void assign_objects_later(std::vector<std::string> ids, const MaterialDrag& drag);
+void assign_picked_command(const MaterialDrag& drag);
+std::string drag_label(const std::string& name);
+void slot_material_row(Object& o, int slot, const char* label, const char* help, const char* same,
+                       const Material* dialog = nullptr);
+void draw_text_material_rows();
+void draw_shape_material_section(Object& o);
+void material_color_row(Material& m, const char* label, const char* help);
+void draw_material_inspector();
+void draw_preset_inspector();
+
+//---------------------------------------------------------------------
+//	editor_presets.cpp: プリセット: 質感のプリセットの鍵と操作・自作のプリセットの共通の部品
+//---------------------------------------------------------------------
+// ---- ユーザーのプリセットの共通の部品 (M2-31。質感・環境マップ) ----
+const char* const kUserPresetMark = "自作";  // 一覧の名前の右の印
+const char* const kPresetFolderHelp =
+    "自作のプリセットの場所 (1 つ 1 フォルダ)。フォルダごと渡せば、ほかの人も画像・モデルのファイルごと使えます。もらったものを入れたら、一覧を開き直すと出ます";
+
+const char* const kNoMaterial = "なし";      // 前面の枠に質感を割り当てていない (白 (非金属) で描く。M2-12)
+
+// ユーザーのプリセットの操作 (M1-8)。ファイルの操作なので、シーンの Undo には入らない
+const char* const kSavePresetHelp =
+    "選んだ質感の今の値と画像を、自作のプリセットとして保存します (キーは含みません)。元の画像を消しても、ほかのプロジェクトでも使えます";
+
+bool preset_deletable(const std::string& directory);
+const char* preset_delete_help(bool deletable);
+void show_preset_saved(const PresetSaveResult& r, const std::string& name);
+void show_preset_deleted(bool ok, const std::string& name);
+void open_preset_folder(const std::wstring& folder);
+bool cell_rename_input(ImVec2 at, ImVec2 image);
+const std::vector<SelectChoice>& preset_choices();
+const char* preset_name(int value);
+std::string preset_key(int value);
+std::string user_preset_key(const UserPreset& p);
+bool is_user_preset_key(const std::string& key);
+const UserPreset* find_user_preset(const std::string& key);
+std::optional<Material> preset_material_of(const std::string& key);
+const UserPreset* user_preset_commands(const char* help);
+const SelectChoice* builtin_preset_commands(const char* help, int current = -1);
+void save_user_preset_later(const std::string& material);
+void rename_user_preset_later(const std::string& key, std::string name);
+void delete_user_preset_later(const std::string& key);
+void open_preset_folder_later(const std::string& key = {});
+void add_preset_material_later(const std::string& key);
+
+//---------------------------------------------------------------------
+//	editor_inspector_model.cpp: 右の設定: 読み込んだモデル (ファイル・メッシュ・質感スロット)
+//---------------------------------------------------------------------
+void assign_meshes_later(const std::string& object_id, std::vector<std::string> meshes, const MaterialDrag& drag);
+void draw_model_sections(Object& o);
+
+//---------------------------------------------------------------------
+//	editor_inspector_modifiers.cpp: 右の設定: モディファイア (変形・くり抜き・合体・散布)
+//---------------------------------------------------------------------
+void draw_modifier_section(Object& o);
+bool in_boolean(const Object& o);
+void draw_boolean_operand_section(Object& o);
+void draw_boolean_group_section(Object& o);
+
+//---------------------------------------------------------------------
+//	editor_inspector_air.cpp: 右の設定: 煙・雲と浮遊物
+//---------------------------------------------------------------------
+void draw_volume_sections(Object& o);
+void draw_motes_sections(Object& o);
+
+//---------------------------------------------------------------------
+//	editor_library.cpp: 下の区画の「質感」「モデル」の一覧 (サムネイルの格子)
+//---------------------------------------------------------------------
+// モデルのプリセット (M2-33) の保存
+const char* const kSaveModelHelp =
+    "モデルのファイル (使う .bin・.mtl・画像も) と、大きさ・回転・質感・変形の今の値を、自作のプリセットとして保存します (位置とキーは含みません)。"
+    "元のファイルを消しても、ほかのプロジェクトでも使えます";
+
+void save_model_preset_later(const std::string& id);
+void add_model_item_later(const std::string& key, Vec3 at = {});
+void draw_material_panel();
+void draw_model_panel();
+
+//---------------------------------------------------------------------
+//	editor_timeline.cpp: タイムライン: 再生・時間・キーの設定・範囲のバー
+//---------------------------------------------------------------------
+void seek_host();
+void start_playback();
+void stop_playback();
+void advance_playback();
+std::vector<ImVec2> ease_graph(const EaseCurve& curve, int steps);
+void slide_picked_to_now(bool start);
+void draw_timeline();
+
+//---------------------------------------------------------------------
+//	editor_curve.cpp: イージングの曲線の窓
+//---------------------------------------------------------------------
+bool has_curve_shape(Ease e);
+bool curve_window_button(Ease e);
+void open_curve_for_key();
+void open_curve_for_anim(const std::string& id);
+void draw_curve_editor();
+
+//---------------------------------------------------------------------
+//	editor_path.cpp: パスの窓 (押し出し・回転体の断面・スイープのレール)
+//---------------------------------------------------------------------
+void open_path_editor(const std::string& id, int part = 0);
+void draw_path_editor();
+
+}  // namespace scene3d::plugin::editor

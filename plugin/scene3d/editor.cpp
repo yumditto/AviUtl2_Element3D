@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "common.hpp"
+#include "editor_internal.hpp"
 #include "environment_thumbs.hpp"
 #include "glyph_factory.hpp"
 #include "height_images.hpp"
@@ -77,12 +78,9 @@
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
 
-namespace scene3d::plugin {
+namespace scene3d::plugin::editor {
 
 namespace {
-
-using Microsoft::WRL::ComPtr;
-using text3d::Vec3;
 
 constexpr wchar_t kWindowClass[] = L"Scene3DEditorWindow";
 constexpr UINT WM_APP_EVENT = WM_APP + 1;     // wparam = EVENT_TYPE
@@ -94,272 +92,17 @@ constexpr UINT WM_APP_DEFERRED = WM_APP + 4;
 constexpr UINT WM_APP_RENDERED = WM_APP + 5;  // メディアオブジェクトが描いた (ダイアログの文字が変わったかもしれない)
 constexpr UINT_PTR kFrameTimer = 1;           // 操作中・入力中に画面を描き続けるタイマー
 constexpr UINT kFrameTimerMs = 16;
+
 constexpr auto kWheelCommitDelay = std::chrono::milliseconds(400);  // ホイールが止まってから保存するまで
+
 constexpr auto kLiveCommitInterval = std::chrono::milliseconds(150);  // 「ドラッグ中も本体に反映」の間隔
 constexpr auto kSeekInterval = std::chrono::milliseconds(60);         // 時間をドラッグ中に本体のカーソルを動かす間隔
 constexpr double kThumbBudgetMs = 12.0;  // 質感のサムネイルを 1 フレームに描く時間 (1 つは必ず描く。M1-3)
+
 constexpr int kMaxViewportSize = 4096;
 
-const char* const kEnvNames[] = {"スタジオ", "暖色スタジオ", "ネオン", "屋外", "黒バック", "大気"};
-static_assert(std::size(kEnvNames) == text3d::kEnvPresetCount, "EnvPreset と合わせる");
+}  // namespace
 
-// 文字はダイアログで編集する (エディタでは見るのと、質感・ベベルの形の切り替えだけ)。
-// エディタはシーン全体 (カメラ・ライティング・環境・効果・設定) を受け持つ
-// Object = 一覧のオブジェクト (sel_id)。ダイアログの文字 (_text) は Text
-// Material = 質感の一覧で選んだシーンの質感、Preset = 質感の一覧で選んだプリセット (M1-3)
-enum class Selection { None, Text, TextAnim, Object, Camera, Lighting, Environment, Fog, Effects, Controls, Settings, Material, Preset };
-// 質感の一覧の左の列 (M1-3)
-enum class MaterialList { Scene, Presets, Unused };
-// 質感を運ぶドラッグ＆ドロップの種類。中身は「m:<質感の id>」か「p:<プリセットの番号>」
-constexpr const char* kMaterialPayload = "SCENE3D_MATERIAL";
-// モデルの一覧から視点へのドラッグ (M2-33)。中身は preset.json かモデルのファイルの絶対パス
-constexpr const char* kModelPayload = "SCENE3D_MODEL";
-// 下の区画のタブ
-enum class BottomTab { Timeline, Materials, Models };
-
-struct Editor {
-    HWND hwnd = nullptr;
-
-    // 自前のデバイス (本体のデバイスを画面のスレッドから同時に使ってよいか分からないため。3Dtext と同じ)
-    ComPtr<ID3D11Device> device;
-    ComPtr<ID3D11DeviceContext> context;
-    ComPtr<IDXGISwapChain1> swap_chain;
-    ComPtr<ID3D11RenderTargetView> back_rtv;
-    std::wstring device_error;
-    bool imgui_ready = false;
-
-    // 視点 (3D の絵)。シーンか形か大きさが変わったときだけ描き直す
-    ComPtr<ID3D11Texture2D> view_tex;
-    ComPtr<ID3D11ShaderResourceView> view_srv;
-    ComPtr<ID3D11BlendState> view_blend;  // 視点の絵を画面に重ねる合成 (乗算済みα)
-    int view_w = 0, view_h = 0;
-    bool view_dirty = true;
-    bool view_light = false;  // 今の視点の絵は、動かしている間の軽い絵 (止まったら描き直す)
-    bool crystal_pending = false;  // クリスタルのシェーダを作っている途中 (できたら視点を描き直す。M2-35)
-    bool reflection_pending = false;  // 映り込みのシェーダも (M2-39)
-    bool fog_pending = false;  // 霧のシェーダも (M2-54)
-    bool volume_pending = false;  // 煙・雲のシェーダも (M2-55)
-    bool motes_pending = false;   // 浮遊物のシェーダも (M2-56)
-    double view_ms = 0.0;
-    SceneRenderer renderer;
-
-    std::unique_ptr<DWriteGlyphFactory> glyphs;
-    std::unique_ptr<ShapeWorker> worker;
-
-    // 開いているシーン (オブジェクトの「シーンデータ」の中身)
-    bool has_doc = false;
-    std::string loaded_data;  // 最後に読んだ・書いた「シーンデータ」(本体の Undo などで外から変わったら読み直す)
-    Scene scene;      // 編集中 (ドラッグ中の値も入る)
-    Scene committed;  // 最後に確定した値 (元に戻すの履歴に積む「操作の前」)
-    // その時のダイアログの文字の項目の値 (シーンの外の値。配置はギズモで動かした値。TextItemValues か空)。
-    // 次の操作の「前」として、元に戻すの履歴に「後」と一緒に覚える
-    HostState committed_host;
-    Scene shown;      // 描くシーン = その瞬間のシーン + ダイアログの文字
-    // 画面の右 (設定) と視点の操作は「その瞬間のシーン」(eval) を書き換え、フレームの終わりに apply_edit で
-    // scene へ戻す (アニメしている値はその時間のキーへ、していない値は元の値へ)
-    Scene eval;
-    Scene eval_before;
-    bool edited = false;
-
-    // 時間 (シーン時間、秒)。本体のカーソルに合わせる (メディアオブジェクトが描いたときに知らせる時間)
-    double time = 0.0;
-    ObjectTime host_time;
-    bool has_host_time = false;
-    std::uint64_t host_time_version = 0;
-    bool scrubbing = false;    // タイムラインで時間をドラッグ中 (本体からの時間で上書きしない)
-    bool seek_pending = false;  // 本体のカーソルを動かす
-    // エディタだけの再生 (本体は動かさない。止めたときに本体のカーソルを合わせる)
-    bool playing = false;
-    std::chrono::steady_clock::time_point play_wall{};
-    double play_from = 0.0;
-    std::chrono::steady_clock::time_point last_seek{};
-
-    // タイムラインで選んでいるキー
-    std::string key_target;
-    int key_index = -1;
-    bool key_dragging = false;
-    // 範囲のバーの真ん中のドラッグ (12/22。ずらす): 動かすオブジェクト・つかんだ所 (始めからの秒)・動かしたか
-    std::vector<std::string> slide_ids;
-    double slide_grab = 0.0;
-    bool slide_moved = false;
-    bool curve_open = false;  // 「イージングの曲線」の窓
-    int curve_drag = -1;      // 曲線の窓でドラッグ中の点 (curve_point_pos の番号)
-    std::string curve_anim;   // 曲線の窓で編集している文字アニメの id (空ならタイムラインで選んだキー)
-    // 曲線の窓の表示範囲 (Ctrl+ホイールで拡大したとき。拡大していなければ曲線に合わせて自動)
-    bool curve_zoomed = false;
-    float curve_x0 = 0.0f, curve_x1 = 1.0f, curve_y0 = -0.25f, curve_y1 = 1.25f;
-    ImVec2 curve_drag_from{0.0f, 0.0f};  // ドラッグを始めたときの点の位置 (Shift で縦か横に固定するため)
-    bool curve_hovered = false;          // 曲線の窓の上 (Alt を本体のメニューに渡さないため)
-    // 「パス」の窓 (S6-2。押し出しのパスを描く)
-    bool path_open = false;
-    std::string path_obj;      // 編集しているオブジェクトの id
-    int path_part = 0;         // スイープ (S6-4) のどちらのパスか: 0 = レール、1 = 断面 (ほかの種類は 0)
-    int path_contour = -1;     // 選んだ点 (輪郭の番号・点の番号)
-    int path_point = -1;
-    int path_drag = -1;        // ドラッグ中: 0 = 点、1 = 入るハンドル、2 = 出るハンドル、3 = ペンで足した点のハンドルを引き出す
-    bool path_pen = false;     // ペン: クリックで点を足す
-    bool path_new_contour = false;  // 次にペンで足す点から新しい輪郭を始める
-    bool path_fit = true;      // 次のフレームで表示を形に合わせる
-    float path_cx = 0.0f, path_cy = 0.0f;  // 表示の中心 (オブジェクトの px)
-    float path_zoom = 1.0f;                // 1px の画面の大きさ
-    text3d::Vec2 path_drag_from{};         // ドラッグを始めたときの、つかんだ物 (点・ハンドルの先) の位置
-    text3d::Vec2 path_grab{};              // ドラッグを始めたときのマウスの位置 (オブジェクトの px)
-    bool path_hovered = false;             // パスの窓の上 (Alt を本体のメニューに渡さないため)
-
-    // ダイアログの文字 (メディアオブジェクトが最後に描いた値)
-    TextLook look;
-    bool has_look = false;
-    std::uint64_t look_version = 0;
-    // ダイアログの文字の配置 (位置・回転・拡大率) の項目で、トラックバーに移動が付いているもの
-    // (bit 0〜6 = kTextPlaceItems の並び)。付いている値はエディタから書き換えない
-    unsigned text_moving = 0;
-    // ダイアログの文字の位置が前提にしているピボット (シーンデータの _text のピボット)。
-    // シーンデータのピボットと違う間は、見た目の場所を保つよう位置をずらして描き、確定のときにダイアログの位置も書く
-    Vec3 text_pivot_host{0.0f, 0.0f, 0.0f};
-    // ダイアログの文字の項目の値 (本体が最後に描いたときの写し。エディタで変えている間はその値)。text_item_infos の並び
-    TextItemValues items;
-    std::vector<char> item_moving;  // トラックバーに移動が付いている項目 (エディタでは見るだけ)
-    int item_editing = -1;          // エディタで変えている項目 (変え終わって書くまで本体からの値で上書きしない)
-    int item_pending = -1;          // 変え終わった項目 (選ぶ窓が閉じたらダイアログへ書く)
-    std::vector<std::size_t> pending_items;  // 次の確定で、シーンデータと同じ操作でダイアログへ書く項目
-    std::wstring text_before_reset;                  // 次の書き込みで初めの値に置き換わる文字
-    std::map<std::wstring, std::string> raw_texts;   // 置き換えた複数行の文字と、本体での書き方 (元に戻すときに書く)
-    bool pending_items_reset = false;  // pending_items は 3Dテキストの追加で初めの値にするもの (本体がまだ描いていなくても書く)
-    History history;
-    bool request_shapes = true;  // 形を頼み直す
-    bool pending_commit = false;
-    bool view_drag_changed = false;
-    bool wheel_pending = false;
-    std::chrono::steady_clock::time_point wheel_deadline{};
-    bool live_update = false;  // ドラッグ中も本体に反映
-    bool wheel_lens = false;   // ホイール: false = カメラ位置 (近づく・離れる) / true = レンズ (画角)。Ctrl で逆
-    bool lens_keep_size = true;  // 画角を変えても注視点の面の大きさを保つ (レンズ。視点を前後に動かす)
-    bool view_menu_object = false;  // 視点の右クリックのメニュー: オブジェクトの上で開いた (M2-2。一覧の行と同じメニュー)
-    bool view_host_camera = false;  // 本体のカメラで見る (本体のカメラ制御と連携しているとき)
-    // 視点のカメラ (M2-1)。エディットカメラ = 作業用の視点 (このセッションの間だけ。シーンに保存せず、元に戻すの外)。
-    // view_render なら描画カメラ (一覧のカメラで本体に出すもの) で見る (マウスで動かすと描画カメラの値が変わる)。
-    // 開いたときは描画カメラ (12/22 ゆむさん)。本体のカメラ制御と連携している間は、オフでも描画カメラで見る
-    Camera edit_cam;
-    bool view_render = true;
-    std::chrono::steady_clock::time_point last_live{};
-    bool interacting = false;
-
-    // 本体のオブジェクト
-    OBJECT_HANDLE object = nullptr;      // 開いているシーンを描いているオブジェクト (内部データを書き換える先)
-    OBJECT_HANDLE focus = nullptr;       // 選択中のオブジェクト
-    bool focus_is_ours = false;
-    std::string focus_data;              // 選択中のオブジェクトの「シーンデータ」
-    int edit_state = EDIT_HANDLE::EDIT_STATE_EDIT;
-    std::wstring status;
-
-    // 表示用の名前 (タイムライン・コントロールの一覧)。変わったときだけ作る (invalidate_labels で作り直す)
-    std::unordered_map<std::string, std::string> label_cache;
-    std::vector<std::string> targets_cache;
-    bool targets_cached = false;
-
-    // 選択
-    Selection sel = Selection::None;
-    std::string sel_id;  // sel == Object のときのオブジェクトの id
-    // 選んでいるオブジェクト (Ctrl / Shift + クリックで複数。ダイアログの文字は _text)。最後に選んだもの = sel
-    std::vector<std::string> picked;
-    std::unordered_set<std::string> collapsed;  // 一覧で閉じている親 (このセッションの間だけ覚える)
-    std::unordered_set<std::string> timeline_closed;  // タイムラインで閉じている持ち主の行 (M2-4。このセッションの間だけ)
-    bool outliner_focused = false;  // 一覧にキーボードが向いている (Delete で消す)
-    bool view_focused = false;      // 視点にキーボードが向いている
-    bool timeline_focused = false;  // タイムラインにキーボードが向いている (Alt+[ / ] を受ける)
-    BasicShapeKind tool_shape = BasicShapeKind::Box;  // 一覧の上の図形のアイコンで追加する図形 (右クリックで選ぶ)
-    LightType tool_light = LightType::Point;          // 一覧の上のライトのアイコンで追加するライト (右クリックで選ぶ)
-    VolumePreset tool_volume = VolumePreset::Smoke;   // 一覧の上の煙・雲のアイコンで追加するもの (右クリックで選ぶ。M2-55)
-    MotesPreset tool_motes = MotesPreset::Dust;       // 浮遊物のアイコンも (M2-56)
-    ProfileKind tool_profile = ProfileKind::Star;     // 一覧の上の押し出しのアイコンで追加する形 (右クリックで選ぶ)
-    // 視点のギズモ (S4-3)
-    GizmoMode gizmo_mode = GizmoMode::Move;
-    GizmoHandle gizmo_hover = GizmoHandle::None;
-    bool gizmo_dragging = false;
-    bool gizmo_pressed = false;  // 今の左ボタンはギズモの上で押した (離したときにクリックで選ばない)
-    GizmoDrag gizmo_drag;
-    std::string gizmo_id;  // 動かしているオブジェクト (ダイアログの文字なら _text)
-    // 複数選んでいるとき、一緒に動かすほかのオブジェクト (初めの値)
-    struct GizmoMember {
-        std::string id;
-        Transform start;
-        text3d::Mat3 parent;
-    };
-    std::vector<GizmoMember> gizmo_group;
-    // ギズモの持ち主を直接動かす。一緒に選んだ親の子なら false (親と一緒に動くので、直接動かすと 2 回動く)
-    bool gizmo_lead_moves = true;
-    std::string gizmo_typed;     // ドラッグ中に打った数値
-    SnapResult gizmo_hit;        // 吸い付いた所 (視点に印を出す)
-    // 文字ごとのカーニング (M2-10): 選んでいる文字 (視点で、選んでいる文字のオブジェクトの文字の上を Shift+クリック)。
-    // 持ち主の選択が外れる・文字列が変わると空にする
-    std::string letters_of;    // 文字のオブジェクトの id
-    std::string letters_text;  // 選んだときの文字列 (kerning_text)
-    std::vector<int> letters;  // 制御文字を除いた文字列の位置 (小さい順)
-    bool letter_dragging = false;
-    Kerning letter_start;          // ドラッグを始めたときのカーニング
-    text3d::Mat3 letter_linear{};  // 文字のオブジェクトの座標 → ワールドの向き (動かした量を文字の座標に直す)
-    Vec3 letter_center{};          // 選んだ文字の中心 (ワールド。ギズモの原点)
-    // スナップ・吸着 (エディタだけの設定。このセッションの間だけ覚える)
-    bool snap_grid = false;     // スナップ (Ctrl で一時的に逆)
-    bool uv_checker = false;    // 視点を UV の市松模様で描く (M1-4。視点の右クリックでオン・オフ。エディタを開いている間だけ覚える)
-    bool show_grid = true;      // 視点の床のグリッド (12/22。視点の右クリックでオン・オフ。エディタを開いている間だけ覚える)
-    bool snap_objects = false;  // 吸着
-    GizmoSnap snap_steps;       // 刻み
-    // 整列
-    bool align_to_active = false;  // 基準: 最後に選んだもの (false: 選んだもの全体)
-    Spacing spacing = Spacing::Centers;
-    // 次の確定で、シーンデータと同じ操作で書くダイアログの文字の配置 (kPlace* の mask)
-    unsigned pending_place = 0;
-
-    // 右の設定の幅・下のタイムラインの高さ (px。境目のドラッグで変える。0 なら初めの値。このセッションの間だけ覚える)
-    float inspector_w = 0.0f;
-    float timeline_h = 0.0f;
-
-    // 質感の窓 (M1-3)。下の区画のタブ・一覧の列・サムネイルの大きさはエディタの設定 (シーンに入れない。このセッションの間だけ)
-    BottomTab bottom_tab = BottomTab::Timeline;
-    MaterialList material_list = MaterialList::Scene;
-    float thumb_size = 0.0f;        // サムネイルの大きさ (100% 表示の px。0 なら初めの値)
-    std::string sel_material;       // sel == Material のときの質感の id
-    std::string sel_preset;         // sel == Preset のときのプリセットの鍵 (preset_key・user_preset_key)
-    UserPresets user_presets;       // ユーザーのプリセット (M1-8)
-    PreviewShape preview_shape = PreviewShape::Auto;  // 右の設定のプレビューの形
-    std::string renaming_material;  // 格子で名前を変えている質感の id (プリセットならプリセットの鍵)
-    std::string rename_text;
-    // モデルの一覧 (M2-33)
-    StoredPresets model_presets{PresetKind::Model, [](std::string_view name) { return model_format_of(name) != ModelFormat::Unknown; }, 2};
-    ModelThumbnails model_thumbs;
-    std::string sel_model;  // 選んでいるマス (preset.json かモデルのファイルの絶対パス)
-    bool materials_focused = false;  // 質感の一覧にキーボードが向いている (Delete・Ctrl+C など)
-    // モデルのメッシュの一覧 (M1-7) で選んでいるメッシュ (名前) と、その持ち主のオブジェクト
-    std::set<std::string> mesh_sel;
-    std::string mesh_owner;
-    std::string mesh_anchor;  // Shift の範囲の始まり
-    // 選んだメッシュの外接直方体 (視点の枠。選択・ファイル・大きさの合わせ方が変わったときだけ作る)
-    std::vector<text3d::Bounds> mesh_boxes;
-    std::weak_ptr<const ModelFile> mesh_boxes_file;  // 消したモデルを持ち続けないように weak
-    std::set<std::string> mesh_boxes_sel;
-    bool mesh_boxes_fit = true;
-    std::string drop_hint;           // 質感をドラッグ中、落とす先の説明 (視点・枠の行が書き、運んでいる吹き出しに出す)
-    MaterialThumbnails thumbs;
-    // 質感の画像 (M1-5): スロットの小さな絵とエラー (視点の描画と同じ作り置き)
-    std::shared_ptr<text3d::win::TextureCache> textures;
-    // 環境の格子 (M1-5b)。最近使った画像はエディタの設定 (ユーザーごとのファイル。シーンに入れない)
-    EnvironmentThumbnails env_thumbs;
-    std::vector<std::string> recent_env;
-    StoredPresets env_presets{PresetKind::Environment, is_image_file_name, 1};  // 環境マップのプリセット (M2-32)
-    int env_grid_frame = -1;  // 環境の格子を最後に出したフレーム (出し直したときにフォルダを読み直す)
-    bool recent_env_loaded = false;
-    std::vector<ComPtr<ID3D11ShaderResourceView>> texture_used;  // このフレームの画面に出す絵 (画面を描き終わるまで放さない)
-    std::uint64_t texture_revision = 0;
-    int backdrop_width = 0;  // 視点の背景に描いた環境の画像の横 (px)。描いていなければ 0
-    std::wstring texture_errors;  // 視点で最後に知らせた、読めない画像
-    int texture_open = -1;  // 設定を開いているスロット (TextureKind。-1 = なし)
-
-    int extra_frames = 2;  // 入力の後に描く回数 (ImGui はホバーなどの反映に 1〜2 フレーム要る)
-    bool in_frame = false;  // ImGui のフレームの途中
-    bool live_push = false;
-    std::vector<std::function<void()>> deferred;  // フレームの外で行う処理
-};
 Editor g;
 
 // オブジェクトの最新の形 (まだ無ければ null)。描画・枠・当たり判定と、散布で置く面 (M2-50) に使う
@@ -375,10 +118,8 @@ void request_frame() {
     if (g.hwnd) InvalidateRect(g.hwnd, nullptr, FALSE);
 }
 
-
 // フレームを描き終えてから行う (WM_APP_DEFERRED)
 void later(std::function<void()> fn) { g.deferred.push_back(std::move(fn)); }
-
 
 //---------------------------------------------------------------------
 //	時間
@@ -454,6 +195,8 @@ void refresh_focus() {
     if (edit->get_edit_state) g.edit_state = edit->get_edit_state();
 }
 
+namespace {
+
 // このオブジェクトを描き直させる (内部データの版を変える。本体の Undo に 1 つ積まれる)
 bool bump_host_revision() {
     EDIT_HANDLE* edit = state().edit;
@@ -475,6 +218,8 @@ bool bump_host_revision() {
     });
     return called && p.ok;
 }
+
+}  // namespace
 
 // 本体が持つフォント (本体のフォントフォルダの分を含む) を、裏のスレッドで使えるように覚える
 void remember_scene_fonts() {
@@ -518,6 +263,8 @@ void invalidate_labels() {
     g.targets_cached = false;
 }
 
+namespace {
+
 void close_document() {
     if (g.has_doc && g.object) SceneStore::instance().release(g.object);
     g.has_doc = false;
@@ -555,9 +302,16 @@ void select_first() {
 }
 
 void read_text_tracks();
+
+}  // namespace
+
 bool same_vec3(Vec3 a, Vec3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
 
+namespace {
+
 HostState host_state_now();
+
+}  // namespace
 
 // ダイアログの文字を読み直す。変わっていれば描き直す
 void refresh_look() {
@@ -603,6 +357,8 @@ Camera view_cam_in(const Scene& scene) {
     return active_camera(scene).value_or(Camera{});
 }
 
+namespace {
+
 // ダイアログの文字アニメ・自動のシャインを、エディタの時間に合わせ直した見た目。
 // 本体が知らせた見た目は本体のカーソルの時間で進み具合が決まっているので、エディタ内の再生では
 // エディタの時間 → オブジェクトの時間に直して決め直す (時間の指定が直接指定なら直せないのでそのまま)
@@ -618,6 +374,8 @@ TextLook look_at_editor_time() {
     resolve_shine_time(look, *ot);
     return look;
 }
+
+}  // namespace
 
 // 描くシーン: シーン (文字以外) + ダイアログの文字。まだ本体が描いていなければ文字なし
 void update_shown() {
@@ -663,6 +421,8 @@ void set_camera_target(bool on) {
     });
     if (!called || !p.ok) g.status = L"カメラ制御の対象を変えられません (再生・出力中?)";
 }
+
+namespace {
 
 // ダイアログの文字の項目 index (text_item_infos の番号) に、エディタで変えた値を書く
 // (本体の Undo に 1 つ積まれ、オブジェクトが描き直される)。書けなければ本体の値へ戻す
@@ -735,7 +495,6 @@ void report_item_write(const ItemWrite& r) {
 //---------------------------------------------------------------------
 //	ダイアログの文字の配置 (位置・回転・拡大率) をエディタから書き戻す
 //---------------------------------------------------------------------
-constexpr unsigned kPlacePosition = 0x07u, kPlaceRotation = 0x38u, kPlaceScale = 0x40u;
 constexpr double kPlaceMin[7] = {-100000.0, -100000.0, -100000.0, -3600.0, -3600.0, -3600.0, 0.0};
 constexpr double kPlaceMax[7] = {100000.0, 100000.0, 100000.0, 3600.0, 3600.0, 3600.0, 10000.0};
 
@@ -936,6 +695,8 @@ Scene scene_of_data(const std::string& data) {
     return s;
 }
 
+}  // namespace
+
 // エディットカメラを描画カメラの場所・向き・画角にする (被写界深度は使わない。名前・id は持たない)
 void reset_edit_camera() {
     const Scene at = evaluate(g.scene, g.time, host_controls());
@@ -946,6 +707,8 @@ void reset_edit_camera() {
     g.edit_cam = c;
     g.view_dirty = true;
 }
+
+namespace {
 
 // オブジェクトのシーンを開く (data = そのオブジェクトの「シーンデータ」)
 void open_document(OBJECT_HANDLE object, const std::string& data) {
@@ -1025,6 +788,8 @@ bool write_scene_data(const std::string& data, bool text_enabled, unsigned place
     return called && p.ok;
 }
 
+}  // namespace
+
 // 本体へ今の中身を渡す (live: ドラッグ中の途中経過。「シーンデータ」は書き換えない)
 void push_to_host(bool live) {
     if (!g.object) return;
@@ -1092,6 +857,8 @@ void push_to_host(bool live) {
     }
 }
 
+namespace {
+
 // 元に戻す・やり直すでダイアログの文字の親が変わった (グループ化・解除・親を変えたのを戻した): ダイアログの
 // 「文字の配置」はエディタの履歴に入っていないので、見た目の場所を保つ値 (= 操作の前の値) を同じ操作で書く
 void keep_text_place(const Scene& before) {
@@ -1156,6 +923,8 @@ struct ItemsStep {
     TextItemValues before, after;
 };
 
+}  // namespace
+
 // 1 つの操作を確定する: 元に戻すの履歴に積み、保存し、本体に描き直させる。
 // ダイアログの文字の項目 (エディタで変えた値・ギズモ・整列・親子で動かした配置) も一緒に覚える (エディタの元に戻すで戻るように)
 void commit() {
@@ -1173,8 +942,6 @@ void commit() {
     push_to_host(false);
 }
 
-void apply_items_local();
-
 // エディタで変えられる項目 (文字アニメ・見えない項目・色のリストは除く)。元に戻すで書くのはこれだけ
 bool undoable_item(std::size_t i) {
     const TextItemInfo& in = text_item_infos()[i];
@@ -1189,6 +956,8 @@ bool undoable_item(std::size_t i) {
         default: return false;
     }
 }
+
+namespace {
 
 // 元に戻す・やり直すで、その操作で変わったダイアログの文字の項目を戻した先の値にし、シーンデータと同じ操作で書く。
 // 操作に項目の値が無い (本体がまだ描いていなかった・項目を変えていない) なら false
@@ -1237,6 +1006,8 @@ void step_history(bool undo_step) {
     push_to_host(false);
 }
 
+}  // namespace
+
 void undo() { step_history(true); }
 void redo() { step_history(false); }
 
@@ -1269,6 +1040,8 @@ void follow_focus(bool forced, OBJECT_HANDLE forced_object) {
     }
     request_frame();
 }
+
+namespace {
 
 //---------------------------------------------------------------------
 //	D3D11 と ImGui の用意
@@ -1391,6 +1164,8 @@ bool ensure_view_texture(int w, int h) {
     return true;
 }
 
+}  // namespace
+
 // moving: 値・視点・時間を動かしている途中か、再生中
 void render_view(bool moving) {
     if (!g.view_tex || !g.has_doc || (!g.view_dirty && (moving || !g.view_light))) return;
@@ -1457,6 +1232,8 @@ void track(bool changed) {
     track(e);
 }
 
+namespace {
+
 //---------------------------------------------------------------------
 //	画面: 右の設定の 1 行 (名前の左のキーの印・キーを打つ値)
 //---------------------------------------------------------------------
@@ -1469,6 +1246,8 @@ int bound_control(const std::string& target) {
     }
     return 0;
 }
+
+}  // namespace
 
 // キーを打てる値の行を始める。キーの印 (◇ / ◆) を押すと今の時間にキーを打つ (キーがあれば消す)。
 // コントロールで動かしている値は、値の部品を薄くする (end_key_row で戻す)
@@ -1529,7 +1308,7 @@ void srgb_key(const char* label, const char* help, Vec3* v, const std::string& t
 // X・Y・Z (キーを打てる)
 // link: 値の左にリンクのアイコン (オンなら 3 つが同じ比率で動く)
 bool vec3_key(const char* label, const char* help, Vec3* v, const ui::Num& n, Vec3 reset, const std::string& target,
-              bool* link = nullptr) {
+              bool* link) {
     key_row(label, help, target);
     ImGui::PushID(label);
     float a[3] = {v->x, v->y, v->z};
@@ -1559,18 +1338,7 @@ bool check(const char* label, const char* help, bool* v) {
     track(e);
     return e.changed;
 }
-// 一覧から選ぶ
-template <typename Enum>
-bool combo_enum(const char* label, const char* help, Enum* value, const char* const* names, int count) {
-    ui::prop_row(label, help);
-    ImGui::PushID(label);
-    int cur = static_cast<int>(*value);
-    const ui::Edit e = ui::combo("##v", &cur, names, count);
-    if (e.changed) *value = static_cast<Enum>(cur);
-    ImGui::PopID();
-    track(e);
-    return e.changed;
-}
+
 // 文字の入力
 bool text_row(const char* label, const char* help, std::string* s) {
     ui::prop_row(label, help);
@@ -1580,6 +1348,8 @@ bool text_row(const char* label, const char* help, std::string* s) {
     track(e);
     return e.changed;
 }
+
+namespace {
 
 //---------------------------------------------------------------------
 //	画面: 左 (一覧)
@@ -1594,6 +1364,8 @@ void make_active(const std::string& id) {
         g.sel_id = id;
     }
 }
+
+}  // namespace
 
 void select_object(const std::string& id) {
     make_active(id);
@@ -1617,6 +1389,8 @@ bool is_picked(const std::string& id) {
     return std::find(g.picked.begin(), g.picked.end(), id) != g.picked.end();
 }
 
+namespace {
+
 // Ctrl + クリック: 選ぶ・外す
 void toggle_pick(const std::string& id) {
     std::vector<std::string> ids = picked_ids();
@@ -1630,10 +1404,14 @@ void toggle_pick(const std::string& id) {
     make_active(ids.back());
 }
 
+}  // namespace
+
 // 一覧の行 (親の下に子。閉じた親の子は出さない)
 std::vector<TreeRow> outliner_rows() {
     return tree_rows(g.eval, [](const std::string& id) { return g.collapsed.count(id) > 0; });
 }
+
+namespace {
 
 // Shift + クリック (一覧): 最後に選んだものから id までの行 (一覧に見えている並び) をまとめて選ぶ
 void range_pick(const std::string& id) {
@@ -1662,6 +1440,8 @@ void range_pick(const std::string& id) {
     g.picked.push_back(id);
     make_active(id);
 }
+
+}  // namespace
 
 // Ctrl+A: オブジェクトを全部選ぶ (最後に選んでいたものはそのまま)
 void select_all() {
@@ -1750,8 +1530,6 @@ void add_shape_later(BasicShapeKind kind) {
         structure_changed();
     });
 }
-
-void open_path_editor(const std::string& id, int part = 0);
 
 void add_extrude_later(ProfileKind kind) {
     later([kind] {
@@ -1955,7 +1733,7 @@ bool hierarchy_op(const std::function<bool(Scene&)>& op) {
 }
 
 // 選んでいるもののうちロックしていないもの (親のロックも見る)。ロック中のものがあれば locked = true
-std::vector<std::string> picked_unlocked(bool* locked = nullptr) {
+std::vector<std::string> picked_unlocked(bool* locked) {
     std::vector<std::string> ids;
     for (const std::string& id : picked_ids()) {
         const Object* o = find_object(g.eval, id);
@@ -1968,8 +1746,6 @@ std::vector<std::string> picked_unlocked(bool* locked = nullptr) {
     }
     return ids;
 }
-
-void slide_picked_to_now(bool start);
 
 // 出す範囲 (M2-5): 選んだオブジェクトの始め (start) / 終わりを今の時間に (AE の Alt+[ / Alt+])
 void trim_picked(bool start) {
@@ -2081,12 +1857,9 @@ void move_objects_later(std::vector<std::string> ids, std::string target, DropPl
     });
 }
 
-// 吸着・整列で使う形の外接直方体とワールド行列 (グループは中身全体。形の無いものはピボットの点)
-Body body_of(const Scene& scene, const Object& o, bool scattered = true);
-
 // Ctrl+G: 選んでいるものを新しいグループにまとめる。原点は中身の外接直方体の中心。
 // boolean があれば、くり抜き・合体のグループにまとめる (一覧の順で 1 つめが元、ほかはその組み合わせ方。S6-6)
-void group_later(std::optional<BooleanOp> boolean = std::nullopt) {
+void group_later(std::optional<BooleanOp> boolean) {
     bool locked = false;
     const std::vector<std::string> ids = picked_unlocked(&locked);
     if (locked) g.status = L"ロック中のものはグループにまとめられません";
@@ -2145,7 +1918,7 @@ void ungroup_later() {
 }
 
 // 空のグループを足す (選んでいるものがあれば、その中身にはせず一番上に)。boolean: くり抜き・合体のグループ (S6-6)
-void add_group_later(bool boolean = false) {
+void add_group_later(bool boolean) {
     later([boolean] {
         select_object(boolean ? add_boolean_group(g.scene) : add_group(g.scene));
         structure_changed();
@@ -2191,19 +1964,13 @@ void delete_later() {
     });
 }
 
-// 行の右クリックのメニュー (選んでいるものに対して。ダイアログの文字は複製・コピーできない)
-void add_object_menu();
-
-// モデルのプリセット (M2-33) の保存
-const char* const kSaveModelHelp =
-    "モデルのファイル (使う .bin・.mtl・画像も) と、大きさ・回転・質感・変形の今の値を、自作のプリセットとして保存します (位置とキーは含みません)。"
-    "元のファイルを消しても、ほかのプロジェクトでも使えます";
-void save_model_preset_later(const std::string& id);
 // 選んでいるモデル (最後にクリックしたものがモデルでなければ null)
 const Object* picked_model() {
     const Object* o = g.sel == Selection::Object ? find_object(g.eval, g.sel_id) : nullptr;
     return o && o->type == ObjectType::Model ? o : nullptr;
 }
+
+namespace {
 
 // 選んだ形をくり抜き・合体のグループにまとめるときの説明 (BooleanOp の順)
 const char* const kBooleanOpGroupHelp[kBooleanOpCount] = {
@@ -2212,6 +1979,9 @@ const char* const kBooleanOpGroupHelp[kBooleanOpCount] = {
     "選んだ形の重なった所だけを残します",
 };
 
+}  // namespace
+
+// 行の右クリックのメニュー (選んでいるものに対して。ダイアログの文字は複製・コピーできない)
 void object_menu() {
     const bool shapes = !picked_shapes().empty();
     const char* text_help = "3Dテキスト (ダイアログの文字) は 1 つだけなので複製・コピーできません";
@@ -2306,11 +2076,6 @@ const char* object_label(const Object& o) {
     return is_group(o) ? "グループ" : "(名前なし)";
 }
 
-// 種類ごとの色 (バー・選んだときのバー・まとまりの帯) と名前 (M2-14)
-struct KindStyle {
-    ImU32 bar, picked, band;  // band: 0 ならまとまりにしない
-    const char* label;
-};
 const KindStyle& kind_style(ObjectKind kind) {
     static const KindStyle kSolid{ui::color::kind_solid, ui::color::kind_solid_picked, 0, "立体物"};
     static const KindStyle kCamera{ui::color::kind_camera, ui::color::kind_camera_picked, 0, "カメラ"};
@@ -2327,8 +2092,13 @@ const KindStyle& kind_style(ObjectKind kind) {
     }
 }
 
+namespace {
+
 // くり抜き・合体の中の形の、組み合わせ方 (元・引く・足す・重なり。モディファイアがオフなら「オフ」)。scene の id を指す
 constexpr const char* kBadgeOff = "オフ";
+
+}  // namespace
+
 std::unordered_map<std::string_view, const char*> boolean_badges(const Scene& scene) {
     std::unordered_map<std::string_view, const char*> out;
     for (const Object& o : scene.objects) {
@@ -2353,53 +2123,6 @@ std::string badge_help(const char* badge) {
     return std::string("「") + badge + "」は、くり抜き・合体での組み合わせ方";
 }
 
-// 一覧・タイムラインのまとまりの見せ方 (M2-14)。木の並びの行ごとに、背景に重ねる帯 (外側のまとまりから) と、親子の線。
-// グループ・くり抜き・合体のグループの行と中身の行に、種類の色を薄く重ねる (グループの中のグループは重なって少し濃くなる)
-struct TreeLook {
-    struct Row {
-        int depth = 0;
-        const KindStyle* kind = nullptr;  // オブジェクトの行だけ
-    };
-    struct Band {
-        std::size_t group;  // まとまりの行の番号
-        ImU32 color;
-        bool ends;  // この行で終わる
-    };
-    std::vector<Row> rows;
-    std::vector<std::vector<Band>> bands;
-    std::vector<std::vector<TreeGuide>> guides;
-
-    explicit TreeLook(std::vector<Row> list) : rows(std::move(list)), bands(rows.size()) {
-        std::vector<int> depths;
-        for (const Row& r : rows) depths.push_back(r.depth);
-        guides = tree_guides(depths);
-        std::vector<Band> inside;  // 今の行を含むまとまり
-        for (std::size_t i = 0; i < rows.size(); ++i) {
-            while (!inside.empty() && rows[inside.back().group].depth >= rows[i].depth) inside.pop_back();
-            if (rows[i].kind && rows[i].kind->band != 0) inside.push_back({i, rows[i].kind->band, false});
-            bands[i] = inside;
-            const int next = i + 1 < rows.size() ? rows[i + 1].depth : 0;
-            for (Band& b : bands[i]) b.ends = next <= rows[b.group].depth;
-        }
-    }
-    // 行 i の親子の線: 親の三角の下から、子の行へ。グループ・くり抜き・合体は種類の色。x0: 段 0 の三角の左、step: 1 段の字下げ、
-    // top〜bottom: 行の上 (前の行とのすき間も) から下まで、mid: 行の真ん中、x1: 横の線の右の端
-    void draw_guides(ImDrawList* dl, std::size_t i, float x0, float step, float top, float mid, float bottom, float x1) const {
-        for (const TreeGuide& guide : guides[i]) {
-            const Row& up = rows[guide.ancestor];
-            const bool colored = up.kind && up.kind->band != 0;
-            const ImU32 col = colored ? up.kind->picked : ui::color::border;
-            const float line = ui::px(colored ? ui::kLineBold : ui::kLine);
-            const float x = std::floor(x0 + step * static_cast<float>(up.depth) + ui::icon_width() * 0.5f);
-            dl->AddLine(ImVec2(x, top), ImVec2(x, guide.continues ? bottom : mid), col, line);
-            if (guide.joins) dl->AddLine(ImVec2(x, mid), ImVec2(x1, mid), col, line);
-        }
-    }
-};
-
-// 一覧のドラッグで運ぶもの (id を改行でつなぐ)
-constexpr char kDragObjects[] = "scene3d_objects";
-
 std::vector<std::string> split_ids(const std::string& s) {
     std::vector<std::string> out;
     std::size_t from = 0;
@@ -2412,6 +2135,8 @@ std::vector<std::string> split_ids(const std::string& s) {
     }
     return out;
 }
+
+namespace {
 
 // 一覧の 1 行: 開く・閉じる・名前・表示・ロック。行をドラッグして別の行に落とすと、その子にする。
 // badge: くり抜き・合体の中の形の組み合わせ方 (名前の右の端に出す。無ければ null)
@@ -2484,6 +2209,8 @@ void reset_text_items() {
     if (known) apply_items_local();
 }
 
+}  // namespace
+
 void add_text_later() {
     later([] {
         if (!add_dialog_text(g.scene)) return;
@@ -2493,16 +2220,13 @@ void add_text_later() {
     });
 }
 
+namespace {
+
 const char* const kShapeHelp[kBasicShapeKindCount] = {"幅・高さ・奥行きのある箱", "球 (大きさを変えると楕円体)",
                                                        "Y 軸に立つ円柱",          "先が上 (-Y) の円錐",
                                                        "両面の板",                "穴のあいた輪 (トーラス)",
                                                        "カットした宝石 (ブリリアント・ハートなど 10 種)", "六角柱の先がとがった結晶。本数を増やすと群晶 (クラスター)"};
-const char* const kLightHelp[kLightTypeCount] = {
-    "太陽のように、シーン全体を同じ向きの平行な光で照らします (位置は関係なく、向きだけ)",
-    "電球のように、1 点から全方向へ照らします。離れるほど暗くなります",
-    "懐中電灯や舞台照明のように、円錐の形に照らします",
-    "窓やソフトボックスのように、長方形か円の面から前へ柔らかく照らします",
-    "場所・向きに関係なく、影の部分も同じだけ明るくします (周りの景色の映り込みは「環境」)"};
+
 const char* const kExtrudeHelp[kProfileKindCount] = {"長方形の板。角の丸めで角丸の板", "楕円・円の板",
                                                       "正多角形の板 (頂点の数を選べる)", "星の板 (角の数・内側の半径を選べる)",
                                                       "ハートの板", "自分で描いた形の板 (パスの窓で点とハンドルを描く)"};
@@ -2512,7 +2236,7 @@ const char* const kHelixAddHelp = "円のレールを何周も回りながら奥
 const char* const kModelAddHelp = "glTF (.gltf / .glb)・OBJ・SVG を読み込みます。SVG は押し出して立体にします";
 const char* const kBooleanAddHelp =
     "空のくり抜き・合体のグループ。一覧で中へドラッグした形を、一番上の形から順に引く・足す・重ねて 1 つの形にします";
-const char* const kCameraAddHelp = "今の視点の場所・向き・画角でカメラを置き、本体に出すカメラ (描画カメラ) にします";
+
 const char* const kVolumeHelp[kVolumePresetCount] = {
     "立ちのぼる煙。物として置き、大きさ・濃さ・流れを変えられます",
     "もこもこした雲。物として置き、大きさ・濃さ・流れを変えられます",
@@ -2524,6 +2248,8 @@ const char* const kMotesHelp[kMotesPresetCount] = {
 };
 const char* const kTextAddHelp = "本体のダイアログの文字を 3D で置きます (1 つだけ)";
 const char* const kTextAddedHelp = "3Dテキストはもう追加しています (ダイアログの文字は 1 つだけ)";
+
+}  // namespace
 
 // 「オブジェクトを追加」のメニュー (一覧の右クリック)
 void add_object_menu() {
@@ -2574,6 +2300,8 @@ void add_object_menu() {
     if (ui::command("くり抜き・合体", nullptr, kBooleanAddHelp)) add_group_later(true);
     ui::end_submenu();
 }
+
+namespace {
 
 ui::ToolIcon shape_icon(BasicShapeKind kind) {
     switch (kind) {
@@ -2728,6 +2456,8 @@ void draw_object_rows(float right) {
     }
 }
 
+}  // namespace
+
 void draw_outliner() {
     g.outliner_focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
     draw_add_tools();
@@ -2766,6 +2496,8 @@ bool option(const char* label, const char* help, bool* v) {
     ImGui::PopID();
     return c;
 }
+
+namespace {
 
 //---------------------------------------------------------------------
 //	ダイアログの文字の項目 (文字アニメ以外。値はダイアログのもの)
@@ -2869,6 +2601,8 @@ int rgb_to_code(const float rgb[3]) {
     return (c(rgb[0]) << 16) | (c(rgb[1]) << 8) | c(rgb[2]);
 }
 
+}  // namespace
+
 // エディタで変えた項目の値で、文字の見た目を作り直す (文字アニメ・時間制御のカーブは本体が知らせたまま)
 void apply_items_local() {
     TextLook look = text_look_from_values(g.items);
@@ -2877,6 +2611,8 @@ void apply_items_local() {
     g.request_shapes = true;
     g.view_dirty = true;
 }
+
+namespace {
 
 // 3Dテキストの枠 slot に一覧の質感を割り当てているか (M1-10)
 bool text_slot_assigned(int slot) {
@@ -3029,8 +2765,6 @@ void flush_item_pending() {
 
 // ダイアログのグループごとに項目を並べる。place = true なら「文字の配置」だけ、false ならそれ以外
 // (並びは UI_GUIDE の 位置・回転・大きさ → 形 → 質感 → 効果 にするため、配置だけ先に出す)
-void draw_text_material_rows();  // 下で定義 (一覧の質感の割り当て。M1-10)
-
 void draw_dialog_items(bool place) {
     const std::vector<TextItemInfo>& infos = text_item_infos();
     if (g.items.values.size() != infos.size()) return;
@@ -3059,6 +2793,8 @@ void draw_dialog_items(bool place) {
     }
 }
 
+}  // namespace
+
 // X・Y・Z (キーを打てない)
 bool vec3_row(const char* label, const char* help, Vec3* v, const ui::Num& n, Vec3 reset) {
     ui::prop_row(label, help);
@@ -3072,7 +2808,7 @@ bool vec3_row(const char* label, const char* help, Vec3* v, const ui::Num& n, Ve
     return e.changed;
 }
 
-Body body_of(const Scene& scene, const Object& o, bool scattered);
+namespace {
 
 // 形 (グループは中身全体) の外接直方体 (オブジェクトの座標)。まだ無ければ nullopt。
 // 自分の散布の写しは入れない (ピボットを合わせる相手は、元の 1 つ)
@@ -3083,6 +2819,8 @@ std::optional<text3d::Bounds> local_bounds(const std::string& id) {
     if (same_vec3(b.min, b.max)) return std::nullopt;
     return b;
 }
+
+}  // namespace
 
 // 「ピボットを中心へ」「ピボットを底へ」(形の外接直方体から。グループは中身全体)。set に新しいピボットを渡す
 void pivot_buttons(const std::string& id, const std::function<void(Vec3)>& set) {
@@ -3123,12 +2861,11 @@ void parent_row(const std::string& id) {
     ui::end_combo();
 }
 
-void draw_object_shadow_section(ShadowFlags& f);  // 下で定義 (オブジェクトの影)
-void draw_modifier_section(Object& o);            // 下で定義 (モディファイア。S6-5・M2-46)
+namespace {
 
-bool in_boolean(const Object& o);                // 下で定義 (くり抜き・合体の中の形か)
-void draw_boolean_operand_section(Object& o);
 void draw_kerning_section(const Object& shown);  // 下で定義 (文字ごとのカーニング。M2-10)
+
+}  // namespace
 
 void draw_text_inspector() {
     if (!find_object(g.eval, kTextObjectId)) {
@@ -3173,6 +2910,8 @@ void draw_text_inspector() {
     ui::end_disabled();
     flush_item_pending();
 }
+
+namespace {
 
 // 本体のカメラ制御との連携の状態
 void draw_host_camera_section() {
@@ -3250,7 +2989,7 @@ void set_render_camera(const std::string& id) {
     track(true);
 }
 
-const char* const kEditCameraLinked = "本体のカメラ制御と連携している間は使えません";
+}  // namespace
 
 // 一覧の「視点」: 視点のカメラ (エディットカメラ・描画カメラ)、本体のカメラ制御、マウスの操作 (M2-1)
 void draw_camera_inspector() {
@@ -3381,10 +3120,14 @@ void draw_camera_place_section(Object& o) {
     }
 }
 
+namespace {
+
 // シーンの幅 / 高さ
 float scene_aspect(const Scene& s) {
     return static_cast<float>(std::max(s.settings.width, 1)) / static_cast<float>(std::max(s.settings.height, 1));
 }
+
+}  // namespace
 
 // カメラのオブジェクト: 画角・傾きと、描画カメラの指定
 void draw_camera_lens_section(Object& o) {
@@ -3413,6 +3156,8 @@ void draw_camera_lens_section(Object& o) {
         set_render_camera(o.id);
     }
 }
+
+namespace {
 
 // ピントを合わせる相手を選ぶ行: (なし・) 注視点・距離・一覧のオブジェクト (self = カメラ自身は選べない)。変えたら true
 bool focus_target_row(const char* label, const char* help, const std::string& self, bool allow_none, FocusTarget* target, std::string* id) {
@@ -3455,6 +3200,8 @@ bool focus_target_row(const char* label, const char* help, const std::string& se
     ImGui::PopID();
     return changed;
 }
+
+}  // namespace
 
 // 使えない項目の説明: 理由を先に出す
 const char* unless(bool usable, const char* reason, const char* help) { return usable ? help : reason; }
@@ -3636,17 +3383,6 @@ void draw_lighting_inspector() {
 // % で見せる値 (中は割合)
 ui::Num percent(float speed, float lo, float hi) { return {speed, lo, hi, "%.1f", "%", 100.0f}; }
 
-// 下で定義 (イージングの一覧・曲線の窓)
-const char* ease_label(Ease e);
-bool ease_menu_items(Ease& ease, const char* hold_help);
-bool has_curve_shape(Ease e);
-bool curve_window_button(Ease e);
-void open_curve_for_key();
-void open_curve_for_anim(const std::string& id);
-// 「止める」の説明 (キーと、文字アニメの登場・退場で、切り替わる時間の言い方が違う。M2-57)
-constexpr const char* kHoldKeyHelp = "次のキーまで値を変えず、次のキーの時間で切り替える";
-constexpr const char* kHoldAnimHelp = "1 つずつ、動き終わる時間まで変えず、そこで一度に切り替える";
-
 // 文字アニメ (エディタ): 登場・退場とディレイを上から順に重ねる。値は ◇ でキーを打てる
 const char* text_anim_kind_label(TextAnimKind kind) {
     switch (kind) {
@@ -3661,6 +3397,8 @@ const char* text_anim_kind_label(TextAnimKind kind) {
     }
     return "ディレイ";
 }
+
+namespace {
 
 const char* text_anim_kind_help(TextAnimKind kind) {
     switch (kind) {
@@ -3678,6 +3416,8 @@ const char* text_anim_kind_help(TextAnimKind kind) {
     }
     return "位置・回転などにキーを打って作った動きを、1 文字ずつ遅らせて同じように動かす";
 }
+
+}  // namespace
 
 void draw_text_anim_inspector() {
     static const char* const kUnits[] = {"文字", "文字 (空白を除く)", "単語", "行", "全体"};
@@ -3920,6 +3660,8 @@ void draw_effects_inspector() {
     }
 }
 
+namespace {
+
 // 環境の格子 (M1-5b): 用意された景色と、最近使った画像 (HDRI) を小さな絵で選ぶ
 constexpr std::size_t kRecentEnvironments = 24;
 const wchar_t* const kRecentEnvironmentFile = L"recent_environments.txt";
@@ -3954,10 +3696,7 @@ void choose_environment_later() {
     });
 }
 
-// ---- ユーザーのプリセットの共通の部品 (M2-31。質感・環境マップ) ----
-const char* const kUserPresetMark = "自作";  // 一覧の名前の右の印
-const char* const kPresetFolderHelp =
-    "自作のプリセットの場所 (1 つ 1 フォルダ)。フォルダごと渡せば、ほかの人も画像・モデルのファイルごと使えます。もらったものを入れたら、一覧を開き直すと出ます";
+}  // namespace
 
 // 自作のプリセットを消せるか (directory: プリセットのフォルダ。空ならファイルを持たない)。ファイルごと消えるので、このシーンが使っている間は消せない
 bool preset_deletable(const std::string& directory) {
@@ -3996,6 +3735,8 @@ bool cell_rename_input(ImVec2 at, ImVec2 image) {
     return e.finished;
 }
 
+namespace {
+
 // ---- 環境マップのプリセット (M2-32) ----
 const std::string kEnvironmentPresetKey = "e:";  // 名前を変えている印 (g.renaming_material) の先頭
 
@@ -4019,6 +3760,8 @@ void save_environment_preset_later() {
     });
 }
 
+}  // namespace
+
 // ---- モデルのプリセット (M2-33) ----
 void save_model_preset_later(const std::string& id) {
     later([id] {
@@ -4032,7 +3775,7 @@ void save_model_preset_later(const std::string& id) {
     });
 }
 // 一覧のマス (key: preset.json かモデルのファイルの絶対パス) をシーンの at に足して選ぶ
-void add_model_item_later(const std::string& key, Vec3 at = {}) {
+void add_model_item_later(const std::string& key, Vec3 at) {
     later([key, at] {
         if (const StoredPreset* p = g.model_presets.find(key)) {
             const std::vector<std::string> added = add_preset_objects(g.scene, *p, project_file(), at);
@@ -4049,6 +3792,8 @@ void add_model_item_later(const std::string& key, Vec3 at = {}) {
         structure_changed();
     });
 }
+
+namespace {
 
 // 今の環境の画像の絶対パス (見つかった候補。無ければ最初の候補)。画像でなければ空。
 // ファイルを探すのは遅いことがある (ネットワークの場所など) ので、同じ画像なら 1 秒に 1 回だけ
@@ -4263,6 +4008,8 @@ void draw_atmosphere_rows(EnvironmentAtmosphere& a) {
     srgb_key("地面の色", "地平線より下の色。物の下側への照り返しにもなります", &a.sky.ground, "environment.atmosphere.ground");
 }
 
+}  // namespace
+
 void draw_environment_inspector() {
     static const Environment kDef;
     Environment& e = g.eval.environment;
@@ -4354,8 +4101,6 @@ void draw_fog_inspector() {
         ui::end_disabled();
     }
 }
-
-void stop_playback();
 
 void draw_settings_inspector() {
     static const Settings kDef;
@@ -4490,6 +4235,8 @@ void draw_settings_inspector() {
     if (draw_perf_section([hwnd = g.hwnd] { InvalidateRect(hwnd, nullptr, FALSE); })) stop_playback();
 }
 
+namespace {
+
 //---------------------------------------------------------------------
 //	プロパティの名前 (タイムライン・コントロールの一覧に出す)
 //---------------------------------------------------------------------
@@ -4504,6 +4251,9 @@ static_assert(std::size(kEaseNames) == static_cast<std::size_t>(Ease::Count), "E
 // 12/11 要望で Elastic・Bounce を追加 (グラフで形を変えられる)。12/27 指示書 01 で「止める」を最後に追加 (M2-57)
 constexpr Ease kEaseMenu[] = {Ease::Linear, Ease::Bezier,  Ease::Elastic,   Ease::Bounce,
                               Ease::InQuad, Ease::OutQuad, Ease::InOutQuad, Ease::Hold};
+
+}  // namespace
+
 const char* ease_label(Ease e) {
     const int i = static_cast<int>(e);
     return i >= 0 && i < static_cast<int>(Ease::Count) ? kEaseNames[i] : "?";
@@ -4519,7 +4269,8 @@ bool ease_menu_items(Ease& ease, const char* hold_help) {
     }
     return changed;
 }
-const char* const kAxisNames[] = {"X", "Y", "Z"};
+
+namespace {
 
 // 変形の値の名前 (右の設定と同じ)
 std::string deform_value_label(DeformType type, const std::string& field) {
@@ -4555,6 +4306,8 @@ std::string deform_value_label(DeformType type, const std::string& field) {
     return field;
 }
 
+}  // namespace
+
 // 値の名前を「持ち主」(オブジェクト・環境・効果など) と「値」に分ける
 // 文字の番号の名前 (M2-10): 「3 文字目「C」」。text は制御文字を除いた文字列 (UTF-8)
 std::string letter_label(const std::string& text, int index) {
@@ -4566,6 +4319,8 @@ std::string letter_label(const std::string& text, int index) {
     if (c == U'\n' || c == U'\r') return out + " (改行)";
     return out + "「" + kerning_text(std::u32string_view(&c, 1)) + "」";
 }
+
+namespace {
 
 void property_label_parts(const Scene& s, const std::string& target, std::string& who_out, std::string& what_out) {
     const std::size_t dot = target.find('.');
@@ -4741,6 +4496,8 @@ std::string property_label(const Scene& s, const std::string& target) {
     return who.empty() ? what : who + ": " + what;
 }
 
+}  // namespace
+
 // タイムライン・コントロールの一覧に出す名前 (変わったときだけ作る。UI_GUIDE 6 章)
 const std::string& cached_label(const std::string& target) {
     auto it = g.label_cache.find(target);
@@ -4866,6 +4623,8 @@ void draw_controls_inspector() {
     }
 }
 
+namespace {
+
 const char* shape_size_help(BasicShapeKind kind) {
     switch (kind) {
         case BasicShapeKind::Box: return "幅・高さ・奥行き";
@@ -4936,6 +4695,8 @@ void draw_quartz_rows(Object& o) {
     ui::end_disabled();
 }
 
+}  // namespace
+
 void draw_shape_section(Object& o) {
     BasicShape& sh = o.shape;
     static const char* kKinds[kBasicShapeKindCount];
@@ -4984,6 +4745,8 @@ int material_users(const std::string& id) {
     return it == counts.end() ? 0 : it->second;
 }
 
+namespace {
+
 // 枠の質感をほかの枠・物と共有しているときの「共有を解除」(M1-1。複製した物は質感を共有する)。
 // 押したら元のシーンで質感を複製して (値とキー) この枠だけを付け替える
 void unshare_material_button(Object& o, int slot) {
@@ -5004,11 +4767,11 @@ void unshare_material_button(Object& o, int slot) {
     ImGui::PopID();
 }
 
+}  // namespace
+
 //---------------------------------------------------------------------
 //	質感の窓 (M1-3): サムネイル・プレビュー・ドラッグ＆ドロップ (docs/m1-material-design.md 6 章)
 //---------------------------------------------------------------------
-void material_color_row(Material& m, const char* label, const char* help);  // 下で定義
-
 // 一覧に出す内蔵のプリセット (M1-8。ダイアログの文字の質感より多い)
 const std::vector<SelectChoice>& preset_choices() {
     static const std::vector<SelectChoice> presets = [] {
@@ -5020,10 +4783,14 @@ const std::vector<SelectChoice>& preset_choices() {
 }
 // 名前 (今は一覧に出さない昔のプリセットも)
 const char* preset_name(int value) { return preset_label(static_cast<text3d::MaterialPreset>(value)).data(); }
+
+namespace {
+
 // プリセットの鍵 (選択・ドラッグの中身・サムネイル): 内蔵 = 「p:<番号>」、自作 = 「u:<ファイルの絶対パス>」 (M1-8)
 const std::string kBuiltinPresetKey = "p:";
 const std::string kUserPresetKey = "u:";
-const char* const kNoMaterial = "なし";      // 前面の枠に質感を割り当てていない (白 (非金属) で描く。M2-12)
+
+}  // namespace
 
 std::string preset_key(int value) { return kBuiltinPresetKey + std::to_string(value); }
 std::string user_preset_key(const UserPreset& p) { return kUserPresetKey + p.file; }
@@ -5052,7 +4819,7 @@ const UserPreset* user_preset_commands(const char* help) {
 }
 
 // メニューに内蔵のプリセットを並べる (宝石は数が多いので「宝石」の中に)。current: チェックを付けるもの。押されたもの (無ければ null)
-const SelectChoice* builtin_preset_commands(const char* help, int current = -1) {
+const SelectChoice* builtin_preset_commands(const char* help, int current) {
     const SelectChoice* picked = nullptr;
     const auto item = [&](const SelectChoice& c) {
         if (ui::command_check(c.label.c_str(), c.value == current, help)) picked = &c;
@@ -5070,11 +4837,15 @@ const SelectChoice* builtin_preset_commands(const char* help, int current = -1) 
     return picked;
 }
 
+namespace {
+
 // プレビューの文字の書体 (ダイアログの文字と同じ。無ければ既定)
 std::string preview_font() { return g.has_look ? g.look.text.font : std::string(); }
 
+}  // namespace
+
 // 質感のサムネイル (球か宝石。描けていなければ 0。size: px)。in_row: 枠の行の小さな絵 (一覧の絵と大きさが違うので別に持つ)
-ImTextureID material_thumb(const Material& m, float size, bool in_row = false) {
+ImTextureID material_thumb(const Material& m, float size, bool in_row) {
     const int n = std::max(static_cast<int>(std::lround(size)), 1);
     return g.thumbs.get((in_row ? "s:" : "m:") + m.id, make_material_preview_scene(g.eval, m, PreviewShape::Auto), n);
 }
@@ -5092,6 +4863,9 @@ void select_material(const std::string& id) {
     g.sel_material = id;
     g.sel_preset.clear();
 }
+
+namespace {
+
 void open_material(const std::string& id) {
     g.bottom_tab = BottomTab::Materials;
     if (g.material_list == MaterialList::Presets ||
@@ -5101,13 +4875,8 @@ void open_material(const std::string& id) {
     select_material(id);
 }
 
-// 運んでいる質感 (「m:<id>」か、プリセットの鍵「p:<番号>」「u:<ファイル>」)
-struct MaterialDrag {
-    std::string id;
-    std::optional<Material> make;  // プリセット: 落としたら作る新しい質感
-    std::string name;              // 運んでいる物の名前
-    const Material* made() const { return make ? &*make : nullptr; }
-};
+}  // namespace
+
 std::optional<MaterialDrag> parse_material_drag(const std::string& payload) {
     if (payload.size() < 3 || payload[1] != ':') return std::nullopt;
     MaterialDrag d;
@@ -5139,6 +4908,8 @@ std::string slot_name(const Object& o, int slot) {
     return material_slot_label(o, slot);
 }
 
+namespace {
+
 // 3Dテキストの縁取りの枠を、ダイアログの縁取りの数だけ用意する (元のシーンに。割り当てる前に呼ぶ。M1-10)
 void reserve_text_slots() {
     if (!g.has_look) return;
@@ -5146,6 +4917,8 @@ void reserve_text_slots() {
         if (x.id == kTextObjectId) reserve_text_borders(x, g.look.border_count);
     }
 }
+
+}  // namespace
 
 // 落とした質感を枠に割り当てる (元のシーンで。プリセットならその新しい質感を作る。Undo 1 回で戻る)
 void drop_material_later(const std::string& object_id, std::vector<int> slots, const MaterialDrag& drag) {
@@ -5188,6 +4961,8 @@ void assign_picked_command(const MaterialDrag& drag) {
     }
 }
 
+namespace {
+
 // 直前の部品 (質感の枠の行) を、質感を落とす先にする
 void slot_drop_target(const Object& o, int slot) {
     std::string payload;
@@ -5201,6 +4976,8 @@ void slot_drop_target(const Object& o, int slot) {
     if (peek.dropped) drop_material_later(o.id, {slot}, *drag);
 }
 
+}  // namespace
+
 // 運んでいる質感の吹き出し: 名前と、落とす先 (視点・枠の行が同じフレームの前に書いた説明)
 std::string drag_label(const std::string& name) { return g.drop_hint.empty() ? name : name + "\n" + g.drop_hint; }
 
@@ -5209,7 +4986,7 @@ std::string drag_label(const std::string& name) { return g.drop_hint.empty() ? n
 // 前面が空 = 「なし」: 白 (非金属) で描く (M2-12。サムネイルもその質感)。
 // dialog: 3Dテキストの、この枠のダイアログの質感 (空のときのサムネイルと「ダイアログの質感から作る」。M1-10)
 void slot_material_row(Object& o, int slot, const char* label, const char* help, const char* same,
-                       const Material* dialog = nullptr) {
+                       const Material* dialog) {
     const std::string* id = material_slot(o, slot);
     if (!id) return;
     const Material* m = id->empty() ? nullptr : find_material(g.eval, *id);
@@ -5321,6 +5098,8 @@ void draw_shape_material_section(Object& o) {
     slot_material_row(o, kSlotFront, "質感", "全部の面の質感。下の質感の一覧からドラッグしても割り当てられます", nullptr);
 }
 
+namespace {
+
 // ワールドの点を、オブジェクトの位置と同じ座標 (親があれば親の座標) にする
 Vec3 point_in_parent(const Object& o, Vec3 world) {
     const Object* parent = o.parent.empty() ? nullptr : find_object(g.eval, o.parent);
@@ -5358,6 +5137,8 @@ void aim_light_at(Object& o, Vec3 target) {
     o.transform.rotation = rotation_toward(local);
     track(true);
 }
+
+}  // namespace
 
 // ライトの位置・向き (拡大率・ピボットは使わない)
 void draw_light_place_section(Object& o) {
@@ -5481,6 +5262,8 @@ std::string with_commas(std::size_t n) {
     return d;
 }
 
+namespace {
+
 // 配光 (IES ファイル。M2-23): ポイント・スポットの、向きごとの明るさ
 void choose_light_profile_later(const std::string& id) {
     later([id] {
@@ -5493,6 +5276,8 @@ void choose_light_profile_later(const std::string& id) {
         g.pending_commit = true;
     });
 }
+
+}  // namespace
 
 void draw_light_profile_section(Object& o) {
     LightProps& l = o.light;
@@ -5611,6 +5396,8 @@ void material_color_row(Material& m, const char* label, const char* help) {
     track(e);
 }
 
+namespace {
+
 // モデルのファイルを探して読む (見つからなければ null)
 std::shared_ptr<const ModelFile> find_model_file(const Object& o) {
     const std::optional<FileStamp> stamp = find_asset(o.model.file, project_file());
@@ -5679,6 +5466,8 @@ void draw_model_file_section(Object& o, const BuiltShape* shape) {
           &m.double_sided);
 }
 
+}  // namespace
+
 // ベベルの行 (SVG のモデル・押し出しで共通。文字のダイアログと同じ項目)
 void draw_bevel_rows(Object& o) {
     static const char* const kSides[] = {"なし", "前面のみ", "前後"};
@@ -5700,6 +5489,8 @@ void draw_bevel_rows(Object& o) {
     ui::end_disabled();
 }
 
+namespace {
+
 void draw_model_extrude_section(Object& o) {
     num_key("奥行き", "押し出す厚み", &o.model.depth, {0.5f, 0.0f, 100000.0f, "%.1f"}, 40.0f, o.id + ".model.depth");
     draw_bevel_rows(o);
@@ -5712,6 +5503,8 @@ std::string model_slot_title(const Object& o, std::size_t index) {
     return "質感 " + std::to_string(index + 1) + ": " + (m ? (m->name.empty() ? "(名前なし)" : m->name) : index > 0 ? "質感 1 と同じ" : kNoMaterial);
 }
 
+}  // namespace
+
 // 選んだメッシュに質感を割り当てる (元のシーンで。Undo 1 回で戻る)
 void assign_meshes_later(const std::string& object_id, std::vector<std::string> meshes, const MaterialDrag& drag) {
     later([object_id, meshes = std::move(meshes), drag] {
@@ -5723,6 +5516,8 @@ void assign_meshes_later(const std::string& object_id, std::vector<std::string> 
         }
     });
 }
+
+namespace {
 
 // 直前の部品 (メッシュの行・割り当ての一覧) を、質感を落とす先にする
 void mesh_drop_target(const Object& o, const std::vector<std::string>& meshes) {
@@ -6041,12 +5836,16 @@ void draw_extrude_material_section(Object& o) {
     }
 }
 
+}  // namespace
+
 void draw_extrude_sections(Object& o) {
     if (ui::section("形")) draw_extrude_shape_section(o);
     if (ui::section("ベベル")) draw_bevel_rows(o);
     if (ui::section("縁取り")) draw_extrude_border_section(o);
     if (ui::section("質感")) draw_extrude_material_section(o);
 }
+
+namespace {
 
 //---------------------------------------------------------------------
 //	回転体 (S6-3)
@@ -6070,10 +5869,14 @@ void draw_revolve_material_section(Object& o) {
     slot_material_row(o, kSlotSide, "切り口", "角度が 360 より小さいときの、閉じた輪郭の切り口の質感", "表と同じ");
 }
 
+}  // namespace
+
 void draw_revolve_sections(Object& o) {
     if (ui::section("形")) draw_revolve_shape_section(o);
     if (ui::section("質感")) draw_revolve_material_section(o);
 }
+
+namespace {
 
 //---------------------------------------------------------------------
 //	スイープ (S6-4)
@@ -6135,10 +5938,14 @@ void draw_sweep_material_section(Object& o) {
                       "表と同じ");
 }
 
+}  // namespace
+
 void draw_sweep_sections(Object& o) {
     if (ui::section("形")) draw_sweep_shape_section(o);
     if (ui::section("質感")) draw_sweep_material_section(o);
 }
+
+namespace {
 
 //---------------------------------------------------------------------
 //	変形 (S6-5)
@@ -6220,7 +6027,6 @@ void draw_kerning_section(const Object& shown) {
 const char* const kBooleanOpLabels[kBooleanOpCount] = {"引く", "足す", "重なり"};
 
 // くり抜き・合体のモディファイア (M2-46) を足す: 新しい図形。すぐに動かせるように、くり抜く形を選ぶ
-Body body_of(const Scene& scene, const Object& o, bool scattered);
 void add_boolean_shape_later(const std::string& host, BasicShapeKind kind) {
     later([host, kind] {
         const Object* o = find_object(g.eval, host);
@@ -6573,6 +6379,8 @@ void draw_scatter_modifier(const Object& o, Deformer& d, const Deformer& def, co
     }
 }
 
+}  // namespace
+
 // モディファイア: 変形 (S6-5) と「くり抜き・合体」(M2-46)・「散布」(M2-49)。上から順に掛かる
 void draw_modifier_section(Object& o) {
     static const char* const kAxes[] = {"X", "Y", "Z"};
@@ -6700,6 +6508,8 @@ void draw_modifier_section(Object& o) {
     draw_modifier_result(o);
 }
 
+namespace {
+
 //---------------------------------------------------------------------
 //	くり抜き・合体 (S6-6)
 //---------------------------------------------------------------------
@@ -6749,6 +6559,8 @@ void draw_boolean_operand_rows(Object& o, std::size_t index, std::size_t count, 
                             : "閉じた立体ではないので組み合わせに使えません (そのまま出します)");
     }
 }
+
+}  // namespace
 
 // くり抜き・合体の中の形か: グループの中 (S6-6)・親のモディファイアの「くり抜き・合体」で使う形かグループ (M2-46・47。オフのものも)
 bool in_boolean(const Object& o) {
@@ -6826,6 +6638,8 @@ void draw_model_sections(Object& o) {
     draw_model_material_sections(o, shape.get());
 }
 
+namespace {
+
 // 出す範囲 (M2-5。AE のイン・アウト)。キーは打てない (タイムラインのバーの端でも変えられる)
 void draw_range_rows(Object& o) {
     const float frame = static_cast<float>(1.0 / edit_fps());
@@ -6859,6 +6673,8 @@ void draw_range_rows(Object& o) {
     }
     ImGui::PopID();
 }
+
+}  // namespace
 
 // 煙・雲 (M2-55。docs/m2-volume.md)
 void draw_volume_sections(Object& o) {
@@ -6947,6 +6763,8 @@ void draw_motes_sections(Object& o) {
         ui::end_disabled();
     }
 }
+
+namespace {
 
 // 一覧で選んだオブジェクト (ダイアログの文字のほか)
 void draw_object_inspector() {
@@ -7040,8 +6858,6 @@ void draw_object_inspector() {
 //---------------------------------------------------------------------
 //	整列 (2 つ以上選んでいるとき)
 //---------------------------------------------------------------------
-Body body_of(const Scene& scene, const Object& o, bool scattered);
-
 struct AlignItem {
     std::string id;
     bool text = false;
@@ -7453,6 +7269,8 @@ void draw_shader_section(Material& m, const Material& def) {
     }
 }
 
+}  // namespace
+
 void draw_material_inspector() {
     Material* m = eval_material(g.sel_material);
     if (!m) {
@@ -7585,10 +7403,6 @@ void draw_material_inspector() {
     }
 }
 
-// ユーザーのプリセットの操作 (M1-8)。ファイルの操作なので、シーンの Undo には入らない
-const char* const kSavePresetHelp =
-    "選んだ質感の今の値と画像を、自作のプリセットとして保存します (キーは含みません)。元の画像を消しても、ほかのプロジェクトでも使えます";
-
 void save_user_preset_later(const std::string& material) {
     later([material] {
         const Material* m = find_material(g.eval, material);  // 今の時間の値 (見えているとおり)
@@ -7625,7 +7439,7 @@ void delete_user_preset_later(const std::string& key) {
     });
 }
 // key のプリセットのフォルダ (空なら質感のプリセットを保存するフォルダ)
-void open_preset_folder_later(const std::string& key = {}) {
+void open_preset_folder_later(const std::string& key) {
     later([key] {
         const UserPreset* p = find_user_preset(key);
         open_preset_folder(p ? directory_of(from_utf8(p->file)) : preset_folder(PresetKind::Material));
@@ -7664,6 +7478,8 @@ void draw_preset_inspector() {
         ui::end_disabled();
     }
 }
+
+namespace {
 
 //---------------------------------------------------------------------
 //	質感の窓 (M1-3): 下の区画の「質感」タブ (サムネイルの格子)
@@ -7914,6 +7730,8 @@ private:
     int count_ = 0;
 };
 
+}  // namespace
+
 void draw_material_panel() {
     const Material* selm = g.sel == Selection::Material ? find_material(g.eval, g.sel_material) : nullptr;
     const std::vector<std::string> unused = unused_materials(g.eval);
@@ -8036,6 +7854,8 @@ void draw_material_panel() {
     }
 }
 
+namespace {
+
 //---------------------------------------------------------------------
 //	モデルの一覧 (M2-33): 下の区画の「モデル」タブ
 //---------------------------------------------------------------------
@@ -8109,6 +7929,8 @@ void model_cell(const std::string& key, const std::string& name, float size, con
     ImGui::PopID();
 }
 
+}  // namespace
+
 void draw_model_panel() {
     const std::vector<StoredPreset>& presets = g.model_presets.list();
     const std::vector<std::string>& files = g.model_presets.files();
@@ -8149,6 +7971,8 @@ void draw_model_panel() {
     }
 }
 
+namespace {
+
 // 下の区画のタブ (タイムライン / 質感 / モデル)。同じ行に続けて区画の中身の 1 行目を置く
 void draw_bottom_tabs() {
     const auto tab = [](const char* label, BottomTab which, const char* help) {
@@ -8168,6 +7992,8 @@ void draw_bottom_tabs() {
     }
     ImGui::SameLine(0.0f, ui::px(ui::space::l));
 }
+
+}  // namespace
 
 void draw_inspector() {
     if (g.sel == Selection::Object || g.sel == Selection::Text) {
@@ -8226,6 +8052,8 @@ FrameCamera view_camera(ImVec2 size) {
     const Camera c = view_cam_in(g.shown);
     return make_frame_camera(&c, size.x, size.y, scene_h, size.y / scene_h);
 }
+
+namespace {
 
 // 視点のライト・カメラの印 (形の無いライト・カメラを視点で見て選ぶため。S4-5・M2-1)
 struct LightMark {
@@ -8423,6 +8251,8 @@ std::string view_target_at(float x, float y, ImVec2 size, bool deeper) {
     return click_target(g.shown, id, active, deeper);
 }
 
+}  // namespace
+
 //---------------------------------------------------------------------
 //	文字ごとのカーニング (M2-10)
 //---------------------------------------------------------------------
@@ -8444,6 +8274,8 @@ std::optional<text3d::Bounds> picked_letters_bounds(const Object& owner) {
     }
     return out;
 }
+
+namespace {
 
 // Shift+クリック: 選んでいる文字のオブジェクトの文字の上なら、その文字を選ぶ・外す。文字の上でなければ false
 bool toggle_letter_at(float x, float y, ImVec2 size) {
@@ -8655,6 +8487,8 @@ void handle_model_drop(ImVec2 pos, ImVec2 size) {
     add_model_item_later(key, at);
 }
 
+}  // namespace
+
 // 吸着・整列・選んだものの枠で使う形の外接直方体とワールド行列。グループは中身全体 (見えるもの)、
 // 形がまだ無いものはピボットの点。scattered = false なら、o の散布 (M2-49) の写しを入れない (元の 1 つだけ。中の物の散布は入れる)
 Body body_of(const Scene& scene, const Object& o, bool scattered) {
@@ -8701,15 +8535,7 @@ Body body_of(const Scene& scene, const Object& o, bool scattered) {
     return b;
 }
 
-// ギズモで動かすもの (選んでいる・見えている・ロックしていない)。
-// ダイアログの文字 (text) の位置・回転・拡大率はダイアログの値なので、描くシーン (g.shown) のものを動かし、
-// 離したときにダイアログへ書く
-struct GizmoTarget {
-    const Scene* scene = nullptr;
-    const Object* object = nullptr;
-    bool text = false;
-    explicit operator bool() const { return object != nullptr; }
-};
+namespace {
 
 // id のオブジェクトをギズモで動かせるなら、その場所
 GizmoTarget gizmo_target_of(const std::string& id) {
@@ -8727,11 +8553,15 @@ GizmoTarget gizmo_target_of(const std::string& id) {
     return {&g.eval, o, false};
 }
 
+}  // namespace
+
 GizmoTarget gizmo_target() {
     if (g.sel == Selection::Text) return gizmo_target_of(kTextObjectId);
     if (g.sel != Selection::Object) return {};
     return gizmo_target_of(g.sel_id);
 }
+
+namespace {
 
 // ギズモの種類で書き換えるダイアログの文字の配置の項目
 unsigned place_mask_of(GizmoMode m) {
@@ -8743,6 +8573,8 @@ unsigned place_mask_of(GizmoMode m) {
     return 0;
 }
 
+}  // namespace
+
 const char* gizmo_mode_help(GizmoMode m) {
     switch (m) {
         case GizmoMode::Move: return "矢印で X・Y・Z へ、真ん中の四角で画面に平行に動かす (W)";
@@ -8751,6 +8583,8 @@ const char* gizmo_mode_help(GizmoMode m) {
     }
     return nullptr;
 }
+
+namespace {
 
 // ダイアログの文字をギズモで動かせない理由 (動かせるなら null)
 const wchar_t* text_gizmo_blocked(const Object& shown_text_obj, GizmoMode mode) {
@@ -8908,6 +8742,8 @@ void finish_gizmo() {
     }
 }
 
+}  // namespace
+
 // ギズモの操作 (視点の InvisibleButton の直後に呼ぶ)。動かした値は eval へ (フレームの終わりにシーンへ戻す)
 void handle_gizmo(ImVec2 size, const GizmoFrame& frame, const GizmoTarget& target) {
     ImGuiIO& io = ImGui::GetIO();
@@ -9062,10 +8898,14 @@ void handle_letter_gizmo(ImVec2 size, const GizmoFrame& frame) {
     g.pending_commit = true;
 }
 
+namespace {
+
 ImU32 axis_color(int i, bool hot) {
     if (hot) return ui::color::text;
     return i == 0 ? ui::color::axis_x : i == 1 ? ui::color::axis_y : ui::color::axis_z;
 }
+
+}  // namespace
 
 void draw_gizmo(ImDrawList* dl, ImVec2 pos, const GizmoFrame& gz) {
     if (!gz.visible) return;
@@ -9173,6 +9013,8 @@ void draw_snap_mark(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
         dl->AddRect(ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r), ui::color::accent, 0.0f, 0, ui::px(ui::kLineBold));
     }
 }
+
+namespace {
 
 // 視点の上の道具: ギズモの種類・スナップ・吸着
 void draw_view_tools() {
@@ -9364,6 +9206,8 @@ void draw_view_grid(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
     view_grid_gpu::draw(dl, pos, size, view_camera(size), ui::px(ui::kLine));
 }
 
+}  // namespace
+
 void draw_view() {
     draw_view_tools();
     const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -9494,6 +9338,8 @@ void seek_host() {
     }
 }
 
+namespace {
+
 void set_time(double t) {
     g.playing = false;
     g.time = snap_time(t);
@@ -9512,6 +9358,8 @@ double play_length() {
     }
     return len;
 }
+
+}  // namespace
 
 void start_playback() {
     if (play_length() <= 0.0) return;
@@ -9547,6 +9395,8 @@ void advance_playback() {
     }
 }
 
+namespace {
+
 double timeline_length() {
     double len = g.scene.settings.duration;
     for (const Track& t : g.scene.animation) {
@@ -9554,6 +9404,8 @@ double timeline_length() {
     }
     return std::max({len, g.time, 1.0});
 }
+
+}  // namespace
 
 // 動き方のグラフの点 (横 = 時間、縦 = 進み具合。0〜1 を steps 個に分ける)。
 // 「止める」は段の角をそのまま返す (等間隔に計算すると、最後の 1 つが斜めの線になる)
@@ -9567,6 +9419,8 @@ std::vector<ImVec2> ease_graph(const EaseCurve& curve, int steps) {
     }
     return points;
 }
+
+namespace {
 
 // キーを選んでいるときの設定 (イージング)
 void draw_key_panel() {
@@ -9827,6 +9681,8 @@ void timeline_range_bar(Object& o, ImVec2 row, float row_h, float area_x0, float
         if (ImGui::IsItemDeactivated() && grabbed != (end == 0 ? o.time_in : o.time_out)) g.pending_commit = true;
     }
 }
+
+}  // namespace
 
 // 選んだオブジェクトの始め (start) / 終わりが今の時間に来るよう、範囲とキーをまとめてずらす (12/22。AE の [ / ])
 void slide_picked_to_now(bool start) {
@@ -10224,13 +10080,21 @@ void draw_timeline() {
 //---------------------------------------------------------------------
 // 形をグラフで編集できる動き方か
 bool has_curve_shape(Ease e) { return e == Ease::Bezier || e == Ease::Elastic || e == Ease::Bounce; }
+
+namespace {
+
 // 曲線の窓に出せる動き方か (「止める」は段の形を見るだけで、編集はできない。M2-57)
 bool has_curve_window(Ease e) { return has_curve_shape(e) || e == Ease::Hold; }
+
+}  // namespace
+
 // 曲線の窓を開くボタン (窓に出せない動き方なら何も出さない)。押したら true
 bool curve_window_button(Ease e) {
     if (has_curve_shape(e)) return ui::small_button("曲線を編集");
     return e == Ease::Hold && ui::small_button("曲線を表示", "段の形を見る (形は決まっているので編集できません)");
 }
+
+namespace {
 
 // 窓で編集している動き方: 選んだキー、または文字アニメ (登場・退場)
 EaseCurve* curve_target() {
@@ -10245,6 +10109,8 @@ EaseCurve* curve_target() {
     return &tr->keys[static_cast<std::size_t>(g.key_index)];
 }
 
+}  // namespace
+
 // 窓をキーに向けて開く / 文字アニメに向けて開く
 void open_curve_for_key() {
     g.curve_anim.clear();
@@ -10254,6 +10120,8 @@ void open_curve_for_anim(const std::string& id) {
     g.curve_anim = id;
     g.curve_open = true;
 }
+
+namespace {
 
 // 曲線の点の番号。ベジェ曲線: 0 = 始点から出るハンドル、1 = 終点に入るハンドル、
 // 2 + 3i = 中継点 i、3 + 3i = その入るハンドル、4 + 3i = その出るハンドル。
@@ -10385,6 +10253,8 @@ void curve_changed(bool commit) {
     }
     if (commit) g.pending_commit = true;
 }
+
+}  // namespace
 
 void draw_curve_editor() {
     g.curve_hovered = false;
@@ -10715,6 +10585,8 @@ void open_path_editor(const std::string& id, int part) {
     g.path_drag = -1;
 }
 
+namespace {
+
 // パスを持つオブジェクトか (押し出しのパス・回転体・スイープ)
 bool has_path(const Object* o) {
     return o && (o->type == ObjectType::Revolve || o->type == ObjectType::Sweep ||
@@ -10762,6 +10634,8 @@ float path_grid_step(float zoom) {
     }
     return step * 10.0f;
 }
+
+}  // namespace
 
 void draw_path_editor() {
     g.path_hovered = false;
@@ -11244,6 +11118,8 @@ void draw_path_editor() {
     ImGui::End();
 }
 
+namespace {
+
 //---------------------------------------------------------------------
 //	画面: 全体
 //---------------------------------------------------------------------
@@ -11603,6 +11479,12 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
 }
 
 }  // namespace
+
+}  // namespace scene3d::plugin::editor
+
+namespace scene3d::plugin {
+
+using namespace editor;  // g・window_proc など
 
 //---------------------------------------------------------------------
 //	公開
