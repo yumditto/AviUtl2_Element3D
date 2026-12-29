@@ -88,7 +88,7 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | `editor_host.cpp` | 本体とのやり取り: 時間、シーンを開く・保存・確定・元に戻す、ダイアログの文字の項目の書き戻し | `open_document`・`commit`・`push_to_host`・`undo`・`refresh_look`・`update_shown` | [s1-editor.md](s1-editor.md)・[s4-dialog-items.md](s4-dialog-items.md) |
 | `editor_commands.cpp` | オブジェクトの選択と、追加・複製・分割・グループ・親子・削除などの操作 | `select_object`・`picked_ids`・`add_*_later`・`duplicate_later`・`group_later`・`delete_later` | [s4-hierarchy.md](s4-hierarchy.md) |
 | `editor_fields.cpp` | 設定の 1 行 (キーの印・数値・色・選ぶ一覧) と、変えた値の確定の見張り。見た目の部品は `ui_widgets.*` | `num_key`・`vec3_key`・`check`・`combo_enum`・`track` | |
-| `editor_outliner.cpp` | 左の一覧: 検索、行、右クリックのメニュー | `draw_outliner`・`object_row`・`object_menu` | [m3-ui.md](m3-ui.md) |
+| `editor_outliner.cpp` | 左の一覧: 検索、行、右クリックのメニュー | `draw_outliner`・`object_row`・`object_menu`・`rename_picked` | [m3-ui.md](m3-ui.md) |
 | `editor_add_menu.cpp` | 追加メニュー: 分類・検索・最近・キーボード、種類ごとのアイコン。並べる物の表は core の `add_catalog.cpp` | `open_add_menu`・`draw_add_menu`・`kind_icon`・`add_item_later` | [m3-ui.md](m3-ui.md) |
 | `editor_view.cpp` | 視点: 3D の絵、選択の枠、ライトとカメラの印、ドラッグで落とす所、マウスの操作、右クリックのメニュー | `render_view`・`draw_view`・`handle_view_mouse` | |
 | `editor_gizmo.cpp` | 視点のギズモ (移動・回転・拡大縮小・文字のカーニング)、吸着、外接直方体 | `handle_gizmo`・`draw_gizmo`・`snap_move`・`body_of` | [s4-gizmo.md](s4-gizmo.md) |

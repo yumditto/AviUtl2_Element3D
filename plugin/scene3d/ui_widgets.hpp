@@ -152,6 +152,8 @@ bool icon_row(const char* label, const IconRow& row);
 bool row_hovered(const char* button);
 // 直前の icon_row の右端から place 番目 (0 = 右端) の印のボタン。押されたら true
 bool row_button(const char* id, int place, Icon icon, const char* help = nullptr);
+// 直前の icon_row の名前の所に、名前を打つ欄を重ねる (icon_row には空の名前を渡す)
+Edit row_rename_input(const char* id, std::string* text);
 // 一覧の 1 行で、右端に sub を薄く出すもの (メッシュの一覧の、割り当てた質感など)。長い名前は切って吹き出しに出す
 bool list_item_sub(const char* label, const char* sub, bool selected);
 // 行の多い一覧の枠: max_rows 行までの高さで、それより多ければ中で流れる。見えている行だけ row(番号) を呼ぶ

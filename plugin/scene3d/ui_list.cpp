@@ -96,6 +96,7 @@ float row_button_width() { return px(kIconSize) + px(space::xs); }
 // 直前の icon_row
 struct {
     ImVec2 min, max;
+    float text_from = 0.0f, text_to = 0.0f;  // 名前の左右
     bool hovered = false;
 } g_row;
 
@@ -115,14 +116,16 @@ bool icon_row(const char* label, const IconRow& row) {
     ImGui::PopStyleVar();
     if (row.selected) ImGui::PopStyleColor(2);
     g_row.hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenOverlappedByItem);
+    const float glyph = px(kIconSize), cy = (g_row.min.y + g_row.max.y) * 0.5f, gap = px(space::xs);
+    g_row.text_from = g_row.min.x + gap + glyph + px(space::s);
+    g_row.text_to = g_row.max.x - row_button_width() * static_cast<float>(row.buttons) - gap;
     if (!ImGui::IsItemVisible()) return pressed;
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float glyph = px(kIconSize), cy = (g_row.min.y + g_row.max.y) * 0.5f, gap = px(space::xs);
     const float y = std::floor(cy - ImGui::GetTextLineHeight() * 0.5f), x = g_row.min.x + gap;
     const ImU32 icon_color = row.weak ? color::with_alpha(row.icon_color, color::weak_icon_alpha) : row.icon_color;
     draw_icon(dl, row.icon, ImVec2(x + glyph * 0.5f, cy), glyph, ImGui::GetColorU32(icon_color));
     // 右から: ボタンの分を空ける、小さな絵、短い印
-    float right = g_row.max.x - row_button_width() * static_cast<float>(row.buttons) - gap;
+    float right = g_row.text_to;
     if (row.mark) {
         const ImVec2 mn(right - glyph, g_row.min.y), mx(right, g_row.max.y);
         draw_icon(dl, *row.mark, ImVec2((mn.x + mx.x) * 0.5f, cy), glyph, ImGui::GetColorU32(row.selected ? color::text : color::text_weak));
@@ -135,7 +138,7 @@ bool icon_row(const char* label, const IconRow& row) {
         dl->AddText(ImVec2(right - w, y), ImGui::GetColorU32(col), row.badge);
         right -= w + gap;
     }
-    clipped_text(dl, g_row.min, ImVec2(std::max(right, g_row.min.x), g_row.max.y), ImVec2(x + glyph + px(space::s), y),
+    clipped_text(dl, g_row.min, ImVec2(std::max(right, g_row.min.x), g_row.max.y), ImVec2(g_row.text_from, y),
                  ImGui::GetColorU32(row.weak ? color::text_weak : color::text), label);
     return pressed;
 }
@@ -155,6 +158,15 @@ bool row_button(const char* id, int place, Icon icon, const char* help_text) {
                   ImGui::GetColorU32(ImGui::IsItemHovered() ? color::text : color::text_weak));
     }
     return pressed;
+}
+
+Edit row_rename_input(const char* id, std::string* text) {
+    const ImVec2 cursor = ImGui::GetCursorScreenPos();
+    const float pad = ImGui::GetStyle().FramePadding.x;  // 打つ文字が、名前と同じ所に来るように
+    ImGui::SetCursorScreenPos(ImVec2(g_row.text_from - pad, std::floor((g_row.min.y + g_row.max.y - ImGui::GetFrameHeight()) * 0.5f)));
+    const Edit e = rename_input(id, text, std::max(g_row.text_to - g_row.text_from + pad, px(kMinArea)));
+    ImGui::SetCursorScreenPos(cursor);
+    return e;
 }
 
 //---------------------------------------------------------------------

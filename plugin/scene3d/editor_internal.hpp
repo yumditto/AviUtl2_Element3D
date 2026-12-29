@@ -313,7 +313,7 @@ struct Editor {
     std::string sel_preset;         // sel == Preset のときのプリセットの鍵 (preset_key・user_preset_key)
     UserPresets user_presets;       // ユーザーのプリセット (M1-8)
     PreviewShape preview_shape = PreviewShape::Auto;  // 右の設定のプレビューの形
-    std::string renaming_material;  // 格子で名前を変えている質感の id (プリセットならプリセットの鍵)
+    std::string renaming_material;  // 格子で名前を変えている質感の id (プリセットならプリセットの鍵、一覧のオブジェクトなら「o:<id>」)
     std::string rename_text;
     // モデルの一覧 (M2-33)
     StoredPresets model_presets{PresetKind::Model, [](std::string_view name) { return model_format_of(name) != ModelFormat::Unknown; }, 2};
@@ -360,7 +360,7 @@ enum class Command {
     // 道具
     ToolSelect, ToolMove, ToolRotate, ToolScale, Snap, Magnet, Grid,
     // オブジェクト
-    Add, Duplicate, Split, Copy, Paste, SelectAll, Group, Ungroup, Delete,
+    Add, Duplicate, Split, Copy, Paste, Rename, SelectAll, Group, Ungroup, Delete,
     // タイムライン
     SlideStart, SlideEnd, TrimStart, TrimEnd, DeleteKey, PreviousKey, NextKey,
     // 一覧 (質感・モデル)
@@ -637,6 +637,7 @@ struct TreeLook {
 constexpr char kDragObjects[] = "scene3d_objects";
 
 void object_menu();
+void rename_picked();  // 最後に選んだ物の名前を、一覧の行で打つ
 void timeline_object_menu(const Object& o);
 const char* object_label(const Object& o);
 const KindStyle& kind_style(ObjectKind kind);

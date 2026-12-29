@@ -1,8 +1,11 @@
 // 左の一覧: 検索・行・右クリックのメニュー (docs/code-map.md)。追加メニューは editor_add_menu.cpp
 #include "editor_internal.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <limits>
+
+#include "common.hpp"
 
 namespace scene3d::plugin::editor {
 
@@ -18,7 +21,38 @@ const char* const kBooleanOpGroupHelp[kBooleanOpCount] = {
     "選んだ形の重なった所だけを残します",
 };
 
+const std::string kRenameObject = "o:";  // 名前を変えている印 (g.renaming_material) の先頭
+const char* const kLockedHelp = "ロック中は変更できません";
+int drawn_frame = -1;  // 一覧を最後に描いたフレーム
+
+void start_rename(const Object& o) {
+    if (is_locked(g.eval, o)) {
+        notify(from_utf8(kLockedHelp));
+        return;
+    }
+    g.renaming_material = kRenameObject + o.id;
+    g.rename_text = object_label(o);
+    request_frame();
+}
+
 }  // namespace
+
+void rename_picked() {
+    const std::vector<std::string> ids = picked_ids();
+    const Object* o = ids.empty() ? nullptr : find_object(g.eval, ids.back());
+    if (!o) return;
+    if (ImGui::GetFrameCount() > drawn_frame + 1) {
+        notify(L"一覧を出すと、名前を変更できます");
+        return;
+    }
+    // 行が出ていなければ、出す (検索をやめ、閉じた親を開く)
+    const std::vector<TreeRow> rows = outliner_rows();
+    if (std::none_of(rows.begin(), rows.end(), [&](const TreeRow& r) { return g.eval.objects[r.index].id == o->id; })) {
+        g.outliner_query.clear();
+        for (const Object* p = find_object(g.eval, o->parent); p; p = find_object(g.eval, p->parent)) g.collapsed.erase(p->id);
+    }
+    start_rename(*o);
+}
 
 // 行の右クリックのメニュー (選んでいるものに対して。ダイアログの文字は複製・コピーできない)
 void object_menu() {
@@ -28,6 +62,10 @@ void object_menu() {
     if (menu_command(Command::Duplicate, shapes ? nullptr : text_help, shapes)) duplicate_later();
     if (menu_command(Command::Copy, shapes ? nullptr : text_help, shapes)) copy_selection();
     if (menu_command(Command::Paste, "コピーしたオブジェクトを追加します (別の 3Dシーンからも貼れます)")) paste_later();
+    const std::vector<std::string> picked = picked_ids();
+    const Object* last = picked.empty() ? nullptr : find_object(g.eval, picked.back());
+    const bool can_rename = last && !is_locked(g.eval, *last);
+    if (menu_command(Command::Rename, can_rename ? "一覧の行で名前を打ちます (行のダブルクリックでも)" : kLockedHelp, can_rename)) rename_picked();
     if (const Object* o = picked_model(); o && ui::command("プリセットとして保存", nullptr, kSaveModelHelp)) save_model_preset_later(o->id);
     const std::vector<std::string> free = picked_unlocked();
     bool has_group = false, has_parent = false;
@@ -36,8 +74,7 @@ void object_menu() {
         has_group |= o && is_group(*o);
         has_parent |= o && !o->parent.empty();
     }
-    const char* locked_help = "ロック中は変更できません";
-    if (menu_command(Command::Group, free.empty() ? locked_help : "選んだものを 1 つのグループにまとめます (見た目は変わりません)",
+    if (menu_command(Command::Group, free.empty() ? kLockedHelp : "選んだものを 1 つのグループにまとめます (見た目は変わりません)",
                     !free.empty())) {
         group_later();
     }
@@ -178,8 +215,8 @@ std::vector<std::string> split_ids(const std::string& s) {
 namespace {
 
 // 一覧の 1 行: 開く・閉じる・種類のアイコン・名前・ロック・表示。行をドラッグして別の行に落とすと、その子にする。
-// badge: くり抜き・合体の中の形の組み合わせ方 (名前の右の端に出す。無ければ null)。weak: 薄く出す
-void object_row(Object& o, const TreeRow& row, const char* badge, bool weak) {
+// badge: くり抜き・合体の中の形の組み合わせ方 (名前の右の端に出す。無ければ null)。weak: 薄く出す。reveal: 見える所まで一覧を流す
+void object_row(Object& o, const TreeRow& row, const char* badge, bool weak, bool reveal) {
     ImGui::PushID(o.id.c_str());
     const bool selected = is_picked(o.id);
     const char* name = object_label(o);
@@ -192,6 +229,7 @@ void object_row(Object& o, const TreeRow& row, const char* badge, bool weak) {
             g.collapsed.erase(o.id);
         }
     }
+    const bool renaming = g.renaming_material == kRenameObject + o.id;
     ui::IconRow look{object_icon(o), kind_style(object_kind(o)).icon};
     look.selected = selected;
     look.weak = weak;
@@ -205,7 +243,11 @@ void object_row(Object& o, const TreeRow& row, const char* badge, bool weak) {
         look.mark = &kAnimMark;
         look.mark_help = anim_help;
     }
-    if (ui::icon_row(name, look)) click_select(o.id, true);
+    if (ui::icon_row(renaming ? "" : name, look)) click_select(o.id, true);
+    if (reveal) ui::keep_item_visible();
+    if (const ImGuiIO& io = ImGui::GetIO(); !renaming && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !io.KeyCtrl && !io.KeyShift) {
+        start_rename(o);
+    }
     {
         // 選んでいる行なら選んでいるもの全部を運ぶ
         const std::vector<std::string> ids = selected ? picked_ids() : std::vector<std::string>{o.id};
@@ -234,6 +276,13 @@ void object_row(Object& o, const TreeRow& row, const char* badge, bool weak) {
     if (ui::row_button("##visible", 0, o.visible ? ui::Icon::Visible : ui::Icon::Hidden, o.visible ? "非表示" : "表示")) {
         o.visible = !o.visible;
         track(true);
+    }
+    if (renaming && ui::row_rename_input("##rename", &g.rename_text).finished) {
+        g.renaming_material.clear();
+        if (!g.rename_text.empty() && g.rename_text != name) {
+            o.name = g.rename_text;
+            track(true);
+        }
     }
     ImGui::PopID();
 }
@@ -275,6 +324,14 @@ void draw_object_rows(const std::vector<TreeRow>& list) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float x0 = ImGui::GetCursorScreenPos().x, x1 = x0 + ImGui::GetContentRegionAvail().x;
     const float step = ImGui::GetStyle().IndentSpacing, gap = ImGui::GetStyle().ItemSpacing.y;
+    // 足した・視点で選んだ・名前を変え始めた物の行が、見えるように流す (もう見えていれば動かない)
+    static std::string shown;
+    const std::vector<std::string> picked = picked_ids();
+    const std::string now = !g.renaming_material.empty() ? g.renaming_material : picked.empty() ? std::string{} : picked.back();
+    const std::string reveal = now != shown && !picked.empty() ? picked.back() : std::string{};
+    if (!reveal.empty()) request_frame();  // 流した後の絵は、次のフレームで出る
+    shown = now;
+    bool rename_shown = false;
     int hidden_depth = std::numeric_limits<int>::max();  // 隠している物の段。これより深い行も隠れている
     for (std::size_t at = 0; at < list.size(); ++at) {
         const TreeRow& row = list[at];
@@ -290,9 +347,11 @@ void draw_object_rows(const std::vector<TreeRow>& list) {
         look.draw_guides(dl, at, x0, step, top, std::floor(y + h * 0.5f), bottom,
                          x0 + step * static_cast<float>(row.depth) + (toggle ? 0.0f : ui::icon_width() * 0.6f));
         const auto badge = badges.find(o.id);
-        object_row(o, row, badge != badges.end() ? badge->second : nullptr, hidden || row.context);
+        object_row(o, row, badge != badges.end() ? badge->second : nullptr, hidden || row.context, o.id == reveal);
+        rename_shown = rename_shown || g.renaming_material == kRenameObject + o.id;
         for (int i = 0; i < row.depth; ++i) ui::end_indent();
     }
+    if (g.renaming_material.starts_with(kRenameObject) && !rename_shown) g.renaming_material.clear();  // 行が無くなった (消した・閉じた)
 }
 
 // 何も無い所の右クリック
@@ -320,6 +379,7 @@ void draw_found_rows(const SearchQuery& query) {
 }  // namespace
 
 void draw_outliner() {
+    drawn_frame = ImGui::GetFrameCount();
     // 上の 1 行は動かさない: 追加と検索
     if (ui::primary_button("##add", ui::Icon::Plus, "追加", kAddMenuHelp, key_text(Command::Add))) {
         const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
@@ -337,6 +397,7 @@ void draw_outliner() {
     if (const SearchQuery query(g.outliner_query); !query.empty()) {
         draw_found_rows(query);
     } else {
+        if (g.renaming_material.starts_with(kRenameObject)) ui::open_next_section();
         if (ui::section("オブジェクト")) {
             if (g.eval.objects.empty()) ui::note("上の「追加」で、図形・ライト・カメラなどを足します");
             draw_object_rows(outliner_rows());
