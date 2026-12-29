@@ -14,6 +14,18 @@ add_library(scene3d_render STATIC
   env_loader.cpp
   image_file.cpp
   ray_scene.cpp
+  renderer_air.cpp
+  renderer_crystal.cpp
+  renderer_dof.cpp
+  renderer_environment.cpp
+  renderer_items.cpp
+  renderer_materials.cpp
+  renderer_meshes.cpp
+  renderer_post.cpp
+  renderer_raytrace.cpp
+  renderer_reflection.cpp
+  renderer_shaders.cpp
+  renderer_shadows.cpp
   shader_code.cpp
   texture_cache.cpp
 )
