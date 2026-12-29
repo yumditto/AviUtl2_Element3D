@@ -88,7 +88,8 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | `editor_host.cpp` | 本体とのやり取り: 時間、シーンを開く・保存・確定・元に戻す、ダイアログの文字の項目の書き戻し | `open_document`・`commit`・`push_to_host`・`undo`・`refresh_look`・`update_shown` | [s1-editor.md](s1-editor.md)・[s4-dialog-items.md](s4-dialog-items.md) |
 | `editor_commands.cpp` | オブジェクトの選択と、追加・複製・分割・グループ・親子・削除などの操作 | `select_object`・`picked_ids`・`add_*_later`・`duplicate_later`・`group_later`・`delete_later` | [s4-hierarchy.md](s4-hierarchy.md) |
 | `editor_fields.cpp` | 設定の 1 行 (キーの印・数値・色・選ぶ一覧) と、変えた値の確定の見張り。見た目の部品は `ui_widgets.*` | `num_key`・`vec3_key`・`check`・`combo_enum`・`track` | |
-| `editor_outliner.cpp` | 左の一覧: 行、右クリックのメニュー、追加の道具 | `draw_outliner`・`object_menu`・`draw_add_tools` | |
+| `editor_outliner.cpp` | 左の一覧: 検索、行、右クリックのメニュー | `draw_outliner`・`object_row`・`object_menu` | [m3-ui.md](m3-ui.md) |
+| `editor_add_menu.cpp` | 追加メニュー: 分類・検索・最近・キーボード、種類ごとのアイコン。並べる物の表は core の `add_catalog.cpp` | `open_add_menu`・`draw_add_menu`・`kind_icon`・`add_item_later` | [m3-ui.md](m3-ui.md) |
 | `editor_view.cpp` | 視点: 3D の絵、選択の枠、ライトとカメラの印、ドラッグで落とす所、マウスの操作、右クリックのメニュー | `render_view`・`draw_view`・`handle_view_mouse` | |
 | `editor_gizmo.cpp` | 視点のギズモ (移動・回転・拡大縮小・文字のカーニング)、吸着、外接直方体 | `handle_gizmo`・`draw_gizmo`・`snap_move`・`body_of` | [s4-gizmo.md](s4-gizmo.md) |
 | `editor_timeline.cpp` | タイムライン: 再生、時間、キーの設定、範囲のバー | `draw_timeline`・`draw_key_panel`・`seek_host` | [s2-timeline.md](s2-timeline.md) |
@@ -103,7 +104,7 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | ファイル | 画面 | 主な関数 |
 |---|---|---|
 | `editor_inspector.cpp` | 入口と、オブジェクトに共通の設定 (ピボット・親・出す範囲・整列) | `draw_inspector`・`draw_object_inspector`・`draw_align_section` |
-| `editor_inspector_text.cpp` | 3Dテキスト (ダイアログの文字の項目)・文字アニメ・カーニング | `draw_text_inspector`・`item_row`・`draw_text_anim_inspector` |
+| `editor_inspector_text.cpp` | 3Dテキスト (ダイアログの文字の項目)・文字アニメ・カーニング | `draw_text_inspector`・`item_row`・`draw_text_anim_section` |
 | `editor_inspector_camera.cpp` | 視点とカメラ (場所・レンズ・ピント・ぼけ)・本体のカメラ制御 | `draw_camera_inspector`・`draw_camera_*_section` |
 | `editor_inspector_light.cpp` | ライティング・ライト (場所・配光・影)・オブジェクトの影 | `draw_lighting_inspector`・`draw_light_*_section` |
 | `editor_inspector_scene.cpp` | シーン全体: 効果・環境・大気・霧・コントロール・設定 | `draw_effects_inspector`・`draw_environment_inspector`・`draw_fog_inspector`・`draw_settings_inspector` |
@@ -120,6 +121,7 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | `ui_theme.*` | 色・大きさなどの見た目の値 |
 | `ui_widgets.*` | 共通の部品。宣言は全部 `ui_widgets.hpp`。中身は、値の部品 (数値の欄・スイッチ・色・選ぶ一覧)・ボタン・行・文がここ |
 | `ui_panels.cpp` | まとまりの部品の中身: 見出し (`section`)・形を選ぶ格子 (`choice_grid`)・アイコンのボタン・縦のタブ・カード (`begin_card`) |
+| `ui_list.cpp` | 探す・並べる部品の中身: 探す欄 (`search_input`)・一覧の行 (`icon_row`)・絵の並ぶメニュー (`menu_cell`)・押してほしいボタン (`primary_button`) |
 | `ui_icons.*` | 線のアイコン (24×24 のマス、太さ 1.6)。足すときは `Icon` に名前、`draw_icon` に線 |
 | `view_grid_gpu.*` | 視点のグリッド |
 | `material_thumbs.*`・`model_thumbs.*`・`environment_thumbs.*` | 質感・モデル・環境の一覧の小さな絵 |
@@ -154,6 +156,7 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | カメラ・ライト・影 | `camera_object.hpp`・`light.hpp`・`light_profile.hpp`・`shadow.hpp`・`light_caustics.hpp` |
 | 空気の物 | `fog.hpp`・`volume.hpp`・`motes.hpp` (`scene3d/` はシーンの値、`text3d/` は式) |
 | 一覧の操作・親子・元に戻す | `object_edit.hpp`・`hierarchy.hpp`・`history.hpp` |
+| 追加できる物の表 (名前・分類・別名)・文字の検索 | `add_catalog.hpp`・`text_search.hpp` |
 | エディタの画面の割り付け・設定・プレビューのまとめ | `editor_layout.hpp`・`editor_settings.hpp`・`preview_quality.hpp` |
 | ギズモ・吸着・整列・数値の式 | `gizmo.hpp`・`arrange.hpp`・`number_input.hpp` |
 | 本体のカメラ・3D配置 | `host_camera.hpp`・`host_space.hpp` |
