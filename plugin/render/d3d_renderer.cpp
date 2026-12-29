@@ -31,8 +31,6 @@ using Microsoft::WRL::ComPtr;
 
 namespace text3d::win {
 
-namespace {
-
 constexpr DXGI_FORMAT kColorFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 constexpr DXGI_FORMAT kDepthFormat = DXGI_FORMAT_D32_FLOAT;
 constexpr UINT kMaxSize = static_cast<UINT>(kMaxTextureSize);
@@ -154,7 +152,7 @@ struct GpuDeformSpace {
 };
 static_assert(sizeof(GpuDeformSpace) == 96);
 
-void put_deform_space(const DrawItem& item, GpuDeformSpace& out, std::uint32_t& in_group) {
+inline void put_deform_space(const DrawItem& item, GpuDeformSpace& out, std::uint32_t& in_group) {
     in_group = item.deform_count > 0 && item.deform_in_group ? 1u : 0u;
     for (int r = 0; r < 3; ++r) {
         for (int c = 0; c < 4; ++c) {
@@ -165,7 +163,7 @@ void put_deform_space(const DrawItem& item, GpuDeformSpace& out, std::uint32_t& 
 }
 
 // 変形 (DrawItem) を定数に写す
-void put_deforms(const DrawItem& item, GpuDeform (&out)[kMaxMeshDeforms], std::uint32_t& count, float& eps) {
+inline void put_deforms(const DrawItem& item, GpuDeform (&out)[kMaxMeshDeforms], std::uint32_t& count, float& eps) {
     const auto put = [](float* dst, Vec3 v) {
         dst[0] = v.x;
         dst[1] = v.y;
@@ -585,7 +583,7 @@ static_assert(kMaxLetterMaterials == 3 && kMaxLetterMaterialLetters == 1024, "sc
 static_assert(offsetof(SceneConstants, letter_ids) % 16 == 0);
 static_assert(offsetof(SceneConstants, deforms) % 16 == 0);
 
-GpuLight to_gpu(const SceneLight& l) {
+inline GpuLight to_gpu(const SceneLight& l) {
     GpuLight g{};
     const auto put = [](float* dst, Vec3 v) {
         dst[0] = v.x;
@@ -609,7 +607,7 @@ GpuLight to_gpu(const SceneLight& l) {
     return g;
 }
 
-GpuMaterial to_gpu(const PbrMaterial& m) {
+inline GpuMaterial to_gpu(const PbrMaterial& m) {
     return {{m.base_color.x, m.base_color.y, m.base_color.z},
             m.metallic,
             m.roughness,
@@ -628,7 +626,7 @@ GpuMaterial to_gpu(const PbrMaterial& m) {
             std::isfinite(m.film_thickness) ? std::max(m.film_thickness, 0.0f) : 0.0f};
 }
 
-GpuStyle to_gpu_style(const PbrMaterial& m) {
+inline GpuStyle to_gpu_style(const PbrMaterial& m) {
     return {{m.shader_color.x, m.shader_color.y, m.shader_color.z},
             static_cast<std::uint32_t>(m.shader),
             {m.shader_params[0], m.shader_params[1], m.shader_params[2], m.shader_params[3]}};
@@ -684,13 +682,13 @@ struct PostConstants {
 static_assert(sizeof(PostConstants) == 32);
 
 
-void copy_matrix(float (&dst)[16], const Mat4& m) {
+inline void copy_matrix(float (&dst)[16], const Mat4& m) {
     for (int i = 0; i < 4; ++i) {
         for (int j = 0; j < 4; ++j) dst[i * 4 + j] = m.m[i][j];
     }
 }
 
-std::wstring hr_text(const wchar_t* what, HRESULT hr) {
+inline std::wstring hr_text(const wchar_t* what, HRESULT hr) {
     wchar_t buf[160];
     std::swprintf(buf, std::size(buf), L"%ls (hr=0x%08lX)", what, static_cast<unsigned long>(hr));
     return buf;
@@ -1343,8 +1341,6 @@ GpuVertex to_gpu(const MeshVertex& v) {
             pack_face(v.face), v.rest.x, v.rest.y, v.rest.z,
             {v.glyph_lo_x, v.glyph_lo_y, v.glyph_hi_x, v.glyph_hi_y}, v.letter, v.uv.x, v.uv.y};
 }
-
-}  // namespace
 
 GpuVertices to_gpu_vertices(const TriangleList& tris) {
     GpuVertices out;
@@ -2144,10 +2140,10 @@ void Renderer::for_letter_groups(const MeshBuffer& mb, const ItemPlan& plan, std
 }
 
 // 標準でないシェーダーの種類 (M2-26) の質感があるか
-static bool styled(const PbrMaterial& m) { return m.shader != ShaderType::Standard; }
+inline bool styled(const PbrMaterial& m) { return m.shader != ShaderType::Standard; }
 // レイトレーシング (M2-34) で描くか
-static bool ray_traced(const FrameParams& params) { return params.ray_passes > 0 && params.view_mode == 0; }
-static bool styled(const FaceMaterials& f) { return styled(f.front) || styled(f.bevel) || styled(f.side) || styled(f.back); }
+inline bool ray_traced(const FrameParams& params) { return params.ray_passes > 0 && params.view_mode == 0; }
+inline bool styled(const FaceMaterials& f) { return styled(f.front) || styled(f.bevel) || styled(f.side) || styled(f.back); }
 
 bool Renderer::traces_reflections(const FrameParams& params) {
     return params.reflection > kReflectionOff && params.view_mode == 0 && !ray_traced(params);
@@ -3635,7 +3631,7 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
 }
 
 // ライトを定数に写す
-static void put_lights(SceneConstants& c, const FrameParams& params, bool shadows) {
+void put_lights(SceneConstants& c, const FrameParams& params, bool shadows) {
     const int slice_count = std::min(static_cast<int>(params.shadow_slices.size()), kMaxShadowSlices);
     c.light_count = static_cast<std::uint32_t>(std::min<std::size_t>(params.lights.size(), kMaxSceneLights));
     for (std::uint32_t li = 0; li < c.light_count; ++li) {
