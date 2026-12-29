@@ -103,7 +103,7 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | `editor_inspector_camera.cpp` | 視点とカメラ (場所・レンズ・ピント・ぼけ)・本体のカメラ制御 | `draw_camera_inspector`・`draw_camera_*_section` |
 | `editor_inspector_light.cpp` | ライティング・ライト (場所・配光・影)・オブジェクトの影 | `draw_lighting_inspector`・`draw_light_*_section` |
 | `editor_inspector_scene.cpp` | シーン全体: 効果・環境・大気・霧・コントロール・設定 | `draw_effects_inspector`・`draw_environment_inspector`・`draw_fog_inspector`・`draw_settings_inspector` |
-| `editor_inspector_shape.cpp` | 図形・宝石・押し出し・回転体・スイープ | `draw_shape_section`・`draw_extrude_sections`・`draw_sweep_sections` |
+| `editor_inspector_shape.cpp` | 図形・宝石・押し出し・回転体・スイープ | `draw_shape_section`・`draw_extrude_sections`・`draw_sweep_sections`・`bevel_profile_grid` |
 | `editor_inspector_model.cpp` | 読み込んだモデル (ファイル・メッシュ・質感スロット) | `draw_model_sections` |
 | `editor_inspector_modifiers.cpp` | モディファイア (変形・くり抜き・合体・散布) | `draw_modifier_section`・`draw_scatter_modifier` |
 | `editor_inspector_air.cpp` | 煙・雲、浮遊物 | `draw_volume_sections`・`draw_motes_sections` |
@@ -114,7 +114,9 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | ファイル | 役割 |
 |---|---|
 | `ui_theme.*` | 色・大きさなどの見た目の値 |
-| `ui_widgets.*` | 共通の部品 (数値の欄・ボタン・見出しなど) |
+| `ui_widgets.*` | 共通の部品。宣言は全部 `ui_widgets.hpp`。中身は、値の部品 (数値の欄・スイッチ・色・選ぶ一覧)・ボタン・行・文がここ |
+| `ui_panels.cpp` | まとまりの部品の中身: 見出し (`section`)・形を選ぶ格子 (`choice_grid`)・アイコンのボタン・縦のタブ・カード (`begin_card`) |
+| `ui_icons.*` | 線のアイコン (24×24 のマス、太さ 1.6)。足すときは `Icon` に名前、`draw_icon` に線 |
 | `view_grid_gpu.*` | 視点のグリッド |
 | `material_thumbs.*`・`model_thumbs.*`・`environment_thumbs.*` | 質感・モデル・環境の一覧の小さな絵 |
 | `perf_panel.*` | 「計測」の画面 |
