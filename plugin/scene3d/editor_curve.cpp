@@ -207,6 +207,7 @@ void draw_curve_editor() {
         ImGui::End();
         return;
     }
+    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) g.place_now = place::kNone;
     bool changed = false;
     if (!g.curve_anim.empty()) {
         ui::note_inline("文字アニメ (登場・退場) のイージング");

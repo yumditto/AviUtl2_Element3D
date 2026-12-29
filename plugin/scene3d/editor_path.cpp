@@ -95,6 +95,7 @@ void draw_path_editor() {
         ImGui::End();
         return;
     }
+    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) g.place_now = place::kNone;
     const bool revolve = o->type == ObjectType::Revolve;  // 回転体の断面: 開いた線も描ける・縦の軸 (X = 0) を出す
     const bool sweep = o->type == ObjectType::Sweep;       // スイープ: レールと断面を切り替える。どちらも開いた線を描ける
     if (!sweep) g.path_part = 0;

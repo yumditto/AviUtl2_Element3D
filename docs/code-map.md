@@ -75,11 +75,15 @@
 ### エディタ
 
 UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の状態と項目ごとの引っ越し先は [m3-ui.md](m3-ui.md)。エディタの状態は 1 つの構造体 `Editor` (実体は `g`)。中身は役割ごとのファイルに分けてある (M2-61)。
-1 フレームの流れは `editor.cpp` の `frame` → `draw_ui` → 区画ごとの `draw_*`。
+1 フレームの流れは `editor.cpp` の `frame` → `editor_shell.cpp` の `draw_ui` → 区画ごとの `draw_*` → キーの命令 (`run_shortcuts`)。
 
 | ファイル | 中にある物 | 主な関数 | 文書 |
 |---|---|---|---|
-| `editor.hpp`・`editor.cpp` | 窓: D3D11 と ImGui の用意、上の帯、区画の並べ方、窓のメッセージ (キーの一部も)、公開の関数 | `editor_create`・`window_proc`・`frame`・`draw_ui` | |
+| `editor.hpp`・`editor.cpp` | 窓: D3D11 と ImGui の用意、1 フレームの流れ、窓のメッセージ、公開の関数 | `editor_create`・`window_proc`・`frame`・`prepare_keys` | |
+| `editor_shell.cpp` | 画面の枠: 上の帯、左の道具、区画の並べ方と境目、作業の切り替え、視点を広げる。四角の計算は core の `editor_layout.hpp` | `draw_ui`・`draw_top_bar`・`draw_tools`・`set_workspace`・`toggle_wide_view` | [m3-ui.md](m3-ui.md) |
+| `editor_keymap.cpp` | 命令の表: キーで動く操作の名前・効く場所・キー・実行する関数。メニューの右のキーとボタンの説明もここから読む | `kCommands`・`run_shortcuts`・`menu_command`・`with_keys` | [m3-ui.md](m3-ui.md) |
+| `editor_messages.cpp` | 視点の下に重ねる知らせ: 注意 (6 秒)・エラー (直るまで)・途中の表示・処理時間 | `notify`・`notify_done`・`set_trouble`・`draw_messages` | |
+| `editor_preferences.cpp` | エディタの設定の窓と、設定・画面の配置のファイル (`%APPDATA%\scene3d`) | `draw_settings_window`・`load_preferences`・`save_preferences` | |
 | `editor_internal.hpp` | 下のファイルだけが使う共通の物: `Editor`、別のファイルから呼ぶ関数の宣言、2 つ以上のファイルが使う定数と構造体 | | |
 | `editor_host.cpp` | 本体とのやり取り: 時間、シーンを開く・保存・確定・元に戻す、ダイアログの文字の項目の書き戻し | `open_document`・`commit`・`push_to_host`・`undo`・`refresh_look`・`update_shown` | [s1-editor.md](s1-editor.md)・[s4-dialog-items.md](s4-dialog-items.md) |
 | `editor_commands.cpp` | オブジェクトの選択と、追加・複製・分割・グループ・親子・削除などの操作 | `select_object`・`picked_ids`・`add_*_later`・`duplicate_later`・`group_later`・`delete_later` | [s4-hierarchy.md](s4-hierarchy.md) |
@@ -119,15 +123,18 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | `ui_icons.*` | 線のアイコン (24×24 のマス、太さ 1.6)。足すときは `Icon` に名前、`draw_icon` に線 |
 | `view_grid_gpu.*` | 視点のグリッド |
 | `material_thumbs.*`・`model_thumbs.*`・`environment_thumbs.*` | 質感・モデル・環境の一覧の小さな絵 |
-| `perf_panel.*` | 「計測」の画面 |
+| `perf_panel.*` | 「計測」の画面 (エディタの設定の「計測」) |
 
 ### エディタに新しい画面を足すとき
 
 1. 中身は新しい `editor_<画面>.cpp` に書き、`CMakeLists.txt` に足す。前からのファイルには、呼び出しだけを足す。
 2. 別のファイルから呼ぶ関数だけを `editor_internal.hpp` で宣言する (既定の引数も宣言の側に書く)。そのファイルだけの物は、無名の名前空間に置く。
-3. 画面をまたいで覚える値は `Editor` に足す。1 つの画面の中だけの値は、その `.cpp` に置く。
+3. 画面をまたいで覚える値は `Editor` に足す。1 つの画面の中だけの値は、その `.cpp` に置く。シーンに入らない好みの値は core の `EditorSettings`、
+   区画の大きさやタブは `EditorArrangement` に足すと、ファイルに保存される。
 4. シーンの値を変えたら `track`、一覧の並びや中身を変えたら `structure_changed` を呼ぶ。保存と元に戻すは、フレームの終わりにまとめて行われる。
    ファイルを選ぶ窓や本体への書き込みは、`later` でフレームの外に出す。
+5. キーで動く操作は、`editor_internal.hpp` の `Command` と `editor_keymap.cpp` の `kCommands` に足す。ほかのファイルで `IsKeyPressed` を書かない
+   (別の窓の中だけのキーは除く)。知らせは `notify`、直るまで残すエラーは `set_trouble`。
 
 ## 計算 (core)
 
@@ -147,5 +154,6 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | カメラ・ライト・影 | `camera_object.hpp`・`light.hpp`・`light_profile.hpp`・`shadow.hpp`・`light_caustics.hpp` |
 | 空気の物 | `fog.hpp`・`volume.hpp`・`motes.hpp` (`scene3d/` はシーンの値、`text3d/` は式) |
 | 一覧の操作・親子・元に戻す | `object_edit.hpp`・`hierarchy.hpp`・`history.hpp` |
+| エディタの画面の割り付け・設定・プレビューのまとめ | `editor_layout.hpp`・`editor_settings.hpp`・`preview_quality.hpp` |
 | ギズモ・吸着・整列・数値の式 | `gizmo.hpp`・`arrange.hpp`・`number_input.hpp` |
 | 本体のカメラ・3D配置 | `host_camera.hpp`・`host_space.hpp` |

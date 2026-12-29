@@ -28,9 +28,9 @@ void object_menu() {
     const bool shapes = !picked_shapes().empty();
     const char* text_help = "3Dテキスト (ダイアログの文字) は 1 つだけなので複製・コピーできません";
     add_object_menu();
-    if (ui::command("複製", "Ctrl+D", shapes ? nullptr : text_help, shapes)) duplicate_later();
-    if (ui::command("コピー", "Ctrl+C", shapes ? nullptr : text_help, shapes)) copy_selection();
-    if (ui::command("貼り付け", "Ctrl+V", "コピーしたオブジェクトを追加します (別の 3Dシーンからも貼れます)")) paste_later();
+    if (menu_command(Command::Duplicate, shapes ? nullptr : text_help, shapes)) duplicate_later();
+    if (menu_command(Command::Copy, shapes ? nullptr : text_help, shapes)) copy_selection();
+    if (menu_command(Command::Paste, "コピーしたオブジェクトを追加します (別の 3Dシーンからも貼れます)")) paste_later();
     if (const Object* o = picked_model(); o && ui::command("プリセットとして保存", nullptr, kSaveModelHelp)) save_model_preset_later(o->id);
     const std::vector<std::string> free = picked_unlocked();
     bool has_group = false, has_parent = false;
@@ -40,7 +40,7 @@ void object_menu() {
         has_parent |= o && !o->parent.empty();
     }
     const char* locked_help = "ロック中は変更できません";
-    if (ui::command("グループ化", "Ctrl+G", free.empty() ? locked_help : "選んだものを 1 つのグループにまとめます (見た目は変わりません)",
+    if (menu_command(Command::Group, free.empty() ? locked_help : "選んだものを 1 つのグループにまとめます (見た目は変わりません)",
                     !free.empty())) {
         group_later();
     }
@@ -53,7 +53,7 @@ void object_menu() {
         }
         ui::end_submenu();
     }
-    if (ui::command("グループ解除", "Ctrl+Shift+G",
+    if (menu_command(Command::Ungroup,
                     has_group ? "中身をグループの外へ出し、グループを消します (見た目は変わりません)" : "グループを選んでいません",
                     has_group)) {
         ungroup_later();
@@ -62,33 +62,33 @@ void object_menu() {
                     has_parent)) {
         set_parent_later(free, "");
     }
-    if (ui::command("削除", "Delete", free.empty() ? "ロック中は削除できません" : "グループは中身も削除します", !free.empty())) {
+    if (menu_command(Command::Delete, free.empty() ? "ロック中は削除できません" : "グループは中身も削除します", !free.empty())) {
         delete_later();
     }
 }
 
 // タイムラインのオブジェクトの行 (範囲のバー) の右クリックのメニュー (12/22 ゆむさん: カットはタイムラインで操作する)。
-// カット (始め・終わりを今の時間に・分割)、専用の窓 (パス・断面・レール) を開く、削除
+// カット (始め・終わりを切る、分割)、専用の窓 (パス・断面・レール) を開く、削除
 void timeline_object_menu(const Object& o) {
     const std::vector<std::string> free = picked_unlocked();
     const char* locked_why = "ロック中は変更できません";
-    if (ui::command("始めを今の時間に", "Alt+[", free.empty() ? locked_why : "今の時間から出します (前を切る。始めのキーもついていく)",
+    if (menu_command(Command::TrimStart, free.empty() ? locked_why : "今の時間から出します (前を切る。始めのキーもついていく)",
                     !free.empty())) {
         trim_picked(true);
     }
-    if (ui::command("終わりを今の時間に", "Alt+]", free.empty() ? locked_why : "今の時間の前まで出します (後ろを切る。終わりのキーもついていく)",
+    if (menu_command(Command::TrimEnd, free.empty() ? locked_why : "今の時間の前まで出します (後ろを切る。終わりのキーもついていく)",
                     !free.empty())) {
         trim_picked(false);
     }
-    if (ui::command("始めを今の時間へずらす", "[",
+    if (menu_command(Command::SlideStart,
                     free.empty() ? locked_why : "範囲とキーをまとめて動かし、始めを今の時間にします (長さは同じ)", !free.empty())) {
         slide_picked_to_now(true);
     }
-    if (ui::command("終わりを今の時間へずらす", "]",
+    if (menu_command(Command::SlideEnd,
                     free.empty() ? locked_why : "範囲とキーをまとめて動かし、終わりを今の時間にします (長さは同じ)", !free.empty())) {
         slide_picked_to_now(false);
     }
-    if (ui::command("今の時間で分割", "Ctrl+Shift+D",
+    if (menu_command(Command::Split,
                     free.empty() ? locked_why : "今の時間で前と後ろの 2 つに分けます (名前・キーは同じ。3Dテキストは分けません)",
                     !free.empty())) {
         split_later();
@@ -105,7 +105,7 @@ void timeline_object_menu(const Object& o) {
         }
     }
     ui::menu_separator();
-    if (ui::command("削除", "Delete", free.empty() ? "ロック中は削除できません" : "グループは中身も削除します", !free.empty())) {
+    if (menu_command(Command::Delete, free.empty() ? "ロック中は削除できません" : "グループは中身も削除します", !free.empty())) {
         delete_later();
     }
 }
@@ -262,9 +262,8 @@ const char* const kTextAddedHelp = "3Dテキストはもう追加しています
 
 }  // namespace
 
-// 「オブジェクトを追加」のメニュー (一覧の右クリック)
-void add_object_menu() {
-    if (!ui::begin_submenu("オブジェクトを追加")) return;
+// 追加するものの並び (「オブジェクトを追加」のメニューの中身。Shift+A では、これだけをマウスの所に開く)
+void add_object_items() {
     if (ui::begin_submenu("図形")) {
         for (int k = 0; k < kBasicShapeKindCount; ++k) {
             const auto kind = static_cast<BasicShapeKind>(k);
@@ -309,6 +308,12 @@ void add_object_menu() {
     if (ui::command("モデル...", nullptr, kModelAddHelp)) add_model_later();
     if (ui::command("グループ", nullptr, "空のグループ (形の無い親)。一覧で中へドラッグしたものが一緒に動きます")) add_group_later();
     if (ui::command("くり抜き・合体", nullptr, kBooleanAddHelp)) add_group_later(true);
+}
+
+// 「オブジェクトを追加」のメニュー (一覧・視点の右クリック)
+void add_object_menu() {
+    if (!ui::begin_submenu("オブジェクトを追加")) return;
+    add_object_items();
     ui::end_submenu();
 }
 
@@ -470,7 +475,6 @@ void draw_object_rows(float right) {
 }  // namespace
 
 void draw_outliner() {
-    g.outliner_focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
     draw_add_tools();
     if (ui::section("オブジェクト")) {
         const float right = (ui::icon_width() + ui::px(ui::space::xs)) * 2.0f;
@@ -491,7 +495,7 @@ void draw_outliner() {
     // 何も無い所の右クリック
     if (ui::begin_area_menu("##outliner_menu")) {
         add_object_menu();
-        if (ui::command("貼り付け", "Ctrl+V", "コピーしたオブジェクトを追加します (別の 3Dシーンからも貼れます)")) paste_later();
+        if (menu_command(Command::Paste, "コピーしたオブジェクトを追加します (別の 3Dシーンからも貼れます)")) paste_later();
         ui::end_menu();
     }
 }

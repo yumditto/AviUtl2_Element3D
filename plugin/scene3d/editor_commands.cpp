@@ -314,7 +314,7 @@ void paste_later() {
     later([text = std::move(text)] {
         const std::vector<std::string> added = paste_objects(g.scene, text);
         if (added.empty()) {
-            g.status = L"貼り付けられるオブジェクトがありません";
+            notify(L"貼り付けられるオブジェクトがありません");
             return;
         }
         select_added(added);
@@ -414,7 +414,7 @@ void trim_picked(bool start) {
         changed = true;
     }
     if (changed) track(true);
-    if (blocked) g.status = L"始めは終わりより前、終わりは始めより後にだけ置けます";
+    if (blocked) notify(L"始めは終わりより前、終わりは始めより後にだけ置けます");
 }
 
 // 選んだオブジェクトを今の時間で 2 つに分ける (AE の Ctrl+Shift+D)。ロック中・3Dテキストは分けない
@@ -430,7 +430,7 @@ void split_later() {
             if (!a.empty()) added.push_back(std::move(a));
         }
         if (added.empty()) {
-            g.status = L"今の時間が出す範囲の中 (端を除く) にあるオブジェクトだけ分けられます";
+            notify(L"今の時間が出す範囲の中 (端を除く) にあるオブジェクトだけ分けられます");
             return;
         }
         select_added(added);
@@ -456,9 +456,9 @@ void set_parent_later(std::vector<std::string> ids, std::string parent) {
             return any;
         });
         if (refused) {
-            g.status = L"ロック中のもの・自分の中 (子や孫) には移せません";
+            notify(L"ロック中のもの・自分の中 (子や孫) には移せません");
         } else if (changed) {
-            g.status.clear();
+            clear_notice(Notice::Other);
         }
         if (changed && !parent.empty()) g.collapsed.erase(parent);  // 入れた先を開いて見せる
     });
@@ -486,9 +486,9 @@ void move_objects_later(std::vector<std::string> ids, std::string target, DropPl
             return move_objects(s, free, target, place, g.time, host_controls());
         });
         if (refused) {
-            g.status = L"ロック中のもの・自分の中 (子や孫) には移せません";
+            notify(L"ロック中のもの・自分の中 (子や孫) には移せません");
         } else if (changed) {
-            g.status.clear();
+            clear_notice(Notice::Other);
         }
         if (changed && place == DropPlace::Into) g.collapsed.erase(target);  // 一覧でも、入れた先を開いて見せる
     });
@@ -499,7 +499,7 @@ void move_objects_later(std::vector<std::string> ids, std::string target, DropPl
 void group_later(std::optional<BooleanOp> boolean) {
     bool locked = false;
     const std::vector<std::string> ids = picked_unlocked(&locked);
-    if (locked) g.status = L"ロック中のものはグループにまとめられません";
+    if (locked) notify(L"ロック中のものはグループにまとめられません");
     if (ids.empty()) return;
     later([ids, boolean] {
         hierarchy_op([&](Scene& s) {
@@ -565,7 +565,7 @@ void add_group_later(bool boolean) {
 void delete_later() {
     bool locked = false;
     const std::vector<std::string> ids = picked_unlocked(&locked);
-    if (locked) g.status = L"ロック中のオブジェクトは削除できません (一覧でロック解除してください)";
+    if (locked) notify(L"ロック中のオブジェクトは削除できません (一覧でロック解除してください)");
     if (ids.empty()) return;
     later([ids] {
         const bool changed = hierarchy_op([&](Scene& s) {

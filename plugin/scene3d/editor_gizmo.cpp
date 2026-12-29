@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <deque>
 
+#include "common.hpp"
 #include "scene3d/kerning.hpp"
 #include "scene3d/light.hpp"
 #include "scene3d/number_input.hpp"
@@ -80,6 +81,7 @@ GizmoTarget gizmo_target_of(const std::string& id) {
 }  // namespace
 
 GizmoTarget gizmo_target() {
+    if (g.select_only) return {};
     if (g.sel == Selection::Text) return gizmo_target_of(kTextObjectId);
     if (g.sel != Selection::Object) return {};
     return gizmo_target_of(g.sel_id);
@@ -99,13 +101,10 @@ unsigned place_mask_of(GizmoMode m) {
 
 }  // namespace
 
-const char* gizmo_mode_help(GizmoMode m) {
-    switch (m) {
-        case GizmoMode::Move: return "矢印で X・Y・Z へ、真ん中の四角で画面に平行に動かす (W)";
-        case GizmoMode::Rotate: return "リングで X・Y・Z の角度を回す (E)";
-        case GizmoMode::Scale: return "四角で軸ごとに、真ん中の四角で 3 つとも拡大縮小 (R)";
-    }
-    return nullptr;
+void set_gizmo_tool(std::optional<GizmoMode> mode) {
+    if (g.gizmo_dragging || g.letter_dragging) return;
+    g.select_only = !mode;
+    if (mode) g.gizmo_mode = *mode;
 }
 
 namespace {
@@ -295,7 +294,7 @@ void handle_gizmo(ImVec2 size, const GizmoFrame& frame, const GizmoTarget& targe
             why = L"注視点を向けているカメラは回せません (注視点で向きを変えるか、「注視点を向ける」をオフにします)";
         }
         if (why) {
-            g.status = why;
+            notify(why);
         } else {
             g.gizmo_drag = begin_gizmo_drag(*target.scene, *target.object, g.gizmo_mode, g.gizmo_hover, frame, mouse);
             g.gizmo_id = target.object->id;
@@ -346,7 +345,7 @@ void handle_gizmo(ImVec2 size, const GizmoFrame& frame, const GizmoTarget& targe
 // 原点 = 選んだ文字の中心 (ドラッグ中は動かした所)。軸はワールドの X・Y・Z (文字の座標に直して横・縦だけ使う)
 std::optional<GizmoFrame> letter_gizmo(ImVec2 size, float length) {
     sync_letters();
-    if (g.letters.empty() || g.gizmo_dragging) return std::nullopt;
+    if (g.letters.empty() || g.gizmo_dragging || g.select_only) return std::nullopt;
     const Object* owner = letter_owner();
     if (!owner || !gizmo_target_of(owner->id)) return std::nullopt;
     if (!g.letter_dragging) {
@@ -378,9 +377,9 @@ void handle_letter_gizmo(ImVec2 size, const GizmoFrame& frame) {
         g.gizmo_pressed = true;
         Object* slot = kerning_slot(*owner);
         if (g.gizmo_mode != GizmoMode::Move) {
-            g.status = L"選んだ文字は動かすだけです (移動 W。横はカーニング、縦はベースラインシフト)";
+            notify(from_utf8(with_keys("選んだ文字は動かすだけです (移動 {tool_move}。横はカーニング、縦はベースラインシフト)")));
         } else if (!slot) {
-            g.status = L"ロック中の文字は動かせません";
+            notify(L"ロック中の文字は動かせません");
         } else {
             Object proxy;
             proxy.transform.position = g.letter_center;

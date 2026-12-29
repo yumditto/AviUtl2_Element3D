@@ -178,6 +178,7 @@ namespace {
 void close_document() {
     if (g.has_doc && g.object) SceneStore::instance().release(g.object);
     g.has_doc = false;
+    for (std::string& t : g.trouble) t.clear();  // エラーはどれも、開いていたシーンのもの
     g.loaded_data.clear();
     g.scene = Scene{};
     g.committed = Scene{};
@@ -329,7 +330,7 @@ void set_camera_target(bool on) {
         if (!same) es->set_object_flag(q.object, OBJECT_FLAG_TYPE::ENABLE_CAMERA, q.on);
         q.ok = true;
     });
-    if (!called || !p.ok) g.status = L"カメラ制御の対象を変えられません (再生・出力中?)";
+    if (!called || !p.ok) notify(L"カメラ制御の対象を変えられません (再生・出力中?)");
 }
 
 namespace {
@@ -390,11 +391,11 @@ ItemWrite write_items_in(EDIT_SECTION* es, EFFECT_HANDLE effect, const std::vect
 // 書けなかった項目があれば知らせ、本体が最後に描いた値へ戻す
 void report_item_write(const ItemWrite& r) {
     if (r.unsupported > 0) {
-        g.status = L"この値はダイアログで変えてください: " + r.first_bad;
+        notify(L"この値はダイアログで変えてください: " + r.first_bad);
     } else if (r.moving > 0) {
-        g.status = L"トラックバーに移動が付いている値は、ダイアログで変えてください: " + r.first_bad;
+        notify(L"トラックバーに移動が付いている値は、ダイアログで変えてください: " + r.first_bad);
     } else if (r.failed > 0) {
-        g.status = L"本体のダイアログを書き換えられません (再生・出力中?): " + r.first_bad;
+        notify(L"本体のダイアログを書き換えられません (再生・出力中?): " + r.first_bad);
     } else {
         return;
     }
@@ -477,9 +478,9 @@ PlaceWrite write_place_items(EDIT_SECTION* es, EFFECT_HANDLE effect, unsigned ma
 
 void report_place_write(const PlaceWrite& r) {
     if (r.moving > 0) {
-        g.status = L"文字の配置のトラックバーに移動が付いている値は、ダイアログで変えてください";
+        notify(L"文字の配置のトラックバーに移動が付いている値は、ダイアログで変えてください");
     } else if (r.failed > 0) {
-        g.status = L"本体のダイアログの文字の配置を書き換えられません (再生・出力中?)";
+        notify(L"本体のダイアログの文字の配置を書き換えられません (再生・出力中?)");
     }
 }
 
@@ -551,8 +552,6 @@ void write_text_state(unsigned mask, Transform t, const std::vector<std::size_t>
         report_place_write(r);
         g.look_version = 0;  // 本体が最後に描いた値へ戻す
         refresh_look();
-    } else {
-        g.status.clear();
     }
     report_item_write(ir);
 }
@@ -598,10 +597,9 @@ void sync_text_enabled() {
 Scene scene_of_data(const std::string& data) {
     std::string error;
     Scene s = scene_from_item_data(data.c_str(), host_settings(), error);
-    if (!error.empty()) {
-        g.status = L"シーンデータを読めません (既定のシーンにしました): " + from_utf8(error);
-        log_warn(L"[scene3d] " + g.status);
-    }
+    const std::wstring why = error.empty() ? std::wstring() : L"シーンデータを読めません (既定のシーンにしました): " + from_utf8(error);
+    set_trouble(Trouble::SceneData, why);
+    if (!why.empty()) log_warn(L"[scene3d] " + why);
     return s;
 }
 
@@ -636,7 +634,6 @@ void open_document(OBJECT_HANDLE object, const std::string& data) {
         return;
     }
     close_document();
-    g.status.clear();
     g.has_doc = true;
     g.object = object;
     g.scene = scene_of_data(data);
@@ -741,7 +738,9 @@ void push_to_host(bool live) {
         SceneStore::instance().release(g.object);
         // 値は同じだがドラッグ中に途中のシーンを送っていた: 本体を項目の中身に戻して描き直させる
         if (unchanged && had_live) bump_host_revision();
-        g.status.clear();
+        set_trouble(Trouble::HostPaused, {});
+        set_trouble(Trouble::HostWrite, {});
+        if (!unchanged) set_trouble(Trouble::SceneData, {});  // 読めなかったデータは、今のシーンで置き換わった
         // シーンデータは同じ: 文字の配置・項目だけ書く
         if (unchanged && (extra != 0 || !items.empty())) write_text_state(extra, place, items);
         if (!unchanged && !items.empty()) report_item_write(item_result);
@@ -761,9 +760,11 @@ void push_to_host(bool live) {
             g.look_version = 0;
             refresh_look();
         }
-        g.status = g.edit_state == EDIT_HANDLE::EDIT_STATE_EDIT
-                       ? L"本体へ反映できませんでした (オブジェクトが消えた?)"
-                       : L"再生・出力中は本体へ反映できません (止めると反映します)";
+        if (g.edit_state == EDIT_HANDLE::EDIT_STATE_EDIT) {
+            set_trouble(Trouble::HostWrite, L"本体へ反映できませんでした (オブジェクトが消えた?)");
+        } else {
+            set_trouble(Trouble::HostPaused, L"再生・出力中は本体へ反映できません (止めると反映します)");
+        }
     }
 }
 

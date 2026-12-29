@@ -17,11 +17,15 @@ scene3d_add_aux2(scene3d
   editor_inspector_scene.cpp
   editor_inspector_shape.cpp
   editor_inspector_text.cpp
+  editor_keymap.cpp
   editor_labels.cpp
   editor_library.cpp
+  editor_messages.cpp
   editor_outliner.cpp
   editor_path.cpp
+  editor_preferences.cpp
   editor_presets.cpp
+  editor_shell.cpp
   editor_timeline.cpp
   editor_view.cpp
   environment_thumbs.cpp

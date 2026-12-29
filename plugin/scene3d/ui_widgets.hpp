@@ -7,6 +7,7 @@
 // 値の部品は、値が変わったか (changed) と、変え終わったか (finished: ドラッグを離した・選んだ) を返す。
 // 色・余白・大きさは ui_theme.hpp の値だけを使う。ImGui を直接呼ばず、足りない部品はここに足す。
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -235,6 +236,9 @@ Edit drag_number_width(const char* id, float* v, const Num& n, float reset, floa
 // 折りたためる見出し (太字と、上の線)。よく使うものは開いて、細かい設定は「詳細」として閉じておく。
 // summary: 閉じているときに右へ薄く出す、中身の要点 (縁取り「1本」、影「落とす・受ける」など。短く)
 bool section(const char* title, bool default_open = true, const std::string& summary = {});
+// ここから置く見出しの開閉を memory に覚える (鍵は「place/見出し」。初めの状態と同じなら入れない)。memory が null なら覚えない。
+// 物ごとに変わる見出し (番号や名前の付くもの。PushID の中か、題に ### がある) は入れず、窓が開いている間だけ覚える
+void remember_sections(std::map<std::string, bool>* memory, const char* place = "");
 
 // 形を選ぶ部品: 絵と名前のボタンを、幅いっぱいの格子に columns 列で並べて 1 つ選ぶ。
 // draw: 絵を描く (index = items の番号、c = 絵の真ん中、size = 1 辺、col = 線の色)
@@ -246,8 +250,27 @@ using ChoiceDraw = std::function<void(ImDrawList* dl, int index, ImVec2 c, float
 Edit choice_grid(const char* id, int* value, const Choice* items, int count, int columns, const ChoiceDraw& draw, const char* help = nullptr);
 
 // アイコンのボタン。マウスを乗せると名前とショートカットキー (右に薄く)、その下に説明を出す。
-// on: 使っている道具 (アクセント色で塗る)。使えないときは begin_disabled で薄くし、理由を help に書く。押されたら true
-bool icon_button(const char* id, Icon icon, const char* name, const char* shortcut = nullptr, bool on = false, const char* help = nullptr);
+// size: 1 辺 (100% 表示の px。0 なら kIconButton)。使えないときは begin_disabled で薄くし、理由を help に書く。押されたら true
+enum class ButtonLook {
+    Plain,  // 押すだけ
+    On,     // オンにしてある (スナップなど。青い下地に青い絵)
+    Tool,   // 使っている道具 (アクセント色で塗る。並びの中で 1 つだけ)
+};
+bool icon_button(const char* id, Icon icon, const char* name, const char* shortcut = nullptr, ButtonLook look = ButtonLook::Plain,
+                 const char* help = nullptr, float size = 0.0f);
+// 横に並べて 1 つを選ぶボタン (作業の切り替え・プレビューの品質のまとめ)。幅 width px (今の画面の px) を等分する。
+// cur: 選んでいる番号 (どれでもなければ -1)。押されたら true (同じものを押しても true)
+struct SegmentItem {
+    const char* name;
+    const char* shortcut = nullptr;
+    const char* help = nullptr;
+};
+bool segmented(const char* id, int* cur, const SegmentItem* items, int count, float width);
+// 押すとメニューを開くボタン (名前の右に ⌄)。幅 width (今の画面の px)。長い名前は切る。押されたら true
+bool menu_button(const char* id, const char* text, float width, const char* name, const char* shortcut = nullptr, const char* help = nullptr);
+float menu_button_width(const char* text);
+// 窓の左に縦に並べる分類の 1 行 (アイコンと名前)。押されたら true
+bool nav_item(Icon icon, const char* label, bool selected);
 // 縦のタブ (アイコンだけを縦に並べる)。マウスを乗せると名前とショートカットキーを出す。cur (items の番号) が変わったら true
 struct TabItem {
     Icon icon;
@@ -300,9 +323,10 @@ void error(const char* text);
 void begin_disabled(bool disabled);
 void end_disabled();
 
-// 区画の境目のつまみ (ふだんは見えない帯。マウスを乗せると線を出す)。ドラッグした量 (px) を返す。
-// vertical = 縦の境目 (左右に動かす)
-float splitter(const char* id, bool vertical, ImVec2 size);
+// 区画の境目のつまみ (ふだんは見えない帯。マウスを乗せると線を出す)。隣の区画の上に重ねるので、区画より後に置く。
+// vertical = 縦の境目 (左右に動かす)。pos・size: つかめる帯 (画面の座標)、edge: 境目の場所 (縦なら x、横なら y)。
+// ドラッグしている間 true を返し、edge をマウスの場所に合わせる
+bool splitter(const char* id, bool vertical, ImVec2 pos, ImVec2 size, float* edge);
 
 //---------------------------------------------------------------------
 //	描く

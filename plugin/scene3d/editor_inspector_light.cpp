@@ -290,7 +290,7 @@ void draw_light_shadow_section(Object& o) {
     const RenderSettings& render = g.eval.render;
     const bool crystal = render.preview.crystal != CrystalQuality::Light || render.final.crystal != CrystalQuality::Light;
     ui::begin_disabled(!crystal);
-    num_key("集光模様", unless(crystal, "設定の品質の「クリスタル」が標準か高品質のときに使えます",
+    num_key("集光模様", unless(crystal, "「プレビュー」か「出力の品質」の「クリスタル」が標準か高品質のときに使えます",
                                "クリスタルを通った光の強さ。集まった所の明るい模様と、影に付く色。0% でふつうの影"),
             &l.caustics, ui::Num{1.0f, 0.0f, 1000.0f, "%.0f", "%"}.use(0.0f, 200.0f), kDef.caustics, id + ".light.caustics");
     ui::end_disabled();

@@ -36,7 +36,7 @@ Windows (MSVC) のビルドでは、Windows SDK の `fxc.exe` でシェーダを
 
 ## 重さの計測
 
-エディタの「シーン」→「設定」→「計測」で、決まった 5 つの場面の GPU 時間・合計時間・GPU メモリを測れます。
+エディタの右上の「エディタの設定」→「計測」で、決まった 5 つの場面の GPU 時間・合計時間・GPU メモリを測れます。
 描き方に関わる PR では、前後の値を [docs/performance.md](docs/performance.md) に記録します。
 
 ## AviUtl2 SDK の版

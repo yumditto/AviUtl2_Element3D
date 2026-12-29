@@ -94,7 +94,7 @@ constexpr ImU32 with_alpha(ImU32 c, std::uint32_t alpha) { return (c & ~IM_COL32
 namespace space {
 // 余白は 4 の倍数。設定の行と行の間は 4、横に並ぶ部品の間は 8、まとまりの間は 16
 constexpr float xs = 4.0f;  // 行と行の間
-constexpr float s = 8.0f;   // 横に並ぶ部品の間・区画の間
+constexpr float s = 8.0f;   // 横に並ぶ部品の間
 constexpr float m = 12.0f;
 constexpr float l = 16.0f;  // まとまりの間
 }  // namespace space
@@ -108,8 +108,10 @@ constexpr float kIconGrid = 24.0f;     // アイコンのマス (ui_icons。1 �
 constexpr float kIconStroke = 1.6f;    // アイコンの線の太さ (マスの中の値。大きさに合わせて変わる)
 
 //---------------------------------------------------------------------
-//	動き (秒)
+//	動きと時間 (秒)
 //---------------------------------------------------------------------
+constexpr float kMessageSeconds = 6.0f;  // 注意の文を出しておく時間 (エラーは直るまで残す)
+constexpr float kBusySeconds = 0.3f;     // 「形を作っています」は、これより長くかかるときだけ出す
 constexpr float kMotionSeconds = 0.12f;  // スイッチの丸の動き。画面の動きはこれより長くしない
 
 //---------------------------------------------------------------------
@@ -135,17 +137,30 @@ constexpr float kChoiceIcon = 24.0f;        // その絵の大きさ
 constexpr float kIconButton = 32.0f;        // アイコンのボタン・縦のタブ (絵は kToolGlyph)
 constexpr float kToolGlyph = 18.0f;
 constexpr float kChevronSize = 14.0f;       // 見出し・選ぶ一覧の右の ⌄ ›
-// 区画の初めの大きさと、境目のドラッグで変えられる範囲
+// 区画の割り付け (scene3d/editor_layout.hpp の LayoutRules に渡す。区画はすき間なく並べる)
+constexpr float kTopBarHeight = 44.0f;     // 上の帯 (変えない)
+constexpr float kToolsWidth = 48.0f;       // 左の道具の列 (変えない)
+constexpr float kToolButtonMin = 24.0f;    // 道具のボタンの一番小さい大きさ (窓が低いとき。初めは kIconButton)
+// 初めの大きさと、境目のドラッグで変えられる範囲
 constexpr float kOutlinerWidth = 248.0f;  // 左: 一覧
 constexpr float kOutlinerMin = 180.0f;
 constexpr float kOutlinerMax = 420.0f;
 constexpr float kInspectorWidth = 372.0f;  // 右: 設定 (名前の列 112 のまま、X・Y・Z の 3 つに「-1200.0」が収まる幅)
 constexpr float kInspectorMin = 300.0f;
 constexpr float kInspectorMax = 560.0f;
-constexpr float kTimelineHeight = 240.0f;  // 下: タイムライン・質感・モデル
-constexpr float kTimelineMin = 120.0f;
-constexpr float kTimelineMaxRatio = 0.6f;  // 窓の高さに対する割合
-constexpr float kViewMinWidth = 320.0f;    // 視点の幅。足りなければ右の設定を kInspectorMin まで縮める
+constexpr float kBottomHeight = 240.0f;  // 下: タイムライン・質感・モデル
+constexpr float kBottomAnime = 360.0f;   // 作業「アニメ」のとき
+constexpr float kBottomMin = 120.0f;
+constexpr float kBottomMaxRatio = 0.6f;  // 窓の高さに対する割合
+constexpr float kViewMinWidth = 320.0f;  // 視点の幅。足りなければ、一覧、右の設定の順に縮める
+constexpr float kMainMinHeight = 236.0f;  // 上の段の高さ (道具 7 つが kToolButtonMin で入る)。足りなければ下の区画を縮める
+constexpr float kSplitterGrab = 8.0f;     // 区画の境目をつかめる幅
+constexpr float kSplitterInside = 2.0f;   // そのうち、一覧・右の設定・下の区画の側に入る分 (残りは視点の側)
+constexpr float kTopSwitchWidth = 88.0f;  // 上の帯の、作業の切り替えの 1 つの幅
+constexpr float kSettingsWidth = 640.0f;   // 「エディタの設定」の窓 (窓が小さければ、入る大きさまで縮める)
+constexpr float kSettingsHeight = 440.0f;
+constexpr float kSettingsList = 144.0f;    // その左の、分類の列
+constexpr float kMessageWidth = 560.0f;    // 視点の下に重ねる知らせの、一番広い幅
 constexpr float kLabelWidth = 112.0f;       // 右の設定の名前の列 (全画面でそろえる)
 constexpr float kKeyMarkWidth = 20.0f;      // 名前の左のキーの印 (◇◆) の列
 constexpr float kKeyMarkRadius = 5.0f;      // キーの印の大きさ

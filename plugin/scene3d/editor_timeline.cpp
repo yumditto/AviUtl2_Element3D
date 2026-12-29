@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "common.hpp"
 #include "scene3d/keyframe_edit.hpp"
 #include "scene3d/object_edit.hpp"
 
@@ -23,8 +24,9 @@ void seek_host() {
     const std::optional<double> ot =
         object_time_for_scene_time(h.mode, g.time, h.offset, h.speed, g.scene.settings.duration, h.object_time);
     if (!ot) {
-        g.status = h.mode == TimeMode::Direct ? L"「時間の指定」が直接指定なので、本体のカーソルは動かしません"
-                                              : L"この時間は本体のオブジェクトの前です (開始のずらし・速さを見てください)";
+        notify(h.mode == TimeMode::Direct ? L"「時間の指定」が直接指定なので、本体のカーソルは動かしません"
+                                          : L"この時間は本体のオブジェクトの前です (開始のずらし・速さを見てください)",
+               Notice::Cursor);
         return;
     }
     EDIT_HANDLE* edit = state().edit;
@@ -55,11 +57,11 @@ void seek_host() {
         q.moved = true;
     });
     if (!called || !p.moved) {
-        g.status = L"本体のカーソルを動かせませんでした (再生・出力中?)";
+        notify(L"本体のカーソルを動かせませんでした (再生・出力中?)", Notice::Cursor);
     } else if (p.clamped) {
-        g.status = L"この時間は本体のオブジェクトの後です (カーソルはオブジェクトの終わりに置きました)";
-    } else if (g.status.find(L"カーソル") != std::wstring::npos || g.status.find(L"オブジェクトの前") != std::wstring::npos) {
-        g.status.clear();
+        notify(L"この時間は本体のオブジェクトの後です (カーソルはオブジェクトの終わりに置きました)", Notice::Cursor);
+    } else {
+        clear_notice(Notice::Cursor);
     }
 }
 
@@ -195,13 +197,7 @@ void draw_key_panel() {
     }
     ui::end_disabled();
     ImGui::SameLine();
-    if (ui::small_button("キーを削除", "選んだキーを削除します (Delete キー)")) {
-        remove_key(g.scene, g.key_target, g.key_index);
-        g.key_index = -1;
-        g.view_dirty = true;
-        g.request_shapes = true;
-        g.pending_commit = true;
-    }
+    if (ui::small_button("キーを削除", with_keys("選んだキーを削除します ({delete_key})"))) delete_selected_key();
 }
 
 // タイムラインの持ち主の行 (M2-4): 一覧のオブジェクト (一覧と同じ並び・字下げ)、文字アニメ (3Dテキストの下)、
@@ -371,10 +367,15 @@ void timeline_range_bar(Object& o, ImVec2 row, float row_h, float area_x0, float
             ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
             dl->AddLine(ImVec2(x, row.y + row_h * 0.1f), ImVec2(x, row.y + row_h * 0.9f), ui::color::accent, ui::px(ui::kLineBold));
         }
-        ImGui::SetItemTooltip(end == 0 ? "始め %.2f 秒 (ドラッグで変える・Alt+[ で今の時間に。始めのキーもついていく)"
-                                       : (has_out ? "終わり %.2f 秒 (ドラッグで変える・Alt+] で今の時間に。終わりのキーもついていく)"
-                                                  : "終わりなし (ドラッグで終わりを決める・Alt+] で今の時間に)"),
-                              end == 0 ? static_cast<double>(o.time_in) : static_cast<double>(o.time_out));
+        if (end == 0) {
+            ImGui::SetItemTooltip("始め %.2f 秒 (%s)", static_cast<double>(o.time_in),
+                                  with_keys("ドラッグで変える・{trim_start} で今の時間に。始めのキーもついていく"));
+        } else if (has_out) {
+            ImGui::SetItemTooltip("終わり %.2f 秒 (%s)", static_cast<double>(o.time_out),
+                                  with_keys("ドラッグで変える・{trim_end} で今の時間に。終わりのキーもついていく"));
+        } else {
+            ImGui::SetItemTooltip("終わりなし (%s)", with_keys("ドラッグで終わりを決める・{trim_end} で今の時間に"));
+        }
         if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f)) {
             const double t = snap_time(t_of(ImGui::GetIO().MousePos.x));
             if (end == 0) {
@@ -419,16 +420,30 @@ void slide_picked_to_now(bool start) {
         const Object* first = find_object(g.scene, ids.front());
         if (!first) return;
         if (!start && first->time_out < 0.0f) {
-            g.status = L"終わりの無いオブジェクトは ] でずらせません (Alt+] で終わりを決めてから)";
+            notify(from_utf8(with_keys("終わりの無いオブジェクトは {slide_end} でずらせません ({trim_end} で終わりを決めてから)")));
             return;
         }
         const double from = start ? static_cast<double>(first->time_in) : static_cast<double>(first->time_out);
         if (slide_objects(g.scene, ids, t - from) == 0.0) {
-            if (std::abs(t - from) > 1e-9) g.status = L"始めは 0 秒より前にできません";
+            if (std::abs(t - from) > 1e-9) notify(L"始めは 0 秒より前にできません");
             return;
         }
         structure_changed();
     });
+}
+
+void delete_selected_key() {
+    if (g.key_index < 0) return;
+    remove_key(g.scene, g.key_target, g.key_index);
+    g.key_index = -1;
+    g.view_dirty = true;
+    g.request_shapes = true;
+    g.pending_commit = true;
+}
+
+void go_to_key(bool next) {
+    const std::optional<double> t = next ? next_key_time(g.scene, g.time, key_tolerance()) : previous_key_time(g.scene, g.time, key_tolerance());
+    if (t) set_time(*t);
 }
 
 void draw_timeline() {
@@ -437,22 +452,14 @@ void draw_timeline() {
 
     // 上の行: 再生、前・次のキー、今の時間、選んだキーの設定
     if (ui::button(g.playing ? "停止###play" : "再生###play",
-                   "エディタの中だけで再生します (スペースキー)。止めた所へ本体のカーソルを合わせます")) {
-        if (g.playing) {
-            stop_playback();
-        } else {
-            start_playback();
-        }
+                   with_keys("エディタの中だけで再生します ({play})。止めた所へ本体のカーソルを合わせます"))) {
+        run_command(Command::Play);
     }
     ImGui::SameLine();
-    if (ui::arrow_button("##prev", ImGuiDir_Left)) {
-        if (const auto t = previous_key_time(g.scene, g.time, key_tolerance())) set_time(*t);
-    }
+    if (ui::arrow_button("##prev", ImGuiDir_Left)) run_command(Command::PreviousKey);
     ui::help("前のキーへ動く");
     ImGui::SameLine();
-    if (ui::arrow_button("##next", ImGuiDir_Right)) {
-        if (const auto t = next_key_time(g.scene, g.time, key_tolerance())) set_time(*t);
-    }
+    if (ui::arrow_button("##next", ImGuiDir_Right)) run_command(Command::NextKey);
     ui::help("次のキーへ動く");
     ImGui::SameLine();
     ImGui::Text("%.2f 秒 (%lld フレーム)", g.time, static_cast<long long>(std::llround(g.time * fps)));
@@ -784,15 +791,7 @@ void draw_timeline() {
         const ImVec2 wsize = ImGui::GetWindowSize();
         rdl->AddLine(ImVec2(x, wmin.y), ImVec2(x, wmin.y + wsize.y), ui::color::accent, ui::px(ui::kLineBold));
     }
-    // Delete キーで選んだキーを消す
-    if (g.key_index >= 0 && ImGui::IsWindowFocused() && !ImGui::GetIO().WantTextInput &&
-        ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
-        remove_key(g.scene, g.key_target, g.key_index);
-        g.key_index = -1;
-        g.view_dirty = true;
-        g.request_shapes = true;
-        g.pending_commit = true;
-    }
+    if (ImGui::IsWindowFocused()) g.place_now = g.place_now.value_or(place::kNone) | place::kKeys;  // Delete で選んだキーを消す
     ImGui::EndChild();
     const float x = x_of(g.time);
     dl->AddLine(ImVec2(x, origin.y), ImVec2(x, origin.y + ruler_h), ui::color::accent, ui::px(ui::kLineBold));
