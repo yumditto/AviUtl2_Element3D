@@ -2,6 +2,28 @@
 scene3d_add_aux2(scene3d
   common.cpp
   editor.cpp
+  editor_commands.cpp
+  editor_curve.cpp
+  editor_fields.cpp
+  editor_gizmo.cpp
+  editor_host.cpp
+  editor_inspector.cpp
+  editor_inspector_air.cpp
+  editor_inspector_camera.cpp
+  editor_inspector_light.cpp
+  editor_inspector_material.cpp
+  editor_inspector_model.cpp
+  editor_inspector_modifiers.cpp
+  editor_inspector_scene.cpp
+  editor_inspector_shape.cpp
+  editor_inspector_text.cpp
+  editor_labels.cpp
+  editor_library.cpp
+  editor_outliner.cpp
+  editor_path.cpp
+  editor_presets.cpp
+  editor_timeline.cpp
+  editor_view.cpp
   environment_thumbs.cpp
   glyph_factory.cpp
   height_images.cpp
