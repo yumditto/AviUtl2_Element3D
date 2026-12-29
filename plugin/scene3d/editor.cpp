@@ -201,20 +201,27 @@ void draw_ui() {
     const ImGuiStyle& style = ImGui::GetStyle();
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const float min_area = ui::px(ui::kMinArea);
-    const float left_w = ui::px(ui::kOutlinerWidth);
-    // 右の設定の幅・下のタイムラインの高さ: 境目のドラッグで変えた値 (窓に収まる範囲に)
+    const float gap = ui::px(ui::space::s);  // 区画の間 (境目のつまみ)
+    // 一覧・右の設定の幅、下の区画の高さ: 境目のドラッグで変えられる範囲 (ui_theme の表) と、窓に収まる範囲に
     if (g.inspector_w <= 0.0f) g.inspector_w = ui::px(ui::kInspectorWidth);
     if (g.timeline_h <= 0.0f) g.timeline_h = ui::px(ui::kTimelineHeight);
-    const float timeline_h = std::clamp(g.timeline_h, min_area, std::max(avail.y - min_area - style.ItemSpacing.y, min_area));
-    const float top_h = std::max(avail.y - timeline_h - style.ItemSpacing.y, min_area);
-    ImGui::BeginChild("outliner", ImVec2(left_w, top_h), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX);
+    const float timeline_min = ui::px(ui::kTimelineMin);
+    const float timeline_max = std::max(vp->WorkSize.y * ui::kTimelineMaxRatio, timeline_min);
+    const float timeline_h = std::clamp(std::clamp(g.timeline_h, timeline_min, timeline_max), min_area, std::max(avail.y - min_area - gap, min_area));
+    const float top_h = std::max(avail.y - timeline_h - gap, min_area);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(ui::px(ui::kOutlinerMin), 0.0f), ImVec2(ui::px(ui::kOutlinerMax), FLT_MAX));
+    ImGui::BeginChild("outliner", ImVec2(ui::px(ui::kOutlinerWidth), top_h),
+                      ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_ResizeX);
     draw_outliner();
     ImGui::EndChild();
     ImGui::SameLine();
     const float row_x = ImGui::GetContentRegionAvail().x;  // 一覧の右から窓の右まで
-    const float right_w =
-        std::clamp(g.inspector_w, min_area, std::max(row_x - min_area - style.ItemSpacing.x, min_area));
-    const float mid_w = std::max(row_x - right_w - style.ItemSpacing.x, min_area);
+    // 窓が狭いときは、視点の幅を残すように右の設定を縮める (範囲の下限まで。それでも足りなければ視点を縮める)
+    const float right_min = ui::px(ui::kInspectorMin);
+    const float right_fit = std::max(row_x - gap - ui::px(ui::kViewMinWidth), right_min);
+    const float right_w = std::clamp(std::clamp(g.inspector_w, right_min, std::min(ui::px(ui::kInspectorMax), right_fit)), min_area,
+                                     std::max(row_x - min_area - gap, min_area));
+    const float mid_w = std::max(row_x - right_w - gap, min_area);
     // 視点はパネルにしない (一番奥の背景のまま)
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ui::color::bg);
     ImGui::BeginChild("view", ImVec2(mid_w, top_h), ImGuiChildFlags_None,
@@ -225,21 +232,23 @@ void draw_ui() {
     ImGui::EndChild();
     // 視点と右の設定の境目 (左へドラッグで設定が広がる)
     ImGui::SameLine(0.0f, 0.0f);
-    if (const float d = ui::splitter("##split_inspector", true, ImVec2(style.ItemSpacing.x, top_h)); d != 0.0f) {
-        g.inspector_w = std::max(right_w - d, min_area);
+    if (const float d = ui::splitter("##split_inspector", true, ImVec2(gap, top_h)); d != 0.0f) {
+        g.inspector_w = right_w - d;
     }
     ImGui::SameLine(0.0f, 0.0f);
-    ImGui::BeginChild("inspector", ImVec2(0.0f, top_h), ImGuiChildFlags_Borders);
+    ImGui::BeginChild("inspector", ImVec2(0.0f, top_h), ImGuiChildFlags_AlwaysUseWindowPadding);
     draw_inspector();
     ImGui::EndChild();
-    // 上の区画とタイムラインの境目 (上へドラッグでタイムラインが広がる)。行の間の余白をつまみにする
+    // 上の区画とタイムラインの境目 (上へドラッグでタイムラインが広がる)
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() - style.ItemSpacing.y);
-    if (const float d = ui::splitter("##split_timeline", false, ImVec2(avail.x, style.ItemSpacing.y)); d != 0.0f) {
-        g.timeline_h = std::max(timeline_h - d, min_area);
+    if (const float d = ui::splitter("##split_timeline", false, ImVec2(avail.x, gap)); d != 0.0f) {
+        g.timeline_h = timeline_h - d;
     }
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() - style.ItemSpacing.y);
-    ImGui::BeginChild("timeline", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders,
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ui::color::panel_dark);
+    ImGui::BeginChild("timeline", ImVec2(0.0f, 0.0f), ImGuiChildFlags_AlwaysUseWindowPadding,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleColor();
     // 下の区画はタイムラインと質感・モデルの一覧をタブで切り替える (M1-3・M2-33)
     g.timeline_focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
     draw_bottom_tabs();
@@ -363,10 +372,10 @@ void frame() {
     if (g.motes_pending && text3d::win::motes_shaders_ready()) g.view_dirty = true;
     render_view(interacting || g.playing || g.wheel_pending);
 
-    const float clear[4] = {0.08f, 0.08f, 0.09f, 1.0f};
+    const ImVec4 clear = ui::vec4(ui::color::bg);
     ID3D11RenderTargetView* rtv = g.back_rtv.Get();
     g.context->OMSetRenderTargets(1, &rtv, nullptr);
-    g.context->ClearRenderTargetView(rtv, clear);
+    g.context->ClearRenderTargetView(rtv, &clear.x);
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
     g.swap_chain->Present(1, 0);
 

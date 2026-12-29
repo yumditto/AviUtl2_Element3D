@@ -184,7 +184,7 @@ void draw_key_panel() {
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     ImGui::Dummy(ImVec2(h * 1.6f, h));
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRect(p0, ImVec2(p0.x + h * 1.6f, p0.y + h), ui::color::border);
+    dl->AddRect(p0, ImVec2(p0.x + h * 1.6f, p0.y + h), ui::color::graph_line);
     const std::vector<ImVec2> graph = ease_graph(last ? EaseCurve{} : k, 24);
     const float pad = !last && k.ease == Ease::Hold ? h * 0.2f : 0.0f;  // 段の縦の線が枠と重ならないように
     ImVec2 prev = p0;
@@ -501,7 +501,7 @@ void draw_timeline() {
         const double t = step * i;
         if (t > len + 1e-9) break;
         const float x = x_of(t);
-        dl->AddLine(ImVec2(x, origin.y + ruler_h * 0.55f), ImVec2(x, origin.y + ruler_h), ui::color::border, ui::px(ui::kLine));
+        dl->AddLine(ImVec2(x, origin.y + ruler_h * 0.55f), ImVec2(x, origin.y + ruler_h), ui::color::graph_line, ui::px(ui::kLine));
         char buf[24];
         std::snprintf(buf, sizeof(buf), "%gs", t);
         dl->AddText(ImVec2(x + ui::px(ui::space::xs), origin.y), ui::color::text_weak, buf);
@@ -515,30 +515,28 @@ void draw_timeline() {
     // トラック (1 行 = 1 つのプロパティ)
     const float rows_top = origin.y + ruler_h + style.ItemSpacing.y;
     ImGui::SetCursorScreenPos(ImVec2(origin.x, rows_top));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ui::color::bg);  // 行は一番奥の色 (上の行は panel_dark)
     ImGui::BeginChild("##tracks", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
+    ImGui::PopStyleColor();
     ImDrawList* rdl = ImGui::GetWindowDrawList();
-    const float row_h = ImGui::GetFrameHeight();
+    const float row_h = std::floor(ui::px(ui::kRowHeight));
     if (g.scene.animation.empty()) {
         ui::note("キーはまだありません。右の設定の ◇ を押すと、今の時間にキーを打てます。");
     }
     bool changed_keys = false;
-    // まとまりの帯 (M2-14)。行の間のすき間も塗って 1 つの帯に見せる
-    const float row_gap = ui::px(ui::space::xs);
-    const auto draw_bands = [&](ImVec2 row, const std::vector<TreeLook::Band>& bands, bool last_row) {
-        for (const TreeLook::Band& b : bands) {
-            const float bottom = row.y + row_h + (b.ends && last_row ? 0.0f : row_gap);
-            rdl->AddRectFilled(row, ImVec2(area_x0 + area_w, bottom), b.color);
-        }
+    // まとまりの帯 (M2-14)。行はすき間なく並ぶので、つながって 1 つの帯に見える
+    const auto draw_bands = [&](ImVec2 row, const std::vector<TreeLook::Band>& bands) {
+        for (const TreeLook::Band& b : bands) rdl->AddRectFilled(row, ImVec2(area_x0 + area_w, row.y + row_h), b.color);
     };
     // 値 1 つの行 (キーの ◆。indent: 名前の字下げ px)
-    const auto track_row = [&](std::size_t ti, float indent, const std::vector<TreeLook::Band>& bands, bool last_row) {
+    const auto track_row = [&](std::size_t ti, float indent, const std::vector<TreeLook::Band>& bands) {
         Track& tr = g.scene.animation[ti];
         ImGui::PushID(static_cast<int>(ti));
         const ImVec2 row = ImGui::GetCursorScreenPos();
         const bool selected_row = tr.target == g.key_target;
         rdl->AddRectFilled(ImVec2(area_x0, row.y), ImVec2(area_x0 + area_w, row.y + row_h),
-                           selected_row ? ui::color::frame : ui::color::bg);
-        draw_bands(row, bands, last_row);
+                           selected_row ? ui::color::accent_bg : ui::color::bg);
+        draw_bands(row, bands);
         const std::string& label = cached_value_label(tr.target);
         rdl->PushClipRect(row, ImVec2(area_x0 - ui::px(ui::space::xs), row.y + row_h), true);
         rdl->AddText(ImVec2(row.x + indent + ui::px(ui::space::xs), row.y + (row_h - ImGui::GetFontSize()) * 0.5f),
@@ -604,7 +602,7 @@ void draw_timeline() {
             ImGui::PopID();
             if (changed_keys) break;
         }
-        ImGui::SetCursorScreenPos(ImVec2(row.x, row.y + row_h + ui::px(ui::space::xs)));
+        ImGui::SetCursorScreenPos(ImVec2(row.x, row.y + row_h));
         ImGui::PopID();
     };
     // 持ち主の行 (M2-4。AE のレイヤーのように、開くと値ごとのキーの行が出る。閉じているときはキーの時間をまとめて出す)
@@ -623,10 +621,10 @@ void draw_timeline() {
         const bool picked = gr.object ? is_picked(gr.id) : timeline_group_selected(gr.id);
         const float indent = indent_w * static_cast<float>(gr.depth);
         rdl->AddRectFilled(ImVec2(area_x0, row.y), ImVec2(area_x0 + area_w, row.y + row_h), ui::color::bg);
-        draw_bands(row, look.bands[gi], !open);
-        if (picked) rdl->AddRectFilled(row, ImVec2(area_x0 - ui::px(ui::space::xs), row.y + row_h), ui::color::frame);
+        draw_bands(row, look.bands[gi]);
+        if (picked) rdl->AddRectFilled(row, ImVec2(area_x0 - ui::px(ui::space::xs), row.y + row_h), ui::color::accent_bg, ui::px(ui::kRadiusButton));
         // 開く・閉じる三角と名前 (名前を押すと一覧・右の設定でそれを選ぶ)
-        ImGui::SetCursorScreenPos(ImVec2(row.x + indent, row.y + (row_h - ImGui::GetTextLineHeight()) * 0.5f));
+        ImGui::SetCursorScreenPos(ImVec2(row.x + indent, row.y + (row_h - ui::row_height()) * 0.5f));
         if (ui::tree_toggle("##open", open, has)) {
             if (open) {
                 g.timeline_closed.insert(gr.id);
@@ -663,7 +661,7 @@ void draw_timeline() {
         if (gr.badge) {
             const float w = ImGui::CalcTextSize(gr.badge).x;
             rdl->AddText(ImVec2(name_right - w - ui::px(ui::space::xs), row.y + (row_h - ImGui::GetFontSize()) * 0.5f),
-                         ui::color::kind_boolean_picked, gr.badge);
+                         picked ? ui::color::text : ui::color::kind_boolean_picked, gr.badge);
             name_right -= w + ui::px(ui::space::s);
         }
         rdl->PushClipRect(ImVec2(name_at.x, row.y), ImVec2(std::max(name_right, name_at.x), row.y + row_h), true);
@@ -697,28 +695,28 @@ void draw_timeline() {
                 ImGui::PopID();
             }
         }
-        ImGui::SetCursorScreenPos(ImVec2(row.x, row.y + row_h + ui::px(ui::space::xs)));
+        ImGui::SetCursorScreenPos(ImVec2(row.x, row.y + row_h));
         if (open) {
             for (const std::size_t ti : gr.tracks) {
-                track_row(ti, indent + indent_w * 2.0f, look.bands[gi], ti == gr.tracks.back());
+                track_row(ti, indent + indent_w * 2.0f, look.bands[gi]);
                 if (changed_keys) break;
             }
         }
         // 並べ替えの行き先 (M2-15)
         if (gr.object) {
-            const ImVec2 end(area_x0 + area_w, ImGui::GetCursorScreenPos().y - row_gap);
+            const ImVec2 end(area_x0 + area_w, ImGui::GetCursorScreenPos().y);
             std::string payload;
             bool dropped = false;
             const ui::DropSpot spot =
                 ui::drop_spot("##drop", kDragObjects, row, end, row_h, kind_style(gr.kind).band != 0, &payload, &dropped);
             std::size_t at = gi;
             DropPlace place = DropPlace::Before;
-            float line_y = row.y - row_gap * 0.5f;
+            float line_y = row.y;
             if (spot == ui::DropSpot::Into) {
                 place = DropPlace::Into;
                 ui::drop_frame(row, ImVec2(end.x, row.y + row_h));
             } else if (spot == ui::DropSpot::After) {
-                line_y = end.y + row_gap * 0.5f;
+                line_y = end.y;
                 // 次のオブジェクトの行 (文字アニメの行は飛ばす)
                 std::size_t next = gi + 1;
                 while (next < groups.size() && !groups[next].object && groups[next].depth > gr.depth) ++next;
@@ -740,8 +738,8 @@ void draw_timeline() {
             }
             if (dropped && spot != ui::DropSpot::None) move_objects_later(split_ids(payload), groups[at].id, place);
         }
-        look.draw_guides(rdl, gi, row.x, indent_w, row.y - row_gap, std::floor(row.y + row_h * 0.5f),
-                         ImGui::GetCursorScreenPos().y - row_gap, row.x + indent + (has ? 0.0f : indent_w * 0.6f));
+        look.draw_guides(rdl, gi, row.x, indent_w, row.y, std::floor(row.y + row_h * 0.5f),
+                         ImGui::GetCursorScreenPos().y, row.x + indent + (has ? 0.0f : indent_w * 0.6f));
         ImGui::PopID();
     }
     // 行の下の空いた所へ: 一番上の段の一番後ろ (グループの外) へ (M2-15)
@@ -757,7 +755,7 @@ void draw_timeline() {
         if (last < groups.size() &&
             ui::drop_spot("##drop_end", kDragObjects, mn, ImVec2(area_x0 + area_w, bottom), row_h, false, &payload, &dropped) !=
                 ui::DropSpot::None) {
-            ui::drop_line(mn.x, area_x0 + area_w, mn.y - row_gap * 0.5f);
+            ui::drop_line(mn.x, area_x0 + area_w, mn.y);
             if (dropped) move_objects_later(split_ids(payload), groups[last].id, DropPlace::After);
         }
     }

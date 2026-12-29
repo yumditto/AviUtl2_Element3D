@@ -519,7 +519,7 @@ void draw_gizmo_amount(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
     ImVec2 at(io.MousePos.x + off, io.MousePos.y + off);
     at.x = std::min(at.x, pos.x + size.x - ts.x - pad * 2.0f);
     at.y = std::min(at.y, pos.y + size.y - ts.y - pad * 2.0f);
-    dl->AddRectFilled(at, ImVec2(at.x + ts.x + pad * 2.0f, at.y + ts.y + pad * 2.0f), ui::color::panel,
+    dl->AddRectFilled(at, ImVec2(at.x + ts.x + pad * 2.0f, at.y + ts.y + pad * 2.0f), ui::color::raised,
                       ui::px(ui::kRadiusFrame));
     dl->AddText(ImVec2(at.x + pad, at.y + pad), typing ? ui::color::accent : ui::color::text, buf);
 }

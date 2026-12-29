@@ -79,10 +79,10 @@ void apply_style(float dpi) {
     st = ImGuiStyle();
     ImGui::StyleColorsDark(&st);
 
-    // 余白 (4 の倍数。部品の間 8)
+    // 余白 (4 の倍数。横に並ぶ部品の間 8、設定の行と行の間 4)。入力欄・ボタンの高さは、文字の上下の余白で kFrameHeight にする
     st.WindowPadding = ImVec2(space::s, space::s);
-    st.FramePadding = ImVec2(space::s, space::xs);
-    st.ItemSpacing = ImVec2(space::s, space::s);
+    st.FramePadding = ImVec2(space::s, (kFrameHeight - kFontBody) * 0.5f);
+    st.ItemSpacing = ImVec2(space::s, space::xs);
     st.ItemInnerSpacing = ImVec2(space::xs, space::xs);
     st.CellPadding = ImVec2(space::xs, space::xs);
     st.TouchExtraPadding = ImVec2(0.0f, 0.0f);
@@ -93,17 +93,22 @@ void apply_style(float dpi) {
     st.SeparatorTextBorderSize = kLine;
     st.ScrollbarSize = kScrollbar;
     st.GrabMinSize = kGrabMin;
-    // 角の丸み (入力欄 4、ウィンドウ・ポップアップ 6)
+    // 角の丸み (入力欄 5、ボタンと行 6、カード・メニュー・窓 8)。ボタンの丸みは ui_widgets の button で替える
     st.FrameRounding = kRadiusFrame;
     st.GrabRounding = kRadiusFrame;
-    st.TabRounding = kRadiusFrame;
-    st.WindowRounding = kRadiusWindow;
-    st.ChildRounding = kRadiusWindow;
-    st.PopupRounding = kRadiusWindow;
-    st.ScrollbarRounding = kRadiusWindow;
+    st.TabRounding = kRadiusButton;
+    st.SelectableRounding = kRadiusButton;
+    st.MenuItemRounding = kRadiusButton;
+    st.DragDropTargetRounding = kRadiusButton;
+    st.WindowRounding = kRadiusCard;
+    st.ChildRounding = kRadiusCard;
+    st.PopupRounding = kRadiusCard;
+    st.ScrollbarRounding = kRadiusCard;
+    // 一覧の行は文字より高いので、縦の真ん中に書く
+    st.SelectableTextAlign = ImVec2(0.0f, 0.5f);
     // 線
     st.WindowBorderSize = kLine;
-    st.ChildBorderSize = kLine;
+    st.ChildBorderSize = 0.0f;  // 区画は灰色の濃さの違いで分ける
     st.PopupBorderSize = kLine;
     st.FrameBorderSize = 0.0f;
 
@@ -113,7 +118,7 @@ void apply_style(float dpi) {
     set(ImGuiCol_TextDisabled, color::text_weak);
     set(ImGuiCol_WindowBg, color::bg);
     set(ImGuiCol_ChildBg, color::panel);
-    set(ImGuiCol_PopupBg, color::panel);
+    set(ImGuiCol_PopupBg, color::raised);
     set(ImGuiCol_Border, color::border);
     c[ImGuiCol_BorderShadow] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
     set(ImGuiCol_FrameBg, color::frame);
@@ -123,48 +128,49 @@ void apply_style(float dpi) {
     set(ImGuiCol_TitleBgActive, color::panel);
     set(ImGuiCol_TitleBgCollapsed, color::bg);
     set(ImGuiCol_MenuBarBg, color::panel);
-    set(ImGuiCol_ScrollbarBg, color::panel);
-    set(ImGuiCol_ScrollbarGrab, color::border);
-    set(ImGuiCol_ScrollbarGrabHovered, color::frame_active);
+    c[ImGuiCol_ScrollbarBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);  // 置いた所の色のまま
+    set(ImGuiCol_ScrollbarGrab, color::scroll_grab);
+    set(ImGuiCol_ScrollbarGrabHovered, color::raised_active);
     set(ImGuiCol_ScrollbarGrabActive, color::text_weak);
     set(ImGuiCol_CheckMark, color::accent);
     set(ImGuiCol_CheckboxSelectedBg, color::frame);
     set(ImGuiCol_SliderGrab, color::text_weak);
     set(ImGuiCol_SliderGrabActive, color::accent);
-    set(ImGuiCol_Button, color::frame);
-    set(ImGuiCol_ButtonHovered, color::frame_hover);
-    set(ImGuiCol_ButtonActive, color::frame_active);
+    set(ImGuiCol_Button, color::raised);
+    set(ImGuiCol_ButtonHovered, color::raised_hover);
+    set(ImGuiCol_ButtonActive, color::raised_active);
+    // 行・メニューの項目: 選んだものは青、マウスが乗ったものは灰色 (選んだ行に乗ったときの青は ui_widgets の selectable)
     set(ImGuiCol_Header, color::accent_bg);
-    set(ImGuiCol_HeaderHovered, color::accent_bg_hover);
-    set(ImGuiCol_HeaderActive, color::accent_bg_active);
+    set(ImGuiCol_HeaderHovered, color::raised_hover);
+    set(ImGuiCol_HeaderActive, color::raised_active);
     set(ImGuiCol_Separator, color::border);
     set(ImGuiCol_SeparatorHovered, color::accent_bg_active);
     set(ImGuiCol_SeparatorActive, color::accent);
-    set(ImGuiCol_ResizeGrip, color::border);
+    set(ImGuiCol_ResizeGrip, color::scroll_grab);
     set(ImGuiCol_ResizeGripHovered, color::accent_bg_active);
     set(ImGuiCol_ResizeGripActive, color::accent);
     set(ImGuiCol_InputTextCursor, color::text);
-    set(ImGuiCol_TabHovered, color::frame_hover);
+    set(ImGuiCol_TabHovered, color::raised_hover);
     set(ImGuiCol_Tab, color::panel);
-    set(ImGuiCol_TabSelected, color::frame);
+    set(ImGuiCol_TabSelected, color::raised);
     set(ImGuiCol_TabSelectedOverline, color::accent);
     set(ImGuiCol_TabDimmed, color::panel);
-    set(ImGuiCol_TabDimmedSelected, color::frame);
+    set(ImGuiCol_TabDimmedSelected, color::raised);
     set(ImGuiCol_TabDimmedSelectedOverline, color::border);
     set(ImGuiCol_PlotLines, color::accent);
     set(ImGuiCol_PlotLinesHovered, color::text);
     set(ImGuiCol_PlotHistogram, color::accent);
     set(ImGuiCol_PlotHistogramHovered, color::text);
-    set(ImGuiCol_TableHeaderBg, color::frame);
+    set(ImGuiCol_TableHeaderBg, color::raised);
     set(ImGuiCol_TableBorderStrong, color::border);
     set(ImGuiCol_TableBorderLight, color::border);
     set(ImGuiCol_TableRowBg, color::panel);
-    set(ImGuiCol_TableRowBgAlt, color::frame);
+    set(ImGuiCol_TableRowBgAlt, color::raised);
     set(ImGuiCol_TextLink, color::accent);
     set(ImGuiCol_TextSelectedBg, color::accent_bg_active);
-    set(ImGuiCol_TreeLines, color::border);
+    set(ImGuiCol_TreeLines, color::tree_line);
     set(ImGuiCol_DragDropTarget, color::accent);
-    set(ImGuiCol_DragDropTargetBg, color::accent_bg);
+    set(ImGuiCol_DragDropTargetBg, color::accent_veil);  // 中身の上に重なる
     set(ImGuiCol_UnsavedMarker, color::text);
     set(ImGuiCol_NavCursor, color::accent);
     set(ImGuiCol_NavWindowingHighlight, color::accent);

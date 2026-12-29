@@ -112,6 +112,8 @@ void note_inline(const char* fmt, ...) IM_FMTARGS(1);
 //---------------------------------------------------------------------
 //	一覧 (左のオブジェクト一覧)
 //---------------------------------------------------------------------
+// 一覧の行の高さ (kRowHeight から行の間を引いたもの。行の左右に並べる部品もこの高さにする)
+float row_height();
 // 一覧の 1 行。right_space: 行の右に残す幅 (後に icon_toggle を並べる分)。押されたら true
 // badge: 行の右の端に出す短い印 (名前が長ければ、その手前で切る)
 bool list_item(const char* label, bool selected, float right_space = 0.0f, const char* badge = nullptr, ImU32 badge_color = 0);
@@ -227,7 +229,7 @@ void same_line_or_wrap(float next_width, float spacing = -1.0f);
 // 次に置く button の幅で same_line_or_wrap
 void same_line_button(const char* next_label);
 // 次に置く radio・check_inline の幅で same_line_or_wrap
-void same_line_check(const char* next_label);
+void same_line_check(const char* next_label, float spacing = -1.0f);
 bool small_button(const char* label, const char* help = nullptr);
 // 説明 (薄い色・小さい文字、折り返す)
 void note(const char* text);

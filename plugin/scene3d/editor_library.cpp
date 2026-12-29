@@ -242,7 +242,7 @@ public:
     ThumbnailGrid(const char* id, float size) {
         const ImVec2 cell = ui::thumbnail_cell_size(size);
         const bool flow_x = ImGui::GetContentRegionAvail().y < cell.y * 2.0f + gap_ * 3.0f;
-        ImGui::BeginChild(id, ImVec2(0.0f, 0.0f), ImGuiChildFlags_None,
+        ImGui::BeginChild(id, ImVec2(0.0f, 0.0f), ImGuiChildFlags_AlwaysUseWindowPadding,
                           flow_x ? ImGuiWindowFlags_HorizontalScrollbar : ImGuiWindowFlags_None);
         if (!flow_x) columns_ = std::max(1, static_cast<int>((ImGui::GetContentRegionAvail().x + gap_) / (cell.x + gap_)));
     }
@@ -306,7 +306,7 @@ void draw_material_panel() {
     // 左の細い列: シーン / プリセット / 未使用
     std::size_t scene_count = 0;
     for (const Material& m : g.eval.materials) scene_count += is_reserved_material(m.id) ? 0 : 1;
-    ImGui::BeginChild("##material_lists", ImVec2(ui::px(ui::kMaterialListWidth), 0.0f), ImGuiChildFlags_Borders);
+    ImGui::BeginChild("##material_lists", ImVec2(ui::px(ui::kMaterialListWidth), 0.0f), ImGuiChildFlags_AlwaysUseWindowPadding);
     const auto list_row = [](const char* label, std::size_t n, MaterialList which, const char* help) {
         char buf[64];
         std::snprintf(buf, sizeof(buf), "%s  %zu###%s", label, n, label);

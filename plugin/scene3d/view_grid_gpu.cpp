@@ -156,7 +156,7 @@ void draw(ImDrawList* dl, ImVec2 pos, ImVec2 size, const FrameCamera& cam, float
     const float distance = text3d::length(cam.target - cam.eye);
     const auto faded = [](ImU32 col, float k) {
         const auto a = static_cast<std::uint32_t>(static_cast<float>((col >> IM_COL32_A_SHIFT) & 0xFFu) * std::clamp(k, 0.0f, 1.0f));
-        return (col & ~IM_COL32_A_MASK) | (a << IM_COL32_A_SHIFT);
+        return ui::color::with_alpha(col, a);
     };
     const bool depth_test = ready();
     if (depth_test) begin(dl, pos, size, cam.near_z, cam.far_z, line_width);
@@ -164,8 +164,8 @@ void draw(ImDrawList* dl, ImVec2 pos, ImVec2 size, const FrameCamera& cam, float
         text3d::ScreenPoint a, b;
         if (!project_segment(cam.view_proj, l.a, l.b, size.x, size.y, cam.near_z, a, b)) continue;
         ImU32 col = l.major ? ui::color::grid_major : ui::color::grid;
-        if (l.axis == 0) col = (ui::color::axis_x & ~IM_COL32_A_MASK) | (ui::color::grid_axis_alpha << IM_COL32_A_SHIFT);
-        if (l.axis == 2) col = (ui::color::axis_z & ~IM_COL32_A_MASK) | (ui::color::grid_axis_alpha << IM_COL32_A_SHIFT);
+        if (l.axis == 0) col = ui::color::with_alpha(ui::color::axis_x, ui::color::grid_axis_alpha);
+        if (l.axis == 2) col = ui::color::with_alpha(ui::color::axis_z, ui::color::grid_axis_alpha);
         col = faded(col, l.axis >= 0 ? 1.0f : l.fade);
         const ImVec2 pa(pos.x + a.x, pos.y + a.y), pb(pos.x + b.x, pos.y + b.y);
         if (depth_test) {
