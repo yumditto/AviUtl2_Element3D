@@ -39,6 +39,8 @@ scene3d_add_aux2(scene3d
   scene_renderer.cpp
   scene_store.cpp
   text_items.cpp
+  ui_icons.cpp
+  ui_panels.cpp
   ui_theme.cpp
   ui_widgets.cpp
   user_presets.cpp

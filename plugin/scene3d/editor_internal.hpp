@@ -410,13 +410,17 @@ bool num_key(const char* label, const char* help, float* v, const ui::Num& n, fl
 void srgb_key(const char* label, const char* help, Vec3* v, const std::string& target);
 bool vec3_key(const char* label, const char* help, Vec3* v, const ui::Num& n, Vec3 reset, const std::string& target,
               bool* link = nullptr);
-bool int_num(const char* label, const char* help, int* v, float speed, int lo, int hi, const char* unit, int reset);
+bool int_num(const char* label, const char* help, int* v, float speed, int lo, int hi, const char* unit, int reset, ui::Range usual = {});
 bool check(const char* label, const char* help, bool* v);
 bool text_row(const char* label, const char* help, std::string* s);
 bool option(const char* label, const char* help, bool* v);
 bool vec3_row(const char* label, const char* help, Vec3* v, const ui::Num& n, Vec3 reset);
 const char* unless(bool usable, const char* reason, const char* help);
 ui::Num percent(float speed, float lo, float hi);
+// 閉じた見出しの右に出す要点: 数 (「3個」。無ければ何も出さない)・割合・オンとオフ
+std::string count_summary(std::size_t n, const char* unit);
+std::string percent_summary(float ratio);
+std::string on_off_summary(bool on);
 std::string with_commas(std::size_t n);
 bool select_row(const char* label, const char* help, int* value, const std::vector<SelectChoice>& choices);
 
@@ -591,6 +595,7 @@ void draw_light_section(Object& o);
 void draw_light_profile_section(Object& o);
 void draw_light_shadow_section(Object& o);
 void draw_object_shadow_section(ShadowFlags& f);
+std::string shadow_summary(const ShadowFlags& f);  // 見出しの要点 (落とす・受ける)
 
 //---------------------------------------------------------------------
 //	editor_inspector_scene.cpp: 右の設定: シーン全体 (効果・環境・大気・霧・コントロール・設定)
@@ -606,6 +611,8 @@ void draw_controls_inspector();
 //---------------------------------------------------------------------
 void draw_shape_section(Object& o);
 void draw_bevel_rows(Object& o);
+// ベベルの形を選ぶ格子 (絵 = その形の断面の線)。value: ダイアログの値 (bevel_profile_dialog_value)
+ui::Edit bevel_profile_grid(int* value, const char* help);
 void draw_extrude_sections(Object& o);
 void draw_revolve_sections(Object& o);
 void draw_sweep_sections(Object& o);

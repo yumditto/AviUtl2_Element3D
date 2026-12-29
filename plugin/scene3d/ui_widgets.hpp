@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "imgui.h"
+#include "ui_icons.hpp"
 #include "ui_theme.hpp"
 
 namespace scene3d::plugin::ui {
@@ -49,19 +50,36 @@ bool is_long_help(const char* text);
 //---------------------------------------------------------------------
 //	値の部品 (prop_row の後に置く。id は "##名前" のように見えない名前)
 //---------------------------------------------------------------------
+// 見せる値の範囲 (lo < hi でなければ「無い」)
+struct Range {
+    float lo = 0.0f;
+    float hi = 0.0f;
+};
 // 数値の見せ方。lo < hi なら範囲に収める。ratio: 見せる値 = 中の値 × ratio (割合を % で見せるとき 100)
 struct Num {
     float speed = 1.0f;
     float lo = 0.0f;
     float hi = 0.0f;
     const char* fmt = "%.1f";
-    const char* unit = nullptr;  // 右に薄く出す単位 (px・°・%・秒)
+    const char* unit = nullptr;  // 欄の中の右に薄く出す単位 (px・°・%・秒)
     float ratio = 1.0f;
+    // よく使う範囲 (見せる値)。その割合だけ欄を左から塗る。打てる範囲 lo〜hi とは別で、値は変えない。
+    // 位置のように範囲の無い値・＋と−のある値には決めない (塗らない)。0〜100 % の値は、決めなくても塗る
+    Range usual = {};
+
+    // よく使う範囲を決めたもの: ui::Num{0.5f, 0.0f, 100000.0f, "%.1f", "px"}.use(0, 500)
+    Num use(float a, float b) const {
+        Num n = *this;
+        n.usual = {a, b};
+        return n;
+    }
 };
-// ドラッグで変える・ダブルクリックで直接入力・右クリックで初めの値 (reset、中の値) に戻す
+// ドラッグで変える・ダブルクリックか Ctrl+クリックで直接入力 (計算式も)・右クリックで初めの値 (reset、中の値) に戻す
 Edit drag_number(const char* id, float* v, const Num& n, float reset);
-Edit drag_int(const char* id, int* v, float speed, int lo, int hi, const char* unit, int reset);
-// 3 つの数値 (X・Y・Z)。右クリックで 3 つとも初めの値に戻す。
+Edit drag_int(const char* id, int* v, float speed, int lo, int hi, const char* unit, int reset, Range usual = {});
+// 次に置く値の部品 (数値・一覧など) の右に、width だけ空ける (同じ行の右端に check を置くとき。check_width)
+void reserve_right(float width);
+// 3 つの数値 (X・Y・Z)。欄の左端に軸の色の線を付ける。右クリックで 3 つとも初めの値に戻す。
 // link を渡すと値の左にリンクのアイコン (押すとオン・オフ)。オンなら 1 つを変えるとほかの 2 つも同じ比率で動く
 // (scene3d::scale_linked)。リンクのオン・オフも変更 (changed・finished) として返す
 Edit drag_vec3(const char* id, float v[3], const Num& n, const float reset[3], bool* link = nullptr);
@@ -85,7 +103,7 @@ bool begin_menu(const char* id);
 // 設定の行 (prop_row) を並べるメニュー (幅は kPopupWidth)
 bool begin_panel_menu(const char* id);
 void end_menu();
-// オン・オフ
+// オン・オフのスイッチ。値の列の右端に置く (同じ行の左に値の部品を置くときは、先に reserve_right(check_width()))
 Edit check(const char* id, bool* v);
 // 色 (sRGB の 0〜1)。右の四角を押すと色を選ぶ窓。右クリックで初めの値に戻す
 Edit color_edit(const char* id, float rgb[3], const float reset[3]);
@@ -100,7 +118,7 @@ void value_table(const char* id, const std::vector<std::string>& headers, const 
 //---------------------------------------------------------------------
 //	行の外 (タイムライン・曲線の窓などの道具の並び) の部品
 //---------------------------------------------------------------------
-// 名前付きのオン・オフ (名前は右)
+// 名前付きのオン・オフ (名前の右にスイッチ)
 bool check_inline(const char* label, bool* v, const char* help = nullptr);
 // 矢印のボタン (前へ・次へ)
 bool arrow_button(const char* id, ImGuiDir dir);
@@ -143,12 +161,7 @@ void drop_frame(ImVec2 mn, ImVec2 mx);
 void drag_scroll(const char* type);
 // type の物をドラッグしている間だけ出る、何も無い所へ落とすための行 (hint を薄く出す)。落とされたら true
 bool drop_space(const char* id, const char* type, const char* hint, std::string* payload);
-// 一覧の行の右に並べる小さな印
-enum class Icon {
-    Visible,  // 目 (表示する・隠す)
-    Lock,     // 錠 (ロックする・外す)
-};
-// 印のボタン。on: 目が開いている・錠が閉じている。押されたら true
+// 一覧の行の右に並べる小さな印のボタン。icon: Visible (目) か Lock (錠)。on: 目が開いている・錠が閉じている。押されたら true
 bool icon_toggle(const char* id, Icon icon, bool on, const char* help = nullptr);
 // 印 1 つ分の幅 (right_space を決めるため)
 float icon_width();
@@ -219,17 +232,64 @@ Edit drag_number_width(const char* id, float* v, const Num& n, float reset, floa
 //---------------------------------------------------------------------
 //	まとまり・ボタン・文
 //---------------------------------------------------------------------
-// 折りたためる見出し (太字)。よく使うものは開いて、細かい設定は「詳細」として閉じておく
-bool section(const char* title, bool default_open = true);
+// 折りたためる見出し (太字と、上の線)。よく使うものは開いて、細かい設定は「詳細」として閉じておく。
+// summary: 閉じているときに右へ薄く出す、中身の要点 (縁取り「1本」、影「落とす・受ける」など。短く)
+bool section(const char* title, bool default_open = true, const std::string& summary = {});
+
+// 形を選ぶ部品: 絵と名前のボタンを、幅いっぱいの格子に columns 列で並べて 1 つ選ぶ。
+// draw: 絵を描く (index = items の番号、c = 絵の真ん中、size = 1 辺、col = 線の色)
+struct Choice {
+    const char* name;
+    int value;
+};
+using ChoiceDraw = std::function<void(ImDrawList* dl, int index, ImVec2 c, float size, ImU32 col)>;
+Edit choice_grid(const char* id, int* value, const Choice* items, int count, int columns, const ChoiceDraw& draw, const char* help = nullptr);
+
+// アイコンのボタン。マウスを乗せると名前とショートカットキー (右に薄く)、その下に説明を出す。
+// on: 使っている道具 (アクセント色で塗る)。使えないときは begin_disabled で薄くし、理由を help に書く。押されたら true
+bool icon_button(const char* id, Icon icon, const char* name, const char* shortcut = nullptr, bool on = false, const char* help = nullptr);
+// 縦のタブ (アイコンだけを縦に並べる)。マウスを乗せると名前とショートカットキーを出す。cur (items の番号) が変わったら true
+struct TabItem {
+    Icon icon;
+    const char* name;
+    const char* shortcut = nullptr;
+};
+bool vertical_tabs(const char* id, int* cur, const TabItem* items, int count);
+
+// カード: 1 つの物の設定をまとめて縦に積む枠 (モディファイア・文字アニメの 1 段)。頭の行に 開閉・アイコン・名前・目・つまみ を並べる。
+//   const ui::CardHead head = ui::begin_card(id, card);
+//   (ここに drop_spot・begin_item_menu を置ける。直前の部品は頭の行全体)
+//   if (head.open) { 項目 }
+//   ui::end_card();
+struct Card {
+    const char* name = "";
+    Icon icon = Icon::Modifier;
+    ImU32 icon_color = color::text_weak;
+    const bool* enabled = nullptr;  // オンとオフの目 (オフなら名前も薄く)。null なら目を出さない
+    bool selected = false;          // 選んでいる (アクセント色の枠。Delete で消す相手)
+    const char* drag_type = nullptr;  // つまみをドラッグして運ぶ物の種類 (drop_spot の type)。null ならつまみを出さない
+    std::string drag_payload;
+    bool default_open = true;
+};
+struct CardHead {
+    bool open = false;     // 中の項目を出す
+    bool toggled = false;  // 目が押された (呼ぶ側で enabled を反転する)
+    bool pressed = false;  // 頭の行が押された (選ぶ)
+    ImVec2 mn, mx;         // 頭の行の四角 (落とす先を決めるため)
+};
+CardHead begin_card(const char* id, const Card& card);
+void end_card();
 // ボタン (名前は短く体言止め: 「再生」「追加」「カメラの注視点へ」)。help はマウスを乗せたときの説明
 bool button(const char* label, const char* help = nullptr);
 // 前の部品と同じ行に続ける。幅 next_width の部品が入らなければ次の行へ折り返す (道具の並びが窓の幅を超えるとき)。
 // spacing: 前の部品との間 (負なら既定)
 void same_line_or_wrap(float next_width, float spacing = -1.0f);
+// ボタン・選ぶ丸・スイッチの幅 (名前の分も。check_width() はスイッチだけ)
+float button_width(const char* label);
+float radio_width(const char* label);
+float check_width(const char* label = "");
 // 次に置く button の幅で same_line_or_wrap
 void same_line_button(const char* next_label);
-// 次に置く radio・check_inline の幅で same_line_or_wrap
-void same_line_check(const char* next_label, float spacing = -1.0f);
 bool small_button(const char* label, const char* help = nullptr);
 // 説明 (薄い色・小さい文字、折り返す)
 void note(const char* text);
@@ -247,6 +307,8 @@ float splitter(const char* id, bool vertical, ImVec2 size);
 //---------------------------------------------------------------------
 //	描く
 //---------------------------------------------------------------------
+// mn〜mx からはみ出す分を切った文字 (1 行)。描く命令を分けないので、欄や行ごとに使ってよい (PushClipRect は命令が増える)
+void clipped_text(ImDrawList* dl, ImVec2 mn, ImVec2 mx, ImVec2 pos, ImU32 col, const char* text, const char* end = nullptr);
 // ◇ (filled なら ◆)
 void draw_diamond(ImDrawList* dl, ImVec2 c, float r, ImU32 col, bool filled);
 // 横の破線 (x0 から x1 まで。線 dash とすき間 gap を繰り返す。見えない所は描かない)

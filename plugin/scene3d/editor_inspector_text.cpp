@@ -84,6 +84,34 @@ const char* item_help(const std::string& label) {
     return it != helps.end() ? it->second : "ダイアログの同じ名前の項目と同じ値です";
 }
 
+// 数値の項目の見せ方: よく使う範囲の終わり (始めは 0) と、名前に無い単位。範囲の表に無いものは塗らない (0〜100 % は塗る)
+struct TrackLook {
+    float usual = 0.0f;
+    const char* unit = nullptr;
+};
+TrackLook track_look(const std::string& label) {
+    static const std::unordered_map<std::string, TrackLook> looks = {
+        {"サイズ", {500.0f, "px"}},      {"字間", {50.0f, "px"}},         {"行間", {50.0f, "px"}},
+        {"奥行き", {200.0f, "px"}},      {"ベベルの幅", {30.0f, "px"}},   {"ベベルの深さ", {30.0f, "px"}},
+        {"ベベルの段数", {32.0f, "段"}}, {"粗さの倍率", {200.0f, "%"}},   {"文字の発光", {200.0f}},
+        {"強さ", {200.0f}},              {"幅", {200.0f, "px"}},          {"大きさ", {50.0f}},
+        {"太さ", {30.0f, "px"}},         {"奥ずらし", {30.0f, "px"}},     {"厚み", {200.0f, "px"}},
+        {"ベベル", {30.0f, "px"}},       {"発光", {200.0f}},              {"厚みの分割数", {8.0f, "本"}},
+        {"分割の幅", {20.0f, "px"}},     {"分割の底の高さ", {0.0f, "px"}}, {"文字の拡大率", {200.0f}},
+        {"文字のX", {0.0f, "px"}},       {"文字のY", {0.0f, "px"}},       {"文字のZ", {0.0f, "px"}},
+    };
+    const auto it = looks.find(label);
+    return it != looks.end() ? it->second : TrackLook{};
+}
+
+// ダイアログのグループの見出しの要点
+std::string group_summary(const TextItemInfo& in) {
+    if (in.label == "縁取り") return count_summary(static_cast<std::size_t>(std::max(g.look.border_count, 0)), "本");
+    if (in.label == "模様") return count_summary(static_cast<std::size_t>(std::max(g.look.pattern_count, 0)), "個");
+    if (in.label == "シャイン") return percent_summary(g.look.shine.strength);
+    return {};
+}
+
 // 本体のフォントの一覧 (本体のフォントフォルダの分も含む。ダイアログのフォントの一覧と同じ)。初めて使うときに読む
 const std::vector<std::string>& host_font_names() {
     static std::vector<std::string> names;
@@ -174,7 +202,8 @@ void item_row(std::size_t i) {
     if (moving) help += "。トラックバーに移動が付いているので、ダイアログで変えます";
     const bool replaced = text_item_replaced(in.name);
     if (replaced) help += "。エディタの質感を使用中なので効きません (「質感」の割り当てを解除すると効きます)";
-    ui::prop_row(in.label.c_str(), help.c_str());
+    const bool bevel = in.kind == ItemKind::Select && std::wcscmp(in.name, kItemBevelProfile) == 0;  // 絵の格子 (名前の列は無い)
+    if (!bevel) ui::prop_row(in.label.c_str(), help.c_str());
     ImGui::PushID(static_cast<int>(i));
     ui::begin_disabled(moving || replaced);
     ui::Edit e;
@@ -182,8 +211,10 @@ void item_row(std::size_t i) {
         case ItemKind::Track: {
             float x = static_cast<float>(v.num);
             const float speed = std::clamp(static_cast<float>((in.hi - in.lo) / 2000.0), static_cast<float>(in.step), 1.0f);
-            const ui::Num n{speed, static_cast<float>(in.lo), static_cast<float>(in.hi), item_format(in.step),
-                            in.unit.empty() ? nullptr : in.unit.c_str()};
+            const TrackLook look = track_look(in.label);
+            const float lo = static_cast<float>(in.lo), hi = static_cast<float>(in.hi);
+            const ui::Num n = ui::Num{speed, lo, hi, item_format(in.step), in.unit.empty() ? look.unit : in.unit.c_str()}.use(
+                0.0f, std::min(look.usual, hi));
             e = ui::drag_number("##v", &x, n, static_cast<float>(in.initial.num));
             if (e.changed) v.num = x;
             break;
@@ -195,7 +226,12 @@ void item_row(std::size_t i) {
             break;
         }
         case ItemKind::Select: {
-            const int cur = static_cast<int>(std::lround(v.num));
+            int cur = static_cast<int>(std::lround(v.num));
+            if (bevel) {
+                e = bevel_profile_grid(&cur, help.c_str());
+                if (e.changed) v.num = cur;
+                break;
+            }
             const char* preview = "?";
             for (const SelectChoice& c : in.choices) {
                 if (c.value == cur) preview = c.label.c_str();
@@ -291,7 +327,7 @@ void draw_dialog_items(bool place) {
             in_place = in.name && std::wcscmp(in.name, L"文字の配置") == 0;
             open = false;
             if (in.anim || in.label.empty() || in_place != place || text_item_hidden(i, g.items)) continue;
-            if (!place) open = ui::section(in.label.c_str(), in.group_open);
+            if (!place) open = ui::section(in.label.c_str(), in.group_open, group_summary(in));
             else open = true;
             if (open && !place && in.name && std::wcscmp(in.name, kGroupTextMaterial) == 0) draw_text_material_rows();
             continue;
@@ -346,11 +382,13 @@ void draw_text_inspector() {
     if (Object* slot = eval_object(kTextObjectId); slot && in_boolean(*slot) && ui::section("くり抜き・合体")) {
         draw_boolean_operand_section(*slot);
     }
-    if (Object* slot = eval_object(kTextObjectId); slot && ui::section("モディファイア")) draw_modifier_section(*slot);
-    if (const Object* shown = find_object(g.shown, kTextObjectId); shown && ui::section("カーニング")) {
+    if (Object* slot = eval_object(kTextObjectId); slot && ui::section("モディファイア", true, count_summary(slot->deforms.size(), "個"))) draw_modifier_section(*slot);
+    const Object* kerned = find_object(g.eval, kTextObjectId);
+    if (const Object* shown = find_object(g.shown, kTextObjectId);
+        shown && ui::section("カーニング", true, count_summary(kerned ? kerned->kerning.letters.size() : 0, "文字"))) {
         draw_kerning_section(*shown);
     }
-    if (Object* slot = eval_object(kTextObjectId); slot && ui::section("影")) draw_object_shadow_section(slot->shadow);
+    if (Object* slot = eval_object(kTextObjectId); slot && ui::section("影", true, shadow_summary(slot->shadow))) draw_object_shadow_section(slot->shadow);
     ui::end_disabled();
     flush_item_pending();
 }
@@ -476,14 +514,14 @@ void draw_text_anim_inspector() {
         if (wiggle) {
             combo_enum("単位", "1 つとして動かすまとまり", &a.unit, kUnits, 5);
             int_num("乱数", "揺れ方を変える番号", &a.seed, 0.2f, 1, 100000, nullptr, def.seed);
-            num_key("揺れ / 秒", "1 秒に何回揺れるか", &a.wiggle_speed, {0.02f, 0.0f, 100.0f, "%.2f"}, def.wiggle_speed,
+            num_key("揺れ / 秒", "1 秒に何回揺れるか", &a.wiggle_speed, ui::Num{0.02f, 0.0f, 100.0f, "%.2f"}.use(0.0f, 10.0f), def.wiggle_speed,
                     a.id + ".wiggle_speed");
             num_key("そろい具合", "0% で文字ごとにばらばら、100% で全部の文字が同じ揺れ", &a.wiggle_correlation,
                     {0.5f, 0.0f, 100.0f, "%.1f", "%"}, def.wiggle_correlation, a.id + ".wiggle_correlation");
             ui::note("下の値は揺れ幅です (0 の欄は揺れません)");
             vec3_key("位置", nullptr, &a.position, move_num, def.position, a.id + ".position");
             vec3_key("回転", nullptr, &a.rotation, angle_num, def.rotation, a.id + ".rotation");
-            num_key("拡大率", nullptr, &a.wiggle_scale, {0.5f, 0.0f, 1000.0f, "%.1f", "%"}, def.wiggle_scale,
+            num_key("拡大率", nullptr, &a.wiggle_scale, ui::Num{0.5f, 0.0f, 1000.0f, "%.1f", "%"}.use(0.0f, 100.0f), def.wiggle_scale,
                     a.id + ".wiggle_scale");
             vec3_key("中心", "回転・拡大の中心を、文字の中心からずらす", &a.pivot, move_num, def.pivot, a.id + ".pivot");
             ImGui::PopID();
@@ -499,14 +537,14 @@ void draw_text_anim_inspector() {
         if (a.kind == TextAnimKind::Wave) {
             combo_enum("単位", "1 つとして動かすまとまり", &a.unit, kUnits, 5);
             order_row("どこから波が伝わるか");
-            num_key("揺れ / 秒", "1 秒に何回揺れるか。負で波が逆へ進む", &a.wiggle_speed, {0.02f, -100.0f, 100.0f, "%.2f"},
+            num_key("揺れ / 秒", "1 秒に何回揺れるか。負で波が逆へ進む", &a.wiggle_speed, ui::Num{0.02f, -100.0f, 100.0f, "%.2f"}.use(0.0f, 10.0f),
                     def.wiggle_speed, a.id + ".wiggle_speed");
             num_key("波長", "1 つの波が何単位 (文字・単語など) 分か。0 で全部が同じに揺れる", &a.wave_length,
-                    {0.05f, 0.0f, 1000.0f, "%.2f"}, def.wave_length, a.id + ".wave_length");
+                    ui::Num{0.05f, 0.0f, 1000.0f, "%.2f"}.use(0.0f, 20.0f), def.wave_length, a.id + ".wave_length");
             ui::note("下の値は揺れ幅です (0 の欄は揺れません)");
             vec3_key("位置", nullptr, &a.position, move_num, def.position, a.id + ".position");
             vec3_key("回転", nullptr, &a.rotation, angle_num, def.rotation, a.id + ".rotation");
-            num_key("拡大率", nullptr, &a.wiggle_scale, {0.5f, 0.0f, 1000.0f, "%.1f", "%"}, def.wiggle_scale,
+            num_key("拡大率", nullptr, &a.wiggle_scale, ui::Num{0.5f, 0.0f, 1000.0f, "%.1f", "%"}.use(0.0f, 100.0f), def.wiggle_scale,
                     a.id + ".wiggle_scale");
             vec3_key("中心", "回転・拡大の中心を、文字の中心からずらす", &a.pivot, move_num, def.pivot, a.id + ".pivot");
             ImGui::PopID();
@@ -518,7 +556,7 @@ void draw_text_anim_inspector() {
             ui::note("下の値はばらつきの幅です (0 の欄はずらしません)");
             vec3_key("位置", nullptr, &a.position, move_num, def.position, a.id + ".position");
             vec3_key("回転", nullptr, &a.rotation, angle_num, def.rotation, a.id + ".rotation");
-            num_key("拡大率", nullptr, &a.wiggle_scale, {0.5f, 0.0f, 1000.0f, "%.1f", "%"}, def.wiggle_scale,
+            num_key("拡大率", nullptr, &a.wiggle_scale, ui::Num{0.5f, 0.0f, 1000.0f, "%.1f", "%"}.use(0.0f, 100.0f), def.wiggle_scale,
                     a.id + ".wiggle_scale");
             num_key("不透明度", "文字ごとに 100% からこの値まで下げる", &a.scatter_opacity, {0.5f, 0.0f, 100.0f, "%.1f", "%"},
                     def.scatter_opacity, a.id + ".scatter_opacity");
@@ -532,7 +570,7 @@ void draw_text_anim_inspector() {
             combo_enum("向き", "登場: 1 つずつ出す。退場: 1 つずつ消す", &a.direction, kDirections, 2);
             num_key("始まり", "1 つ目が出る時間", &a.start, {0.01f, -10000.0f, 10000.0f, "%.2f", "秒"}, def.start,
                     a.id + ".start");
-            num_key("速さ", "1 秒に出す文字 (単位) の数", &a.type_speed, {0.1f, 0.0f, 1000.0f, "%.1f", "/秒"}, def.type_speed,
+            num_key("速さ", "1 秒に出す文字 (単位) の数", &a.type_speed, ui::Num{0.1f, 0.0f, 1000.0f, "%.1f", "/秒"}.use(0.0f, 30.0f), def.type_speed,
                     a.id + ".type_speed");
             num("フェード", "1 つが出きるまでの時間。0 でぱっと出る", &a.type_fade, {0.005f, 0.0f, 10.0f, "%.2f", "秒"},
                 def.type_fade);
@@ -542,9 +580,9 @@ void draw_text_anim_inspector() {
         if (a.kind == TextAnimKind::Range) {
             combo_enum("単位", "1 つとして動かすまとまり", &a.unit, kUnits, 5);
             order_row("並べる順。範囲の 0% がこの順の先頭");
-            num_key("始まり", "範囲の始まり。0% = 先頭、100% = 最後", &a.range_start, {0.2f, -1000.0f, 1000.0f, "%.1f", "%"},
+            num_key("始まり", "範囲の始まり。0% = 先頭、100% = 最後", &a.range_start, ui::Num{0.2f, -1000.0f, 1000.0f, "%.1f", "%"}.use(0.0f, 100.0f),
                     def.range_start, a.id + ".range_start");
-            num_key("終わり", "範囲の終わり", &a.range_end, {0.2f, -1000.0f, 1000.0f, "%.1f", "%"}, def.range_end,
+            num_key("終わり", "範囲の終わり", &a.range_end, ui::Num{0.2f, -1000.0f, 1000.0f, "%.1f", "%"}.use(0.0f, 100.0f), def.range_end,
                     a.id + ".range_end");
             num_key("オフセット", "始まりと終わりを一緒にずらす。キーを打つと範囲が文字の上を流れる", &a.range_offset,
                     {0.2f, -1000.0f, 1000.0f, "%.1f", "%"}, def.range_offset, a.id + ".range_offset");
@@ -583,7 +621,7 @@ void draw_text_anim_inspector() {
         }
         vec3_key("位置", nullptr, &a.position, move_num, def.position, a.id + ".position");
         vec3_key("回転", nullptr, &a.rotation, angle_num, def.rotation, a.id + ".rotation");
-        num_key("拡大率", nullptr, &a.scale, {0.5f, 0.0f, 10000.0f, "%.1f", "%"}, def.scale, a.id + ".scale");
+        num_key("拡大率", nullptr, &a.scale, ui::Num{0.5f, 0.0f, 10000.0f, "%.1f", "%"}.use(0.0f, 200.0f), def.scale, a.id + ".scale");
         num_key("不透明度", nullptr, &a.opacity, {0.5f, 0.0f, 100.0f, "%.1f", "%"}, def.opacity, a.id + ".opacity");
         vec3_key("中心", "回転・拡大の中心を、文字の中心 (単位が「全体」なら文字列の中心) からずらす", &a.pivot, move_num,
                  def.pivot, a.id + ".pivot");

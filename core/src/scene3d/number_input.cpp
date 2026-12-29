@@ -182,4 +182,10 @@ void scale_linked(float v[3], int axis, float value, float lo, float hi) {
     }
 }
 
+float fill_ratio(float value, float lo, float hi) {
+    if (!(lo < hi)) return 0.0f;
+    const float t = (value - lo) / (hi - lo);
+    return std::isnan(t) ? 0.0f : std::clamp(t, 0.0f, 1.0f);
+}
+
 }  // namespace scene3d

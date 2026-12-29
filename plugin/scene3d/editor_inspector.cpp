@@ -84,14 +84,9 @@ void draw_range_rows(Object& o) {
     bool has_out = o.time_out >= 0.0f;
     ui::prop_row("終わり", "この時間の前まで出します (AE のアウト点)。オフなら最後まで。Alt+] で今の時間に。終わりにあるキーもついていきます");
     ImGui::PushID("time_out");
-    const ui::Edit on = ui::check("##on", &has_out);
-    if (on.changed) {
-        o.time_out = has_out ? std::max(static_cast<float>(snap_time(g.time)), o.time_in + frame) : -1.0f;
-    }
-    track(on);
     if (has_out) {
-        ImGui::SameLine();
         float out = o.time_out;
+        ui::reserve_right(ui::check_width());
         const ui::Edit e = ui::drag_number("##v", &out, {0.01f, o.time_in + frame, 100000.0f, "%.2f", "秒"}, o.time_in + frame);
         if (e.changed) {
             const float v = std::max(out, o.time_in + frame);
@@ -99,7 +94,13 @@ void draw_range_rows(Object& o) {
             o.time_out = v;
         }
         track(e);
+        ImGui::SameLine();
     }
+    const ui::Edit on = ui::check("##on", &has_out);
+    if (on.changed) {
+        o.time_out = has_out ? std::max(static_cast<float>(snap_time(g.time)), o.time_in + frame) : -1.0f;
+    }
+    track(on);
     ImGui::PopID();
 }
 
@@ -138,14 +139,14 @@ void draw_object_inspector() {
         if (ui::section("位置・向き")) draw_light_place_section(*o);
         if (ui::section("ライト")) draw_light_section(*o);
         if ((o->light.type == LightType::Point || o->light.type == LightType::Spot) && ui::section("配光")) draw_light_profile_section(*o);
-        if (ui::section("影")) draw_light_shadow_section(*o);
+        if (ui::section("影", true, o->light.casts_shadows && o->light.type != LightType::Ambient ? "落とす" : "なし")) draw_light_shadow_section(*o);
         ui::end_disabled();
         return;
     }
     if (o->type == ObjectType::Camera) {
         if (ui::section("位置・向き")) draw_camera_place_section(*o);
         if (ui::section("カメラ")) draw_camera_lens_section(*o);
-        if (ui::section("被写界深度")) draw_camera_focus_section(*o);
+        if (ui::section("被写界深度", true, on_off_summary(o->camera.dof))) draw_camera_focus_section(*o);
         if (ui::section("ぼけの大きさ")) draw_camera_blur_section(*o);
         if (ui::section("ぼけの形")) draw_camera_bokeh_section(*o);
         ui::end_disabled();
@@ -174,7 +175,7 @@ void draw_object_inspector() {
         if (is_group(*o)) draw_boolean_group_section(*o);
     }
     // くり抜き・合体のグループは、組み合わせた形全体に掛ける (M2-17)。ふつうのグループは散布だけ (M2-51)
-    if (is_group(*o) && ui::section("モディファイア")) draw_modifier_section(*o);
+    if (is_group(*o) && ui::section("モディファイア", true, count_summary(o->deforms.size(), "個"))) draw_modifier_section(*o);
     if (o->type == ObjectType::Shape) {
         if (ui::section("形")) draw_shape_section(*o);
         if (ui::section("質感")) draw_shape_material_section(*o);
@@ -186,8 +187,8 @@ void draw_object_inspector() {
     if (o->type == ObjectType::Revolve) draw_revolve_sections(*o);
     if (o->type == ObjectType::Sweep) draw_sweep_sections(*o);
     if (has_shape(*o)) {
-        if (ui::section("モディファイア")) draw_modifier_section(*o);
-        if (ui::section("影")) draw_object_shadow_section(o->shadow);
+        if (ui::section("モディファイア", true, count_summary(o->deforms.size(), "個"))) draw_modifier_section(*o);
+        if (ui::section("影", true, shadow_summary(o->shadow))) draw_object_shadow_section(o->shadow);
     }
     ui::end_disabled();
 }

@@ -107,7 +107,7 @@ void draw_camera_inspector() {
         edit_cam_vec3("注視点", "エディットカメラが見ている点。カメラはいつもここを向きます", &c.target,
                       {1.0f, 0.0f, 0.0f, "%.1f"}, kDef.target);
         const float fov_before = c.fov;
-        if (edit_cam_num("画角", fov_help(), &c.fov, {0.1f, 1.0f, 170.0f, "%.1f", "°"}, kDef.fov) && g.lens_keep_size) {
+        if (edit_cam_num("画角", fov_help(), &c.fov, ui::Num{0.1f, 1.0f, 170.0f, "%.1f", "°"}.use(0.0f, 120.0f), kDef.fov) && g.lens_keep_size) {
             c.position = dolly_zoom_eye(c.position, c.target, fov_before, c.fov);
         }
         edit_cam_num("傾き", "視線のまわりに回します。正で絵が時計回りに回ります", &c.roll, {0.1f, -180.0f, 180.0f, "%.1f", "°"},
@@ -233,11 +233,11 @@ void draw_camera_lens_section(Object& o) {
     const std::string& id = o.id;
     CameraProps& c = o.camera;
     const float fov_before = c.fov;
-    bool lens = num_key("画角", fov_help(), &c.fov, {0.1f, 1.0f, 170.0f, "%.1f", "°"}, kDef.fov, id + ".fov");
+    bool lens = num_key("画角", fov_help(), &c.fov, ui::Num{0.1f, 1.0f, 170.0f, "%.1f", "°"}.use(0.0f, 120.0f), kDef.fov, id + ".fov");
     const float aspect = scene_aspect(g.eval);
     float mm = focal_length_mm(c.fov, aspect);
     if (num_key("焦点距離", "画角を、35 mm 判のカメラのレンズの長さで表した値 (キーは画角と同じもの)。長いほど望遠になり、絞りで決めるぼけも大きくなります",
-                &mm, {0.2f, 1.0f, 2000.0f, "%.1f", "mm"}, focal_length_mm(kDef.fov, aspect), id + ".fov")) {
+                &mm, ui::Num{0.2f, 1.0f, 2000.0f, "%.1f", "mm"}.use(0.0f, 200.0f), focal_length_mm(kDef.fov, aspect), id + ".fov")) {
         c.fov = fov_from_focal_length(mm, aspect);
         lens = true;
     }
@@ -379,18 +379,18 @@ void draw_camera_blur_section(Object& o) {
     const char* const kAmountOnly = "決め方が「ぼけの強さ」のときに使います";
     ui::begin_disabled(!lens);
     num_key("絞り", unless(lens, kLensOnly, "レンズの F 値。小さいほど大きくぼけます。焦点距離 (「カメラ」) が長いほど、同じ F 値でも大きくぼけます"), &c.f_stop,
-            {0.02f, 0.1f, 64.0f, "F%.1f"}, kDef.f_stop, id + ".f_stop");
+            ui::Num{0.02f, 0.1f, 64.0f, "F%.1f"}.use(0.0f, 22.0f), kDef.f_stop, id + ".f_stop");
     num_key("最大ぼけ半径", unless(lens, kLensOnly, "ぼけの半径の上限 (出力の px)。小さいほど軽くなります"), &c.blur_max,
-            {0.2f, 0.0f, text3d::kDofMaxBlur, "%.1f", "px"}, kDef.blur_max, id + ".blur_max");
+            ui::Num{0.2f, 0.0f, text3d::kDofMaxBlur, "%.1f", "px"}.use(0.0f, 100.0f), kDef.blur_max, id + ".blur_max");
     ui::end_disabled();
     ui::begin_disabled(lens);
     num_key("ぼけの強さ", unless(!lens, kAmountOnly, "一番ぼけた所のぼけの半径 (出力の px)。0 ならぼかしません"), &c.aperture,
-            {0.1f, 0.0f, text3d::kDofMaxBlur, "%.1f", "px"}, kDef.aperture, id + ".aperture");
+            ui::Num{0.1f, 0.0f, text3d::kDofMaxBlur, "%.1f", "px"}.use(0.0f, 100.0f), kDef.aperture, id + ".aperture");
     num_key("ぼけきるまで", unless(!lens, kAmountOnly, "ピントの幅の端から、一番ぼけるまでの奥行き。0 なら幅の外はすぐぼけます"), &c.focus_falloff,
             {1.0f, 0.0f, 100000.0f, "%.0f", "px"}, kDef.focus_falloff, id + ".focus_falloff");
     ui::end_disabled();
     num_key("手前のぼけ", "ピントより手前のぼけの大きさ (前ボケ)。100% でそのまま、0% なら手前はぼけません", &c.blur_near,
-            {0.5f, 0.0f, 400.0f, "%.0f", "%"}, kDef.blur_near, id + ".blur_near");
+            ui::Num{0.5f, 0.0f, 400.0f, "%.0f", "%"}.use(0.0f, 200.0f), kDef.blur_near, id + ".blur_near");
     if (c.dof) {
         char text[96];
         std::snprintf(text, sizeof(text), "一番奥のぼけの半径: %.1f px", far_radius());
@@ -411,13 +411,13 @@ void draw_camera_bokeh_section(Object& o) {
     const bool polygon = c.aperture_shape == ApertureShape::Polygon;
     const char* const kPolygonOnly = "絞り形状が「多角形」のときに使います";
     ui::begin_disabled(!polygon);
-    int_num("羽根の枚数", unless(polygon, kPolygonOnly, "多角形の角の数"), &c.blades, 0.05f, kMinBlades, kMaxBlades, "枚", kDef.blades);
+    int_num("羽根の枚数", unless(polygon, kPolygonOnly, "多角形の角の数"), &c.blades, 0.05f, kMinBlades, kMaxBlades, "枚", kDef.blades, {0, kMaxBlades});
     num_key("羽根の回転", unless(polygon, kPolygonOnly, "多角形の向き。0 で角の 1 つが真上"), &c.blade_rotation, {0.5f, 0.0f, 0.0f, "%.1f", "°"},
             kDef.blade_rotation, id + ".blade_rotation");
     num_key("羽根の丸み", unless(polygon, kPolygonOnly, "辺のふくらみ。100% で円になります"), &c.blade_round, {0.5f, 0.0f, 100.0f, "%.0f", "%"},
             kDef.blade_round, id + ".blade_round");
     ui::end_disabled();
-    num_key("縦横比", "幅 ÷ 高さ。1 より小さいと縦長 (映画のアナモルフィックレンズ)、大きいと横長", &c.bokeh_aspect, {0.005f, 0.1f, 10.0f, "%.2f", "倍"},
+    num_key("縦横比", "幅 ÷ 高さ。1 より小さいと縦長 (映画のアナモルフィックレンズ)、大きいと横長", &c.bokeh_aspect, ui::Num{0.005f, 0.1f, 10.0f, "%.2f", "倍"}.use(0.0f, 2.0f),
             kDef.bokeh_aspect, id + ".bokeh_aspect");
     num_key("縁の明るさ", "＋ で縁の光る輪、− で中心が明るくやわらかいぼけ", &c.bokeh_rim, {0.5f, -100.0f, 100.0f, "%.0f", "%"},
             kDef.bokeh_rim, id + ".bokeh_rim");

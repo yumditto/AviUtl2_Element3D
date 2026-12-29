@@ -68,7 +68,7 @@ void draw_model_file_section(Object& o, const BuiltShape* shape) {
           &m.fit);
     ui::begin_disabled(!m.fit);
     num("大きさ", m.fit ? "一番長い辺の長さ" : "「大きさを合わせる」がオフのときは使いません", &m.size,
-        {1.0f, 0.0f, 100000.0f, "%.1f"}, 400.0f);
+        ui::Num{1.0f, 0.0f, 100000.0f, "%.1f", "px"}.use(0.0f, 1000.0f), 400.0f);
     ui::end_disabled();
     ui::begin_disabled(m.fit);
     const bool svg = format == ModelFormat::Svg;
@@ -83,7 +83,7 @@ void draw_model_file_section(Object& o, const BuiltShape* shape) {
 }
 
 void draw_model_extrude_section(Object& o) {
-    num_key("奥行き", "押し出す厚み", &o.model.depth, {0.5f, 0.0f, 100000.0f, "%.1f"}, 40.0f, o.id + ".model.depth");
+    num_key("奥行き", "押し出す厚み", &o.model.depth, ui::Num{0.5f, 0.0f, 100000.0f, "%.1f", "px"}.use(0.0f, 200.0f), 40.0f, o.id + ".model.depth");
     draw_bevel_rows(o);
 }
 

@@ -1019,6 +1019,13 @@ int bevel_profile_dialog_value(text3d::BevelProfile profile) {
 
 text3d::BevelProfile bevel_profile_from_dialog(int value) { return profile_of(value); }
 
+std::string bevel_profile_label(BevelProfile profile) {
+    for (const ProfileEntry& e : kProfiles) {
+        if (e.profile == profile) return to_utf8(e.name);
+    }
+    return {};
+}
+
 std::vector<SelectChoice> bevel_notch_choices() { return choices(bevel_notch_list); }
 
 }  // namespace scene3d::plugin
