@@ -62,7 +62,7 @@ struct MaterialRange {
     bool double_sided = false;  // 質感に関係なく裏からも描く (ExtrudedGlyph::double_sided)
 };
 // 形の塊 (文字 → 縁取り) の質感の範囲。どの塊も質感の番号を持たなければ空。隣り合う同じ質感はまとめる。
-// indexed: 番号で描く (d3d_renderer の to_gpu_vertices(mesh, indices) で番号ができる形)。位置の数え方は to_gpu_vertices と同じ
+// indexed: 番号で描く (renderer_meshes.cpp の to_gpu_vertices(mesh, indices) で番号ができる形)。位置の数え方は to_gpu_vertices と同じ
 // (番号で描くとき: 塊ごとに番号 (無ければ walls の頂点) + caps の頂点。でなければ塊ごとに三角形の数 × 3)
 std::vector<MaterialRange> material_ranges(const TextMesh& mesh, bool indexed);
 

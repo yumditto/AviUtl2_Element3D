@@ -6,6 +6,8 @@ AviUtl2 で、3Dテキストを本体のダイアログで作り、カメラ・�
 
 ## 構成
 
+どの処理がどのファイルにあるかは [docs/code-map.md](docs/code-map.md)。
+
 | 場所 | 中身 |
 |---|---|
 | `core/` | Windows に依存しない純粋な C++20。形づくり・質感・後処理の計算 ([3Dtext から引き継ぎ](docs/ported-from-3dtext.md))。`windows.h` や SDK ヘッダは include しない (CI で検査) |

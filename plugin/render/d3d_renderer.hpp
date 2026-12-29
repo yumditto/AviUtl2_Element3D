@@ -1057,7 +1057,7 @@ private:
     std::vector<BloomLevel> ao_;         // AO: 生と ぼかした後 (元の大きさ、2 枚)
     std::vector<BloomLevel> bloom_up_;    // 拡大して重ねた結果 (段の数 - 1)
     std::vector<BloomLevel> glint_;       // グリント (1/2 の大きさ、kGlintTextures 枚)
-    // 被写界深度: 層など (縮小した大きさ。並びは d3d_renderer.cpp の DofTexture) と、元の画像のコピー
+    // 被写界深度: 層など (縮小した大きさ。並びは renderer_dof.cpp の DofTexture) と、元の画像のコピー
     std::vector<BloomLevel> dof_;
     BloomLevel dof_sharp_;
     // 持ち主 (DrawItem::cache_key) → バッファ。物ごとに探すので表にする (並びを順に探すと物の数の 2 乗。S4-8)

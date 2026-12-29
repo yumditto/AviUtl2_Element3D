@@ -41,7 +41,7 @@ StructuredBuffer<RayNode> ray_nodes : register(t14);
 StructuredBuffer<RayTriangle> ray_triangles : register(t15);
 StructuredBuffer<RayCorners> ray_corners : register(t16);
 StructuredBuffer<RayInstance> ray_instances : register(t17);
-// 物ごとに: 面の枠 36、底まで切った溝の底 5、文字ごとの質感 12、範囲ごとの質感 (d3d_renderer の ray_material_table)
+// 物ごとに: 面の枠 36、底まで切った溝の底 5、文字ごとの質感 12、範囲ごとの質感 (renderer_raytrace.cpp の prepare_rays)
 StructuredBuffer<Material> ray_materials : register(t18);
 #define RAY_GROOVE_MATERIALS 36u
 #define RAY_LETTER_MATERIALS 41u
@@ -400,7 +400,7 @@ float3 ray_pick_light(RaySurface s, float3 n, float3 v, float3 f0, float rough, 
 #ifdef RAYS
 // ---- 光を集める (M2-36) ----
 // 画素ごとに 2 本 (0 = 鏡の向き、1 = 拡散か屈折) の光線を追う。はね返るうちに終わる光線と続く光線が混ざるので、最後まで 1 度に追うと、
-// GPU は続く光線を待って遊んでしまう。そこで少し進めるごとに、続きのある光線だけを詰め直す (d3d_renderer の trace_rays)
+// GPU は続く光線を待って遊んでしまう。そこで少し進めるごとに、続きのある光線だけを詰め直す (renderer_raytrace.cpp の trace_rays)
 //   csraylist  : 光線を出す画素を並べる
 //   csraytrace : 並んだ光線を ray_steps 回ぶん進める。続きがあれば ray_paths に残して、次の並びに入れる
 //   psraymix   : 2 本の光を足す
@@ -426,7 +426,7 @@ cbuffer RayRound : register(b7) {
     uint ray_round_pad;
 };
 
-#define RAY_GROUP 64u    // d3d_renderer の trace_rays と同じ
+#define RAY_GROUP 64u    // renderer_raytrace.cpp の kRayGroup と同じ
 #define RAY_REFLECT 0u  // 今の光線の出方: 鏡の向き
 #define RAY_DIFFUSE 1u  // 拡散
 #define RAY_GLASS 2u    // 屈折

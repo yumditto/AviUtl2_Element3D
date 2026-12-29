@@ -430,7 +430,7 @@ float3 face_debug_color(uint face) {
     return c[min(group, 4u)] * shade;
 }
 
-// face の上位 8 ビット = 透明度 (0 = 不透明, 255 = 透明)。文字アニメの不透明度 (d3d_renderer の to_gpu_vertices)
+// face の上位 8 ビット = 透明度 (0 = 不透明, 255 = 透明)。文字アニメの不透明度 (renderer_meshes.cpp の to_gpu_vertices)
 float face_alpha(uint face) {
     return 1.0 - float((face >> 24) & 0xff) / 255.0;
 }
