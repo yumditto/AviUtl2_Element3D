@@ -307,6 +307,8 @@ float splitter(const char* id, bool vertical, ImVec2 size);
 //---------------------------------------------------------------------
 //	描く
 //---------------------------------------------------------------------
+// 今のフレームに、動いている途中の部品 (スイッチの丸) がある。エディタは入力が来るまで描かないので、true の間は描き続ける
+bool animating();
 // mn〜mx からはみ出す分を切った文字 (1 行)。描く命令を分けないので、欄や行ごとに使ってよい (PushClipRect は命令が増える)
 void clipped_text(ImDrawList* dl, ImVec2 mn, ImVec2 mx, ImVec2 pos, ImU32 col, const char* text, const char* end = nullptr);
 // ◇ (filled なら ◆)

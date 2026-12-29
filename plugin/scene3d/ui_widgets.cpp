@@ -84,6 +84,9 @@ bool combo_frame(const char* id, const char* preview, int items) {
     return list_spacing(open);
 }
 
+// 最後に、動いている途中の部品があったフレーム (animating)
+int g_moving_frame = -1;
+
 // 2 つの色の間 (t = 0〜1)
 ImU32 mix(ImU32 a, ImU32 b, float t) {
     const ImVec4 x = vec4(a), y = vec4(b);
@@ -103,6 +106,7 @@ bool switch_button(const char* label, bool on) {
     float* t = ImGui::GetStateStorage()->GetFloatRef(ImGui::GetItemID(), on ? 1.0f : 0.0f);
     const float step = ImGui::GetIO().DeltaTime / kMotionSeconds;
     *t = on ? std::min(*t + step, 1.0f) : std::max(*t - step, 0.0f);
+    if (*t != (on ? 1.0f : 0.0f)) g_moving_frame = ImGui::GetFrameCount();  // 途中なら、次も描いてもらう
     if (!ImGui::IsItemVisible()) return pressed;
     const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
     const float w = std::floor(px(kSwitchWidth)), sh = std::floor(px(kSwitchHeight));
@@ -1418,6 +1422,8 @@ void polar_plot(const char* id, const std::function<float(float)>& main, const s
     curve(sub, color::text_weak, px(kLine));
     curve(main, color::accent, px(kLineBold));
 }
+
+bool animating() { return g_moving_frame == ImGui::GetFrameCount(); }
 
 void clipped_text(ImDrawList* dl, ImVec2 mn, ImVec2 mx, ImVec2 pos, ImU32 col, const char* text, const char* end) {
     const ImVec4 clip(mn.x, mn.y, mx.x, mx.y);
