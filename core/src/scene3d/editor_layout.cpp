@@ -4,6 +4,7 @@
 #include <cmath>
 #include <utility>
 
+#include "scene3d/add_catalog.hpp"
 #include "scene3d/json.hpp"
 
 namespace scene3d {
@@ -84,6 +85,32 @@ float tool_button_size(float height, int count, float gap, float fixed, float si
     return std::clamp((height - fixed - gap * (n - 1.0f)) / n, std::min(min, size), size);
 }
 
+GridStep step_in_grid(std::span<const int> sections, int columns, int at, int dx, int dy) {
+    // 行ごとに、始めのマスとマスの数
+    struct Row {
+        int first, count;
+    };
+    std::vector<Row> rows;
+    int total = 0;
+    columns = std::max(columns, 1);
+    for (const int n : sections) {
+        for (int i = 0; i < n; i += columns) rows.push_back({total + i, std::min(columns, n - i)});
+        total += std::max(n, 0);
+    }
+    if (total == 0) return {0, dy > 0 ? GridExit::Down : dy < 0 ? GridExit::Up : dx < 0 ? GridExit::Left : GridExit::None};
+    at = std::clamp(at, 0, total - 1);
+    std::size_t row = 0;
+    while (at >= rows[row].first + rows[row].count) ++row;
+    const int column = at - rows[row].first;
+    if (dx < 0) return column > 0 ? GridStep{at - 1} : GridStep{at, GridExit::Left};
+    if (dx > 0) return {column + 1 < rows[row].count ? at + 1 : at};
+    if (dy < 0 && row == 0) return {at, GridExit::Up};
+    if (dy > 0 && row + 1 == rows.size()) return {at, GridExit::Down};
+    if (dy == 0) return {at};
+    const Row& next = rows[dy < 0 ? row - 1 : row + 1];
+    return {next.first + std::min(column, next.count - 1)};
+}
+
 //---------------------------------------------------------------------
 //	覚えておく区画の状態
 //---------------------------------------------------------------------
@@ -133,6 +160,9 @@ std::string write_arrangement(const EditorArrangement& a) {
     json::Value sections{json::Object{}};
     for (const auto& [name, open] : a.sections) sections.set(name, open);
     root.set("sections", std::move(sections));
+    json::Value recent{json::Array{}};
+    for (const std::string& id : a.recent_adds) recent.push(id);
+    root.set("recent_adds", std::move(recent));
     return json::write(root) + "\n";
 }
 
@@ -157,6 +187,11 @@ EditorArrangement read_arrangement(std::string_view text, const LayoutRules& rul
     if (const json::Value* sections = root.find("sections")) {
         for (const json::Member& m : sections->as_object()) {
             if (m.value.is_bool()) a.sections[m.key] = m.value.as_bool();
+        }
+    }
+    if (const json::Value* recent = root.find("recent_adds")) {
+        for (const json::Value& id : recent->as_array()) {
+            if (id.is_string() && a.recent_adds.size() < kRecentAddCount) a.recent_adds.push_back(id.as_string());
         }
     }
     return a;

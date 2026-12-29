@@ -295,6 +295,28 @@ TEST_CASE("一覧: 親の下に子を並べ、閉じた親の子は出さない"
     CHECK(rows.size() == 3);
 }
 
+TEST_CASE("一覧の検索: 合った物と、その親をたどった物だけを残す") {
+    std::string a, b, c;
+    Scene s = three(&a, &b, &c);
+    const std::string d = add_shape(s, BasicShapeKind::Gem), e = add_shape(s, BasicShapeKind::Gem);
+    REQUIRE(set_parent_keep_world(s, b, a, 0.0));  // a > b > d、a > e、c
+    REQUIRE(set_parent_keep_world(s, d, b, 0.0));
+    REQUIRE(set_parent_keep_world(s, e, a, 0.0));
+    const auto found = [&](std::vector<std::string> ids) {
+        std::string out;
+        for (const TreeRow& r : find_tree_rows(s, [&](const Object& o) { return std::find(ids.begin(), ids.end(), o.id) != ids.end(); })) {
+            out += (out.empty() ? "" : " ") + s.objects[r.index].id + (r.context ? "*" : "") + std::to_string(r.depth);
+        }
+        return out;
+    };
+    CHECK(found({d}) == a + "*0 " + b + "*1 " + d + "2");
+    CHECK(found({e}) == a + "*0 " + e + "1");
+    CHECK(found({d, e}) == a + "*0 " + b + "*1 " + d + "2 " + e + "1");
+    CHECK(found({a}) == a + "0");  // 親だけが合ったとき、中は出さない
+    CHECK(found({b, c}) == a + "*0 " + b + "1 " + c + "0");
+    CHECK(found({}).empty());
+}
+
 TEST_CASE("一覧: 一番上のものだけ・子孫も含めて") {
     std::string a, b, c;
     Scene s = three(&a, &b, &c);

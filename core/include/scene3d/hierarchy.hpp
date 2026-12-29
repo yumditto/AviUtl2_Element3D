@@ -45,9 +45,12 @@ struct TreeRow {
     std::size_t index = 0;  // scene.objects の番号
     int depth = 0;          // 字下げの段 (0 = 一番上)
     bool has_children = false;
+    bool context = false;  // 絞り込みに合わないが、合った物の親なので残した行 (find_tree_rows)
 };
 // collapsed(id) が true のオブジェクトの子孫は並べない。無い親・輪になった親子は一番上に出す
 std::vector<TreeRow> tree_rows(const Scene& scene, const std::function<bool(const std::string&)>& collapsed = {});
+// 一覧の検索 (M2-65): match が true の物と、どこにあるか分かるように、その親をたどった物だけの行。閉じた親の中も探す
+std::vector<TreeRow> find_tree_rows(const Scene& scene, const std::function<bool(const Object&)>& match);
 
 // 一覧・タイムラインで分けて見せるオブジェクトの種類 (M2-14)
 enum class ObjectKind { Solid, Camera, Light, Group, BooleanGroup };  // 立体物 (文字・モデルも)・カメラ・ライト・グループ・くり抜き・合体

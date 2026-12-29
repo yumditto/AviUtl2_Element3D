@@ -372,6 +372,23 @@ std::vector<TreeRow> tree_rows(const Scene& scene, const std::function<bool(cons
     return rows;
 }
 
+std::vector<TreeRow> find_tree_rows(const Scene& scene, const std::function<bool(const Object&)>& match) {
+    // 下の行から: 自分が合うか、中 (自分より深い、続きの行) に残す行があれば残す
+    std::vector<TreeRow> rows = tree_rows(scene), out;
+    int inside = 0;  // すぐ下に残した行の段 (その親まで残す)
+    for (std::size_t i = rows.size(); i-- > 0;) {
+        TreeRow& row = rows[i];
+        const bool found = match(scene.objects[row.index]), holds = row.depth < inside;
+        if (found || holds) {
+            row.context = !found;
+            out.push_back(row);
+            inside = row.depth;
+        }
+    }
+    std::reverse(out.begin(), out.end());
+    return out;
+}
+
 ObjectKind object_kind(const Object& object) {
     switch (object.type) {
         case ObjectType::Camera: return ObjectKind::Camera;
