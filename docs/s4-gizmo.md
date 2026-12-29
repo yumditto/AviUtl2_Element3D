@@ -57,7 +57,7 @@
 
 ## コード
 - core `scene3d/gizmo.hpp`: `make_gizmo` (画面の軸・リング)・`hit_gizmo` (マウスの下の持ち手)・`begin_gizmo_drag` / `drag_gizmo`
-  (ドラッグ量 → 値)・`move_pivot_keep_place`・`bounds_edges`。描くのはエディタ (`editor.cpp` の draw_gizmo など)。
+  (ドラッグ量 → 値)・`move_pivot_keep_place`・`bounds_edges`。描くのはエディタ (`editor_gizmo.cpp` の draw_gizmo など)。
 - 移動は視線と軸の一番近い点で求めるので、マウスの下に原点が付いてくる (テストで 0.1% 以内)。回転は画面でのマウスの角度。
   軸の先の側から見ているかで向きを決める (正面・裏・上から見たテスト)。
 - 軸の色は `ui_theme.hpp` の `axis_x/y/z` (3D ソフト共通の赤・緑・青をくすませた色。UI_GUIDE の色の表に例外として足した)。
