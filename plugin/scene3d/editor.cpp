@@ -1,6 +1,7 @@
 #include "editor.hpp"
 
 #include <windowsx.h>
+#include <imm.h>
 
 #include <algorithm>
 
@@ -109,6 +110,14 @@ bool ensure_imgui() {
     ui::apply_style(ImGui_ImplWin32_GetDpiScaleForHwnd(g.hwnd));  // 色・余白・角の丸み (ui_theme.hpp)
     ui::load_fonts();
     ImGui_ImplWin32_Init(g.hwnd);
+    // 日本語入力は、文字の欄を打っている間だけこの窓につなぐ。つないだままだと、オンのときに Shift+A や W などのキーを取られる。
+    // オンかオフかは Windows が覚えていて、つなぎ直すと戻る
+    static const auto place_ime = ImGui::GetPlatformIO().Platform_SetImeDataFn;
+    ImGui::GetPlatformIO().Platform_SetImeDataFn = [](ImGuiContext* c, ImGuiViewport* viewport, ImGuiPlatformImeData* data) {
+        ImmAssociateContextEx(g.hwnd, nullptr, data->WantTextInput ? IACE_DEFAULT : 0);
+        place_ime(c, viewport, data);
+    };
+    ImmAssociateContextEx(g.hwnd, nullptr, 0);
     ImGui_ImplDX11_Init(g.device.Get(), g.context.Get());
     // 視点のグリッドを物で隠す (12/22)。作れなければ今まで通り線を重ねるだけ
     view_grid_gpu::init(g.device.Get(), [] { return g.renderer.depth_view(); });
