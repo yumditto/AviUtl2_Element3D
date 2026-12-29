@@ -502,7 +502,6 @@ struct TreeLook {
     struct Band {
         std::size_t group;  // まとまりの行の番号
         ImU32 color;
-        bool ends;  // この行で終わる
     };
     std::vector<Row> rows;
     std::vector<std::vector<Band>> bands;
@@ -515,10 +514,8 @@ struct TreeLook {
         std::vector<Band> inside;  // 今の行を含むまとまり
         for (std::size_t i = 0; i < rows.size(); ++i) {
             while (!inside.empty() && rows[inside.back().group].depth >= rows[i].depth) inside.pop_back();
-            if (rows[i].kind && rows[i].kind->band != 0) inside.push_back({i, rows[i].kind->band, false});
+            if (rows[i].kind && rows[i].kind->band != 0) inside.push_back({i, rows[i].kind->band});
             bands[i] = inside;
-            const int next = i + 1 < rows.size() ? rows[i + 1].depth : 0;
-            for (Band& b : bands[i]) b.ends = next <= rows[b.group].depth;
         }
     }
     // 行 i の親子の線: 親の三角の下から、子の行へ。グループ・くり抜き・合体は種類の色。x0: 段 0 の三角の左、step: 1 段の字下げ、
@@ -527,7 +524,7 @@ struct TreeLook {
         for (const TreeGuide& guide : guides[i]) {
             const Row& up = rows[guide.ancestor];
             const bool colored = up.kind && up.kind->band != 0;
-            const ImU32 col = colored ? up.kind->picked : ui::color::border;
+            const ImU32 col = colored ? up.kind->picked : ui::color::tree_line;
             const float line = ui::px(colored ? ui::kLineBold : ui::kLine);
             const float x = std::floor(x0 + step * static_cast<float>(up.depth) + ui::icon_width() * 0.5f);
             dl->AddLine(ImVec2(x, top), ImVec2(x, guide.continues ? bottom : mid), col, line);

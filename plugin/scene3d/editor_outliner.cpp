@@ -444,7 +444,7 @@ void draw_object_rows(float right) {
     std::size_t at = 0;
     // 次の行の帯と線を描く (行の上下のすき間の半分ずつも塗って、つながって見せる)。toggle: 三角のある行
     const auto back = [&](bool toggle) {
-        const float y = ImGui::GetCursorScreenPos().y, h = ImGui::GetTextLineHeight();
+        const float y = ImGui::GetCursorScreenPos().y, h = ui::row_height();
         const float top = std::floor(y - gap * 0.5f), bottom = std::floor(y + h + gap * 0.5f);
         for (const TreeLook::Band& b : look.bands[at]) dl->AddRectFilled(ImVec2(x0, top), ImVec2(x1, bottom), b.color);
         const float left = x0 + step * static_cast<float>(look.rows[at].depth);

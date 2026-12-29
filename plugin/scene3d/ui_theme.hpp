@@ -16,39 +16,53 @@ constexpr ImU32 hex(std::uint32_t rgb, std::uint32_t alpha = 255) {
 }
 
 //---------------------------------------------------------------------
-//	色: 灰色の濃さの違いで区切り、色付きはアクセント 1 色だけ (と注意・エラー)
+//	色 (UI_GUIDE の「色」の表)。区切りは灰色の濃さの違いで見せる。色付きはアクセント・種類の色・軸の色だけ (と注意・エラー)
 //---------------------------------------------------------------------
 namespace color {
-// ガイドの表の色
-constexpr ImU32 bg = hex(0x1E1F22);         // 一番奥の背景
-constexpr ImU32 panel = hex(0x26282C);      // パネル・一覧
-constexpr ImU32 frame = hex(0x2F3237);      // 入力欄・スライダー
-constexpr ImU32 border = hex(0x3A3D42);     // 区切り線
-constexpr ImU32 text = hex(0xE6E6E6);       // 文字
-constexpr ImU32 text_weak = hex(0x9AA0A6);  // 説明・単位・無効
-constexpr ImU32 accent = hex(0x4C9AFF);     // 選択中・操作中・オンのスイッチ
-constexpr ImU32 warn = hex(0xE5A84B);       // 注意 (計算が古い など)
-constexpr ImU32 error = hex(0xE5534B);      // エラー (ファイルが見つからない など)
-
-// 足した色 (上の色の濃さ違い)
-constexpr ImU32 frame_hover = hex(0x383B41);   // 入力欄・ボタンにマウスが乗っている
-constexpr ImU32 frame_active = hex(0x42464C);  // 入力欄・ボタンを押している
-constexpr ImU32 accent_bg = hex(0x4C9AFF, 80);         // 選択中の行の背景 (アクセントを薄く)
-constexpr ImU32 accent_bg_hover = hex(0x4C9AFF, 110);  // 選択できる行にマウスが乗っている
-constexpr ImU32 accent_bg_active = hex(0x4C9AFF, 140);  // 選択できる行を押している
-constexpr ImU32 shade = hex(0x000000, 128);  // 窓の後ろを暗くする
-// 視点のギズモの軸の色 (X・Y・Z。どの 3D ソフトでも赤・緑・青なので、アクセント 1 色の例外。少しくすませる)
+// 表の色
+constexpr ImU32 bg = hex(0x17181B);          // 一番奥、タイムラインの行
+constexpr ImU32 panel = hex(0x1F2125);       // 一覧・右の設定・上の帯
+constexpr ImU32 panel_dark = hex(0x191B1E);  // 右の設定のタブの列、下の区画の上の行
+constexpr ImU32 raised = hex(0x282B30);      // カード・ボタン・小さなメニュー (周りより明るく浮かせる)
+constexpr ImU32 frame = hex(0x141518);       // 数値・文字の入力欄 (周りより暗く沈める)
+constexpr ImU32 view_bg = hex(0x2F3237);     // 視点の何も無い所 (初めの値)
+constexpr ImU32 border = hex(0x2C2F35);      // 見出しの上の線
+constexpr ImU32 text = hex(0xE8E9EB);        // 文字
+constexpr ImU32 text_weak = hex(0x9DA3AB);   // 単位・説明・使えない項目
+constexpr ImU32 accent = hex(0x4C9AFF);      // 選択中・オン・押してほしいボタン
+constexpr ImU32 accent_bg = hex(0x2B3D55);   // 選んだ行、数値の塗り (塗りつぶし。中身より先に描く)
+constexpr ImU32 on_accent = hex(0x0B1A2E);   // accent で塗った上の文字とアイコン
+constexpr ImU32 warn = hex(0xE5A84B);        // 注意 (計算が古い など)
+constexpr ImU32 error = hex(0xE5534B);       // エラー (ファイルが見つからない など)
+// 軸の色 (X・Y・Z。どの 3D ソフトでも赤・緑・青)
 constexpr ImU32 axis_x = hex(0xD9625B);
 constexpr ImU32 axis_y = hex(0x82B85C);
 constexpr ImU32 axis_z = hex(0x5B8FD9);
-// 視点のカメラの枠の下の面 (文字の色・選んだらアクセントを薄く。12/22)
-constexpr ImU32 camera_frame_fill = hex(0xE6E6E6, 56);
-constexpr ImU32 camera_frame_fill_picked = hex(0x4C9AFF, 80);
+
+// 表の色の、マウスが乗っている・押している間の色
+constexpr ImU32 raised_hover = hex(0x33373D);  // ボタン・行・メニューの項目
+constexpr ImU32 raised_active = hex(0x3E434A);
+constexpr ImU32 frame_hover = hex(0x1A1C20);  // 入力欄 (panel より暗いまま)
+constexpr ImU32 frame_active = hex(0x1D2024);
+constexpr ImU32 accent_bg_hover = hex(0x344A67);  // 選んだ行
+constexpr ImU32 accent_bg_active = hex(0x3D5778);
+
+// 中身の上に重ねる半透明の色 (accent_bg は塗りつぶしなので、上に重ねると中身が読めなくなる)
+constexpr ImU32 accent_veil = hex(0x4C9AFF, 80);         // 落とす先の印・視点の選んだカメラの枠の面
+constexpr ImU32 camera_frame_fill = hex(0xE8E9EB, 56);  // 視点のカメラの枠の面 (文字の色を薄く)
+constexpr ImU32 shade = hex(0x000000, 128);             // 窓の後ろを暗くする
+
+// 線と部品の細かい色
+constexpr ImU32 graph_line = hex(0x34383E);       // グラフ・パスの窓・時間の目盛りの線 (bg の上で見える濃さ)
+constexpr ImU32 graph_line_fine = hex(0x222428);  // 細かい目盛りの線
+constexpr ImU32 mark_line = hex(0x6B7079);        // チェックの四角・選ぶ丸の枠 (オフでも panel・bg の上で見えるように、3:1 以上)
+constexpr ImU32 scroll_grab = hex(0x3A3E45);      // スクロールバーのつまみ
+constexpr ImU32 tree_line = hex(0x3A3E45);        // 一覧・タイムラインの親子の線
 // 視点のグリッド (12/22。文字の色を薄く。軸の線は軸の色を薄く。端ほどさらに薄くする)
-constexpr ImU32 grid = hex(0xE6E6E6, 28);
-constexpr ImU32 grid_major = hex(0xE6E6E6, 60);
+constexpr ImU32 grid = hex(0xE8E9EB, 28);
+constexpr ImU32 grid_major = hex(0xE8E9EB, 60);
 constexpr std::uint32_t grid_axis_alpha = 150;
-// タイムラインのバーの種類の色 (12/23 ゆむさん。アクセント 1 色の例外。くすませて、選んだ物は同じ色を明るく)
+// タイムラインのバーの種類の色 (12/23 ゆむさん。くすませて、選んだ物は同じ色を明るく)
 constexpr ImU32 kind_solid = hex(0x3B6E66);  // 立体物 (文字・モデルも)
 constexpr ImU32 kind_solid_picked = hex(0x4E9186);
 constexpr ImU32 kind_camera = hex(0x5C5192);
@@ -61,21 +75,31 @@ constexpr ImU32 kind_boolean = hex(0x844C68);       // くり抜き・合体の�
 constexpr ImU32 kind_boolean_picked = hex(0xB86E93);  // まとまりの線・組み合わせ方の文字も同じ
 constexpr ImU32 kind_group_band = hex(0x6F7B88, 30);    // まとまりの帯 (中身の行の背景に薄く重ねる)
 constexpr ImU32 kind_boolean_band = hex(0xB86E93, 34);
+// 一覧とタイムラインのアイコンの色 (バーの色を明るくしたもの)
+constexpr ImU32 kind_solid_icon = hex(0x72BBAE);
+constexpr ImU32 kind_camera_icon = hex(0xA396E8);
+constexpr ImU32 kind_light_icon = hex(0xD9B45A);
+constexpr ImU32 kind_group_icon = hex(0xA3AEBA);
+constexpr ImU32 kind_boolean_icon = hex(0xD08BAE);
+
+// 色 c の濃さだけを替える (alpha 0〜255)
+constexpr ImU32 with_alpha(ImU32 c, std::uint32_t alpha) { return (c & ~IM_COL32_A_MASK) | (alpha << IM_COL32_A_SHIFT); }
 }  // namespace color
 
 //---------------------------------------------------------------------
 //	余白・角の丸み・線 (px)
 //---------------------------------------------------------------------
 namespace space {
-// 余白は 4 の倍数。部品の間は 8、まとまりの間は 16
-constexpr float xs = 4.0f;
-constexpr float s = 8.0f;  // 部品の間
+// 余白は 4 の倍数。設定の行と行の間は 4、横に並ぶ部品の間は 8、まとまりの間は 16
+constexpr float xs = 4.0f;  // 行と行の間
+constexpr float s = 8.0f;   // 横に並ぶ部品の間・区画の間
 constexpr float m = 12.0f;
 constexpr float l = 16.0f;  // まとまりの間
 }  // namespace space
 
-constexpr float kRadiusFrame = 4.0f;   // 入力欄・ボタン
-constexpr float kRadiusWindow = 6.0f;  // ウィンドウ・ポップアップ
+constexpr float kRadiusFrame = 5.0f;   // 入力欄
+constexpr float kRadiusButton = 6.0f;  // ボタンと行
+constexpr float kRadiusCard = 8.0f;    // カード・メニュー・窓
 constexpr float kLine = 1.0f;          // 枠・区切り線の太さ
 constexpr float kLineBold = 2.0f;      // 曲線・今の時間の線の太さ
 
@@ -89,9 +113,21 @@ constexpr float kFontNote = 13.0f;     // 説明
 //---------------------------------------------------------------------
 //	画面の区画・部品の大きさ (px)
 //---------------------------------------------------------------------
-constexpr float kOutlinerWidth = 192.0f;    // 左: 一覧 (初めの幅。ドラッグで変えられる)
-constexpr float kInspectorWidth = 336.0f;   // 右: 設定 (初めの幅。境目のドラッグで変えられる)
-constexpr float kTimelineHeight = 172.0f;   // 下: タイムライン (初めの高さ。境目のドラッグで変えられる)
+constexpr float kRowHeight = 28.0f;         // 一覧とタイムラインの行
+constexpr float kFrameHeight = 28.0f;       // 入力欄・ボタン
+constexpr float kSmallButtonHeight = 20.0f;  // 小さなボタン (行の中の「上へ」「削除」など)
+constexpr float kCheckSize = 18.0f;         // チェックの四角・選ぶ丸 (押せる高さは kFrameHeight)
+// 区画の初めの大きさと、境目のドラッグで変えられる範囲
+constexpr float kOutlinerWidth = 248.0f;  // 左: 一覧
+constexpr float kOutlinerMin = 180.0f;
+constexpr float kOutlinerMax = 420.0f;
+constexpr float kInspectorWidth = 372.0f;  // 右: 設定 (名前の列 112 のまま、X・Y・Z の 3 つに「-1200.0」が収まる幅)
+constexpr float kInspectorMin = 300.0f;
+constexpr float kInspectorMax = 560.0f;
+constexpr float kTimelineHeight = 240.0f;  // 下: タイムライン・質感・モデル
+constexpr float kTimelineMin = 120.0f;
+constexpr float kTimelineMaxRatio = 0.6f;  // 窓の高さに対する割合
+constexpr float kViewMinWidth = 320.0f;    // 視点の幅。足りなければ右の設定を kInspectorMin まで縮める
 constexpr float kLabelWidth = 112.0f;       // 右の設定の名前の列 (全画面でそろえる)
 constexpr float kKeyMarkWidth = 20.0f;      // 名前の左のキーの印 (◇◆) の列
 constexpr float kKeyMarkRadius = 5.0f;      // キーの印の大きさ
@@ -105,7 +141,7 @@ constexpr float kTooltipEm = 24.0f;         // 説明の吹き出しの折り返
 constexpr float kHelpMarkEm = 36.0f;        // 説明がこの幅 (文字の高さの何倍か) より長いと、名前の右にヘルプマーク (?) を出す
 constexpr float kTimelineLabelWidth = 180.0f;  // タイムラインの左の名前の列
 constexpr float kTimelineTickGap = 60.0f;      // タイムラインの目盛りの数字の最小の間隔
-constexpr float kIconSize = 16.0f;
+constexpr float kIconSize = 16.0f;            // 一覧の行の小さな印 (表示・ロック) の大きさ
 constexpr float kToolIconSize = 28.0f;        // 一覧の上の追加のアイコンのボタン
 constexpr float kGizmoLength = 80.0f;         // ギズモの軸の長さ・リングの半径
 constexpr float kGizmoHit = 7.0f;             // ギズモの持ち手をつかめる距離
@@ -118,7 +154,7 @@ constexpr float kPopupWidth = 280.0f;         // 設定を並べる小さな窓 
 constexpr float kLightMark = 7.0f;            // 視点のライトの印の半径 (クリックで選べる範囲もこれの倍)
 constexpr float kLightAim = 48.0f;            // 視点のライトの向きの線の長さ
 constexpr float kPolarPlot = 72.0f;           // 配光曲線の半径
-constexpr float kPivotDot = 3.5f;             // ピボットの点の半径            // 一覧の行の小さな印 (表示・ロック) の大きさ
+constexpr float kPivotDot = 3.5f;             // ピボットの点の半径
 constexpr float kMinArea = 48.0f;              // 窓が小さいときの、区画・グラフの最小の幅と高さ
 constexpr float kScrollbar = 12.0f;
 constexpr float kGrabMin = 12.0f;
@@ -138,8 +174,8 @@ constexpr float kPathWindowWidth = 520.0f;   // 「パス」の窓 (S6-2) の初
 constexpr float kPathWindowHeight = 560.0f;
 constexpr float kPathPad = 24.0f;            // 「全体を表示」のとき、形のまわりに空ける幅
 constexpr float kPathGridGap = 40.0f;        // パスの窓のグリッドの線の最小の間隔
-constexpr float kPathFillAlpha = 40.0f;      // パスの窓の形の塗り (アクセントの濃さ 0〜255)
-constexpr float kPathCutAlpha = 150.0f;      // 回転体の断面の窓で、使わない軸の左を暗くする濃さ (0〜255。S6-3)
+constexpr std::uint32_t kPathFillAlpha = 40;  // パスの窓の形の塗り (アクセントの濃さ 0〜255)
+constexpr std::uint32_t kPathCutAlpha = 150;  // 回転体の断面の窓で、使わない軸の左を暗くする濃さ (0〜255。S6-3)
 constexpr float kPathOriginMark = 5.0f;      // スイープの断面の窓の原点 (レールの上の点) の印の半径 (S6-4)
 // 質感の窓 (M1-3)
 constexpr int kMeshListRows = 8;              // モデルのメッシュの一覧の高さ (行の数)

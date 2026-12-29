@@ -252,7 +252,7 @@ void draw_light_marks(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
         if (m.frame.size() == 4) {
             // カメラの枠: 下の面 (印・右下・左下) を薄く塗り、印から 4 隅への線と注視点の面の四角
             dl->AddTriangleFilled(at(m.at), at(m.frame[2]), at(m.frame[3]),
-                                  is_picked(m.id) ? ui::color::camera_frame_fill_picked : ui::color::camera_frame_fill);
+                                  is_picked(m.id) ? ui::color::accent_veil : ui::color::camera_frame_fill);
             for (std::size_t i = 0; i < 4; ++i) {
                 dl->AddLine(at(m.at), at(m.frame[i]), col, line);
                 dl->AddLine(at(m.frame[i]), at(m.frame[(i + 1) % 4]), col, line);
@@ -545,18 +545,27 @@ void handle_model_drop(ImVec2 pos, ImVec2 size) {
 void draw_view_tools() {
     constexpr GizmoMode kModes[3] = {GizmoMode::Move, GizmoMode::Rotate, GizmoMode::Scale};
     const char* const kNames[3] = {"移動", "回転", "拡大縮小"};
+    // 入りきらない道具は次の行へ。視点が一番狭い幅より狭いとき (とても小さな窓) は、絵の場所を残すため折り返さずに切る
+    const bool wrap = ImGui::GetContentRegionAvail().x > ui::px(ui::kViewMinWidth) - 1.0f;
+    const auto next = [wrap](const char* name, float spacing = -1.0f) {
+        if (wrap) {
+            ui::same_line_check(name, spacing);
+        } else {
+            ImGui::SameLine(0.0f, spacing);
+        }
+    };
     for (int i = 0; i < 3; ++i) {
-        if (i > 0) ImGui::SameLine();
+        if (i > 0) next(kNames[i]);
         if (ui::radio(kNames[i], g.gizmo_mode == kModes[i])) g.gizmo_mode = kModes[i];
         ui::help(gizmo_mode_help(kModes[i]));
     }
-    ImGui::SameLine(0.0f, ui::px(ui::space::l));
+    next("スナップ", ui::px(ui::space::l));
     ui::check_inline("スナップ", &g.snap_grid,
                      "移動はワールドのグリッド、回転・拡大縮小は刻みで止めます。Ctrl を押している間は逆になります");
-    ImGui::SameLine();
+    next("吸着");
     ui::check_inline("吸着", &g.snap_objects,
                      "移動のとき、ほかのオブジェクトの角・面の中心に吸い付き、面の上では面に接するように置きます");
-    ImGui::SameLine();
+    next("刻み");
     if (ui::small_button("刻み", "スナップの刻み")) ui::open_menu("##snap_steps");
     if (ui::begin_panel_menu("##snap_steps")) {
         static const GizmoSnap kDef;
@@ -748,9 +757,9 @@ void draw_view() {
     size.y = std::max(std::floor(size.y), 1.0f);
     const ImVec2 cursor = ImGui::GetCursorScreenPos();
     const ImVec2 pos(cursor.x + std::floor((avail.x - size.x) * 0.5f), cursor.y + std::floor((avail.y - size.y) * 0.5f));
-    // 出力の透明な所が分かるよう、周り (一番奥の背景) より少し明るい灰色を敷く
+    // 出力の透明な所が分かるよう、周り (一番奥) より明るい灰色を敷く
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(pos, ImVec2(pos.x + size.x, pos.y + size.y), ui::color::frame);
+    dl->AddRectFilled(pos, ImVec2(pos.x + size.x, pos.y + size.y), ui::color::view_bg);
     if (ensure_view_texture(static_cast<int>(size.x), static_cast<int>(size.y))) {
         // 視点の絵は乗算済みα。ImGui のふつうの合成だとαが 2 回掛かり、煙や半透明の縁が黒ずむ (M2-55)
         dl->AddCallback([](const ImDrawList*, const ImDrawCmd*) {

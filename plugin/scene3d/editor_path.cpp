@@ -236,7 +236,7 @@ void draw_path_editor() {
         for (float v = std::ceil(lo / step) * step; v <= hi; v += step) {
             const bool major = std::abs(std::remainder(v, step * 5.0f)) < step * 1e-3f;
             const bool zero = std::abs(v) < step * 1e-3f;
-            const ImU32 col = zero ? ui::color::text_weak : major ? ui::color::border : ui::color::panel;
+            const ImU32 col = zero ? ui::color::text_weak : major ? ui::color::graph_line : ui::color::graph_line_fine;
             if (axis == 0) dl->AddLine(to_screen({v, v0.y}), to_screen({v, v1.y}), col);
             else dl->AddLine(to_screen({v0.x, v}), to_screen({v1.x, v}), col);
         }
@@ -273,7 +273,7 @@ void draw_path_editor() {
             cached_key = key;
             flat = params.path.empty() && open_ok ? text3d::FlatShape{} : text3d::tessellate(build_profile_outline(params, tol));
         }
-        const ImU32 fill = (ui::color::accent & ~IM_COL32_A_MASK) | (static_cast<ImU32>(ui::kPathFillAlpha) << IM_COL32_A_SHIFT);
+        const ImU32 fill = ui::color::with_alpha(ui::color::accent, ui::kPathFillAlpha);
         for (std::size_t i = 0; i + 2 < flat.cap_indices.size(); i += 3) {
             dl->AddTriangleFilled(to_screen(flat.cap_vertices[flat.cap_indices[i]]), to_screen(flat.cap_vertices[flat.cap_indices[i + 1]]),
                                   to_screen(flat.cap_vertices[flat.cap_indices[i + 2]]), fill);
@@ -291,7 +291,7 @@ void draw_path_editor() {
         // 回転体: 軸の左 (使わない所) を暗くし、軸の線と、軸で折り返した断面 (回した形の輪郭) を薄く出す
         const ImVec2 axis_top = to_screen({0.0f, v0.y}), axis_bottom = to_screen({0.0f, v1.y});
         if (axis_top.x > org.x) {
-            const ImU32 cut = (ui::color::bg & ~IM_COL32_A_MASK) | (static_cast<ImU32>(ui::kPathCutAlpha) << IM_COL32_A_SHIFT);
+            const ImU32 cut = ui::color::with_alpha(ui::color::bg, ui::kPathCutAlpha);
             dl->AddRectFilled(org, ImVec2(std::min(axis_top.x, org.x + size.x), org.y + size.y), cut);
         }
         dl->AddLine(axis_top, axis_bottom, ui::color::text_weak, ui::px(ui::kLineBold));

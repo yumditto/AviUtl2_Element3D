@@ -30,12 +30,14 @@ std::optional<text3d::Bounds> local_bounds(const std::string& id) {
 void pivot_buttons(const std::string& id, const std::function<void(Vec3)>& set) {
     const std::optional<text3d::Bounds> bounds = local_bounds(id);
     ui::prop_row("##pivot_tools");
+    const float x = ImGui::GetCursorPosX();
     ui::begin_disabled(!bounds);
     if (ui::small_button("ピボットを中心へ", "形 (グループは中身全体) の外接直方体の中心へ (見た目は動かない)") && bounds) {
         set((bounds->min + bounds->max) * 0.5f);
         track(true);
     }
-    ImGui::SameLine();
+    ui::same_line_button("ピボットを底へ");
+    ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), x));  // 入りきらず次の行へ送ったら、値の列から
     if (ui::small_button("ピボットを底へ", "形 (グループは中身全体) の底 (Y の一番下) の真ん中へ (見た目は動かない)") && bounds) {
         const text3d::Bounds& b = *bounds;
         set({(b.min.x + b.max.x) * 0.5f, b.max.y, (b.min.z + b.max.z) * 0.5f});

@@ -378,10 +378,10 @@ void draw_curve_editor() {
             else dl->AddLine(to_screen(ImVec2(x0, v)), to_screen(ImVec2(x1, v)), c);
         }
     };
-    if (show_fine_x) grid_lines(x0, x1, fine_x, true, ui::color::panel, false);
-    if (show_fine_y) grid_lines(y_min, y_max, fine_y, false, ui::color::panel, false);
-    grid_lines(x0, x1, step_x, true, ui::color::border, true);
-    grid_lines(y_min, y_max, step_y, false, ui::color::border, true);
+    if (show_fine_x) grid_lines(x0, x1, fine_x, true, ui::color::graph_line_fine, false);
+    if (show_fine_y) grid_lines(y_min, y_max, fine_y, false, ui::color::graph_line_fine, false);
+    grid_lines(x0, x1, step_x, true, ui::color::graph_line, true);
+    grid_lines(y_min, y_max, step_y, false, ui::color::graph_line, true);
     dl->PopClipRect();
     // 縦の目盛りの数字
     for (float v = std::ceil(y_min / step_y) * step_y; v <= y_max; v += step_y) {

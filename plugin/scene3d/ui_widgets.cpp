@@ -56,6 +56,70 @@ const char* label_end(const char* label) {
     return p ? p : label + std::strlen(label);
 }
 
+// 行・一覧の項目。選んだ行にマウスが乗ったときは、選んだ色のまま少し明るくする (選んでいない行は灰色。色は ui_theme の表)
+bool selectable(const char* label, bool selected, ImGuiSelectableFlags flags = ImGuiSelectableFlags_None, ImVec2 size = ImVec2(0.0f, 0.0f)) {
+    if (selected) {
+        ImGui::PushStyleColor(ImGuiCol_HeaderHovered, color::accent_bg_hover);
+        ImGui::PushStyleColor(ImGuiCol_HeaderActive, color::accent_bg_active);
+    }
+    const bool pressed = ImGui::Selectable(label, selected, flags, size);
+    if (selected) ImGui::PopStyleColor(2);
+    return pressed;
+}
+
+// 開いた一覧・メニューの項目の間 (文字だけの行が詰まりすぎないように、設定の行の間より広くする)。end_combo・end_menu で戻す
+bool list_spacing(bool open) {
+    if (open) ImGui::PushStyleVarY(ImGuiStyleVar_ItemSpacing, px(space::s));
+    return open;
+}
+
+// 選ぶ一覧の欄 (入力欄と同じ色)。items: 巻かずに見せる項目の数
+bool combo_frame(const char* id, const char* preview, int items) {
+    const float line = ImGui::GetTextLineHeight() + px(space::s);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(FLT_MAX, line * static_cast<float>(items) - px(space::s) +
+                                                                                 ImGui::GetStyle().WindowPadding.y * 2.0f));
+    ImGui::PushStyleColor(ImGuiCol_Button, color::frame);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, color::frame_hover);
+    const bool open = ImGui::BeginCombo(id, preview);
+    ImGui::PopStyleColor(2);
+    return list_spacing(open);
+}
+
+// チェックの四角・選ぶ丸と、右の名前。押せる高さは入力欄と同じ (印だけを小さく描く)
+float mark_width(const char* label) {
+    const char* end = label_end(label);
+    return px(kCheckSize) + (end != label ? ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(label, end).x : 0.0f);
+}
+bool mark_button(const char* label, bool on, bool round) {
+    const float h = ImGui::GetFrameHeight(), s = std::floor(px(kCheckSize));
+    ImGui::AlignTextToFramePadding();  // 右に続く文字・小さなボタンの高さをそろえる
+    const bool pressed = ImGui::InvisibleButton(label, ImVec2(mark_width(label), h));
+    if (pressed) ImGui::MarkItemEdited(ImGui::GetItemID());
+    if (!ImGui::IsItemVisible()) return pressed;
+    const ImVec2 mn = ImGui::GetItemRectMin();
+    const float y = std::floor(mn.y + (h - s) * 0.5f);
+    const ImU32 back = ImGui::GetColorU32(ImGui::IsItemActive() ? color::raised_active : ImGui::IsItemHovered() ? color::raised_hover : color::frame);
+    const ImU32 col = ImGui::GetColorU32(color::accent), line = ImGui::GetColorU32(color::mark_line);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (round) {
+        const ImVec2 c(mn.x + s * 0.5f, y + s * 0.5f);
+        dl->AddCircleFilled(c, s * 0.5f, back);
+        dl->AddCircle(c, (s - px(kLine)) * 0.5f, line, 0, px(kLine));
+        if (on) dl->AddCircleFilled(c, s * 0.25f, col);
+    } else {
+        dl->AddRectFilled(ImVec2(mn.x, y), ImVec2(mn.x + s, y + s), back, px(kRadiusFrame));
+        dl->AddRect(ImVec2(mn.x, y), ImVec2(mn.x + s, y + s), line, px(kRadiusFrame), 0, px(kLine));
+        const float pad = s * 0.22f;
+        if (on) ImGui::RenderCheckMark(dl, ImVec2(mn.x + pad, y + pad), col, s - pad * 2.0f);
+    }
+    const char* end = label_end(label);
+    if (end != label) {
+        dl->AddText(ImVec2(mn.x + s + ImGui::GetStyle().ItemInnerSpacing.x, mn.y + (h - ImGui::GetTextLineHeight()) * 0.5f),
+                    ImGui::GetColorU32(ImGuiCol_Text), label, end);
+    }
+    return pressed;
+}
+
 // キーの印の説明
 const char* mark_help(KeyMark mark) {
     switch (mark) {
@@ -230,6 +294,7 @@ bool link_icon(const char* id, bool* link) {
 
 bool prop_row(const char* label, const char* help_text, KeyMark mark, int control) {
     ImGui::PushID(label);
+    ImGui::AlignTextToFramePadding();  // 値の側に文字だけ・小さなボタンだけを置いても、名前と高さがそろう
     const bool clicked = key_mark(mark, control);
     ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
     // 名前の列 (幅は全画面で同じ。はみ出す分は切り、マウスを乗せると全部出す)。
@@ -378,7 +443,7 @@ Edit combo(const char* id, int* cur, const char* const* names, int count) {
     bool changed = false;
     if (begin_combo(id, names[before])) {
         for (int i = 0; i < count; ++i) {
-            if (ImGui::Selectable(names[i], i == before) && i != before) {
+            if (selectable(names[i], i == before) && i != before) {
                 idx = i;
                 changed = true;
             }
@@ -393,15 +458,18 @@ Edit combo(const char* id, int* cur, const char* const* names, int count) {
 
 bool begin_combo(const char* id, const char* preview) {
     value_width(nullptr);
-    return ImGui::BeginCombo(id, preview, ImGuiComboFlags_HeightLarge);  // 20 項目まで巻かずに見える
+    return combo_frame(id, preview, 20);
 }
 
 bool begin_combo_width(const char* id, const char* preview, float width) {
     ImGui::SetNextItemWidth(width);
-    return ImGui::BeginCombo(id, preview);
+    return combo_frame(id, preview, 8);
 }
 
-void end_combo() { ImGui::EndCombo(); }
+void end_combo() {
+    ImGui::PopStyleVar();
+    ImGui::EndCombo();
+}
 
 namespace {
 // 英字は大文字・小文字を区別せずに含むか
@@ -415,7 +483,7 @@ bool contains_text(const std::string& text, const std::string& part) {
 Edit search_combo(const char* id, std::string* value, const std::vector<std::string>& list) {
     Edit e;
     value_width(nullptr);
-    if (!ImGui::BeginCombo(id, value->c_str(), ImGuiComboFlags_HeightLarge)) return e;
+    if (!combo_frame(id, value->c_str(), 20)) return e;
     static std::string filter;  // 開いている一覧は 1 つだけなので共有する
     const bool appearing = ImGui::IsWindowAppearing();
     if (appearing) {
@@ -440,7 +508,7 @@ Edit search_combo(const char* id, std::string* value, const std::vector<std::str
         for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
             const std::string& name = list[static_cast<std::size_t>(shown[static_cast<std::size_t>(row)])];
             const bool selected = row == selected_row;
-            if (ImGui::Selectable(name.c_str(), selected)) {
+            if (selectable(name.c_str(), selected)) {
                 if (name != *value) {
                     *value = name;
                     e.changed = e.finished = true;
@@ -452,25 +520,34 @@ Edit search_combo(const char* id, std::string* value, const std::vector<std::str
     }
     if (shown.empty()) note_inline("見つかりません");
     ImGui::EndChild();
-    ImGui::EndCombo();
+    end_combo();
     return e;
 }
 
 bool menu_item(const char* label, const char* help_text, bool selected) {
-    const bool pressed = ImGui::Selectable(label, selected);
+    const bool pressed = selectable(label, selected);
     help(help_text);
     return pressed;
 }
 
 void open_menu(const char* id) { ImGui::OpenPopup(id); }
-bool begin_menu(const char* id) { return ImGui::BeginPopup(id); }
+bool begin_menu(const char* id) { return list_spacing(ImGui::BeginPopup(id)); }
 bool begin_panel_menu(const char* id) {
     ImGui::SetNextWindowSize(ImVec2(px(kPopupWidth), 0.0f));
-    return ImGui::BeginPopup(id);
+    const bool open = ImGui::BeginPopup(id);
+    if (open) ImGui::PushStyleVarY(ImGuiStyleVar_ItemSpacing, ImGui::GetStyle().ItemSpacing.y);  // 設定の行の間のまま (end_menu で戻す)
+    return open;
 }
-void end_menu() { ImGui::EndPopup(); }
+void end_menu() {
+    ImGui::PopStyleVar();
+    ImGui::EndPopup();
+}
 
-Edit check(const char* id, bool* v) { return result(ImGui::Checkbox(id, v)); }
+Edit check(const char* id, bool* v) {
+    const bool pressed = mark_button(id, *v, false);
+    if (pressed) *v = !*v;
+    return result(pressed);
+}
 
 Edit color_edit(const char* id, float rgb[3], const float reset[3]) {
     value_width(nullptr);
@@ -527,8 +604,8 @@ void value_table(const char* id, const std::vector<std::string>& headers, const 
             if (i == 0) {
                 // 行全体で説明を出す (押しても何も起きない)
                 ImGui::PushID(static_cast<int>(r));
-                ImGui::PushStyleColor(ImGuiCol_HeaderActive, color::frame_hover);
-                ImGui::PushStyleColor(ImGuiCol_HeaderHovered, color::frame_hover);
+                ImGui::PushStyleColor(ImGuiCol_HeaderActive, color::raised_hover);
+                ImGui::PushStyleColor(ImGuiCol_HeaderHovered, color::raised_hover);
                 ImGui::Selectable(rows[r][i].c_str(), false, ImGuiSelectableFlags_SpanAllColumns);
                 ImGui::PopStyleColor(2);
                 ImGui::PopID();
@@ -542,14 +619,20 @@ void value_table(const char* id, const std::vector<std::string>& headers, const 
 }
 
 bool check_inline(const char* label, bool* v, const char* help_text) {
-    const bool c = ImGui::Checkbox(label, v);
+    const bool pressed = mark_button(label, *v, false);
+    if (pressed) *v = !*v;
     help(help_text);
-    return c;
+    return pressed;
 }
 
-bool arrow_button(const char* id, ImGuiDir dir) { return ImGui::ArrowButton(id, dir); }
+bool arrow_button(const char* id, ImGuiDir dir) {
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, px(kRadiusButton));
+    const bool pressed = ImGui::ArrowButton(id, dir);
+    ImGui::PopStyleVar();
+    return pressed;
+}
 
-bool radio(const char* label, bool active) { return ImGui::RadioButton(label, active); }
+bool radio(const char* label, bool active) { return mark_button(label, active, true); }
 
 void note_inline(const char* fmt, ...) {
     push_note_font();
@@ -563,10 +646,12 @@ void note_inline(const char* fmt, ...) {
     pop_font();
 }
 
+float row_height() { return std::floor(px(kRowHeight)) - ImGui::GetStyle().ItemSpacing.y; }
+
 bool list_item(const char* label, bool selected, float right_space, const char* badge, ImU32 badge_color) {
     const float w = std::max(ImGui::GetContentRegionAvail().x - right_space, px(kMinArea));
-    if (!badge) return ImGui::Selectable(label, selected, ImGuiSelectableFlags_AllowOverlap, ImVec2(w, 0.0f));
-    const bool pressed = ImGui::Selectable("##row", selected, ImGuiSelectableFlags_AllowOverlap, ImVec2(w, 0.0f));
+    if (!badge) return selectable(label, selected, ImGuiSelectableFlags_AllowOverlap, ImVec2(w, row_height()));
+    const bool pressed = selectable("##row", selected, ImGuiSelectableFlags_AllowOverlap, ImVec2(w, row_height()));
     const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
     const float y = mn.y + (mx.y - mn.y - ImGui::GetTextLineHeight()) * 0.5f, x = ImGui::GetStyle().ItemSpacing.x * 0.5f;
     const float badge_x = mx.x - x - ImGui::CalcTextSize(badge).x;
@@ -574,13 +659,13 @@ bool list_item(const char* label, bool selected, float right_space, const char* 
     dl->PushClipRect(mn, ImVec2(std::max(badge_x - px(space::s), mn.x), mx.y), true);
     dl->AddText(ImVec2(mn.x + x, y), color::text, label);
     dl->PopClipRect();
-    dl->AddText(ImVec2(badge_x, y), badge_color, badge);
+    dl->AddText(ImVec2(badge_x, y), selected ? color::text : badge_color, badge);
     return pressed;
 }
 
 bool list_item_sub(const char* label, const char* sub, bool selected) {
     const float w = std::max(ImGui::GetContentRegionAvail().x, px(kMinArea));
-    const bool pressed = ImGui::Selectable("##row", selected, ImGuiSelectableFlags_None, ImVec2(w, 0.0f));
+    const bool pressed = selectable("##row", selected, ImGuiSelectableFlags_None, ImVec2(w, row_height()));
     const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
     const float y = mn.y + (mx.y - mn.y - ImGui::GetTextLineHeight()) * 0.5f;
     const float gap = px(space::s);
@@ -593,7 +678,7 @@ bool list_item_sub(const char* label, const char* sub, bool selected) {
     dl->PopClipRect();
     if (sub_w > 0.0f) {
         dl->PushClipRect(ImVec2(mx.x - sub_w, mn.y), mx, true);
-        dl->AddText(ImVec2(mx.x - sub_w, y), color::text_weak, sub);
+        dl->AddText(ImVec2(mx.x - sub_w, y), selected ? color::text : color::text_weak, sub);
         dl->PopClipRect();
     }
     if (mn.x + ImGui::CalcTextSize(label).x > name_end) help(label);
@@ -601,9 +686,12 @@ bool list_item_sub(const char* label, const char* sub, bool selected) {
 }
 
 void row_list(const char* id, int count, int max_rows, const std::function<void(int)>& row) {
-    const float h = ImGui::GetTextLineHeightWithSpacing() * static_cast<float>(std::clamp(count, 1, std::max(max_rows, 1))) +
+    const float h = std::floor(px(kRowHeight)) * static_cast<float>(std::clamp(count, 1, std::max(max_rows, 1))) +
                     ImGui::GetStyle().WindowPadding.y * 2.0f;
-    if (ImGui::BeginChild(id, ImVec2(0.0f, h), ImGuiChildFlags_Borders)) {
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, color::frame);  // 入力欄と同じく、周りより沈める
+    const bool visible = ImGui::BeginChild(id, ImVec2(0.0f, h), ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::PopStyleColor();
+    if (visible) {
         ImGuiListClipper clipper;
         clipper.Begin(count);
         while (clipper.Step()) {
@@ -624,7 +712,7 @@ bool tree_toggle(const char* id, bool open, bool has_children) {
     const float w = icon_width();
     bool pressed = false;
     if (has_children) {
-        pressed = ImGui::InvisibleButton(id, ImVec2(w, ImGui::GetTextLineHeight()));
+        pressed = ImGui::InvisibleButton(id, ImVec2(w, row_height()));
         help(open ? "閉じる" : "開く");
         const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
         const ImVec2 c((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f);
@@ -637,7 +725,7 @@ bool tree_toggle(const char* id, bool open, bool has_children) {
             dl->AddTriangleFilled(ImVec2(c.x - r * 0.5f, c.y - r), ImVec2(c.x - r * 0.5f, c.y + r), ImVec2(c.x + r * 0.7f, c.y), col);
         }
     } else {
-        ImGui::Dummy(ImVec2(w, ImGui::GetTextLineHeight()));
+        ImGui::Dummy(ImVec2(w, row_height()));
     }
     ImGui::SameLine(0.0f, px(space::xs));
     return pressed;
@@ -691,7 +779,7 @@ void drop_line(float x0, float x1, float y) {
     ImGui::GetWindowDrawList()->AddLine(ImVec2(x0, y), ImVec2(x1, y), color::accent, px(kLineBold));
 }
 void drop_frame(ImVec2 mn, ImVec2 mx) {
-    ImGui::GetWindowDrawList()->AddRect(mn, mx, color::accent, px(kRadiusFrame), 0, px(kLineBold));
+    ImGui::GetWindowDrawList()->AddRect(mn, mx, color::accent, px(kRadiusButton), 0, px(kLineBold));
 }
 
 void drag_scroll(const char* type) {
@@ -724,7 +812,7 @@ float icon_width() { return ImGui::GetTextLineHeight(); }
 bool icon_toggle(const char* id, Icon icon, bool on, const char* help_text) {
     ImGui::SameLine(0.0f, px(space::xs));
     const float w = icon_width();
-    const bool pressed = ImGui::InvisibleButton(id, ImVec2(w, ImGui::GetTextLineHeight()));
+    const bool pressed = ImGui::InvisibleButton(id, ImVec2(w, row_height()));
     help(help_text);
     const bool hovered = ImGui::IsItemHovered();
     const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
@@ -775,7 +863,7 @@ int tool_icon(const char* id, ToolIcon icon, const char* help_text, bool enabled
     help(help_text);
     const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(mn, mx, held ? color::frame_active : hovered ? color::frame_hover : color::frame, px(kRadiusFrame));
+    dl->AddRectFilled(mn, mx, held ? color::raised_active : hovered ? color::raised_hover : color::raised, px(kRadiusButton));
     const ImU32 col = !enabled ? color::text_weak : hovered ? color::text : color::text_weak;
     const float line = px(kLine) * 1.5f;
     const ImVec2 c((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f);
@@ -992,13 +1080,13 @@ void camera_glyph(ImDrawList* dl, ImVec2 c, float r, ImU32 col, float line, bool
 }
 
 bool begin_area_menu(const char* id) {
-    return ImGui::BeginPopupContextWindow(id, ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems);
+    return list_spacing(ImGui::BeginPopupContextWindow(id, ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems));
 }
 
 bool begin_submenu(const char* label, bool enabled) { return ImGui::BeginMenu(label, enabled); }
 void end_submenu() { ImGui::EndMenu(); }
 
-bool begin_item_menu(const char* id) { return ImGui::BeginPopupContextItem(id); }
+bool begin_item_menu(const char* id) { return list_spacing(ImGui::BeginPopupContextItem(id)); }
 
 bool command(const char* label, const char* shortcut, const char* help_text, bool enabled) {
     const bool pressed = ImGui::MenuItem(label, shortcut, false, enabled);
@@ -1015,7 +1103,7 @@ bool tab(const char* label, bool active, const char* help_text) {
     const bool hovered = ImGui::IsItemHovered();
     const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    if (hovered && !active) dl->AddRectFilled(mn, mx, color::frame_hover, px(kRadiusFrame));
+    if (hovered && !active) dl->AddRectFilled(mn, mx, color::raised_hover, px(kRadiusButton));
     dl->AddText(ImVec2(mn.x + st.FramePadding.x, mn.y + st.FramePadding.y), active || hovered ? color::text : color::text_weak,
                 label, label_end(label));
     if (active) dl->AddLine(ImVec2(mn.x, mx.y - px(kLine)), ImVec2(mx.x, mx.y - px(kLine)), color::accent, px(kLineBold));
@@ -1029,7 +1117,7 @@ void draw_image(ImDrawList* dl, ImTextureID tex, ImVec2 mn, ImVec2 size) {
         dl->AddImage(ImTextureRef(tex), mn, ImVec2(mn.x + size.x, mn.y + size.y));
     } else {
         dl->AddCircleFilled(ImVec2(mn.x + size.x * 0.5f, mn.y + size.y * 0.5f), std::min(size.x, size.y) * kThumbPlaceholder,
-                            color::frame_active);
+                            color::raised_active);
     }
 }
 void draw_image(ImDrawList* dl, ImTextureID tex, ImVec2 mn, float size) { draw_image(dl, tex, mn, ImVec2(size, size)); }
@@ -1041,7 +1129,7 @@ void image(ImTextureID tex, float size) {
     draw_image(ImGui::GetWindowDrawList(), tex, mn, size);
 }
 
-ImVec2 thumbnail_cell_size(ImVec2 size) { return ImVec2(size.x, size.y + px(space::xs) + ImGui::GetTextLineHeight()); }
+ImVec2 thumbnail_cell_size(ImVec2 size) { return ImVec2(size.x, size.y + px(space::xs) * 2.0f + ImGui::GetTextLineHeight()); }
 ImVec2 thumbnail_cell_size(float size) { return thumbnail_cell_size(ImVec2(size, size)); }
 
 void begin_thumbnail_grid(const char* id, float height) { ImGui::BeginChild(id, ImVec2(0.0f, height), ImGuiChildFlags_None); }
@@ -1059,7 +1147,7 @@ bool thumbnail_cell(const char* id, ImTextureID tex, ImVec2 size, const char* na
     const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     if (selected || hovered) {
-        dl->AddRectFilled(mn, mx, selected ? color::accent_bg : color::frame_hover, px(kRadiusFrame));
+        dl->AddRectFilled(mn, mx, selected ? color::accent_bg : color::raised_hover, px(kRadiusButton));
     }
     const float pad = px(space::xs);
     draw_image(dl, tex, ImVec2(mn.x + pad, mn.y + pad), ImVec2(size.x - pad * 2.0f, size.y - pad * 2.0f));
@@ -1073,7 +1161,7 @@ bool thumbnail_cell(const char* id, ImTextureID tex, ImVec2 size, const char* na
     dl->AddText(ImVec2(x0, text_y), color::text, name);
     dl->PopClipRect();
     if (sub_size.x > 0.0f) dl->AddText(ImVec2(x0 + name_w + gap, text_y), color::text_weak, sub);
-    if (selected) dl->AddRect(mn, mx, color::accent, px(kRadiusFrame), 0, px(kLineBold));
+    if (selected) dl->AddRect(mn, mx, color::accent, px(kRadiusButton), 0, px(kLineBold));
     // 名前が切れているときは全部を吹き出しに
     if (help_text) {
         help(help_text);
@@ -1089,8 +1177,8 @@ bool image_button(const char* id, ImTextureID tex, const char* help_text) {
     help(help_text);
     const ImVec2 mn = ImGui::GetItemRectMin();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(mn, ImVec2(mn.x + h, mn.y + h), ImGui::IsItemHovered() ? color::frame_hover : color::frame,
-                      px(kRadiusFrame));
+    dl->AddRectFilled(mn, ImVec2(mn.x + h, mn.y + h), ImGui::IsItemHovered() ? color::raised_hover : color::raised,
+                      px(kRadiusButton));
     draw_image(dl, tex, mn, h);
     return pressed;
 }
@@ -1102,12 +1190,12 @@ bool add_image_button(const char* id, const char* help_text) {
     const ImVec2 mn = ImGui::GetItemRectMin();
     const bool hot = ImGui::IsItemHovered();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(mn, ImVec2(mn.x + h, mn.y + h), hot ? color::frame_hover : color::frame, px(kRadiusFrame));
+    dl->AddRectFilled(mn, ImVec2(mn.x + h, mn.y + h), hot ? color::raised_hover : color::raised, px(kRadiusButton));
     const ImVec2 c(std::floor(mn.x + h * 0.5f), std::floor(mn.y + h * 0.5f));
     const float r = h * 0.2f;
     const ImU32 col = hot ? color::text : color::text_weak;
-    dl->AddLine(ImVec2(c.x - r, c.y), ImVec2(c.x + r, c.y), col, px(1.0f));
-    dl->AddLine(ImVec2(c.x, c.y - r), ImVec2(c.x, c.y + r), col, px(1.0f));
+    dl->AddLine(ImVec2(c.x - r, c.y), ImVec2(c.x + r, c.y), col, px(kLine));
+    dl->AddLine(ImVec2(c.x, c.y - r), ImVec2(c.x, c.y + r), col, px(kLine));
     return pressed;
 }
 
@@ -1192,18 +1280,22 @@ bool section(const char* title, bool default_open) {
         ImGui::Dummy(ImVec2(0.0f, std::max(px(space::l) - ImGui::GetStyle().ItemSpacing.y * 2.0f, 0.0f)));
     }
     // 見出しは灰色 (アクセント色は選択中だけ)
-    ImGui::PushStyleColor(ImGuiCol_Header, color::frame);
-    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, color::frame_hover);
-    ImGui::PushStyleColor(ImGuiCol_HeaderActive, color::frame_active);
+    ImGui::PushStyleColor(ImGuiCol_Header, color::raised);
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, color::raised_hover);
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, color::raised_active);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, px(kRadiusButton));
     push_heading_font();
     const bool open = ImGui::CollapsingHeader(title, default_open ? ImGuiTreeNodeFlags_DefaultOpen : 0);
     pop_font();
+    ImGui::PopStyleVar();
     ImGui::PopStyleColor(3);
     return open;
 }
 
 bool button(const char* label, const char* help_text) {
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, px(kRadiusButton));
     const bool pressed = ImGui::Button(label);
+    ImGui::PopStyleVar();
     help(help_text);
     return pressed;
 }
@@ -1217,12 +1309,15 @@ void same_line_button(const char* next_label) {
     same_line_or_wrap(ImGui::CalcTextSize(next_label, nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2.0f);
 }
 
-void same_line_check(const char* next_label) {
-    same_line_or_wrap(ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(next_label, nullptr, true).x);
+void same_line_check(const char* next_label, float spacing) {
+    same_line_or_wrap(mark_width(next_label), spacing);
 }
 
 bool small_button(const char* label, const char* help_text) {
-    const bool pressed = ImGui::SmallButton(label);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, px(kRadiusButton));
+    ImGui::PushStyleVarY(ImGuiStyleVar_FramePadding, std::max(px(kSmallButtonHeight) - ImGui::GetTextLineHeight(), 0.0f) * 0.5f);
+    const bool pressed = ImGui::ButtonEx(label, ImVec2(0.0f, 0.0f), ImGuiButtonFlags_AlignTextBaseLine);
+    ImGui::PopStyleVar(2);
     help(help_text);
     return pressed;
 }
@@ -1260,11 +1355,11 @@ void polar_plot(const char* id, const std::function<float(float)>& main, const s
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(at, ImVec2(at.x + size.x, at.y + size.y), color::bg, px(kRadiusFrame));
     const ImVec2 c(at.x + size.x * 0.5f, at.y + size.y * 0.5f);
-    for (int i = 1; i <= 4; ++i) dl->AddCircle(c, r * static_cast<float>(i) * 0.25f, color::border, 0, px(kLine));
+    for (int i = 1; i <= 4; ++i) dl->AddCircle(c, r * static_cast<float>(i) * 0.25f, color::graph_line, 0, px(kLine));
     for (int i = 0; i < 6; ++i) {
         const float a = static_cast<float>(i) * kPi / 6.0f;
         const ImVec2 d(std::sin(a) * r, std::cos(a) * r);
-        dl->AddLine(ImVec2(c.x - d.x, c.y - d.y), ImVec2(c.x + d.x, c.y + d.y), color::border, px(kLine));
+        dl->AddLine(ImVec2(c.x - d.x, c.y - d.y), ImVec2(c.x + d.x, c.y + d.y), color::graph_line, px(kLine));
     }
     const auto curve = [&](const std::function<float(float)>& f, ImU32 col, float width) {
         for (int i = 0; i <= 360; ++i) {
