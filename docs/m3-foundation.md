@@ -8,7 +8,7 @@
 | 2 | オブジェクト全体の不透明度 | 作らない (12/28 ゆむさん。依頼があれば作る) |
 | 3 | シェーダをビルド時に作る (M2-58) | この文書の「PR 3」 |
 | 4 | 重さの基準を作る (M2-59) | この文書の「PR 4」 |
-| 5 | 大きなファイルを分ける (描画 M2-60・エディタ M2-61) | この文書の「PR 5」。描画は済み、エディタは次の PR |
+| 5 | 大きなファイルを分ける (描画 M2-60・エディタ M2-61) | この文書の「PR 5」 |
 | 6 | 自動の控え | まだ |
 
 ## PR 1: イージングに「止める」を足す (M2-57)
@@ -213,7 +213,7 @@ GPU メモリの量:
 | `core/src/scene3d/perf_scenes/*.json`・`perf_scenes.cpp` | 5 つの場面。`perf_scene_frame()` が、本体が出力で描くときと同じ道で 1 フレームのシーンを作る |
 | `core/src/scene3d/perf_report.cpp` | 中央値と最大・表の文字 |
 | `plugin/scene3d/perf_run.cpp` | 計測の本体 `run_perf()` と、裏のスレッド `PerfJob` |
-| `plugin/scene3d/perf_panel.cpp` | 「計測」の画面。`editor.cpp` は `draw_perf_section()`・`cancel_perf()`・`shutdown_perf()` を呼ぶだけ |
+| `plugin/scene3d/perf_panel.cpp` | 「計測」の画面。エディタは `draw_perf_section()` (`editor_inspector_scene.cpp`) と `cancel_perf()`・`shutdown_perf()` (`editor.cpp`) を呼ぶだけ |
 | 見た目のテストの `--perf` | CI の WARP で、計測が最後まで動くことを確かめる。`--gpu` を付けると実機の GPU で同じ計測をする |
 
 - 場面ごとに、デバイス・レンダラ・形の作り置きを新しくする。前の場面のメモリが返り終わるのを待ってから、始まりの量を取る。
