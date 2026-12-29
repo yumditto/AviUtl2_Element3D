@@ -263,13 +263,6 @@ void draw_inspector_panel(const Area& area) {
     ImGui::EndChild();
 }
 
-void reload_models_later() {
-    later([] {  // フォルダに足したファイルも出す
-        g.model_presets.reload();
-        g.model_thumbs.refresh();
-    });
-}
-
 // 下の区画: タイムラインと質感・モデルの一覧をタブで切り替える (M1-3・M2-33)。
 // タブと同じ行に続けて、区画の中身の 1 行目を置く
 void draw_bottom_panel(const Area& area) {
@@ -345,15 +338,7 @@ void draw_panels(const EditorLayout& l, bool locked) {
     draw_splitters(l);
     ui::begin_disabled(locked);
     if (g.outliner_open) draw_outliner_panel(to_area(l.outliner_over));
-    // Shift+A: 追加するものの並びを、マウスの所に出す
-    if (g.add_menu) {
-        g.add_menu = false;
-        ui::open_menu("##add_menu");
-    }
-    if (ui::begin_menu("##add_menu")) {
-        add_object_items();
-        ui::end_menu();
-    }
+    draw_add_menu();
     ui::end_disabled();
 }
 
@@ -374,9 +359,10 @@ void toggle_wide_view() {
 }
 
 void reset_arrangement() {
-    const Workspace w = g.arrange.workspace;
-    g.arrange = initial_arrangement(layout_rules());
-    g.arrange.workspace = w;
+    EditorArrangement now = initial_arrangement(layout_rules());
+    now.workspace = g.arrange.workspace;
+    now.recent_adds = std::move(g.arrange.recent_adds);  // 配置ではない (追加メニューの「最近」)
+    g.arrange = std::move(now);
     g.outliner_open = false;
     request_frame();
 }

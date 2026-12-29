@@ -344,17 +344,19 @@ void draw_dialog_items(bool place) {
 }
 
 void draw_kerning_section(const Object& shown);  // 下で定義 (文字ごとのカーニング。M2-10)
+void draw_text_anim_section();                    // 下で定義 (文字アニメ)
 
 }  // namespace
 
 void draw_text_inspector() {
     if (!find_object(g.eval, kTextObjectId)) {
-        ui::note("3Dテキストはありません (一覧の右クリック → オブジェクトを追加 → 3Dテキスト)");
+        ui::note("3Dテキストはありません (一覧の「追加」→ 3Dテキスト)");
         return;
     }
-    ui::note(with_keys("ここで変えた値はダイアログにも書きます ({undo} でも本体の「元に戻す」でも戻せます)。文字アニメはダイアログで変えます。"));
+    ui::note(with_keys("ここで変えた値はダイアログにも書きます ({undo} でも本体の「元に戻す」でも戻せます)。ダイアログの文字アニメは、ダイアログで変えます。"));
     if (!g.has_look) {
         ui::note("本体のプレビューにこのオブジェクトが一度表示されると、ここに文字が出ます。");
+        draw_text_anim_section();
         return;
     }
     const Object* text_obj = find_object(g.eval, kTextObjectId);
@@ -390,6 +392,7 @@ void draw_text_inspector() {
     }
     if (Object* slot = eval_object(kTextObjectId); slot && ui::section("影", true, shadow_summary(slot->shadow))) draw_object_shadow_section(slot->shadow);
     ui::end_disabled();
+    draw_text_anim_section();
     flush_item_pending();
 }
 
@@ -427,9 +430,11 @@ const char* text_anim_kind_help(TextAnimKind kind) {
     return "位置・回転などにキーを打って作った動きを、1 文字ずつ遅らせて同じように動かす";
 }
 
-}  // namespace
-
-void draw_text_anim_inspector() {
+void draw_text_anim_section() {
+    std::vector<TextAnimator>& list = g.eval.text_animators;
+    const bool reveal = std::exchange(g.anim_reveal, false);  // タイムラインの文字アニメの行が押された
+    if (reveal) ui::open_next_section();
+    if (!ui::section("文字アニメ", true, count_summary(list.size(), "個"))) return;
     static const char* const kUnits[] = {"文字", "文字 (空白を除く)", "単語", "行", "全体"};
     static const char* const kOrders[] = {"先頭から", "末尾から", "ランダム", "中央から", "外側から"};
     static const char* const kDirections[] = {"登場", "退場"};
@@ -446,7 +451,6 @@ void draw_text_anim_inspector() {
     }();
     ui::note("文字を 1 文字ずつ動かします。上から順に重ねてかかります (ダイアログの文字アニメはその前)。"
              "値の左の ◇ でキーを打てます。");
-    std::vector<TextAnimator>& list = g.eval.text_animators;
     const bool full = static_cast<int>(list.size()) >= kMaxTextAnimators;
     const auto add = [&](TextAnimKind kind) {
         TextAnimator a = make_text_animator(kind, make_unique_id(g.eval, "textanim"));
@@ -482,6 +486,11 @@ void draw_text_anim_inspector() {
         const bool wiggle = a.kind == TextAnimKind::Wiggle;
         char title[128];
         std::snprintf(title, sizeof(title), "%d. %s%s###head", i + 1, text_anim_kind_label(a.kind), a.enabled ? "" : " (オフ)");
+        if (reveal && a.id == g.picked_anim) {
+            ui::open_next_section();
+            ui::scroll_here();
+            request_frame();  // 流した後の絵は、次のフレームで出る
+        }
         if (!ui::section(title)) {
             ImGui::PopID();
             continue;
@@ -634,8 +643,6 @@ void draw_text_anim_inspector() {
     }
     if (move_up > 0 || remove >= 0) track(true);
 }
-
-namespace {
 
 // 文字ごとのカーニング (M2-10): 選んでいる文字と、カーニングのある文字の横・縦 (キーを打てる)
 void draw_kerning_section(const Object& shown) {

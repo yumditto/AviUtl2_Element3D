@@ -42,6 +42,25 @@ enum class Icon {
     // エディタの設定の分類
     General,   // 全般 (縦のつまみ)
     Gauge,     // 計測 (目盛り)
+    // 探す欄
+    Search,    // 虫めがね
+    // オブジェクトの種類 (一覧の行・追加メニュー。どの物がどの絵かは editor_add_menu.cpp の kind_icon)
+    Box, Sphere, Cylinder, Cone, Plane, Torus, Gem, Quartz,  // 立体
+    Rectangle, Ellipse, Polygon, Star, Heart, Path,          // 押し出しの 2D の形
+    Revolve, Sweep, Helix,
+    Text,
+    Model,         // 網目のある立体
+    LightSun,      // ディレクショナルライト (一覧の「ライティング」も)
+    LightPoint, LightSpot, LightArea, LightAmbient,
+    Camera,
+    Smoke, Cloud,
+    Dust, Glow, Snow,
+    Folder,        // グループ
+    Boolean,       // くり抜き・合体 (重なった 2 つの丸)
+    // 一覧の「シーン」
+    ViewFrame,     // 視点 (枠の四隅)
+    Globe,         // 環境
+    Fog,           // 霧
 };
 
 // c を真ん中に、1 辺 size (px) のマスに描く。線の太さは大きさに合わせて変わる (細くなりすぎないように、最低 1 px 分)

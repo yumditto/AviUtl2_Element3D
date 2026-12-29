@@ -15,6 +15,7 @@ namespace {
 
 // id を最後に選んだもの (設定に出すもの) にする。選んでいるものの並びは変えない
 void make_active(const std::string& id) {
+    g.picked_anim.clear();
     if (id == kTextObjectId) {
         g.sel = Selection::Text;
         g.sel_id.clear();
@@ -65,8 +66,11 @@ void toggle_pick(const std::string& id) {
 
 }  // namespace
 
-// 一覧の行 (親の下に子。閉じた親の子は出さない)
+// 一覧の行 (親の下に子。閉じた親の子は出さない)。検索中は、名前か種類の合う物と、その親だけ
 std::vector<TreeRow> outliner_rows() {
+    if (const SearchQuery query(g.outliner_query); !query.empty()) {
+        return find_tree_rows(g.eval, [&](const Object& o) { return object_matches(query, o, object_label(o)); });
+    }
     return tree_rows(g.eval, [](const std::string& id) { return g.collapsed.count(id) > 0; });
 }
 
@@ -94,7 +98,7 @@ void range_pick(const std::string& id) {
     g.picked.clear();
     for (std::size_t i = std::min(a, b); i <= std::max(a, b); ++i) {
         const std::string& x = g.eval.objects[rows[i].index].id;
-        if (x != id) g.picked.push_back(x);
+        if (x != id && !rows[i].context) g.picked.push_back(x);  // 検索に合わない親は、押したときだけ
     }
     g.picked.push_back(id);
     make_active(id);
@@ -102,15 +106,20 @@ void range_pick(const std::string& id) {
 
 }  // namespace
 
-// Ctrl+A: オブジェクトを全部選ぶ (最後に選んでいたものはそのまま)
+// Ctrl+A: オブジェクトを全部選ぶ (最後に選んでいたものはそのまま)。一覧で検索中は、合ったものだけ
 void select_all() {
-    if (g.eval.objects.empty()) return;
-    const std::vector<std::string> before = picked_ids();
-    g.picked.clear();
-    for (const Object& o : g.eval.objects) {
-        if (before.empty() || o.id != before.back()) g.picked.push_back(o.id);
+    std::vector<std::string> all;
+    if (g.outliner_query.empty()) {
+        for (const Object& o : g.eval.objects) all.push_back(o.id);
+    } else {
+        for (const TreeRow& row : outliner_rows()) {
+            if (!row.context) all.push_back(g.eval.objects[row.index].id);
+        }
     }
-    if (!before.empty()) g.picked.push_back(before.back());
+    if (all.empty()) return;
+    const std::vector<std::string> before = picked_ids();
+    if (const auto it = before.empty() ? all.end() : std::find(all.begin(), all.end(), before.back()); it != all.end()) std::rotate(it, it + 1, all.end());
+    g.picked = std::move(all);
     make_active(g.picked.back());
 }
 
@@ -317,6 +326,7 @@ void paste_later() {
             notify(L"貼り付けられるオブジェクトがありません");
             return;
         }
+        g.outliner_query.clear();  // 貼った物が、一覧の絞り込みで隠れないように
         select_added(added);
         structure_changed();
     });
@@ -587,10 +597,9 @@ void delete_later() {
         if (!changed) return;
         std::erase_if(g.picked, [&](const std::string& id) { return !find_object(g.scene, id); });
         const bool active_gone = (g.sel == Selection::Object && !find_object(g.scene, g.sel_id)) ||
-                                 ((g.sel == Selection::Text || g.sel == Selection::TextAnim) &&
-                                  !find_object(g.scene, kTextObjectId));
+                                 (g.sel == Selection::Text && !find_object(g.scene, kTextObjectId));
         if (active_gone) {
-            if (!g.picked.empty() && g.sel != Selection::TextAnim) {
+            if (!g.picked.empty()) {
                 make_active(g.picked.back());
             } else {
                 g.sel = Selection::None;

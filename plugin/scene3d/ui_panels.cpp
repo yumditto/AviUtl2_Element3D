@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 
 #include "imgui_internal.h"
 #include "ui_widgets.hpp"
@@ -39,6 +40,7 @@ struct SectionMemory {
     std::map<std::string, bool>* open = nullptr;
     const char* place = "";
     std::string key;  // 使い回す (見出しごとに作り直さない)
+    bool open_next = false;
 };
 SectionMemory g_sections;
 
@@ -48,6 +50,9 @@ void remember_sections(std::map<std::string, bool>* memory, const char* place) {
     g_sections.open = memory;
     g_sections.place = place;
 }
+
+void open_next_section() { g_sections.open_next = true; }
+void scroll_here() { ImGui::SetScrollHereY(0.0f); }
 
 bool section(const char* title, bool default_open, const std::string& summary) {
     // 前の見出しが閉じていて、間に何も無いか (閉じた見出しは詰めて並べる)
@@ -79,7 +84,7 @@ bool section(const char* title, bool default_open, const std::string& summary) {
     const ImVec2 size(std::max(ImGui::GetContentRegionAvail().x, px(kMinArea)), ImGui::GetFrameHeight());
     // 物をドラッグしたまま乗せておくと開く (開いている見出しは閉じない)
     const bool pressed = ImGui::InvisibleButton(title, size, open ? ImGuiButtonFlags_None : static_cast<ImGuiButtonFlags>(ImGuiButtonFlags_PressedOnDragDropHold));
-    if (pressed) {
+    if (pressed || (std::exchange(g_sections.open_next, false) && !open)) {
         open = !open;
         if (!keep) {
             store->SetBool(id, open);
@@ -234,7 +239,10 @@ bool menu_button(const char* id, const char* text, float width, const char* name
     return pressed;
 }
 
-bool nav_item(Icon icon, const char* label, bool selected) {
+namespace {
+
+// icon が null なら名前だけ
+bool nav_row(const Icon* icon, const char* label, bool selected) {
     const float h = ImGui::GetFrameHeight();
     const bool pressed = ImGui::InvisibleButton(label, ImVec2(std::max(ImGui::GetContentRegionAvail().x, px(kMinArea)), h));
     const bool hovered = ImGui::IsItemHovered();
@@ -245,11 +253,20 @@ bool nav_item(Icon icon, const char* label, bool selected) {
         dl->AddRectFilled(mn, mx, ImGui::GetColorU32(back), px(kRadiusButton));
     }
     const ImU32 ink = ImGui::GetColorU32(selected || hovered ? color::text : color::text_weak);
-    const float glyph = px(kIconSize), cy = (mn.y + mx.y) * 0.5f, x = mn.x + px(space::s);
-    draw_icon(dl, icon, ImVec2(x + glyph * 0.5f, cy), glyph, selected ? ImGui::GetColorU32(color::accent) : ink);
-    clipped_text(dl, mn, mx, ImVec2(x + glyph + px(space::s), std::floor(cy - ImGui::GetTextLineHeight() * 0.5f)), ink, label);
+    const float glyph = px(kIconSize), cy = (mn.y + mx.y) * 0.5f;
+    float x = mn.x + px(space::s);
+    if (icon) {
+        draw_icon(dl, *icon, ImVec2(x + glyph * 0.5f, cy), glyph, selected ? ImGui::GetColorU32(color::accent) : ink);
+        x += glyph + px(space::s);
+    }
+    clipped_text(dl, mn, mx, ImVec2(x, std::floor(cy - ImGui::GetTextLineHeight() * 0.5f)), ink, label);
     return pressed;
 }
+
+}  // namespace
+
+bool nav_item(Icon icon, const char* label, bool selected) { return nav_row(&icon, label, selected); }
+bool nav_item(const char* label, bool selected) { return nav_row(nullptr, label, selected); }
 
 bool vertical_tabs(const char* id, int* cur, const TabItem* items, int count) {
     const float s = std::floor(px(kIconButton));

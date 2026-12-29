@@ -1,11 +1,8 @@
-// 左の一覧: 行・右クリックのメニュー・追加の道具 (docs/code-map.md)
+// 左の一覧: 検索・行・右クリックのメニュー (docs/code-map.md)。追加メニューは editor_add_menu.cpp
 #include "editor_internal.hpp"
 
 #include <cstdio>
-#include <cstring>
-
-#include "scene3d/light.hpp"
-#include "scene3d/object_edit.hpp"
+#include <limits>
 
 namespace scene3d::plugin::editor {
 
@@ -27,7 +24,7 @@ const char* const kBooleanOpGroupHelp[kBooleanOpCount] = {
 void object_menu() {
     const bool shapes = !picked_shapes().empty();
     const char* text_help = "3Dテキスト (ダイアログの文字) は 1 つだけなので複製・コピーできません";
-    add_object_menu();
+    if (menu_command(Command::Add, kAddMenuHelp, true, "オブジェクトを追加")) open_add_menu();
     if (menu_command(Command::Duplicate, shapes ? nullptr : text_help, shapes)) duplicate_later();
     if (menu_command(Command::Copy, shapes ? nullptr : text_help, shapes)) copy_selection();
     if (menu_command(Command::Paste, "コピーしたオブジェクトを追加します (別の 3Dシーンからも貼れます)")) paste_later();
@@ -119,12 +116,12 @@ const char* object_label(const Object& o) {
 }
 
 const KindStyle& kind_style(ObjectKind kind) {
-    static const KindStyle kSolid{ui::color::kind_solid, ui::color::kind_solid_picked, 0, "立体物"};
-    static const KindStyle kCamera{ui::color::kind_camera, ui::color::kind_camera_picked, 0, "カメラ"};
-    static const KindStyle kLight{ui::color::kind_light, ui::color::kind_light_picked, 0, "ライト"};
-    static const KindStyle kGroup{ui::color::kind_group, ui::color::kind_group_picked, ui::color::kind_group_band, "グループ"};
-    static const KindStyle kBoolean{ui::color::kind_boolean, ui::color::kind_boolean_picked, ui::color::kind_boolean_band,
-                                    "くり抜き・合体"};
+    using namespace ui::color;
+    static const KindStyle kSolid{kind_solid, kind_solid_picked, 0, kind_solid_icon, "立体物"};
+    static const KindStyle kCamera{kind_camera, kind_camera_picked, 0, kind_camera_icon, "カメラ"};
+    static const KindStyle kLight{kind_light, kind_light_picked, 0, kind_light_icon, "ライト"};
+    static const KindStyle kGroup{kind_group, kind_group_picked, kind_group_band, kind_group_icon, "グループ"};
+    static const KindStyle kBoolean{kind_boolean, kind_boolean_picked, kind_boolean_band, kind_boolean_icon, "くり抜き・合体"};
     switch (kind) {
         case ObjectKind::Camera: return kCamera;
         case ObjectKind::Light: return kLight;
@@ -180,21 +177,35 @@ std::vector<std::string> split_ids(const std::string& s) {
 
 namespace {
 
-// 一覧の 1 行: 開く・閉じる・名前・表示・ロック。行をドラッグして別の行に落とすと、その子にする。
-// badge: くり抜き・合体の中の形の組み合わせ方 (名前の右の端に出す。無ければ null)
-void object_row(Object& o, float right, const TreeRow& row, const char* badge) {
+// 一覧の 1 行: 開く・閉じる・種類のアイコン・名前・ロック・表示。行をドラッグして別の行に落とすと、その子にする。
+// badge: くり抜き・合体の中の形の組み合わせ方 (名前の右の端に出す。無ければ null)。weak: 薄く出す
+void object_row(Object& o, const TreeRow& row, const char* badge, bool weak) {
     ImGui::PushID(o.id.c_str());
     const bool selected = is_picked(o.id);
     const char* name = object_label(o);
     const bool open = g.collapsed.count(o.id) == 0;
-    if (ui::tree_toggle("##open", open, row.has_children)) {
+    // 検索中は、閉じた親の中も出しているので、三角は出さない
+    if (ui::tree_toggle("##open", open, row.has_children && g.outliner_query.empty())) {
         if (open) {
             g.collapsed.insert(o.id);
         } else {
             g.collapsed.erase(o.id);
         }
     }
-    if (ui::list_item(name, selected, right, badge, ui::color::kind_boolean_picked)) click_select(o.id, true);
+    ui::IconRow look{object_icon(o), kind_style(object_kind(o)).icon};
+    look.selected = selected;
+    look.weak = weak;
+    look.badge = badge;
+    look.badge_color = ui::color::kind_boolean_icon;
+    look.buttons = 2;
+    static constexpr ui::Icon kAnimMark = ui::Icon::TextAnim;
+    char anim_help[96];
+    if (o.id == kTextObjectId && !g.eval.text_animators.empty()) {
+        std::snprintf(anim_help, sizeof(anim_help), "文字アニメ %zu 個 (右の設定の「文字アニメ」)", g.eval.text_animators.size());
+        look.mark = &kAnimMark;
+        look.mark_help = anim_help;
+    }
+    if (ui::icon_row(name, look)) click_select(o.id, true);
     {
         // 選んでいる行なら選んでいるもの全部を運ぶ
         const std::vector<std::string> ids = selected ? picked_ids() : std::vector<std::string>{o.id};
@@ -206,298 +217,138 @@ void object_row(Object& o, float right, const TreeRow& row, const char* badge) {
         std::string dropped;
         if (ui::drop_target(kDragObjects, &dropped)) set_parent_later(split_ids(dropped), o.id);
     }
-    if (badge) ui::help(badge_help(badge).c_str());
+    if (badge && !look.mark) ui::help(badge_help(badge).c_str());
     if (ui::begin_item_menu("##menu")) {
         if (!selected) select_object(o.id);  // 選んでいない行なら、その行だけを選ぶ
         object_menu();
         ui::end_menu();
     }
-    if (ui::icon_toggle("##visible", ui::Icon::Visible, o.visible,
-                        o.visible ? "非表示" : "表示")) {
-        o.visible = !o.visible;
-        track(true);
+    // 錠は、行にマウスを乗せたときと、ロック中だけ (場所はいつも空けておく)。目はいつも出す
+    if (o.locked || ui::row_hovered("##lock")) {
+        if (ui::row_button("##lock", 1, o.locked ? ui::Icon::Lock : ui::Icon::Unlock,
+                           o.locked ? "ロック解除" : "ロック (エディタで変更できなくする。見た目は変わらない)")) {
+            o.locked = !o.locked;
+            track(true);
+        }
     }
-    if (ui::icon_toggle("##lock", ui::Icon::Lock, o.locked,
-                        o.locked ? "ロック解除" : "ロック (エディタで変更できなくする。見た目は変わらない)")) {
-        o.locked = !o.locked;
+    if (ui::row_button("##visible", 0, o.visible ? ui::Icon::Visible : ui::Icon::Hidden, o.visible ? "非表示" : "表示")) {
+        o.visible = !o.visible;
         track(true);
     }
     ImGui::PopID();
 }
 
-void scene_row(const char* label, Selection which) {
-    if (ui::list_item(label, g.sel == which)) {
-        g.sel = which;
+// 「シーン」の行 (押すと、右の設定に出す)
+struct SceneRow {
+    const char* label;
+    const char* words;  // 検索の別名
+    ui::Icon icon;
+    Selection which;
+};
+constexpr SceneRow kSceneRows[] = {
+    {"視点", "してん view", ui::Icon::ViewFrame, Selection::Camera},
+    {"ライティング", "照明 しょうめい 光 ひかり lighting", ui::Icon::LightSun, Selection::Lighting},
+    {"環境", "かんきょう 背景 はいけい 空 そら HDRI environment", ui::Icon::Globe, Selection::Environment},
+    {"霧", "きり フォグ fog", ui::Icon::Fog, Selection::Fog},
+    {"効果", "こうか エフェクト ブルーム effect bloom", ui::Icon::Effect, Selection::Effects},
+    {"コントロール", "control", ui::Icon::General, Selection::Controls},
+    {"設定", "せってい 品質 ひんしつ 出力 しゅつりょく settings", ui::Icon::Sliders, Selection::Settings},
+};
+
+void scene_row(const SceneRow& row) {
+    ImGui::PushID(row.label);
+    ui::tree_toggle("##open", false, false);  // オブジェクトの行と、アイコンの場所をそろえる
+    if (ui::icon_row(row.label, {row.icon, ui::color::text_weak, g.sel == row.which})) {
+        g.sel = row.which;
         g.sel_id.clear();
         g.picked.clear();
     }
-}
-
-const char* const kShapeHelp[kBasicShapeKindCount] = {"幅・高さ・奥行きのある箱", "球 (大きさを変えると楕円体)",
-                                                       "Y 軸に立つ円柱",          "先が上 (-Y) の円錐",
-                                                       "両面の板",                "穴のあいた輪 (トーラス)",
-                                                       "カットした宝石 (ブリリアント・ハートなど 10 種)", "六角柱の先がとがった結晶。本数を増やすと群晶 (クラスター)"};
-
-const char* const kExtrudeHelp[kProfileKindCount] = {"長方形の板。角の丸めで角丸の板", "楕円・円の板",
-                                                      "正多角形の板 (頂点の数を選べる)", "星の板 (角の数・内側の半径を選べる)",
-                                                      "ハートの板", "自分で描いた形の板 (パスの窓で点とハンドルを描く)"};
-const char* const kRevolveAddHelp = "描いた断面 (パス) を縦の軸のまわりに回した形 (つぼ・グラス・こま・リングなど)";
-const char* const kSweepAddHelp = "描いた断面 (パス) を、描いたレール (正面の線) に沿わせた形 (管・リボン・線・枠など)";
-const char* const kHelixAddHelp = "円のレールを何周も回りながら奥へ進む管 (バネの形)。スイープの「巻き数」「奥行き」で作ります";
-const char* const kModelAddHelp = "glTF (.gltf / .glb)・OBJ・SVG を読み込みます。SVG は押し出して立体にします";
-const char* const kBooleanAddHelp =
-    "空のくり抜き・合体のグループ。一覧で中へドラッグした形を、一番上の形から順に引く・足す・重ねて 1 つの形にします";
-
-const char* const kVolumeHelp[kVolumePresetCount] = {
-    "立ちのぼる煙。物として置き、大きさ・濃さ・流れを変えられます",
-    "もこもこした雲。物として置き、大きさ・濃さ・流れを変えられます",
-};
-const char* const kMotesHelp[kMotesPresetCount] = {
-    "ライトの光に照らされて見えるほこり。光の筋の中に置くと、当たった粒だけが光ります",
-    "またたきながら漂う、光る粒。ブルームや被写界深度 (玉ぼけ) と組み合わせると映えます",
-    "揺れながら降る雪",
-};
-const char* const kTextAddHelp = "本体のダイアログの文字を 3D で置きます (1 つだけ)";
-const char* const kTextAddedHelp = "3Dテキストはもう追加しています (ダイアログの文字は 1 つだけ)";
-
-}  // namespace
-
-// 追加するものの並び (「オブジェクトを追加」のメニューの中身。Shift+A では、これだけをマウスの所に開く)
-void add_object_items() {
-    if (ui::begin_submenu("図形")) {
-        for (int k = 0; k < kBasicShapeKindCount; ++k) {
-            const auto kind = static_cast<BasicShapeKind>(k);
-            if (ui::command(shape_kind_label(kind), nullptr, kShapeHelp[k])) add_shape_later(kind);
-        }
-        ui::end_submenu();
-    }
-    if (ui::begin_submenu("ライト")) {
-        for (int t = 0; t < kLightTypeCount; ++t) {
-            const auto type = static_cast<LightType>(t);
-            if (ui::command(light_type_label(type), nullptr, kLightHelp[t])) add_light_later(type);
-        }
-        ui::end_submenu();
-    }
-    if (ui::begin_submenu("煙・雲")) {
-        for (int k = 0; k < kVolumePresetCount; ++k) {
-            const auto preset = static_cast<VolumePreset>(k);
-            if (ui::command(volume_preset_label(preset), nullptr, kVolumeHelp[k])) add_volume_later(preset);
-        }
-        ui::end_submenu();
-    }
-    if (ui::begin_submenu("浮遊物")) {
-        for (int k = 0; k < kMotesPresetCount; ++k) {
-            const auto preset = static_cast<MotesPreset>(k);
-            if (ui::command(motes_preset_label(preset), nullptr, kMotesHelp[k])) add_motes_later(preset);
-        }
-        ui::end_submenu();
-    }
-    if (ui::begin_submenu("押し出し")) {
-        for (int k = 0; k < kProfileKindCount; ++k) {
-            const auto kind = static_cast<ProfileKind>(k);
-            if (ui::command(profile_kind_label(kind), nullptr, kExtrudeHelp[k])) add_extrude_later(kind);
-        }
-        ui::end_submenu();
-    }
-    if (ui::command("カメラ", nullptr, kCameraAddHelp)) add_camera_later();
-    if (ui::command("回転体", nullptr, kRevolveAddHelp)) add_revolve_later();
-    if (ui::command("スイープ", nullptr, kSweepAddHelp)) add_sweep_later();
-    if (ui::command("螺旋", nullptr, kHelixAddHelp)) add_helix_later();
-    const bool has_text = find_object(g.scene, kTextObjectId) != nullptr;
-    if (ui::command("3Dテキスト", nullptr, has_text ? kTextAddedHelp : kTextAddHelp, !has_text)) add_text_later();
-    if (ui::command("モデル...", nullptr, kModelAddHelp)) add_model_later();
-    if (ui::command("グループ", nullptr, "空のグループ (形の無い親)。一覧で中へドラッグしたものが一緒に動きます")) add_group_later();
-    if (ui::command("くり抜き・合体", nullptr, kBooleanAddHelp)) add_group_later(true);
-}
-
-// 「オブジェクトを追加」のメニュー (一覧・視点の右クリック)
-void add_object_menu() {
-    if (!ui::begin_submenu("オブジェクトを追加")) return;
-    add_object_items();
-    ui::end_submenu();
-}
-
-namespace {
-
-ui::ToolIcon shape_icon(BasicShapeKind kind) {
-    switch (kind) {
-        case BasicShapeKind::Box: return ui::ToolIcon::Box;
-        case BasicShapeKind::Sphere: return ui::ToolIcon::Sphere;
-        case BasicShapeKind::Cylinder: return ui::ToolIcon::Cylinder;
-        case BasicShapeKind::Cone: return ui::ToolIcon::Cone;
-        case BasicShapeKind::Plane: return ui::ToolIcon::Plane;
-        case BasicShapeKind::Torus: return ui::ToolIcon::Torus;
-        case BasicShapeKind::Gem: return ui::ToolIcon::Gem;
-        case BasicShapeKind::Quartz: return ui::ToolIcon::Quartz;
-    }
-    return ui::ToolIcon::Box;
-}
-
-ui::ToolIcon profile_icon(ProfileKind kind) {
-    return static_cast<ui::ToolIcon>(static_cast<int>(ui::ToolIcon::ExtrudeRectangle) + static_cast<int>(kind));
-}
-
-// 一覧の上の追加のアイコン: 図形 (左クリックで追加、右クリックで種類) と 3Dテキスト
-void draw_add_tools() {
-    static std::string shape_help;
-    static BasicShapeKind help_kind = BasicShapeKind::Torus;
-    if (shape_help.empty() || help_kind != g.tool_shape) {  // 説明は図形を変えたときだけ作る
-        help_kind = g.tool_shape;
-        shape_help = std::string(shape_kind_label(g.tool_shape)) + "を追加 (右クリックで図形を選ぶ)";
-    }
-    const int click = ui::tool_icon("##add_shape", shape_icon(g.tool_shape), shape_help.c_str());
-    if (click == 1) add_shape_later(g.tool_shape);
-    if (click == 2) ui::open_menu("##shape_kind");
-    if (ui::begin_menu("##shape_kind")) {
-        for (int k = 0; k < kBasicShapeKindCount; ++k) {
-            const auto kind = static_cast<BasicShapeKind>(k);
-            if (ui::menu_item(shape_kind_label(kind), kShapeHelp[k], kind == g.tool_shape)) g.tool_shape = kind;
-        }
-        ui::end_menu();
-    }
-    static std::string extrude_help;
-    static ProfileKind help_profile = ProfileKind::Heart;
-    if (extrude_help.empty() || help_profile != g.tool_profile) {
-        help_profile = g.tool_profile;
-        extrude_help = std::string(profile_kind_label(g.tool_profile)) + "の押し出しを追加 (右クリックで形を選ぶ)";
-    }
-    const int extrude_click =
-        ui::tool_icon("##add_extrude", profile_icon(g.tool_profile), extrude_help.c_str(), true, true);
-    if (extrude_click == 1) add_extrude_later(g.tool_profile);
-    if (extrude_click == 2) ui::open_menu("##profile_kind");
-    if (ui::begin_menu("##profile_kind")) {
-        for (int k = 0; k < kProfileKindCount; ++k) {
-            const auto kind = static_cast<ProfileKind>(k);
-            if (ui::menu_item(profile_kind_label(kind), kExtrudeHelp[k], kind == g.tool_profile)) g.tool_profile = kind;
-        }
-        ui::end_menu();
-    }
-    if (ui::tool_icon("##add_revolve", ui::ToolIcon::Revolve, "回転体を追加", true, true) == 1) add_revolve_later();
-    if (ui::tool_icon("##add_sweep", ui::ToolIcon::Sweep, "スイープを追加", true, true) == 1) add_sweep_later();
-    static std::string light_help;
-    static LightType help_light = LightType::Ambient;
-    if (light_help.empty() || help_light != g.tool_light) {
-        help_light = g.tool_light;
-        light_help = std::string(light_type_label(g.tool_light)) + "を追加 (右クリックでライトを選ぶ)";
-    }
-    const int light_click = ui::tool_icon("##add_light", ui::ToolIcon::Light, light_help.c_str(), true, true);
-    if (light_click == 1) add_light_later(g.tool_light);
-    if (light_click == 2) ui::open_menu("##light_kind");
-    if (ui::begin_menu("##light_kind")) {
-        for (int t = 0; t < kLightTypeCount; ++t) {
-            const auto type = static_cast<LightType>(t);
-            if (ui::menu_item(light_type_label(type), kLightHelp[t], type == g.tool_light)) g.tool_light = type;
-        }
-        ui::end_menu();
-    }
-    static std::string volume_help;
-    static VolumePreset help_volume = VolumePreset::Cloud;
-    if (volume_help.empty() || help_volume != g.tool_volume) {
-        help_volume = g.tool_volume;
-        volume_help = std::string(volume_preset_label(g.tool_volume)) + "を追加 (右クリックで煙・雲を選ぶ)";
-    }
-    const int volume_click = ui::tool_icon("##add_volume", ui::ToolIcon::Cloud, volume_help.c_str(), true, true);
-    if (volume_click == 1) add_volume_later(g.tool_volume);
-    if (volume_click == 2) ui::open_menu("##volume_kind");
-    if (ui::begin_menu("##volume_kind")) {
-        for (int k = 0; k < kVolumePresetCount; ++k) {
-            const auto preset = static_cast<VolumePreset>(k);
-            if (ui::menu_item(volume_preset_label(preset), kVolumeHelp[k], preset == g.tool_volume)) g.tool_volume = preset;
-        }
-        ui::end_menu();
-    }
-    static std::string motes_help;
-    static MotesPreset help_motes = MotesPreset::Snow;
-    if (motes_help.empty() || help_motes != g.tool_motes) {
-        help_motes = g.tool_motes;
-        motes_help = std::string(motes_preset_label(g.tool_motes)) + "を追加 (右クリックで浮遊物を選ぶ)";
-    }
-    const int motes_click = ui::tool_icon("##add_motes", ui::ToolIcon::Motes, motes_help.c_str(), true, true);
-    if (motes_click == 1) add_motes_later(g.tool_motes);
-    if (motes_click == 2) ui::open_menu("##motes_kind");
-    if (ui::begin_menu("##motes_kind")) {
-        for (int k = 0; k < kMotesPresetCount; ++k) {
-            const auto preset = static_cast<MotesPreset>(k);
-            if (ui::menu_item(motes_preset_label(preset), kMotesHelp[k], preset == g.tool_motes)) g.tool_motes = preset;
-        }
-        ui::end_menu();
-    }
-    if (ui::tool_icon("##add_camera", ui::ToolIcon::Camera, "カメラを追加 (今の視点から。描画カメラになります)", true, true) == 1) {
-        add_camera_later();
-    }
-    const bool has_text = find_object(g.scene, kTextObjectId) != nullptr;
-    if (ui::tool_icon("##add_text", ui::ToolIcon::Text, has_text ? kTextAddedHelp : "3Dテキストを追加", !has_text, true) == 1) {
-        add_text_later();
-    }
-    if (ui::tool_icon("##add_model", ui::ToolIcon::Model, "モデルを追加 (glTF・OBJ・SVG)", true, true) == 1) add_model_later();
+    ImGui::PopID();
 }
 
 // 一覧のオブジェクトの行。グループ・くり抜き・合体のまとまりは、タイムラインと同じ帯と線で見せる (12/23 ゆむさん)
-void draw_object_rows(float right) {
-    const std::vector<TreeRow> list = outliner_rows();
+void draw_object_rows(const std::vector<TreeRow>& list) {
     const std::unordered_map<std::string_view, const char*> badges = boolean_badges(g.eval);
     std::vector<TreeLook::Row> looks;
-    for (const TreeRow& row : list) {
-        const Object& o = g.eval.objects[row.index];
-        looks.push_back({row.depth, &kind_style(object_kind(o))});
-        if (o.id == kTextObjectId) looks.push_back({row.depth + 1, nullptr});  // 文字アニメの行
-    }
+    for (const TreeRow& row : list) looks.push_back({row.depth, &kind_style(object_kind(g.eval.objects[row.index]))});
     const TreeLook look(std::move(looks));
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float x0 = ImGui::GetCursorScreenPos().x, x1 = x0 + ImGui::GetContentRegionAvail().x;
     const float step = ImGui::GetStyle().IndentSpacing, gap = ImGui::GetStyle().ItemSpacing.y;
-    std::size_t at = 0;
-    // 次の行の帯と線を描く (行の上下のすき間の半分ずつも塗って、つながって見せる)。toggle: 三角のある行
-    const auto back = [&](bool toggle) {
+    int hidden_depth = std::numeric_limits<int>::max();  // 隠している物の段。これより深い行も隠れている
+    for (std::size_t at = 0; at < list.size(); ++at) {
+        const TreeRow& row = list[at];
+        Object& o = g.eval.objects[row.index];
+        if (row.depth <= hidden_depth) hidden_depth = o.visible ? std::numeric_limits<int>::max() : row.depth;
+        const bool hidden = hidden_depth != std::numeric_limits<int>::max();
+        for (int i = 0; i < row.depth; ++i) ui::begin_indent();
+        // 行の帯と線 (行の上下のすき間の半分ずつも塗って、つながって見せる)
         const float y = ImGui::GetCursorScreenPos().y, h = ui::row_height();
         const float top = std::floor(y - gap * 0.5f), bottom = std::floor(y + h + gap * 0.5f);
         for (const TreeLook::Band& b : look.bands[at]) dl->AddRectFilled(ImVec2(x0, top), ImVec2(x1, bottom), b.color);
-        const float left = x0 + step * static_cast<float>(look.rows[at].depth);
-        look.draw_guides(dl, at, x0, step, top, std::floor(y + h * 0.5f), bottom, left + (toggle ? 0.0f : ui::icon_width() * 0.6f));
-        ++at;
-    };
-    for (const TreeRow& row : list) {
-        Object& o = g.eval.objects[row.index];
-        for (int i = 0; i < row.depth; ++i) ui::begin_indent();
-        back(row.has_children);
+        const bool toggle = row.has_children && g.outliner_query.empty();
+        look.draw_guides(dl, at, x0, step, top, std::floor(y + h * 0.5f), bottom,
+                         x0 + step * static_cast<float>(row.depth) + (toggle ? 0.0f : ui::icon_width() * 0.6f));
         const auto badge = badges.find(o.id);
-        object_row(o, right, row, badge != badges.end() ? badge->second : nullptr);
-        if (o.id == kTextObjectId) {
-            ui::begin_indent();
-            back(true);  // 三角の場所が無いので、線は名前の手前まで
-            scene_row("文字アニメ", Selection::TextAnim);
-            ui::end_indent();
-        }
+        object_row(o, row, badge != badges.end() ? badge->second : nullptr, hidden || row.context);
         for (int i = 0; i < row.depth; ++i) ui::end_indent();
     }
+}
+
+// 何も無い所の右クリック
+void area_menu() {
+    if (!ui::begin_area_menu("##outliner_menu")) return;
+    if (menu_command(Command::Add, kAddMenuHelp, true, "オブジェクトを追加")) open_add_menu();
+    if (menu_command(Command::Paste, "コピーしたオブジェクトを追加します (別の 3Dシーンからも貼れます)")) paste_later();
+    ui::end_menu();
+}
+
+// 検索中: 見出しは出さず、合った行だけ
+void draw_found_rows(const SearchQuery& query) {
+    const std::vector<TreeRow> list = outliner_rows();
+    draw_object_rows(list);
+    bool any = !list.empty();
+    for (const SceneRow& row : kSceneRows) {
+        const SearchText text(row.label, row.words);
+        if (!query.match({&text})) continue;
+        scene_row(row);
+        any = true;
+    }
+    if (!any) ui::note("見つかりません");
 }
 
 }  // namespace
 
 void draw_outliner() {
-    draw_add_tools();
-    if (ui::section("オブジェクト")) {
-        const float right = (ui::icon_width() + ui::px(ui::space::xs)) * 2.0f;
-        if (g.eval.objects.empty()) ui::note("右クリック → オブジェクトを追加、または上のアイコンで追加");
-        draw_object_rows(right);
-        std::string dropped;
-        if (ui::drop_space("##drop_top", kDragObjects, "ここに置くと一番上へ", &dropped)) set_parent_later(split_ids(dropped), "");
+    // 上の 1 行は動かさない: 追加と検索
+    if (ui::primary_button("##add", ui::Icon::Plus, "追加", kAddMenuHelp, key_text(Command::Add))) {
+        const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+        open_add_menu(ImVec2(mn.x, mx.y + ui::px(ui::space::xs)));
     }
-    if (ui::section("シーン")) {
-        scene_row("視点", Selection::Camera);
-        scene_row("ライティング", Selection::Lighting);
-        scene_row("環境", Selection::Environment);
-        scene_row("霧", Selection::Fog);
-        scene_row("効果", Selection::Effects);
-        scene_row("コントロール", Selection::Controls);
-        scene_row("設定", Selection::Settings);
+    ImGui::SameLine(0.0f, ui::px(ui::space::s));
+    ui::search_input("##find", &g.outliner_query, "検索", ImGui::GetContentRegionAvail().x);
+    // 欄の外 (行を選んだ後など) でも、Esc で消す
+    if (!g.outliner_query.empty() && g.place == place::kObjects && !g.popup_open && !g.typing && !g.dragging &&
+        ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        g.outliner_query.clear();
     }
-    // 何も無い所の右クリック
-    if (ui::begin_area_menu("##outliner_menu")) {
-        add_object_menu();
-        if (menu_command(Command::Paste, "コピーしたオブジェクトを追加します (別の 3Dシーンからも貼れます)")) paste_later();
-        ui::end_menu();
+    ImGui::Dummy(ImVec2(0.0f, 0.0f));
+    ImGui::BeginChild("##rows");
+    if (const SearchQuery query(g.outliner_query); !query.empty()) {
+        draw_found_rows(query);
+    } else {
+        if (ui::section("オブジェクト")) {
+            if (g.eval.objects.empty()) ui::note("上の「追加」で、図形・ライト・カメラなどを足します");
+            draw_object_rows(outliner_rows());
+            std::string dropped;
+            if (ui::drop_space("##drop_top", kDragObjects, "ここに置くと一番上へ", &dropped)) set_parent_later(split_ids(dropped), "");
+        }
+        if (ui::section("シーン")) {
+            for (const SceneRow& row : kSceneRows) scene_row(row);
+        }
     }
+    area_menu();
+    ImGui::EndChild();
 }
 
 }  // namespace scene3d::plugin::editor

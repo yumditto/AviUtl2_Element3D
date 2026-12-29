@@ -33,6 +33,7 @@
 #include "model_thumbs.hpp"
 #include "imgui.h"
 #include "plugin_state.hpp"
+#include "scene3d/add_catalog.hpp"
 #include "scene3d/arrange.hpp"
 #include "scene3d/editor_layout.hpp"
 #include "scene3d/editor_settings.hpp"
@@ -66,7 +67,7 @@ static_assert(std::size(kEnvNames) == text3d::kEnvPresetCount, "EnvPreset と合
 // エディタはシーン全体 (カメラ・ライティング・環境・効果・設定) を受け持つ
 // Object = 一覧のオブジェクト (sel_id)。ダイアログの文字 (_text) は Text
 // Material = 質感の一覧で選んだシーンの質感、Preset = 質感の一覧で選んだプリセット (M1-3)
-enum class Selection { None, Text, TextAnim, Object, Camera, Lighting, Environment, Fog, Effects, Controls, Settings, Material, Preset };
+enum class Selection { None, Text, Object, Camera, Lighting, Environment, Fog, Effects, Controls, Settings, Material, Preset };
 // 質感の一覧の左の列 (M1-3)
 enum class MaterialList { Scene, Presets, Unused };
 // 質感を運ぶドラッグ＆ドロップの種類。中身は「m:<質感の id>」か「p:<プリセットの番号>」
@@ -245,6 +246,10 @@ struct Editor {
     std::string sel_id;  // sel == Object のときのオブジェクトの id
     // 選んでいるオブジェクト (Ctrl / Shift + クリックで複数。ダイアログの文字は _text)。最後に選んだもの = sel
     std::vector<std::string> picked;
+    // 文字アニメ (_text の設定の中の見出し): タイムラインの行で選んだものの id。anim_reveal: 設定をその見出しまで流す (1 回だけ)
+    std::string picked_anim;
+    bool anim_reveal = false;
+    std::string outliner_query;  // 一覧の「検索」の文字
     std::unordered_set<std::string> collapsed;  // 一覧で閉じている親 (このセッションの間だけ覚える)
     std::unordered_set<std::string> timeline_closed;  // タイムラインで閉じている持ち主の行 (M2-4。このセッションの間だけ)
     // キーボードが向いている区画 (place::)。上の帯・左の道具・境目を押しても、前の区画のまま
@@ -253,11 +258,6 @@ struct Editor {
     bool popup_open = false;    // このフレームの始めに、メニュー・選ぶ一覧が開いていた
     bool typing = false;        // 同じく、文字を打っていた
     bool dragging = false;      // 同じく、何かをドラッグしていた
-    BasicShapeKind tool_shape = BasicShapeKind::Box;  // 一覧の上の図形のアイコンで追加する図形 (右クリックで選ぶ)
-    LightType tool_light = LightType::Point;          // 一覧の上のライトのアイコンで追加するライト (右クリックで選ぶ)
-    VolumePreset tool_volume = VolumePreset::Smoke;   // 一覧の上の煙・雲のアイコンで追加するもの (右クリックで選ぶ。M2-55)
-    MotesPreset tool_motes = MotesPreset::Dust;       // 浮遊物のアイコンも (M2-56)
-    ProfileKind tool_profile = ProfileKind::Star;     // 一覧の上の押し出しのアイコンで追加する形 (右クリックで選ぶ)
     // 視点のギズモ (S4-3)
     GizmoMode gizmo_mode = GizmoMode::Move;
     bool select_only = false;  // 道具が「選択」: ギズモを出さず、クリックで選ぶだけ (M2-64)
@@ -301,7 +301,6 @@ struct Editor {
     // 画面の枠 (M2-64)。区画の大きさ・作業・下のタブ・視点を広げているか・見出しの開閉。ファイルに残す (editor_preferences.cpp)
     EditorArrangement arrange;
     bool outliner_open = false;  // 狭い窓で隠した一覧を、視点の上に重ねて出している
-    bool add_menu = false;       // 「オブジェクトを追加」のメニューをマウスの所に開く (Shift+A)
     // エディタの設定 (M2-64)。使う人ごとの値で、シーンには入れない。ファイルに残す (editor_preferences.cpp)
     EditorSettings settings;
     bool settings_open = false;  // 「エディタの設定」の窓
@@ -584,11 +583,12 @@ void draw_gizmo_amount(ImDrawList* dl, ImVec2 pos, ImVec2 size);
 void draw_snap_mark(ImDrawList* dl, ImVec2 pos, ImVec2 size);
 
 //---------------------------------------------------------------------
-//	editor_outliner.cpp: 左の一覧: 行・右クリックのメニュー・追加の道具
+//	editor_outliner.cpp: 左の一覧: 検索・行・右クリックのメニュー
 //---------------------------------------------------------------------
-// 種類ごとの色 (バー・選んだときのバー・まとまりの帯) と名前 (M2-14)
+// 種類ごとの色 (バー・選んだときのバー・まとまりの帯・アイコン) と名前 (M2-14)
 struct KindStyle {
     ImU32 bar, picked, band;  // band: 0 ならまとまりにしない
+    ImU32 icon;
     const char* label;
 };
 
@@ -636,15 +636,6 @@ struct TreeLook {
 // 一覧のドラッグで運ぶもの (id を改行でつなぐ)
 constexpr char kDragObjects[] = "scene3d_objects";
 
-const char* const kLightHelp[kLightTypeCount] = {
-    "太陽のように、シーン全体を同じ向きの平行な光で照らします (位置は関係なく、向きだけ)",
-    "電球のように、1 点から全方向へ照らします。離れるほど暗くなります",
-    "懐中電灯や舞台照明のように、円錐の形に照らします",
-    "窓やソフトボックスのように、長方形か円の面から前へ柔らかく照らします",
-    "場所・向きに関係なく、影の部分も同じだけ明るくします (周りの景色の映り込みは「環境」)"};
-
-const char* const kCameraAddHelp = "今の視点の場所・向き・画角でカメラを置き、本体に出すカメラ (描画カメラ) にします";
-
 void object_menu();
 void timeline_object_menu(const Object& o);
 const char* object_label(const Object& o);
@@ -652,9 +643,17 @@ const KindStyle& kind_style(ObjectKind kind);
 std::unordered_map<std::string_view, const char*> boolean_badges(const Scene& scene);
 std::string badge_help(const char* badge);
 std::vector<std::string> split_ids(const std::string& s);
-void add_object_items();  // 追加するものの並び (Shift+A のメニューの中身)
-void add_object_menu();   // 「オブジェクトを追加」の入れ子のメニュー
 void draw_outliner();
+
+//---------------------------------------------------------------------
+//	editor_add_menu.cpp: 追加メニューと、種類ごとの絵
+//---------------------------------------------------------------------
+// kind: type の中の種類 (AddItem::kind と同じ)
+ui::Icon kind_icon(ObjectType type, int kind = 0);
+ui::Icon object_icon(const Object& o);
+void open_add_menu(std::optional<ImVec2> at = std::nullopt);  // at: 左上の場所。無ければマウスの所
+void draw_add_menu();
+const char* const kAddMenuHelp = "図形・ライト・カメラなどを選んで足すメニューを開きます";
 
 //---------------------------------------------------------------------
 //	editor_inspector.cpp: 右の設定の入口と、オブジェクトに共通の設定 (ピボット・親・出す範囲・整列)
@@ -669,7 +668,6 @@ void draw_inspector();
 void apply_items_local();
 void draw_text_inspector();
 const char* text_anim_kind_label(TextAnimKind kind);
-void draw_text_anim_inspector();
 
 //---------------------------------------------------------------------
 //	editor_inspector_camera.cpp: 右の設定: 視点とカメラ (場所・レンズ・ピント・ぼけ)、本体のカメラ制御
@@ -810,6 +808,9 @@ const char* const kSaveModelHelp =
 
 void save_model_preset_later(const std::string& id);
 void add_model_item_later(const std::string& key, Vec3 at = {});
+// モデルの一覧の 1 つの小さな絵 (key: preset.json かファイルの絶対パス。preset: プリセットなら、その中身)。大きさは一覧のマスに合わせる
+ModelThumbnails::Thumb model_thumb(const std::string& key, const StoredPreset* preset);
+void reload_models_later();  // モデルのフォルダを読み直す
 void draw_material_panel();
 void draw_model_panel();
 // 質感・モデルの一覧で選んでいるものへの操作 (命令の表から)

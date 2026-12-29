@@ -404,6 +404,7 @@ void save_model_preset_later(const std::string& id) {
 }
 // 一覧のマス (key: preset.json かモデルのファイルの絶対パス) をシーンの at に足して選ぶ
 void add_model_item_later(const std::string& key, Vec3 at) {
+    g.outliner_query.clear();  // 足した物が、一覧の絞り込みで隠れないように
     later([key, at] {
         if (const StoredPreset* p = g.model_presets.find(key)) {
             const std::vector<std::string> added = add_preset_objects(g.scene, *p, project_file(), at);
@@ -450,6 +451,26 @@ void delete_model_preset_later(const std::string& path) {
     });
 }
 
+// マスの 1 辺 (今の画面の px)
+float model_cell_size() { return std::floor(ui::px(std::clamp(g.thumb_size > 0.0f ? g.thumb_size : ui::kThumbSize, ui::kThumbMin, ui::kThumbMax))); }
+
+}  // namespace
+
+// 追加メニューの小さな絵も、一覧と同じ大きさで頼む (大きさを変えると描き直しになる)
+ModelThumbnails::Thumb model_thumb(const std::string& key, const StoredPreset* preset) {
+    const int px = static_cast<int>(model_cell_size() - ui::px(ui::space::xs) * 2.0f);
+    return preset ? g.model_thumbs.get(*preset, px) : g.model_thumbs.get(key, px);
+}
+
+void reload_models_later() {
+    later([] {  // フォルダに足したファイルも出す
+        g.model_presets.reload();
+        g.model_thumbs.refresh();
+    });
+}
+
+namespace {
+
 // 一覧の 1 マス。preset: 自作のプリセット (フォルダに置いたファイルなら null)
 void model_cell(const std::string& key, const std::string& name, float size, const StoredPreset* preset) {
     ImGui::PushID(key.c_str());
@@ -458,10 +479,7 @@ void model_cell(const std::string& key, const std::string& name, float size, con
     const ImVec2 at = ImGui::GetCursorScreenPos();
     // 見えているマスだけ読む (大きなモデルもあるため)
     ModelThumbnails::Thumb thumb;
-    if (ImGui::IsRectVisible(ui::thumbnail_cell_size(size))) {
-        const int px = static_cast<int>(size - ui::px(ui::space::xs) * 2.0f);
-        thumb = preset ? g.model_thumbs.get(*preset, px) : g.model_thumbs.get(key, px);
-    }
+    if (ImGui::IsRectVisible(ui::thumbnail_cell_size(size))) thumb = model_thumb(key, preset);
     const char* mark = renaming ? nullptr : !thumb.error.empty() ? "(読めません)" : preset ? kUserPresetMark : nullptr;
     const std::string help = thumb.error.empty() ? name : name + "\n" + thumb.error;
     if (ui::thumbnail_cell("##cell", thumb.tex, image, renaming ? "" : name.c_str(), mark, g.sel_model == key, help.c_str())) g.sel_model = key;
@@ -507,7 +525,7 @@ void draw_model_panel() {
     thumb_size_field();
     ui::help_mark(with_keys(kModelPanelHelp));
 
-    const float size = std::floor(ui::px(std::clamp(g.thumb_size, ui::kThumbMin, ui::kThumbMax)));
+    const float size = model_cell_size();
     ThumbnailGrid grid("##model_grid", size);
     claim_library_keys();
     for (const StoredPreset& p : presets) {

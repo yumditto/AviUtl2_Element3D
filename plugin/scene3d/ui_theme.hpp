@@ -46,6 +46,9 @@ constexpr ImU32 frame_hover = hex(0x1A1C20);  // 入力欄 (panel より暗い�
 constexpr ImU32 frame_active = hex(0x1D2024);
 constexpr ImU32 accent_bg_hover = hex(0x344A67);  // 選んだ行
 constexpr ImU32 accent_bg_active = hex(0x3D5778);
+constexpr ImU32 accent_hover = hex(0x6BACFF);  // 押してほしいボタン (accent で塗ったもの)
+constexpr ImU32 accent_active = hex(0x3D86E8);
+constexpr std::uint32_t weak_icon_alpha = 120;  // 薄くした行 (隠している物など) の、種類のアイコンの濃さ
 
 // 中身の上に重ねる半透明の色 (accent_bg は塗りつぶしなので、上に重ねると中身が読めなくなる)
 constexpr ImU32 accent_veil = hex(0x4C9AFF, 80);         // 落とす先の印・視点の選んだカメラの枠の面
@@ -141,6 +144,14 @@ constexpr float kChevronSize = 14.0f;       // 見出し・選ぶ一覧の右の
 constexpr float kTopBarHeight = 44.0f;     // 上の帯 (変えない)
 constexpr float kToolsWidth = 48.0f;       // 左の道具の列 (変えない)
 constexpr float kToolButtonMin = 24.0f;    // 道具のボタンの一番小さい大きさ (窓が低いとき。初めは kIconButton)
+// 追加メニュー (窓が小さければ、入る大きさまで縮める。格子は中で流れる)
+constexpr float kAddMenuWidth = 640.0f;
+constexpr float kAddMenuHeight = 548.0f;   // 「図形」が流れずに全部入る高さ
+constexpr float kAddMenuList = 112.0f;     // 左の、分類の列
+constexpr int kAddMenuColumns = 4;
+constexpr float kMenuCellHeight = 68.0f;   // 1 マス (絵の下に名前)
+constexpr float kMenuCellIcon = 26.0f;     // その絵の大きさ
+constexpr float kMenuCellImage = 40.0f;    // 絵の代わりの小さな画像 (モデルのプリセット)
 // 初めの大きさと、境目のドラッグで変えられる範囲
 constexpr float kOutlinerWidth = 248.0f;  // 左: 一覧
 constexpr float kOutlinerMin = 180.0f;
@@ -175,7 +186,6 @@ constexpr float kHelpMarkEm = 36.0f;        // 説明がこの幅 (文字の高�
 constexpr float kTimelineLabelWidth = 180.0f;  // タイムラインの左の名前の列
 constexpr float kTimelineTickGap = 60.0f;      // タイムラインの目盛りの数字の最小の間隔
 constexpr float kIconSize = 16.0f;            // 一覧の行の小さな印 (表示・ロック) の大きさ
-constexpr float kToolIconSize = 28.0f;        // 一覧の上の追加のアイコンのボタン
 constexpr float kGizmoLength = 80.0f;         // ギズモの軸の長さ・リングの半径
 constexpr float kGizmoHit = 7.0f;             // ギズモの持ち手をつかめる距離
 constexpr float kGizmoCenter = 6.0f;          // ギズモの真ん中の四角の半分

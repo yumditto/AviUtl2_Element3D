@@ -329,9 +329,6 @@ void draw_inspector() {
         case Selection::Text:
             draw_text_inspector();
             return;
-        case Selection::TextAnim:
-            draw_text_anim_inspector();
-            return;
         case Selection::Object:
             draw_object_inspector();
             return;

@@ -50,7 +50,7 @@ constexpr CommandRow kCommands[] = {
     {Command::Magnet, "magnet", "吸着", place::kAnywhere, {}, [] { g.snap_objects = !g.snap_objects; }},
     {Command::Grid, "grid", "グリッド", place::kAnywhere, {}, [] { g.show_grid = !g.show_grid; }, true},
     // オブジェクト
-    {Command::Add, "add", "追加", place::kObjects, {kShift | ImGuiKey_A}, [] { g.add_menu = true; }},
+    {Command::Add, "add", "追加", place::kObjects, {kShift | ImGuiKey_A}, [] { open_add_menu(); }},
     {Command::Duplicate, "duplicate", "複製", place::kObjects, {kCtrl | ImGuiKey_D}, duplicate_later},
     {Command::Split, "split", "分割", place::kObjects, {kCtrl | kShift | ImGuiKey_D}, split_later},
     {Command::Copy, "copy", "コピー", place::kObjects, {kCtrl | ImGuiKey_C}, copy_selection},

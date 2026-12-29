@@ -53,7 +53,7 @@ void draw_lighting_inspector() {
     if (ui::begin_menu("##add_light_menu")) {
         for (int t = 0; t < kLightTypeCount; ++t) {
             const auto type = static_cast<LightType>(t);
-            if (ui::menu_item(light_type_label(type), kLightHelp[t], false)) add_light_later(type);
+            if (ui::menu_item(light_type_label(type), add_item(ObjectType::Light, t).help, false)) add_light_later(type);
         }
         ui::end_menu();
     }

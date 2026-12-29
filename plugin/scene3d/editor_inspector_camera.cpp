@@ -121,7 +121,7 @@ void draw_camera_inspector() {
         }
         if (ui::button("描画カメラに合わせる", "エディットカメラを描画カメラと同じ場所・向き・画角にします")) reset_edit_camera();
         ui::end_disabled();
-        if (ui::button("カメラを追加", kCameraAddHelp)) add_camera_later();
+        if (ui::button("カメラを追加", add_item(ObjectType::Camera).help)) add_camera_later();
     }
     if (ui::section("描画カメラ")) {
         // 一覧のカメラから選ぶ (本体に出すカメラ)
@@ -131,7 +131,7 @@ void draw_camera_inspector() {
         }
         if (cams.empty()) {
             ui::note("カメラがありません (本体には正面の既定のカメラで出ます)");
-            if (ui::button("カメラを追加##render", kCameraAddHelp)) add_camera_later();
+            if (ui::button("カメラを追加##render", add_item(ObjectType::Camera).help)) add_camera_later();
         } else {
             const Object* active = active_camera_object(g.eval);
             std::vector<const char*> names;

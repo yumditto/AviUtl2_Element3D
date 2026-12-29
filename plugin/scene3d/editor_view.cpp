@@ -553,7 +553,7 @@ void view_camera_items() {
     if (ui::command_check("描画カメラ", viewing_render_camera() && !host,
                           host       ? kHost
                           : has_cam ? "本体に出すカメラで見ます (マウスで動かすと描画カメラが動きます)"
-                                    : "カメラがありません (オブジェクトを追加 → カメラ)",
+                                    : "カメラがありません (追加 → カメラ)",
                           !host && has_cam)) {
         g.view_render = true;
         g.view_dirty = true;
@@ -575,7 +575,7 @@ void view_menu() {
         object_menu();
         return;
     }
-    add_object_menu();
+    if (menu_command(Command::Add, kAddMenuHelp, true, "オブジェクトを追加")) open_add_menu();
     if (menu_command(Command::Paste, "コピーしたオブジェクトを追加します (別の 3Dシーンからも貼れます)")) paste_later();
 }
 

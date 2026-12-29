@@ -133,9 +133,25 @@ void note_inline(const char* fmt, ...) IM_FMTARGS(1);
 //---------------------------------------------------------------------
 // 一覧の行の高さ (kRowHeight から行の間を引いたもの。行の左右に並べる部品もこの高さにする)
 float row_height();
-// 一覧の 1 行。right_space: 行の右に残す幅 (後に icon_toggle を並べる分)。押されたら true
-// badge: 行の右の端に出す短い印 (名前が長ければ、その手前で切る)
-bool list_item(const char* label, bool selected, float right_space = 0.0f, const char* badge = nullptr, ImU32 badge_color = 0);
+// 一覧の 1 行 (文字だけ)。押されたら true
+bool list_item(const char* label, bool selected);
+// 種類のアイコンの付いた一覧の 1 行 (幅いっぱい)。押されたら true。直後に drag_source・drop_target・begin_item_menu を置ける
+struct IconRow {
+    Icon icon;
+    ImU32 icon_color;
+    bool selected = false;
+    bool weak = false;            // 行を薄く (隠している物・検索に合わない親)
+    const char* badge = nullptr;  // 名前の右の短い印 (名前が長ければ、その手前で切る)
+    ImU32 badge_color = 0;
+    const Icon* mark = nullptr;   // その右の小さな絵 (文字アニメがある、など)。マウスを乗せると mark_help
+    const char* mark_help = nullptr;
+    int buttons = 0;              // 右端に空ける row_button の数
+};
+bool icon_row(const char* label, const IconRow& row);
+// 直前の icon_row の上 (右端の印も) にマウスがあるか、その行のボタン button を押している間。乗せたときだけ出すボタンに使う
+bool row_hovered(const char* button);
+// 直前の icon_row の右端から place 番目 (0 = 右端) の印のボタン。押されたら true
+bool row_button(const char* id, int place, Icon icon, const char* help = nullptr);
 // 一覧の 1 行で、右端に sub を薄く出すもの (メッシュの一覧の、割り当てた質感など)。長い名前は切って吹き出しに出す
 bool list_item_sub(const char* label, const char* sub, bool selected);
 // 行の多い一覧の枠: max_rows 行までの高さで、それより多ければ中で流れる。見えている行だけ row(番号) を呼ぶ
@@ -162,22 +178,13 @@ void drop_frame(ImVec2 mn, ImVec2 mx);
 void drag_scroll(const char* type);
 // type の物をドラッグしている間だけ出る、何も無い所へ落とすための行 (hint を薄く出す)。落とされたら true
 bool drop_space(const char* id, const char* type, const char* hint, std::string* payload);
-// 一覧の行の右に並べる小さな印のボタン。icon: Visible (目) か Lock (錠)。on: 目が開いている・錠が閉じている。押されたら true
-bool icon_toggle(const char* id, Icon icon, bool on, const char* help = nullptr);
-// 印 1 つ分の幅 (right_space を決めるため)
+// 行の三角・印 1 つ分の幅
 float icon_width();
-// 一覧の上に並べる追加のアイコン
-// Extrude* = 押し出しの 2D の形 (S6-1。scene3d::ProfileKind と同じ並び)、Revolve = 回転体 (S6-3)、Sweep = スイープ (S6-4)
-enum class ToolIcon { Box, Sphere, Cylinder, Cone, Plane, Torus, Text, Light, Model,
-                      ExtrudeRectangle, ExtrudeEllipse, ExtrudePolygon, ExtrudeStar, ExtrudeHeart, ExtrudePath, Revolve, Sweep,
-                      Camera, Gem, Quartz, Cloud, Motes };
-// ライトの印 (太陽の形: 丸と光の線)。一覧の上のアイコンと視点のライトの印で共通。r: 半径 (px)
+// 視点のライトの印 (太陽の形: 丸と光の線)。r: 半径 (px)
 void light_glyph(ImDrawList* dl, ImVec2 center, float r, ImU32 col, float line, bool filled);
-// カメラの印 (箱と右のレンズ)。一覧の上のアイコンと視点のカメラの印で共通 (M2-1)。r: 半分の幅 (px)。
+// 視点のカメラの印 (箱と右のレンズ。M2-1)。r: 半分の幅 (px)。
 // filled: 描画カメラ (塗る)
 void camera_glyph(ImDrawList* dl, ImVec2 center, float r, ImU32 col, float line, bool filled);
-// アイコンのボタン (前のボタンと同じ行に並べるときは same_line。幅が足りなければ次の行へ折り返す)。押したボタン: 0 なし・1 左・2 右
-int tool_icon(const char* id, ToolIcon icon, const char* help = nullptr, bool enabled = true, bool same_line = false);
 // 窓の何も無い所の右クリックのメニュー (begin_area_menu が true なら command・begin_submenu を並べて end_menu)
 bool begin_area_menu(const char* id);
 // メニューの中の入れ子のメニュー (true なら中に command を並べて end_submenu)
@@ -191,6 +198,45 @@ bool command(const char* label, const char* shortcut = nullptr, const char* help
 bool command_check(const char* label, bool checked, const char* help = nullptr, bool enabled = true);
 // メニューの中の区切り線
 void menu_separator();
+
+//---------------------------------------------------------------------
+//	探す欄と、絵の並ぶメニュー (M2-65。ui_list.cpp)
+//---------------------------------------------------------------------
+// 探す欄 (左に虫めがね)。打ってあれば右端に ×。Esc でも消す。幅 width (今の画面の px)。文字が変わったら true。
+// keep: 開いている間、いつでも打てるようにしておく (メニューの中の欄)
+bool search_input(const char* id, std::string* text, const char* hint, float width, bool keep = false);
+// 押してほしいボタン (アクセント色で塗る。1 つの区画に 1 つだけ)。マウスを乗せると説明とショートカットキー
+bool primary_button(const char* id, Icon icon, const char* label, const char* help = nullptr, const char* shortcut = nullptr);
+float primary_button_width(const char* label);
+
+// 場所と大きさ (今の画面の px) を決めて開くメニュー。画面からはみ出さないように寄せる・縮める。
+// 中の部品への矢印での移動は切ってある (take_menu_keys で、自分で動かす)
+bool begin_sized_menu(const char* id, ImVec2 pos, ImVec2 size);
+// メニューの間、矢印・Tab・Enter・Esc を探す欄に渡さず、ここで受け取る。探す欄より前に呼ぶ
+struct MenuKeys {
+    int dx = 0, dy = 0;  // 矢印
+    int tab = 0;         // Tab = 1、Shift+Tab = -1
+    bool enter = false, escape = false;
+};
+MenuKeys take_menu_keys();
+void close_menu();
+// メニューの 1 マス (絵の下に名前) と、横に並べる 1 つ (絵の右に名前)
+struct MenuCell {
+    Icon icon;
+    ImU32 icon_color;
+    const char* name;  // 改行を入れると 2 行 (マスだけ)
+    const char* help = nullptr;
+    bool selected = false;
+    bool enabled = true;
+    ImTextureID image{};  // 絵の代わりの小さな画像 (マスだけ)
+};
+bool menu_cell(const char* id, const MenuCell& cell, ImVec2 size);
+bool menu_chip(const char* id, const MenuCell& cell, float width);
+float menu_chip_width(const char* name);
+// 直前の部品の上でマウスを動かした (キーボードで選んでいる所を、マウスに合わせる)
+bool item_pointed();
+// 直前の部品が見えるように、窓を流す
+void keep_item_visible();
 
 //---------------------------------------------------------------------
 //	質感の窓 (M1-3): 区画のタブ・サムネイルの格子・画像
@@ -239,6 +285,9 @@ bool section(const char* title, bool default_open = true, const std::string& sum
 // ここから置く見出しの開閉を memory に覚える (鍵は「place/見出し」。初めの状態と同じなら入れない)。memory が null なら覚えない。
 // 物ごとに変わる見出し (番号や名前の付くもの。PushID の中か、題に ### がある) は入れず、窓が開いている間だけ覚える
 void remember_sections(std::map<std::string, bool>* memory, const char* place = "");
+// 次に置く見出しを開く / 今の場所が窓の上に来るまで流す (ほかの区画から、その中身を見せるとき)
+void open_next_section();
+void scroll_here();
 
 // 形を選ぶ部品: 絵と名前のボタンを、幅いっぱいの格子に columns 列で並べて 1 つ選ぶ。
 // draw: 絵を描く (index = items の番号、c = 絵の真ん中、size = 1 辺、col = 線の色)
@@ -269,8 +318,9 @@ bool segmented(const char* id, int* cur, const SegmentItem* items, int count, fl
 // 押すとメニューを開くボタン (名前の右に ⌄)。幅 width (今の画面の px)。長い名前は切る。押されたら true
 bool menu_button(const char* id, const char* text, float width, const char* name, const char* shortcut = nullptr, const char* help = nullptr);
 float menu_button_width(const char* text);
-// 窓の左に縦に並べる分類の 1 行 (アイコンと名前)。押されたら true
+// 窓の左に縦に並べる分類の 1 行 (アイコンと名前、または名前だけ)。押されたら true
 bool nav_item(Icon icon, const char* label, bool selected);
+bool nav_item(const char* label, bool selected);
 // 縦のタブ (アイコンだけを縦に並べる)。マウスを乗せると名前とショートカットキーを出す。cur (items の番号) が変わったら true
 struct TabItem {
     Icon icon;
