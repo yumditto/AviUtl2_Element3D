@@ -117,6 +117,8 @@ add_executable(scene3d_core_tests
   scene3d/test_shape_worker.cpp
   scene3d/test_text_look.cpp
   scene3d/test_perf_scenes.cpp
+  scene3d/test_editor_layout.cpp
+  scene3d/test_editor_settings.cpp
 )
 target_link_libraries(scene3d_core_tests PRIVATE scene3d::core text3d_doctest)
 scene3d_configure_target(scene3d_core_tests)

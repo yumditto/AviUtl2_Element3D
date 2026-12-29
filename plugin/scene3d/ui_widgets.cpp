@@ -5,6 +5,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 
 #include "imgui_internal.h"
 #include "imgui_stdlib.h"
@@ -15,11 +16,14 @@ namespace scene3d::plugin::ui {
 namespace {
 
 // 直前の部品の結果
+// 数値の欄で打った値を、この部品で確定した。Tab で同じ部品の次の欄を打ち始めていても、ここで確定にする
+bool g_typed = false;
+
 Edit result(bool changed) {
     Edit e;
     e.changed = changed;
     // ドラッグ・入力欄は離したとき、選択・スイッチ・右クリックで戻したときはすぐ
-    e.finished = ImGui::IsItemDeactivatedAfterEdit() || (changed && !ImGui::IsItemActive());
+    e.finished = ImGui::IsItemDeactivatedAfterEdit() || (changed && !ImGui::IsItemActive()) || std::exchange(g_typed, false);
     return e;
 }
 
@@ -195,6 +199,34 @@ struct Typing {
     int frame = 0;         // 最後に入力欄を出したフレーム
 };
 Typing g_typing;
+// Tab で次の欄へ移ったときの、離れた欄。次にその欄を出すときに読む
+Typing g_left;
+
+// 値を打ち始める (文字を全部選んだ入力欄を出す)
+void start_typing(ImGuiID id, float shown, const char* fmt) {
+    if (g_typing.started) g_left = g_typing;
+    g_typing = Typing{};
+    g_typing.id = id;
+    char tmp[64];
+    std::snprintf(tmp, sizeof(tmp), fmt, static_cast<double>(shown));
+    const char* b = tmp;
+    while (*b == ' ') ++b;  // 先頭の空白を除く
+    g_typing.original = b;
+    std::snprintf(g_typing.buf, sizeof(g_typing.buf), "%s", b);
+}
+
+// 打った文字を値にする。変わったら true (Esc なら打ち始めの文字に戻っている)
+bool take_typed(const Typing& t, float* shown, float lo, float hi) {
+    if (t.buf == t.original) return false;
+    const std::optional<double> v = eval_number(t.buf, static_cast<double>(*shown));
+    if (!v) return false;
+    float x = static_cast<float>(*v);
+    if (lo < hi) x = std::clamp(x, lo, hi);
+    if (x == *shown) return false;
+    *shown = x;
+    g_typed = true;
+    return true;
+}
 
 // 欄 1 つの見せ方
 struct FieldLook {
@@ -250,6 +282,13 @@ bool number_field(const char* label, float* shown, const Num& n, FieldLook look)
     const bool clamp = n.lo < n.hi;
     // 打ち始めたのに入力欄を出さなかった (区画を閉じた など): やめる
     if (g_typing.id == id && g_typing.started && ImGui::GetFrameCount() - g_typing.frame > 2) g_typing = Typing{};
+    // ほかの欄から Tab で来た (メニューの中では Enter でも): 打ち始める
+    if (gc.NavActivateId == id && (gc.NavActivateFlags & ImGuiActivateFlags_PreferInput) && g_typing.id != id) start_typing(id, *shown, n.fmt);
+    bool typed = false;
+    if (g_left.id == id) {
+        const Typing left = std::exchange(g_left, Typing{});
+        typed = ImGui::GetFrameCount() - left.frame <= 2 && take_typed(left, shown, n.lo, n.hi);
+    }
     if (g_typing.id == id && (!g_typing.started || ImGui::TempInputIsActive(id))) {
         const ImVec2 pos = window->DC.CursorPos;
         const ImRect bb(pos, ImVec2(pos.x + ImGui::CalcItemWidth(), pos.y + ImGui::GetFrameHeight()));
@@ -263,18 +302,8 @@ bool number_field(const char* label, float* shown, const Num& n, FieldLook look)
         g_typing.started = true;
         g_typing.frame = ImGui::GetFrameCount();
         if (first || ImGui::TempInputIsActive(id)) return false;
-        // 入力欄から出た (Enter・Tab・ほかをクリック)。Esc なら打ち始めの文字に戻っている
-        const std::string text = g_typing.buf;
-        const bool same = text == g_typing.original;
-        g_typing = Typing{};
-        if (same) return false;
-        const std::optional<double> v = eval_number(text, static_cast<double>(*shown));
-        if (!v) return false;
-        float x = static_cast<float>(*v);
-        if (clamp) x = std::clamp(x, n.lo, n.hi);
-        if (x == *shown) return false;
-        *shown = x;
-        return true;
+        // 入力欄から出た (Enter・ほかをクリック・次に打てる欄が無い Tab)
+        return take_typed(std::exchange(g_typing, Typing{}), shown, n.lo, n.hi);
     }
     if (g_typing.id == id) g_typing = Typing{};
     // 動きは DragFloat のまま、見た目だけを自分で描く (DragFloat の下地と文字は透明にする)
@@ -282,23 +311,18 @@ bool number_field(const char* label, float* shown, const Num& n, FieldLook look)
     for (const ImGuiCol c : {ImGuiCol_FrameBg, ImGuiCol_FrameBgHovered, ImGuiCol_FrameBgActive, ImGuiCol_Text}) {
         ImGui::PushStyleColor(c, IM_COL32_BLACK_TRANS);
     }
-    const bool changed = ImGui::DragFloat(label, shown, n.speed, n.lo, n.hi, n.fmt,
+    ImGui::PushItemFlag(ImGuiItemFlags_Inputable, true);  // 打っている欄から Tab で来られるようにする
+    const bool dragged = ImGui::DragFloat(label, shown, n.speed, n.lo, n.hi, n.fmt,
                                           ImGuiSliderFlags_NoInput | (clamp ? ImGuiSliderFlags_AlwaysClamp : 0));
+    ImGui::PopItemFlag();
     ImGui::PopStyleColor(4);
     look.unit = look.unit && unit_fits(n, *shown, width, look.pad);
     draw_number(n, *shown, look);
     if (ImGui::IsItemHovered() &&
         (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) || (ImGui::IsItemActivated() && ImGui::GetIO().KeyCtrl))) {
-        g_typing = Typing{};
-        g_typing.id = id;
-        char tmp[64];
-        std::snprintf(tmp, sizeof(tmp), n.fmt, static_cast<double>(*shown));
-        const char* b = tmp;
-        while (*b == ' ') ++b;  // 先頭の空白を除く
-        g_typing.original = b;
-        std::snprintf(g_typing.buf, sizeof(g_typing.buf), "%s", b);
+        start_typing(id, *shown, n.fmt);
     }
-    return changed;
+    return dragged || typed;
 }
 
 // 数値の欄 1 つ (行の中)
@@ -1449,24 +1473,34 @@ void draw_dashed_hline(ImDrawList* dl, float x0, float x1, float y, float dash, 
     }
 }
 
-float splitter(const char* id, bool vertical, ImVec2 size) {
-    ImGui::InvisibleButton(id, ImVec2(std::max(size.x, 1.0f), std::max(size.y, 1.0f)));
-    const bool hovered = ImGui::IsItemHovered(), active = ImGui::IsItemActive();
-    if (!hovered && !active) return 0.0f;
-    // 左の一覧の幅のつまみ (ImGui の ResizeX) と同じ見た目
-    ImGui::SetMouseCursor(vertical ? ImGuiMouseCursor_ResizeEW : ImGuiMouseCursor_ResizeNS);
-    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-    const ImU32 col = ImGui::GetColorU32(active ? ImGuiCol_SeparatorActive : ImGuiCol_SeparatorHovered);
-    if (vertical) {
-        const float x = std::floor((a.x + b.x) * 0.5f);
-        ImGui::GetWindowDrawList()->AddLine(ImVec2(x, a.y), ImVec2(x, b.y), col, px(kLineBold));
-    } else {
-        const float y = std::floor((a.y + b.y) * 0.5f);
-        ImGui::GetWindowDrawList()->AddLine(ImVec2(a.x, y), ImVec2(b.x, y), col, px(kLineBold));
+bool splitter(const char* id, bool vertical, ImVec2 pos, ImVec2 size, float* edge) {
+    // 重ねた区画より上でマウスを受けるように、つかめる帯だけの子の窓にする
+    ImGui::SetCursorScreenPos(pos);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    const bool open = ImGui::BeginChild(id, size, ImGuiChildFlags_None,
+                                        ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleVar();
+    bool dragging = false;
+    if (open && size.x >= 1.0f && size.y >= 1.0f) {
+        ImGui::InvisibleButton("##grab", size);
+        const float mouse = vertical ? ImGui::GetIO().MousePos.x : ImGui::GetIO().MousePos.y;
+        static float grab = 0.0f;  // つかんだ所と境目のずれ
+        if (ImGui::IsItemActivated()) grab = mouse - *edge;
+        const bool active = ImGui::IsItemActive();
+        if (active || ImGui::IsItemHovered()) {
+            ImGui::SetMouseCursor(vertical ? ImGuiMouseCursor_ResizeEW : ImGuiMouseCursor_ResizeNS);
+            const ImU32 col = ImGui::GetColorU32(active ? ImGuiCol_SeparatorActive : ImGuiCol_SeparatorHovered);
+            const ImVec2 a(vertical ? std::floor(*edge) : pos.x, vertical ? pos.y : std::floor(*edge));
+            const ImVec2 b(vertical ? a.x : pos.x + size.x, vertical ? pos.y + size.y : a.y);
+            ImGui::GetWindowDrawList()->AddLine(a, b, col, px(kLineBold));
+        }
+        if (active && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f)) {
+            *edge = mouse - grab;
+            dragging = true;
+        }
     }
-    if (!active) return 0.0f;
-    const ImVec2 d = ImGui::GetIO().MouseDelta;
-    return vertical ? d.x : d.y;
+    ImGui::EndChild();
+    return dragging;
 }
 
 }  // namespace scene3d::plugin::ui

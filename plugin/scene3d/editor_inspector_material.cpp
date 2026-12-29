@@ -79,7 +79,7 @@ void select_material(const std::string& id) {
 namespace {
 
 void open_material(const std::string& id) {
-    g.bottom_tab = BottomTab::Materials;
+    g.arrange.now().tab = BottomTab::Materials;
     if (g.material_list == MaterialList::Presets ||
         (g.material_list == MaterialList::Unused && material_users(id) > 0)) {
         g.material_list = MaterialList::Scene;

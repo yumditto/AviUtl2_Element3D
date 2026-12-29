@@ -75,7 +75,7 @@ bool edit_cam_vec3(const char* label, const char* help, Vec3* v, const ui::Num& 
 }
 
 const char* fov_help() {
-    return g.lens_keep_size
+    return g.settings.lens_keep_size
                ? "縦に写る範囲の角度。大きくすると広角 (遠近が強い)。注視点の大きさは保ちます (カメラ位置が前後に動きます)"
                : "縦に写る範囲の角度。大きくすると広角。カメラ位置はそのままなので、絵が小さくなります";
 }
@@ -107,7 +107,7 @@ void draw_camera_inspector() {
         edit_cam_vec3("注視点", "エディットカメラが見ている点。カメラはいつもここを向きます", &c.target,
                       {1.0f, 0.0f, 0.0f, "%.1f"}, kDef.target);
         const float fov_before = c.fov;
-        if (edit_cam_num("画角", fov_help(), &c.fov, ui::Num{0.1f, 1.0f, 170.0f, "%.1f", "°"}.use(0.0f, 120.0f), kDef.fov) && g.lens_keep_size) {
+        if (edit_cam_num("画角", fov_help(), &c.fov, ui::Num{0.1f, 1.0f, 170.0f, "%.1f", "°"}.use(0.0f, 120.0f), kDef.fov) && g.settings.lens_keep_size) {
             c.position = dolly_zoom_eye(c.position, c.target, fov_before, c.fov);
         }
         edit_cam_num("傾き", "視線のまわりに回します。正で絵が時計回りに回ります", &c.roll, {0.1f, -180.0f, 180.0f, "%.1f", "°"},
@@ -151,15 +151,6 @@ void draw_camera_inspector() {
         }
     }
     if (ui::section("本体のカメラ制御", false)) draw_host_camera_section();
-    if (ui::section("詳細", false)) {
-        option("大きさを保つ", "画角を変えても、注視点の大きさを保ちます (カメラ位置が前後に動きます。レンズのような動き)",
-               &g.lens_keep_size);
-        static const char* const kWheelNames[] = {"カメラ位置", "レンズ (画角)"};
-        int wheel = g.wheel_lens ? 1 : 0;
-        ui::prop_row("ホイール", "視点の上でホイールを回したときの動き。Ctrl を押しながら回すと、もう一方になります");
-        if (ui::combo("##wheel", &wheel, kWheelNames, 2).changed) g.wheel_lens = wheel == 1;
-        ui::note("視点の上で: 右ドラッグ = 回り込み / 中ドラッグか Shift + 右ドラッグ = 平行移動 / ホイール = 上で選んだ動き (Ctrl で逆)");
-    }
 }
 
 // カメラのオブジェクト (M2-1): 位置・向き (拡大率は使わない)。
@@ -241,7 +232,7 @@ void draw_camera_lens_section(Object& o) {
         c.fov = fov_from_focal_length(mm, aspect);
         lens = true;
     }
-    if (lens && g.lens_keep_size) {
+    if (lens && g.settings.lens_keep_size) {
         // レンズ: 注視点の大きさを保って、遠近の強さだけ変える (広げると近づいて遠近が強くなる)
         o.transform.position = dolly_zoom_eye(o.transform.position, c.target, fov_before, c.fov);
     }

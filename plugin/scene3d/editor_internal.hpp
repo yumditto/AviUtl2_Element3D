@@ -8,6 +8,7 @@
 #include <dxgi1_2.h>
 #include <wrl/client.h>
 
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -33,6 +34,8 @@
 #include "imgui.h"
 #include "plugin_state.hpp"
 #include "scene3d/arrange.hpp"
+#include "scene3d/editor_layout.hpp"
+#include "scene3d/editor_settings.hpp"
 #include "scene3d/frame.hpp"
 #include "scene3d/gizmo.hpp"
 #include "scene3d/hierarchy.hpp"
@@ -70,8 +73,28 @@ enum class MaterialList { Scene, Presets, Unused };
 constexpr const char* kMaterialPayload = "SCENE3D_MATERIAL";
 // モデルの一覧から視点へのドラッグ (M2-33)。中身は preset.json かモデルのファイルの絶対パス
 constexpr const char* kModelPayload = "SCENE3D_MODEL";
-// 下の区画のタブ
-enum class BottomTab { Timeline, Materials, Models };
+// キーが効く場所 (最後に押した区画)。命令の表 (editor_keymap.cpp) が、命令ごとに組み合わせて持つ
+namespace place {
+constexpr unsigned kObjects = 1u << 0;  // 一覧・視点
+constexpr unsigned kBottom = 1u << 1;   // 下の区画 (どのタブでも)
+constexpr unsigned kKeys = 1u << 2;     // タイムラインのキーの行
+constexpr unsigned kLibrary = 1u << 3;  // 質感・モデルの一覧のマス
+constexpr unsigned kNone = 0;           // 右の設定・別の窓 (どこでも効く命令だけ)
+constexpr unsigned kAnywhere = ~0u;
+}  // namespace place
+
+// 視点の下に重ねる知らせ (editor_messages.cpp)。
+// 直るまで残すエラー。1 種類に 1 つで、空にすると消える
+enum class Trouble {
+    Render,      // 描画に失敗
+    Textures,    // 質感の画像を読めない
+    SceneData,   // シーンデータを読めない
+    HostPaused,  // 再生・出力中なので本体へ反映できない (止めたら反映する)
+    HostWrite,   // 本体へ反映できない
+};
+constexpr int kTroubleCount = 5;
+// 時間で消える注意の種類。Cursor は、本体のカーソルを動かせたら先に消す
+enum class Notice { Other, Cursor };
 
 struct Editor {
     HWND hwnd = nullptr;
@@ -187,9 +210,6 @@ struct Editor {
     bool view_drag_changed = false;
     bool wheel_pending = false;
     std::chrono::steady_clock::time_point wheel_deadline{};
-    bool live_update = false;  // ドラッグ中も本体に反映
-    bool wheel_lens = false;   // ホイール: false = カメラ位置 (近づく・離れる) / true = レンズ (画角)。Ctrl で逆
-    bool lens_keep_size = true;  // 画角を変えても注視点の面の大きさを保つ (レンズ。視点を前後に動かす)
     bool view_menu_object = false;  // 視点の右クリックのメニュー: オブジェクトの上で開いた (M2-2。一覧の行と同じメニュー)
     bool view_host_camera = false;  // 本体のカメラで見る (本体のカメラ制御と連携しているとき)
     // 視点のカメラ (M2-1)。エディットカメラ = 作業用の視点 (このセッションの間だけ。シーンに保存せず、元に戻すの外)。
@@ -206,7 +226,14 @@ struct Editor {
     bool focus_is_ours = false;
     std::string focus_data;              // 選択中のオブジェクトの「シーンデータ」
     int edit_state = EDIT_HANDLE::EDIT_STATE_EDIT;
-    std::wstring status;
+
+    // 視点の下に重ねる知らせ (editor_messages.cpp)
+    std::array<std::string, kTroubleCount> trouble;  // エラー (Trouble の順。空なら無い)
+    std::string notice;                              // 注意・終わった知らせ (kMessageSeconds で消える)
+    Notice notice_kind = Notice::Other;
+    bool notice_done = false;  // 終わった知らせ (「保存しました」など。注意の色にしない)
+    std::chrono::steady_clock::time_point shapes_since{};  // 形を作り始めた時刻
+    bool shapes_busy = false;
 
     // 表示用の名前 (タイムライン・コントロールの一覧)。変わったときだけ作る (invalidate_labels で作り直す)
     std::unordered_map<std::string, std::string> label_cache;
@@ -220,9 +247,12 @@ struct Editor {
     std::vector<std::string> picked;
     std::unordered_set<std::string> collapsed;  // 一覧で閉じている親 (このセッションの間だけ覚える)
     std::unordered_set<std::string> timeline_closed;  // タイムラインで閉じている持ち主の行 (M2-4。このセッションの間だけ)
-    bool outliner_focused = false;  // 一覧にキーボードが向いている (Delete で消す)
-    bool view_focused = false;      // 視点にキーボードが向いている
-    bool timeline_focused = false;  // タイムラインにキーボードが向いている (Alt+[ / ] を受ける)
+    // キーボードが向いている区画 (place::)。上の帯・左の道具・境目を押しても、前の区画のまま
+    unsigned place = place::kObjects;
+    std::optional<unsigned> place_now;  // このフレームで、フォーカスのある区画が書く
+    bool popup_open = false;    // このフレームの始めに、メニュー・選ぶ一覧が開いていた
+    bool typing = false;        // 同じく、文字を打っていた
+    bool dragging = false;      // 同じく、何かをドラッグしていた
     BasicShapeKind tool_shape = BasicShapeKind::Box;  // 一覧の上の図形のアイコンで追加する図形 (右クリックで選ぶ)
     LightType tool_light = LightType::Point;          // 一覧の上のライトのアイコンで追加するライト (右クリックで選ぶ)
     VolumePreset tool_volume = VolumePreset::Smoke;   // 一覧の上の煙・雲のアイコンで追加するもの (右クリックで選ぶ。M2-55)
@@ -230,6 +260,7 @@ struct Editor {
     ProfileKind tool_profile = ProfileKind::Star;     // 一覧の上の押し出しのアイコンで追加する形 (右クリックで選ぶ)
     // 視点のギズモ (S4-3)
     GizmoMode gizmo_mode = GizmoMode::Move;
+    bool select_only = false;  // 道具が「選択」: ギズモを出さず、クリックで選ぶだけ (M2-64)
     GizmoHandle gizmo_hover = GizmoHandle::None;
     bool gizmo_dragging = false;
     bool gizmo_pressed = false;  // 今の左ボタンはギズモの上で押した (離したときにクリックで選ばない)
@@ -267,12 +298,16 @@ struct Editor {
     // 次の確定で、シーンデータと同じ操作で書くダイアログの文字の配置 (kPlace* の mask)
     unsigned pending_place = 0;
 
-    // 右の設定の幅・下のタイムラインの高さ (px。境目のドラッグで変える。0 なら初めの値。このセッションの間だけ覚える)
-    float inspector_w = 0.0f;
-    float timeline_h = 0.0f;
+    // 画面の枠 (M2-64)。区画の大きさ・作業・下のタブ・視点を広げているか・見出しの開閉。ファイルに残す (editor_preferences.cpp)
+    EditorArrangement arrange;
+    bool outliner_open = false;  // 狭い窓で隠した一覧を、視点の上に重ねて出している
+    bool add_menu = false;       // 「オブジェクトを追加」のメニューをマウスの所に開く (Shift+A)
+    // エディタの設定 (M2-64)。使う人ごとの値で、シーンには入れない。ファイルに残す (editor_preferences.cpp)
+    EditorSettings settings;
+    bool settings_open = false;  // 「エディタの設定」の窓
+    int settings_page = 0;       // 窓の左で選んでいる分類
 
-    // 質感の窓 (M1-3)。下の区画のタブ・一覧の列・サムネイルの大きさはエディタの設定 (シーンに入れない。このセッションの間だけ)
-    BottomTab bottom_tab = BottomTab::Timeline;
+    // 質感の窓 (M1-3)。一覧の列・サムネイルの大きさは、このセッションの間だけ覚える (シーンに入れない)
     MaterialList material_list = MaterialList::Scene;
     float thumb_size = 0.0f;        // サムネイルの大きさ (100% 表示の px。0 なら初めの値)
     std::string sel_material;       // sel == Material のときの質感の id
@@ -285,7 +320,6 @@ struct Editor {
     StoredPresets model_presets{PresetKind::Model, [](std::string_view name) { return model_format_of(name) != ModelFormat::Unknown; }, 2};
     ModelThumbnails model_thumbs;
     std::string sel_model;  // 選んでいるマス (preset.json かモデルのファイルの絶対パス)
-    bool materials_focused = false;  // 質感の一覧にキーボードが向いている (Delete・Ctrl+C など)
     // モデルのメッシュの一覧 (M1-7) で選んでいるメッシュ (名前) と、その持ち主のオブジェクト
     std::set<std::string> mesh_sel;
     std::string mesh_owner;
@@ -308,7 +342,6 @@ struct Editor {
     std::vector<ComPtr<ID3D11ShaderResourceView>> texture_used;  // このフレームの画面に出す絵 (画面を描き終わるまで放さない)
     std::uint64_t texture_revision = 0;
     int backdrop_width = 0;  // 視点の背景に描いた環境の画像の横 (px)。描いていなければ 0
-    std::wstring texture_errors;  // 視点で最後に知らせた、読めない画像
     int texture_open = -1;  // 設定を開いているスロット (TextureKind。-1 = なし)
 
     int extra_frames = 2;  // 入力の後に描く回数 (ImGui はホバーなどの反映に 1〜2 フレーム要る)
@@ -317,6 +350,69 @@ struct Editor {
     std::vector<std::function<void()>> deferred;  // フレームの外で行う処理
 };
 extern Editor g;
+
+//---------------------------------------------------------------------
+//	editor_keymap.cpp: 命令の表 (名前・効く場所・キー・実行する関数) と、キーの判定
+//---------------------------------------------------------------------
+// キーで動く操作の全部 (キーの無い操作も)。並びは表 (kCommands) と同じ
+enum class Command {
+    // 全体
+    Play, Undo, Redo, WideView, LiveUpdate, WorkLayout, WorkMaterial, WorkAnime, EditorSettings,
+    // 道具
+    ToolSelect, ToolMove, ToolRotate, ToolScale, Snap, Magnet, Grid,
+    // オブジェクト
+    Add, Duplicate, Split, Copy, Paste, SelectAll, Group, Ungroup, Delete,
+    // タイムライン
+    SlideStart, SlideEnd, TrimStart, TrimEnd, DeleteKey, PreviousKey, NextKey,
+    // 一覧 (質感・モデル)
+    ItemRename, ItemDuplicate, ItemCopy, ItemPaste, ItemDelete,
+};
+
+const char* command_name(Command c);
+// 今のキー (「Ctrl+Z」。無ければ空)。メニューの右に出す
+const char* key_text(Command c);
+// 今のキーの全部 (「Ctrl+Y / Ctrl+Shift+Z」)。ボタンの説明に出す
+const char* keys_text(Command c);
+// 文の中の {命令の id} を今のキーに置き換えたもの (「選んだ質感を複製します ({item_duplicate})」)。
+// pattern は文字列リテラル (場所で覚えて、2 回目からは作らない)
+const char* with_keys(const char* pattern);
+// メニューの 1 項目。右に今のキーを出す。label が null なら命令の名前。押されたら true (実行はしない)
+bool menu_command(Command c, const char* help = nullptr, bool enabled = true, const char* label = nullptr);
+void run_command(Command c);
+// 押されたキーの命令を行う (画面を並べ終わった後に 1 回)。locked: 本体が再生・出力中 (表示だけの命令は効く)
+void run_shortcuts(bool locked);
+// Alt とこの文字の組み合わせに命令があるか (本体のメニューを開かせないため)
+bool is_alt_shortcut(wchar_t ch);
+
+//---------------------------------------------------------------------
+//	editor_messages.cpp: 視点の下に重ねる知らせ (注意・エラー・途中の表示) と、処理時間
+//---------------------------------------------------------------------
+constexpr UINT_PTR kNoticeTimer = 2;  // 注意を消すタイマー (window_proc が expire_notice を呼ぶ)
+
+void notify(std::wstring_view text, Notice kind = Notice::Other);  // 注意。kMessageSeconds で消える
+void notify_done(std::wstring_view text);                          // 終わった知らせ (「保存しました」など)
+void clear_notice(Notice kind);  // その種類の注意が出ていれば消す
+void expire_notice();
+void set_trouble(Trouble kind, std::wstring_view text);  // 空なら直った
+bool has_trouble(Trouble kind);
+// 四角 (画面の座標) の下の端に重ねて描く。locked: 本体が再生・出力中
+void draw_messages(ImVec2 mn, ImVec2 mx, bool locked);
+
+//---------------------------------------------------------------------
+//	editor_shell.cpp: 画面の枠: 上の帯・左の道具・区画の割り付け・作業の切り替え
+//---------------------------------------------------------------------
+void draw_ui();
+void set_workspace(Workspace w);
+void toggle_wide_view();
+void reset_arrangement();  // 区画の大きさ・タブ・隠した状態・見出しの開閉を初めに戻す
+
+//---------------------------------------------------------------------
+//	editor_preferences.cpp: 「エディタの設定」の窓と、設定・区画の配置のファイル
+//---------------------------------------------------------------------
+LayoutRules layout_rules();  // 区画の大きさの決まり (ui_theme の値)
+void load_preferences();     // 起動したとき 1 回
+void save_preferences();     // 変わっていれば書く (操作の途中は呼ばない)
+void draw_settings_window(bool locked);
 
 //---------------------------------------------------------------------
 //	editor_host.cpp: 本体とのやり取り: 時間・シーンを開く・保存・確定・元に戻す・ダイアログの文字の項目の書き戻し
@@ -478,7 +574,7 @@ struct GizmoTarget {
 // 吸着・整列で使う形の外接直方体とワールド行列 (グループは中身全体。形の無いものはピボットの点)
 Body body_of(const Scene& scene, const Object& o, bool scattered = true);
 GizmoTarget gizmo_target();
-const char* gizmo_mode_help(GizmoMode m);
+void set_gizmo_tool(std::optional<GizmoMode> mode);  // 道具を替える (空なら「選択」)。ギズモのドラッグ中は替えない
 void handle_gizmo(ImVec2 size, const GizmoFrame& frame, const GizmoTarget& target);
 std::optional<GizmoFrame> letter_gizmo(ImVec2 size, float length);
 void handle_letter_gizmo(ImVec2 size, const GizmoFrame& frame);
@@ -556,7 +652,8 @@ const KindStyle& kind_style(ObjectKind kind);
 std::unordered_map<std::string_view, const char*> boolean_badges(const Scene& scene);
 std::string badge_help(const char* badge);
 std::vector<std::string> split_ids(const std::string& s);
-void add_object_menu();
+void add_object_items();  // 追加するものの並び (Shift+A のメニューの中身)
+void add_object_menu();   // 「オブジェクトを追加」の入れ子のメニュー
 void draw_outliner();
 
 //---------------------------------------------------------------------
@@ -603,6 +700,7 @@ std::string shadow_summary(const ShadowFlags& f);  // 見出しの要点 (落と
 void draw_effects_inspector();
 void draw_environment_inspector();
 void draw_fog_inspector();
+void draw_quality_rows(RenderQuality& q, bool rays);  // 描き方の品質の項目。rays: レイトレースも (出力だけ)
 void draw_settings_inspector();
 void draw_controls_inspector();
 
@@ -714,6 +812,12 @@ void save_model_preset_later(const std::string& id);
 void add_model_item_later(const std::string& key, Vec3 at = {});
 void draw_material_panel();
 void draw_model_panel();
+// 質感・モデルの一覧で選んでいるものへの操作 (命令の表から)
+void rename_library_item();
+void duplicate_library_item();
+void copy_library_item();
+void paste_library_item();
+void delete_library_item();
 
 //---------------------------------------------------------------------
 //	editor_timeline.cpp: タイムライン: 再生・時間・キーの設定・範囲のバー
@@ -724,6 +828,8 @@ void stop_playback();
 void advance_playback();
 std::vector<ImVec2> ease_graph(const EaseCurve& curve, int steps);
 void slide_picked_to_now(bool start);
+void delete_selected_key();
+void go_to_key(bool next);  // 前・次のキーの時間へ
 void draw_timeline();
 
 //---------------------------------------------------------------------

@@ -21,21 +21,28 @@ const char* preset_delete_help(bool deletable) {
 // 保存の結果を知らせる (一緒に写した・見つからなかったファイルの数も)
 void show_preset_saved(const PresetSaveResult& r, const std::string& name) {
     if (!r.ok()) {
-        g.status = L"プリセットを保存できません: " + from_utf8(r.error);
-        log_warn(L"[scene3d] " + g.status);
+        const std::wstring why = L"プリセットを保存できません: " + from_utf8(r.error);
+        notify(why);
+        log_warn(L"[scene3d] " + why);
         return;
     }
-    g.status = L"プリセット「" + from_utf8(name) + L"」を保存しました";
-    if (r.files > 0) g.status += format(L" (ファイル %d 個)", r.files);
-    if (!r.missing.empty()) {
-        g.status += format(L"。見つからないファイル %d 個は含まれていません: ", static_cast<int>(r.missing.size())) + from_utf8(r.missing.front());
+    std::wstring text = L"プリセット「" + from_utf8(name) + L"」を保存しました";
+    if (r.files > 0) text += format(L" (ファイル %d 個)", r.files);
+    if (r.missing.empty()) {
+        notify_done(text);
+    } else {
+        notify(text + format(L"。見つからないファイル %d 個は含まれていません: ", static_cast<int>(r.missing.size())) + from_utf8(r.missing.front()));
     }
 }
 void show_preset_deleted(bool ok, const std::string& name) {
-    g.status = L"プリセット「" + from_utf8(name) + (ok ? L"」をごみ箱へ移しました" : L"」を削除できません");
+    if (ok) {
+        notify_done(L"プリセット「" + from_utf8(name) + L"」をごみ箱へ移しました");
+    } else {
+        notify(L"プリセット「" + from_utf8(name) + L"」を削除できません");
+    }
 }
 void open_preset_folder(const std::wstring& folder) {
-    if (folder.empty() || !open_folder(folder)) g.status = L"プリセットのフォルダを開けません";
+    if (folder.empty() || !open_folder(folder)) notify(L"プリセットのフォルダを開けません");
 }
 // 格子のマス (左上 at、画像の大きさ image) の名前の所に入力欄を重ねる。名前が決まったら true (g.rename_text)
 bool cell_rename_input(ImVec2 at, ImVec2 image) {
@@ -127,7 +134,7 @@ void rename_user_preset_later(const std::string& key, std::string name) {
         if (!p || name.empty() || p->material.name == name) return;
         const std::string file = g.user_presets.rename(p->file, name);
         if (file.empty()) {
-            g.status = L"プリセットの名前を変えられません";
+            notify(L"プリセットの名前を変えられません");
             return;
         }
         if (g.sel_preset == key) g.sel_preset = kUserPresetKey + file;
@@ -138,7 +145,7 @@ void delete_user_preset_later(const std::string& key) {
         const UserPreset* p = find_user_preset(key);
         if (!p) return;
         if (!preset_deletable(preset_directory(*p))) {  // Delete キー
-            g.status = from_utf8(preset_delete_help(false));
+            notify(from_utf8(preset_delete_help(false)));
             return;
         }
         const std::string name = p->material.name;

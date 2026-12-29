@@ -73,9 +73,8 @@ void render_view(bool moving) {
     in.guard = text3d::win::StateGuard::Manual;  // 自前のデバイスなので軽い方で
     in.shape_of = worker_shape;
     SceneRenderReport report;
-    if (!g.renderer.render(g.view_tex.Get(), in, report)) {
-        g.status = L"描画に失敗: " + report.render.error;
-    }
+    const bool drawn = g.renderer.render(g.view_tex.Get(), in, report);
+    set_trouble(Trouble::Render, drawn ? std::wstring() : L"描画に失敗: " + report.render.error);
     // クリスタル・映り込み・霧・煙も、動かしている間は軽く描く
     if (moving && (report.render.crystals > 0 || report.render.reflections > 0 || report.render.fog_cells > 0 || report.render.volumes > 0)) {
         g.view_light = true;
@@ -89,11 +88,9 @@ void render_view(bool moving) {
         g.backdrop_width = width;
         g.extra_frames = std::max(g.extra_frames, 2);  // 右の設定の知らせ (draw_backdrop_note) を出し直す
     }
-    // 読めない質感の画像は、変わったときに 1 回だけ知らせる (詳しくは右の設定のスロット)
-    if (std::wstring bad = report.texture_error_text(g.shown); bad != g.texture_errors) {
-        g.texture_errors = std::move(bad);
-        if (!g.texture_errors.empty()) g.status = L"質感の画像を読めません: " + g.texture_errors;
-    }
+    // 読めない質感の画像は、直るまで知らせる (詳しくは右の設定のスロット)
+    const std::wstring bad = report.texture_error_text(g.shown);
+    set_trouble(Trouble::Textures, bad.empty() ? bad : L"質感の画像を読めません: " + bad);
     g.view_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
@@ -541,45 +538,6 @@ void handle_model_drop(ImVec2 pos, ImVec2 size) {
     add_model_item_later(key, at);
 }
 
-// 視点の上の道具: ギズモの種類・スナップ・吸着
-void draw_view_tools() {
-    constexpr GizmoMode kModes[3] = {GizmoMode::Move, GizmoMode::Rotate, GizmoMode::Scale};
-    const char* const kNames[3] = {"移動", "回転", "拡大縮小"};
-    // 入りきらない道具は次の行へ。視点が一番狭い幅より狭いとき (とても小さな窓) は、絵の場所を残すため折り返さずに切る
-    const bool wrap = ImGui::GetContentRegionAvail().x > ui::px(ui::kViewMinWidth) - 1.0f;
-    const auto next = [wrap](float width, float spacing) {
-        if (wrap) {
-            ui::same_line_or_wrap(width, spacing);
-        } else {
-            ImGui::SameLine(0.0f, spacing);
-        }
-    };
-    const float gap = ui::px(ui::space::s), wide = ui::px(ui::space::l);
-    for (int i = 0; i < 3; ++i) {
-        if (i > 0) next(ui::radio_width(kNames[i]), gap);
-        if (ui::radio(kNames[i], g.gizmo_mode == kModes[i])) g.gizmo_mode = kModes[i];
-        ui::help(gizmo_mode_help(kModes[i]));
-    }
-    next(ui::check_width("スナップ"), wide);
-    ui::check_inline("スナップ", &g.snap_grid,
-                     "移動はワールドのグリッド、回転・拡大縮小は刻みで止めます。Ctrl を押している間は逆になります");
-    next(ui::check_width("吸着"), wide);  // 名前がどちらのスイッチのものか分かるように空ける
-    ui::check_inline("吸着", &g.snap_objects,
-                     "移動のとき、ほかのオブジェクトの角・面の中心に吸い付き、面の上では面に接するように置きます");
-    next(ui::button_width("刻み"), wide);
-    if (ui::small_button("刻み", "スナップの刻み")) ui::open_menu("##snap_steps");
-    if (ui::begin_panel_menu("##snap_steps")) {
-        static const GizmoSnap kDef;
-        ui::prop_row("位置", "移動のグリッドの間隔");
-        ui::drag_number("##move", &g.snap_steps.move, {0.5f, 0.1f, 10000.0f, "%.1f", "px"}, kDef.move);
-        ui::prop_row("角度", "回転の刻み");
-        ui::drag_number("##angle", &g.snap_steps.angle, {0.5f, 0.1f, 360.0f, "%.1f", "°"}, kDef.angle);
-        ui::prop_row("拡大率", "拡大縮小の刻み");
-        ui::drag_number("##scale", &g.snap_steps.scale, {0.5f, 0.1f, 10000.0f, "%.1f", "%", 100.0f}, kDef.scale);
-        ui::end_menu();
-    }
-}
-
 // 視点の右クリックのメニュー (一覧の行・何も無い所と同じ中身。M2-2)
 // 視点のカメラの切り替え (視点の右クリックのメニューだけに置く。M2-1)
 void view_camera_items() {
@@ -600,8 +558,8 @@ void view_camera_items() {
         g.view_render = true;
         g.view_dirty = true;
     }
-    if (ui::command_check("グリッド", g.show_grid, "床 (y = 0 の面) のグリッドと X・Z の軸を視点に重ねて出します (描画には出ません)")) {
-        g.show_grid = !g.show_grid;
+    if (ui::command_check(command_name(Command::Grid), g.show_grid, "床 (y = 0 の面) のグリッドと X・Z の軸を視点に重ねて出します (描画には出ません)")) {
+        run_command(Command::Grid);
     }
     if (ui::command_check("UV チェッカー", g.uv_checker,
                           "質感の代わりに、画像の貼られ方 (UV) を市松模様で出します (右ほど赤、下ほど緑。描画には出ません)")) {
@@ -618,7 +576,7 @@ void view_menu() {
         return;
     }
     add_object_menu();
-    if (ui::command("貼り付け", "Ctrl+V", "コピーしたオブジェクトを追加します (別の 3Dシーンからも貼れます)")) paste_later();
+    if (menu_command(Command::Paste, "コピーしたオブジェクトを追加します (別の 3Dシーンからも貼れます)")) paste_later();
 }
 
 void handle_view_mouse(ImVec2 size) {
@@ -647,7 +605,7 @@ void handle_view_mouse(ImVec2 size) {
     if (showing_host_camera()) {
         // 本体のカメラで見ている間は、エディタのカメラを動かさない
         if (ImGui::IsItemHovered() && ((ImGui::IsMouseDragging(ImGuiMouseButton_Right) && ImGui::IsItemActive()) || io.MouseWheel != 0.0f)) {
-            g.status = L"本体のカメラで見ています (カメラを動かすには「本体のカメラで見る」をオフにしてください)";
+            notify(L"本体のカメラで見ています (カメラを動かすには「本体のカメラで見る」をオフにしてください)");
         }
         return;
     }
@@ -660,9 +618,9 @@ void handle_view_mouse(ImVec2 size) {
                              io.MouseWheel != 0.0f);
         if (!render_cam || is_locked(g.eval, *render_cam)) {
             if (moving) {
-                g.status = render_cam             ? L"描画カメラがロック中なので動かせません"
-                           : host_camera_linked() ? L"描画カメラがありません (カメラを追加してください)"
-                                                  : L"描画カメラがありません (右クリックのメニューでエディットカメラに切り替えるか、カメラを追加してください)";
+                notify(render_cam             ? L"描画カメラがロック中なので動かせません"
+                       : host_camera_linked() ? L"描画カメラがありません (カメラを追加してください)"
+                                              : L"描画カメラがありません (右クリックのメニューでエディットカメラに切り替えるか、カメラを追加してください)");
             }
             return;
         }
@@ -705,7 +663,7 @@ void handle_view_mouse(ImVec2 size) {
         g.pending_commit = true;
     }
     if (ImGui::IsItemHovered() && io.MouseWheel != 0.0f) {
-        if (g.wheel_lens != io.KeyCtrl) {
+        if (g.settings.wheel_lens != io.KeyCtrl) {
             // レンズ: 画角を変え、注視点の大きさを保つよう視点を前後に動かす (奥へ回すと広角)
             const float from = std::clamp(cam->fov, 1.0f, 170.0f);
             const float to = std::clamp(from * std::pow(1.1f, -io.MouseWheel), 1.0f, 150.0f);
@@ -744,7 +702,6 @@ void draw_view_grid(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
 }  // namespace
 
 void draw_view() {
-    draw_view_tools();
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const float aspect = static_cast<float>(std::max(g.scene.settings.width, 1)) /
                          static_cast<float>(std::max(g.scene.settings.height, 1));

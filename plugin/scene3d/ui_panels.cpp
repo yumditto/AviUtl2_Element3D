@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 #include "imgui_internal.h"
 #include "ui_widgets.hpp"
@@ -31,6 +32,23 @@ void name_tooltip(const char* name, const char* shortcut, const char* help_text)
 
 }  // namespace
 
+namespace {
+
+// 見出しの開閉を覚える所 (remember_sections)
+struct SectionMemory {
+    std::map<std::string, bool>* open = nullptr;
+    const char* place = "";
+    std::string key;  // 使い回す (見出しごとに作り直さない)
+};
+SectionMemory g_sections;
+
+}  // namespace
+
+void remember_sections(std::map<std::string, bool>* memory, const char* place) {
+    g_sections.open = memory;
+    g_sections.place = place;
+}
+
 bool section(const char* title, bool default_open, const std::string& summary) {
     // 前の見出しが閉じていて、間に何も無いか (閉じた見出しは詰めて並べる)
     static ImGuiID last_window = 0;
@@ -47,16 +65,29 @@ bool section(const char* title, bool default_open, const std::string& summary) {
         const float y = std::floor(at.y - half);
         ImGui::GetWindowDrawList()->AddLine(ImVec2(at.x, y), ImVec2(at.x + ImGui::GetContentRegionAvail().x, y), color::border, px(kLine));
     }
-    // 見出しの行。開閉は、名前ごとに窓が覚える
+    // 見出しの行。開閉は名前ごとに覚える (g_sections。物ごとの見出しは、窓が開いている間だけ窓が覚える)
     const ImGuiID id = ImGui::GetID(title);
     ImGuiStorage* store = ImGui::GetStateStorage();
-    bool open = store->GetBool(id, default_open);
+    const bool keep = g_sections.open && ImGui::GetCurrentWindow()->IDStack.Size == 1 && !std::strstr(title, "###");
+    bool open = default_open;
+    if (keep) {
+        g_sections.key.assign(g_sections.place).append("/").append(title);
+        if (const auto it = g_sections.open->find(g_sections.key); it != g_sections.open->end()) open = it->second;
+    } else {
+        open = store->GetBool(id, default_open);
+    }
     const ImVec2 size(std::max(ImGui::GetContentRegionAvail().x, px(kMinArea)), ImGui::GetFrameHeight());
     // 物をドラッグしたまま乗せておくと開く (開いている見出しは閉じない)
     const bool pressed = ImGui::InvisibleButton(title, size, open ? ImGuiButtonFlags_None : static_cast<ImGuiButtonFlags>(ImGuiButtonFlags_PressedOnDragDropHold));
     if (pressed) {
         open = !open;
-        store->SetBool(id, open);
+        if (!keep) {
+            store->SetBool(id, open);
+        } else if (open == default_open) {
+            g_sections.open->erase(g_sections.key);
+        } else {
+            (*g_sections.open)[g_sections.key] = open;
+        }
     }
     if (!open) {
         last_window = window;
@@ -133,19 +164,90 @@ Edit choice_grid(const char* id, int* value, const Choice* items, int count, int
     return e;
 }
 
-bool icon_button(const char* id, Icon icon, const char* name, const char* shortcut, bool on, const char* help_text) {
-    const float s = std::floor(px(kIconButton));
+bool icon_button(const char* id, Icon icon, const char* name, const char* shortcut, ButtonLook look, const char* help_text, float size) {
+    const float s = std::floor(px(size > 0.0f ? size : kIconButton));
     const bool pressed = ImGui::InvisibleButton(id, ImVec2(s, s));
     name_tooltip(name, shortcut, help_text);
     const bool hovered = ImGui::IsItemHovered(), held = ImGui::IsItemActive();
     const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    if (on) {
-        dl->AddRectFilled(mn, mx, ImGui::GetColorU32(color::accent), px(kRadiusButton));
+    ImU32 back = 0, ink = hovered ? color::text : color::text_weak;
+    if (look == ButtonLook::Tool) {
+        back = color::accent;
+        ink = color::on_accent;
+    } else if (look == ButtonLook::On) {
+        back = held ? color::accent_bg_active : hovered ? color::accent_bg_hover : color::accent_bg;
+        ink = hovered ? color::text : color::accent;
     } else if (hovered || held) {
-        dl->AddRectFilled(mn, mx, ImGui::GetColorU32(held ? color::raised_active : color::raised_hover), px(kRadiusButton));
+        back = held ? color::raised_active : color::raised_hover;
     }
-    draw_icon(dl, icon, middle(mn, mx), px(kToolGlyph), ImGui::GetColorU32(on ? color::on_accent : hovered ? color::text : color::text_weak));
+    if (back != 0) dl->AddRectFilled(mn, mx, ImGui::GetColorU32(back), px(kRadiusButton));
+    draw_icon(dl, icon, middle(mn, mx), std::min(px(kToolGlyph), s), ImGui::GetColorU32(ink));
+    return pressed;
+}
+
+bool segmented(const char* id, int* cur, const SegmentItem* items, int count, float width) {
+    const float h = ImGui::GetFrameHeight(), x0 = ImGui::GetCursorPosX();
+    bool pressed = false;
+    ImGui::PushID(id);
+    for (int i = 0; i < count; ++i) {
+        const float a = std::floor(width * static_cast<float>(i) / static_cast<float>(count));
+        const float b = std::floor(width * static_cast<float>(i + 1) / static_cast<float>(count));
+        if (i > 0) ImGui::SameLine(0.0f, 0.0f);
+        ImGui::SetCursorPosX(x0 + a);
+        ImGui::PushID(i);
+        if (ImGui::InvisibleButton("##item", ImVec2(b - a, h))) {
+            *cur = i;
+            pressed = true;
+        }
+        name_tooltip(items[i].name, items[i].shortcut, items[i].help);
+        const bool on = *cur == i, hovered = ImGui::IsItemHovered();
+        const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        if (on || hovered) dl->AddRectFilled(mn, mx, ImGui::GetColorU32(on ? color::raised_active : color::raised_hover), px(kRadiusButton));
+        if (on) push_heading_font();
+        const ImVec2 ts = ImGui::CalcTextSize(items[i].name);
+        const ImVec2 at(std::floor(std::max((mn.x + mx.x - ts.x) * 0.5f, mn.x + px(space::xs))), std::floor((mn.y + mx.y - ts.y) * 0.5f));
+        clipped_text(dl, mn, mx, at, ImGui::GetColorU32(on || hovered ? color::text : color::text_weak), items[i].name);
+        if (on) pop_font();
+        ImGui::PopID();
+    }
+    ImGui::PopID();
+    return pressed;
+}
+
+float menu_button_width(const char* text) {
+    return ImGui::CalcTextSize(text).x + px(space::m) * 2.0f + px(space::xs) + px(kChevronSize);
+}
+
+bool menu_button(const char* id, const char* text, float width, const char* name, const char* shortcut, const char* help_text) {
+    const bool pressed = ImGui::InvisibleButton(id, ImVec2(width, ImGui::GetFrameHeight()));
+    name_tooltip(name, shortcut, help_text);
+    const bool hovered = ImGui::IsItemHovered(), held = ImGui::IsItemActive();
+    const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(mn, mx, ImGui::GetColorU32(held ? color::raised_active : hovered ? color::raised_hover : color::raised), px(kRadiusButton));
+    const float pad = px(space::m), chevron = px(kChevronSize), cy = (mn.y + mx.y) * 0.5f, end = mx.x - pad - chevron;
+    clipped_text(dl, mn, ImVec2(end - px(space::xs), mx.y), ImVec2(mn.x + pad, std::floor(cy - ImGui::GetTextLineHeight() * 0.5f)),
+                 ImGui::GetColorU32(color::text), text);
+    draw_icon(dl, Icon::Down, ImVec2(end + chevron * 0.5f, cy), chevron, ImGui::GetColorU32(hovered ? color::text : color::text_weak));
+    return pressed;
+}
+
+bool nav_item(Icon icon, const char* label, bool selected) {
+    const float h = ImGui::GetFrameHeight();
+    const bool pressed = ImGui::InvisibleButton(label, ImVec2(std::max(ImGui::GetContentRegionAvail().x, px(kMinArea)), h));
+    const bool hovered = ImGui::IsItemHovered();
+    const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (selected || hovered) {
+        const ImU32 back = !selected ? color::raised_hover : hovered ? color::accent_bg_hover : color::accent_bg;
+        dl->AddRectFilled(mn, mx, ImGui::GetColorU32(back), px(kRadiusButton));
+    }
+    const ImU32 ink = ImGui::GetColorU32(selected || hovered ? color::text : color::text_weak);
+    const float glyph = px(kIconSize), cy = (mn.y + mx.y) * 0.5f, x = mn.x + px(space::s);
+    draw_icon(dl, icon, ImVec2(x + glyph * 0.5f, cy), glyph, selected ? ImGui::GetColorU32(color::accent) : ink);
+    clipped_text(dl, mn, mx, ImVec2(x + glyph + px(space::s), std::floor(cy - ImGui::GetTextLineHeight() * 0.5f)), ink, label);
     return pressed;
 }
 

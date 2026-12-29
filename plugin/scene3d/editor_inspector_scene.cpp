@@ -6,7 +6,6 @@
 #include <numbers>
 
 #include "common.hpp"
-#include "perf_panel.hpp"
 #include "scene3d/recent_files.hpp"
 #include "text3d/ray_sampling.hpp"
 
@@ -177,7 +176,7 @@ void environment_preset_cell(Environment& e, const StoredPreset& p, ImVec2 image
     if (!ImGui::IsRectVisible(at, ImVec2(at.x + 1.0f, at.y + ui::thumbnail_cell_size(image).y))) ImGui::SetScrollHereY();  // 保存した直後
     if (cell_rename_input(at, image) && !g.rename_text.empty() && g.rename_text != p.name) {
         later([path = p.path, name = g.rename_text] {
-            if (!g.env_presets.rename(path, name)) g.status = L"プリセットの名前を変えられません";
+            if (!g.env_presets.rename(path, name)) notify(L"プリセットの名前を変えられません");
         });
     }
 }
@@ -367,7 +366,7 @@ void draw_fog_inspector() {
     static const Fog kDef;
     Fog& f = g.eval.fog;
     if (!ui::section("霧", true, on_off_summary(f.enabled))) return;
-    check("霧を出す", "シーン全体に霧を掛けます。ライトの光が物で切れた所は、光の筋になります。細かさは「設定」の品質の「霧・煙・雲」で選びます", &f.enabled);
+    check("霧を出す", "シーン全体に霧を掛けます。ライトの光が物で切れた所は、光の筋になります。細かさは「プレビュー」と「出力の品質」の「霧・煙・雲」で選びます", &f.enabled);
     const auto help = [&f](const char* text) { return unless(f.enabled, "「霧を出す」をオンにすると使えます", text); };
     ui::begin_disabled(!f.enabled);
     const ui::Num rate = ui::Num{0.5f, 0.0f, 1000.0f, "%.0f", "%"}.use(0.0f, 200.0f);
@@ -413,6 +412,96 @@ void draw_fog_inspector() {
     }
 }
 
+// 描き方の品質の項目 (「出力の品質」と、上の帯の「プレビュー」)。rays: レイトレーシングを選べるか (出力だけ。M2-34)
+void draw_quality_rows(RenderQuality& q, bool rays) {
+    static const char* const kMsaaNames[] = {"なし", "2倍", "4倍", "8倍"};
+    static const int kMsaaValues[] = {1, 2, 4, 8};
+    static const char* const kSsaaNames[] = {"なし", "2×2", "3×3"};
+    if (rays) {
+        static const char* const kRayNames[] = {"なし", "16回", "32回", "64回", "128回", "256回"};  // なし + kRayPassCounts の順
+        constexpr auto& kPasses = text3d::kRayPassCounts;
+        static_assert(std::size(kRayNames) == kPasses.size() + 1);
+        const auto passes_of = [](int i) { return i == 0 ? 0 : text3d::kRayPassCounts[static_cast<std::size_t>(i - 1)]; };
+        int at = 0;
+        while (at < static_cast<int>(kPasses.size()) && passes_of(at) < q.ray_passes) ++at;
+        ui::prop_row("レイトレース",
+                     "光線を追って描きます (試作)。物どうしの映り込み、ガラスの屈折、光の回り込みが本物に近くなります。\n"
+                     "回数が多いほど粒が減り、その分だけ重くなります");
+        const ui::Edit r = ui::combo("##ray_passes", &at, kRayNames, static_cast<int>(std::size(kRayNames)));
+        if (r.changed) {
+            q.ray_passes = passes_of(at);
+            if (at > 0) text3d::win::warm_up_ray_shaders();  // 初めて描くときに待たないように
+        }
+        track(r);
+        if (q.ray_passes > 0) ui::note("エディタの視点には出ません。出力か、ダイアログの「品質」を「常に本番」にすると出ます");
+    }
+    // レイトレースは縁・影・ぼけも光線で描くので、下の設定は使わない
+    const bool raster = !rays || q.ray_passes <= 0;
+    const char* const kRasterOnly = "レイトレースが「なし」のときに使います";
+    ui::begin_disabled(!raster);
+    int idx = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (kMsaaValues[i] == q.msaa) idx = i;
+    }
+    ui::prop_row("アンチエイリアス", unless(raster, kRasterOnly, "縁のギザギザを減らします。倍率を上げると重くなります"));
+    const ui::Edit a = ui::combo("##msaa", &idx, kMsaaNames, 4);
+    if (a.changed) q.msaa = kMsaaValues[idx];
+    track(a);
+    int ss = std::clamp(q.ssaa, 1, 3) - 1;
+    ui::prop_row("高品質の縮小", unless(raster, kRasterOnly, "大きく描いてから縮小して、細かい所をきれいにします。とても重くなります"));
+    const ui::Edit b = ui::combo("##ssaa", &ss, kSsaaNames, 3);
+    if (b.changed) q.ssaa = ss + 1;
+    track(b);
+    static const char* const kShadowNames[] = {"1024", "2048", "4096"};
+    int sm = q.shadow_map <= 1024 ? 0 : (q.shadow_map <= 2048 ? 1 : 2);
+    ui::prop_row("影の解像度", unless(raster, kRasterOnly, "ライトの影の細かさ (px)。上げると縁がきれいになり、GPU のメモリを多く使います"));
+    const ui::Edit c = ui::combo("##shadow_map", &sm, kShadowNames, 3);
+    if (c.changed) q.shadow_map = 1024 << sm;
+    track(c);
+    static const char* const kCrystalNames[] = {"軽い", "標準", "高品質"};  // CrystalQuality の順
+    combo_enum("クリスタル",
+               unless(raster, kRasterOnly,
+               "クリスタルやガラスなど、光が通る質感の描き方。「軽い」は表面だけから計算します。\n"
+               "「標準」は中の屈折と反射をたどり、奥の面や後ろの物が曲がって見えます。\n"
+               "「高品質」はさらに細かくたどり、分散の虹も出します。画面に大きく写るほど重くなるので、出力向きです。\n"
+               "エディタで動かしている間は、軽く描きます"),
+               &q.crystal, kCrystalNames, kCrystalQualityCount);
+    static const char* const kReflectionNames[] = {"なし", "標準", "高品質"};  // ReflectionQuality の順
+    combo_enum("映り込み",
+               unless(raster, kRasterOnly,
+               "金属やつやのある面に、ほかのオブジェクトを映します。「なし」は周りの環境だけが映ります。\n"
+               "「高品質」は映った縁がなめらかになり、映った金属の中にもほかのオブジェクトが映ります。\n"
+               "エディタで動かしている間は、軽く描きます"),
+               &q.reflection, kReflectionNames, kReflectionQualityCount);
+    static const char* const kFogNames[] = {"軽い", "標準", "高品質"};  // FogQuality の順
+    static_assert(std::size(kFogNames) == kFogQualityCount);
+    ui::end_disabled();  // 霧・煙・雲はレイトレースでも使う
+    combo_enum("霧・煙・雲",
+               "霧と光の筋、煙・雲の細かさ。上げるほど光の筋の縁や煙の輪郭がくっきりし、GPU のメモリを多く使います。\n"
+               "どれも出していないシーンでは、どれを選んでも重さは同じです。エディタで動かしている間は「軽い」で描きます",
+               &q.fog, kFogNames, kFogQualityCount);
+    ui::begin_disabled(!raster);
+    static const char* const kDofNames[] = {"軽い", "標準", "高品質"};  // DofQuality の順
+    combo_enum("被写界深度",
+               unless(raster, kRasterOnly,
+               "ぼけの描き方。「軽い」は約半分の重さで、大きくぼけた光に輪の模様が少し出ます。\n"
+               "「高品質」はレンズの位置をずらして何十回も描いて平均します。手前のぼけの裏や、重なった物の縁が正しくなります。\n"
+               "描く回数だけ重くなるので、出力向きです。エディタで動かしている間は「標準」で描きます (縁もなめらかになるので、アンチエイリアスと高品質の縮小は使いません)"),
+               &q.dof, kDofNames, kDofQualityCount);
+    if (q.dof == DofQuality::High) {
+        static const char* const kViewNames[] = {"19回", "37回", "61回", "91回"};  // kDofLensViewCounts の順
+        constexpr auto& kViews = text3d::kDofLensViewCounts;
+        static_assert(std::size(kViewNames) == kViews.size());
+        int at = 0;
+        while (at + 1 < static_cast<int>(kViews.size()) && kViews[static_cast<std::size_t>(at)] < q.dof_views) ++at;
+        ui::prop_row("描く回数", "多いほどなめらかで、重くなります。大きくぼかすときは増やします");
+        const ui::Edit d = ui::combo("##dof_views", &at, kViewNames, static_cast<int>(kViews.size()));
+        if (d.changed) q.dof_views = kViews[static_cast<std::size_t>(at)];
+        track(d);
+    }
+    ui::end_disabled();
+}
+
 void draw_settings_inspector() {
     static const Settings kDef;
     Settings& s = g.eval.settings;
@@ -444,106 +533,7 @@ void draw_settings_inspector() {
             track(true);
         }
     }
-    static const char* const kMsaaNames[] = {"なし", "2倍", "4倍", "8倍"};
-    static const int kMsaaValues[] = {1, 2, 4, 8};
-    static const char* const kSsaaNames[] = {"なし", "2×2", "3×3"};
-    // rays: レイトレーシングを選べるか (出力だけ。M2-34)
-    const auto quality = [](RenderQuality& q, bool rays) {
-        if (rays) {
-            static const char* const kRayNames[] = {"なし", "16回", "32回", "64回", "128回", "256回"};  // なし + kRayPassCounts の順
-            constexpr auto& kPasses = text3d::kRayPassCounts;
-            static_assert(std::size(kRayNames) == kPasses.size() + 1);
-            const auto passes_of = [](int i) { return i == 0 ? 0 : text3d::kRayPassCounts[static_cast<std::size_t>(i - 1)]; };
-            int at = 0;
-            while (at < static_cast<int>(kPasses.size()) && passes_of(at) < q.ray_passes) ++at;
-            ui::prop_row("レイトレース",
-                         "光線を追って描きます (試作)。物どうしの映り込み、ガラスの屈折、光の回り込みが本物に近くなります。\n"
-                         "回数が多いほど粒が減り、その分だけ重くなります");
-            const ui::Edit r = ui::combo("##ray_passes", &at, kRayNames, static_cast<int>(std::size(kRayNames)));
-            if (r.changed) {
-                q.ray_passes = passes_of(at);
-                if (at > 0) text3d::win::warm_up_ray_shaders();  // 初めて描くときに待たないように
-            }
-            track(r);
-            if (q.ray_passes > 0) ui::note("エディタの視点には出ません。出力か、ダイアログの「品質」を「常に本番」にすると出ます");
-        }
-        // レイトレースは縁・影・ぼけも光線で描くので、下の設定は使わない
-        const bool raster = !rays || q.ray_passes <= 0;
-        const char* const kRasterOnly = "レイトレースが「なし」のときに使います";
-        ui::begin_disabled(!raster);
-        int idx = 0;
-        for (int i = 0; i < 4; ++i) {
-            if (kMsaaValues[i] == q.msaa) idx = i;
-        }
-        ui::prop_row("アンチエイリアス", unless(raster, kRasterOnly, "縁のギザギザを減らします。倍率を上げると重くなります"));
-        const ui::Edit a = ui::combo("##msaa", &idx, kMsaaNames, 4);
-        if (a.changed) q.msaa = kMsaaValues[idx];
-        track(a);
-        int ss = std::clamp(q.ssaa, 1, 3) - 1;
-        ui::prop_row("高品質の縮小", unless(raster, kRasterOnly, "大きく描いてから縮小して、細かい所をきれいにします。とても重くなります"));
-        const ui::Edit b = ui::combo("##ssaa", &ss, kSsaaNames, 3);
-        if (b.changed) q.ssaa = ss + 1;
-        track(b);
-        static const char* const kShadowNames[] = {"1024", "2048", "4096"};
-        int sm = q.shadow_map <= 1024 ? 0 : (q.shadow_map <= 2048 ? 1 : 2);
-        ui::prop_row("影の解像度", unless(raster, kRasterOnly, "ライトの影の細かさ (px)。上げると縁がきれいになり、GPU のメモリを多く使います"));
-        const ui::Edit c = ui::combo("##shadow_map", &sm, kShadowNames, 3);
-        if (c.changed) q.shadow_map = 1024 << sm;
-        track(c);
-        static const char* const kCrystalNames[] = {"軽い", "標準", "高品質"};  // CrystalQuality の順
-        combo_enum("クリスタル",
-                   unless(raster, kRasterOnly,
-                   "クリスタルやガラスなど、光が通る質感の描き方。「軽い」は表面だけから計算します。\n"
-                   "「標準」は中の屈折と反射をたどり、奥の面や後ろの物が曲がって見えます。\n"
-                   "「高品質」はさらに細かくたどり、分散の虹も出します。画面に大きく写るほど重くなるので、出力向きです。\n"
-                   "エディタで動かしている間は、軽く描きます"),
-                   &q.crystal, kCrystalNames, kCrystalQualityCount);
-        static const char* const kReflectionNames[] = {"なし", "標準", "高品質"};  // ReflectionQuality の順
-        combo_enum("映り込み",
-                   unless(raster, kRasterOnly,
-                   "金属やつやのある面に、ほかのオブジェクトを映します。「なし」は周りの環境だけが映ります。\n"
-                   "「高品質」は映った縁がなめらかになり、映った金属の中にもほかのオブジェクトが映ります。\n"
-                   "エディタで動かしている間は、軽く描きます"),
-                   &q.reflection, kReflectionNames, kReflectionQualityCount);
-        static const char* const kFogNames[] = {"軽い", "標準", "高品質"};  // FogQuality の順
-        static_assert(std::size(kFogNames) == kFogQualityCount);
-        ui::end_disabled();  // 霧・煙・雲はレイトレースでも使う
-        combo_enum("霧・煙・雲",
-                   "霧と光の筋、煙・雲の細かさ。上げるほど光の筋の縁や煙の輪郭がくっきりし、GPU のメモリを多く使います。\n"
-                   "どれも出していないシーンでは、どれを選んでも重さは同じです。エディタで動かしている間は「軽い」で描きます",
-                   &q.fog, kFogNames, kFogQualityCount);
-        ui::begin_disabled(!raster);
-        static const char* const kDofNames[] = {"軽い", "標準", "高品質"};  // DofQuality の順
-        combo_enum("被写界深度",
-                   unless(raster, kRasterOnly,
-                   "ぼけの描き方。「軽い」は約半分の重さで、大きくぼけた光に輪の模様が少し出ます。\n"
-                   "「高品質」はレンズの位置をずらして何十回も描いて平均します。手前のぼけの裏や、重なった物の縁が正しくなります。\n"
-                   "描く回数だけ重くなるので、出力向きです。エディタで動かしている間は「標準」で描きます (縁もなめらかになるので、アンチエイリアスと高品質の縮小は使いません)"),
-                   &q.dof, kDofNames, kDofQualityCount);
-        if (q.dof == DofQuality::High) {
-            static const char* const kViewNames[] = {"19回", "37回", "61回", "91回"};  // kDofLensViewCounts の順
-            constexpr auto& kViews = text3d::kDofLensViewCounts;
-            static_assert(std::size(kViewNames) == kViews.size());
-            int at = 0;
-            while (at + 1 < static_cast<int>(kViews.size()) && kViews[static_cast<std::size_t>(at)] < q.dof_views) ++at;
-            ui::prop_row("描く回数", "多いほどなめらかで、重くなります。大きくぼかすときは増やします");
-            const ui::Edit d = ui::combo("##dof_views", &at, kViewNames, static_cast<int>(kViews.size()));
-            if (d.changed) q.dof_views = kViews[static_cast<std::size_t>(at)];
-            track(d);
-        }
-        ui::end_disabled();
-    };
-    if (ui::section("プレビューの品質", false)) {
-        ImGui::PushID("preview");
-        quality(g.eval.render.preview, false);
-        ImGui::PopID();
-    }
-    if (ui::section("出力の品質", false)) {
-        ImGui::PushID("final");
-        quality(g.eval.render.final, true);
-        ImGui::PopID();
-    }
-    if (draw_perf_section([hwnd = g.hwnd] { InvalidateRect(hwnd, nullptr, FALSE); })) stop_playback();
+    if (ui::section("出力の品質", false)) draw_quality_rows(g.eval.render.final, true);
 }
 
 void draw_controls_inspector() {

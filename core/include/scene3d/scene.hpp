@@ -795,6 +795,7 @@ struct RenderQuality {
     CrystalQuality crystal = CrystalQuality::Light;
     ReflectionQuality reflection = ReflectionQuality::Off;
     FogQuality fog = FogQuality::Standard;
+    bool operator==(const RenderQuality&) const = default;
 };
 struct RenderSettings {
     RenderQuality preview{4, 1, 2048};

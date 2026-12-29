@@ -16,18 +16,18 @@ namespace {
 //---------------------------------------------------------------------
 //	質感の窓 (M1-3): 下の区画の「質感」タブ (サムネイルの格子)
 //---------------------------------------------------------------------
-const char* const kMaterialPanelHelp =
+constexpr const char* kMaterialPanelHelp =
     "クリック: 選ぶ (右の設定に項目が出ます)\n"
-    "ダブルクリック・F2: 名前を変更\n"
+    "ダブルクリック・{item_rename}: 名前を変更\n"
     "視点の立体へドラッグ: 離した所の面 (前面・ベベル・側面・縁取りなど) に割り当て\n"
     "Shift を押しながら離す: そのオブジェクトの全部の面に割り当て (選択中の物の上なら、選択中の全部)\n"
     "Ctrl を押しながら離す: モデルのそのメッシュだけに割り当て\n"
     "右クリック: 選択中のオブジェクトにまとめて割り当て\n"
     "右の設定の質感の行へドラッグ: その枠に割り当て\n"
     "プリセットを落とす: そのプリセットの新しい質感を作って割り当て\n"
-    "プリセットとして保存: 画像ごと、プリセットの列に自作のプリセットとして足す (F2: 名前を変更 / Delete: 削除)\n"
+    "プリセットとして保存: 画像ごと、プリセットの列に自作のプリセットとして足す ({item_rename}: 名前を変更 / {item_delete}: 削除)\n"
     "シーンの列でドラッグ: 並び替え\n"
-    "Delete: 削除 / Ctrl+D: 複製 / Ctrl+C・Ctrl+V: コピー・ペースト";
+    "{item_delete}: 削除 / {item_duplicate}: 複製 / {item_copy}: コピー / {item_paste}: 貼り付け";
 
 void new_material_later() {
     later([] {
@@ -43,12 +43,12 @@ constexpr std::size_t kPbrFolderFiles = 4000;    // 見るファイルの数の�
 
 void load_pbr_sets(const std::vector<PbrSet>& sets) {
     if (sets.empty()) {
-        g.status = L"PBR セットが見つかりません (ファイル名の color・normal・roughness などで見分けます)";
+        notify(L"PBR セットが見つかりません (ファイル名の color・normal・roughness などで見分けます)");
         return;
     }
     std::string last;
     for (const PbrSet& set : sets) last = add_pbr_set(g.scene, set, project_file());
-    g.status = format(L"PBR セットから質感を %d 個作りました", static_cast<int>(sets.size()));
+    notify_done(format(L"PBR セットから質感を %d 個作りました", static_cast<int>(sets.size())));
     g.material_list = MaterialList::Scene;
     select_material(last);
     structure_changed();
@@ -106,7 +106,7 @@ void paste_material_later() {
     later([text = std::move(text)] {
         const std::vector<std::string> added = paste_materials(g.scene, text);
         if (added.empty()) {
-            g.status = L"貼り付けられる質感がありません";
+            notify(L"貼り付けられる質感がありません");
             return;
         }
         g.material_list = MaterialList::Scene;
@@ -174,13 +174,13 @@ void material_cell(const Material& m, float size, bool reorder) {
         select_material(m.id);
         assign_picked_command({m.id, std::nullopt, m.name});
         ui::menu_separator();
-        if (ui::command("名前を変更", "F2")) start_rename(m);
-        if (ui::command("複製", "Ctrl+D")) duplicate_material_later(m.id);
+        if (menu_command(Command::ItemRename)) start_rename(m);
+        if (menu_command(Command::ItemDuplicate)) duplicate_material_later(m.id);
         if (ui::command("プリセットとして保存", nullptr, kSavePresetHelp)) save_user_preset_later(m.id);
-        if (ui::command("コピー", "Ctrl+C")) copy_material(m.id);
-        if (ui::command("ペースト", "Ctrl+V")) paste_material_later();
+        if (menu_command(Command::ItemCopy)) copy_material(m.id);
+        if (menu_command(Command::ItemPaste)) paste_material_later();
         ImGui::Separator();
-        if (ui::command("削除", "Delete", users > 0 ? "使っている枠は割り当てなし (なし・前面と同じ など) に戻ります" : nullptr)) {
+        if (menu_command(Command::ItemDelete, users > 0 ? "使っている枠は割り当てなし (なし・前面と同じ など) に戻ります" : nullptr)) {
             delete_material_later(m.id);
         }
         ui::end_menu();
@@ -212,11 +212,11 @@ void preset_cell(const std::string& key, const std::string& name, float size, co
         assign_picked_command(preset_drag(key));
         if (user) {
             ui::menu_separator();
-            if (ui::command("名前を変更", "F2")) start_rename_preset(*user);
+            if (menu_command(Command::ItemRename)) start_rename_preset(*user);
             if (ui::command("プリセットのフォルダを開く", nullptr, kPresetFolderHelp)) open_preset_folder_later(key);
             ui::menu_separator();
             const bool deletable = preset_deletable(preset_directory(*user));
-            if (ui::command("削除", "Delete", preset_delete_help(deletable), deletable)) delete_user_preset_later(key);
+            if (menu_command(Command::ItemDelete, preset_delete_help(deletable), deletable)) delete_user_preset_later(key);
         }
         ui::end_menu();
     }
@@ -262,6 +262,11 @@ private:
     int count_ = 0;
 };
 
+// 一覧のマスにキーボードが向いていて、名前を打っていなければ、一覧の命令 (名前を変更・削除 など) のキーを効かせる
+void claim_library_keys() {
+    if (ImGui::IsWindowFocused() && g.renaming_material.empty()) g.place_now = g.place_now.value_or(place::kNone) | place::kLibrary;
+}
+
 }  // namespace
 
 void draw_material_panel() {
@@ -280,18 +285,18 @@ void draw_material_panel() {
     }
     ui::same_line_button("複製");
     ui::begin_disabled(!selm);
-    if (ui::button("複製", "選んだ質感を値とキーごと複製します (Ctrl+D)") && selm) duplicate_material_later(selm->id);
+    if (ui::button("複製", with_keys("選んだ質感を値とキーごと複製します ({item_duplicate})")) && selm) duplicate_material_later(selm->id);
     ui::same_line_button("削除");
-    if (ui::button("削除", "選んだ質感を削除します。使っている枠は割り当てなし (なし・前面と同じ など) に戻ります (Delete)") && selm) {
+    if (ui::button("削除", with_keys("選んだ質感を削除します。使っている枠は割り当てなし (なし・前面と同じ など) に戻ります ({item_delete})")) && selm) {
         delete_material_later(selm->id);
     }
     ui::same_line_button("プリセットとして保存");
     if (ui::button("プリセットとして保存", kSavePresetHelp) && selm) save_user_preset_later(selm->id);
     ui::same_line_button("コピー");
-    if (ui::button("コピー", "選んだ質感をクリップボードへ (別の 3Dシーンにも貼れます。Ctrl+C)") && selm) copy_material(selm->id);
+    if (ui::button("コピー", with_keys("選んだ質感をクリップボードへ (別の 3Dシーンにも貼れます。{item_copy})")) && selm) copy_material(selm->id);
     ui::end_disabled();
-    ui::same_line_button("ペースト");
-    if (ui::button("ペースト", "クリップボードの質感を新しい質感として足します (Ctrl+V)")) paste_material_later();
+    ui::same_line_button("貼り付け");
+    if (ui::button("貼り付け", with_keys("クリップボードの質感を新しい質感として足します ({item_paste})"))) paste_material_later();
     ui::same_line_button("未使用を削除");
     {
         char help[128];
@@ -301,7 +306,7 @@ void draw_material_panel() {
         ui::end_disabled();
     }
     thumb_size_field();
-    ui::help_mark(kMaterialPanelHelp);
+    ui::help_mark(with_keys(kMaterialPanelHelp));
 
     // 左の細い列: シーン / プリセット / 未使用
     std::size_t scene_count = 0;
@@ -326,7 +331,7 @@ void draw_material_panel() {
 
     const float size = std::floor(ui::px(std::clamp(g.thumb_size, ui::kThumbMin, ui::kThumbMax)));
     ThumbnailGrid grid("##material_grid", size);
-    g.materials_focused = ImGui::IsWindowFocused();
+    claim_library_keys();
     switch (g.material_list) {
         case MaterialList::Scene:
             for (const Material& m : g.eval.materials) {
@@ -364,25 +369,10 @@ void draw_material_panel() {
             if (ui::command("画像を読み込み...", nullptr, kPbrImagesHelp)) load_pbr_images_later();
             ui::end_submenu();
         }
-        if (ui::command("ペースト", "Ctrl+V")) paste_material_later();
+        if (menu_command(Command::ItemPaste)) paste_material_later();
         if (ui::command("未使用を削除", nullptr, nullptr, !unused.empty())) remove_unused_later();
         if (ui::command("プリセットのフォルダを開く", nullptr, kPresetFolderHelp)) open_preset_folder_later();
         ui::end_menu();
-    }
-    // キー (一覧にキーボードが向いていて、名前を打っていないとき)
-    if (g.materials_focused && g.renaming_material.empty() && !ImGui::GetIO().WantTextInput) {
-        if (selm) {
-            if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) delete_material_later(selm->id);
-            if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_D)) duplicate_material_later(selm->id);
-            if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_C)) copy_material(selm->id);
-            if (ImGui::IsKeyPressed(ImGuiKey_F2, false)) start_rename(*selm);
-        } else if (g.sel == Selection::Preset && g.material_list == MaterialList::Presets) {
-            if (const UserPreset* p = find_user_preset(g.sel_preset)) {
-                if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) delete_user_preset_later(g.sel_preset);
-                if (ImGui::IsKeyPressed(ImGuiKey_F2, false)) start_rename_preset(*p);
-            }
-        }
-        if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_V)) paste_material_later();
     }
 }
 
@@ -391,11 +381,11 @@ namespace {
 //---------------------------------------------------------------------
 //	モデルの一覧 (M2-33): 下の区画の「モデル」タブ
 //---------------------------------------------------------------------
-const char* const kModelPanelHelp =
+constexpr const char* kModelPanelHelp =
     "クリック: 選ぶ\n"
     "ダブルクリック: シーンに追加\n"
     "視点へドラッグ: 離した所に追加\n"
-    "F2: 名前を変更 / Delete: 削除 (自作のプリセットだけ)\n"
+    "{item_rename}: 名前を変更 / {item_delete}: 削除 (自作のプリセットだけ)\n"
     "Plugin\\scene3d\\Model に置いた glTF・OBJ・SVG のファイルも並びます";
 
 }  // namespace
@@ -418,7 +408,7 @@ void add_model_item_later(const std::string& key, Vec3 at) {
         if (const StoredPreset* p = g.model_presets.find(key)) {
             const std::vector<std::string> added = add_preset_objects(g.scene, *p, project_file(), at);
             if (added.empty()) {
-                g.status = L"プリセットをシーンに追加できません";
+                notify(L"プリセットをシーンに追加できません");
                 return;
             }
             select_added(added);
@@ -441,7 +431,7 @@ void rename_model_preset_later(const std::string& path, std::string name) {
     later([path, name = std::move(name)] {
         const StoredPreset* p = g.model_presets.find(path);
         if (!p || name.empty() || p->name == name) return;
-        if (!g.model_presets.rename(path, name)) g.status = L"プリセットの名前を変えられません";
+        if (!g.model_presets.rename(path, name)) notify(L"プリセットの名前を変えられません");
     });
 }
 void delete_model_preset_later(const std::string& path) {
@@ -449,7 +439,7 @@ void delete_model_preset_later(const std::string& path) {
         const StoredPreset* p = g.model_presets.find(path);
         if (!p) return;
         if (!preset_deletable(parent_directory(path))) {  // Delete キー
-            g.status = from_utf8(preset_delete_help(false));
+            notify(from_utf8(preset_delete_help(false)));
             return;
         }
         const std::string name = p->name;
@@ -481,14 +471,14 @@ void model_cell(const std::string& key, const std::string& name, float size, con
         g.sel_model = key;
         if (ui::command("シーンに追加", nullptr, "選んでいるモデルを原点に足します")) add_model_item_later(key);
         ui::menu_separator();
-        if (preset && ui::command("名前を変更", "F2")) start_rename_model(*preset);
+        if (preset && menu_command(Command::ItemRename)) start_rename_model(*preset);
         if (ui::command(preset ? "プリセットのフォルダを開く" : "ファイルのフォルダを開く", nullptr, preset ? kPresetFolderHelp : nullptr)) {
             later([key] { open_preset_folder(directory_of(from_utf8(key))); });
         }
         if (preset) {
             ui::menu_separator();
             const bool deletable = preset_deletable(parent_directory(key));
-            if (ui::command("削除", "Delete", preset_delete_help(deletable), deletable)) delete_model_preset_later(key);
+            if (menu_command(Command::ItemDelete, preset_delete_help(deletable), deletable)) delete_model_preset_later(key);
         }
         ui::end_menu();
     }
@@ -515,11 +505,11 @@ void draw_model_panel() {
     ui::same_line_button("フォルダを開く");
     if (ui::button("フォルダを開く", kPresetFolderHelp)) later([] { open_preset_folder(preset_folder(PresetKind::Model)); });
     thumb_size_field();
-    ui::help_mark(kModelPanelHelp);
+    ui::help_mark(with_keys(kModelPanelHelp));
 
     const float size = std::floor(ui::px(std::clamp(g.thumb_size, ui::kThumbMin, ui::kThumbMax)));
     ThumbnailGrid grid("##model_grid", size);
-    g.materials_focused = ImGui::IsWindowFocused();
+    claim_library_keys();
     for (const StoredPreset& p : presets) {
         grid.next();
         model_cell(p.path, p.name, size, &p);
@@ -531,11 +521,61 @@ void draw_model_panel() {
     if (presets.empty() && files.empty()) {
         ui::note("モデルを選んで「プリセットとして保存」を押すと並びます。「フォルダを開く」で開いた所に glTF・OBJ・SVG を置いても並びます");
     }
-    // キー (一覧にキーボードが向いていて、名前を打っていないとき)
-    if (picked && g.materials_focused && g.renaming_material.empty() && !ImGui::GetIO().WantTextInput) {
-        if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) delete_model_preset_later(picked->path);
-        if (ImGui::IsKeyPressed(ImGuiKey_F2, false)) start_rename_model(*picked);
+}
+
+//---------------------------------------------------------------------
+//	選んでいるものへの操作 (命令の表の「一覧」から。効くのは、質感・モデルの一覧にキーボードが向いているとき)
+//---------------------------------------------------------------------
+namespace {
+
+// 一覧で選んでいるもの。どれか 1 つだけ
+struct LibraryPick {
+    const Material* material = nullptr;    // シーンの質感
+    const UserPreset* preset = nullptr;    // 質感の自作のプリセット
+    const StoredPreset* model = nullptr;   // モデルの自作のプリセット
+};
+LibraryPick library_pick() {
+    LibraryPick p;
+    switch (g.arrange.now().tab) {
+        case BottomTab::Timeline: break;
+        case BottomTab::Materials:
+            if (g.sel == Selection::Material) {
+                p.material = find_material(g.eval, g.sel_material);
+            } else if (g.sel == Selection::Preset && g.material_list == MaterialList::Presets) {
+                p.preset = find_user_preset(g.sel_preset);
+            }
+            break;
+        case BottomTab::Models: p.model = g.model_presets.find(g.sel_model); break;
     }
+    return p;
+}
+
+}  // namespace
+
+void rename_library_item() {
+    const LibraryPick p = library_pick();
+    if (p.material) start_rename(*p.material);
+    if (p.preset) start_rename_preset(*p.preset);
+    if (p.model) start_rename_model(*p.model);
+}
+
+void duplicate_library_item() {
+    if (const Material* m = library_pick().material) duplicate_material_later(m->id);
+}
+
+void copy_library_item() {
+    if (const Material* m = library_pick().material) copy_material(m->id);
+}
+
+void paste_library_item() {
+    if (g.arrange.now().tab == BottomTab::Materials) paste_material_later();
+}
+
+void delete_library_item() {
+    const LibraryPick p = library_pick();
+    if (p.material) delete_material_later(p.material->id);
+    if (p.preset) delete_user_preset_later(g.sel_preset);
+    if (p.model) delete_model_preset_later(p.model->path);
 }
 
 }  // namespace scene3d::plugin::editor

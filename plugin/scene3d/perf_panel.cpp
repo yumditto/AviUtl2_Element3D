@@ -55,15 +55,17 @@ void draw_result(const PerfResult& r) {
 
 }  // namespace
 
-bool draw_perf_section(const std::function<void()>& redraw) {
+void poll_perf() {
+    const std::shared_ptr<const PerfResult> result = g_job.running() ? nullptr : g_job.result();
+    if (!result || result == g_logged) return;
+    g_logged = result;
+    if (result->error.empty() && !result->cancelled) log_info(L"[scene3d] 計測の結果\n" + from_utf8(perf_table(result->machine, result->scenes)));
+    if (!result->error.empty()) log_warn(L"[scene3d] " + result->error);
+}
+
+bool draw_perf_panel(const std::function<void()>& redraw) {
     const std::shared_ptr<const PerfResult> result = g_job.running() ? nullptr : g_job.result();
     const bool done = result && result->error.empty() && !result->cancelled;
-    if (result && result != g_logged) {
-        g_logged = result;
-        if (done) log_info(L"[scene3d] 計測の結果\n" + from_utf8(perf_table(result->machine, result->scenes)));
-        if (!result->error.empty()) log_warn(L"[scene3d] " + result->error);
-    }
-    if (!ui::section("計測", false)) return false;
     if (g_job.running()) {
         draw_running();
         return false;
