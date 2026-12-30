@@ -249,23 +249,32 @@ std::vector<TimelineGroup> timeline_groups() {
     return out;
 }
 
-// 持ち主の行を押したとき: 一覧・右の設定でそれを選ぶ
+bool is_text_animator(const std::string& id) {
+    const std::vector<TextAnimator>& list = g.scene.text_animators;
+    return std::any_of(list.begin(), list.end(), [&](const TextAnimator& a) { return a.id == id; });
+}
+// シーンの設定の持ち主 (環境・霧・効果)
 Selection timeline_group_selection(const std::string& id) {
     if (id == "environment") return Selection::Environment;
     if (id == "fog") return Selection::Fog;
     if (id == "effects") return Selection::Effects;
-    for (const TextAnimator& a : g.scene.text_animators) {
-        if (a.id == id) return Selection::TextAnim;
-    }
     return Selection::None;
 }
 bool timeline_group_selected(const std::string& id) {
+    if (g.picked_anim == id) return g.sel == Selection::Text;
     const Selection s = timeline_group_selection(id);
     return s != Selection::None && g.sel == s;
 }
+// 持ち主の行を押したとき: 一覧・右の設定でそれを選ぶ
 void select_timeline_group(const TimelineGroup& gr) {
     if (gr.object) {
         select_object(gr.id);
+        return;
+    }
+    if (is_text_animator(gr.id)) {  // 文字の設定の「文字アニメ」の、その見出しまで流す
+        select_object(kTextObjectId);
+        g.picked_anim = gr.id;
+        g.anim_reveal = true;
         return;
     }
     const Selection s = timeline_group_selection(gr.id);

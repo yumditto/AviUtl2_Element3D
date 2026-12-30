@@ -1,0 +1,289 @@
+// 共通の部品のうち、探す・並べるもの: 探す欄・種類のアイコンの付いた一覧の行・絵の並ぶメニュー (M2-65)
+// 宣言は ui_widgets.hpp
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+#include "imgui_internal.h"
+#include "imgui_stdlib.h"
+#include "ui_widgets.hpp"
+
+namespace scene3d::plugin::ui {
+
+//---------------------------------------------------------------------
+//	探す欄・押してほしいボタン
+//---------------------------------------------------------------------
+bool search_input(const char* id, std::string* text, const char* hint, float width, bool keep) {
+    const ImGuiID input = ImGui::GetID(id);
+    const std::string before = *text;
+    ImGuiInputTextState* state = ImGui::GetInputTextState(input);
+    const auto to_end = [&] {
+        if (state) state->ReloadUserBufAndMoveToEnd();
+    };
+    // 打っている途中に外から変えた (物を足したので消した、など) ら、欄の中身も合わせる
+    if (ImGui::GetActiveID() == input && state && std::string_view(state->TextA.Data, static_cast<std::size_t>(state->TextLen)) != *text) to_end();
+    // いつでも打てるように: ほかの所を押して外れたら戻す (押している間は待つ。頼んでから効くまで 1 フレームかかる)
+    static int asked = -1;
+    if (keep && ImGui::GetActiveID() == 0 && !ImGui::IsAnyMouseDown() && ImGui::GetFrameCount() > asked + 1) {
+        asked = ImGui::GetFrameCount();
+        ImGui::SetKeyboardFocusHere();
+    }
+
+    const ImVec2 mn = ImGui::GetCursorScreenPos(), mx(mn.x + width, mn.y + ImGui::GetFrameHeight());
+    const float h = mx.y - mn.y, glyph = px(kIconSize), text_x = mn.x + px(space::s) + glyph, cy = (mn.y + mx.y) * 0.5f;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const bool clearable = !text->empty();
+    ImGui::BeginGroup();
+    dl->AddRectFilled(mn, mx, ImGui::GetColorU32(color::frame), px(kRadiusFrame));
+    draw_icon(dl, Icon::Search, ImVec2(text_x - glyph * 0.5f, cy), glyph, ImGui::GetColorU32(color::text_weak));
+    ImGui::SetCursorScreenPos(ImVec2(text_x, mn.y));
+    ImGui::SetNextItemWidth(std::max(mx.x - text_x - (clearable ? h : 0.0f), 1.0f));
+    for (const ImGuiCol c : {ImGuiCol_FrameBg, ImGuiCol_FrameBgHovered, ImGuiCol_FrameBgActive}) ImGui::PushStyleColor(c, IM_COL32_BLACK_TRANS);
+    ImGui::InputTextWithHint(id, hint, text, ImGuiInputTextFlags_EscapeClearsAll);
+    ImGui::PopStyleColor(3);
+    const bool active = ImGui::IsItemActive();
+    if (keep && ImGui::IsItemActivated() && !text->empty()) {
+        state = ImGui::GetInputTextState(input);
+        to_end();  // 戻したときに、打った文字が選ばれて次の 1 文字で消えないように
+    }
+    if (clearable) {
+        ImGui::SetCursorScreenPos(ImVec2(mx.x - h, mn.y));
+        ImGui::PushID(id);
+        if (ImGui::InvisibleButton("##clear", ImVec2(h, h))) text->clear();
+        help("消す (Esc)");
+        const bool hot = ImGui::IsItemHovered();
+        ImGui::PopID();
+        draw_icon(dl, Icon::Close, ImVec2(mx.x - h * 0.5f, cy), px(kChevronSize), ImGui::GetColorU32(hot ? color::text : color::text_weak));
+    }
+    if (active) dl->AddRect(mn, mx, ImGui::GetColorU32(color::accent), px(kRadiusFrame), ImDrawFlags_None, px(kLine));
+    ImGui::EndGroup();
+    return *text != before;
+}
+
+float primary_button_width(const char* label) { return px(kIconSize) + ImGui::CalcTextSize(label).x + px(space::s) * 2.0f + px(space::xs) * 1.5f; }
+
+bool primary_button(const char* id, Icon icon, const char* label, const char* help_text, const char* shortcut) {
+    const bool pressed = ImGui::InvisibleButton(id, ImVec2(primary_button_width(label), ImGui::GetFrameHeight()));
+    if (help_text && ImGui::BeginItemTooltip()) {
+        ImGui::TextUnformatted(help_text);
+        if (shortcut && *shortcut) {
+            ImGui::SameLine(0.0f, px(space::s));
+            ImGui::PushStyleColor(ImGuiCol_Text, color::text_weak);
+            ImGui::TextUnformatted(shortcut);
+            ImGui::PopStyleColor();
+        }
+        ImGui::EndTooltip();
+    }
+    const bool hovered = ImGui::IsItemHovered(), held = ImGui::IsItemActive();
+    const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(mn, mx, ImGui::GetColorU32(held ? color::accent_active : hovered ? color::accent_hover : color::accent), px(kRadiusButton));
+    const float glyph = px(kIconSize), cy = (mn.y + mx.y) * 0.5f, x = mn.x + px(space::s);
+    const ImU32 ink = ImGui::GetColorU32(color::on_accent);
+    draw_icon(dl, icon, ImVec2(x + glyph * 0.5f, cy), glyph, ink);
+    dl->AddText(ImVec2(x + glyph + px(space::xs), std::floor(cy - ImGui::GetTextLineHeight() * 0.5f)), ink, label);
+    return pressed;
+}
+
+//---------------------------------------------------------------------
+//	種類のアイコンの付いた一覧の行
+//---------------------------------------------------------------------
+namespace {
+
+// 行の右の小さなボタンの幅 (20 px 以上)
+float row_button_width() { return px(kIconSize) + px(space::xs); }
+
+// 直前の icon_row
+struct {
+    ImVec2 min, max;
+    float text_from = 0.0f, text_to = 0.0f;  // 名前の左右
+    bool hovered = false;
+} g_row;
+
+}  // namespace
+
+bool icon_row(const char* label, const IconRow& row) {
+    const ImVec2 size(std::max(ImGui::GetContentRegionAvail().x, px(kMinArea)), row_height());
+    if (row.selected) {
+        ImGui::PushStyleColor(ImGuiCol_HeaderHovered, color::accent_bg_hover);
+        ImGui::PushStyleColor(ImGuiCol_HeaderActive, color::accent_bg_active);
+    }
+    g_row.min = ImGui::GetCursorScreenPos();
+    g_row.max = ImVec2(g_row.min.x + size.x, g_row.min.y + size.y);
+    // Selectable は、行の間のすき間の半分ずつまで広がる。左右は広げない (右の端が切れる)
+    ImGui::PushStyleVarX(ImGuiStyleVar_ItemSpacing, 0.0f);
+    const bool pressed = ImGui::Selectable("##row", row.selected, ImGuiSelectableFlags_AllowOverlap, size);
+    ImGui::PopStyleVar();
+    if (row.selected) ImGui::PopStyleColor(2);
+    g_row.hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenOverlappedByItem);
+    const float glyph = px(kIconSize), cy = (g_row.min.y + g_row.max.y) * 0.5f, gap = px(space::xs);
+    g_row.text_from = g_row.min.x + gap + glyph + px(space::s);
+    g_row.text_to = g_row.max.x - row_button_width() * static_cast<float>(row.buttons) - gap;
+    if (!ImGui::IsItemVisible()) return pressed;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float y = std::floor(cy - ImGui::GetTextLineHeight() * 0.5f), x = g_row.min.x + gap;
+    const ImU32 icon_color = row.weak ? color::with_alpha(row.icon_color, color::weak_icon_alpha) : row.icon_color;
+    draw_icon(dl, row.icon, ImVec2(x + glyph * 0.5f, cy), glyph, ImGui::GetColorU32(icon_color));
+    // 右から: ボタンの分を空ける、小さな絵、短い印
+    float right = g_row.text_to;
+    if (row.mark) {
+        const ImVec2 mn(right - glyph, g_row.min.y), mx(right, g_row.max.y);
+        draw_icon(dl, *row.mark, ImVec2((mn.x + mx.x) * 0.5f, cy), glyph, ImGui::GetColorU32(row.selected ? color::text : color::text_weak));
+        if (row.mark_help && g_row.hovered && ImGui::IsMouseHoveringRect(mn, mx)) help(row.mark_help);
+        right = mn.x - gap;
+    }
+    if (row.badge) {
+        const float w = ImGui::CalcTextSize(row.badge).x;
+        const ImU32 col = row.weak ? color::with_alpha(row.badge_color, color::weak_icon_alpha) : row.selected ? color::text : row.badge_color;
+        dl->AddText(ImVec2(right - w, y), ImGui::GetColorU32(col), row.badge);
+        right -= w + gap;
+    }
+    clipped_text(dl, g_row.min, ImVec2(std::max(right, g_row.min.x), g_row.max.y), ImVec2(g_row.text_from, y),
+                 ImGui::GetColorU32(row.weak ? color::text_weak : color::text), label);
+    return pressed;
+}
+
+bool row_hovered(const char* button) {
+    // 押している間は、行は「乗っていない」になる。ここでボタンを消すと、離しても押したことにならない
+    return g_row.hovered || ImGui::GetActiveID() == ImGui::GetID(button);
+}
+
+bool row_button(const char* id, int place, Icon icon, const char* help_text) {
+    const float w = row_button_width(), right = g_row.max.x - w * static_cast<float>(place);
+    ImGui::SetCursorScreenPos(ImVec2(right - w, g_row.min.y));
+    const bool pressed = ImGui::InvisibleButton(id, ImVec2(w, g_row.max.y - g_row.min.y));
+    help(help_text);
+    if (ImGui::IsItemVisible()) {
+        draw_icon(ImGui::GetWindowDrawList(), icon, ImVec2(right - w * 0.5f, (g_row.min.y + g_row.max.y) * 0.5f), px(kIconSize),
+                  ImGui::GetColorU32(ImGui::IsItemHovered() ? color::text : color::text_weak));
+    }
+    return pressed;
+}
+
+Edit row_rename_input(const char* id, std::string* text) {
+    const ImVec2 cursor = ImGui::GetCursorScreenPos();
+    const float pad = ImGui::GetStyle().FramePadding.x;  // 打つ文字が、名前と同じ所に来るように
+    ImGui::SetCursorScreenPos(ImVec2(g_row.text_from - pad, std::floor((g_row.min.y + g_row.max.y - ImGui::GetFrameHeight()) * 0.5f)));
+    const Edit e = rename_input(id, text, std::max(g_row.text_to - g_row.text_from + pad, px(kMinArea)));
+    ImGui::SetCursorScreenPos(cursor);
+    return e;
+}
+
+//---------------------------------------------------------------------
+//	絵の並ぶメニュー
+//---------------------------------------------------------------------
+bool begin_sized_menu(const char* id, ImVec2 pos, ImVec2 size) {
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float edge = px(space::s);
+    const ImVec2 from(vp->WorkPos.x + edge, vp->WorkPos.y + edge), to(vp->WorkPos.x + vp->WorkSize.x - edge, vp->WorkPos.y + vp->WorkSize.y - edge);
+    size = ImVec2(std::floor(std::min(size.x, to.x - from.x)), std::floor(std::min(size.y, to.y - from.y)));
+    ImGui::SetNextWindowPos(ImVec2(std::floor(std::max(std::min(pos.x, to.x - size.x), from.x)), std::floor(std::max(std::min(pos.y, to.y - size.y), from.y))));
+    ImGui::SetNextWindowSize(size);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, color::panel);  // マス (raised) が浮いて見えるように
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(px(space::m), px(space::m)));
+    const bool open = ImGui::BeginPopup(id, ImGuiWindowFlags_NoNavInputs | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+    if (open) ImGui::PushStyleVarY(ImGuiStyleVar_ItemSpacing, ImGui::GetStyle().ItemSpacing.y);  // end_menu で戻す
+    return open;
+}
+
+void close_menu() { ImGui::CloseCurrentPopup(); }
+
+MenuKeys take_menu_keys() {
+    MenuKeys out;
+    const ImGuiKeyChord mods = ImGui::GetIO().KeyMods;
+    if (mods != ImGuiMod_None && mods != ImGuiMod_Shift) return out;
+    // 自分の鍵にして (次のフレームの初めまで効く)、欄・メニューの移動・Esc で閉じる、に渡さない
+    const ImGuiID me = ImGui::GetID("##keys");
+    const auto pressed = [me](ImGuiKey key, bool repeat) {
+        ImGui::SetKeyOwner(key, me, ImGuiInputFlags_LockThisFrame);
+        return ImGui::IsKeyPressed(key, repeat ? ImGuiInputFlags_Repeat : ImGuiInputFlags_None, me);
+    };
+    const bool tab = pressed(ImGuiKey_Tab, true);
+    out.tab = tab ? (mods == ImGuiMod_Shift ? -1 : 1) : 0;
+    if (mods != ImGuiMod_None) return out;  // Shift+矢印は、欄の文字を選ぶ
+    out.dx = static_cast<int>(pressed(ImGuiKey_RightArrow, true)) - static_cast<int>(pressed(ImGuiKey_LeftArrow, true));
+    out.dy = static_cast<int>(pressed(ImGuiKey_DownArrow, true)) - static_cast<int>(pressed(ImGuiKey_UpArrow, true));
+    const bool enter = pressed(ImGuiKey_Enter, false), keypad = pressed(ImGuiKey_KeypadEnter, false);
+    out.enter = enter || keypad;
+    out.escape = pressed(ImGuiKey_Escape, false);
+    return out;
+}
+
+namespace {
+
+// マス・横に並べる 1 つの下地と、文字の色。押されたら pressed
+struct CellBox {
+    bool pressed = false, visible = false;
+    ImVec2 min, max;
+    ImU32 ink = 0, icon = 0;
+};
+CellBox cell_box(const char* id, const MenuCell& cell, ImVec2 size) {
+    CellBox box;
+    begin_disabled(!cell.enabled);
+    box.pressed = ImGui::InvisibleButton(id, size);
+    help(cell.help);
+    box.visible = ImGui::IsItemVisible();
+    const bool held = ImGui::IsItemActive(), hovered = ImGui::IsItemHovered();
+    box.min = ImGui::GetItemRectMin();
+    box.max = ImGui::GetItemRectMax();
+    const ImU32 back = cell.selected ? (held ? color::accent_bg_active : color::accent_bg) : held ? color::raised_active : hovered ? color::raised_hover : color::raised;
+    ImGui::GetWindowDrawList()->AddRectFilled(box.min, box.max, ImGui::GetColorU32(back), px(kRadiusButton));
+    box.ink = ImGui::GetColorU32(color::text);
+    box.icon = ImGui::GetColorU32(cell.icon_color);
+    end_disabled();
+    return box;
+}
+
+}  // namespace
+
+bool menu_cell(const char* id, const MenuCell& cell, ImVec2 size) {
+    const CellBox box = cell_box(id, cell, size);
+    if (!box.visible) return box.pressed;
+    push_note_font();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const char* second = std::strchr(cell.name, '\n');
+    const float line = ImGui::GetTextLineHeight(), cx = (box.min.x + box.max.x) * 0.5f, pad = px(space::xs);
+    const float image = cell.image ? px(kMenuCellImage) : px(kMenuCellIcon), gap = cell.image ? 0.0f : px(space::xs);
+    // 絵と名前を、上下の真ん中にまとめて置く。2 行の名前は絵を上へ詰める
+    float y = std::floor((box.min.y + box.max.y - image - gap - line * (second ? 2.0f : 1.0f)) * 0.5f);
+    if (cell.image) {
+        dl->AddImage(ImTextureRef(cell.image), ImVec2(cx - image * 0.5f, y), ImVec2(cx + image * 0.5f, y + image));
+    } else {
+        draw_icon(dl, cell.icon, ImVec2(cx, y + image * 0.5f), image, box.icon);
+    }
+    y += image + gap;
+    const auto text = [&](const char* from, const char* to) {
+        const float w = ImGui::CalcTextSize(from, to).x;
+        clipped_text(dl, ImVec2(box.min.x + pad, box.min.y), ImVec2(box.max.x - pad, box.max.y), ImVec2(std::floor(std::max(cx - w * 0.5f, box.min.x + pad)), y),
+                     box.ink, from, to);
+        y += line;
+    };
+    text(cell.name, second ? second : cell.name + std::strlen(cell.name));
+    if (second) text(second + 1, second + 1 + std::strlen(second + 1));
+    pop_font();
+    return box.pressed;
+}
+
+float menu_chip_width(const char* name) { return px(kIconSize) + ImGui::CalcTextSize(name).x + px(space::s) * 3.0f; }
+
+bool menu_chip(const char* id, const MenuCell& cell, float width) {
+    const CellBox box = cell_box(id, cell, ImVec2(width, ImGui::GetFrameHeight()));
+    if (!box.visible) return box.pressed;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float glyph = px(kIconSize), pad = px(space::s), cy = (box.min.y + box.max.y) * 0.5f;
+    draw_icon(dl, cell.icon, ImVec2(box.min.x + pad + glyph * 0.5f, cy), glyph, box.icon);
+    clipped_text(dl, box.min, ImVec2(box.max.x - pad * 0.5f, box.max.y), ImVec2(box.min.x + pad * 2.0f + glyph, std::floor(cy - ImGui::GetTextLineHeight() * 0.5f)),
+                 box.ink, cell.name);
+    return box.pressed;
+}
+
+bool item_pointed() {
+    const ImVec2 d = ImGui::GetIO().MouseDelta;
+    return (d.x != 0.0f || d.y != 0.0f) && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+}
+
+void keep_item_visible() { ImGui::ScrollToItem(ImGuiScrollFlags_KeepVisibleEdgeY); }
+
+}  // namespace scene3d::plugin::ui

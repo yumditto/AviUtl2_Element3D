@@ -5,8 +5,10 @@
 // 値はどれも 100% 表示の px。拡大率を掛けるのは画面の側 (大きさの決まりは plugin の ui_theme.hpp)
 #include <array>
 #include <map>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace scene3d {
 
@@ -57,6 +59,15 @@ TopBarLayout layout_top_bar(float width, float left, float right, float tabs, fl
 // fixed: ボタンのほかに使う高さ (余白・まとまりの間)、gap: ボタンの間
 float tool_button_size(float height, int count, float gap, float fixed, float size, float min);
 
+// 追加メニューの格子を矢印で動く (M2-65)。sections: 見出しごとのマスの数 (見出しの始めで行を改める)、at: 今のマス (全体の番号)。
+// 端から出るときは at のまま、出る側を返す (左 = 分類の列へ、下 = 「最近」の列へ)
+enum class GridExit { None, Left, Up, Down };
+struct GridStep {
+    int at = 0;
+    GridExit exit = GridExit::None;
+};
+GridStep step_in_grid(std::span<const int> sections, int columns, int at, int dx, int dy);
+
 //---------------------------------------------------------------------
 //	覚えておく区画の状態 (%APPDATA%\scene3d\editor_layout.json。シーンには入れない)
 //---------------------------------------------------------------------
@@ -76,6 +87,7 @@ struct EditorArrangement {
     std::array<WorkspacePanels, kWorkspaceCount> spaces;
     bool view_wide = false;                // 視点を広げている
     std::map<std::string, bool> sections;  // 見出しの開閉 (名前 → 開いているか)。初めの状態と同じものは入れない
+    std::vector<std::string> recent_adds;  // 追加メニューの「最近」 (新しい順。add_catalog.hpp の remember_added)
     bool operator==(const EditorArrangement&) const = default;
 
     WorkspacePanels& now() { return spaces[static_cast<std::size_t>(workspace)]; }

@@ -93,6 +93,8 @@ add_library(scene3d_core STATIC
   src/scene3d/model_preview.cpp
   src/scene3d/pbr_set.cpp
   src/scene3d/recent_files.cpp
+  src/scene3d/add_catalog.cpp
+  src/scene3d/text_search.cpp
   src/scene3d/editor_layout.cpp
   src/scene3d/editor_settings.cpp
   src/scene3d/preview_quality.cpp

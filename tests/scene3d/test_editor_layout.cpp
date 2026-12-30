@@ -185,6 +185,28 @@ TEST_CASE("道具の列: 高さに入りきらなければボタンを小さく�
     CHECK(tool_button_size(50.0f, 7, 4.0f, 32.0f, 32.0f, 24.0f) == 24.0f);
 }
 
+TEST_CASE("追加メニューの格子: 矢印で動く。見出しごとに行を改める") {
+    // 4 列。見出し 1 = 8 個 (2 行)、見出し 2 = 9 個 (3 行、最後は 1 個)
+    const int sections[] = {8, 9};
+    const auto step = [&](int at, int dx, int dy) { return step_in_grid(sections, 4, at, dx, dy); };
+    CHECK(step(0, 1, 0).at == 1);
+    CHECK(step(1, -1, 0).at == 0);
+    CHECK(step(3, 1, 0).at == 3);  // 行の右の端で止まる
+    CHECK(step(2, 0, 1).at == 6);
+    CHECK(step(6, 0, 1).at == 10);  // 次の見出しの 1 行目
+    CHECK(step(10, 0, -1).at == 6);
+    CHECK(step(14, 0, 1).at == 16);  // 短い行では、その行の最後
+    CHECK(step(16, 0, -1).at == 12);
+    // 端から出る
+    CHECK(step(4, -1, 0).exit == GridExit::Left);
+    CHECK(step(1, 0, -1).exit == GridExit::Up);
+    CHECK(step(16, 0, 1).exit == GridExit::Down);
+    CHECK(step(5, 0, 1).exit == GridExit::None);
+    // 1 つも無いとき・範囲の外の番号でも壊れない
+    CHECK(step_in_grid({}, 4, 3, 0, 1).exit == GridExit::Down);
+    CHECK(step(99, 0, 0).at == 16);
+}
+
 TEST_CASE("覚えておく区画の状態: 初めの値") {
     const EditorArrangement a = initial_arrangement(guide());
     CHECK(a.workspace == Workspace::Layout);
@@ -205,6 +227,7 @@ TEST_CASE("覚えておく区画の状態: 書いて読むと同じ") {
     a.now().sizes = {200.5f, 410.0f, 500.0f};
     a.now().tab = BottomTab::Models;
     a.sections = {{"設定/影", false}, {"一覧/シーン", false}, {"設定/詳細##env", true}};
+    a.recent_adds = {"gem", "preset:C:\\素材\\ロゴ.e3dpreset"};
     CHECK(read_arrangement(write_arrangement(a), r) == a);
 }
 
@@ -217,12 +240,14 @@ TEST_CASE("覚えておく区画の状態: 壊れたファイル・分からな�
     }
     const EditorArrangement a = read_arrangement(
         R"({"workspace": "simulation", "view_wide": "yes", "workspaces": {"layout": {"outliner": 9999, "inspector": -5, "bottom": "x",
-            "bottom_tab": "particles"}, "later": {}}, "sections": {"a": false, "b": 3}, "later": 1})", r);
+            "bottom_tab": "particles"}, "later": {}}, "sections": {"a": false, "b": 3},
+            "recent_adds": ["box", 3, "text", "gem", "snow", "camera"], "later": 1})", r);
     CHECK(a.workspace == Workspace::Layout);
     CHECK_FALSE(a.view_wide);
     CHECK(a.spaces[0].sizes == PanelSizes{420.0f, 300.0f, 240.0f});
     CHECK(a.spaces[0].tab == BottomTab::Timeline);
     CHECK(a.sections == std::map<std::string, bool>{{"a", false}});
+    CHECK(a.recent_adds == std::vector<std::string>{"box", "text", "gem", "snow"});  // 4 つまで
 }
 
 TEST_CASE("プレビューの品質のまとめ: 標準は初めの値と同じ") {

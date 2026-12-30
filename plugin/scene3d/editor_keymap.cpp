@@ -50,11 +50,12 @@ constexpr CommandRow kCommands[] = {
     {Command::Magnet, "magnet", "吸着", place::kAnywhere, {}, [] { g.snap_objects = !g.snap_objects; }},
     {Command::Grid, "grid", "グリッド", place::kAnywhere, {}, [] { g.show_grid = !g.show_grid; }, true},
     // オブジェクト
-    {Command::Add, "add", "追加", place::kObjects, {kShift | ImGuiKey_A}, [] { g.add_menu = true; }},
+    {Command::Add, "add", "追加", place::kObjects, {kShift | ImGuiKey_A}, [] { open_add_menu(); }},
     {Command::Duplicate, "duplicate", "複製", place::kObjects, {kCtrl | ImGuiKey_D}, duplicate_later},
     {Command::Split, "split", "分割", place::kObjects, {kCtrl | kShift | ImGuiKey_D}, split_later},
     {Command::Copy, "copy", "コピー", place::kObjects, {kCtrl | ImGuiKey_C}, copy_selection},
     {Command::Paste, "paste", "貼り付け", place::kObjects, {kCtrl | ImGuiKey_V}, paste_later},
+    {Command::Rename, "rename", "名前を変更", place::kObjects, {ImGuiKey_F2}, rename_picked},
     {Command::SelectAll, "select_all", "全部を選ぶ", place::kObjects, {kCtrl | ImGuiKey_A}, select_all},
     {Command::Group, "group", "グループ化", place::kObjects, {kCtrl | ImGuiKey_G}, [] { group_later(); }},
     {Command::Ungroup, "ungroup", "グループ解除", place::kObjects, {kCtrl | kShift | ImGuiKey_G}, ungroup_later},

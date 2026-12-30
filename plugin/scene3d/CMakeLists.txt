@@ -2,6 +2,7 @@
 scene3d_add_aux2(scene3d
   common.cpp
   editor.cpp
+  editor_add_menu.cpp
   editor_commands.cpp
   editor_curve.cpp
   editor_fields.cpp
@@ -44,6 +45,7 @@ scene3d_add_aux2(scene3d
   scene_store.cpp
   text_items.cpp
   ui_icons.cpp
+  ui_list.cpp
   ui_panels.cpp
   ui_theme.cpp
   ui_widgets.cpp
