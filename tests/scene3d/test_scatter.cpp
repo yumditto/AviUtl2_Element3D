@@ -385,6 +385,66 @@ TEST_CASE("散布より後ろの変形: 写しの場所と向きだけを動か�
     CHECK_FALSE(draw_deform(s, object_of(s, id), off.mesh(id)).empty());
 }
 
+TEST_CASE("段の並べ替え: 離れた所へ動かせるのは、間の段を 1 つずつ越えられるときだけ") {
+    const auto ids = [](const Object& o) {
+        std::string out;
+        for (const Deformer& d : o.deforms) out += d.id;
+        return out;
+    };
+    const auto host = [](ObjectType type, std::initializer_list<DeformType> types) {
+        Object o;
+        o.type = type;
+        for (const DeformType t : types) {
+            Deformer d = make_deformer(t);
+            d.id = std::string(1, static_cast<char>('a' + o.deforms.size()));
+            o.deforms.push_back(d);
+        }
+        return o;
+    };
+    // a ねじり・b くり抜き・c 散布・d 曲げ・e 波
+    const Object shape = host(ObjectType::Shape, {DeformType::Twist, DeformType::Boolean, DeformType::Scatter, DeformType::Bend, DeformType::Wave});
+    Object o = shape;
+    CHECK(move_step(o, 0, 3));  // 変形は散布もくり抜きも越えられる
+    CHECK(ids(o) == "bcdae");
+    CHECK(move_step(o, 3, 0));
+    CHECK(ids(o) == "abcde");
+    CHECK_FALSE(move_step(o, 2, 0));  // 散布はくり抜きの上へ出られない
+    CHECK_FALSE(move_step(o, 1, 4));  // くり抜きは散布の下へ出られない
+    CHECK_FALSE(move_step(o, 1, 1));  // 動かない
+    CHECK_FALSE(move_step(o, 5, 0));  // 無い番号
+    CHECK_FALSE(move_step(o, 0, 5));
+    CHECK(ids(o) == "abcde");
+    CHECK(move_step(o, 2, 4));  // 散布は下へなら
+    CHECK(ids(o) == "abdec");
+
+    // どの動かし方も、can_move_step で 1 つずつ動かしたのと同じ (ふつうのグループの決まりも)
+    const Object group = host(ObjectType::Empty, {DeformType::Taper, DeformType::Scatter, DeformType::Bend, DeformType::Twist});
+    for (const Object& start : {shape, group}) {
+        const std::size_t n = start.deforms.size();
+        for (std::size_t from = 0; from < n; ++from) {
+            for (std::size_t to = 0; to < n; ++to) {
+                Object by_one = start;
+                bool ok = from != to;
+                for (std::size_t at = from; ok && at != to;) {
+                    const std::size_t next = to < at ? at - 1 : at + 1;
+                    ok = can_move_step(by_one, at, to < at ? -1 : 1);
+                    if (ok) std::swap(by_one.deforms[at], by_one.deforms[next]);
+                    at = next;
+                }
+                Object moved = start;
+                CHECK(can_move_step_to(start, from, to) == ok);
+                CHECK(move_step(moved, from, to) == ok);
+                CHECK(ids(moved) == ids(ok ? by_one : start));
+            }
+        }
+    }
+    Object g = group;
+    CHECK_FALSE(move_step(g, 1, 2));  // ふつうのグループでは、変形を散布より上へ出せない
+    CHECK_FALSE(move_step(g, 3, 0));
+    CHECK(move_step(g, 0, 3));  // 上で使っていない変形は、下へ出せる
+    CHECK(ids(g) == "bcda");
+}
+
 TEST_CASE("散布の段: 1 つだけ・くり抜き・合体より後ろに置く") {
     Scene s;
     const std::string box = add_box(s, {200.0f, 200.0f, 200.0f});

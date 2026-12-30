@@ -175,8 +175,8 @@ bool drop_target(const char* type, std::string* payload);
 enum class DropSpot { None, Before, Into, After };
 DropSpot drop_spot(const char* id, const char* type, ImVec2 mn, ImVec2 mx, float head_h, bool into, std::string* payload,
                    bool* dropped);
-// 入る場所の印: 行の間の線 / 中へ入る行の枠 (どちらもアクセント色)
-void drop_line(float x0, float x1, float y);
+// 入る場所の印: 行の間の線 (allowed が false なら、置けない所として注意の色) / 中へ入る行の枠
+void drop_line(float x0, float x1, float y, bool allowed = true);
 void drop_frame(ImVec2 mn, ImVec2 mx);
 // type の物を運んでいる間、マウスが今の窓の上下の端に近ければ、窓をスクロールする
 void drag_scroll(const char* type);
@@ -237,6 +237,21 @@ struct MenuCell {
 bool menu_cell(const char* id, const MenuCell& cell, ImVec2 size);
 bool menu_chip(const char* id, const MenuCell& cell, float width);
 float menu_chip_width(const char* name);
+// 種類を選んで足すメニュー (右の設定の「追加」。M2-68)。右上の角の場所 (今の画面の px) を決めて開く。幅は kPopupWidth。
+// true なら menu_entry・begin_entry_submenu を並べて end_menu
+bool begin_entry_menu(const char* id, ImVec2 right_top);
+// その 1 項目: アイコン・名前・下に 1 行の説明 (note が null なら名前だけ)。使えないときは enabled を false にして、note に短い理由を書く
+struct MenuEntry {
+    Icon icon;
+    ImU32 icon_color;
+    const char* name;
+    const char* note = nullptr;
+    const char* help = nullptr;  // マウスを乗せたときの説明
+    bool enabled = true;
+};
+bool menu_entry(const char* id, const MenuEntry& entry);
+// 同じ見た目の、入れ子のメニュー (true なら中に menu_entry を並べて end_submenu)
+bool begin_entry_submenu(const char* id, const MenuEntry& entry);
 // 直前の部品の上でマウスを動かした (キーボードで選んでいる所を、マウスに合わせる)
 bool item_pointed();
 // 直前の部品が見えるように、窓を流す
@@ -367,6 +382,7 @@ struct TitleRow {
     const char* name_help = nullptr;  // 名前にマウスを乗せたときの説明
     const char* mark_help = nullptr;  // 右端に (?) を置き、そこに出す長い説明
     std::string* rename = nullptr;    // 名前の所に、名前を打つ欄を重ねる
+    float reserve = 0.0f;             // 右端に空けておく幅 (今の画面の px。呼ぶ側がボタンを置く)
 };
 struct TitleResult {
     bool double_clicked = false;  // 名前の行がダブルクリックされた
@@ -382,28 +398,34 @@ struct SwitchRow {
 SwitchRow switch_row(const char* name, const char* value, bool* on, const char* help = nullptr);
 
 // カード: 1 つの物の設定をまとめて縦に積む枠 (モディファイア・文字アニメの 1 段)。頭の行に 開閉・アイコン・名前・目・つまみ を並べる。
+// 並べ替え・右クリックのメニュー・選ぶ操作まで付いたものは editor_cards.cpp の draw_cards。
 //   const ui::CardHead head = ui::begin_card(id, card);
-//   (ここに drop_spot・begin_item_menu を置ける。直前の部品は頭の行全体)
 //   if (head.open) { 項目 }
-//   ui::end_card();
+//   const ui::CardBox box = ui::end_card();
 struct Card {
     const char* name = "";
+    const char* sub = nullptr;      // 名前の右に薄く (組み合わせる形の名前など)。入りきらなければ切って、吹き出しに出す
     Icon icon = Icon::Modifier;
     ImU32 icon_color = color::text_weak;
     const bool* enabled = nullptr;  // オンとオフの目 (オフなら名前も薄く)。null なら目を出さない
+    const char* eye_help = nullptr;  // 目の説明 (オフにするとどうなるか)
     bool selected = false;          // 選んでいる (アクセント色の枠。Delete で消す相手)
     const char* drag_type = nullptr;  // つまみをドラッグして運ぶ物の種類 (drop_spot の type)。null ならつまみを出さない
     std::string drag_payload;
+    std::string drag_label;  // 運んでいる間、マウスの横に出す文字
     bool default_open = true;
+    bool reveal = false;  // 開いて、見える所まで流す (次のフレームで動くので、呼ぶ側で描き直しを頼む)
 };
 struct CardHead {
     bool open = false;     // 中の項目を出す
     bool toggled = false;  // 目が押された (呼ぶ側で enabled を反転する)
-    bool pressed = false;  // 頭の行が押された (選ぶ)
-    ImVec2 mn, mx;         // 頭の行の四角 (落とす先を決めるため)
+    bool menu = false;     // 頭の行 (目・つまみの上も) が右クリックされた
+};
+struct CardBox {
+    ImVec2 mn, mx;  // カード全体の四角
 };
 CardHead begin_card(const char* id, const Card& card);
-void end_card();
+CardBox end_card();
 // ボタン (名前は短く体言止め: 「再生」「追加」「カメラの注視点へ」)。help はマウスを乗せたときの説明
 bool button(const char* label, const char* help = nullptr);
 // 前の部品と同じ行に続ける。幅 next_width の部品が入らなければ次の行へ折り返す (道具の並びが窓の幅を超えるとき)。

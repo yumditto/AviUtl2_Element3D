@@ -66,6 +66,16 @@ enum class Icon {
     Picture,       // 画像 (山と太陽)
     Globe,         // 環境
     Fog,           // 霧
+    // モディファイアの種類 (くり抜き・合体は Boolean)。Wave・Scatter は文字アニメにも使う
+    Bend, Twist, Taper, Wave, Noise,
+    Scatter,       // 散布・ばらつき (散らばった小さな四角)
+    // 文字アニメの種類
+    Entrance,      // 登場・退場 (線まで進む矢印)
+    Typewriter,    // タイプライター (文字のカーソル)
+    Delay,         // ディレイ (段々に遅れる線)
+    Range,         // 範囲 (両側のかぎかっこ)
+    Wiggle,        // ゆらぎ (両側に揺れる線)
+    ArcText,       // 弧に並べる (弧の上に立つ線)
 };
 
 // c を真ん中に、1 辺 size (px) のマスに描く。線の太さは大きさに合わせて変わる (細くなりすぎないように、最低 1 px 分)

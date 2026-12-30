@@ -266,6 +266,76 @@ bool draw_kind(const Pen& p, Icon icon) {
             p.circle({9.0f, 9.0f}, 6.2f);
             p.circle({15.0f, 15.0f}, 6.2f);
             return true;
+        case Icon::Bend:
+            // 4 分の 1 周の帯
+            p.arc({20.6f, 20.6f}, 17.2f, 180.0f, 270.0f);
+            p.arc({20.6f, 20.6f}, 9.0f, 180.0f, 270.0f);
+            p.path({{3.4f, 20.6f}, {11.6f, 20.6f}});
+            p.path({{20.6f, 3.4f}, {20.6f, 11.6f}});
+            return true;
+        case Icon::Twist:
+            // ねじった柱 (面の境目が斜めに回る)
+            p.path({{5.0f, 3.4f}, {19.0f, 3.4f}, {19.0f, 20.6f}, {5.0f, 20.6f}}, true);
+            p.curve({5.0f, 11.4f}, {10.0f, 11.4f}, {13.4f, 8.6f}, {14.6f, 3.4f});
+            p.curve({5.0f, 19.0f}, {12.0f, 18.4f}, {17.6f, 14.4f}, {19.0f, 7.6f});
+            p.curve({12.6f, 20.6f}, {15.6f, 19.6f}, {18.0f, 17.4f}, {19.0f, 15.0f});
+            return true;
+        case Icon::Taper:
+            // 上が細い柱と、真ん中の断面
+            p.path({{9.2f, 3.4f}, {14.8f, 3.4f}, {20.6f, 20.6f}, {3.4f, 20.6f}}, true);
+            p.path({{6.3f, 12.0f}, {17.7f, 12.0f}});
+            return true;
+        case Icon::Wave:
+            for (int i = 0; i < 3; ++i) {
+                const float x = 3.0f + 6.0f * static_cast<float>(i), y = i % 2 == 0 ? 3.6f : 20.4f;
+                p.curve({x, 12.0f}, {x + 2.2f, y}, {x + 3.8f, y}, {x + 6.0f, 12.0f});
+            }
+            return true;
+        case Icon::Noise:
+            p.path({{2.8f, 13.0f}, {5.4f, 13.0f}, {7.6f, 6.0f}, {10.2f, 19.4f}, {13.0f, 8.4f}, {15.2f, 16.0f}, {17.2f, 10.6f}, {18.8f, 13.0f}, {21.2f, 13.0f}});
+            return true;
+        case Icon::Scatter:
+            for (const ImVec2 c : {ImVec2(5.4f, 5.6f), ImVec2(14.6f, 4.6f), ImVec2(10.0f, 11.8f), ImVec2(18.8f, 12.2f), ImVec2(5.0f, 18.6f), ImVec2(14.4f, 19.0f)}) {
+                p.rect({c.x - 1.9f, c.y - 1.9f}, {c.x + 1.9f, c.y + 1.9f}, 0.0f);
+            }
+            return true;
+        case Icon::Entrance:
+            p.path({{3.0f, 12.0f}, {15.6f, 12.0f}});
+            p.path({{10.8f, 7.2f}, {15.6f, 12.0f}, {10.8f, 16.8f}});
+            p.path({{20.4f, 4.0f}, {20.4f, 20.0f}});
+            return true;
+        case Icon::Typewriter:
+            // 打った文字と、縦棒のカーソル
+            p.path({{3.0f, 17.6f}, {7.0f, 6.4f}, {11.0f, 17.6f}});
+            p.path({{4.4f, 13.6f}, {9.6f, 13.6f}});
+            p.path({{17.4f, 4.4f}, {17.4f, 19.6f}});
+            p.path({{14.8f, 4.4f}, {20.0f, 4.4f}});
+            p.path({{14.8f, 19.6f}, {20.0f, 19.6f}});
+            return true;
+        case Icon::Delay:
+            for (int i = 0; i < 3; ++i) {
+                const float x = 3.0f + 4.6f * static_cast<float>(i), y = 6.0f + 6.0f * static_cast<float>(i);
+                p.path({{x, y}, {x + 8.8f, y}});
+            }
+            return true;
+        case Icon::Range:
+            p.path({{7.4f, 4.4f}, {3.4f, 4.4f}, {3.4f, 19.6f}, {7.4f, 19.6f}});
+            p.path({{16.6f, 4.4f}, {20.6f, 4.4f}, {20.6f, 19.6f}, {16.6f, 19.6f}});
+            p.path({{8.6f, 12.0f}, {15.4f, 12.0f}});
+            return true;
+        case Icon::Wiggle:
+            p.rect({9.0f, 5.0f}, {15.0f, 19.0f}, 0.0f);
+            for (const float side : {-1.0f, 1.0f}) {
+                p.path({{12.0f + side * 6.2f, 7.4f}, {12.0f + side * 8.4f, 10.4f}, {12.0f + side * 6.2f, 13.6f}, {12.0f + side * 8.4f, 16.6f}});
+            }
+            return true;
+        case Icon::ArcText:
+            p.arc({12.0f, 18.6f}, 5.8f, 180.0f, 360.0f);
+            for (int i = 0; i < 5; ++i) {
+                const float a = (190.0f + 40.0f * static_cast<float>(i)) * kPi / 180.0f, x = std::cos(a), y = std::sin(a);
+                p.path({{12.0f + x * 8.2f, 18.6f + y * 8.2f}, {12.0f + x * 11.0f, 18.6f + y * 11.0f}});
+            }
+            return true;
         default: return false;
     }
 }

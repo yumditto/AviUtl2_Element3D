@@ -1,4 +1,4 @@
-// 右の設定: 3Dテキスト (ダイアログの文字の項目・文字アニメ・カーニング) (docs/code-map.md)
+// 右の設定: 3Dテキスト (ダイアログの文字の項目・カーニング) (docs/code-map.md)
 #include "editor_internal.hpp"
 
 #include <algorithm>
@@ -375,7 +375,6 @@ void draw_group_items(const TextItemTarget& target, ObjectTab tab) {
 }
 
 void draw_kerning_section(const Object& shown);  // 下で定義 (文字ごとのカーニング。M2-10)
-void draw_text_anim_section();                    // 下で定義 (文字アニメ)
 
 }  // namespace
 
@@ -386,7 +385,9 @@ void draw_text_inspector(ObjectTab tab) {
     const bool locked = is_locked(g.eval, *slot);
     if (locked) ui::note("ロック中 (一覧でロック解除すると変更できます)");
     if (tab == ObjectTab::TextAnim) {
-        draw_text_anim_section();
+        ui::begin_disabled(locked);
+        draw_text_anim_cards();
+        ui::end_disabled();
     } else if (!g.has_look) {
         ui::note("本体のプレビューにこのオブジェクトが一度表示されると、ここに文字が出ます。");
         return;
@@ -413,258 +414,12 @@ void draw_text_inspector(ObjectTab tab) {
         if (in_boolean(*slot) && ui::section("くり抜き・合体")) draw_boolean_operand_section(*slot);
         if (ui::section("影", true, shadow_summary(slot->shadow))) draw_object_shadow_section(slot->shadow);
     }
-    if (tab == ObjectTab::Modifier && ui::section("モディファイア", true, count_summary(slot->deforms.size(), "個"))) draw_modifier_section(*slot);
+    if (tab == ObjectTab::Modifier) draw_modifier_cards(*slot);
     ui::end_disabled();
     flush_item_pending();
 }
 
-// 文字アニメ (エディタ): 登場・退場とディレイを上から順に重ねる。値は ◇ でキーを打てる
-const char* text_anim_kind_label(TextAnimKind kind) {
-    switch (kind) {
-        case TextAnimKind::Entrance: return "登場・退場";
-        case TextAnimKind::Arc: return "弧に並べる";
-        case TextAnimKind::Wiggle: return "ゆらぎ";
-        case TextAnimKind::Wave: return "波";
-        case TextAnimKind::Scatter: return "ばらつき";
-        case TextAnimKind::Range: return "範囲";
-        case TextAnimKind::Typewriter: return "タイプライター";
-        case TextAnimKind::Delay: break;
-    }
-    return "ディレイ";
-}
-
 namespace {
-
-const char* text_anim_kind_help(TextAnimKind kind) {
-    switch (kind) {
-        case TextAnimKind::Entrance:
-            return "始まりから長さの間に、1 文字ずつ「変形した状態 → 元の位置」(登場) か「元の位置 → 変形した状態」(退場) へ動かす";
-        case TextAnimKind::Arc: return "文字を 3 次元の弧 (円) に沿って並べる。曲げ・向き・送りにキーを打てる";
-        case TextAnimKind::Wiggle: return "文字を 1 つずつばらばらに、なめらかに揺らす。揺れ幅にキーを打って強弱を付けられる";
-        case TextAnimKind::Wave: return "揺れが文字の順に伝わる波。揺れ幅・揺れ / 秒・波長にキーを打てる";
-        case TextAnimKind::Scatter:
-            return "文字ごとにランダムにずらす。幅にキーを打って 0 へ戻すと、ばらばらの所から集まる";
-        case TextAnimKind::Range:
-            return "始まり〜終わりの文字だけに変形をかける。オフセットにキーを打つと、変形が文字の上を流れる";
-        case TextAnimKind::Typewriter: return "始まりから 1 文字ずつ出す (退場なら 1 文字ずつ消す)";
-        case TextAnimKind::Delay: break;
-    }
-    return "位置・回転などにキーを打って作った動きを、1 文字ずつ遅らせて同じように動かす";
-}
-
-void draw_text_anim_section() {
-    std::vector<TextAnimator>& list = g.eval.text_animators;
-    const bool reveal = std::exchange(g.anim_reveal, false);  // タイムラインの文字アニメの行が押された
-    if (reveal) ui::open_next_section();
-    if (!ui::section("文字アニメ", true, count_summary(list.size(), "個"))) return;
-    static const char* const kUnits[] = {"文字", "文字 (空白を除く)", "単語", "行", "全体"};
-    static const char* const kOrders[] = {"先頭から", "末尾から", "ランダム", "中央から", "外側から"};
-    static const char* const kDirections[] = {"登場", "退場"};
-    static const char* const kRangeShapes[] = {"四角", "上り", "下り", "三角", "丸", "なめらか"};
-    // 追加のメニューの並び (出す・消す → 一部だけ → 揺らす → 並べる)
-    static const TextAnimKind kKinds[] = {TextAnimKind::Entrance, TextAnimKind::Typewriter, TextAnimKind::Delay,
-                                          TextAnimKind::Range,    TextAnimKind::Wave,       TextAnimKind::Wiggle,
-                                          TextAnimKind::Scatter,  TextAnimKind::Arc};
-    // 種類ごとの初めの値 (右クリックで戻す値)。TextAnimKind の番号の順
-    static const std::vector<TextAnimator> kDefs = [] {
-        std::vector<TextAnimator> v;
-        for (int k = 0; k < kTextAnimKindCount; ++k) v.push_back(make_text_animator(static_cast<TextAnimKind>(k), {}));
-        return v;
-    }();
-    ui::note("文字を 1 文字ずつ動かします。上から順に重ねてかかります (ダイアログの文字アニメはその前)。"
-             "値の左の ◇ でキーを打てます。");
-    const bool full = static_cast<int>(list.size()) >= kMaxTextAnimators;
-    const auto add = [&](TextAnimKind kind) {
-        TextAnimator a = make_text_animator(kind, make_unique_id(g.eval, "textanim"));
-        if (kind == TextAnimKind::Entrance || kind == TextAnimKind::Typewriter) a.start = static_cast<float>(snap_time(g.time));
-        list.push_back(std::move(a));
-        track(true);
-    };
-    ui::begin_disabled(full);
-    if (ui::button("文字アニメを追加", full ? "文字アニメはこれ以上追加できません" : "種類を選んで追加します")) ui::open_menu("##add");
-    ui::end_disabled();
-    if (full) {
-        char buf[64];
-        std::snprintf(buf, sizeof(buf), "文字アニメは %d つまでです", kMaxTextAnimators);
-        ui::note(buf);
-    }
-    if (ui::begin_menu("##add")) {
-        for (const TextAnimKind kind : kKinds) {
-            if (ui::menu_item(text_anim_kind_label(kind), text_anim_kind_help(kind))) add(kind);
-        }
-        ui::end_menu();
-    }
-    if (list.empty()) {
-        ui::note("まだありません。「文字アニメを追加」で追加します。");
-        return;
-    }
-    int remove = -1, move_up = -1;
-    for (int i = 0; i < static_cast<int>(list.size()); ++i) {
-        TextAnimator& a = list[static_cast<std::size_t>(i)];
-        const TextAnimator& def = kDefs[static_cast<std::size_t>(std::clamp(static_cast<int>(a.kind), 0, kTextAnimKindCount - 1))];
-        ImGui::PushID(a.id.c_str());
-        const bool entrance = a.kind == TextAnimKind::Entrance;
-        const bool arc = a.kind == TextAnimKind::Arc;
-        const bool wiggle = a.kind == TextAnimKind::Wiggle;
-        char title[128];
-        std::snprintf(title, sizeof(title), "%d. %s%s###head", i + 1, text_anim_kind_label(a.kind), a.enabled ? "" : " (オフ)");
-        if (reveal && a.id == g.picked_anim) {
-            ui::open_next_section();
-            ui::scroll_here();
-            request_frame();  // 流した後の絵は、次のフレームで出る
-        }
-        if (!ui::section(title)) {
-            ImGui::PopID();
-            continue;
-        }
-        check("使う", "オフにすると、この文字アニメをかけません", &a.enabled);
-        ui::begin_disabled(i == 0);
-        if (ui::small_button("上へ")) move_up = i;
-        ui::end_disabled();
-        ImGui::SameLine();
-        ui::begin_disabled(i + 1 >= static_cast<int>(list.size()));
-        if (ui::small_button("下へ")) move_up = i + 1;
-        ui::end_disabled();
-        ImGui::SameLine();
-        if (ui::small_button("削除")) remove = i;
-
-        const ui::Num move_num{0.5f, 0.0f, 0.0f, "%.1f"};
-        const ui::Num angle_num{0.5f, 0.0f, 0.0f, "%.1f", "°"};
-        if (arc) {
-            num_key("曲げ", "文字列の幅を何度の弧にするか。0 でまっすぐ、360 で 1 周 (輪)。負で逆へ曲がる", &a.bend,
-                    {0.5f, -3600.0f, 3600.0f, "%.1f", "°"}, def.bend, a.id + ".bend");
-            num_key("曲げる向き", "0 = 両端が奥へ (円柱の外側)、90 = 下へ (虹の形)、-90 = 上へ、180 = 手前へ", &a.bend_direction,
-                    {0.5f, -3600.0f, 3600.0f, "%.1f", "°"}, def.bend_direction, a.id + ".bend_direction");
-            num_key("送り", "文字を弧に沿って送る (輪にしたときに回す)", &a.arc_rotate, {0.5f, -36000.0f, 36000.0f, "%.1f", "°"},
-                    def.arc_rotate, a.id + ".arc_rotate");
-            check("向きを合わせる", "文字の向きを弧に合わせる", &a.arc_align);
-            vec3_key("中心", "弧の曲がらない所 (文字列の中心) をずらす", &a.pivot, move_num, def.pivot, a.id + ".pivot");
-            ImGui::PopID();
-            continue;
-        }
-        if (wiggle) {
-            combo_enum("単位", "1 つとして動かすまとまり", &a.unit, kUnits, 5);
-            int_num("乱数", "揺れ方を変える番号", &a.seed, 0.2f, 1, 100000, nullptr, def.seed);
-            num_key("揺れ / 秒", "1 秒に何回揺れるか", &a.wiggle_speed, ui::Num{0.02f, 0.0f, 100.0f, "%.2f"}.use(0.0f, 10.0f), def.wiggle_speed,
-                    a.id + ".wiggle_speed");
-            num_key("そろい具合", "0% で文字ごとにばらばら、100% で全部の文字が同じ揺れ", &a.wiggle_correlation,
-                    {0.5f, 0.0f, 100.0f, "%.1f", "%"}, def.wiggle_correlation, a.id + ".wiggle_correlation");
-            ui::note("下の値は揺れ幅です (0 の欄は揺れません)");
-            vec3_key("位置", nullptr, &a.position, move_num, def.position, a.id + ".position");
-            vec3_key("回転", nullptr, &a.rotation, angle_num, def.rotation, a.id + ".rotation");
-            num_key("拡大率", nullptr, &a.wiggle_scale, ui::Num{0.5f, 0.0f, 1000.0f, "%.1f", "%"}.use(0.0f, 100.0f), def.wiggle_scale,
-                    a.id + ".wiggle_scale");
-            vec3_key("中心", "回転・拡大の中心を、文字の中心からずらす", &a.pivot, move_num, def.pivot, a.id + ".pivot");
-            ImGui::PopID();
-            continue;
-        }
-        // 順番 (と、ランダムなら乱数)
-        const auto order_row = [&](const char* help) {
-            combo_enum("順番", help, &a.order, kOrders, 5);
-            if (a.order == text3d::AnimOrder::Random) {
-                int_num("乱数", "ランダムの順番を変える番号", &a.seed, 0.2f, 1, 100000, nullptr, def.seed);
-            }
-        };
-        if (a.kind == TextAnimKind::Wave) {
-            combo_enum("単位", "1 つとして動かすまとまり", &a.unit, kUnits, 5);
-            order_row("どこから波が伝わるか");
-            num_key("揺れ / 秒", "1 秒に何回揺れるか。負で波が逆へ進む", &a.wiggle_speed, ui::Num{0.02f, -100.0f, 100.0f, "%.2f"}.use(0.0f, 10.0f),
-                    def.wiggle_speed, a.id + ".wiggle_speed");
-            num_key("波長", "1 つの波が何単位 (文字・単語など) 分か。0 で全部が同じに揺れる", &a.wave_length,
-                    ui::Num{0.05f, 0.0f, 1000.0f, "%.2f"}.use(0.0f, 20.0f), def.wave_length, a.id + ".wave_length");
-            ui::note("下の値は揺れ幅です (0 の欄は揺れません)");
-            vec3_key("位置", nullptr, &a.position, move_num, def.position, a.id + ".position");
-            vec3_key("回転", nullptr, &a.rotation, angle_num, def.rotation, a.id + ".rotation");
-            num_key("拡大率", nullptr, &a.wiggle_scale, ui::Num{0.5f, 0.0f, 1000.0f, "%.1f", "%"}.use(0.0f, 100.0f), def.wiggle_scale,
-                    a.id + ".wiggle_scale");
-            vec3_key("中心", "回転・拡大の中心を、文字の中心からずらす", &a.pivot, move_num, def.pivot, a.id + ".pivot");
-            ImGui::PopID();
-            continue;
-        }
-        if (a.kind == TextAnimKind::Scatter) {
-            combo_enum("単位", "1 つとして動かすまとまり", &a.unit, kUnits, 5);
-            int_num("乱数", "ずらし方を変える番号", &a.seed, 0.2f, 1, 100000, nullptr, def.seed);
-            ui::note("下の値はばらつきの幅です (0 の欄はずらしません)");
-            vec3_key("位置", nullptr, &a.position, move_num, def.position, a.id + ".position");
-            vec3_key("回転", nullptr, &a.rotation, angle_num, def.rotation, a.id + ".rotation");
-            num_key("拡大率", nullptr, &a.wiggle_scale, ui::Num{0.5f, 0.0f, 1000.0f, "%.1f", "%"}.use(0.0f, 100.0f), def.wiggle_scale,
-                    a.id + ".wiggle_scale");
-            num_key("不透明度", "文字ごとに 100% からこの値まで下げる", &a.scatter_opacity, {0.5f, 0.0f, 100.0f, "%.1f", "%"},
-                    def.scatter_opacity, a.id + ".scatter_opacity");
-            vec3_key("中心", "回転・拡大の中心を、文字の中心からずらす", &a.pivot, move_num, def.pivot, a.id + ".pivot");
-            ImGui::PopID();
-            continue;
-        }
-        if (a.kind == TextAnimKind::Typewriter) {
-            combo_enum("単位", "1 つとして出すまとまり", &a.unit, kUnits, 5);
-            order_row("どこから出すか");
-            combo_enum("向き", "登場: 1 つずつ出す。退場: 1 つずつ消す", &a.direction, kDirections, 2);
-            num_key("始まり", "1 つ目が出る時間", &a.start, {0.01f, -10000.0f, 10000.0f, "%.2f", "秒"}, def.start,
-                    a.id + ".start");
-            num_key("速さ", "1 秒に出す文字 (単位) の数", &a.type_speed, ui::Num{0.1f, 0.0f, 1000.0f, "%.1f", "/秒"}.use(0.0f, 30.0f), def.type_speed,
-                    a.id + ".type_speed");
-            num("フェード", "1 つが出きるまでの時間。0 でぱっと出る", &a.type_fade, {0.005f, 0.0f, 10.0f, "%.2f", "秒"},
-                def.type_fade);
-            ImGui::PopID();
-            continue;
-        }
-        if (a.kind == TextAnimKind::Range) {
-            combo_enum("単位", "1 つとして動かすまとまり", &a.unit, kUnits, 5);
-            order_row("並べる順。範囲の 0% がこの順の先頭");
-            num_key("始まり", "範囲の始まり。0% = 先頭、100% = 最後", &a.range_start, ui::Num{0.2f, -1000.0f, 1000.0f, "%.1f", "%"}.use(0.0f, 100.0f),
-                    def.range_start, a.id + ".range_start");
-            num_key("終わり", "範囲の終わり", &a.range_end, ui::Num{0.2f, -1000.0f, 1000.0f, "%.1f", "%"}.use(0.0f, 100.0f), def.range_end,
-                    a.id + ".range_end");
-            num_key("オフセット", "始まりと終わりを一緒にずらす。キーを打つと範囲が文字の上を流れる", &a.range_offset,
-                    {0.2f, -1000.0f, 1000.0f, "%.1f", "%"}, def.range_offset, a.id + ".range_offset");
-            combo_enum("形", "範囲の中のかかり方。四角は一様、上り・下りは端へ向けて強く、三角・丸・なめらかは真ん中が一番強い",
-                       &a.range_shape, kRangeShapes, text3d::kRangeShapeCount);
-            ui::note("下の値は範囲の中の変形です");
-        } else {
-            combo_enum("単位", "1 つとして動かすまとまり", &a.unit, kUnits, 5);
-            combo_enum("順番", "どこから動き始めるか", &a.order, kOrders, 5);
-            if (a.order == text3d::AnimOrder::Random) {
-                int_num("乱数", "ランダムの順番を変える番号", &a.seed, 0.2f, 1, 100000, nullptr, def.seed);
-            }
-        }
-        if (entrance) {
-            combo_enum("向き", "登場: 変形した状態から元の位置へ。退場: 元の位置から変形した状態へ", &a.direction, kDirections, 2);
-            num_key("始まり", "動き始める時間", &a.start, {0.01f, -10000.0f, 10000.0f, "%.2f", "秒"}, def.start, a.id + ".start");
-            num_key("長さ", "全部の文字が動き終わるまでの時間", &a.duration, {0.01f, 0.0f, 10000.0f, "%.2f", "秒"}, def.duration,
-                    a.id + ".duration");
-            num_key("重なり", "100% で全部同時、0% で前の文字が終わってから次", &a.overlap, {0.5f, 0.0f, 100.0f, "%.1f", "%"},
-                    def.overlap, a.id + ".overlap");
-            ui::prop_row("カーブ", "1 文字ずつのイージング。ダイアログの文字アニメの「カーブ」と同じもの");
-            if (ui::begin_combo("##ease", ease_label(a.curve.ease))) {
-                const bool c = ease_menu_items(a.curve.ease, kHoldAnimHelp);
-                if (c && has_curve_shape(a.curve.ease)) open_curve_for_anim(a.id);
-                track(c);
-                ui::end_combo();
-            }
-            if (has_curve_shape(a.curve.ease)) check("反転", "イージングを前後に裏返す", &a.curve.reverse);
-            if (curve_window_button(a.curve.ease)) open_curve_for_anim(a.id);
-            ui::note(a.direction == text3d::AnimDirection::In ? "下の値は動き始めの状態です (そこから元の位置へ)"
-                                                              : "下の値は動き終わりの状態です (元の位置から)");
-        } else if (a.kind == TextAnimKind::Delay) {
-            num_key("ディレイ", "1 文字ごとの遅れ。2 文字目はこの秒数、3 文字目は 2 倍遅れて同じ動きをする", &a.delay,
-                    {0.002f, -10.0f, 10.0f, "%.3f", "秒"}, def.delay, a.id + ".delay");
-            ui::note("下の値にキーを打って動きを作ります (1 文字目の動き)");
-        }
-        vec3_key("位置", nullptr, &a.position, move_num, def.position, a.id + ".position");
-        vec3_key("回転", nullptr, &a.rotation, angle_num, def.rotation, a.id + ".rotation");
-        num_key("拡大率", nullptr, &a.scale, ui::Num{0.5f, 0.0f, 10000.0f, "%.1f", "%"}.use(0.0f, 200.0f), def.scale, a.id + ".scale");
-        num_key("不透明度", nullptr, &a.opacity, {0.5f, 0.0f, 100.0f, "%.1f", "%"}, def.opacity, a.id + ".opacity");
-        vec3_key("中心", "回転・拡大の中心を、文字の中心 (単位が「全体」なら文字列の中心) からずらす", &a.pivot, move_num,
-                 def.pivot, a.id + ".pivot");
-        ImGui::PopID();
-    }
-    if (move_up > 0) {
-        std::swap(list[static_cast<std::size_t>(move_up - 1)], list[static_cast<std::size_t>(move_up)]);
-    } else if (remove >= 0) {
-        list.erase(list.begin() + remove);
-    }
-    if (move_up > 0 || remove >= 0) track(true);
-}
 
 // 文字ごとのカーニング (M2-10): 選んでいる文字と、カーニングのある文字の横・縦 (キーを打てる)
 void draw_kerning_section(const Object& shown) {

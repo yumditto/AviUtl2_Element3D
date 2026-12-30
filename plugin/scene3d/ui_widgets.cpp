@@ -836,7 +836,13 @@ bool tree_toggle(const char* id, bool open, bool has_children) {
 void drag_source(const char* type, const std::string& payload, const char* label) {
     if (!ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceNoPreviewTooltip)) return;
     ImGui::SetDragDropPayload(type, payload.data(), payload.size());
-    // マウスの横に運んでいる物の名前
+    // マウスの横に運んでいる物の名前。右に入らなければ左へ (ImGui は、運んでいる間の吹き出しを画面の中へ寄せない)
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const float gap = px(kDragLabelOffset), width = ImGui::CalcTextSize(label).x + ImGui::GetStyle().WindowPadding.x * 2.0f;
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    if (mouse.x + gap + width > vp->WorkPos.x + vp->WorkSize.x) {
+        ImGui::SetNextWindowPos(ImVec2(std::max(mouse.x - gap, vp->WorkPos.x + width), mouse.y + gap), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
+    }
     ImGui::SetTooltip("%s", label);
     ImGui::EndDragDropSource();
 }
@@ -877,8 +883,8 @@ DropSpot drop_spot(const char* id, const char* type, ImVec2 mn, ImVec2 mx, float
     return spot;
 }
 
-void drop_line(float x0, float x1, float y) {
-    ImGui::GetWindowDrawList()->AddLine(ImVec2(x0, y), ImVec2(x1, y), color::accent, px(kLineBold));
+void drop_line(float x0, float x1, float y, bool allowed) {
+    ImGui::GetWindowDrawList()->AddLine(ImVec2(x0, y), ImVec2(x1, y), allowed ? color::accent : color::warn, px(kLineBold));
 }
 void drop_frame(ImVec2 mn, ImVec2 mx) {
     ImGui::GetWindowDrawList()->AddRect(mn, mx, color::accent, px(kRadiusButton), 0, px(kLineBold));

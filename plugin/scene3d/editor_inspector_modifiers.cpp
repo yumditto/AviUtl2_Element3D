@@ -64,68 +64,6 @@ void add_boolean_object_later(const std::string& host, const std::string& tool) 
     });
 }
 
-// 「モディファイアを追加」のメニュー
-void add_modifier_menu(Object& o) {
-    static const DeformType kTypes[] = {DeformType::Bend, DeformType::Twist, DeformType::Taper, DeformType::Wave,
-                                        DeformType::Noise};
-    static_assert(kMaxDeformers == 8 && kMaxBooleanSteps == 16, "下の説明の数と合わせる");
-    const bool group = is_plain_group(o), scattered = scatter_step_count(o) > 0;
-    const bool room = deform_count(o) < kMaxDeformers, usable = room && (!group || scattered);
-    for (const DeformType t : kTypes) {
-        if (ui::command(deform_type_label(t), nullptr,
-                        !room     ? "曲げ・ねじり・先細り・波打ち・ノイズは、合わせて 8 つまでです"
-                        : !usable ? "ふつうのグループでは、散布の並びに掛けます。先に「散布」を追加します"
-                                  : deform_type_help(t),
-                        usable)) {
-            Deformer d = make_deformer(t);
-            d.id = next_deformer_id(o.deforms);
-            o.deforms.push_back(std::move(d));
-            track(true);
-        }
-    }
-    ui::menu_separator();
-    static_assert(kMaxScatterSteps == 1, "下の説明の数と合わせる");
-    const bool inside = in_boolean(o), first = scatter_step_count(o) < kMaxScatterSteps;
-    if (ui::command(deform_type_label(DeformType::Scatter), nullptr,
-                    inside  ? "くり抜き・合体の中の形では使えません。一番外の形かグループに追加します"
-                    : first ? deform_type_help(DeformType::Scatter)
-                            : "散布は 1 つまでです",
-                    first && !inside) &&
-        !add_scatter_step(o).empty()) {
-        track(true);
-    }
-    if (group) {
-        ui::command(deform_type_label(DeformType::Boolean), nullptr, "ふつうのグループでは使えません。グループの「くり抜き・合体」をオンにします", false);
-        return;
-    }
-    if (boolean_step_count(o) >= kMaxBooleanSteps) {
-        ui::command(deform_type_label(DeformType::Boolean), nullptr, "くり抜き・合体は 16 までです", false);
-        return;
-    }
-    if (!ui::begin_submenu(deform_type_label(DeformType::Boolean))) return;
-    for (int k = 0; k < kBasicShapeKindCount; ++k) {
-        const auto kind = static_cast<BasicShapeKind>(k);
-        const bool solid = kind != BasicShapeKind::Plane;
-        if (ui::command(shape_kind_label(kind), nullptr,
-                        solid ? "新しい図形でくり抜きます。図形はこのオブジェクトの中に入ります" : "厚みが無いので使えません", solid)) {
-            add_boolean_shape_later(o.id, kind);
-        }
-    }
-    const std::vector<std::string> others = boolean_tool_choices(g.eval, o);
-    if (!others.empty()) ui::menu_separator();
-    for (const std::string& id : others) {
-        const Object* x = find_object(g.eval, id);
-        const bool locked = is_locked(g.eval, *x);
-        ImGui::PushID(id.c_str());
-        if (ui::command(object_label(*x), nullptr,
-                        locked ? "ロック中は使えません" : "このオブジェクトの中へ移して、くり抜きに使います (見た目の場所は変わりません)", !locked)) {
-            add_boolean_object_later(o.id, id);
-        }
-        ImGui::PopID();
-    }
-    ui::end_submenu();
-}
-
 // prefix で始まる値にキーがあるか
 bool has_keys_under(const std::string& prefix) {
     return std::any_of(g.scene.animation.begin(), g.scene.animation.end(),
@@ -396,130 +334,230 @@ void draw_scatter_modifier(const Object& o, Deformer& d, const Deformer& def, co
 
 }  // namespace
 
-// モディファイア: 変形 (S6-5) と「くり抜き・合体」(M2-46)・「散布」(M2-49)。上から順に掛かる
-void draw_modifier_section(Object& o) {
-    static const char* const kAxes[] = {"X", "Y", "Z"};
-    std::vector<Deformer>& list = o.deforms;
-    if (ui::button("モディファイアを追加", "種類を選んで追加します。上から順に掛かります")) ui::open_menu("##add_modifier");
-    if (ui::begin_menu("##add_modifier")) {
-        add_modifier_menu(o);
-        ui::end_menu();
+namespace {
+
+ui::Icon deform_icon(DeformType type) {
+    switch (type) {
+    case DeformType::Bend: return ui::Icon::Bend;
+    case DeformType::Twist: return ui::Icon::Twist;
+    case DeformType::Taper: return ui::Icon::Taper;
+    case DeformType::Wave: return ui::Icon::Wave;
+    case DeformType::Noise: return ui::Icon::Noise;
+    case DeformType::Boolean: return ui::Icon::Boolean;
+    case DeformType::Scatter: return ui::Icon::Scatter;
     }
-    if (list.empty()) {
-        ui::note(is_plain_group(o) ? "まだありません。「散布」で、中の物をまとめて、または混ぜて大量に並べます。"
-                 : has_shape(o)    ? "まだありません。曲げ・ねじり・先細り・波打ち・ノイズ・くり抜き・合体・散布を、好きな順に重ねます。"
-                                   : "まだありません。組み合わせた形全体に、変形・くり抜き・合体・散布を、好きな順に重ねます。");
+    return ui::Icon::Modifier;
+}
+ImU32 deform_color(DeformType type) { return type == DeformType::Boolean ? ui::color::kind_boolean_icon : ui::color::kind_solid_icon; }
+
+// 追加のメニューに出す 1 行の説明 (くわしくは deform_type_help)
+const char* deform_type_note(DeformType type) {
+    switch (type) {
+    case DeformType::Bend: return "弧に曲げる";
+    case DeformType::Twist: return "軸のまわりにねじる";
+    case DeformType::Taper: return "先を細く・太くする";
+    case DeformType::Wave: return "波のようにうねらせる";
+    case DeformType::Noise: return "表面をでこぼこにする";
+    case DeformType::Boolean: return "ほかの形で引く・足す・重ねる";
+    case DeformType::Scatter: return "写しを大量に並べる";
+    }
+    return "";
+}
+
+// 追加のメニューの 1 行。why: 使えない短い理由 (使えるなら null)、help: マウスを乗せたときの説明
+ui::MenuEntry deform_entry(DeformType type, const char* why, const char* help) {
+    return {deform_icon(type), deform_color(type), deform_type_label(type), why ? why : deform_type_note(type), help, !why};
+}
+
+// 足したものを選び、開いて見せる
+void reveal_modifier(std::string id) {
+    g.picked_modifier = std::move(id);
+    g.modifier_reveal = true;
+    track(true);
+}
+
+// くり抜き・合体の、形を選ぶメニュー
+void boolean_shape_menu(const Object& o) {
+    for (int k = 0; k < kBasicShapeKindCount; ++k) {
+        const auto kind = static_cast<BasicShapeKind>(k);
+        const bool solid = kind != BasicShapeKind::Plane;
+        if (ui::menu_entry(shape_kind_label(kind), {kind_icon(ObjectType::Shape, k), ui::color::kind_solid_icon, shape_kind_label(kind), nullptr,
+                                                    solid ? "新しい図形でくり抜きます。図形はこのオブジェクトの中に入ります" : "厚みが無いので使えません", solid})) {
+            add_boolean_shape_later(o.id, kind);
+        }
+    }
+    const std::vector<std::string> others = boolean_tool_choices(g.eval, o);
+    if (!others.empty()) ui::menu_separator();
+    for (const std::string& id : others) {
+        const Object* x = find_object(g.eval, id);
+        const bool locked = is_locked(g.eval, *x);
+        const std::string name = object_label(*x);
+        if (ui::menu_entry(id.c_str(),
+                           {object_icon(*x), kind_style(object_kind(*x)).icon, name.c_str(), nullptr,
+                            locked ? "ロック中は使えません" : "このオブジェクトの中へ移して、くり抜きに使います (見た目の場所は変わりません)", !locked})) {
+            add_boolean_object_later(o.id, id);
+        }
+    }
+}
+
+}  // namespace
+
+std::string deform_name(const Object& o, std::size_t index) {
+    return numbered_name(deform_type_label(o.deforms[index].type), o.deforms, index, [](const Deformer& d) { return d.type; });
+}
+
+// 右の設定の「追加」のメニュー (一番下に足す)
+void add_modifier_menu(Object& o) {
+    static const DeformType kTypes[] = {DeformType::Bend, DeformType::Twist, DeformType::Taper, DeformType::Wave,
+                                        DeformType::Noise};
+    static_assert(kMaxDeformers == 8 && kMaxBooleanSteps == 16 && kMaxScatterSteps == 1, "下の説明の数と合わせる");
+    const bool group = is_plain_group(o), scattered = scatter_step_count(o) > 0;
+    const char* why = deform_count(o) >= kMaxDeformers ? "合わせて 8 つまで" : group && !scattered ? "先に「散布」を追加" : nullptr;
+    const char* why_help = deform_count(o) >= kMaxDeformers ? "曲げ・ねじり・先細り・波打ち・ノイズは、合わせて 8 つまでです"
+                                                            : "ふつうのグループでは、散布の並びに掛けます。先に「散布」を追加します";
+    for (const DeformType t : kTypes) {
+        if (!ui::menu_entry(deform_type_label(t), deform_entry(t, why, why ? why_help : deform_type_help(t)))) continue;
+        Deformer d = make_deformer(t);
+        d.id = next_deformer_id(o.deforms);
+        o.deforms.push_back(d);
+        reveal_modifier(d.id);
+    }
+    ui::menu_separator();
+    {
+        constexpr DeformType t = DeformType::Scatter;
+        const bool inside = in_boolean(o);
+        const ui::MenuEntry entry = inside      ? deform_entry(t, "くり抜き・合体の中では使えない", "くり抜き・合体の中の形では使えません。一番外の形かグループに追加します")
+                                    : scattered ? deform_entry(t, "1 つまで", "散布は 1 つまでです")
+                                                : deform_entry(t, nullptr, deform_type_help(t));
+        if (ui::menu_entry(deform_type_label(t), entry)) {
+            if (std::string id = add_scatter_step(o); !id.empty()) reveal_modifier(std::move(id));
+        }
+    }
+    constexpr DeformType t = DeformType::Boolean;
+    if (group) {
+        ui::menu_entry(deform_type_label(t), deform_entry(t, "ふつうのグループでは使えない", "ふつうのグループでは使えません。グループの「くり抜き・合体」をオンにします"));
+    } else if (boolean_step_count(o) >= kMaxBooleanSteps) {
+        ui::menu_entry(deform_type_label(t), deform_entry(t, "16 まで", "くり抜き・合体は 16 までです"));
+    } else if (ui::begin_entry_submenu("boolean", deform_entry(t, nullptr, deform_type_help(t)))) {
+        boolean_shape_menu(o);
+        ui::end_submenu();
+    }
+}
+
+namespace {
+
+// カードの中の項目。scatter_at: 効いている散布の段の番号 (無ければ段の数)
+void modifier_rows(Object& o, std::size_t at, std::size_t scatter_at) {
+    static const char* const kAxes[] = {"X", "Y", "Z"};
+    Deformer& d = o.deforms[at];
+    const Deformer def = make_deformer(d.type);
+    const std::string key = o.id + ".deform." + d.id + ".";
+    if (is_plain_group(o) && !d.scatters() && at <= scatter_at) {
+        ui::note("ふつうのグループでは使いません。「くり抜き・合体」をオンにするか、変形なら散布より下に置くと使えます");
+    }
+    if (d.combines()) {
+        draw_boolean_modifier(d, find_object(g.eval, d.object));
         return;
     }
-    int remove = -1, move_up = -1;
+    if (d.scatters()) {
+        draw_scatter_modifier(o, d, def, key);
+        return;
+    }
+    if (at > scatter_at) ui::note("散布より下なので、写しの場所と向きに掛けます (写し 1 つずつの形は変えません)");
+    if (d.type != DeformType::Noise) {
+        combo_enum("軸", "変形の軸 (形の座標)。この向きに沿って曲げ・ねじり・先細り・波打ちが変わります", &d.axis, kAxes, 3);
+    }
+    const ui::Num angle{0.5f, -36000.0f, 36000.0f, "%.1f", "°"};
+    switch (d.type) {
+    case DeformType::Bend:
+        num_key("角度", "基点から両端までで曲げる角度の合計。360 で輪、負で逆へ", &d.amount, angle, def.amount, key + "amount");
+        num_key("向き", deform_direction_help(d.axis), &d.direction, angle, def.direction, key + "direction");
+        break;
+    case DeformType::Twist:
+        num_key("角度", "形の端から端までで回す角度。基点は回りません", &d.amount, angle, def.amount, key + "amount");
+        break;
+    case DeformType::Taper:
+        num_key("強さ", "基点から形の長さ 1 つ分離れた所で縮む割合 (基点の両側とも)。100 で点、負で太く", &d.amount,
+                {0.5f, -1000.0f, 1000.0f, "%.1f", "%"}, def.amount, key + "amount");
+        break;
+    case DeformType::Wave:
+        num_key("振幅", "波の高さ", &d.amount, {0.5f, -10000.0f, 10000.0f, "%.1f", "px"}, def.amount, key + "amount");
+        num_key("波長", "1 つの波の長さ", &d.wavelength, ui::Num{1.0f, 1.0f, 100000.0f, "%.1f", "px"}.use(0.0f, 500.0f), def.wavelength,
+                key + "wavelength");
+        num_key("位相", "波をずらす角度。キーで動かすと波が流れます", &d.phase, angle, def.phase, key + "phase");
+        num_key("向き", deform_direction_help(d.axis), &d.direction, angle, def.direction, key + "direction");
+        break;
+    case DeformType::Noise: {
+        static const char* const kKinds[] = {"なめらか", "とがり"};
+        const ui::Num shift{1.0f, -100000.0f, 100000.0f, "%.1f", "px"};
+        combo_enum("種類", "なめらか = 丸い盛り上がりとへこみ、とがり = 尾根のようにとがった山 (手前・上・右の面に出ます。反対側は谷)",
+                   &d.noise, kKinds, 2);
+        num_key("強さ", "表面をずらす量。0 で元の形", &d.amount, {0.5f, -10000.0f, 10000.0f, "%.1f", "px"}, def.amount,
+                key + "amount");
+        num_key("大きさ", "でこぼこ 1 つの大きさ", &d.wavelength, ui::Num{1.0f, 1.0f, 100000.0f, "%.1f", "px"}.use(0.0f, 500.0f), def.wavelength,
+                key + "wavelength");
+        int_num("細かさ", "細かいでこぼこを重ねる段の数。増やすと三角形が増えて重くなります", &d.detail, 0.05f, 1,
+                text3d::kMaxNoiseDetail, "", def.detail, {0, text3d::kMaxNoiseDetail});
+        num_key("変化", "でこぼこの形を変える角度。キーで動かすとうごめき、360 でちょうど元に戻ります", &d.phase, angle, def.phase,
+                key + "phase");
+        vec3_key("ずらし", "でこぼこの模様の位置。キーで動かすと模様が表面を流れます", &d.offset, shift, def.offset,
+                 key + "offset");
+        vec3_key("軸ごとの強さ", "X・Y・Z の向きへずらす割合。前面だけをでこぼこにするときは X と Y を 0 にします", &d.axes,
+                 {0.5f, -1000.0f, 1000.0f, "%.0f", "%"}, def.axes, key + "axes");
+        break;
+    }
+    case DeformType::Boolean:
+    case DeformType::Scatter: break;  // 上で出した
+    }
+    if (d.type == DeformType::Noise) return;  // 基点は無い
+    num_key("基点", d.type == DeformType::Wave ? "波の始まる所 (形の範囲の %。0 = 始め、50 = 中心、100 = 終わり)"
+                                               : "動かない所 (形の範囲の %。0 = 始め、50 = 中心、100 = 終わり)",
+            &d.base, {0.2f, -1000.0f, 1000.0f, "%.1f", "%"}, def.base, key + "base");
+}
+
+}  // namespace
+
+// モディファイアのカード: 変形 (S6-5) と「くり抜き・合体」(M2-46)・「散布」(M2-49)。上から順に掛かる
+void draw_modifier_cards(Object& o) {
+    std::vector<Deformer>& list = o.deforms;
+    if (list.empty()) {
+        ui::note(is_plain_group(o) ? "まだありません。右上の「追加」から「散布」を選ぶと、中の物をまとめて、または混ぜて大量に並べます。"
+                 : has_shape(o)    ? "まだありません。右上の「追加」から、形の変形・くり抜き・散布を好きな順に重ねます。"
+                                   : "まだありません。右上の「追加」から、組み合わせた形全体に、変形・くり抜き・散布を好きな順に重ねます。");
+        return;
+    }
+    std::vector<StackCard> cards;
+    for (std::size_t i = 0; i < list.size(); ++i) {
+        const Deformer& d = list[i];
+        const Object* tool = d.combines() ? find_object(g.eval, d.object) : nullptr;
+        cards.push_back({d.id, deform_name(o, i), tool ? object_label(*tool) : std::string(), deform_icon(d.type), deform_color(d.type), d.enabled,
+                         d.combines()   ? "オフにすると、組み合わせず、組み合わせる形も描きません"
+                         : d.scatters() ? "オフにすると、写しを並べず、元のまま 1 つ描きます"
+                                        : "オフにすると、この変形を掛けません",
+                         d.combines()   ? "組み合わせをやめます。形は、中のふつうのオブジェクトとして残ります"
+                         : d.scatters() ? "散布とそのキーを消します (写しを並べる前に戻ります)"
+                                        : "この変形とそのキーを消します"});
+    }
     const Deformer* scatter = in_boolean(o) ? nullptr : scatter_step(o);
     const std::size_t scatter_at = scatter ? static_cast<std::size_t>(scatter - list.data()) : list.size();
-    for (int i = 0; i < static_cast<int>(list.size()); ++i) {
-        Deformer& d = list[static_cast<std::size_t>(i)];
-        const Deformer def = make_deformer(d.type);
-        const Object* tool = d.combines() ? find_object(g.eval, d.object) : nullptr;
-        ImGui::PushID(d.id.c_str());
-        std::string title = std::to_string(i + 1) + ". " + deform_type_label(d.type);
-        if (tool) title += std::string(" (") + object_label(*tool) + ")";
-        title += std::string(d.enabled ? "" : " (オフ)") + "###deform";
-        if (!ui::section(title.c_str())) {
-            ImGui::PopID();
-            continue;
-        }
-        check("使う",
-              d.combines()   ? "オフにすると、組み合わせず、組み合わせる形も描きません"
-              : d.scatters() ? "オフにすると、写しを並べず、元のまま 1 つ描きます"
-                             : "オフにすると、この変形を掛けません",
-              &d.enabled);
-        // 散布は、くり抜き・合体より後ろにだけ置ける (M2-49)
-        const auto at = static_cast<std::size_t>(i);
-        const bool up = can_move_step(o, at, -1), down = can_move_step(o, at, 1);
-        const bool group = is_plain_group(o);
-        const char* const kOrder = group ? "ふつうのグループでは、変形は散布より下にだけ置けます" : "散布は、くり抜き・合体より下にだけ置けます";
-        ui::begin_disabled(!up);
-        if (ui::small_button("上へ", !up && i > 0 ? kOrder : "先に掛けます")) move_up = i;
-        ui::end_disabled();
-        ImGui::SameLine();
-        ui::begin_disabled(!down);
-        if (ui::small_button("下へ", !down && at + 1 < list.size() ? kOrder : "後に掛けます")) move_up = i + 1;
-        ui::end_disabled();
-        ImGui::SameLine();
-        if (ui::small_button("削除", d.combines()   ? "組み合わせをやめます。形は、中のふつうのオブジェクトとして残ります"
-                                     : d.scatters() ? "散布とそのキーを消します (写しを並べる前に戻ります)"
-                                                    : "この変形とそのキーを消します")) {
-            remove = i;
-        }
-        const std::string key = o.id + ".deform." + d.id + ".";
-        if (group && !d.scatters() && at <= scatter_at) {
-            ui::note("ふつうのグループでは使いません。「くり抜き・合体」をオンにするか、変形なら散布より下に追加すると使えます");
-        }
-        if (!d.deforms()) {
-            if (d.combines()) draw_boolean_modifier(d, tool);
-            else draw_scatter_modifier(o, d, def, key);
-            ImGui::PopID();
-            continue;
-        }
-        if (at > scatter_at) ui::note("散布より下なので、写しの場所と向きに掛けます (写し 1 つずつの形は変えません)");
-        if (d.type != DeformType::Noise) {
-            combo_enum("軸", "変形の軸 (形の座標)。この向きに沿って曲げ・ねじり・先細り・波打ちが変わります", &d.axis, kAxes, 3);
-        }
-        const ui::Num angle{0.5f, -36000.0f, 36000.0f, "%.1f", "°"};
-        switch (d.type) {
-        case DeformType::Bend:
-            num_key("角度", "基点から両端までで曲げる角度の合計。360 で輪、負で逆へ", &d.amount, angle, def.amount, key + "amount");
-            num_key("向き", deform_direction_help(d.axis), &d.direction, angle, def.direction, key + "direction");
-            break;
-        case DeformType::Twist:
-            num_key("角度", "形の端から端までで回す角度。基点は回りません", &d.amount, angle, def.amount, key + "amount");
-            break;
-        case DeformType::Taper:
-            num_key("強さ", "基点から形の長さ 1 つ分離れた所で縮む割合 (基点の両側とも)。100 で点、負で太く", &d.amount,
-                    {0.5f, -1000.0f, 1000.0f, "%.1f", "%"}, def.amount, key + "amount");
-            break;
-        case DeformType::Wave:
-            num_key("振幅", "波の高さ", &d.amount, {0.5f, -10000.0f, 10000.0f, "%.1f", "px"}, def.amount, key + "amount");
-            num_key("波長", "1 つの波の長さ", &d.wavelength, ui::Num{1.0f, 1.0f, 100000.0f, "%.1f", "px"}.use(0.0f, 500.0f), def.wavelength,
-                    key + "wavelength");
-            num_key("位相", "波をずらす角度。キーで動かすと波が流れます", &d.phase, angle, def.phase, key + "phase");
-            num_key("向き", deform_direction_help(d.axis), &d.direction, angle, def.direction, key + "direction");
-            break;
-        case DeformType::Noise: {
-            static const char* const kKinds[] = {"なめらか", "とがり"};
-            const ui::Num shift{1.0f, -100000.0f, 100000.0f, "%.1f", "px"};
-            combo_enum("種類", "なめらか = 丸い盛り上がりとへこみ、とがり = 尾根のようにとがった山 (手前・上・右の面に出ます。反対側は谷)",
-                       &d.noise, kKinds, 2);
-            num_key("強さ", "表面をずらす量。0 で元の形", &d.amount, {0.5f, -10000.0f, 10000.0f, "%.1f", "px"}, def.amount,
-                    key + "amount");
-            num_key("大きさ", "でこぼこ 1 つの大きさ", &d.wavelength, ui::Num{1.0f, 1.0f, 100000.0f, "%.1f", "px"}.use(0.0f, 500.0f), def.wavelength,
-                    key + "wavelength");
-            int_num("細かさ", "細かいでこぼこを重ねる段の数。増やすと三角形が増えて重くなります", &d.detail, 0.05f, 1,
-                    text3d::kMaxNoiseDetail, "", def.detail, {0, text3d::kMaxNoiseDetail});
-            num_key("変化", "でこぼこの形を変える角度。キーで動かすとうごめき、360 でちょうど元に戻ります", &d.phase, angle, def.phase,
-                    key + "phase");
-            vec3_key("ずらし", "でこぼこの模様の位置。キーで動かすと模様が表面を流れます", &d.offset, shift, def.offset,
-                     key + "offset");
-            vec3_key("軸ごとの強さ", "X・Y・Z の向きへずらす割合。前面だけをでこぼこにするときは X と Y を 0 にします", &d.axes,
-                     {0.5f, -1000.0f, 1000.0f, "%.0f", "%"}, def.axes, key + "axes");
-            break;
-        }
-        case DeformType::Boolean:
-        case DeformType::Scatter: break;  // 上で出した
-        }
-        if (d.type == DeformType::Noise) {  // 基点は無い
-            ImGui::PopID();
-            continue;
-        }
-        num_key("基点", d.type == DeformType::Wave ? "波の始まる所 (形の範囲の %。0 = 始め、50 = 中心、100 = 終わり)"
-                                                   : "動かない所 (形の範囲の %。0 = 始め、50 = 中心、100 = 終わり)",
-                &d.base, {0.2f, -1000.0f, 1000.0f, "%.1f", "%"}, def.base, key + "base");
-        ImGui::PopID();
-    }
-    if (move_up > 0) {
-        std::swap(list[static_cast<std::size_t>(move_up - 1)], list[static_cast<std::size_t>(move_up)]);
-    } else if (remove >= 0) {
-        list.erase(list.begin() + remove);
-    }
-    if (move_up > 0 || remove >= 0) track(true);
+    CardStack stack;
+    stack.drag_type = "scene3d_modifier";
+    stack.owner = o.id;
+    stack.picked = &g.picked_modifier;
+    stack.reveal = std::exchange(g.modifier_reveal, false);
+    stack.locked = is_locked(g.eval, o);
+    stack.blocked = [&o](std::size_t from, std::size_t to) -> const char* {
+        if (can_move_step_to(o, from, to)) return nullptr;
+        const Deformer& d = o.deforms[from];
+        const bool cut = d.combines() || (d.scatters() && to < from);  // ふつうのグループでも、散布とくり抜き・合体の決まりは同じ
+        return is_plain_group(o) && !cut ? "ふつうのグループでは、変形は散布より下にだけ置けます" : "散布は、くり抜き・合体より下にだけ置けます";
+    };
+    stack.rows = [&o, scatter_at](std::size_t i) { modifier_rows(o, i, scatter_at); };
+    const CardEdit e = draw_cards(stack, cards);
+    if (e.what == CardEdit::What::Toggle) list[e.at].enabled = !list[e.at].enabled;
+    if (e.what == CardEdit::What::Move) move_step(o, e.at, e.to);
+    if (e.what == CardEdit::What::Remove) list.erase(list.begin() + static_cast<std::ptrdiff_t>(e.at));
+    if (e.what != CardEdit::What::None) track(true);
     draw_modifier_result(o);
 }
 

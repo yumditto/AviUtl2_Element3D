@@ -437,7 +437,8 @@ TitleResult title_row(const char* id, const TitleRow& row) {
     TitleResult out;
     ImGui::PushID(id);
     const float mark = row.mark_help ? help_mark_width() + ImGui::GetStyle().ItemInnerSpacing.x : 0.0f;
-    const ImVec2 size(std::max(ImGui::GetContentRegionAvail().x - mark, px(kMinArea)), ImGui::GetFrameHeight());
+    const float reserve = row.reserve > 0.0f ? row.reserve + px(space::s) : 0.0f;
+    const ImVec2 size(std::max(ImGui::GetContentRegionAvail().x - mark - reserve, px(kMinArea)), ImGui::GetFrameHeight());
     const ImVec2 mn = ImGui::GetCursorScreenPos(), mx(mn.x + size.x, mn.y + size.y);
     const float cy = (mn.y + mx.y) * 0.5f, glyph = px(kToolGlyph), from = mn.x + glyph + px(space::s);
     push_note_font();
@@ -501,10 +502,10 @@ namespace {
 // 大きさが次の描画まで決まらず、出した直後に中が切れて見えるため)
 struct OpenCard {
     ImDrawListSplitter layers;  // 0 = 下地、1 = 中身
-    ImVec2 min;
+    ImVec2 at, min;                             // 置き始めた所と、枠の左上
     float content_max = 0.0f, work_max = 0.0f;  // 窓の右端 (end_card で戻す)
     float width = 0.0f;
-    bool selected = false;
+    bool selected = false, reveal = false;
 };
 OpenCard g_card;  // カードの中にカードは置かない
 
@@ -516,9 +517,13 @@ CardHead begin_card(const char* id, const Card& card) {
     ImDrawList* dl = window->DrawList;
     const float pad_x = px(space::s), pad_y = px(space::xs);
     ImGui::PushID(id);
-    g_card.min = ImGui::GetCursorScreenPos();
-    g_card.width = std::max(ImGui::GetContentRegionAvail().x, px(kMinArea));
+    // 枠は、中身の左右の端より少し外まで広げる (窓の余白の中)。中の項目の幅を、カードの無いタブに近づけるため
+    const float outer = px(space::xs);
+    g_card.at = ImGui::GetCursorScreenPos();
+    g_card.min = ImVec2(g_card.at.x - outer, g_card.at.y);
+    g_card.width = std::max(ImGui::GetContentRegionAvail().x, px(kMinArea)) + outer * 2.0f;
     g_card.selected = card.selected;
+    g_card.reveal = card.reveal;
     g_card.content_max = window->ContentRegionRect.Max.x;
     g_card.work_max = window->WorkRect.Max.x;
     g_card.layers.Split(dl, 2);
@@ -535,21 +540,38 @@ CardHead begin_card(const char* id, const Card& card) {
     const float h = ImGui::GetFrameHeight(), cell = px(kIconSize) + px(space::s);
     const float width = std::max(ImGui::GetContentRegionAvail().x, px(kMinArea));
     ImGui::SetNextItemAllowOverlap();
-    out.pressed = ImGui::InvisibleButton("##head", ImVec2(width, h));
-    if (out.pressed) {
+    if (ImGui::InvisibleButton("##head", ImVec2(width, h)) || (card.reveal && !out.open)) {
         out.open = !out.open;
         store->SetBool(open_id, out.open);
     }
     const bool hovered = ImGui::IsItemHovered();
-    out.mn = ImGui::GetItemRectMin();
-    out.mx = ImGui::GetItemRectMax();
-    const ImGuiLastItemData head = ImGui::GetCurrentContext()->LastItemData;
-    const float cy = (out.mn.y + out.mx.y) * 0.5f;
-    float right = out.mx.x;
+    const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+    // 右クリックは、上に重ねた目・つまみの上でも (使えない間は出さない)
+    out.menu = (ImGui::GetItemFlags() & ImGuiItemFlags_Disabled) == 0 && ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
+               ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(ImVec2(g_card.min.x, mn.y), ImVec2(g_card.min.x + g_card.width, mx.y));
+    const float cy = (mn.y + mx.y) * 0.5f, glyph = px(kToolGlyph), from = mn.x + glyph + px(space::s);
+    // 名前と、その右の薄い文字。右端は、この後に重ねる目とつまみの分を空ける
+    const bool enabled = !card.enabled || *card.enabled;
+    const float to = mx.x - cell * static_cast<float>((card.drag_type ? 1 : 0) + (card.enabled ? 1 : 0)) - px(space::xs);
+    push_heading_font();
+    const float name_w = ImGui::CalcTextSize(card.name).x, sub_x = std::floor(from + name_w + px(space::s));
+    clipped_text(dl, mn, ImVec2(to, mx.y), ImVec2(from, cy - ImGui::GetTextLineHeight() * 0.5f),
+                 ImGui::GetColorU32(enabled || hovered ? color::text : color::text_weak), card.name);
+    pop_font();
+    if (card.sub && *card.sub) {
+        push_note_font();
+        const bool cut = sub_x + ImGui::CalcTextSize(card.sub).x > to;
+        clipped_text(dl, mn, ImVec2(std::max(to, sub_x), mx.y), ImVec2(sub_x, std::floor(cy - ImGui::GetTextLineHeight() * 0.5f)),
+                     ImGui::GetColorU32(color::text_weak), card.sub);
+        pop_font();
+        if (cut) help(card.sub);
+    }
+    draw_icon(dl, card.icon, ImVec2(mn.x + glyph * 0.5f, cy), glyph, ImGui::GetColorU32(enabled ? card.icon_color : color::text_weak));
+    float right = mx.x;
     // 右端から つまみ・目 (押せる幅はどちらも cell)
     const auto mark = [&](const char* mark_id, Icon icon, const char* help_text) {
         right -= cell;
-        ImGui::SetCursorScreenPos(ImVec2(right, out.mn.y));
+        ImGui::SetCursorScreenPos(ImVec2(right, mn.y));
         const bool hit = ImGui::InvisibleButton(mark_id, ImVec2(cell, h));
         const bool hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
         help(help_text);
@@ -558,26 +580,19 @@ CardHead begin_card(const char* id, const Card& card) {
     };
     if (card.drag_type) {
         mark("##grip", Icon::Grip, "ドラッグで順番を変える");
-        drag_source(card.drag_type, card.drag_payload, card.name);
+        drag_source(card.drag_type, card.drag_payload, card.drag_label.empty() ? card.name : card.drag_label.c_str());
     }
-    const bool enabled = !card.enabled || *card.enabled;
-    if (card.enabled) out.toggled = mark("##eye", enabled ? Icon::Visible : Icon::Hidden, enabled ? "オフ" : "オン");
-    // アイコンと名前 (オフなら薄く)
-    const float glyph = px(kToolGlyph);
-    draw_icon(dl, card.icon, ImVec2(out.mn.x + glyph * 0.5f, cy), glyph, ImGui::GetColorU32(enabled ? card.icon_color : color::text_weak));
-    push_heading_font();
-    clipped_text(dl, out.mn, ImVec2(right - px(space::xs), out.mx.y),
-                 ImVec2(out.mn.x + glyph + px(space::s), cy - ImGui::GetTextLineHeight() * 0.5f),
-                 ImGui::GetColorU32(enabled || hovered ? color::text : color::text_weak), card.name);
-    pop_font();
-    // 直前の部品は頭の行に戻す (呼ぶ側が右クリックのメニュー・落とす先を付けられるように)
-    ImGui::GetCurrentContext()->LastItemData = head;
+    if (card.enabled) out.toggled = mark("##eye", enabled ? Icon::Visible : Icon::Hidden, card.eye_help ? card.eye_help : enabled ? "オフ" : "オン");
+    ImGui::PushStyleColor(ImGuiCol_Button, color::card_button);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, color::card_button_hover);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, color::card_button_active);
     return out;
 }
 
-void end_card() {
+CardBox end_card() {
     ImGuiWindow* window = ImGui::GetCurrentWindow();
     ImDrawList* dl = window->DrawList;
+    ImGui::PopStyleColor(3);
     ImGui::EndGroup();
     const ImVec2 max(g_card.min.x + g_card.width, ImGui::GetItemRectMax().y + px(space::xs));
     window->ContentRegionRect.Max.x = g_card.content_max;
@@ -586,11 +601,14 @@ void end_card() {
     dl->AddRectFilled(g_card.min, max, ImGui::GetColorU32(color::raised), px(kRadiusCard));
     if (g_card.selected) dl->AddRect(g_card.min, max, ImGui::GetColorU32(color::accent), px(kRadiusCard), ImDrawFlags_None, px(kLine));
     g_card.layers.Merge(dl);
-    // カード全体を 1 つの部品として置く。次のカードとの間は 8 (部品の間の 4 + 4)
-    ImGui::SetCursorScreenPos(g_card.min);
-    ImGui::Dummy(ImVec2(g_card.width, max.y - g_card.min.y + px(space::xs)));
+    // カード全体を 1 つの部品として置く。次のカードとの間は kCardGap (部品の間を含む)
+    const float gap = std::max(px(kCardGap) - ImGui::GetStyle().ItemSpacing.y, 0.0f);
+    ImGui::SetCursorScreenPos(g_card.at);
+    ImGui::Dummy(ImVec2(g_card.width - (g_card.at.x - g_card.min.x) * 2.0f, max.y - g_card.min.y + gap));
     ImGui::EndGroup();
     ImGui::PopID();
+    if (g_card.reveal) ImGui::ScrollToRect(window, ImRect(g_card.min, max), ImGuiScrollFlags_KeepVisibleEdgeY);
+    return {g_card.min, max};
 }
 
 }  // namespace scene3d::plugin::ui

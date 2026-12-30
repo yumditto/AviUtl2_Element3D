@@ -107,13 +107,15 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 |---|---|---|
 | `editor_inspector.cpp` | 入口 (左の縦のタブ・一番上の行・中身の窓) と、オブジェクトに共通の設定 (ピボット・親・出す範囲・整列)。タブの並びは core の `inspector_tabs.cpp` | `draw_inspector`・`object_tab_column`・`draw_object_inspector`・`draw_align_section` |
 | `editor_inspector_overview.cpp` | シーンのタブの表 (一覧の「シーン」の行も同じ表) と、何も選んでいないときの「概要」 | `scene_tabs`・`scene_rows`・`draw_scene_overview` |
-| `editor_inspector_text.cpp` | 3Dテキスト (ダイアログの文字の項目)・文字アニメ・カーニング | `draw_text_inspector`・`TextItemTarget`・`draw_group_items`・`draw_text_anim_section` |
+| `editor_inspector_text.cpp` | 3Dテキスト (ダイアログの文字の項目)・カーニング | `draw_text_inspector`・`TextItemTarget`・`draw_group_items` |
+| `editor_inspector_text_anim.cpp` | 文字アニメのカードと、追加のメニュー | `draw_text_anim_cards`・`text_anim_rows`・`add_text_anim_menu` |
+| `editor_cards.cpp` | 縦に積むカードの操作 (モディファイアと文字アニメで共通): 選ぶ・並べ替え・オンとオフ・右クリック・Delete。カードの見た目は `ui_panels.cpp` の `begin_card` | `draw_cards` |
 | `editor_inspector_camera.cpp` | 視点とカメラ (場所・レンズ・ピント・ぼけ)・本体のカメラ制御 | `draw_camera_inspector`・`draw_camera_*_section` |
 | `editor_inspector_light.cpp` | ライティング・ライト (場所・配光・影)・オブジェクトの影 | `draw_lighting_inspector`・`draw_light_*_section` |
 | `editor_inspector_scene.cpp` | シーン全体: 効果・環境・大気・霧・コントロール・設定 | `draw_effects_inspector`・`draw_environment_inspector`・`draw_fog_inspector`・`draw_settings_inspector` |
 | `editor_inspector_shape.cpp` | 図形・宝石・押し出し・回転体・スイープ | `draw_shape_section`・`draw_extrude_sections`・`draw_sweep_sections`・`bevel_profile_grid` |
 | `editor_inspector_model.cpp` | 読み込んだモデル (ファイル・メッシュ・質感スロット) | `draw_model_sections` |
-| `editor_inspector_modifiers.cpp` | モディファイア (変形・くり抜き・合体・散布) | `draw_modifier_section`・`draw_scatter_modifier` |
+| `editor_inspector_modifiers.cpp` | モディファイア (変形・くり抜き・合体・散布) | `draw_modifier_cards`・`modifier_rows`・`add_modifier_menu`・`draw_scatter_modifier` |
 | `editor_inspector_air.cpp` | 煙・雲、浮遊物 | `draw_volume_sections`・`draw_motes_sections` |
 | `editor_inspector_material.cpp` | 質感 (値・テクスチャ・シェーダー)、質感の枠の行、割り当て、ドラッグ | `draw_material_inspector`・`slot_material_row`・`drop_material_later` |
 
@@ -124,7 +126,7 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | `ui_theme.*` | 色・大きさなどの見た目の値 |
 | `ui_widgets.*` | 共通の部品。宣言は全部 `ui_widgets.hpp`。中身は、値の部品 (数値の欄・スイッチ・色・選ぶ一覧)・ボタン・行・文がここ |
 | `ui_panels.cpp` | まとまりの部品の中身: 見出し (`section`)・形を選ぶ格子 (`choice_grid`)・絵で選ぶ格子 (`picture_grid`)・色見本・アイコンのボタン・縦のタブ・一番上の行 (`title_row`)・オンとオフのまとめ (`switch_row`)・カード (`begin_card`)・視点の上に重ねる箱 (`begin_overlay`) |
-| `ui_list.cpp` | 探す・並べる部品の中身: 探す欄 (`search_input`)・一覧の行 (`icon_row`)・絵の並ぶメニュー (`menu_cell`)・押してほしいボタン (`primary_button`) |
+| `ui_list.cpp` | 探す・並べる部品の中身: 探す欄 (`search_input`)・一覧の行 (`icon_row`)・絵の並ぶメニュー (`menu_cell`)・種類を選んで足すメニュー (`menu_entry`)・押してほしいボタン (`primary_button`) |
 | `ui_icons.*` | 線のアイコン (24×24 のマス、太さ 1.6)。足すときは `Icon` に名前、`draw_icon` に線 |
 | `view_grid_gpu.*` | 視点のグリッド |
 | `view_backdrop.*` | プレビューの背景を描く・画像を裏で読む・背景の明るさで線の色を分ける (`by_tone`) |

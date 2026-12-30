@@ -85,6 +85,7 @@ constexpr unsigned kObjects = 1u << 0;  // 一覧・視点
 constexpr unsigned kBottom = 1u << 1;   // 下の区画 (どのタブでも)
 constexpr unsigned kKeys = 1u << 2;     // タイムラインのキーの行
 constexpr unsigned kLibrary = 1u << 3;  // 質感・モデルの一覧のマス
+constexpr unsigned kCards = 1u << 4;    // 右の設定の、選んでいるカード (モディファイア・文字アニメ)
 constexpr unsigned kNone = 0;           // 右の設定・別の窓 (どこでも効く命令だけ)
 constexpr unsigned kAnywhere = ~0u;
 }  // namespace place
@@ -261,9 +262,13 @@ struct Editor {
     std::string sel_id;  // sel == Object のときのオブジェクトの id
     // 選んでいるオブジェクト (Ctrl / Shift + クリックで複数。ダイアログの文字は _text)。最後に選んだもの = sel
     std::vector<std::string> picked;
-    // 文字アニメ (_text の設定のタブ): タイムラインの行で選んだものの id。anim_reveal: そのタブを開いて、その見出しまで流す (1 回だけ)
+    // 文字アニメ (_text の設定のタブ): 選んでいるもの (カードか、タイムラインの行) の id。anim_reveal: そのタブを開いて、そのカードまで流す (1 回だけ)
     std::string picked_anim;
     bool anim_reveal = false;
+    // モディファイアのカード (M2-68): 選んでいるものの id。reveal: 開いて、そこまで流す (1 回だけ。足したとき)
+    std::string picked_modifier;
+    bool modifier_reveal = false;
+    bool card_delete = false;  // 選んでいるカードを消す (Delete キー。次に並べるとき、editor_cards.cpp が行う)
     std::optional<SceneEffect> reveal_effect;  // 「概要」で名前を押した効果: 「効果」のタブをその見出しまで流す (1 回だけ)
     std::string outliner_query;  // 一覧の「検索」の文字
     std::unordered_set<std::string> collapsed;  // 一覧で閉じている親 (このセッションの間だけ覚える)
@@ -379,6 +384,8 @@ enum class Command {
     SlideStart, SlideEnd, TrimStart, TrimEnd, DeleteKey, PreviousKey, NextKey,
     // 一覧 (質感・モデル)
     ItemRename, ItemDuplicate, ItemCopy, ItemPaste, ItemDelete,
+    // 右の設定のカード
+    CardDelete,
 };
 
 const char* command_name(Command c);
@@ -700,11 +707,59 @@ void parent_row(const std::string& id);
 void draw_inspector();
 
 //---------------------------------------------------------------------
-//	editor_inspector_text.cpp: 右の設定: 3Dテキスト (ダイアログの文字の項目・文字アニメ・カーニング)
+//	editor_cards.cpp: 右の設定に縦に積むカード (モディファイア・文字アニメ): 選ぶ・並べ替え・オンとオフ・削除
+//---------------------------------------------------------------------
+struct StackCard {
+    std::string id;    // この並びの中で 1 つだけ
+    std::string name;
+    std::string sub;   // 名前の右に薄く (組み合わせる形の名前)
+    ui::Icon icon;
+    ImU32 icon_color;
+    bool enabled = true;
+    const char* eye_help = nullptr;     // オフにするとどうなるか
+    const char* remove_help = nullptr;  // 消すとどうなるか
+};
+struct CardStack {
+    const char* drag_type = "";      // つまみで運ぶ物の種類 (ほかの並びへは落とせない)
+    std::string owner;               // 持ち主の id (カードの開閉を、持ち主ごとに覚えるため)
+    std::string* picked = nullptr;   // 選んでいるカードの id
+    bool reveal = false;             // 選んでいるカードを開いて、見える所まで流す
+    bool locked = false;             // ロック中 (呼ぶ側で begin_disabled の中に置く。Delete も効かせない)
+    // 番号 from を番号 to へ動かせない理由 (動かせるなら null)
+    std::function<const char*(std::size_t from, std::size_t to)> blocked;
+    std::function<void(std::size_t)> rows;  // 開いているカードの中の項目
+};
+// カードにした操作 1 つ。並べ終わった後に、呼ぶ側が値を変える (1 つの操作 = 元に戻す 1 回)
+struct CardEdit {
+    enum class What { None, Toggle, Move, Remove } what = What::None;
+    std::size_t at = 0, to = 0;  // カードの番号。to は動かした後の番号 (Move)
+};
+CardEdit draw_cards(const CardStack& stack, const std::vector<StackCard>& cards);
+// list の index 番目の名前。kind_of の同じ物がほかにもあれば、上から何番目かを後ろに付ける (「曲げ 2」)
+template <typename T, typename KindOf>
+std::string numbered_name(const char* label, const std::vector<T>& list, std::size_t index, const KindOf& kind_of) {
+    std::size_t same = 0, order = 0;
+    for (std::size_t i = 0; i < list.size(); ++i) {
+        if (kind_of(list[i]) != kind_of(list[index])) continue;
+        ++same;
+        if (i <= index) ++order;
+    }
+    return same > 1 ? std::string(label) + " " + std::to_string(order) : std::string(label);
+}
+
+//---------------------------------------------------------------------
+//	editor_inspector_text.cpp: 右の設定: 3Dテキスト (ダイアログの文字の項目・カーニング)
 //---------------------------------------------------------------------
 void apply_items_local();
 void draw_text_inspector(ObjectTab tab);
+
+//---------------------------------------------------------------------
+//	editor_inspector_text_anim.cpp: 右の設定: 文字アニメのカードと、追加のメニュー
+//---------------------------------------------------------------------
 const char* text_anim_kind_label(TextAnimKind kind);
+std::string text_anim_name(const Scene& scene, std::size_t index);  // カードとタイムラインの名前。同じ種類が 2 つ以上あれば番号を付ける
+void add_text_anim_menu();
+void draw_text_anim_cards();
 
 //---------------------------------------------------------------------
 //	editor_inspector_camera.cpp: 右の設定: 視点とカメラ (場所・レンズ・ピント・ぼけ)、本体のカメラ制御
@@ -845,7 +900,9 @@ void draw_model_sections(Object& o, ObjectTab tab);
 //---------------------------------------------------------------------
 //	editor_inspector_modifiers.cpp: 右の設定: モディファイア (変形・くり抜き・合体・散布)
 //---------------------------------------------------------------------
-void draw_modifier_section(Object& o);
+std::string deform_name(const Object& o, std::size_t index);  // カードとタイムラインの名前。同じ種類が 2 つ以上あれば番号を付ける
+void add_modifier_menu(Object& o);
+void draw_modifier_cards(Object& o);
 bool in_boolean(const Object& o);
 void draw_boolean_operand_section(Object& o);
 void draw_boolean_group_section(Object& o);

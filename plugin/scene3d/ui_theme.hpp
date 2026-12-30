@@ -42,6 +42,9 @@ constexpr ImU32 axis_z = hex(0x5B8FD9);
 // 表の色の、マウスが乗っている・押している間の色
 constexpr ImU32 raised_hover = hex(0x33373D);  // ボタン・行・メニューの項目
 constexpr ImU32 raised_active = hex(0x3E434A);
+constexpr ImU32 card_button = raised_hover;    // カードの中のボタン (カードと同じ raised だと、地に溶けて見えない)
+constexpr ImU32 card_button_hover = raised_active;
+constexpr ImU32 card_button_active = hex(0x4A4F57);
 constexpr ImU32 frame_hover = hex(0x1A1C20);  // 入力欄 (panel より暗いまま)
 constexpr ImU32 frame_active = hex(0x1D2024);
 constexpr ImU32 accent_bg_hover = hex(0x344A67);  // 選んだ行
@@ -211,6 +214,7 @@ constexpr float kGizmoTip = 6.0f;             // 矢印・四角の先の大き�
 constexpr float kSnapRadius = 12.0f;          // 吸着: マウスからこの距離に写る角・面の中心に吸い付く
 constexpr float kSnapMark = 5.0f;             // 吸い付いた所の印の大きさ
 constexpr float kDragLabelOffset = 16.0f;     // ギズモのドラッグ中の量の表示 (マウスからずらす)
+constexpr float kCardGap = 8.0f;              // 縦に積むカードの間
 constexpr float kPopupWidth = 280.0f;         // 設定を並べる小さな窓 (スナップの刻みなど) の幅
 // 視点の出力の枠と、視点の上の道具 (M2-66)
 constexpr float kViewMargin = 28.0f;       // 枠のまわりに最低限空ける幅 (下に「出力 1920 × 1080」が入る)

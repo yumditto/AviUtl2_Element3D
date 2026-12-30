@@ -78,6 +78,11 @@ constexpr CommandRow kCommands[] = {
     {Command::ItemCopy, "item_copy", "コピー", place::kLibrary, {kCtrl | ImGuiKey_C}, copy_library_item},
     {Command::ItemPaste, "item_paste", "貼り付け", place::kLibrary, {kCtrl | ImGuiKey_V}, paste_library_item},
     {Command::ItemDelete, "item_delete", "削除", place::kLibrary, {ImGuiKey_Delete}, delete_library_item},
+    // 右の設定のカード (モディファイア・文字アニメ)
+    {Command::CardDelete, "card_delete", "削除", place::kCards, {ImGuiKey_Delete}, [] {
+         g.card_delete = true;
+         request_frame();
+     }},
 };
 
 // 表の並びが Command と同じで、同じ場所で同じキーを使う命令が無い
@@ -97,7 +102,7 @@ constexpr bool table_ok() {
     return true;
 }
 static_assert(table_ok(), "命令の表の並びか、キーの重なりを直す");
-static_assert(std::size(kCommands) == static_cast<std::size_t>(Command::ItemDelete) + 1);
+static_assert(std::size(kCommands) == static_cast<std::size_t>(Command::CardDelete) + 1);
 
 const CommandRow& row_of(Command c) { return kCommands[static_cast<std::size_t>(c)]; }
 

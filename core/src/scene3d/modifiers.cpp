@@ -154,12 +154,39 @@ std::span<const Deformer> shape_deforms(const Object& root) {
     return s ? all.first(static_cast<std::size_t>(s - all.data())) : all;
 }
 
-bool can_move_step(const Object& host, std::size_t index, int step) {
-    const std::size_t upper = step < 0 ? index - 1 : index;  // 入れかわる 2 つの、上の段
-    if ((step < 0 && index == 0) || upper + 1 >= host.deforms.size()) return false;
-    const Deformer &first = host.deforms[upper], &second = host.deforms[upper + 1];
-    if (is_plain_group(host)) return !first.scatters() && !second.scatters();
+namespace {
+
+// 並んだ 2 つの段を入れかえられるか (first が上、second が下)
+bool can_swap_steps(const Object& host, const Deformer& first, const Deformer& second) {
+    if (is_plain_group(host) && first.scatters()) return false;  // 散布の下で効いている変形を、使わない上へは出さない (上から下へは出せる。M2-68)
     return !(first.combines() && second.scatters());
+}
+
+}  // namespace
+
+bool can_move_step(const Object& host, std::size_t index, int step) {
+    if (step < 0 && index == 0) return false;
+    return can_move_step_to(host, index, step < 0 ? index - 1 : index + 1);
+}
+
+bool can_move_step_to(const Object& host, std::size_t from, std::size_t to) {
+    const std::span<const Deformer> list = host.deforms;
+    if (from >= list.size() || to >= list.size() || from == to) return false;
+    const Deformer& moved = list[from];
+    const std::span<const Deformer> passed = to < from ? list.subspan(to, from - to) : list.subspan(from + 1, to - from);  // 越える段
+    return std::all_of(passed.begin(), passed.end(),
+                       [&](const Deformer& d) { return to < from ? can_swap_steps(host, d, moved) : can_swap_steps(host, moved, d); });
+}
+
+bool move_step(Object& host, std::size_t from, std::size_t to) {
+    if (!can_move_step_to(host, from, to)) return false;
+    Deformer* const first = host.deforms.data();
+    if (to < from) {
+        std::rotate(first + to, first + from, first + from + 1);
+    } else {
+        std::rotate(first + from, first + from + 1, first + to + 1);
+    }
+    return true;
 }
 
 bool order_scatter_step(Object& host) {
