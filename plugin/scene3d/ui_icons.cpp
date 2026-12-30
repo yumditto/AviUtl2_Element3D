@@ -420,6 +420,16 @@ void draw_icon(ImDrawList* dl, Icon icon, ImVec2 c, float size, ImU32 col) {
                 }
             }
             break;
+        case Icon::FloorGrid:
+            p.path({{8.2f, 6.5f}, {15.8f, 6.5f}, {21.0f, 18.0f}, {3.0f, 18.0f}}, true);
+            p.path({{12.0f, 6.5f}, {12.0f, 18.0f}});
+            p.path({{6.3f, 10.8f}, {17.7f, 10.8f}});
+            break;
+        case Icon::Picture:
+            p.rect({3.5f, 5.0f}, {20.5f, 19.0f}, 2.0f);
+            p.circle({8.4f, 9.6f}, 1.5f);
+            p.path({{4.0f, 17.6f}, {9.6f, 12.6f}, {12.6f, 15.4f}, {15.8f, 11.6f}, {20.0f, 16.0f}});
+            break;
         case Icon::Globe:
             p.circle({12.0f, 12.0f}, 9.0f);
             p.ellipse({12.0f, 12.0f}, 3.8f, 9.0f);

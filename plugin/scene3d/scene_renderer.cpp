@@ -169,11 +169,13 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     const int out_h = static_cast<int>(desc.Height);
 
     const float scene_h = static_cast<float>(scene.settings.height > 0 ? scene.settings.height : out_h);
-    const float view_scale = static_cast<float>(out_h) / scene_h;  // 出力の大きさ / シーンの大きさ
+    const bool framed = input.frame.width > 0 && input.frame.height > 0;  // 出力の枠の外まで描く (M2-66)
+    const int frame_w = framed ? input.frame.width : out_w, frame_h = framed ? input.frame.height : out_h;
+    const float view_scale = static_cast<float>(frame_h) / scene_h;  // 出力の大きさ / シーンの大きさ
     const std::optional<Camera> view = input.camera ? std::optional<Camera>(*input.camera) : active_camera(scene);
     // 被写界深度: ぼけの半径は出力の px (エディタは縮める)
     text3d::DofParams dof;
-    if (view) dof = camera_dof_params(*view, static_cast<float>(out_w) / view_scale, scene_h, view_scale);
+    if (view) dof = camera_dof_params(*view, static_cast<float>(frame_w) / view_scale, scene_h, view_scale);
     dof.rings = input.quality.dof == DofQuality::Light ? text3d::kDofLightRings : text3d::kDofMaxRings;
     if (input.uv_checker) dof.blur = 0.0f;
     // 高品質 (M2-25d): レンズの位置と一緒に縁もずらして何十回も描くので、アンチエイリアスと高品質の縮小は要らない
@@ -193,6 +195,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
                                               view_scale * static_cast<float>(ssaa));
 
     FrameParams p;
+    p.frame = input.frame;
     p.view_proj = cam.view_proj;
     p.eye = cam.eye;
     p.proj_focal_px = cam.focal_px;

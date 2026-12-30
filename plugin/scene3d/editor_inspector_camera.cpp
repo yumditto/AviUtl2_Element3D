@@ -80,6 +80,16 @@ const char* fov_help() {
                : "縦に写る範囲の角度。大きくすると広角。カメラ位置はそのままなので、絵が小さくなります";
 }
 
+}  // namespace
+
+std::vector<const Object*> scene_cameras() {
+    std::vector<const Object*> out;
+    for (const Object& o : g.eval.objects) {
+        if (o.type == ObjectType::Camera) out.push_back(&o);
+    }
+    return out;
+}
+
 // 描画カメラを id のカメラにする (シーンの値。元に戻すの履歴に積む)
 void set_render_camera(const std::string& id) {
     if (g.eval.active_camera == id) return;
@@ -87,17 +97,15 @@ void set_render_camera(const std::string& id) {
     track(true);
 }
 
-}  // namespace
-
 // 一覧の「視点」: 視点のカメラ (エディットカメラ・描画カメラ)、本体のカメラ制御、マウスの操作 (M2-1)
 void draw_camera_inspector() {
     static const Camera kDef;
     const bool render_view = viewing_render_camera();
     const bool linked = host_camera_linked();
-    ui::note(showing_host_camera() ? "視点: 本体のカメラ (「本体のカメラ制御」で切り替えます)"
+    ui::note(showing_host_camera() ? "視点: 本体のカメラ (視点の左上の「カメラ」で切り替えます)"
              : linked              ? "視点: 描画カメラ (本体には本体のカメラで出ます)"
-             : render_view         ? "視点: 描画カメラ (視点の右クリックのメニューで切り替えます)"
-                                   : "視点: エディットカメラ (視点の右クリックのメニューで切り替えます)");
+             : render_view         ? "視点: 描画カメラ (視点の左上の「カメラ」で切り替えます)"
+                                   : "視点: エディットカメラ (視点の左上の「カメラ」で切り替えます)");
     if (ui::section("エディットカメラ")) {
         ui::note(linked ? kEditCameraLinked
                         : "作業用の視点です。シーンには保存せず、本体にも出ません (本体には描画カメラで出ます)");
@@ -125,10 +133,7 @@ void draw_camera_inspector() {
     }
     if (ui::section("描画カメラ")) {
         // 一覧のカメラから選ぶ (本体に出すカメラ)
-        std::vector<const Object*> cams;
-        for (const Object& o : g.eval.objects) {
-            if (o.type == ObjectType::Camera) cams.push_back(&o);
-        }
+        const std::vector<const Object*> cams = scene_cameras();
         if (cams.empty()) {
             ui::note("カメラがありません (本体には正面の既定のカメラで出ます)");
             if (ui::button("カメラを追加##render", add_item(ObjectType::Camera).help)) add_camera_later();

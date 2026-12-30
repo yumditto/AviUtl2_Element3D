@@ -7,7 +7,21 @@
 #include <string>
 #include <string_view>
 
+#include "scene3d/preview_background.hpp"
+
 namespace scene3d {
+
+// 「視点」の分類 (M2-66)
+struct ViewSettings {
+    PreviewBackground background;  // プレビューの背景
+    bool grid = true;              // 床のグリッド
+    bool frame = true;             // 出力の枠 (描画カメラ・本体のカメラで見ているとき)
+    // スナップの刻み (初めの値は gizmo.hpp の GizmoSnap と同じ)
+    float snap_move = 10.0f;   // px
+    float snap_angle = 15.0f;  // 度
+    float snap_scale = 0.1f;   // 拡大率 (1 = 100%)
+    bool operator==(const ViewSettings&) const = default;
+};
 
 struct EditorSettings {
     // 全般
@@ -15,6 +29,7 @@ struct EditorSettings {
     bool wheel_lens = false;     // ホイール: false = カメラ位置 (近づく・離れる) / true = レンズ (画角)。Ctrl で逆
     bool lens_keep_size = true;  // 画角を変えても注視点の面の大きさを保つ (視点を前後に動かす)
     bool show_timing = false;    // 処理時間を視点の左下に出す
+    ViewSettings view;
     bool operator==(const EditorSettings&) const = default;
 };
 

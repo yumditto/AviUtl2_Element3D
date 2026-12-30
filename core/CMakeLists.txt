@@ -97,6 +97,9 @@ add_library(scene3d_core STATIC
   src/scene3d/text_search.cpp
   src/scene3d/editor_layout.cpp
   src/scene3d/editor_settings.cpp
+  src/scene3d/preview_background.cpp
+  src/scene3d/view_frame.cpp
+  src/scene3d/view_axes.cpp
   src/scene3d/preview_quality.cpp
   src/scene3d/gizmo.cpp
   src/scene3d/hierarchy.cpp

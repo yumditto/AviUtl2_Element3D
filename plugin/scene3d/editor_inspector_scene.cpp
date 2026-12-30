@@ -350,6 +350,7 @@ void draw_environment_inspector() {
     if (!ui::section("背景", true, on_off_summary(bg.show))) return;
     check("背景に出す", "周りの景色を物の後ろに描きます。本体の画像は全面が埋まります (「3D配置」で本体の 3D 空間に置いている間は出ません)", &bg.show);
     if (bg.show) draw_backdrop_note();
+    draw_backdrop_settings(BackdropPlace::Compact);
     const auto help = [&bg](const char* text) { return bg.show ? text : "「背景に出す」をオンにすると使えます"; };
     ui::begin_disabled(!bg.show);
     num_key("ぼかし##bg", help("背景の景色だけをぼかします (映り込みは変わりません)"), &bg.blur, percent(0.5f, 0.0f, 100.0f),

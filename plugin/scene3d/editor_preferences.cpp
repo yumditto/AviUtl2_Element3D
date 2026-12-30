@@ -96,15 +96,37 @@ void general_page() {
     ui::prop_row("処理時間", "視点と形を描くのにかかった時間を、視点の左下に出します");
     ui::check("##timing", &s.show_timing);
     ui::note("視点の上で: 右ドラッグ = 回り込み / 中ドラッグか Shift + 右ドラッグ = 平行移動 / ホイール = 上で選んだ動き (Ctrl で逆)");
-    const bool changed = !(s == kInitial);
+    EditorSettings initial = kInitial;
+    initial.view = s.view;  // 「視点」のページの項目はそのまま
+    const bool changed = !(s == initial);
     ui::begin_disabled(!changed);
-    if (ui::button("初めに戻す", changed ? "「全般」の項目を全部、初めの値に戻します" : "どれも初めの値です")) s = kInitial;
+    if (ui::button("初めに戻す", changed ? "「全般」の項目を全部、初めの値に戻します" : "どれも初めの値です")) s = initial;
     ui::end_disabled();
     if (ui::section("画面の配置")) {
         if (ui::button("配置を初めに戻す", "区画の大きさ・下のタブ・視点を広げた状態・見出しの開閉を、初めの状態に戻します (3 つの作業とも)")) {
             reset_arrangement();
         }
     }
+}
+
+// 「視点」: 絵の見せ方。どれもプレビューだけで、シーンにも出力にも入らない (M2-66)
+void view_page() {
+    static const ViewSettings kInitial;
+    ViewSettings& v = g.settings.view;
+    draw_backdrop_settings(BackdropPlace::Large);
+    ui::menu_separator();
+    ui::prop_row("グリッド", "床 (y = 0 の面) の線と、X・Z の軸。視点の右下のボタンと同じ");
+    ui::check("##grid", &v.grid);
+    ui::prop_row("出力の枠", "描画カメラ・本体のカメラで見ているとき、出力に写る範囲を線で囲み、外側を暗くします。視点の右下のボタンと同じ");
+    ui::check("##frame", &v.frame);
+    draw_snap_steps(true);
+    ViewSettings initial = kInitial;
+    initial.background.image = v.background.image;  // 選んだ画像と、使った色は残す
+    initial.background.recent_colors = v.background.recent_colors;
+    const bool changed = !(v == initial);
+    ui::begin_disabled(!changed);
+    if (ui::button("初めに戻す", changed ? "「視点」の項目を全部、初めの値に戻します (最近使った色と、画像のファイルは残します)" : "どれも初めの値です")) v = initial;
+    ui::end_disabled();
 }
 
 void perf_page(bool locked) {
@@ -114,6 +136,39 @@ void perf_page(bool locked) {
 }
 
 }  // namespace
+
+void draw_snap_steps(bool one_row) {
+    static const ViewSettings kInitial;
+    ViewSettings& v = g.settings.view;
+    struct Step {
+        const char* name;
+        const char* help;
+        const char* id;
+        float* value;
+        ui::Num num;
+        float reset;
+    };
+    const Step steps[] = {
+        {"位置", "移動のグリッドの間隔", "##move", &v.snap_move, {0.5f, 0.1f, 10000.0f, "%.1f", "px"}, kInitial.snap_move},
+        {"角度", "回転の刻み", "##angle", &v.snap_angle, {0.5f, 0.1f, 360.0f, "%.1f", "°"}, kInitial.snap_angle},
+        {"拡大率", "拡大縮小の刻み", "##scale", &v.snap_scale, {0.5f, 0.1f, 10000.0f, "%.1f", "%", 100.0f}, kInitial.snap_scale},
+    };
+    if (!one_row) {
+        for (const Step& s : steps) {
+            ui::prop_row(s.name, s.help);
+            ui::drag_number(s.id, s.value, s.num, s.reset);
+        }
+        return;
+    }
+    ui::prop_row("スナップの刻み", "左から、位置・角度・拡大率。左の道具の「スナップ」の右クリックと同じ");
+    const float gap = ui::px(ui::space::s);
+    const float width = std::floor((ImGui::GetContentRegionAvail().x - gap * 2.0f) / 3.0f);
+    for (const Step& s : steps) {
+        if (&s != steps) ImGui::SameLine(0.0f, gap);
+        ui::drag_number_width(s.id, s.value, s.num, s.reset, width);
+        ui::help((std::string(s.name) + ": " + s.help).c_str());
+    }
+}
 
 LayoutRules layout_rules() {
     LayoutRules r;
@@ -149,7 +204,7 @@ void draw_settings_window(bool locked) {
         ui::Icon icon;
         const char* name;
     };
-    static constexpr Page kPages[] = {{ui::Icon::General, "全般"}, {ui::Icon::Gauge, "計測"}};
+    static constexpr Page kPages[] = {{ui::Icon::General, "全般"}, {ui::Icon::ViewFrame, "視点"}, {ui::Icon::Gauge, "計測"}};
     // 窓が小さければ、入る大きさまで縮める。開いたときに真ん中へ置く
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const float margin = ui::px(ui::space::s);
@@ -167,10 +222,10 @@ void draw_settings_window(bool locked) {
         ImGui::EndChild();
         ImGui::SameLine();
         ImGui::BeginChild("##page", ImVec2(0.0f, 0.0f), ImGuiChildFlags_AlwaysUseWindowPadding);
-        if (g.settings_page == 0) {
-            general_page();
-        } else {
-            perf_page(locked);
+        switch (g.settings_page) {
+            case 0: general_page(); break;
+            case 1: view_page(); break;
+            default: perf_page(locked); break;
         }
         ImGui::EndChild();
     }

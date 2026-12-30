@@ -15,6 +15,8 @@
 //                ビルド時に作ったものが全部入っているかを確かめる (M2-58)
 //     --perf     描いた画像を比べずに、プラグインの「計測」と同じ計測をして表を出す (M2-59。docs/performance.md)。
 //                WARP なので小さく・少ない回数で描く。--gpu を付けると、GPU で、プラグインと同じ大きさと回数で測る
+//     --view-frame  基準画像と比べずに、エディタの視点と同じ「出力の枠の外まで描いた絵」の枠の中を、枠の大きさだけで描いた絵と
+//                比べて表を出す (M2-66。docs/m3-ui.md の「PR 5」)
 //
 // 終了コード: 0 = 全部が許容差の中、1 = 違うシーンか基準画像の無いシーンがある、2 = 描けない (WARP を作れないなど)
 #include <windows.h>
@@ -216,6 +218,7 @@ struct Options {
     bool shaders = false;
     bool perf = false;
     bool gpu = false;
+    bool view_frame = false;
 };
 
 bool parse_options(Options& o) {
@@ -234,6 +237,8 @@ bool parse_options(Options& o) {
             o.perf = true;
         } else if (a == L"--gpu") {
             o.gpu = true;
+        } else if (a == L"--view-frame") {
+            o.view_frame = true;
         } else if (a == L"--out" && has_value) {
             o.out = argv[++i];
         } else if (a == L"--baseline" && has_value) {
@@ -345,6 +350,81 @@ int run_perf_scenes(bool gpu) {
     return ok && r.scenes.size() == static_cast<std::size_t>(scene3d::kPerfSceneCount) ? 0 : 1;
 }
 
+ComPtr<ID3D11Texture2D> make_target(ID3D11Device* device, int width, int height) {
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = static_cast<UINT>(width);
+    td.Height = static_cast<UINT>(height);
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;  // 本体の画像と同じ (HF64)
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> target;
+    device->CreateTexture2D(&td, nullptr, &target);
+    return target;
+}
+
+// 出力の枠の外まで描いた絵の、枠の中の差 (--view-frame)。レイトレーシングはエディタの視点では使わない
+int check_view_frame(ID3D11Device* device, const std::vector<TestScene>& scenes, const Options& opt) {
+    constexpr int kW = scene3d::render_test::kImageWidth, kH = scene3d::render_test::kImageHeight, kX = scene3d::kViewFrameStep * 4, kY = scene3d::kViewFrameStep * 3;
+    const ComPtr<ID3D11Texture2D> alone = make_target(device, kW, kH), wide = make_target(device, kW + kX * 2, kH + kY * 2);
+    if (!alone || !wide) return 2;
+    std::string table = "| シーン | 違う画素 | 最大の差 | 平均の差 | 枠だけ | 外まで |\n|---|---|---|---|---|---|\n";
+    int same = 0, count = 0;
+    for (const TestScene& t : scenes) {
+        if ((!opt.only.empty() && scene3d::plugin::from_utf8(t.name) != opt.only) || t.quality.ray_passes > 0) continue;
+        auto& state = scene3d::plugin::state();
+        scene3d::ShapeBuilder shapes{&state.shapes};
+        shapes.project_file = scene3d::plugin::project_file();
+        shapes.heights = &scene3d::plugin::height_images();
+        scene3d::plugin::DWriteGlyphFactory glyphs{state.dwrite.Get()};
+        const scene3d::SceneIds scene_ids(t.scene);
+        scene3d::SceneShapes scene_shapes(shapes, t.scene, scene3d::ShapeQuality::Final, glyphs, &scene_ids);
+        scene3d::plugin::SceneRenderer renderer;
+        scene3d::plugin::SceneRenderInput in;
+        in.scene = &t.scene;
+        in.owner = &renderer;
+        in.quality = t.quality;
+        in.uv_checker = t.uv_checker;
+        in.shape_of = [&](const scene3d::Object& o) { return scene_shapes.get(o); };
+        Image image[2], cut;
+        double ms[2] = {};
+        for (int k = 0; k < 2; ++k) {
+            const ComPtr<ID3D11Texture2D>& target = k == 0 ? alone : wide;
+            if (k == 1) in.frame = {kX, kY, kW, kH, true};
+            for (int pass = 0; pass < 2; ++pass) {  // 1 回目は作り置きを作る
+                scene3d::plugin::SceneRenderReport report;
+                std::string error;
+                const auto t0 = std::chrono::steady_clock::now();
+                if (!renderer.render(target.Get(), in, report) || !read_back(device, target.Get(), image[k], error)) {
+                    print(t.name + ": 描けません " + narrow(report.render.error) + error + "\n");
+                    return 2;
+                }
+                ms[k] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            }
+        }
+        cut.width = kW;
+        cut.height = kH;
+        for (int y = 0; y < kH; ++y) {
+            const auto row = image[1].rgb.begin() + ((y + kY) * image[1].width + kX) * 3;
+            cut.rgb.insert(cut.rgb.end(), row, row + kW * 3);
+        }
+        const Diff d = compare(cut, image[0], t.tolerance);
+        ++count;
+        same += d.max == 0 ? 1 : 0;
+        const std::string line = format("| %s | %zu (%.3f%%) | %d | %.3f | %.0f ms | %.0f ms |\n", t.name.c_str(), d.over, d.fraction * 100.0, d.max, d.mean, ms[0], ms[1]);
+        print(line);
+        if (d.max > 0) table += line;
+        std::wstring ignored;
+        const std::wstring name = scene3d::plugin::from_utf8(t.name);
+        scene3d::render_test::write_png((opt.out / (name + L".wide.png")).wstring(), image[1], ignored);
+        if (d.max > 0) scene3d::render_test::write_png((opt.out / (name + L".frame-diff.png")).wstring(), d.image, ignored);
+    }
+    print_summary(format("出力の枠の外まで描いた絵の、枠の中の差 (%d シーン中 %d は同じ画素。違うものだけの表)\n\n", count, same) + table);
+    return count > 0 ? 0 : 2;
+}
+
 int run() {
     Options opt;
     if (!parse_options(opt)) return 2;
@@ -394,6 +474,8 @@ int run() {
         return 2;
     }
 
+    if (opt.view_frame) return check_view_frame(device.Get(), scenes, opt);
+
     std::vector<Result> results;
     for (const TestScene& t : scenes) {
         if (!opt.only.empty() && scene3d::plugin::from_utf8(t.name) != opt.only) continue;
@@ -401,19 +483,9 @@ int run() {
         r.name = t.name;
         r.about = t.about;
 
-        D3D11_TEXTURE2D_DESC td{};
-        td.Width = scene3d::render_test::kImageWidth;
-        td.Height = scene3d::render_test::kImageHeight;
-        td.MipLevels = 1;
-        td.ArraySize = 1;
-        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;  // 本体の画像と同じ (HF64)
-        td.SampleDesc.Count = 1;
-        td.Usage = D3D11_USAGE_DEFAULT;
-        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-        ComPtr<ID3D11Texture2D> target;
-        hr = device->CreateTexture2D(&td, nullptr, &target);
-        if (FAILED(hr)) {
-            print(hr_text("描く先を作れません", hr) + "\n");
+        const ComPtr<ID3D11Texture2D> target = make_target(device.Get(), scene3d::render_test::kImageWidth, scene3d::render_test::kImageHeight);
+        if (!target) {
+            print("描く先を作れません\n");
             return 2;
         }
 
@@ -428,6 +500,7 @@ int run() {
         in.owner = &renderer;
         in.quality = t.quality;
         in.uv_checker = t.uv_checker;
+        in.frame = {t.frame.x, t.frame.y, t.frame.width, t.frame.height, true};
         const scene3d::SceneIds scene_ids(t.scene);
         scene3d::SceneShapes scene_shapes(shapes, t.scene, scene3d::ShapeQuality::Final, glyphs, &scene_ids);
         in.shape_of = [&](const scene3d::Object& o) { return scene_shapes.get(o); };
@@ -552,8 +625,8 @@ int run() {
                 if (pass_no == 0) r.note += format("浮遊物 %d 粒 ", report.render.motes);
             }
             std::string error;
-            if (t.view_grid && !scene3d::render_test::overlay_view_grid(device.Get(), context.Get(), target.Get(), renderer,
-                                                                        t.scene, error)) {
+            if ((t.view_grid || t.background) &&
+                !scene3d::render_test::overlay_view(device.Get(), context.Get(), target.Get(), renderer, t, error)) {
                 r.note += error + " ";
                 ok = false;
                 break;

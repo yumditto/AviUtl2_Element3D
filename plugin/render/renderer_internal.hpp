@@ -336,6 +336,7 @@ struct SceneConstants {
     float env_diffuse;
     std::uint32_t env_flags;  // bit 0 傾きあり、bit 1 色の調節あり
     std::uint32_t env_pad[3];
+    float frame_info[4];  // 出力の枠 (M2-66): 左上 (px)、1 / 高さ、幅
 };
 static_assert(kMeshMaterialSlots == 36, "scene.hlsl の materials[] の数と合わせる");
 static_assert(kMaxSurfacePatterns == 4, "scene.hlsl の patterns[] の数と合わせる");
@@ -343,7 +344,7 @@ static_assert(kMaxGradientStops == 8, "scene.hlsl の grad_stops[] の数と合�
 static_assert(kMaxSceneLights == 32, "scene.hlsl の lights[] の数と合わせる");
 static_assert(sizeof(SceneConstants) == 176 + 96 * kMaxSceneLights + sizeof(GpuMaterial) * kMeshMaterialSlots + 48 + 32 * kMaxSurfacePatterns + 16 * kMaxGradientStops + 48 + 32 + 32 + (16 * 3 + sizeof(GpuMaterial)) * (kEffectBorderLayers + 1) +
               16 * kMaxGradientStops * kEffectBorderLayers + 48 * kEffectBorderLayers + sizeof(GpuMaterial) * 4 * kMaxLetterMaterials + 16 +
-              4 * (kMaxLetterMaterialLetters / 8) + 80 * kMaxMeshDeforms + 32 + sizeof(GpuDeformSpace) + 80 + 96);
+              4 * (kMaxLetterMaterialLetters / 8) + 80 * kMaxMeshDeforms + 32 + sizeof(GpuDeformSpace) + 80 + 96 + 16);
 static_assert(kEffectBorderLayers == 4, "scene.hlsl の bgrad_*・groove_range の数と合わせる");
 static_assert(kMaxLetterMaterials == 3 && kMaxLetterMaterialLetters == 1024, "scene.hlsl の letter_* の数と合わせる");
 static_assert(offsetof(SceneConstants, letter_ids) % 16 == 0);
@@ -403,11 +404,13 @@ struct PostConstants {
     std::uint32_t encode_srgb;
     float bloom_intensity;
     float glint_intensity;
-    float out_size[2];       // 内部の大きさ (出力 × ssaa)
+    float out_size[2];       // 書く所の内部の大きさ (出力 × ssaa)
     std::uint32_t ssaa;      // 高品質の縮小の倍率 (1 = なし)
     float pad2;
+    float origin[2];         // 書く所の左上 (内部の px)
+    float pad3[2];
 };
-static_assert(sizeof(PostConstants) == 32);
+static_assert(sizeof(PostConstants) == 48);
 
 inline void copy_matrix(float (&dst)[16], const Mat4& m) {
     for (int i = 0; i < 4; ++i) {

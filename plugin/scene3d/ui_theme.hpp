@@ -67,6 +67,22 @@ constexpr ImU32 tree_line = hex(0x3A3E45);        // 一覧・タイムライン
 constexpr ImU32 grid = hex(0xE8E9EB, 28);
 constexpr ImU32 grid_major = hex(0xE8E9EB, 60);
 constexpr std::uint32_t grid_axis_alpha = 150;
+// 明るい背景の上の暗い線 (M2-66。プレビューの背景が白など。グリッド・出力の枠・枠の文字)
+constexpr ImU32 grid_dark = hex(0x141518, 46);
+constexpr ImU32 grid_major_dark = hex(0x141518, 96);
+constexpr ImU32 axis_x_dark = hex(0xA83A33);
+constexpr ImU32 axis_z_dark = hex(0x2C5FA8);
+// 視点の出力の枠 (M2-66)。線と文字は、下の背景の明るさで明るい方か暗い方を使う
+constexpr ImU32 view_line = hex(0xE8E9EB, 130);
+constexpr ImU32 view_line_dark = hex(0x141518, 150);
+constexpr ImU32 view_label = hex(0xC9CDD2);
+constexpr ImU32 view_label_dark = hex(0x24262A);
+constexpr std::uint32_t view_outside_alpha = 90;  // 枠の外を暗くする黒の濃さ (0〜255)
+constexpr ImU32 view_outside = hex(0x000000, view_outside_alpha);
+constexpr ImU32 view_tools = hex(0x1F2125, 214);  // 視点の上に重ねる道具の下地 (panel を少し透かす)
+// プレビューの背景「市松模様」の 2 色
+constexpr ImU32 checker_dark = hex(0x9A9FA6);
+constexpr ImU32 checker_light = hex(0xC4C7CC);
 // タイムラインのバーの種類の色 (12/23 ゆむさん。くすませて、選んだ物は同じ色を明るく)
 constexpr ImU32 kind_solid = hex(0x3B6E66);  // 立体物 (文字・モデルも)
 constexpr ImU32 kind_solid_picked = hex(0x4E9186);
@@ -115,7 +131,8 @@ constexpr float kIconStroke = 1.6f;    // アイコンの線の太さ (マスの
 //---------------------------------------------------------------------
 constexpr float kMessageSeconds = 6.0f;  // 注意の文を出しておく時間 (エラーは直るまで残す)
 constexpr float kBusySeconds = 0.3f;     // 「形を作っています」は、これより長くかかるときだけ出す
-constexpr float kMotionSeconds = 0.12f;  // スイッチの丸の動き。画面の動きはこれより長くしない
+constexpr float kMotionSeconds = 0.12f;  // スイッチの丸の動き。画面の動きはこれより長くしない (下の視点の向きだけ別)
+constexpr float kTurnSeconds = 0.2f;     // 視点の向きの印を押したときの、向きの動き (どちらへ回ったか分かる長さ。M2-66)
 
 //---------------------------------------------------------------------
 //	文字の大きさ (px)
@@ -169,7 +186,7 @@ constexpr float kSplitterGrab = 8.0f;     // 区画の境目をつかめる幅
 constexpr float kSplitterInside = 2.0f;   // そのうち、一覧・右の設定・下の区画の側に入る分 (残りは視点の側)
 constexpr float kTopSwitchWidth = 88.0f;  // 上の帯の、作業の切り替えの 1 つの幅
 constexpr float kSettingsWidth = 640.0f;   // 「エディタの設定」の窓 (窓が小さければ、入る大きさまで縮める)
-constexpr float kSettingsHeight = 440.0f;
+constexpr float kSettingsHeight = 540.0f;
 constexpr float kSettingsList = 144.0f;    // その左の、分類の列
 constexpr float kMessageWidth = 560.0f;    // 視点の下に重ねる知らせの、一番広い幅
 constexpr float kLabelWidth = 112.0f;       // 右の設定の名前の列 (全画面でそろえる)
@@ -194,6 +211,15 @@ constexpr float kSnapRadius = 12.0f;          // 吸着: マウスからこの�
 constexpr float kSnapMark = 5.0f;             // 吸い付いた所の印の大きさ
 constexpr float kDragLabelOffset = 16.0f;     // ギズモのドラッグ中の量の表示 (マウスからずらす)
 constexpr float kPopupWidth = 280.0f;         // 設定を並べる小さな窓 (スナップの刻みなど) の幅
+// 視点の出力の枠と、視点の上の道具 (M2-66)
+constexpr float kViewMargin = 28.0f;       // 枠のまわりに最低限空ける幅 (下に「出力 1920 × 1080」が入る)
+constexpr float kViewMarginRatio = 0.08f;  // 小さな区画での、その幅 (短い方の辺の割合)
+constexpr float kViewMenuMax = 180.0f;     // 左上の「カメラ」のボタンの一番広い幅 (長い名前は切る)
+constexpr float kAxisMark = 84.0f;         // 右上の向きの印の直径
+constexpr float kAxisReach = 29.0f;        // その真ん中から丸までの長さ
+constexpr float kAxisBall = 9.0f;          // 丸の半径
+constexpr float kAxisFont = 11.0f;         // 丸の中の X・Y・Z
+constexpr float kViewToolButton = 28.0f;   // 右下のボタン
 constexpr float kLightMark = 7.0f;            // 視点のライトの印の半径 (クリックで選べる範囲もこれの倍)
 constexpr float kLightAim = 48.0f;            // 視点のライトの向きの線の長さ
 constexpr float kPolarPlot = 72.0f;           // 配光曲線の半径
@@ -230,6 +256,11 @@ constexpr float kThumbSizeFieldEm = 5.0f;     // 「サムネイルの大きさ�
 constexpr float kMaterialListWidth = 96.0f;   // 質感の一覧の左の細い列 (シーン / プリセット / 未使用)
 constexpr float kEnvThumbMin = 88.0f;         // 環境の格子の 1 マスの一番狭い幅 (幅いっぱいに並ぶように広げる)
 constexpr int kEnvGridRows = 4;               // 環境の格子が縦に流れ始める段の数
+// プレビューの背景 (M2-66)
+constexpr float kBackdropCell = 10.0f;        // 視点の市松模様の 1 マス
+constexpr float kBackdropCellSmall = 5.0f;    // 見本の絵の中の 1 マス
+constexpr float kPictureRatio = 0.5625f;      // 見本の絵の高さ / 幅
+constexpr float kSwatchSize = 20.0f;          // 好きな色の色見本
 constexpr float kPreviewSize = 200.0f;        // 右の設定の質感のプレビューの最大の大きさ
 
 //---------------------------------------------------------------------

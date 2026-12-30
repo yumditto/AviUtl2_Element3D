@@ -62,6 +62,12 @@ Body body_of(const Scene& scene, const Object& o, bool scattered) {
 
 namespace {
 
+// 今のスナップ (刻みはエディタの設定。Ctrl を押している間はオンとオフが逆)
+GizmoSnap snap_now() {
+    const ViewSettings& v = g.settings.view;
+    return {g.snap_grid != ImGui::GetIO().KeyCtrl, v.snap_move, v.snap_angle, v.snap_scale};
+}
+
 // id のオブジェクトをギズモで動かせるなら、その場所
 GizmoTarget gizmo_target_of(const std::string& id) {
     if (id == kTextObjectId) {
@@ -323,8 +329,7 @@ void handle_gizmo(ImVec2 size, const GizmoFrame& frame, const GizmoTarget& targe
         if (const std::optional<float> typed = typed_amount()) {
             t = typed_gizmo(g.gizmo_drag, *typed);
         } else {
-            GizmoSnap snap = g.snap_steps;
-            snap.on = g.snap_grid != io.KeyCtrl;
+            const GizmoSnap snap = snap_now();
             t = drag_gizmo(g.gizmo_drag, view_camera(size), size.x, size.y, mouse, snap);
             if (g.snap_objects && g.gizmo_drag.mode == GizmoMode::Move) {
                 t = snap_move(text ? g.shown : g.eval, *o, t, size, mouse);
@@ -404,8 +409,7 @@ void handle_letter_gizmo(ImVec2 size, const GizmoFrame& frame) {
         return;
     }
     if (ImGui::IsItemActive() && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-        GizmoSnap snap = g.snap_steps;
-        snap.on = g.snap_grid != io.KeyCtrl;
+        const GizmoSnap snap = snap_now();
         const Transform t = drag_gizmo(g.gizmo_drag, view_camera(size), size.x, size.y, mouse, snap);
         const Vec3 moved = t.position - g.gizmo_drag.start.position;
         g.letter_center = t.position;

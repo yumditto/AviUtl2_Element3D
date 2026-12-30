@@ -30,7 +30,7 @@ void end(ImDrawList* dl);
 
 // 床 (y = 0) のグリッドと X・Z の軸を描く (セルの幅は注視点までの距離、真ん中は注視点の下)。
 // ready() なら物の奥の線は隠し、そうでなければ ImGui の線で重ねる。line_width: 線の太さ (ImGui の座標の px)。
-// エディタの視点と見た目のテスト (view_grid) が同じ描き方を使う
-void draw(ImDrawList* dl, ImVec2 pos, ImVec2 size, const FrameCamera& cam, float line_width);
+// dark: 明るい背景の上なので、暗い線にする (M2-66)。エディタの視点と見た目のテスト (view_grid) が同じ描き方を使う
+void draw(ImDrawList* dl, ImVec2 pos, ImVec2 size, const FrameCamera& cam, float line_width, bool dark = false);
 
 }  // namespace scene3d::plugin::view_grid_gpu

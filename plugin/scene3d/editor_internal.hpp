@@ -48,12 +48,15 @@
 #include "scene3d/scene.hpp"
 #include "scene3d/shape_worker.hpp"
 #include "scene3d/text_look.hpp"
+#include "scene3d/view_axes.hpp"
+#include "scene3d/view_frame.hpp"
 #include "scene3d/volume.hpp"
 #include "scene_renderer.hpp"
 #include "text_items.hpp"
 #include "ui_theme.hpp"
 #include "ui_widgets.hpp"
 #include "user_presets.hpp"
+#include "view_backdrop.hpp"
 
 namespace scene3d::plugin::editor {
 
@@ -92,8 +95,9 @@ enum class Trouble {
     SceneData,   // シーンデータを読めない
     HostPaused,  // 再生・出力中なので本体へ反映できない (止めたら反映する)
     HostWrite,   // 本体へ反映できない
+    Backdrop,    // プレビューの背景の画像を読めない
 };
-constexpr int kTroubleCount = 5;
+constexpr int kTroubleCount = 6;
 // 時間で消える注意の種類。Cursor は、本体のカーソルを動かせたら先に消す
 enum class Notice { Other, Cursor };
 
@@ -113,6 +117,15 @@ struct Editor {
     ComPtr<ID3D11ShaderResourceView> view_srv;
     ComPtr<ID3D11BlendState> view_blend;  // 視点の絵を画面に重ねる合成 (乗算済みα)
     int view_w = 0, view_h = 0;
+    // 視点の割り付け (M2-66): 区画の中の、描く絵と出力の枠 (区画の左上から px)。毎フレーム editor_view.cpp が決める
+    ViewFrame view_frame;
+    bool frame_shown = false;  // 出力の枠を出している (描画カメラ・本体のカメラで見ていて、「出力の枠」がオン)
+    BackdropImage backdrop;    // プレビューの背景の画像
+    // 向きの印を押したときの動き (kTurnSeconds。エディットカメラを回す)
+    std::optional<ViewTurn> view_turn;
+    std::chrono::steady_clock::time_point view_turn_start{};
+    ImVec2 view_label_min{}, view_label_max{};  // 「出力 1920 × 1080」の場所 (画面の座標。知らせと重ねないため)
+    ImVec2 view_tools_min{};                    // 右下のボタンの左上
     bool view_dirty = true;
     bool view_light = false;  // 今の視点の絵は、動かしている間の軽い絵 (止まったら描き直す)
     bool crystal_pending = false;  // クリスタルのシェーダを作っている途中 (できたら視点を描き直す。M2-35)
@@ -286,12 +299,10 @@ struct Editor {
     Kerning letter_start;          // ドラッグを始めたときのカーニング
     text3d::Mat3 letter_linear{};  // 文字のオブジェクトの座標 → ワールドの向き (動かした量を文字の座標に直す)
     Vec3 letter_center{};          // 選んだ文字の中心 (ワールド。ギズモの原点)
-    // スナップ・吸着 (エディタだけの設定。このセッションの間だけ覚える)
+    // スナップ・吸着・UV チェッカー (エディタだけ。このセッションの間だけ覚える)
     bool snap_grid = false;     // スナップ (Ctrl で一時的に逆)
-    bool uv_checker = false;    // 視点を UV の市松模様で描く (M1-4。視点の右クリックでオン・オフ。エディタを開いている間だけ覚える)
-    bool show_grid = true;      // 視点の床のグリッド (12/22。視点の右クリックでオン・オフ。エディタを開いている間だけ覚える)
-    bool snap_objects = false;  // 吸着
-    GizmoSnap snap_steps;       // 刻み
+    bool uv_checker = false;    // 視点を UV の市松模様で描く (M1-4。視点の左上の「表示」で選ぶ。エディタを開いている間だけ覚える)
+    bool snap_objects = false;  // 吸着 (刻み・グリッドは settings.view)
     // 整列
     bool align_to_active = false;  // 基準: 最後に選んだもの (false: 選んだもの全体)
     Spacing spacing = Spacing::Centers;
@@ -358,7 +369,7 @@ enum class Command {
     // 全体
     Play, Undo, Redo, WideView, LiveUpdate, WorkLayout, WorkMaterial, WorkAnime, EditorSettings,
     // 道具
-    ToolSelect, ToolMove, ToolRotate, ToolScale, Snap, Magnet, Grid,
+    ToolSelect, ToolMove, ToolRotate, ToolScale, Snap, Magnet, Grid, OutputFrame,
     // オブジェクト
     Add, Duplicate, Split, Copy, Paste, Rename, SelectAll, Group, Ungroup, Delete,
     // タイムライン
@@ -412,6 +423,7 @@ LayoutRules layout_rules();  // 区画の大きさの決まり (ui_theme の値)
 void load_preferences();     // 起動したとき 1 回
 void save_preferences();     // 変わっていれば書く (操作の途中は呼ばない)
 void draw_settings_window(bool locked);
+void draw_snap_steps(bool one_row = false);  // スナップの刻みの欄 (左の道具の右クリックと、「視点」のページ)
 
 //---------------------------------------------------------------------
 //	editor_host.cpp: 本体とのやり取り: 時間・シーンを開く・保存・確定・元に戻す・ダイアログの文字の項目の書き戻し
@@ -556,6 +568,25 @@ void render_view(bool moving);
 FrameCamera view_camera(ImVec2 size);
 std::optional<text3d::Bounds> picked_letters_bounds(const Object& owner);
 void draw_view();
+// 視点の絵 (枠の中だけ) を四角 mn〜mx に小さく重ねる (縦横比が違えば、四角を覆うように切る)
+void draw_view_picture(ImDrawList* dl, ImVec2 mn, ImVec2 mx);
+
+//---------------------------------------------------------------------
+//	editor_view_tools.cpp: 視点に重ねる道具: 出力の枠・左上の「カメラ」と「表示」・右上の向きの印・右下のボタン (M2-66)
+//---------------------------------------------------------------------
+// 枠の外を暗くし、枠の線と「出力 1920 × 1080」を描く。area: 視点の区画、tone: 枠の中の背景の明るさ
+constexpr float kOrbitSpeed = 0.3f;  // 回り込みの、マウス 1px の角度 (度。視点の右ドラッグも同じ)
+void draw_output_frame(ImDrawList* dl, ImVec2 area_min, ImVec2 area_max, const BackdropTone& tone);
+void draw_view_tools(ImVec2 area_min, ImVec2 area_max, bool locked);
+// 押した向きへの動きの続き (視点を並べる前に、毎フレーム 1 回)。動いていれば true
+bool advance_view_turn();
+
+//---------------------------------------------------------------------
+//	editor_backdrop.cpp: プレビューの背景の設定 (環境のタブ・視点の「表示」・エディタの設定の 3 か所で同じもの) (M2-66)
+//---------------------------------------------------------------------
+enum class BackdropPlace { Compact, Large };  // 小さな絵を 1 行・大きな絵を 3 列
+void draw_backdrop_settings(BackdropPlace place);
+void refresh_backdrop_image();  // 選んでいる画像を読む (フレームの始めに 1 回)
 
 //---------------------------------------------------------------------
 //	editor_gizmo.cpp: 視点のギズモ (移動・回転・拡大縮小・文字のカーニング)・吸着・外接直方体
@@ -676,6 +707,8 @@ const char* text_anim_kind_label(TextAnimKind kind);
 const char* const kEditCameraLinked = "本体のカメラ制御と連携している間は使えません";
 
 void draw_camera_inspector();
+std::vector<const Object*> scene_cameras();       // 一覧のカメラ (描画カメラに選べるもの)
+void set_render_camera(const std::string& id);  // 描画カメラを替える (シーンの値)
 void draw_camera_place_section(Object& o);
 void draw_camera_lens_section(Object& o);
 void draw_camera_focus_section(Object& o);

@@ -6,6 +6,7 @@
 //   ui::Edit e = ui::drag_number("##画角", &fov, {0.1f, 1.0f, 170.0f, "%.1f", "°"}, 40.0f);
 // 値の部品は、値が変わったか (changed) と、変え終わったか (finished: ドラッグを離した・選んだ) を返す。
 // 色・余白・大きさは ui_theme.hpp の値だけを使う。ImGui を直接呼ばず、足りない部品はここに足す。
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <string>
@@ -299,6 +300,24 @@ struct Choice {
 };
 using ChoiceDraw = std::function<void(ImDrawList* dl, int index, ImVec2 c, float size, ImU32 col)>;
 Edit choice_grid(const char* id, int* value, const Choice* items, int count, int columns, const ChoiceDraw& draw, const char* help = nullptr);
+
+// 絵の見本から 1 つを選ぶ部品 (プレビューの背景など): 幅いっぱいに columns 列で並べる。絵の高さは幅の kPictureRatio 倍。
+// names: 絵の下に名前も出す (出さないときは、マウスを乗せると出る)。draw: 絵を四角 mn〜mx に描く (index = items の番号)
+using PictureDraw = std::function<void(ImDrawList* dl, int index, ImVec2 mn, ImVec2 mx)>;
+Edit picture_grid(const char* id, int* value, const Choice* items, int count, int columns, bool names, const PictureDraw& draw);
+// 色見本を並べて 1 つを選ぶ (色は 0xRRGGBB)。最後に「+」を置き、押すと色を選ぶ窓を開く。selected: 今の色 (-1 なら選んでいない)。
+// 入りきらなければ次の行へ送る
+struct Swatches {
+    int pressed = -1;     // 押した見本
+    bool opened = false;  // 「+」の窓を開いた
+    Edit edit;            // 窓で *made を変えた
+};
+Swatches color_swatches(const char* id, const std::uint32_t* colors, int count, int selected, std::uint32_t* made);
+// 行の外に置く小さな題 (右に sub を薄く)
+void caption(const char* name, const char* sub = nullptr, const char* help = nullptr);
+// 視点の絵の上に重ねる道具の箱 (場所と大きさは今の画面の px。back: 下地。0 なら無し)。後ろの視点には、箱の上のマウスが届かない
+void begin_overlay(const char* id, ImVec2 pos, ImVec2 size, ImU32 back = 0);
+void end_overlay();
 
 // アイコンのボタン。マウスを乗せると名前とショートカットキー (右に薄く)、その下に説明を出す。
 // size: 1 辺 (100% 表示の px。0 なら kIconButton)。使えないときは begin_disabled で薄くし、理由を help に書く。押されたら true

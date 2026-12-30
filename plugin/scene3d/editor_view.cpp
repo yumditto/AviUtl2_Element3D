@@ -17,9 +17,15 @@ constexpr auto kWheelCommitDelay = std::chrono::milliseconds(400);  // ホイー
 
 constexpr int kMaxViewportSize = 4096;
 
-bool ensure_view_texture(int w, int h) {
-    w = std::clamp(w, 1, kMaxViewportSize);
-    h = std::clamp(h, 1, kMaxViewportSize);
+// 描く絵の大きさ (とても大きな窓では、縦横比を保って縮める)
+double view_picture_scale() {
+    const PixelRect& c = g.view_frame.canvas;
+    return std::min(1.0, static_cast<double>(kMaxViewportSize) / static_cast<double>(std::max({c.width, c.height, 1})));
+}
+
+bool ensure_view_texture() {
+    const double k = view_picture_scale();
+    const int w = std::max(static_cast<int>(g.view_frame.canvas.width * k), 1), h = std::max(static_cast<int>(g.view_frame.canvas.height * k), 1);
     if (g.view_tex && g.view_w == w && g.view_h == h) return true;
     g.view_tex.Reset();
     g.view_srv.Reset();
@@ -70,6 +76,10 @@ void render_view(bool moving) {
     const Camera view = view_cam_in(g.shown);
     in.camera = &view;
     in.uv_checker = g.uv_checker;
+    // 枠の中は、枠の大きさだけで描いたのと同じ絵にする (M2-66)。枠を出しているときは、光のにじみを枠の外から受け取らない
+    const PixelRect f = g.view_frame.frame_in_canvas();
+    const auto at = [k = view_picture_scale()](int v) { return static_cast<int>(v * k); };
+    in.frame = {at(f.x), at(f.y), std::max(at(f.width), 1), std::max(at(f.height), 1), g.frame_shown};
     in.guard = text3d::win::StateGuard::Manual;  // 自前のデバイスなので軽い方で
     in.shape_of = worker_shape;
     SceneRenderReport report;
@@ -97,11 +107,11 @@ void render_view(bool moving) {
 //---------------------------------------------------------------------
 //	画面: 中 (視点)
 //---------------------------------------------------------------------
-// 視点のカメラ (描く大きさ size。render_view と同じ写り方)
+// 視点のカメラ (size: 描く絵 = g.view_frame.canvas の大きさ。物の大きさは出力の枠の高さで決まる。render_view と同じ写り方)
 FrameCamera view_camera(ImVec2 size) {
     const float scene_h = static_cast<float>(std::max(g.scene.settings.height, 1));
     const Camera c = view_cam_in(g.shown);
-    return make_frame_camera(&c, size.x, size.y, scene_h, size.y / scene_h);
+    return make_frame_camera(&c, size.x, size.y, scene_h, static_cast<float>(g.view_frame.frame.height) / scene_h);
 }
 
 namespace {
@@ -539,38 +549,7 @@ void handle_model_drop(ImVec2 pos, ImVec2 size) {
 }
 
 // 視点の右クリックのメニュー (一覧の行・何も無い所と同じ中身。M2-2)
-// 視点のカメラの切り替え (視点の右クリックのメニューだけに置く。M2-1)
-void view_camera_items() {
-    const bool host = showing_host_camera(), linked = host_camera_linked();
-    const bool has_cam = active_camera_object(g.eval) != nullptr;
-    constexpr const char* kHost = "本体のカメラで見ています (「視点」の「本体のカメラ制御」で外せます)";
-    if (ui::command_check("エディットカメラ", !viewing_render_camera(),
-                          linked ? kEditCameraLinked : "作業用の視点で見ます (マウスで動かしてもシーンは変わりません)",
-                          !linked)) {
-        g.view_render = false;
-        g.view_dirty = true;
-    }
-    if (ui::command_check("描画カメラ", viewing_render_camera() && !host,
-                          host       ? kHost
-                          : has_cam ? "本体に出すカメラで見ます (マウスで動かすと描画カメラが動きます)"
-                                    : "カメラがありません (追加 → カメラ)",
-                          !host && has_cam)) {
-        g.view_render = true;
-        g.view_dirty = true;
-    }
-    if (ui::command_check(command_name(Command::Grid), g.show_grid, "床 (y = 0 の面) のグリッドと X・Z の軸を視点に重ねて出します (描画には出ません)")) {
-        run_command(Command::Grid);
-    }
-    if (ui::command_check("UV チェッカー", g.uv_checker,
-                          "質感の代わりに、画像の貼られ方 (UV) を市松模様で出します (右ほど赤、下ほど緑。描画には出ません)")) {
-        g.uv_checker = !g.uv_checker;
-        g.view_dirty = true;
-    }
-    ui::menu_separator();
-}
-
 void view_menu() {
-    view_camera_items();
     if (g.view_menu_object) {
         object_menu();
         return;
@@ -620,7 +599,7 @@ void handle_view_mouse(ImVec2 size) {
             if (moving) {
                 notify(render_cam             ? L"描画カメラがロック中なので動かせません"
                        : host_camera_linked() ? L"描画カメラがありません (カメラを追加してください)"
-                                              : L"描画カメラがありません (右クリックのメニューでエディットカメラに切り替えるか、カメラを追加してください)");
+                                              : L"描画カメラがありません (左上の「カメラ」でエディットカメラに切り替えるか、カメラを追加してください)");
             }
             return;
         }
@@ -630,7 +609,8 @@ void handle_view_mouse(ImVec2 size) {
     bool moved = false;
     const float scene_h = static_cast<float>(std::max(g.scene.settings.height, 1));
     // 視点の 1px が、注視点の距離で何単位か (出力の焦点距離 × 表示の倍率)
-    const float focal_view = text3d::focal_px_from_fov_y(scene_h, std::clamp(cam->fov, 1.0f, 170.0f)) * (size.y / scene_h);
+    const float focal_view = text3d::focal_px_from_fov_y(scene_h, std::clamp(cam->fov, 1.0f, 170.0f)) *
+                             (static_cast<float>(g.view_frame.frame.height) / scene_h);
 
     if (ImGui::IsItemActive() && (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f)) {
         const float dx = io.MouseDelta.x, dy = io.MouseDelta.y;
@@ -641,13 +621,7 @@ void handle_view_mouse(ImVec2 size) {
             // 左ドラッグではカメラを動かさない (左クリックはオブジェクトを選ぶ。ドラッグは後で移動に使う)
         } else if (!pan) {
             // 右ドラッグ: 注視点のまわりを回る (向きは本体のカメラ制御に合わせる)
-            OrbitAngles a = orbit_angles(cam->target, cam->position);
-            if (a.distance > 0.0f) {
-                a.yaw_deg += dx * 0.3f;
-                a.pitch_deg = std::clamp(a.pitch_deg + dy * 0.3f, -89.0f, 89.0f);
-                cam->position = text3d::orbit_eye(cam->target, a.yaw_deg, a.pitch_deg, a.distance);
-                moved = true;
-            }
+            if (orbit_camera(*cam, dx * kOrbitSpeed, dy * kOrbitSpeed)) moved = true;
         } else {
             // 平行移動 (絵がマウスに付いてくる向き)
             const float dist = text3d::length(cam->target - cam->position);
@@ -684,6 +658,7 @@ void handle_view_mouse(ImVec2 size) {
     }
     if (!moved) return;
     g.view_dirty = true;
+    g.view_turn.reset();
     if (render_cam) {
         set_world_camera(g.eval, *render_cam, c);
         g.edited = true;
@@ -692,46 +667,69 @@ void handle_view_mouse(ImVec2 size) {
     }
 }
 
-// 視点の床のグリッド (12/22): y = 0 の面の線を視点に重ねる (描いた絵の深度で、物の奥の線は隠す。描画には出ない)。
-// セルの幅は視点から注視点までの距離に合わせ、真ん中は注視点の下に寄せる。X・Z の軸は軸の色
-void draw_view_grid(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
-    if (!g.show_grid) return;
-    view_grid_gpu::draw(dl, pos, size, view_camera(size), ui::px(ui::kLine));
+// 視点の絵を重ねる。絵は乗算済みα。ImGui のふつうの合成だとαが 2 回掛かり、煙や半透明の縁が黒ずむ (M2-55)
+void add_view_image(ImDrawList* dl, ImVec2 mn, ImVec2 mx, ImVec2 uv0, ImVec2 uv1) {
+    dl->AddCallback([](const ImDrawList*, const ImDrawCmd*) {
+        if (g.view_blend) g.context->OMSetBlendState(g.view_blend.Get(), nullptr, 0xffffffffu);
+    }, nullptr);
+    dl->AddImage(ImTextureRef(static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(g.view_srv.Get()))), mn, mx, uv0, uv1);
+    dl->AddCallback(ImGui::GetPlatformIO().DrawCallback_ResetRenderState, nullptr);
+}
+
+// 視点の絵の下に見えているものの明るさ (環境の背景を出していれば、その濃さの分だけ覆う。景色の上は、今までどおり明るい線)
+BackdropTone view_tone() {
+    constexpr float kScenery = 0.2f;
+    const BackdropTone tone = view_backdrop::tone_of(g.settings.view.background, &g.backdrop);
+    const EnvironmentBackground& bg = g.shown.environment.background;
+    return bg.show ? cover_tone(tone, kScenery, bg.opacity) : tone;
 }
 
 }  // namespace
 
+void draw_view_picture(ImDrawList* dl, ImVec2 mn, ImVec2 mx) {
+    const PixelRect f = g.view_frame.frame_in_canvas();
+    const float cw = static_cast<float>(g.view_frame.canvas.width), ch = static_cast<float>(g.view_frame.canvas.height);
+    if (!g.view_srv || !g.has_doc || f.width < 2 || f.height < 2 || mx.x <= mn.x || mx.y <= mn.y) return;
+    const float fw = static_cast<float>(f.width), fh = static_cast<float>(f.height), aspect = (mx.x - mn.x) / (mx.y - mn.y);
+    const float w = std::min(fw, fh * aspect), h = std::min(fh, fw / aspect);  // 使う範囲 (枠の真ん中)
+    const float x = static_cast<float>(f.x) + (fw - w) * 0.5f, y = static_cast<float>(f.y) + (fh - h) * 0.5f;
+    add_view_image(dl, mn, mx, ImVec2(x / cw, y / ch), ImVec2((x + w) / cw, (y + h) / ch));
+}
+
 void draw_view() {
-    const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const float aspect = static_cast<float>(std::max(g.scene.settings.width, 1)) /
-                         static_cast<float>(std::max(g.scene.settings.height, 1));
-    ImVec2 size = avail;
-    if (size.x / std::max(size.y, 1.0f) > aspect) {
-        size.x = size.y * aspect;
-    } else {
-        size.y = size.x / aspect;
-    }
-    size.x = std::max(std::floor(size.x), 1.0f);
-    size.y = std::max(std::floor(size.y), 1.0f);
-    const ImVec2 cursor = ImGui::GetCursorScreenPos();
-    const ImVec2 pos(cursor.x + std::floor((avail.x - size.x) * 0.5f), cursor.y + std::floor((avail.y - size.y) * 0.5f));
-    // 出力の透明な所が分かるよう、周り (一番奥) より明るい灰色を敷く
+    const ImVec2 area = ImGui::GetContentRegionAvail(), area_min = ImGui::GetCursorScreenPos();
+    const ImVec2 area_max(area_min.x + area.x, area_min.y + area.y);
+    if (advance_view_turn()) g.extra_frames = std::max(g.extra_frames, 2);
+    // 区画いっぱいに描き、その中に出力の枠を置く。物の大きさは、枠を出さないとき (エディットカメラなど) も同じ
+    const bool framed = g.settings.view.frame && viewing_render_camera();
+    if (framed != g.frame_shown) g.view_dirty = true;
+    g.frame_shown = framed;
+    const int aw = std::max(static_cast<int>(area.x), 1), ah = std::max(static_cast<int>(area.y), 1);
+    const ViewFrame placed = layout_view_frame(aw, ah, g.scene.settings.width, g.scene.settings.height,
+                                               view_frame_margin(aw, ah, ui::px(ui::kViewMargin), ui::kViewMarginRatio));
+    if (!(placed == g.view_frame)) g.view_dirty = true;
+    g.view_frame = placed;
+    const PixelRect &canvas = placed.canvas, &frame = placed.frame;
+    const ImVec2 pos(area_min.x + static_cast<float>(canvas.x), area_min.y + static_cast<float>(canvas.y));
+    const ImVec2 size(static_cast<float>(canvas.width), static_cast<float>(canvas.height));
+    const ImVec2 frame_min(area_min.x + static_cast<float>(frame.x), area_min.y + static_cast<float>(frame.y));
+    const ImVec2 frame_max(frame_min.x + static_cast<float>(frame.width), frame_min.y + static_cast<float>(frame.height));
+
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(pos, ImVec2(pos.x + size.x, pos.y + size.y), ui::color::view_bg);
-    if (ensure_view_texture(static_cast<int>(size.x), static_cast<int>(size.y))) {
-        // 視点の絵は乗算済みα。ImGui のふつうの合成だとαが 2 回掛かり、煙や半透明の縁が黒ずむ (M2-55)
-        dl->AddCallback([](const ImDrawList*, const ImDrawCmd*) {
-            if (g.view_blend) g.context->OMSetBlendState(g.view_blend.Get(), nullptr, 0xffffffffu);
-        }, nullptr);
-        dl->AddImage(ImTextureRef(static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(g.view_srv.Get()))), pos,
-                     ImVec2(pos.x + size.x, pos.y + size.y));
-        dl->AddCallback(ImGui::GetPlatformIO().DrawCallback_ResetRenderState, nullptr);
+    view_backdrop::draw(dl, area_min, area_max, frame_min, frame_max, g.settings.view.background, &g.backdrop, ui::px(ui::kBackdropCell));
+    if (ensure_view_texture()) add_view_image(dl, pos, ImVec2(pos.x + size.x, pos.y + size.y), ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f));
+    const BackdropTone tone = view_tone();
+    dl->PushClipRect(area_min, area_max, true);
+    // 床のグリッド (12/22): y = 0 の面の線を重ねる (描いた絵の深度で、物の奥の線は隠す。描画には出ない)。
+    // セルの幅は視点から注視点までの距離に合わせ、真ん中は注視点の下に寄せる。X・Z の軸は軸の色
+    if (g.settings.view.grid) {
+        view_backdrop::by_tone(dl, area_min, area_max, frame_min.y, frame_max.y, tone, [&](bool dark) {
+            view_grid_gpu::draw(dl, pos, size, view_camera(size), ui::px(ui::kLine), dark);
+        });
     }
-    dl->PushClipRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), true);
-    draw_view_grid(dl, pos, size);
-    dl->PopClipRect();
+    if (framed) draw_output_frame(dl, area_min, area_max, tone);
+    else g.view_label_min = g.view_label_max = area_min;
     draw_selection_box(dl, pos, size);
-    dl->PushClipRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), true);
     draw_light_marks(dl, pos, size);
     dl->PopClipRect();
     ImGui::SetCursorScreenPos(pos);

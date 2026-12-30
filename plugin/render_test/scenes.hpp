@@ -3,10 +3,13 @@
 //
 // windows.h に頼らない (core だけで作る)。シーンは本体のメディアオブジェクトと同じ道 (ダイアログの文字は
 // compose_text_scene、キーは evaluate_frame) で作り、描くだけの状態にして返す。
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "scene3d/preview_background.hpp"
 #include "scene3d/scene.hpp"
+#include "scene3d/view_frame.hpp"
 
 namespace scene3d::render_test {
 
@@ -25,6 +28,8 @@ struct TestScene {
     Tolerance tolerance;
     bool uv_checker = false;  // 質感の代わりに UV の市松模様で描く (M1-4)
     bool view_grid = false;  // 描いた後にエディタの視点のグリッドを重ねる (12/22。物の奥の線が隠れるか)
+    PixelRect frame;  // 出力の枠 (M2-66。大きさが 0 なら絵の全体が出力)
+    std::optional<PreviewBackground> background;  // 絵の下に敷くプレビューの背景 (M2-66。グラデーションと画像は frame に合わせる)
 };
 
 // 描く大きさ (シーンの基準は 1920x1080。エディタの小さな表示と同じく縮めて描く)

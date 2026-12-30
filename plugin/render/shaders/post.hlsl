@@ -12,9 +12,11 @@ cbuffer Post : register(b0) {
     uint encode_srgb;  // 1 なら sRGB の曲線でエンコード (core の text3d::linear_to_srgb と同じ)、0 ならリニアのまま
     float bloom_intensity;
     float glint_intensity;
-    float2 out_size;  // 内部の大きさ (px) = 出力 × ssaa
+    float2 out_size;  // 書く所の内部の大きさ (px) = 出力 × ssaa
     uint ssaa;        // 高品質の縮小の倍率 (ssaa × ssaa 画素を 1 画素にまとめる)
     float pad2;
+    float2 origin;    // 書く所の左上 (内部の px)。エディタの視点で、出力の枠の中だけを書くとき (M2-66)
+    float2 pad3;
 };
 
 float4 vsmain(uint id : SV_VertexID) : SV_Position {
@@ -44,7 +46,7 @@ float4 shade(float2 ip, bool glow) {
     float4 c = src.Load(int3(int2(ip), 0));
     if (glow) {
         // core の apply_glow / bloom_composite と同じ: にじみと筋を足し、その明るさの分だけ不透明度を上げる
-        float2 uv = ip / out_size;
+        float2 uv = (ip - origin) / out_size;
         float3 b = float3(0.0, 0.0, 0.0);
         if (bloom_intensity > 0.0) b += bloom.SampleLevel(linear_clamp, uv, 0).rgb * bloom_intensity;
         if (glint_intensity > 0.0) b += glint.SampleLevel(linear_clamp, uv, 0).rgb * glint_intensity;
@@ -75,7 +77,7 @@ float4 psmain(float4 pos : SV_Position) : SV_Target {
     if (o.a <= 0.0) return float4(0, 0, 0, 0);
     if (glow) {
         // にじみの薄い所が 8 ビットで段 (輪) にならないよう、1/255 未満の揺らぎを足す (12/08 実機画像で輪が見えた)
-        float n = dither(pos.xy) / 255.0;
+        float n = dither(pos.xy - origin / (float)k) / 255.0;
         o.a = saturate(o.a + n);
         o.rgb = min(max(o.rgb + n, 0.0), o.a);  // 乗算済みα: 色は不透明度を超えない
     }
