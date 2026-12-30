@@ -88,7 +88,7 @@ void workspace_switch(const TopBarLayout& at, float h, float tabs, float menu) {
         if (ui::segmented("##workspace", &cur, items, kWorkspaceCount, tabs)) set_workspace(static_cast<Workspace>(cur));
         return;
     }
-    if (ui::menu_button("##workspace", command_name(kWorkCommands[cur]), menu, "作業の切り替え")) ui::open_menu("##workspace_menu");
+    if (ui::menu_button("##workspace", command_name(kWorkCommands[cur]), menu, "作業の切り替え")) ui::open_menu_below("##workspace_menu");
     if (ui::begin_menu("##workspace_menu")) {
         for (int i = 0; i < kWorkspaceCount; ++i) {
             if (ui::command_check(command_name(kWorkCommands[i]), i == cur, kWorkHelp[i])) set_workspace(static_cast<Workspace>(i));
@@ -141,7 +141,7 @@ void draw_top_bar(const Area& area, bool locked) {
     const int at = preset ? static_cast<int>(*preset) : kPreviewPresetCount;
     const char* const text = preview_w == long_w ? (g.has_doc ? kPresetTexts[at] : "プレビュー") : preset ? kPresetNames[at] : "カスタム";
     put(x, frame_h);
-    if (ui::menu_button("##preview", text, preview_w, "プレビューの品質", nullptr, kPreviewHelp)) ui::open_menu("##preview_menu");
+    if (ui::menu_button("##preview", text, preview_w, "プレビューの品質", nullptr, kPreviewHelp)) ui::open_menu_below("##preview_menu");
     if (editable) preview_menu(ImGui::GetItemRectMax());
     ui::end_disabled();
     x += preview_w + pad;
@@ -274,17 +274,14 @@ void draw_bottom_panel(const Area& area, float names_right) {
     tab("質感", BottomTab::Materials, "質感の一覧 (サムネイルを視点の立体へドラッグで割り当て)");
     ImGui::SameLine(0.0f, 0.0f);
     tab("モデル", BottomTab::Models, "モデルのプリセットの一覧 (サムネイルを視点へドラッグでシーンに追加)");
-    if (now == BottomTab::Timeline) {
-        draw_timeline_bar(ImGui::GetItemRectMax().x);
-        draw_timeline(names_right);
-        ImGui::EndChild();
-        return;
-    }
-    ImGui::SameLine(0.0f, ui::px(ui::space::l));
+    const float tabs_right = ImGui::GetItemRectMax().x;
     switch (now) {
-        case BottomTab::Timeline: break;
-        case BottomTab::Materials: draw_material_panel(); break;
-        case BottomTab::Models: draw_model_panel(); break;
+        case BottomTab::Timeline:
+            draw_timeline_bar(tabs_right);
+            draw_timeline(names_right);
+            break;
+        case BottomTab::Materials: draw_material_panel(tabs_right); break;
+        case BottomTab::Models: draw_model_panel(tabs_right); break;
     }
     ImGui::EndChild();
 }
@@ -317,8 +314,8 @@ void draw_splitters(const EditorLayout& l) {
 
 void draw_no_document(const Area& area) {
     begin_panel("##no_document", area, ui::color::bg, true, kFixed);
-    ImGui::TextWrapped("「3Dシーン」オブジェクトを選ぶと、そのシーンを編集できます。");
-    ui::note("本体でメディアオブジェクト「3Dシーン」を追加して選ぶか、「エディタで開く」を押してください。");
+    ui::empty_state(ui::Icon::Model, "「3Dシーン」オブジェクトを選ぶと、そのシーンを編集できます",
+                    "本体でメディアオブジェクト「3Dシーン」を追加して選ぶか、「エディタで開く」を押してください。");
     draw_messages(area.min, area.max, false);
     ImGui::EndChild();
 }

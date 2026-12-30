@@ -65,6 +65,15 @@ void eye(const Pen& p) {
     p.circle({12.0f, 12.0f}, 2.8f);
 }
 
+// 枠の四隅
+void corners(const Pen& p) {
+    for (const float x : {-1.0f, 1.0f}) {
+        for (const float y : {-1.0f, 1.0f}) {
+            p.path({{12.0f + x * 3.6f, 12.0f + y * 8.0f}, {12.0f + x * 8.0f, 12.0f + y * 8.0f}, {12.0f + x * 8.0f, 12.0f + y * 3.6f}});
+        }
+    }
+}
+
 void lock(const Pen& p, bool closed) {
     p.rect({5.0f, 11.0f}, {19.0f, 20.5f}, 2.0f);
     // つる (外しているときは、右の足が本体から離れて上がる)
@@ -466,6 +475,37 @@ void draw_icon(ImDrawList* dl, Icon icon, ImVec2 c, float size, ImU32 col) {
             p.path({{9.0f, 6.8f}, {9.0f, 3.8f}, {15.0f, 3.8f}, {15.0f, 6.8f}});
             p.path({{6.2f, 6.8f}, {7.2f, 20.2f}, {16.8f, 20.2f}, {17.8f, 6.8f}});
             break;
+        case Icon::Duplicate:
+            p.path({{15.5f, 6.0f}, {15.5f, 3.5f}, {3.5f, 3.5f}, {3.5f, 15.5f}, {6.0f, 15.5f}});
+            p.rect({8.5f, 8.5f}, {20.5f, 20.5f}, 1.5f);
+            p.path({{14.5f, 11.5f}, {14.5f, 17.5f}});
+            p.path({{11.5f, 14.5f}, {17.5f, 14.5f}});
+            break;
+        case Icon::Copy:
+            p.path({{15.0f, 6.5f}, {15.0f, 3.0f}, {4.5f, 3.0f}, {4.5f, 16.5f}, {8.0f, 16.5f}});
+            p.rect({8.5f, 7.0f}, {19.5f, 21.0f}, 1.5f);
+            break;
+        case Icon::Paste:
+            // 板・はさみ・紙の行
+            p.path({{8.5f, 5.0f}, {5.0f, 5.0f}, {5.0f, 21.0f}, {19.0f, 21.0f}, {19.0f, 5.0f}, {15.5f, 5.0f}});
+            p.rect({8.5f, 3.0f}, {15.5f, 7.0f}, 1.0f);
+            p.path({{8.5f, 12.0f}, {15.5f, 12.0f}});
+            p.path({{8.5f, 16.0f}, {15.5f, 16.0f}});
+            break;
+        case Icon::Save:
+            p.path({{12.0f, 3.5f}, {12.0f, 14.5f}});
+            p.path({{7.5f, 10.2f}, {12.0f, 14.7f}, {16.5f, 10.2f}});
+            p.path({{4.0f, 14.5f}, {4.0f, 20.0f}, {20.0f, 20.0f}, {20.0f, 14.5f}});
+            break;
+        case Icon::Curve:
+            p.curve({5.6f, 18.4f}, {13.0f, 18.4f}, {11.0f, 5.6f}, {18.4f, 5.6f});
+            p.circle({3.9f, 18.4f}, 1.7f);
+            p.circle({20.1f, 5.6f}, 1.7f);
+            break;
+        case Icon::Fit:
+            corners(p);
+            p.rect({8.8f, 8.8f}, {15.2f, 15.2f}, 1.0f);
+            break;
         case Icon::Close:
             p.path({{6.0f, 6.0f}, {18.0f, 18.0f}});
             p.path({{18.0f, 6.0f}, {6.0f, 18.0f}});
@@ -541,14 +581,7 @@ void draw_icon(ImDrawList* dl, Icon icon, ImVec2 c, float size, ImU32 col) {
             p.circle({10.4f, 10.4f}, 6.4f);
             p.path({{15.2f, 15.2f}, {20.6f, 20.6f}});
             break;
-        case Icon::ViewFrame:
-            // 枠の四隅
-            for (const float x : {-1.0f, 1.0f}) {
-                for (const float y : {-1.0f, 1.0f}) {
-                    p.path({{12.0f + x * 3.6f, 12.0f + y * 8.0f}, {12.0f + x * 8.0f, 12.0f + y * 8.0f}, {12.0f + x * 8.0f, 12.0f + y * 3.6f}});
-                }
-            }
-            break;
+        case Icon::ViewFrame: corners(p); break;
         case Icon::FloorGrid:
             p.path({{8.2f, 6.5f}, {15.8f, 6.5f}, {21.0f, 18.0f}, {3.0f, 18.0f}}, true);
             p.path({{12.0f, 6.5f}, {12.0f, 18.0f}});

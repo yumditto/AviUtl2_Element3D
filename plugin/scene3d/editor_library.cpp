@@ -7,6 +7,7 @@
 #include <limits>
 
 #include "common.hpp"
+#include "scene3d/library_layout.hpp"
 #include "scene3d/material_edit.hpp"
 
 namespace scene3d::plugin::editor {
@@ -28,7 +29,7 @@ constexpr const char* kMaterialPanelHelp =
     "プリセットとして保存: 画像ごと、プリセットの列に自作のプリセットとして足す (名前を変更< {item_rename}>・削除< {item_delete}>)\n"
     "PBR セット: 参照先のフォルダにある画像も「プリセット」に並びます (ダブルクリックか、視点へドラッグで質感を作る)\n"
     "シーンの列でドラッグ: 並び替え\n"
-    "削除< ({item_delete})>・複製< ({item_duplicate})>・コピー< ({item_copy})>・貼り付け< ({item_paste})> はボタンで";
+    "複製< ({item_duplicate})>・コピー< ({item_copy})>・貼り付け< ({item_paste})>・削除< ({item_delete})> は、上の行のボタンか右クリックで";
 
 void new_material_later() {
     later([] {
@@ -175,7 +176,7 @@ void material_cell(const Material& m, float size, bool reorder) {
         if (ui::command("プリセットとして保存", nullptr, kSavePresetHelp)) save_user_preset_later(m.id);
         if (menu_command(Command::ItemCopy)) copy_material(m.id);
         if (menu_command(Command::ItemPaste)) paste_material_later();
-        ImGui::Separator();
+        ui::menu_separator();
         if (menu_command(Command::ItemDelete, users > 0 ? "使っている枠は割り当てなし (なし・前面と同じ など) に戻ります" : nullptr)) {
             delete_material_later(m.id);
         }
@@ -223,17 +224,96 @@ void preset_cell(const std::string& key, const std::string& name, float size, co
 }
 
 // 下の区画の一覧の共通の部品 (質感・モデル)
-// サムネイルの大きさの欄 (名前・値・単位・(?) をまとめて折り返す)
-void thumb_size_field() {
-    const float field_w = ImGui::GetFontSize() * ui::kThumbSizeFieldEm;
-    ui::same_line_or_wrap(ImGui::CalcTextSize("大きさpx").x + field_w + ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x * 3.0f,
-                          ui::px(ui::space::l));
-    ui::note_inline("大きさ");
-    ui::help("サムネイルの大きさ (エディタの表示だけ)");
-    ImGui::SameLine();
-    if (g.thumb_size <= 0.0f) g.thumb_size = ui::kThumbSize;
-    ui::drag_number_width("##thumb_size", &g.thumb_size, {0.5f, ui::kThumbMin, ui::kThumbMax, "%.0f", "px"}, ui::kThumbSize, field_w);
+// 上の行の操作 1 つ。狭いときは「編集」のメニューに、同じ順で入る
+struct BarAction {
+    std::optional<ui::Icon> icon;  // 無ければ名前のボタン
+    std::optional<Command> command;  // 命令の表にある操作 (名前とキーをそこから出す)
+    const char* name;
+    const char* help;
+    bool enabled;
+    std::function<void()> run;
+};
+float action_width(const BarAction& a) { return a.icon ? std::floor(ui::px(ui::kFrameHeight)) : ui::button_width(a.name); }
+
+void action_button(const BarAction& a) {
+    ImGui::PushID(a.name);
+    ui::begin_disabled(!a.enabled);
+    const bool pressed = a.icon ? ui::icon_button("##action", *a.icon, a.name, a.command ? keys_text(*a.command) : nullptr, ui::ButtonLook::Plain, a.help, ui::kFrameHeight)
+                                : ui::button(a.name, a.help);
+    ui::end_disabled();
+    ImGui::PopID();
+    if (pressed && a.enabled) a.run();
 }
+void action_item(const BarAction& a) {
+    if (a.command ? menu_command(*a.command, a.help, a.enabled) : ui::command(a.name, nullptr, a.help, a.enabled)) a.run();
+}
+
+// サムネイルの大きさの欄と、右端の (?)
+struct SizeField {
+    float name = ui::note_width("大きさ") + ui::px(ui::space::s), field = std::floor(ImGui::GetFontSize() * ui::kThumbSizeFieldEm);
+    float mark = ImGui::GetStyle().ItemInnerSpacing.x + ui::help_mark_width();
+
+    void draw(bool named, const char* help) const {
+        if (named) {
+            ui::note_inline("大きさ");
+            ImGui::SameLine(0.0f, ui::px(ui::space::s));
+        }
+        if (g.thumb_size <= 0.0f) g.thumb_size = ui::kThumbSize;
+        ui::drag_number_width("##thumb_size", &g.thumb_size, {0.5f, ui::kThumbMin, ui::kThumbMax, "%.0f", "px"}, ui::kThumbSize, field);
+        ui::help("サムネイルの大きさ (エディタの表示だけ)");
+        ui::help_mark(help);
+    }
+};
+
+// 「名前で探す」に合う物が無いとき
+void nothing_found(const PresetShelf& shelf) {
+    ui::empty_state(ui::Icon::Search, "見つかりません", ("「" + shelf.query + "」に合う名前の物はありません").c_str());
+}
+
+// 上の行: 左 = 下の区画のタブ・作るボタン (幅 make_w)・選んだ物の操作、右端 = 探す欄 (finds のとき)・大きさ・(?)。置き場所は core の
+// layout_library_bar が決める (窓の幅だけで決まり、選ぶ物や開いている一覧では変わらない)
+void library_bar(float tabs_right, float make_w, const std::function<void()>& make, std::span<const BarAction> actions, PresetShelf& shelf, bool finds, const char* help) {
+    const ImVec2 pad = ImGui::GetStyle().WindowPadding, win = ImGui::GetWindowPos();
+    const float x0 = win.x + pad.x, y = ImGui::GetItemRectMin().y, width = ImGui::GetWindowWidth() - pad.x * 2.0f;
+    const float between = ui::px(ui::space::xs), line = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y;
+    const SizeField size;
+    const ShelfToolsWidth find = shelf_tools_width(shelf);
+    LibraryBarSizes sizes;
+    sizes.make = make_w;
+    sizes.edit = between * static_cast<float>(actions.size() - 1);
+    for (const BarAction& a : actions) sizes.edit += action_width(a);
+    sizes.edit_button = ui::menu_button_width("編集");
+    sizes.find = find.usual;
+    sizes.find_min = find.least;
+    sizes.size = size.name + size.field + size.mark;
+    sizes.size_min = size.field + size.mark;
+    const LibraryBar at = layout_library_bar(width, tabs_right - x0, ui::px(ui::space::l), sizes);
+    const auto put = [&](float x, float row = 0.0f) { ImGui::SetCursorScreenPos(ImVec2(std::floor(x0 + x), y + line * row)); };
+
+    put(at.make);
+    make();
+    put(at.edit);
+    if (at.edit_as_button) {
+        if (ui::menu_button("##edit", "編集", sizes.edit_button, "編集", nullptr, "選んだ物への操作")) ui::open_menu_below("##edit_menu");
+        if (ui::begin_menu("##edit_menu")) {
+            for (const BarAction& a : actions) action_item(a);
+            ui::end_menu();
+        }
+    } else {
+        for (const BarAction& a : actions) {
+            if (&a != &actions.front()) ImGui::SameLine(0.0f, between);
+            action_button(a);
+        }
+    }
+    if (finds) {
+        put(at.find, at.find_below ? 1.0f : 0.0f);
+        shelf_tools(shelf, at.find_width);
+    }
+    put(at.size);
+    size.draw(!at.size_short, help);
+    put(0.0f, finds && at.find_below ? 2.0f : 1.0f);
+}
+
 // 残りの場所いっぱいの格子 (低くて 1 行しか入らないときは横に流す)
 class ThumbnailGrid {
 public:
@@ -302,59 +382,47 @@ void claim_library_keys() {
 
 }  // namespace
 
-void draw_material_panel() {
+void draw_material_panel(float tabs_right) {
     const Material* selm = g.sel == Selection::Material ? find_material(g.eval, g.sel_material) : nullptr;
+    const std::string sel_id = selm ? selm->id : std::string();
     const std::vector<std::string> unused = unused_materials(g.eval);
-    // 上の列: 操作 (窓が狭ければ折り返す)
-    if (ui::button("新規", "新しい質感 (白い金属) を一覧に足します")) new_material_later();
-    ui::same_line_button("PBR セット");
-    if (ui::button("PBR セット", "ネットで配布されている PBR テクスチャのセット (1 つの質感 = 数枚の画像) から質感を作ります")) {
-        ui::open_menu("##pbr_set");
-    }
-    if (ui::begin_menu("##pbr_set")) {
-        if (ui::menu_item("フォルダを読み込み...", kPbrFolderHelp)) load_pbr_folder_later();
-        if (ui::menu_item("画像を読み込み...", kPbrImagesHelp)) load_pbr_images_later();
-        ui::end_menu();
-    }
-    ui::same_line_button("複製");
-    ui::begin_disabled(!selm);
-    if (ui::button("複製", with_keys("選んだ質感を値とキーごと複製します< ({item_duplicate})>")) && selm) duplicate_material_later(selm->id);
-    ui::same_line_button("削除");
-    if (ui::button("削除", with_keys("選んだ質感を削除します。使っている枠は割り当てなし (なし・前面と同じ など) に戻ります< ({item_delete})>")) && selm) {
-        delete_material_later(selm->id);
-    }
-    ui::same_line_button("プリセットとして保存");
-    if (ui::button("プリセットとして保存", kSavePresetHelp) && selm) save_user_preset_later(selm->id);
-    ui::same_line_button("コピー");
-    if (ui::button("コピー", with_keys("選んだ質感をクリップボードへ (別の 3Dシーンにも貼れます<。{item_copy}>)")) && selm) copy_material(selm->id);
-    ui::end_disabled();
-    ui::same_line_button("貼り付け");
-    if (ui::button("貼り付け", with_keys("クリップボードの質感を新しい質感として足します< ({item_paste})>"))) paste_material_later();
-    ui::same_line_button("未使用を削除");
-    {
-        char help[128];
-        std::snprintf(help, sizeof(help), "どこからも使われていない質感をすべて削除します (%zu 個)", unused.size());
-        ui::begin_disabled(unused.empty());
-        if (ui::button("未使用を削除", help)) remove_unused_later();
-        ui::end_disabled();
-    }
-    thumb_size_field();
-    ui::help_mark(with_keys(kMaterialPanelHelp));
-    PresetShelf& shelf = g.shelf(PresetKind::Material);
-    if (g.material_list == MaterialList::Presets) shelf_tools(show_shelf(PresetKind::Material));
+    PresetShelf& shelf = g.material_list == MaterialList::Presets ? show_shelf(PresetKind::Material) : g.shelf(PresetKind::Material);
+    shelf.open();  // 数を出すため
+    const char* none = selm ? nullptr : "質感を選ぶと使えます";
+    char unused_help[128];
+    std::snprintf(unused_help, sizeof(unused_help), "どこからも使われていない質感をすべて削除します (%zu 個)", unused.size());
+    const BarAction actions[] = {
+        {ui::Icon::Duplicate, Command::ItemDuplicate, "複製", none ? none : "選んだ質感を値とキーごと複製します", !none, [&] { duplicate_material_later(sel_id); }},
+        {ui::Icon::Copy, Command::ItemCopy, "コピー", none ? none : "選んだ質感をクリップボードへ (別の 3Dシーンにも貼れます)", !none, [&] { copy_material(sel_id); }},
+        {ui::Icon::Paste, Command::ItemPaste, "貼り付け", "クリップボードの質感を新しい質感として足します", true, [] { paste_material_later(); }},
+        {ui::Icon::Save, std::nullopt, "プリセットとして保存", none ? none : kSavePresetHelp, !none, [&] { save_user_preset_later(sel_id); }},
+        {ui::Icon::Trash, Command::ItemDelete, "削除", none ? none : "選んだ質感を削除します。使っている枠は割り当てなし (なし・前面と同じ など) に戻ります", !none, [&] { delete_material_later(sel_id); }},
+        {std::nullopt, std::nullopt, "未使用を削除", unused.empty() ? "未使用の質感はありません" : unused_help, !unused.empty(), [] { remove_unused_later(); }},
+    };
+    const float gap = ui::px(ui::space::s), pbr_w = ui::menu_button_width("PBR セット");
+    const auto make = [&] {
+        if (ui::primary_button("##new", ui::Icon::Plus, "新規", "新しい質感 (白い金属) を一覧に足します")) new_material_later();
+        ImGui::SameLine(0.0f, gap);
+        if (ui::menu_button("##pbr", "PBR セット", pbr_w, "PBR セット", nullptr, "ネットで配布されている PBR テクスチャのセット (1 つの質感 = 数枚の画像) から質感を作ります")) {
+            ui::open_menu_below("##pbr_set");
+        }
+        if (ui::begin_menu("##pbr_set")) {
+            if (ui::menu_item("フォルダを読み込み...", kPbrFolderHelp)) load_pbr_folder_later();
+            if (ui::menu_item("画像を読み込み...", kPbrImagesHelp)) load_pbr_images_later();
+            ui::end_menu();
+        }
+    };
+    library_bar(tabs_right, ui::primary_button_width("新規") + gap + pbr_w, make, actions, shelf, g.material_list == MaterialList::Presets, with_keys(kMaterialPanelHelp));
 
     // 左の細い列: シーン / プリセット / 未使用
     std::size_t scene_count = 0;
     for (const Material& m : g.eval.materials) scene_count += is_reserved_material(m.id) ? 0 : 1;
     ImGui::BeginChild("##material_lists", ImVec2(ui::px(ui::kMaterialListWidth), 0.0f), ImGuiChildFlags_AlwaysUseWindowPadding);
     const auto list_row = [](const char* label, std::size_t n, MaterialList which, const char* help) {
-        char buf[64];
-        std::snprintf(buf, sizeof(buf), "%s  %s###%s", label, count_text(n).c_str(), label);
-        if (ui::list_item(buf, g.material_list == which)) g.material_list = which;
+        if (ui::list_item_sub(label, count_text(n).c_str(), g.material_list == which)) g.material_list = which;
         ui::help(help);
     };
     list_row("シーン", scene_count, MaterialList::Scene, "このシーンの質感");
-    shelf.open();  // 数を出すため
     list_row("プリセット", preset_choices().size() + shelf.groups().shown, MaterialList::Presets,
              "用意してある質感と、参照先にある自作のプリセット・PBR セット (落とすと新しい質感を作って割り当て)");
     list_row("未使用", unused.size(), MaterialList::Unused, "シーンの質感のうち、どこからも使われていないもの");
@@ -376,7 +444,7 @@ void draw_material_panel() {
                 if (!is_reserved_material(m.id)) list.push_back(&m);
             }
             grid->cells(static_cast<int>(list.size()), [&](int i) { material_cell(*list[static_cast<std::size_t>(i)], size, true); }, renaming_index(list));
-            if (list.empty()) ui::note("質感はまだありません。「新規」か、プリセットを視点の立体へドラッグすると作れます");
+            if (list.empty()) ui::empty_state(ui::Icon::Material, "質感はまだありません", "「新規」を押すか、プリセットを視点の立体へドラッグすると作れます");
             break;
         }
         case MaterialList::Presets: {
@@ -389,7 +457,7 @@ void draw_material_panel() {
                 preset_cell(preset_key(c.value), c.label, size, nullptr);
             });
             ImGui::PopID();
-            if (grid->empty() && !shelf.query.empty()) ui::note("見つかりません");
+            if (grid->empty() && !shelf.query.empty()) nothing_found(shelf);
             break;
         }
         case MaterialList::Unused: {
@@ -398,7 +466,7 @@ void draw_material_panel() {
                 if (const Material* m = find_material(g.eval, id)) list.push_back(m);
             }
             grid->cells(static_cast<int>(list.size()), [&](int i) { material_cell(*list[static_cast<std::size_t>(i)], size, false); }, renaming_index(list));
-            if (list.empty()) ui::note("未使用の質感はありません");
+            if (list.empty()) ui::empty_state(ui::Icon::Material, "未使用の質感はありません", "どこにも割り当てていない質感が、ここに並びます");
             break;
         }
     }
@@ -488,34 +556,35 @@ void model_cell(const PresetItem& item, float size) {
 
 }  // namespace
 
-void draw_model_panel() {
+void draw_model_panel(float tabs_right) {
     PresetShelf& shelf = show_shelf(PresetKind::Model);
     const PresetItemPtr picked = shelf.find(g.sel_model);
-    // 上の列: 操作 (窓が狭ければ折り返す)
-    ui::begin_disabled(!picked);
-    if (ui::button("シーンに追加", "選んだモデルを原点に足します (視点へドラッグすると、離した所に足します)")) add_model_item_later(g.sel_model);
-    ui::end_disabled();
     const Object* model = picked_model();
-    ui::same_line_button("プリセットとして保存");
-    ui::begin_disabled(!model);
-    if (ui::button("プリセットとして保存", model ? kSaveModelHelp : "モデルのオブジェクトを選ぶと保存できます") && model) save_model_preset_later(model->id);
-    ui::end_disabled();
-    ui::same_line_button("フォルダを開く");
-    if (ui::button("フォルダを開く", "新しいプリセットの保存先を開きます。ここに glTF・OBJ・SVG を置いても並びます")) open_save_place_later(PresetKind::Model);
-    thumb_size_field();
-    ui::help_mark(with_keys(kModelPanelHelp));
-    shelf_tools(shelf);
+    const std::string id = model ? model->id : std::string();
+    const BarAction actions[] = {
+        {std::nullopt, std::nullopt, "プリセットとして保存", model ? kSaveModelHelp : "モデルのオブジェクトを選ぶと保存できます", model != nullptr, [&] { save_model_preset_later(id); }},
+        {std::nullopt, std::nullopt, "フォルダを開く", "新しいプリセットの保存先を開きます。ここに glTF・OBJ・SVG を置いても並びます", true, [] { open_save_place_later(PresetKind::Model); }},
+    };
+    const auto make = [&] {
+        ui::begin_disabled(!picked);
+        if (ui::primary_button("##add", ui::Icon::Plus, "シーンに追加", picked ? "選んだモデルを原点に足します (視点へドラッグすると、離した所に足します)" : "下の一覧でモデルを選ぶと使えます")) {
+            add_model_item_later(g.sel_model);
+        }
+        ui::end_disabled();
+    };
+    library_bar(tabs_right, ui::primary_button_width("シーンに追加"), make, actions, shelf, true, with_keys(kModelPanelHelp));
 
     const float size = library_cell_size();
     ThumbnailGrid grid("##model_grid", size);
     claim_library_keys();
     if (!shelf_sections(grid, shelf, [&](const PresetItemPtr& p) { model_cell(*p, size); })) {
         if (!shelf.query.empty()) {
-            ui::note("見つかりません");
+            nothing_found(shelf);
         } else if (shelf.groups().list.size() <= 1) {
-            ui::note("モデルを選んで「プリセットとして保存」を押すと並びます。「フォルダを開く」で開いた所に glTF・OBJ・SVG を置いても、「参照先」でフォルダを足しても並びます");
+            ui::empty_state(ui::Icon::Model, "モデルのプリセットはまだありません",
+                            "モデルを選んで「プリセットとして保存」を押すと並びます。「フォルダを開く」で開いた所に glTF・OBJ・SVG を置いても、「参照先」でフォルダを足しても並びます");
         } else {
-            ui::note("参照先に、読める物がありません");
+            ui::empty_state(ui::Icon::Folder, "参照先に、読める物がありません", "「参照先」のメニューから、探すフォルダとファイルを足せます");
         }
     }
 }

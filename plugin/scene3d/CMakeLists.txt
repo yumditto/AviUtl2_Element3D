@@ -57,6 +57,8 @@ scene3d_add_aux2(scene3d
   ui_icons.cpp
   ui_keys.cpp
   ui_list.cpp
+  ui_window.cpp
+  ui_color.cpp
   ui_panels.cpp
   ui_places.cpp
   ui_theme.cpp

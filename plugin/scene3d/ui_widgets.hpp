@@ -102,6 +102,7 @@ void end_combo();
 bool menu_item(const char* label, const char* help = nullptr, bool selected = false);
 // ボタンで開くメニュー (open_menu で開き、begin_menu が true なら menu_item を並べて end_menu)
 void open_menu(const char* id);
+void open_menu_below(const char* id);  // 直前に置いたボタンの、すぐ下に開く
 bool begin_menu(const char* id);
 void end_menu();
 // 設定の行 (prop_row) を並べるメニュー (width: 100% 表示の px)。中のボタンは、カードの中と同じ地に溶けない色
@@ -109,7 +110,7 @@ bool begin_panel_menu(const char* id, float width = kPopupWidth);
 void end_panel_menu();
 // オン・オフのスイッチ。値の列の右端に置く (同じ行の左に値の部品を置くときは、先に reserve_right(check_width()))
 Edit check(const char* id, bool* v);
-// 色 (sRGB の 0〜1)。右の四角を押すと色を選ぶ窓。右クリックで初めの値に戻す
+// 色 (sRGB の 0〜1)。16 進の欄と、右の四角 (押すと色を選ぶ窓)。右クリックで初めの値に戻す。中身は ui_color.cpp
 Edit color_edit(const char* id, float rgb[3], const float reset[3]);
 // 文字の入力
 Edit text_input(const char* id, std::string* s);
@@ -124,20 +125,17 @@ void value_table(const char* id, const std::vector<std::string>& headers, const 
 //---------------------------------------------------------------------
 // 名前付きのオン・オフ (名前の右にスイッチ)
 bool check_inline(const char* label, bool* v, const char* help = nullptr);
-// いくつかから 1 つを選ぶ丸
-bool radio(const char* label, bool active);
 // 説明を 1 行で (並びの途中に置ける。printf と同じ書き方)
 void note_inline(const char* fmt, ...) IM_FMTARGS(1);
 // 注意を 1 行で (同じ高さ)
 void warn_inline(const char* text);
+float note_width(const char* text);  // その 2 つの文字の幅
 
 //---------------------------------------------------------------------
 //	一覧 (左のオブジェクト一覧)
 //---------------------------------------------------------------------
 // 一覧の行の高さ (kRowHeight から行の間を引いたもの。行の左右に並べる部品もこの高さにする)
 float row_height();
-// 一覧の 1 行 (文字だけ)。押されたら true
-bool list_item(const char* label, bool selected);
 // 種類のアイコンの付いた一覧の 1 行 (幅いっぱい)。押されたら true。直後に drag_source・drop_target・begin_item_menu を置ける
 struct IconRow {
     Icon icon;
@@ -165,7 +163,7 @@ void row_list(const char* id, int count, int max_rows, const std::function<void(
 void begin_indent();
 void end_indent();
 // 行の左の開く・閉じる三角 (子のある行だけ描く。子の無い行も同じ幅を空けて名前の位置をそろえる)。
-// 続けて list_item を同じ行に置く。押されたら true
+// 続けて行の中身を同じ行に置く。押されたら true
 bool tree_toggle(const char* id, bool open, bool has_children);
 // 直前の行をドラッグで運べるようにする。type: 運ぶ物の種類、payload: 中身 (id など)、label: ドラッグ中に出す名前
 void drag_source(const char* type, const std::string& payload, const char* label);
@@ -203,6 +201,26 @@ bool command(const char* label, const char* shortcut = nullptr, const char* help
 bool command_check(const char* label, bool checked, const char* help = nullptr, bool enabled = true);
 // メニューの中の区切り線
 void menu_separator();
+
+//---------------------------------------------------------------------
+//	浮かべる窓と、何も無い画面 (M2-72。ui_window.cpp)
+//---------------------------------------------------------------------
+// 浮かべる窓の枠: 題の行 (アイコン・名前・何を編集しているか・(?)・右端に ×) と、その下に中身。題の行と空いた所をドラッグで動かす。
+// いつもエディタの中に収まるように、大きさを縮め、場所を寄せる (エディタの大きさか拡大率が変わったときも)
+struct WindowFrame {
+    Icon icon;
+    const char* title = "";      // 窓の名前 (画面に 1 つだけ)
+    const char* sub = nullptr;   // 名前の右に薄く (何を編集しているか)
+    const char* help = nullptr;  // その右の (?) に出す、操作の説明
+    float width = 0.0f, height = 0.0f;          // 初めの大きさ (100% 表示の px)
+    float min_width = 0.0f, min_height = 0.0f;  // 角のドラッグで変えられる、一番小さい大きさ。0 なら変えられず、真ん中に開く
+    float list = 0.0f;           // 左に暗い列を敷く幅 (設定の分類など)。中身の余白は付けないので、begin_strip などで敷く
+};
+// true なら中身を置いて end_window。× を押すと *open を false にする
+bool begin_window(const WindowFrame& frame, bool* open);
+void end_window();
+// 何も無い区画 (空の一覧・見つからないとき・何も選んでいないエディタ) の真ん中に出す案内: 大きなアイコン・見出し・説明
+void empty_state(Icon icon, const char* title, const char* text);
 
 //---------------------------------------------------------------------
 //	探す欄と、絵の並ぶメニュー (M2-65。ui_list.cpp)
@@ -402,7 +420,7 @@ Edit choice_grid(const char* id, int* value, const Choice* items, int count, int
 // names: 絵の下に名前も出す (出さないときは、マウスを乗せると出る)。draw: 絵を四角 mn〜mx に描く (index = items の番号)
 using PictureDraw = std::function<void(ImDrawList* dl, int index, ImVec2 mn, ImVec2 mx)>;
 Edit picture_grid(const char* id, int* value, const Choice* items, int count, int columns, bool names, const PictureDraw& draw);
-// 色見本を並べて 1 つを選ぶ (色は 0xRRGGBB)。最後に「+」を置き、押すと色を選ぶ窓を開く。selected: 今の色 (-1 なら選んでいない)。
+// 色見本を並べて 1 つを選ぶ (色は 0xRRGGBB)。最後に「+」を置き、押すと color_edit と同じ、色を選ぶ窓を開く。selected: 今の色 (-1 なら選んでいない)。
 // 入りきらなければ次の行へ送る
 struct Swatches {
     int pressed = -1;     // 押した見本
@@ -427,13 +445,14 @@ enum class ButtonLook {
 bool icon_button(const char* id, Icon icon, const char* name, const char* shortcut = nullptr, ButtonLook look = ButtonLook::Plain,
                  const char* help = nullptr, float size = 0.0f);
 // 横に並べて 1 つを選ぶボタン (作業の切り替え・プレビューの品質のまとめ)。幅 width px (今の画面の px) を等分する。
-// cur: 選んでいる番号 (どれでもなければ -1)。押されたら true (同じものを押しても true)
+// cur: 選んでいる番号 (どれでもなければ -1)。押されたら true (同じものを押しても true)。
+// grooved: 後ろに溝を敷く (同じ行に続けて置くとき、どこまでが 1 組か分かるように)
 struct SegmentItem {
     const char* name;
     const char* shortcut = nullptr;
     const char* help = nullptr;
 };
-bool segmented(const char* id, int* cur, const SegmentItem* items, int count, float width);
+bool segmented(const char* id, int* cur, const SegmentItem* items, int count, float width, bool grooved = false);
 // 押すとメニューを開くボタン (名前の右に ⌄)。幅 width (今の画面の px)。長い名前は切る。押されたら true
 bool menu_button(const char* id, const char* text, float width, const char* name, const char* shortcut = nullptr, const char* help = nullptr);
 float menu_button_width(const char* text);
@@ -449,8 +468,8 @@ struct TabItem {
 };
 bool vertical_tabs(const char* id, int* cur, const TabItem* items, int count, float size = 0.0f);
 
-// 区画の中を分ける四角 (余白も流れる棒も無い。大きさは今の画面の px、0 なら残り全部)。縦のタブの列など
-void begin_strip(const char* id, ImVec2 size, ImU32 back);
+// 区画の中を分ける四角 (流れる棒は無い。大きさは今の画面の px、0 なら残り全部)。縦のタブの列など。padded: まわりに余白を空ける
+void begin_strip(const char* id, ImVec2 size, ImU32 back, bool padded = false);
 void end_strip();
 // begin_strip の中に縦に並べる: 上に動かない 1 行 (title_row)、その下に縦に流れる中身
 void begin_title_area();
@@ -517,9 +536,8 @@ bool accent_button(const char* label, const char* help = nullptr);
 // 前の部品と同じ行に続ける。幅 next_width の部品が入らなければ次の行へ折り返す (道具の並びが窓の幅を超えるとき)。
 // spacing: 前の部品との間 (負なら既定)
 void same_line_or_wrap(float next_width, float spacing = -1.0f);
-// ボタン・選ぶ丸・スイッチの幅 (名前の分も。check_width() はスイッチだけ)
+// ボタン・スイッチの幅 (名前の分も。check_width() はスイッチだけ)
 float button_width(const char* label);
-float radio_width(const char* label);
 float check_width(const char* label = "");
 // 次に置く button の幅で same_line_or_wrap
 void same_line_button(const char* next_label);
@@ -544,7 +562,7 @@ bool splitter(const char* id, bool vertical, ImVec2 pos, ImVec2 size, float* edg
 // 今のフレームに、動いている途中の部品 (スイッチの丸) がある。エディタは入力が来るまで描かないので、true の間は描き続ける
 bool animating();
 void keep_animating();  // このフレームに、動いている部品がある (部品の中から呼ぶ)
-// mn〜mx からはみ出す分を切った文字 (1 行)。描く命令を分けないので、欄や行ごとに使ってよい (PushClipRect は命令が増える)
+// mn〜mx に入らない分を「…」にした文字 (1 行)。描く命令を分けないので、欄や行ごとに使ってよい (PushClipRect は命令が増える)
 void clipped_text(ImDrawList* dl, ImVec2 mn, ImVec2 mx, ImVec2 pos, ImU32 col, const char* text, const char* end = nullptr);
 // ◇ (filled なら ◆)
 void draw_diamond(ImDrawList* dl, ImVec2 c, float r, ImU32 col, bool filled);

@@ -198,41 +198,42 @@ void draw_curve_editor() {
         return;
     }
     EaseCurve& k = *target;
-    ImGui::SetNextWindowSize(ImVec2(ui::px(ui::kCurveWindowWidth), ui::px(ui::kCurveWindowHeight)), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("イージングの曲線", &g.curve_open,
-                      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
-        g.curve_hovered = false;
-        ImGui::End();
+    // 操作の説明はヘルプマーク (?) にまとめる (12/21 ゆむさん)
+    const char* about =
+        k.ease == Ease::Bezier ? "・点をドラッグ: 形を変える\n・ダブルクリック: 中継点を追加\n・中継点を右クリック: ハンドル分離・削除\n"
+                                 "・Ctrl + ホイール: 拡大縮小\n・中ドラッグ: 移動\n・Shift: 縦か横だけ\n・Alt: グリッドに合わせる"
+        : k.ease == Ease::Hold ? "・形は決まっているので編集できない\n・Ctrl + ホイール: 拡大縮小\n・中ドラッグ: 移動"
+        : k.ease == Ease::Elastic
+            ? "・つまみの左右: 揺れの速さ\n・つまみの上下: 揺れの減り方 (下ほど長く揺れる)\n・横線: 最初の山の高さ\n"
+              "・Ctrl + ホイール: 拡大縮小\n・中ドラッグ: 移動\n・Shift: 縦か横だけ\n・Alt: グリッドに合わせる"
+            : "・1 回目の谷をドラッグ: 左へ寄せるほど跳ねる回数が増え、下げるほど高く跳ねる\n"
+              "・Ctrl + ホイール: 拡大縮小\n・中ドラッグ: 移動\n・Shift: 縦か横だけ\n・Alt: グリッドに合わせる";
+    const std::string editing = g.curve_anim.empty() ? cached_label(g.key_target) + " のキー" : std::string("文字アニメ (登場・退場)");
+    ui::WindowFrame frame{ui::Icon::Curve, "イージングの曲線", editing.c_str(), about, ui::kCurveWindowWidth, ui::kCurveWindowHeight};
+    frame.min_width = ui::kCurveWindowMinWidth;
+    frame.min_height = ui::kCurveWindowMinHeight;
+    if (!ui::begin_window(frame, &g.curve_open)) {
+        ui::end_window();
         return;
     }
     if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) g.place_now = place::kNone;
     bool changed = false;
-    if (!g.curve_anim.empty()) {
-        ui::note_inline("文字アニメ (登場・退場) のイージング");
-    } else {
-        ui::note_inline("%s のキー", cached_label(g.key_target).c_str());
+    // 1 行目: 種類と、右端に反転
+    static constexpr Ease kKinds[] = {Ease::Bezier, Ease::Elastic, Ease::Bounce, Ease::Hold};
+    ui::SegmentItem names[std::size(kKinds)];
+    int kind = -1;
+    for (std::size_t i = 0; i < std::size(kKinds); ++i) {
+        names[i].name = ease_label(kKinds[i]);
+        if (kKinds[i] == k.ease) kind = static_cast<int>(i);
     }
-    // 操作の説明はヘルプマーク (?) にまとめる (12/21 ゆむさん)
-    ui::help_mark(k.ease == Ease::Bezier
-                      ? "・点をドラッグ: 形を変える\n・ダブルクリック: 中継点を追加\n・中継点を右クリック: ハンドル分離・削除\n"
-                        "・Ctrl + ホイール: 拡大縮小\n・中ドラッグ: 移動\n・Shift: 縦か横だけ\n・Alt: グリッドに合わせる"
-                  : k.ease == Ease::Hold
-                      ? "・形は決まっているので編集できない\n・Ctrl + ホイール: 拡大縮小\n・中ドラッグ: 移動"
-                  : k.ease == Ease::Elastic
-                      ? "・つまみの左右: 揺れの速さ\n・つまみの上下: 揺れの減り方 (下ほど長く揺れる)\n・横線: 最初の山の高さ\n"
-                        "・Ctrl + ホイール: 拡大縮小\n・中ドラッグ: 移動\n・Shift: 縦か横だけ\n・Alt: グリッドに合わせる"
-                      : "・1 回目の谷をドラッグ: 左へ寄せるほど跳ねる回数が増え、下げるほど高く跳ねる\n"
-                        "・Ctrl + ホイール: 拡大縮小\n・中ドラッグ: 移動\n・Shift: 縦か横だけ\n・Alt: グリッドに合わせる");
-    // 種類 (ベジェ曲線・Elastic・Bounce・止める) と反転
-    for (const Ease e : {Ease::Bezier, Ease::Elastic, Ease::Bounce, Ease::Hold}) {
-        if (e != Ease::Bezier) ui::same_line_or_wrap(ui::radio_width(ease_label(e)));
-        if (ui::radio(ease_label(e), k.ease == e) && k.ease != e) {
-            k.ease = e;
-            g.curve_drag = -1;
-            changed = true;
-        }
+    const float reverse_w = ui::check_width("反転"), wide = ui::px(ui::space::l);
+    if (ui::segmented("##ease", &kind, names, static_cast<int>(std::size(kKinds)), std::max(ImGui::GetContentRegionAvail().x - reverse_w - wide, ui::px(ui::kMinArea)), true) &&
+        kKinds[kind] != k.ease) {
+        k.ease = kKinds[kind];
+        g.curve_drag = -1;
+        changed = true;
     }
-    ui::same_line_or_wrap(ui::check_width("反転"), ui::px(ui::space::l));
+    ImGui::SameLine(0.0f, wide);
     const bool hold = k.ease == Ease::Hold;
     ui::begin_disabled(hold);
     if (ui::check_inline("反転", &k.reverse,
@@ -241,6 +242,8 @@ void draw_curve_editor() {
         changed = true;
     }
     ui::end_disabled();
+    // 2 行目: 形への操作と、右端に全体を表示 (拡大していない間も、場所は変えない)
+    const float fit_x = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - std::floor(ui::px(ui::kFrameHeight));
     if (k.ease == Ease::Bezier) {
         if (ui::button("中継点を追加", "いちばん広い区間の真ん中に点を追加します")) {
             // いちばん広い区間の真ん中に
@@ -281,6 +284,13 @@ void draw_curve_editor() {
     } else {
         ui::note_inline("形は決まっています (編集できません)");
     }
+    ImGui::SameLine();
+    ImGui::SetCursorPosX(fit_x);
+    ui::begin_disabled(!g.curve_zoomed);
+    if (ui::icon_button("##fit", ui::Icon::Fit, "全体を表示", nullptr, ui::ButtonLook::Plain, g.curve_zoomed ? nullptr : "全体が見えています", ui::kFrameHeight)) {
+        g.curve_zoomed = false;
+    }
+    ui::end_disabled();
 
     // 反転したときは点も 180 度回して描く
     const auto flip = [&](ImVec2 p) { return k.reverse ? ImVec2(1.0f - p.x, 1.0f - p.y) : p; };
@@ -305,10 +315,6 @@ void draw_curve_editor() {
         g.curve_x1 = 1.0f;
         g.curve_y0 = std::max(lo, -3.0f);
         g.curve_y1 = std::min(hi, 4.0f);
-    }
-    if (g.curve_zoomed) {
-        ImGui::SameLine();
-        if (ui::small_button("全体を表示")) g.curve_zoomed = false;
     }
 
     // グラフ: 横 = 時間、縦 = 進み具合
@@ -499,7 +505,7 @@ void draw_curve_editor() {
         ui::end_menu();
     }
     if (changed) curve_changed(true);
-    ImGui::End();
+    ui::end_window();
 }
 
 }  // namespace scene3d::plugin::editor

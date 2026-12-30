@@ -75,6 +75,9 @@ float path_grid_step(float zoom) {
     return step * 10.0f;
 }
 
+// 同じ幅の 2 つを並べる segmented の幅 (longest: 長い方の名前)
+float pair_width(const char* longest) { return (ImGui::CalcTextSize(longest).x + ui::px(ui::space::m) * 2.0f) * 2.0f; }
+
 }  // namespace
 
 void draw_path_editor() {
@@ -90,12 +93,6 @@ void draw_path_editor() {
         g.path_drag = -1;
         return;
     }
-    ImGui::SetNextWindowSize(ImVec2(ui::px(ui::kPathWindowWidth), ui::px(ui::kPathWindowHeight)), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("パス", &g.path_open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
-        ImGui::End();
-        return;
-    }
-    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) g.place_now = place::kNone;
     const bool revolve = o->type == ObjectType::Revolve;  // 回転体の断面: 開いた線も描ける・縦の軸 (X = 0) を出す
     const bool sweep = o->type == ObjectType::Sweep;       // スイープ: レールと断面を切り替える。どちらも開いた線を描ける
     if (!sweep) g.path_part = 0;
@@ -105,79 +102,94 @@ void draw_path_editor() {
     const bool locked = is_locked(g.eval, *o);
     ui::Edit edit;  // この窓で変えた値 (最後に track)
     const auto changed_now = [&edit] { edit.changed = edit.finished = true; };
-    ui::note_inline("%s", o->name.c_str());
-    if (locked) {
-        ImGui::SameLine();
-        ui::note_inline("(ロック中)");
-    }
-    if (sweep) {
-        // スイープ: どちらのパスを描くか
-        ImGui::SameLine();
-        int part = g.path_part;
-        if (ui::radio("レール", part == 0)) part = 0;
-        ui::help("断面を沿わせる線 (正面から見た平面)");
-        ImGui::SameLine();
-        if (ui::radio("断面", part == 1)) part = 1;
-        ui::help("レールに沿わせる形 (原点がレールの上の点、上が手前)");
-        if (part != g.path_part) open_path_editor(o->id, part);
-        if (part == 1 && o->sweep.section_kind == SweepSectionKind::Circle) {
-            ui::warn("断面が「円」なので、この断面は使われません (右の設定の断面を「パス」にすると使います)");
-        }
-    }
     // 操作の説明はヘルプマーク (?) にまとめる (12/21 ゆむさん)
-    {
-        std::string about;
-        if (revolve) about += "・縦の線 (X = 0) が回転の軸。軸の左は使いません\n";
-        if (rail) about += "・正面から見た線。断面はこの線に沿って、描いた向き (最初の点から) に進みます\n";
-        if (sweep && !rail) about += "・原点 (十字) がレールの上の点。右 = レールの進む向きの右、上 = 手前\n";
-        about += g.path_pen ? (open_ok ? "・クリック: 点を追加\n・ドラッグ: ハンドルを引き出す\n・端の点をクリック: そこから足す\n"
-                                         "・最初の点をクリック: 閉じる\n・Esc: 選択へ\n"
-                                       : "・クリック: 点を追加\n・ドラッグ: ハンドルを引き出す\n・点をクリック: その点の次へ足す\n"
-                                         "・Esc: 選択へ\n")
-                            : "・ドラッグ: 点・ハンドルを動かす\n・線をダブルクリック: 点を追加\n・点をダブルクリック: なめらか⇄角\n"
-                              "・右クリック: メニュー\n・Delete: 点を削除\n・点を選ぶと位置を数値で変えられます\n";
-        about += "・Ctrl + ホイール: 拡大縮小\n・中ドラッグ: 移動\n・Shift: 縦か横だけ\n・Alt: グリッドに合わせる";
-        ui::help_mark(about.c_str());
+    std::string about;
+    if (revolve) about += "・縦の線 (X = 0) が回転の軸。軸の左は使いません\n";
+    if (rail) about += "・正面から見た線。断面はこの線に沿って、描いた向き (最初の点から) に進みます\n";
+    if (sweep && !rail) about += "・原点 (十字) がレールの上の点。右 = レールの進む向きの右、上 = 手前\n";
+    about += g.path_pen ? (open_ok ? "・クリック: 点を追加\n・ドラッグ: ハンドルを引き出す\n・端の点をクリック: そこから足す\n"
+                                     "・最初の点をクリック: 閉じる\n・Esc: 選択へ\n"
+                                   : "・クリック: 点を追加\n・ドラッグ: ハンドルを引き出す\n・点をクリック: その点の次へ足す\n"
+                                     "・Esc: 選択へ\n")
+                        : "・ドラッグ: 点・ハンドルを動かす\n・線をダブルクリック: 点を追加\n・点をダブルクリック: なめらか⇄角\n"
+                          "・右クリック: メニュー\n・Delete: 点を削除\n・点を選ぶと位置を数値で変えられます\n";
+    about += "・Ctrl + ホイール: 拡大縮小\n・中ドラッグ: 移動\n・Shift: 縦か横だけ\n・Alt: グリッドに合わせる";
+    const std::string editing = o->name + (locked ? " (ロック中)" : "");
+    ui::WindowFrame frame{ui::Icon::Path, "パス", editing.c_str(), about.c_str(), ui::kPathWindowWidth, ui::kPathWindowHeight};
+    frame.min_width = ui::kPathWindowMinWidth;
+    frame.min_height = ui::kPathWindowMinHeight;
+    if (!ui::begin_window(frame, &g.path_open)) {
+        ui::end_window();
+        return;
+    }
+    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) g.place_now = place::kNone;
+    // 1 行目: 描くパス (スイープ)・道具・輪郭を追加、右端に全体を表示
+    const float gap = ui::px(ui::space::m), fit_x = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - std::floor(ui::px(ui::kFrameHeight));
+    bool switched = false;  // レールと断面を切り替えた (絵は次のフレームから)
+    if (sweep) {
+        static constexpr ui::SegmentItem kParts[] = {{"レール", nullptr, "断面を沿わせる線 (正面から見た平面)"},
+                                                     {"断面", nullptr, "レールに沿わせる形 (原点がレールの上の点、上が手前)"}};
+        int part = g.path_part;
+        if (ui::segmented("##part", &part, kParts, 2, pair_width("レール"), true) && part != g.path_part) {
+            open_path_editor(o->id, part);
+            switched = true;
+        }
+        ImGui::SameLine(0.0f, gap);
     }
     ui::begin_disabled(locked);
-    // 道具: 選択 / ペン、輪郭を追加、全体を表示
-    if (ui::radio("選択", !g.path_pen)) g.path_pen = false;
-    ui::help("点・ハンドルをドラッグで動かす。線をダブルクリックで点を追加");
-    ImGui::SameLine();
-    if (ui::radio("ペン", g.path_pen)) g.path_pen = true;
-    ui::help("クリックで選んだ点の次に点を追加。ドラッグでハンドルを引き出す (なめらかな点)");
-    ImGui::SameLine();
+    static constexpr ui::SegmentItem kTools[] = {{"選択", nullptr, "点・ハンドルをドラッグで動かす。線をダブルクリックで点を追加"},
+                                                 {"ペン", nullptr, "クリックで選んだ点の次に点を追加。ドラッグでハンドルを引き出す (なめらかな点)"}};
+    int tool = g.path_pen ? 1 : 0;
+    if (ui::segmented("##tool", &tool, kTools, 2, pair_width("選択"), true)) g.path_pen = tool == 1;
+    ImGui::SameLine(0.0f, gap);
     if (ui::button("輪郭を追加", open_ok ? "ペンの次のクリックから新しい線を描きます。最初の点をクリックすると閉じた輪郭になります"
                                          : "ペンの次のクリックから新しい輪郭を描きます。重なった輪郭は穴になります")) {
         g.path_pen = true;
         g.path_new_contour = true;
     }
     ImGui::SameLine();
-    if (ui::button("全体を表示")) g.path_fit = true;
-    // 選んだ点の値
+    ImGui::SetCursorPosX(fit_x);
+    if (ui::icon_button("##fit", ui::Icon::Fit, "全体を表示", nullptr, ui::ButtonLook::Plain, nullptr, ui::kFrameHeight)) g.path_fit = true;
+    // 2 行目: 選んだ点の値。選んでいない間も同じ高さを空ける (点を押したときに描く所がずれると、つかんだ点まで動いてしまう。M2-72)
+    const float row_y = ImGui::GetCursorPosY();
     if (PathPoint* sel = selected_path_point(path)) {
-        float xy[2] = {sel->p.x, sel->p.y};
-        const float zero[2] = {0.0f, 0.0f};
-        ui::prop_row("点の位置", "選んだ点の X・Y (オブジェクトの座標。原点は形の回転・拡大の中心)");
-        const ui::Edit e = ui::drag_float2("##pos", xy, {1.0f, 0.0f, 0.0f, "%.1f", "px"}, zero);
-        if (e.changed) sel->p = {xy[0], xy[1]};
-        edit.changed |= e.changed;
-        edit.finished |= e.finished;
+        PathContour& contour = path[static_cast<std::size_t>(g.path_contour)];
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("点の位置");
+        ui::help("選んだ点の X・Y (オブジェクトの座標。原点は形の回転・拡大の中心)");
+        ImGui::SameLine();
+        const float between = ui::px(ui::space::xs);
+        const float right = gap + ui::check_width("なめらか") + (open_ok ? gap + ui::check_width("閉じる") : 0.0f);
+        const float field = std::max(std::floor((ImGui::GetContentRegionAvail().x - right - between) * 0.5f), ui::px(ui::kMinArea));
+        const ui::Num number{1.0f, 0.0f, 0.0f, "%.1f", "px"};
+        const auto value = [&](const char* id, float* v, const char* help) {
+            const ui::Edit e = ui::drag_number_width(id, v, number, 0.0f, field);
+            ui::help(help);
+            edit.changed |= e.changed;
+            edit.finished |= e.finished;
+        };
+        value("##x", &sel->p.x, "X");
+        ImGui::SameLine(0.0f, between);
+        value("##y", &sel->p.y, "Y");
+        ImGui::SameLine(0.0f, gap);
         bool smooth = sel->smooth;
-        ui::prop_row("なめらか", "ハンドルを一直線に連動させます。オフにすると角 (ハンドルを消す)");
-        if (ui::check("##smooth", &smooth).changed) {
-            set_path_point_smooth(path[static_cast<std::size_t>(g.path_contour)], static_cast<std::size_t>(g.path_point), smooth);
+        if (ui::check_inline("なめらか", &smooth, "ハンドルを一直線に連動させます。オフにすると角 (ハンドルを消す)")) {
+            set_path_point_smooth(contour, static_cast<std::size_t>(g.path_point), smooth);
             changed_now();
         }
         if (open_ok) {
-            bool closed = path[static_cast<std::size_t>(g.path_contour)].closed;
-            ui::prop_row("閉じる", rail ? "選んだ点の線を閉じて輪にします (始めと終わりがつながる)"
-                                        : "選んだ点の輪郭を閉じます (中の詰まった立体)。オフで開いた線 (厚みの無い面)");
-            if (ui::check("##closed", &closed).changed) {
-                path[static_cast<std::size_t>(g.path_contour)].closed = closed;
+            ImGui::SameLine(0.0f, gap);
+            if (ui::check_inline("閉じる", &contour.closed, rail ? "選んだ点の線を閉じて輪にします (始めと終わりがつながる)"
+                                                                 : "選んだ点の輪郭を閉じます (中の詰まった立体)。オフで開いた線 (厚みの無い面)")) {
                 changed_now();
             }
         }
+    } else {
+        ui::note_inline(path.empty() ? "「ペン」でクリックすると、点を置けます" : "点を選ぶと、ここで位置を数値で変えられます");
+    }
+    ImGui::SetCursorPosY(row_y + ImGui::GetFrameHeightWithSpacing());
+    if (sweep && !rail && o->sweep.section_kind == SweepSectionKind::Circle) {
+        ui::warn("断面が「円」なので、この断面は使われません (右の設定の断面を「パス」にすると使います)");
     }
 
     // 描く所
@@ -242,11 +254,6 @@ void draw_path_editor() {
             else dl->AddLine(to_screen({v0.x, v}), to_screen({v1.x, v}), col);
         }
     }
-    {
-        char buf[48];
-        std::snprintf(buf, sizeof(buf), "グリッド %g px", static_cast<double>(step));
-        dl->AddText(ImVec2(org.x + ui::px(ui::space::s), org.y + ui::px(ui::space::xs)), ui::color::text_weak, buf);
-    }
     // 形 (角の丸め・枠をかけた結果) を薄く塗る。値が変わったときだけ作り直す
     {
         static std::string cached_key;
@@ -306,6 +313,11 @@ void draw_path_editor() {
                                    ui::px(ui::kLine));
             }
         }
+    }
+    {
+        char buf[48];
+        std::snprintf(buf, sizeof(buf), "グリッド %g px", static_cast<double>(step));
+        dl->AddText(ImVec2(org.x + ui::px(ui::space::s), org.y + ui::px(ui::space::xs)), ui::color::text_weak, buf);
     }
     // パスの線 (区間ごとに 3 次ベジェ。開いた輪郭は最後から最初へ戻らない)
     for (const PathContour& c : path) {
@@ -556,7 +568,11 @@ void draw_path_editor() {
     }
     ui::end_disabled();
     track(edit);
-    ImGui::End();
+    ui::end_window();
+    if (switched) {
+        g.path_fit = true;  // このフレームは前のパスに合わせてしまったので、もう一度
+        request_frame();
+    }
 }
 
 }  // namespace scene3d::plugin::editor

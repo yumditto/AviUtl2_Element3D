@@ -164,22 +164,45 @@ void open_places_later(PresetKind kind) {
     });
 }
 
-void shelf_tools(PresetShelf& shelf) {
+namespace {
+
+// 参照先のボタンの文字: 1 つに絞っていれば、その名前
+const PresetGroup* only_group(const PresetShelf& shelf) {
+    for (const PresetGroup& group : shelf.groups().list) {
+        if (group.source.path == shelf.only) return &group;
+    }
+    return nullptr;
+}
+std::string place_text(const PresetShelf& shelf) {
+    const PresetGroup* only = only_group(shelf);
+    return only ? only->name : "参照先";
+}
+// 上限を超えて出していないときの、出している数
+std::string cut_text(const PresetGroups& groups) { return count_text(groups.shown) + " / " + count_text(groups.found) + " 件"; }
+
+}  // namespace
+
+ShelfToolsWidth shelf_tools_width(const PresetShelf& shelf) {
+    const PresetGroups& groups = shelf.groups();
+    const float gap = ui::px(ui::space::s);
+    float rest = gap + std::min(ui::menu_button_width(place_text(shelf).c_str()), ui::px(ui::kShelfSearch));
+    if (!cut_note(groups).empty()) rest += gap + ui::note_width(cut_text(groups).c_str());
+    return {ui::px(ui::kShelfSearch) + rest, ui::px(ui::kShelfSearchMin) + rest};
+}
+
+void shelf_tools(PresetShelf& shelf, float width) {
     ImGui::PushID(static_cast<int>(shelf.kind()));
     const PresetGroups& groups = shelf.groups();
-    const float search = ui::px(ui::kShelfSearch), gap = ui::px(ui::space::s);
-    const PresetGroup* only = nullptr;
-    for (const PresetGroup& group : groups.list) {
-        if (group.source.path == shelf.only) only = &group;
-    }
-    const std::string name = only ? only->name : "参照先";
-    const float button = std::min(ui::menu_button_width(name.c_str()), search);
-    ui::same_line_or_wrap(search, ui::px(ui::space::l));
-    ui::search_input("##search", &shelf.query, "名前で探す", std::min(search, ImGui::GetContentRegionAvail().x));
-    ui::same_line_or_wrap(button, gap);
-    const std::string cut = cut_note(groups);
+    const float gap = ui::px(ui::space::s);
+    const PresetGroup* only = only_group(shelf);
+    const std::string name = place_text(shelf), cut = cut_note(groups), count = cut_text(groups);
+    const float button = std::min(ui::menu_button_width(name.c_str()), ui::px(ui::kShelfSearch));
+    const bool below = !cut.empty() && width < shelf_tools_width(shelf).least;  // 狭い右の設定では、数だけ次の行へ
+    const float rest = gap + button + (cut.empty() || below ? 0.0f : gap + ui::note_width(count.c_str()));
+    ui::search_input("##search", &shelf.query, "名前で探す", std::max(std::floor(width - rest), ui::px(ui::kMinArea)));
+    ImGui::SameLine(0.0f, gap);
     const std::string help = (only ? only->source.path : std::string("プリセットを探す場所。1 つに絞ることと、足すことができます")) + (cut.empty() ? "" : "\n" + cut);
-    if (ui::menu_button("##place", name.c_str(), button, "参照先", nullptr, help.c_str())) ui::open_menu("##places");
+    if (ui::menu_button("##place", name.c_str(), button, "参照先", nullptr, help.c_str())) ui::open_menu_below("##places");
     if (ui::begin_menu("##places")) {
         if (ui::command_check("すべての参照先", shelf.only.empty())) shelf.only.clear();
         for (const PresetGroup& group : groups.list) {
@@ -193,9 +216,8 @@ void shelf_tools(PresetShelf& shelf) {
         ui::end_menu();
     }
     if (!cut.empty()) {
-        const std::string text = count_text(groups.shown) + " / " + count_text(groups.found) + " 件";
-        ui::same_line_or_wrap(ImGui::CalcTextSize(text.c_str()).x, gap);
-        ui::warn_inline(text.c_str());
+        if (!below) ImGui::SameLine(0.0f, gap);
+        ui::warn_inline(count.c_str());
         ui::help(cut.c_str());
     }
     ImGui::PopID();

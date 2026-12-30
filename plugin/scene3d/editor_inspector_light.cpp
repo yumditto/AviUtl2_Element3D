@@ -49,7 +49,7 @@ void draw_lighting_inspector() {
         ui::warn(text);
     }
     ui::note("周りの景色の映り込み (HDRI) は「環境」で変えます");
-    if (ui::button("ライトを追加")) ui::open_menu("##add_light_menu");
+    if (ui::button("ライトを追加")) ui::open_menu_below("##add_light_menu");
     if (ui::begin_menu("##add_light_menu")) {
         for (int t = 0; t < kLightTypeCount; ++t) {
             const auto type = static_cast<LightType>(t);
