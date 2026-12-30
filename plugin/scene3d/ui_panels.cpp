@@ -83,7 +83,9 @@ bool section(const char* title, bool default_open, const std::string& summary) {
     }
     const ImVec2 size(std::max(ImGui::GetContentRegionAvail().x, px(kMinArea)), ImGui::GetFrameHeight());
     // 物をドラッグしたまま乗せておくと開く (開いている見出しは閉じない)
-    const bool pressed = ImGui::InvisibleButton(title, size, open ? ImGuiButtonFlags_None : static_cast<ImGuiButtonFlags>(ImGuiButtonFlags_PressedOnDragDropHold));
+    // DragDropHold だけを渡すと、ふつうのクリックが効かなくなる (ImGui は押し方の指定が 1 つも無いときだけ、クリックを足す)
+    const int press = open ? ImGuiButtonFlags_PressedOnDefault_ : ImGuiButtonFlags_PressedOnDefault_ | ImGuiButtonFlags_PressedOnDragDropHold;
+    const bool pressed = ImGui::InvisibleButton(title, size, static_cast<ImGuiButtonFlags>(press));
     if (pressed || (std::exchange(g_sections.open_next, false) && !open)) {
         open = !open;
         if (!keep) {
