@@ -105,10 +105,10 @@ TrackLook track_look(const std::string& label) {
 }
 
 // ダイアログのグループの見出しの要点
-std::string group_summary(const TextItemInfo& in) {
-    if (in.label == "縁取り") return count_summary(static_cast<std::size_t>(std::max(g.look.border_count, 0)), "本");
-    if (in.label == "模様") return count_summary(static_cast<std::size_t>(std::max(g.look.pattern_count, 0)), "個");
-    if (in.label == "シャイン") return percent_summary(g.look.shine.strength);
+std::string group_summary(const TextItemInfo& in, const TextLook& look) {
+    if (in.label == "縁取り") return count_summary(static_cast<std::size_t>(std::max(look.border_count, 0)), "本");
+    if (in.label == "模様") return count_summary(static_cast<std::size_t>(std::max(look.pattern_count, 0)), "個");
+    if (in.label == "シャイン") return percent_summary(look.shine.strength);
     return {};
 }
 
@@ -192,20 +192,55 @@ bool text_item_replaced(const wchar_t* name) {
     return false;
 }
 
-// ダイアログの文字の項目 1 つ。値を変えている間はエディタの中だけで見た目を変え、変え終わったらダイアログへ書く
-void item_row(std::size_t i) {
+// 文字の項目 (text_item_infos の表) の読み書きの相手。項目の並び・見せ方は表から作り、相手だけを替えて使い回す
+// (今はダイアログだけ。文字ごとの設定も、これを渡して同じ項目を出す)
+struct TextItemTarget {
+    TextItemValues& values;                          // 今の値 (項目がここを書き換える)
+    const TextLook& look;                            // その値の見た目 (見出しの要点)
+    std::function<std::string(std::size_t)> locked;  // 変えられない理由 (変えられるなら空)
+    std::function<void(std::size_t)> changed;        // 値を変えた (ドラッグの途中も)
+    std::function<void(std::size_t)> finished;       // 変え終わった
+    std::function<void()> material_rows;             // 「質感」の見出しの初めに足す行 (無ければ空)
+};
+
+// 相手がダイアログのもの。値を変えている間はエディタの中だけで見た目を変え、変え終わったらダイアログへ書く
+TextItemTarget dialog_items() {
+    TextItemTarget t{g.items, g.look, {}, {}, {}, {}};
+    t.locked = [](std::size_t i) -> std::string {
+        if (i < g.item_moving.size() && g.item_moving[i]) return "トラックバーに移動が付いているので、ダイアログで変えます";
+        if (text_item_replaced(text_item_infos()[i].name)) return "エディタの質感を使用中なので効きません (「質感」の割り当てを解除すると効きます)";
+        return {};
+    };
+    t.changed = [](std::size_t i) {
+        g.item_editing = static_cast<int>(i);
+        if (text_item_infos()[i].kind != ItemKind::Font) {
+            apply_items_local();
+            return;
+        }
+        // 新しいフォントを、形を作る裏のスレッドで使えるように覚えてから形を頼む
+        // (本体のフォントフォルダの分もあるので本体から読む。本体を呼ぶのでフレームの外で)
+        later([] {
+            apply_items_local();
+            remember_scene_fonts();
+        });
+    };
+    t.finished = [](std::size_t i) { g.item_pending = static_cast<int>(i); };
+    t.material_rows = draw_text_material_rows;
+    return t;
+}
+
+// 文字の項目 1 つ
+void item_row(const TextItemTarget& target, std::size_t i) {
     const TextItemInfo& in = text_item_infos()[i];
-    ItemValue& v = g.items.values[i];
-    const bool moving = i < g.item_moving.size() && g.item_moving[i];
+    ItemValue& v = target.values.values[i];
     std::string help = item_help(in.label);
     if (in.kind == ItemKind::Track && !in.zero_display.empty()) help += "。0 は「" + in.zero_display + "」";
-    if (moving) help += "。トラックバーに移動が付いているので、ダイアログで変えます";
-    const bool replaced = text_item_replaced(in.name);
-    if (replaced) help += "。エディタの質感を使用中なので効きません (「質感」の割り当てを解除すると効きます)";
+    const std::string locked = target.locked(i);
+    if (!locked.empty()) help += "。" + locked;
     const bool bevel = in.kind == ItemKind::Select && std::wcscmp(in.name, kItemBevelProfile) == 0;  // 絵の格子 (名前の列は無い)
     if (!bevel) ui::prop_row(in.label.c_str(), help.c_str());
     ImGui::PushID(static_cast<int>(i));
-    ui::begin_disabled(moving || replaced);
+    ui::begin_disabled(!locked.empty());
     ui::Edit e;
     switch (in.kind) {
         case ItemKind::Track: {
@@ -284,21 +319,11 @@ void item_row(std::size_t i) {
     }
     ui::end_disabled();
     ImGui::PopID();
-    if (e.changed) {
-        g.item_editing = static_cast<int>(i);
-        if (in.kind == ItemKind::Font) {
-            // 新しいフォントを、形を作る裏のスレッドで使えるように覚えてから形を頼む
-            // (本体のフォントフォルダの分もあるので本体から読む。本体を呼ぶのでフレームの外で)
-            later([] {
-                apply_items_local();
-                remember_scene_fonts();
-            });
-        } else {
-            apply_items_local();
-        }
-    }
-    if (e.finished) g.item_pending = static_cast<int>(i);
+    if (e.changed) target.changed(i);
+    if (e.finished) target.finished(i);
 }
+
+bool is_place_group(const TextItemInfo& in) { return in.name && std::wcscmp(in.name, L"文字の配置") == 0; }
 
 // 変え終わった項目をダイアログへ書く (色を選ぶ窓・一覧が閉じてから。1 回の変更 = 本体の Undo 1 回)
 void flush_item_pending() {
@@ -313,33 +338,39 @@ void flush_item_pending() {
     });
 }
 
-// ダイアログのグループごとに項目を並べる。place = true なら「文字の配置」だけ、false ならそれ以外
-// (並びは UI_GUIDE の 位置・回転・大きさ → 形 → 質感 → 効果 にするため、配置だけ先に出す)
-void draw_dialog_items(bool place) {
+// 「文字の配置」のグループの項目 (見出しは付けない。「配置」の見出しの中に、親・ピボットと並べる)
+void draw_place_items(const TextItemTarget& target) {
     const std::vector<TextItemInfo>& infos = text_item_infos();
-    if (g.items.values.size() != infos.size()) return;
+    if (target.values.values.size() != infos.size()) return;
     bool in_place = false;
-    bool open = !place;  // グループの前の項目 (テキスト〜揃え) は「文字」にまとめる
-    bool first = true;
     for (std::size_t i = 0; i < infos.size(); ++i) {
         const TextItemInfo& in = infos[i];
         if (in.kind == ItemKind::Group) {
-            in_place = in.name && std::wcscmp(in.name, L"文字の配置") == 0;
+            in_place = is_place_group(in);
+        } else if (in_place && !in.anim && in.name && !text_item_hidden(i, target.values)) {
+            item_row(target, i);
+        }
+    }
+}
+
+// ほかの項目を、グループの見出しごとに並べる。tab のタブに置くグループだけ (core の text_group_tab)。
+// 前の項目 (テキスト〜揃え) は、ダイアログではグループに入っていないので「文字」にまとめる
+void draw_group_items(const TextItemTarget& target, ObjectTab tab) {
+    const std::vector<TextItemInfo>& infos = text_item_infos();
+    if (target.values.values.size() != infos.size()) return;
+    std::optional<bool> open;  // 今の見出しが開いているか。まだ見出しを出していなければ空
+    for (std::size_t i = 0; i < infos.size(); ++i) {
+        const TextItemInfo& in = infos[i];
+        if (in.kind == ItemKind::Group) {
             open = false;
-            if (in.anim || in.label.empty() || in_place != place || text_item_hidden(i, g.items)) continue;
-            if (!place) open = ui::section(in.label.c_str(), in.group_open, group_summary(in));
-            else open = true;
-            if (open && !place && in.name && std::wcscmp(in.name, kGroupTextMaterial) == 0) draw_text_material_rows();
+            if (in.anim || in.label.empty() || is_place_group(in) || text_group_tab(in.label) != tab || text_item_hidden(i, target.values)) continue;
+            open = ui::section(in.label.c_str(), in.group_open, group_summary(in, target.look));
+            if (*open && target.material_rows && in.name && std::wcscmp(in.name, kGroupTextMaterial) == 0) target.material_rows();
             continue;
         }
         if (in.anim || in.name == nullptr || std::wcscmp(in.name, kItemTextEnabled) == 0) continue;
-        if (in_place != place) continue;
-        if (first) {
-            first = false;
-            if (!place && open) open = ui::section("文字");
-        }
-        if (!open || text_item_hidden(i, g.items)) continue;
-        item_row(i);
+        if (!open) open = tab == ObjectTab::Place && ui::section("文字");
+        if (*open && !text_item_hidden(i, target.values)) item_row(target, i);
     }
 }
 
@@ -348,51 +379,42 @@ void draw_text_anim_section();                    // 下で定義 (文字アニ�
 
 }  // namespace
 
-void draw_text_inspector() {
-    if (!find_object(g.eval, kTextObjectId)) {
-        ui::note("3Dテキストはありません (一覧の「追加」→ 3Dテキスト)");
-        return;
-    }
-    ui::note(with_keys("ここで変えた値はダイアログにも書きます ({undo} でも本体の「元に戻す」でも戻せます)。ダイアログの文字アニメは、ダイアログで変えます。"));
-    if (!g.has_look) {
-        ui::note("本体のプレビューにこのオブジェクトが一度表示されると、ここに文字が出ます。");
-        draw_text_anim_section();
-        return;
-    }
-    const Object* text_obj = find_object(g.eval, kTextObjectId);
-    const bool locked = text_obj && is_locked(g.eval, *text_obj);
+// 3Dテキストの、タブ tab の中身
+void draw_text_inspector(ObjectTab tab) {
+    Object* slot = eval_object(kTextObjectId);
+    if (!slot) return;
+    const bool locked = is_locked(g.eval, *slot);
     if (locked) ui::note("ロック中 (一覧でロック解除すると変更できます)");
-    if (ui::section("配置")) {
-        ui::begin_disabled(locked);
+    if (tab == ObjectTab::TextAnim) {
+        draw_text_anim_section();
+    } else if (!g.has_look) {
+        ui::note("本体のプレビューにこのオブジェクトが一度表示されると、ここに文字が出ます。");
+        return;
+    }
+    const TextItemTarget items = dialog_items();
+    const bool place = tab == ObjectTab::Place;
+    ui::begin_disabled(locked);
+    if (place && ui::section("配置")) {
         // ダイアログの「文字の配置」は親の座標 (親を変えると、見た目の場所を保つようダイアログの値も書き換える)
         parent_row(kTextObjectId);
-        draw_dialog_items(true);
-        ui::end_disabled();
-        Object* slot = eval_object(kTextObjectId);
-        ui::begin_disabled(locked || !slot);
-        if (slot) {
-            // ダイアログの位置は前のピボットのまま: 見た目の場所を保つ位置で描き、確定のときにダイアログの位置を書く
-            vec3_row("ピボット", "回転・拡大縮小の中心 (文字の座標)。変えても見た目は動きません (ダイアログの位置をずらします)",
-                     &slot->transform.pivot, {1.0f, 0.0f, 0.0f, "%.1f"}, Vec3{0.0f, 0.0f, 0.0f});
-            pivot_buttons(kTextObjectId, [slot](Vec3 p) { slot->transform.pivot = p; });
+        draw_place_items(items);
+        // ダイアログの位置は前のピボットのまま: 見た目の場所を保つ位置で描き、確定のときにダイアログの位置を書く
+        vec3_row("ピボット", "回転・拡大縮小の中心 (文字の座標)。変えても見た目は動きません (ダイアログの位置をずらします)",
+                 &slot->transform.pivot, {1.0f, 0.0f, 0.0f, "%.1f"}, Vec3{0.0f, 0.0f, 0.0f});
+        pivot_buttons(kTextObjectId, [slot](Vec3 p) { slot->transform.pivot = p; });
+    }
+    if (place || tab == ObjectTab::Material || tab == ObjectTab::Effect) draw_group_items(items, tab);
+    // カーニング・くり抜き・合体・モディファイア・ライトの影はシーンデータに持つ (ダイアログに項目が無い)
+    if (place) {
+        if (const Object* shown = find_object(g.shown, kTextObjectId);
+            shown && ui::section("カーニング", true, count_summary(slot->kerning.letters.size(), "文字"))) {
+            draw_kerning_section(*shown);
         }
-        ui::end_disabled();
+        if (in_boolean(*slot) && ui::section("くり抜き・合体")) draw_boolean_operand_section(*slot);
+        if (ui::section("影", true, shadow_summary(slot->shadow))) draw_object_shadow_section(slot->shadow);
     }
-    ui::begin_disabled(locked);
-    draw_dialog_items(false);
-    // くり抜き・合体・モディファイア・ライトの影はシーンデータに持つ (ダイアログに項目が無い)
-    if (Object* slot = eval_object(kTextObjectId); slot && in_boolean(*slot) && ui::section("くり抜き・合体")) {
-        draw_boolean_operand_section(*slot);
-    }
-    if (Object* slot = eval_object(kTextObjectId); slot && ui::section("モディファイア", true, count_summary(slot->deforms.size(), "個"))) draw_modifier_section(*slot);
-    const Object* kerned = find_object(g.eval, kTextObjectId);
-    if (const Object* shown = find_object(g.shown, kTextObjectId);
-        shown && ui::section("カーニング", true, count_summary(kerned ? kerned->kerning.letters.size() : 0, "文字"))) {
-        draw_kerning_section(*shown);
-    }
-    if (Object* slot = eval_object(kTextObjectId); slot && ui::section("影", true, shadow_summary(slot->shadow))) draw_object_shadow_section(slot->shadow);
+    if (tab == ObjectTab::Modifier && ui::section("モディファイア", true, count_summary(slot->deforms.size(), "個"))) draw_modifier_section(*slot);
     ui::end_disabled();
-    draw_text_anim_section();
     flush_item_pending();
 }
 

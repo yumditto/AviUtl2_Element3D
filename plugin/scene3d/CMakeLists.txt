@@ -16,6 +16,7 @@ scene3d_add_aux2(scene3d
   editor_inspector_material.cpp
   editor_inspector_model.cpp
   editor_inspector_modifiers.cpp
+  editor_inspector_overview.cpp
   editor_inspector_scene.cpp
   editor_inspector_shape.cpp
   editor_inspector_text.cpp

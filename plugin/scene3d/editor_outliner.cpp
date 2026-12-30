@@ -287,30 +287,12 @@ void object_row(Object& o, const TreeRow& row, const char* badge, bool weak, boo
     ImGui::PopID();
 }
 
-// 「シーン」の行 (押すと、右の設定に出す)
-struct SceneRow {
-    const char* label;
-    const char* words;  // 検索の別名
-    ui::Icon icon;
-    Selection which;
-};
-constexpr SceneRow kSceneRows[] = {
-    {"視点", "してん view", ui::Icon::ViewFrame, Selection::Camera},
-    {"ライティング", "照明 しょうめい 光 ひかり lighting", ui::Icon::LightSun, Selection::Lighting},
-    {"環境", "かんきょう 背景 はいけい 空 そら HDRI environment", ui::Icon::Globe, Selection::Environment},
-    {"霧", "きり フォグ fog", ui::Icon::Fog, Selection::Fog},
-    {"効果", "こうか エフェクト ブルーム effect bloom", ui::Icon::Effect, Selection::Effects},
-    {"コントロール", "control", ui::Icon::General, Selection::Controls},
-    {"設定", "せってい 品質 ひんしつ 出力 しゅつりょく settings", ui::Icon::Sliders, Selection::Settings},
-};
-
+// 「シーン」の行。押すと、右の設定の同じ名前のタブを開く
 void scene_row(const SceneRow& row) {
     ImGui::PushID(row.label);
     ui::tree_toggle("##open", false, false);  // オブジェクトの行と、アイコンの場所をそろえる
     if (ui::icon_row(row.label, {row.icon, ui::color::text_weak, g.sel == row.which})) {
-        g.sel = row.which;
-        g.sel_id.clear();
-        g.picked.clear();
+        select_scene(row.which);
     }
     ImGui::PopID();
 }
@@ -367,7 +349,7 @@ void draw_found_rows(const SearchQuery& query) {
     const std::vector<TreeRow> list = outliner_rows();
     draw_object_rows(list);
     bool any = !list.empty();
-    for (const SceneRow& row : kSceneRows) {
+    for (const SceneRow& row : scene_rows()) {
         const SearchText text(row.label, row.words);
         if (!query.match({&text})) continue;
         scene_row(row);
@@ -405,8 +387,13 @@ void draw_outliner() {
             if (ui::drop_space("##drop_top", kDragObjects, "ここに置くと一番上へ", &dropped)) set_parent_later(split_ids(dropped), "");
         }
         if (ui::section("シーン")) {
-            for (const SceneRow& row : kSceneRows) scene_row(row);
+            for (const SceneRow& row : scene_rows()) scene_row(row);
         }
+    }
+    // 何も無い所のクリックで、選択を外す (名前を打っていたら、打ち終わるだけ)
+    if (const ImGuiIO& io = ImGui::GetIO(); ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+                                            !io.KeyCtrl && !io.KeyShift && !g.typing) {
+        deselect_objects();
     }
     area_menu();
     ImGui::EndChild();

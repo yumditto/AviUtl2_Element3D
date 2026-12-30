@@ -69,6 +69,13 @@ ImTextureID preset_thumb(const std::string& key, float size) {
     return g.thumbs.get(key, make_material_preview_scene(g.eval, *m, PreviewShape::Auto), n);
 }
 
+Material* eval_material(std::string_view id) {
+    for (Material& m : g.eval.materials) {
+        if (m.id == id) return &m;
+    }
+    return nullptr;
+}
+
 // 質感を選んで右の設定に出す (下の区画は質感のタブにして、その質感の見える列へ)
 void select_material(const std::string& id) {
     g.sel = Selection::Material;
@@ -329,13 +336,6 @@ namespace {
 //---------------------------------------------------------------------
 //	質感の窓 (M1-3): 右の設定の質感の項目
 //---------------------------------------------------------------------
-Material* eval_material(std::string_view id) {
-    for (Material& m : g.eval.materials) {
-        if (m.id == id) return &m;
-    }
-    return nullptr;
-}
-
 // プレビュー (右の設定の上。質感が変わったときだけ描き直す)。形は 自動 (一覧と同じ) / 球 / 箱 / 文字 / 宝石
 void draw_material_preview(const Material& m) {
     const float size = std::floor(std::min(ImGui::GetContentRegionAvail().x, ui::px(ui::kPreviewSize)));
@@ -623,14 +623,6 @@ void draw_material_inspector() {
         ui::note("質感がありません (削除されたか、元に戻しました)。下の質感の一覧から選んでください");
         return;
     }
-    const int users = material_users(m->id);
-    char uses[64];
-    if (users > 0) {
-        std::snprintf(uses, sizeof(uses), "使用中 %d か所", users);
-    } else {
-        std::snprintf(uses, sizeof(uses), "未使用");
-    }
-    ui::title("質感", m->name.c_str(), uses);
     draw_material_preview(*m);
     const Material def;  // 初めの値 (右クリックで戻す値)
     const std::string& id = m->id;
@@ -755,8 +747,6 @@ void draw_preset_inspector() {
         ui::note("下の質感の一覧から選んでください");
         return;
     }
-    const bool user = is_user_preset_key(g.sel_preset);
-    ui::title("プリセット", m->name.c_str(), user ? kUserPresetMark : nullptr);
     m->id = "_preset";
     draw_material_preview(*m);
     ui::note("プリセットの値は変えられません。視点の立体へドラッグするか「シーンに追加」で、このプリセットの新しい質感を作ります");

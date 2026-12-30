@@ -386,14 +386,16 @@ bool nav_row(const Icon* icon, const char* label, bool selected) {
 bool nav_item(Icon icon, const char* label, bool selected) { return nav_row(&icon, label, selected); }
 bool nav_item(const char* label, bool selected) { return nav_row(nullptr, label, selected); }
 
-bool vertical_tabs(const char* id, int* cur, const TabItem* items, int count) {
-    const float s = std::floor(px(kIconButton));
+bool vertical_tabs(const char* id, int* cur, const TabItem* items, int count, float size) {
+    const float s = std::floor(size > 0.0f ? size : px(kIconButton));
+    // DragDropHold だけを渡すと、ふつうのクリックが効かなくなる (section と同じ)
+    constexpr ImGuiButtonFlags kPress = static_cast<ImGuiButtonFlags>(ImGuiButtonFlags_PressedOnDefault_ | ImGuiButtonFlags_PressedOnDragDropHold);
     bool changed = false;
     ImGui::PushID(id);
     ImGui::BeginGroup();
     for (int i = 0; i < count; ++i) {
         ImGui::PushID(i);
-        if (ImGui::InvisibleButton("##tab", ImVec2(s, s)) && *cur != i) {
+        if (ImGui::InvisibleButton("##tab", ImVec2(s, s), kPress) && *cur != i) {
             *cur = i;
             changed = true;
         }
@@ -408,6 +410,89 @@ bool vertical_tabs(const char* id, int* cur, const TabItem* items, int count) {
     ImGui::EndGroup();
     ImGui::PopID();
     return changed;
+}
+
+void begin_strip(const char* id, ImVec2 size, ImU32 back) {
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, back);
+    ImGui::BeginChild(id, size, ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
+}
+void end_strip() { ImGui::EndChild(); }
+
+void begin_title_area() {
+    // 左右の余白は中身とそろえ、上だけ空ける (下は、中身の窓の余白)
+    ImGui::SetCursorPosY(px(space::s));
+    ImGui::PushStyleVarY(ImGuiStyleVar_WindowPadding, 0.0f);
+    ImGui::BeginChild("##title_area", ImVec2(0.0f, ImGui::GetFrameHeight()), ImGuiChildFlags_AlwaysUseWindowPadding,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleVar();
+}
+void end_title_area() { ImGui::EndChild(); }
+void begin_scroll_body(const char* id) { ImGui::BeginChild(id, ImVec2(0.0f, 0.0f), ImGuiChildFlags_AlwaysUseWindowPadding); }
+void end_scroll_body() { ImGui::EndChild(); }
+
+TitleResult title_row(const char* id, const TitleRow& row) {
+    TitleResult out;
+    ImGui::PushID(id);
+    const float mark = row.mark_help ? help_mark_width() + ImGui::GetStyle().ItemInnerSpacing.x : 0.0f;
+    const ImVec2 size(std::max(ImGui::GetContentRegionAvail().x - mark, px(kMinArea)), ImGui::GetFrameHeight());
+    const ImVec2 mn = ImGui::GetCursorScreenPos(), mx(mn.x + size.x, mn.y + size.y);
+    const float cy = (mn.y + mx.y) * 0.5f, glyph = px(kToolGlyph), from = mn.x + glyph + px(space::s);
+    push_note_font();
+    const float kind_w = ImGui::CalcTextSize(row.kind).x, kind_y = std::floor(cy - ImGui::GetTextLineHeight() * 0.5f);
+    pop_font();
+    const float to = std::max(mx.x - kind_w - (kind_w > 0.0f ? px(space::s) : 0.0f), from);
+    if (row.rename) {
+        const float pad = ImGui::GetStyle().FramePadding.x;  // 打つ文字が、名前と同じ所に来るように
+        ImGui::SetCursorScreenPos(ImVec2(from - pad, mn.y));
+        out.rename = rename_input("##rename", row.rename, std::max(to - from + pad, px(kMinArea)));
+        ImGui::SetCursorScreenPos(mn);
+        ImGui::Dummy(size);
+    } else {
+        ImGui::InvisibleButton("##title", size);
+        out.double_clicked = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+        help(row.name_help);
+    }
+    help_mark(row.mark_help);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    draw_icon(dl, row.icon, ImVec2(mn.x + glyph * 0.5f, cy), glyph, ImGui::GetColorU32(row.icon_color));
+    push_note_font();
+    dl->AddText(ImVec2(std::floor(mx.x - kind_w), kind_y), ImGui::GetColorU32(color::text_weak), row.kind);
+    pop_font();
+    if (!row.rename) {
+        push_heading_font();
+        clipped_text(dl, mn, ImVec2(to, mx.y), ImVec2(from, std::floor(cy - ImGui::GetTextLineHeight() * 0.5f)), ImGui::GetColorU32(ImGuiCol_Text),
+                     row.name && *row.name ? row.name : "(名前なし)");
+        pop_font();
+    }
+    ImGui::PopID();
+    return out;
+}
+
+SwitchRow switch_row(const char* name, const char* value, bool* on, const char* help_text) {
+    SwitchRow out;
+    ImGui::PushID(name);
+    const float gap = px(space::s), h = ImGui::GetFrameHeight();
+    const float w = std::max(ImGui::GetContentRegionAvail().x - check_width() - gap, px(kMinArea));
+    out.opened = ImGui::InvisibleButton("##open", ImVec2(w, h));
+    help(help_text);
+    if (ImGui::IsItemVisible()) {
+        const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+        const bool hovered = ImGui::IsItemHovered();
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float x = std::floor(px(space::xs)), y = std::floor((mn.y + mx.y - ImGui::GetTextLineHeight()) * 0.5f);
+        // 押せることが分かるように、乗せたら下地を出す (左右へ少し広げて、名前の頭は見出しとそろえる)
+        if (hovered) dl->AddRectFilled(ImVec2(mn.x - x, mn.y), ImVec2(mx.x + x, mx.y), ImGui::GetColorU32(color::raised_hover), px(kRadiusButton));
+        const float value_w = value && *value ? ImGui::CalcTextSize(value).x : 0.0f;
+        if (value_w > 0.0f) dl->AddText(ImVec2(std::floor(mx.x - value_w), y), ImGui::GetColorU32(color::text_weak), value);
+        clipped_text(dl, mn, ImVec2(std::max(mx.x - value_w - gap, mn.x), mx.y), ImVec2(mn.x, y), ImGui::GetColorU32(ImGuiCol_Text), name);
+    }
+    ImGui::SameLine(0.0f, gap);
+    out.toggled = check("##on", on);
+    ImGui::PopID();
+    return out;
 }
 
 namespace {

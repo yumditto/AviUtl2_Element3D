@@ -105,8 +105,9 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 
 | ファイル | 画面 | 主な関数 |
 |---|---|---|
-| `editor_inspector.cpp` | 入口と、オブジェクトに共通の設定 (ピボット・親・出す範囲・整列) | `draw_inspector`・`draw_object_inspector`・`draw_align_section` |
-| `editor_inspector_text.cpp` | 3Dテキスト (ダイアログの文字の項目)・文字アニメ・カーニング | `draw_text_inspector`・`item_row`・`draw_text_anim_section` |
+| `editor_inspector.cpp` | 入口 (左の縦のタブ・一番上の行・中身の窓) と、オブジェクトに共通の設定 (ピボット・親・出す範囲・整列)。タブの並びは core の `inspector_tabs.cpp` | `draw_inspector`・`object_tab_column`・`draw_object_inspector`・`draw_align_section` |
+| `editor_inspector_overview.cpp` | シーンのタブの表 (一覧の「シーン」の行も同じ表) と、何も選んでいないときの「概要」 | `scene_tabs`・`scene_rows`・`draw_scene_overview` |
+| `editor_inspector_text.cpp` | 3Dテキスト (ダイアログの文字の項目)・文字アニメ・カーニング | `draw_text_inspector`・`TextItemTarget`・`draw_group_items`・`draw_text_anim_section` |
 | `editor_inspector_camera.cpp` | 視点とカメラ (場所・レンズ・ピント・ぼけ)・本体のカメラ制御 | `draw_camera_inspector`・`draw_camera_*_section` |
 | `editor_inspector_light.cpp` | ライティング・ライト (場所・配光・影)・オブジェクトの影 | `draw_lighting_inspector`・`draw_light_*_section` |
 | `editor_inspector_scene.cpp` | シーン全体: 効果・環境・大気・霧・コントロール・設定 | `draw_effects_inspector`・`draw_environment_inspector`・`draw_fog_inspector`・`draw_settings_inspector` |
@@ -122,7 +123,7 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 |---|---|
 | `ui_theme.*` | 色・大きさなどの見た目の値 |
 | `ui_widgets.*` | 共通の部品。宣言は全部 `ui_widgets.hpp`。中身は、値の部品 (数値の欄・スイッチ・色・選ぶ一覧)・ボタン・行・文がここ |
-| `ui_panels.cpp` | まとまりの部品の中身: 見出し (`section`)・形を選ぶ格子 (`choice_grid`)・絵で選ぶ格子 (`picture_grid`)・色見本・アイコンのボタン・縦のタブ・カード (`begin_card`)・視点の上に重ねる箱 (`begin_overlay`) |
+| `ui_panels.cpp` | まとまりの部品の中身: 見出し (`section`)・形を選ぶ格子 (`choice_grid`)・絵で選ぶ格子 (`picture_grid`)・色見本・アイコンのボタン・縦のタブ・一番上の行 (`title_row`)・オンとオフのまとめ (`switch_row`)・カード (`begin_card`)・視点の上に重ねる箱 (`begin_overlay`) |
 | `ui_list.cpp` | 探す・並べる部品の中身: 探す欄 (`search_input`)・一覧の行 (`icon_row`)・絵の並ぶメニュー (`menu_cell`)・押してほしいボタン (`primary_button`) |
 | `ui_icons.*` | 線のアイコン (24×24 のマス、太さ 1.6)。足すときは `Icon` に名前、`draw_icon` に線 |
 | `view_grid_gpu.*` | 視点のグリッド |
@@ -161,6 +162,7 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | 一覧の操作・親子・元に戻す | `object_edit.hpp`・`hierarchy.hpp`・`history.hpp` |
 | 追加できる物の表 (名前・分類・別名)・文字の検索 | `add_catalog.hpp`・`text_search.hpp` |
 | エディタの画面の割り付け・設定・プレビューのまとめ | `editor_layout.hpp`・`editor_settings.hpp`・`preview_quality.hpp` |
+| 右の設定のタブの並び・効果のオンとオフ | `inspector_tabs.hpp`・`effect_switch.hpp` |
 | 視点の出力の枠・向きの印・プレビューの背景 | `view_frame.hpp`・`view_axes.hpp`・`preview_background.hpp` |
 | ギズモ・吸着・整列・数値の式 | `gizmo.hpp`・`arrange.hpp`・`number_input.hpp` |
 | 本体のカメラ・3D配置 | `host_camera.hpp`・`host_space.hpp` |

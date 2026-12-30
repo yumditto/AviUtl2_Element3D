@@ -11,38 +11,69 @@
 
 namespace scene3d::plugin::editor {
 
+namespace {
+
+// 効果の見出しと、1 行目のオンとオフ。見出しが開いていれば true (続けて項目を並べ、end_effect で閉じる)。
+// オフの間は項目を薄くする。強さが 0% なだけのときは (スイッチはオフに見せるが) 強さの欄をそのまま動かせる
+bool begin_effect(SceneEffect effect, bool enabled, const char* what) {
+    const bool reveal = g.reveal_effect == effect;
+    if (reveal) ui::open_next_section();
+    bool on = effect_on(g.eval, effect);
+    if (!ui::section(effect_label(effect), true, on ? percent_summary(effect_strength(g.eval, effect) / 100.0f) : on_off_summary(false))) return false;
+    if (reveal) {
+        ui::scroll_here();
+        g.reveal_effect.reset();
+        request_frame();
+    }
+    ui::note(what);
+    ImGui::PushID(static_cast<int>(effect));
+    if (check("使う", "オフにすると、下の値を残したまま掛けません。強さが 0% のときはオフです", &on)) set_effect_on(g.eval, effect, on);
+    ui::begin_disabled(!enabled && !on);
+    return true;
+}
+void end_effect() {
+    ui::end_disabled();
+    ImGui::PopID();
+}
+
+}  // namespace
+
 void draw_effects_inspector() {
     static const Effects kDef;
     Effects& fx = g.eval.effects;
-    if (ui::section("ブルーム", true, percent_summary(fx.bloom.intensity))) {
-        ui::note("明るい所 (発光する縁・強いハイライト) が周りににじみます");
-        num_key("強さ##bloom", "0% ならにじみません", &fx.bloom.intensity, percent(0.5f, 0.0f, 1000.0f).use(0.0f, 200.0f), kDef.bloom.intensity,
+    const auto help = [](bool enabled, const char* text) { return unless(enabled, "「使う」をオンにすると使えます", text); };
+    if (begin_effect(SceneEffect::Bloom, fx.bloom.enabled, "明るい所 (発光する縁・強いハイライト) が周りににじみます")) {
+        const bool on = fx.bloom.enabled;
+        num_key("強さ##bloom", help(on, "0% ならにじみません"), &fx.bloom.intensity, percent(0.5f, 0.0f, 1000.0f).use(0.0f, 200.0f), kDef.bloom.intensity,
                 "effects.bloom.intensity");
-        num_key("しきい値##bloom", "これより明るい所だけがにじみます。1 = 白", &fx.bloom.threshold,
+        num_key("しきい値##bloom", help(on, "これより明るい所だけがにじみます。1 = 白"), &fx.bloom.threshold,
                 ui::Num{0.01f, 0.0f, 10.0f, "%.2f"}.use(0.0f, 4.0f), kDef.bloom.threshold, "effects.bloom.threshold");
-        num_key("広がり##bloom", "にじみが広がる大きさ", &fx.bloom.scatter, percent(0.2f, 0.0f, 100.0f), kDef.bloom.scatter,
+        num_key("広がり##bloom", help(on, "にじみが広がる大きさ"), &fx.bloom.scatter, percent(0.2f, 0.0f, 100.0f), kDef.bloom.scatter,
                 "effects.bloom.scatter");
+        end_effect();
     }
-    if (ui::section("グリント", true, percent_summary(fx.glint.intensity))) {
-        ui::note("強いハイライトから星形に伸びる光の筋です");
-        num_key("強さ##glint", "0% なら筋は出ません", &fx.glint.intensity, percent(1.0f, 0.0f, 5000.0f).use(0.0f, 200.0f), kDef.glint.intensity,
+    if (begin_effect(SceneEffect::Glint, fx.glint.enabled, "強いハイライトから星形に伸びる光の筋です")) {
+        const bool on = fx.glint.enabled;
+        num_key("強さ##glint", help(on, "0% なら筋は出ません"), &fx.glint.intensity, percent(1.0f, 0.0f, 5000.0f).use(0.0f, 200.0f), kDef.glint.intensity,
                 "effects.glint.intensity");
-        num_key("しきい値##glint", "これより明るい所から筋が出ます。1 = 白", &fx.glint.threshold,
+        num_key("しきい値##glint", help(on, "これより明るい所から筋が出ます。1 = 白"), &fx.glint.threshold,
                 ui::Num{0.01f, 0.0f, 20.0f, "%.2f"}.use(0.0f, 4.0f), kDef.glint.threshold, "effects.glint.threshold");
-        int_num("本数", "1 つの光から出る筋の数", &fx.glint.rays, 0.05f, 2, text3d::kMaxGlintRays, "本", kDef.glint.rays, {0, text3d::kMaxGlintRays});
-        num_key("角度", "筋の向き", &fx.glint.angle, {0.5f, -360.0f, 360.0f, "%.1f", "°"}, kDef.glint.angle,
+        int_num("本数", help(on, "1 つの光から出る筋の数"), &fx.glint.rays, 0.05f, 2, text3d::kMaxGlintRays, "本", kDef.glint.rays, {0, text3d::kMaxGlintRays});
+        num_key("角度", help(on, "筋の向き"), &fx.glint.angle, {0.5f, -360.0f, 360.0f, "%.1f", "°"}, kDef.glint.angle,
                 "effects.glint.angle");
-        num_key("長さ", "筋の長さ (画像の高さに対する割合)", &fx.glint.length, percent(0.05f, 0.0f, 50.0f), kDef.glint.length,
+        num_key("長さ", help(on, "筋の長さ (画像の高さに対する割合)"), &fx.glint.length, percent(0.05f, 0.0f, 50.0f), kDef.glint.length,
                 "effects.glint.length");
-        num_key("間隔", "筋を出す光どうしの間隔 (画像の高さに対する割合)。0% なら間引かない (明るい所すべてから筋が出る)",
+        num_key("間隔", help(on, "筋を出す光どうしの間隔 (画像の高さに対する割合)。0% なら間引かない (明るい所すべてから筋が出る)"),
                 &fx.glint.spacing, percent(0.05f, 0.0f, 12.0f), kDef.glint.spacing, "effects.glint.spacing");
+        end_effect();
     }
-    if (ui::section("すき間の陰り", true, percent_summary(fx.ao.strength))) {
-        ui::note("文字の付け根や縁取りのすき間など、光が届きにくい所を暗くします");
-        num_key("強さ##ao", "0% なら暗くしません", &fx.ao.strength, percent(0.5f, 0.0f, 100.0f), kDef.ao.strength,
+    if (begin_effect(SceneEffect::AmbientOcclusion, fx.ao.enabled, "文字の付け根や縁取りのすき間など、光が届きにくい所を暗くします")) {
+        const bool on = fx.ao.enabled;
+        num_key("強さ##ao", help(on, "0% なら暗くしません"), &fx.ao.strength, percent(0.5f, 0.0f, 100.0f), kDef.ao.strength,
                 "effects.ao.strength");
-        num_key("範囲##ao", "どこまでのすき間を調べるか (シーンの単位。文字の大きさ 200 なら 10〜50 くらい)", &fx.ao.radius,
+        num_key("範囲##ao", help(on, "どこまでのすき間を調べるか (シーンの単位。文字の大きさ 200 なら 10〜50 くらい)"), &fx.ao.radius,
                 ui::Num{0.5f, 1.0f, 1000.0f, "%.1f", "px"}.use(0.0f, 100.0f), kDef.ao.radius, "effects.ao.radius");
+        end_effect();
     }
 }
 
@@ -181,11 +212,16 @@ void environment_preset_cell(Environment& e, const StoredPreset& p, ImVec2 image
     }
 }
 
-void draw_environment_grid(Environment& e) {
+// compact: 「概要」の小さな格子 (画像を足すボタンと、選んだ画像の細かさは出さない)
+void draw_environment_grid(Environment& e, bool compact) {
     const std::string current = current_environment_file(e);
     // 出し直したら、フォルダに足したプリセットも出す
-    if (g.env_grid_frame != ImGui::GetFrameCount() - 1) g.env_presets.reload();
+    if (g.env_grid_frame < ImGui::GetFrameCount() - 1) g.env_presets.reload();
     g.env_grid_frame = ImGui::GetFrameCount();
+    // 小さな格子は 2 段しか見えないので、出したときに、使っているマスまで流す
+    static int compact_frame = -1;
+    const bool reveal = compact && compact_frame < ImGui::GetFrameCount() - 1;
+    if (compact) compact_frame = ImGui::GetFrameCount();
     const std::vector<StoredPreset>& presets = g.env_presets.list();
     // 今使っているプリセット: 画像なら同じファイル、用意された景色・大気なら全部の値が同じもの
     const StoredPreset* active = nullptr;
@@ -206,28 +242,37 @@ void draw_environment_grid(Environment& e) {
     const bool lone = !current.empty() && !active && !has_file(current);
     if (lone) files.insert(files.begin(), current);
 
-    if (ui::button("画像を選択...", "周りの景色の画像 (.hdr・.exr・.png など) を選んで使います。何枚も選ぶと、全部を下の一覧に足します")) {
-        choose_environment_later();
-    }
-    ui::same_line_button("プリセットとして保存");
-    if (ui::button("プリセットとして保存",
-                   "今の環境の全部の値 (明るさ・回転・大気・色・背景など) と画像を、自作のプリセットとして保存します (キーは含みません)。"
-                   "元の画像を消しても、ほかのプロジェクトでも使えます")) {
-        save_environment_preset_later();
+    if (!compact) {
+        if (ui::button("画像を選択...", "周りの景色の画像 (.hdr・.exr・.png など) を選んで使います。何枚も選ぶと、全部を下の一覧に足します")) {
+            choose_environment_later();
+        }
+        ui::same_line_button("プリセットとして保存");
+        if (ui::button("プリセットとして保存",
+                       "今の環境の全部の値 (明るさ・回転・大気・色・背景など) と画像を、自作のプリセットとして保存します (キーは含みません)。"
+                       "元の画像を消しても、ほかのプロジェクトでも使えます")) {
+            save_environment_preset_later();
+        }
     }
     const float gap = ui::px(ui::space::s);
     const float bar = ImGui::GetStyle().ScrollbarSize;
     const float avail = std::max(ImGui::GetContentRegionAvail().x - bar, 1.0f);
-    const int columns = std::max(1, static_cast<int>((avail + gap) / (ui::px(ui::kEnvThumbMin) + gap)));
+    const int columns = compact ? ui::kEnvOverviewColumns : std::max(1, static_cast<int>((avail + gap) / (ui::px(ui::kEnvThumbMin) + gap)));
     const float w = std::floor((avail - gap * static_cast<float>(columns - 1)) / static_cast<float>(columns));
     const ImVec2 image(w, std::floor(w * 0.5f));
     const float row = ui::thumbnail_cell_size(image).y + ImGui::GetStyle().ItemSpacing.y;
     const int rows = (text3d::kEnvPresetCount + static_cast<int>(presets.size() + files.size()) + columns - 1) / columns;
-    ui::begin_thumbnail_grid("##environments", row * static_cast<float>(std::min(rows, ui::kEnvGridRows)));
+    ui::begin_thumbnail_grid("##environments", row * static_cast<float>(std::min(rows, compact ? ui::kEnvOverviewRows : ui::kEnvGridRows)));
     int n = 0;
     const auto next_cell = [&] {
         if (n % columns != 0) ImGui::SameLine(0.0f, gap);
         ImGui::PushID(n++);
+    };
+    const auto end_cell = [&](bool selected) {
+        if (reveal && selected) {
+            ui::keep_item_visible();
+            request_frame();
+        }
+        ImGui::PopID();
     };
     for (int p = 0; p < text3d::kEnvPresetCount; ++p) {
         next_cell();
@@ -239,12 +284,12 @@ void draw_environment_grid(Environment& e) {
             e.file = AssetPath{};
             track(true);
         }
-        ImGui::PopID();
+        end_cell(selected);
     }
     for (const StoredPreset& p : presets) {
         next_cell();
         environment_preset_cell(e, p, image, &p == active);
-        ImGui::PopID();
+        end_cell(&p == active);
     }
     for (std::size_t i = 0; i < files.size(); ++i) {
         const std::string& f = files[i];
@@ -274,10 +319,10 @@ void draw_environment_grid(Environment& e) {
             }
             ui::end_menu();
         }
-        ImGui::PopID();
+        end_cell(selected);
     }
     ui::end_thumbnail_grid();
-    if (!e.file.empty()) {
+    if (!e.file.empty() && !compact) {
         ui::prop_row("画像", "プロジェクトファイルからの相対で持ちます (保存前に選んだものは絶対パス)。画像をやめるときは、上の一覧の用意された景色を選びます");
         ui::value_text(e.file.path.c_str());
         const std::wstring error = g.env_thumbs.get(from_utf8(current)).error;
@@ -320,15 +365,20 @@ void draw_atmosphere_rows(EnvironmentAtmosphere& a) {
 
 }  // namespace
 
+void draw_environment_basics(Environment& e, bool compact) {
+    static const Environment kDef;
+    draw_environment_grid(e, compact);
+    num_key("明るさ", "環境からの光の強さ", &e.intensity, ui::Num{0.01f, 0.0f, 16.0f, "%.2f"}.use(0.0f, 2.0f), kDef.intensity, "environment.intensity");
+    num_key("回転", "景色を左右に回します", &e.rotation, ui::Num{0.5f, -3600.0f, 3600.0f, "%.1f", "°"}.use(0.0f, 360.0f), kDef.rotation,
+            "environment.rotation");
+}
+
 void draw_environment_inspector() {
     static const Environment kDef;
     Environment& e = g.eval.environment;
     if (!ui::section("環境")) return;
     ui::note("周りの景色からの光と映り込みです");
-    draw_environment_grid(e);
-    num_key("明るさ", "環境からの光の強さ", &e.intensity, ui::Num{0.01f, 0.0f, 16.0f, "%.2f"}.use(0.0f, 2.0f), kDef.intensity, "environment.intensity");
-    num_key("回転", "景色を左右に回します", &e.rotation, ui::Num{0.5f, -3600.0f, 3600.0f, "%.1f", "°"}.use(0.0f, 360.0f), kDef.rotation,
-            "environment.rotation");
+    draw_environment_basics(e, false);
     if (e.uses_atmosphere() && ui::section("大気")) draw_atmosphere_rows(e.atmosphere);
     if (ui::section("詳細##env", false)) {
         text3d::EnvAdjust& a = e.adjust;
@@ -366,8 +416,11 @@ void draw_environment_inspector() {
 void draw_fog_inspector() {
     static const Fog kDef;
     Fog& f = g.eval.fog;
-    if (!ui::section("霧", true, on_off_summary(f.enabled))) return;
-    check("霧を出す", "シーン全体に霧を掛けます。ライトの光が物で切れた所は、光の筋になります。細かさは「プレビュー」と「出力の品質」の「霧・煙・雲」で選びます", &f.enabled);
+    bool on = effect_on(g.eval, SceneEffect::Fog);
+    if (!ui::section("霧", true, on_off_summary(on))) return;
+    if (check("霧を出す", "シーン全体に霧を掛けます。ライトの光が物で切れた所は、光の筋になります。細かさは「プレビュー」と「出力の品質」の「霧・煙・雲」で選びます", &on)) {
+        set_effect_on(g.eval, SceneEffect::Fog, on);
+    }
     const auto help = [&f](const char* text) { return unless(f.enabled, "「霧を出す」をオンにすると使えます", text); };
     ui::begin_disabled(!f.enabled);
     const ui::Num rate = ui::Num{0.5f, 0.0f, 1000.0f, "%.0f", "%"}.use(0.0f, 200.0f);

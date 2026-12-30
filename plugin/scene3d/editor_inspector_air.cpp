@@ -6,18 +6,19 @@
 namespace scene3d::plugin::editor {
 
 // 煙・雲 (M2-55。docs/m2-volume.md)
-void draw_volume_sections(Object& o) {
+void draw_volume_sections(Object& o, ObjectTab tab) {
     static const VolumeProps kDef;
     VolumeProps& v = o.volume;
     const std::string id = o.id + ".volume.";
     const ui::Num rate = ui::Num{0.5f, 0.0f, 1000.0f, "%.0f", "%"}.use(0.0f, 200.0f);
-    if (ui::section("範囲")) {
+    if (tab == ObjectTab::Place && ui::section("範囲")) {
         static const char* const kShapes[] = {volume_shape_label(text3d::VolumeShape::Box), volume_shape_label(text3d::VolumeShape::Sphere),
                                               volume_shape_label(text3d::VolumeShape::Cylinder)};
         combo_enum("形", "煙や雲が出る範囲の形。円柱は縦向きです", &v.shape, kShapes, static_cast<int>(std::size(kShapes)));
         vec3_key("大きさ", "範囲の幅・高さ・奥行き (px)", &v.size, {1.0f, 1.0f, 100000.0f, "%.0f"}, kDef.size, id + "size");
         num_key("縁のぼかし", "範囲の端に向かって薄くします。0% で範囲の形がそのまま出ます", &v.edge, {0.5f, 0.0f, 100.0f, "%.0f", "%"}, kDef.edge, id + "edge");
     }
+    if (tab != ObjectTab::Look) return;
     if (ui::section("色・濃さ")) {
         srgb_key("色", "煙や雲の粒の色。照らす光の色に掛かります", &v.color, id + "color");
         num_key("濃さ", "一番濃い所を 100px 進む間に隠れる割合", &v.density, {0.2f, 0.0f, 100.0f, "%.1f", "%"}, kDef.density, id + "density");
@@ -48,18 +49,19 @@ void draw_volume_sections(Object& o) {
 }
 
 // 空気中の浮遊物 (M2-56。docs/m2-volume.md)
-void draw_motes_sections(Object& o) {
+void draw_motes_sections(Object& o, ObjectTab tab) {
     static const MotesProps kDef;
     MotesProps& m = o.motes;
     const std::string id = o.id + ".motes.";
     const ui::Num rate = ui::Num{0.5f, 0.0f, 10000.0f, "%.0f", "%"}.use(0.0f, 2000.0f), percent{0.5f, 0.0f, 100.0f, "%.0f", "%"};
-    if (ui::section("範囲")) {
+    if (tab == ObjectTab::Place && ui::section("範囲")) {
         static const char* const kShapes[] = {volume_shape_label(text3d::VolumeShape::Box), volume_shape_label(text3d::VolumeShape::Sphere),
                                               volume_shape_label(text3d::VolumeShape::Cylinder)};
         combo_enum("形", "粒が漂う範囲の形。円柱は縦向きです", &m.shape, kShapes, static_cast<int>(std::size(kShapes)));
         vec3_key("大きさ", "範囲の幅・高さ・奥行き (px)。流れて端に着いた粒は、反対側から入り直します", &m.size, {1.0f, 1.0f, 100000.0f, "%.0f"}, kDef.size, id + "size");
         num_key("縁のぼかし", "範囲の端に向かって粒を薄くします。流れる粒が端で急に出たり消えたりしません", &m.edge, percent, kDef.edge, id + "edge");
     }
+    if (tab != ObjectTab::Look) return;
     if (ui::section("粒")) {
         num_key("数", "範囲に漂う粒の数。増やしても、前からある粒は動きません", &m.count, ui::Num{2.0f, 0.0f, static_cast<float>(text3d::kMaxMotes), "%.0f", "個"}.use(0.0f, 5000.0f), kDef.count, id + "count");
         num_key("大きさ##mote", "粒の直径。画面で 1px より小さくなる粒は、ちらつかないように 1px に広げて薄くします", &m.mote_size, ui::Num{0.05f, 0.0f, 10000.0f, "%.1f", "px"}.use(0.0f, 20.0f), kDef.mote_size, id + "mote_size");

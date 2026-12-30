@@ -360,11 +360,16 @@ bool toggle_letter_at(float x, float y, ImVec2 size) {
 void pick_in_view(float x, float y, ImVec2 size) {
     // 文字ごとのカーニング (M2-10): 選んでいる文字のオブジェクトの文字の上を Shift+クリックすると文字を選ぶ
     if (ImGui::GetIO().KeyShift && toggle_letter_at(x, y, size)) return;
+    const bool had_letters = !g.letters.empty();
     g.letters.clear();
     // グループの中身は一番外のグループを選ぶ (ダブルクリックで 1 つ中へ)
     const bool deeper = ImGui::GetIO().MouseClickedLastCount[ImGuiMouseButton_Left] >= 2;
     const std::string id = view_target_at(x, y, size, deeper);
-    if (!id.empty()) click_select(id, false);
+    if (!id.empty()) {
+        click_select(id, false);
+    } else if (!had_letters && !ImGui::GetIO().KeyCtrl && !ImGui::GetIO().KeyShift) {
+        deselect_objects();  // 選んでいた文字を外すクリックでは、オブジェクトは選んだまま
+    }
 }
 
 // オブジェクトを囲む立体の枠 (形の外接直方体の 12 本の辺。グループは中身全体)

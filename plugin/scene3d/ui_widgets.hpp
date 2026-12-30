@@ -46,6 +46,7 @@ bool prop_row(const char* label, const char* help = nullptr, KeyMark mark = KeyM
 void help(const char* text);
 // ヘルプマーク (?)。直前の部品と同じ行の右に置き、マウスを乗せると text を出す (長い説明用。UI_GUIDE 3 章)
 void help_mark(const char* text);
+float help_mark_width();
 // ヘルプマークを出す長さの説明か (吹き出しで kHelpMarkEm より長い)
 bool is_long_help(const char* text);
 
@@ -274,8 +275,6 @@ struct DropPeek {
     bool dropped = false;
 };
 DropPeek drop_peek(const char* type, std::string* payload);
-// 右の設定の一番上の、種類と名前 (何を設定しているか。種類は薄く、名前は見出しの書体)。sub は名前の右に薄く
-void title(const char* kind, const char* name, const char* sub = nullptr);
 // 行の外 (道具の並び) の数値。幅を決めて置く
 Edit drag_number_width(const char* id, float* v, const Num& n, float reset, float width);
 
@@ -342,13 +341,45 @@ float menu_button_width(const char* text);
 // 窓の左に縦に並べる分類の 1 行 (アイコンと名前、または名前だけ)。押されたら true
 bool nav_item(Icon icon, const char* label, bool selected);
 bool nav_item(const char* label, bool selected);
-// 縦のタブ (アイコンだけを縦に並べる)。マウスを乗せると名前とショートカットキーを出す。cur (items の番号) が変わったら true
+// 縦のタブ (アイコンだけを縦に並べる)。マウスを乗せると名前とショートカットキーを出す。cur (items の番号) が変わったら true。
+// 物をドラッグしたまま乗せておくと、そのタブに替わる (質感を枠へ落とすとき)。size: 1 つの大きさ (今の画面の px。0 なら kIconButton)
 struct TabItem {
     Icon icon;
     const char* name;
     const char* shortcut = nullptr;
 };
-bool vertical_tabs(const char* id, int* cur, const TabItem* items, int count);
+bool vertical_tabs(const char* id, int* cur, const TabItem* items, int count, float size = 0.0f);
+
+// 区画の中を分ける四角 (余白も流れる棒も無い。大きさは今の画面の px、0 なら残り全部)。縦のタブの列など
+void begin_strip(const char* id, ImVec2 size, ImU32 back);
+void end_strip();
+// begin_strip の中に縦に並べる: 上に動かない 1 行 (title_row)、その下に縦に流れる中身
+void begin_title_area();
+void end_title_area();
+void begin_scroll_body(const char* id);
+void end_scroll_body();
+// 右の設定の一番上の行: アイコン・名前 (見出しの書体)・右端に薄く種類。名前が長ければ切る
+struct TitleRow {
+    Icon icon;
+    ImU32 icon_color = color::text_weak;
+    const char* name = "";
+    const char* kind = "";
+    const char* name_help = nullptr;  // 名前にマウスを乗せたときの説明
+    const char* mark_help = nullptr;  // 右端に (?) を置き、そこに出す長い説明
+    std::string* rename = nullptr;    // 名前の所に、名前を打つ欄を重ねる
+};
+struct TitleResult {
+    bool double_clicked = false;  // 名前の行がダブルクリックされた
+    Edit rename;                  // 名前を打つ欄 (rename_input と同じ)
+};
+TitleResult title_row(const char* id, const TitleRow& row);
+
+// オンとオフのまとめの 1 行: 名前を押すと詳しい設定へ移り、右端のスイッチでその場で切り替える。スイッチの左に今の値を薄く出す
+struct SwitchRow {
+    bool opened = false;  // 名前が押された
+    Edit toggled;         // on が変わった
+};
+SwitchRow switch_row(const char* name, const char* value, bool* on, const char* help = nullptr);
 
 // カード: 1 つの物の設定をまとめて縦に積む枠 (モディファイア・文字アニメの 1 段)。頭の行に 開閉・アイコン・名前・目・つまみ を並べる。
 //   const ui::CardHead head = ui::begin_card(id, card);

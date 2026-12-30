@@ -42,6 +42,8 @@ const SearchText& add_category_search(AddCategory category);
 
 // オブジェクトの分類
 AddCategory add_category_of(const Object& object);
+// 種類の名前 (「円柱」「スポットライト」。種類を分けていない物は分類の名前「モデル」「煙・雲」)
+const char* object_kind_label(const Object& object);
 // 一覧の検索: オブジェクトの名前と種類。name: 一覧に出している名前
 bool object_matches(const SearchQuery& query, const Object& object, std::string_view name);
 

@@ -10,6 +10,8 @@
 #include <string_view>
 #include <vector>
 
+#include "scene3d/inspector_tabs.hpp"
+
 namespace scene3d {
 
 struct PanelRect {
@@ -80,6 +82,7 @@ inline constexpr int kBottomTabCount = 3;
 struct WorkspacePanels {
     PanelSizes sizes;
     BottomTab tab = BottomTab::Timeline;
+    ObjectTab object_tab = ObjectTab::Place;  // 右の設定で最後に選んだタブ (選んだ物に無ければ一番上を出す。shown_tab)
     bool operator==(const WorkspacePanels&) const = default;
 };
 struct EditorArrangement {

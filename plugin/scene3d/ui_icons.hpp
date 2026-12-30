@@ -24,6 +24,9 @@ enum class Icon {
     Modifier,  // モディファイア
     TextAnim,  // 文字アニメ
     Effect,    // 効果
+    Shadow,    // 影 (物と、その下の影)
+    Blur,      // ぼけ (レンズの絞り)
+    Overview,  // シーンの概要 (まとめの札)
     // 上の帯
     Undo,      // 元に戻す
     Redo,      // やり直す

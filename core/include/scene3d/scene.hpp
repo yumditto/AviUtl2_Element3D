@@ -726,12 +726,15 @@ struct Fog {
 };
 
 // 画面全体の効果。ブルーム・グリントは text3d の部品 (core/include/text3d/bloom.hpp) の値をそのまま持つ
+// enabled: オンとオフ (M2-67)。オフなら強さに関わらず掛けない (値は残る)。描く側は active_effects (effect_switch.hpp) を通す
 struct Bloom {
+    bool enabled = true;
     float intensity = 0.0f;  // 0 ならなし
     float threshold = 1.0f;
     float scatter = 0.7f;    // 0〜1
 };
 struct Glint {
+    bool enabled = true;
     float intensity = 0.0f;  // 0 ならなし
     float threshold = 2.0f;
     int rays = 4;            // 2〜16
@@ -741,6 +744,7 @@ struct Glint {
 };
 // すき間の陰り (text3d の AoParams)。文字の付け根・縁取りのすき間を暗くする
 struct AmbientOcclusion {
+    bool enabled = true;
     float strength = 0.0f;  // 0〜1。0 ならなし
     float radius = 24.0f;   // 調べる範囲 (シーンの単位)
 };

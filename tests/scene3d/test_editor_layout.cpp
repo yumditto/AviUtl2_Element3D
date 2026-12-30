@@ -17,7 +17,7 @@ LayoutRules guide() {
     LayoutRules r;
     r.top_bar = 44.0f;
     r.tools = 48.0f;
-    r.initial = {248.0f, 372.0f, 240.0f};
+    r.initial = {248.0f, 392.0f, 240.0f};
     r.min = {180.0f, 300.0f, 120.0f};
     r.max = {420.0f, 560.0f, 0.0f};
     r.bottom_max_ratio = 0.6f;
@@ -54,7 +54,7 @@ TEST_CASE("画面の割り付け: 広い窓では初めの大きさのまま") {
         CHECK(l.top_bar.h == 44.0f);
         CHECK(l.tools.w == 48.0f);
         CHECK(l.outliner.w == 248.0f);
-        CHECK(l.inspector.w == 372.0f);
+        CHECK(l.inspector.w == 392.0f);
         CHECK(l.bottom.h == 240.0f);
         CHECK_FALSE(l.outliner_hidden);
     }
@@ -62,15 +62,15 @@ TEST_CASE("画面の割り付け: 広い窓では初めの大きさのまま") {
 
 TEST_CASE("画面の割り付け: 狭い窓では一覧、右の設定の順に縮め、視点を 320 残す") {
     const LayoutRules r = guide();
-    // 48 + 248 + 320 + 372 = 988 でちょうど
-    EditorLayout l = layout_editor(988.0f, 700.0f, r.initial, false, r);
+    // 48 + 248 + 320 + 392 = 1008 でちょうど
+    EditorLayout l = layout_editor(1008.0f, 700.0f, r.initial, false, r);
     CHECK(l.outliner.w == 248.0f);
     CHECK(l.view.w == 320.0f);
     // 960: 一覧だけ縮む
     l = layout_editor(960.0f, 600.0f, r.initial, false, r);
     check_tiled(l, 960.0f, 600.0f);
-    CHECK(l.outliner.w == 220.0f);
-    CHECK(l.inspector.w == 372.0f);
+    CHECK(l.outliner.w == 200.0f);
+    CHECK(l.inspector.w == 392.0f);
     CHECK(l.view.w == 320.0f);
     // 900: 一覧は 180 まで、残りは右の設定
     l = layout_editor(900.0f, 600.0f, r.initial, false, r);
@@ -87,7 +87,7 @@ TEST_CASE("画面の割り付け: 狭い窓では一覧、右の設定の順に�
     check_tiled(l, 847.0f, 600.0f);
     CHECK(l.outliner_hidden);
     CHECK(l.outliner.w == 0.0f);
-    CHECK(l.inspector.w == 372.0f);
+    CHECK(l.inspector.w == 392.0f);
     CHECK(l.view.w >= 320.0f);
     CHECK(l.outliner_over.x == 48.0f);
     CHECK(l.outliner_over.w == 248.0f);
@@ -143,7 +143,7 @@ TEST_CASE("画面の割り付け: 境目のドラッグの上限は、ほかの�
     CHECK(l.limit.outliner == 420.0f);
     CHECK(l.limit.inspector == 560.0f);
     l = layout_editor(1100.0f, 720.0f, r.initial, false, r);
-    CHECK(l.limit.outliner == 1100.0f - 48.0f - 372.0f - 320.0f);
+    CHECK(l.limit.outliner == 1100.0f - 48.0f - 392.0f - 320.0f);
     CHECK(l.limit.inspector == 1100.0f - 48.0f - 248.0f - 320.0f);
     // 上限まで広げても、もう一方は動かない
     PanelSizes s = r.initial;
@@ -158,7 +158,7 @@ TEST_CASE("画面の割り付け: 数でない大きさは初めの値") {
     const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
     const EditorLayout l = layout_editor(1920.0f, 1080.0f, {nan, inf, nan}, false, r);
     CHECK(l.outliner.w == 248.0f);
-    CHECK(l.inspector.w == 372.0f);
+    CHECK(l.inspector.w == 392.0f);
     CHECK(l.bottom.h == 240.0f);
 }
 
@@ -214,6 +214,8 @@ TEST_CASE("覚えておく区画の状態: 初めの値") {
     CHECK(a.spaces[0].tab == BottomTab::Timeline);
     CHECK(a.spaces[1].tab == BottomTab::Materials);
     CHECK(a.spaces[2].tab == BottomTab::Timeline);
+    CHECK(a.spaces[0].object_tab == ObjectTab::Place);
+    CHECK(a.spaces[1].object_tab == ObjectTab::Material);
     CHECK(a.spaces[0].sizes.bottom == 240.0f);
     CHECK(a.spaces[2].sizes.bottom == 360.0f);
     CHECK(a.sections.empty());
@@ -226,9 +228,20 @@ TEST_CASE("覚えておく区画の状態: 書いて読むと同じ") {
     a.view_wide = true;
     a.now().sizes = {200.5f, 410.0f, 500.0f};
     a.now().tab = BottomTab::Models;
+    a.now().object_tab = ObjectTab::Look;
     a.sections = {{"設定/影", false}, {"一覧/シーン", false}, {"設定/詳細##env", true}};
     a.recent_adds = {"gem", "preset:C:\\素材\\ロゴ.e3dpreset"};
     CHECK(read_arrangement(write_arrangement(a), r) == a);
+}
+
+TEST_CASE("覚えておく区画の状態: 右のタブが無い前のファイルは、右の設定をタブの列の分だけ広げて読む") {
+    const LayoutRules r = guide();
+    const EditorArrangement a = read_arrangement(
+        R"({"workspaces": {"layout": {"inspector": 372}, "material": {"inspector": 555}, "anime": {"inspector": 372, "object_tab": "blur"}}})", r);
+    CHECK(a.spaces[0].sizes.inspector == r.initial.inspector);
+    CHECK(a.spaces[1].sizes.inspector == r.max.inspector);
+    CHECK(a.spaces[2].sizes.inspector == 372.0f);  // もう広げた後
+    CHECK(a.spaces[1].object_tab == ObjectTab::Material);  // 初めの値
 }
 
 TEST_CASE("覚えておく区画の状態: 壊れたファイル・分からない値") {
@@ -240,12 +253,15 @@ TEST_CASE("覚えておく区画の状態: 壊れたファイル・分からな�
     }
     const EditorArrangement a = read_arrangement(
         R"({"workspace": "simulation", "view_wide": "yes", "workspaces": {"layout": {"outliner": 9999, "inspector": -5, "bottom": "x",
-            "bottom_tab": "particles"}, "later": {}}, "sections": {"a": false, "b": 3},
+            "bottom_tab": "particles", "object_tab": "deform"}, "material": {"object_tab": "text_anim"}, "later": {}},
+            "sections": {"a": false, "b": 3},
             "recent_adds": ["box", 3, "text", "gem", "snow", "camera"], "later": 1})", r);
     CHECK(a.workspace == Workspace::Layout);
     CHECK_FALSE(a.view_wide);
     CHECK(a.spaces[0].sizes == PanelSizes{420.0f, 300.0f, 240.0f});
     CHECK(a.spaces[0].tab == BottomTab::Timeline);
+    CHECK(a.spaces[0].object_tab == ObjectTab::Place);  // 知らない名前
+    CHECK(a.spaces[1].object_tab == ObjectTab::TextAnim);
     CHECK(a.sections == std::map<std::string, bool>{{"a", false}});
     CHECK(a.recent_adds == std::vector<std::string>{"box", "text", "gem", "snow"});  // 4 つまで
 }

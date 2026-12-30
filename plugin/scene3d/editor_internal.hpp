@@ -37,10 +37,12 @@
 #include "scene3d/arrange.hpp"
 #include "scene3d/editor_layout.hpp"
 #include "scene3d/editor_settings.hpp"
+#include "scene3d/effect_switch.hpp"
 #include "scene3d/frame.hpp"
 #include "scene3d/gizmo.hpp"
 #include "scene3d/hierarchy.hpp"
 #include "scene3d/history.hpp"
+#include "scene3d/inspector_tabs.hpp"
 #include "scene3d/material_preview.hpp"
 #include "scene3d/model.hpp"
 #include "scene3d/motes.hpp"
@@ -259,9 +261,10 @@ struct Editor {
     std::string sel_id;  // sel == Object のときのオブジェクトの id
     // 選んでいるオブジェクト (Ctrl / Shift + クリックで複数。ダイアログの文字は _text)。最後に選んだもの = sel
     std::vector<std::string> picked;
-    // 文字アニメ (_text の設定の中の見出し): タイムラインの行で選んだものの id。anim_reveal: 設定をその見出しまで流す (1 回だけ)
+    // 文字アニメ (_text の設定のタブ): タイムラインの行で選んだものの id。anim_reveal: そのタブを開いて、その見出しまで流す (1 回だけ)
     std::string picked_anim;
     bool anim_reveal = false;
+    std::optional<SceneEffect> reveal_effect;  // 「概要」で名前を押した効果: 「効果」のタブをその見出しまで流す (1 回だけ)
     std::string outliner_query;  // 一覧の「検索」の文字
     std::unordered_set<std::string> collapsed;  // 一覧で閉じている親 (このセッションの間だけ覚える)
     std::unordered_set<std::string> timeline_closed;  // タイムラインで閉じている持ち主の行 (M2-4。このセッションの間だけ)
@@ -309,7 +312,7 @@ struct Editor {
     // 次の確定で、シーンデータと同じ操作で書くダイアログの文字の配置 (kPlace* の mask)
     unsigned pending_place = 0;
 
-    // 画面の枠 (M2-64)。区画の大きさ・作業・下のタブ・視点を広げているか・見出しの開閉。ファイルに残す (editor_preferences.cpp)
+    // 画面の枠 (M2-64)。区画の大きさ・作業・下と右のタブ・視点を広げているか・見出しの開閉。ファイルに残す (editor_preferences.cpp)
     EditorArrangement arrange;
     bool outliner_open = false;  // 狭い窓で隠した一覧を、視点の上に重ねて出している
     // エディタの設定 (M2-64)。使う人ごとの値で、シーンには入れない。ファイルに残す (editor_preferences.cpp)
@@ -467,6 +470,8 @@ void structure_changed();
 //	editor_commands.cpp: オブジェクトの選択と、追加・複製・分割・グループ・親子・削除などの操作
 //---------------------------------------------------------------------
 void select_object(const std::string& id);
+void select_scene(Selection which);  // オブジェクトの選択を外して、右の設定にシーンの which を出す (None = 概要)
+void deselect_objects();             // 何も無い所のクリック。オブジェクトを選んでいれば外す (右の設定は「概要」)
 std::vector<std::string> picked_ids();
 bool is_picked(const std::string& id);
 std::vector<TreeRow> outliner_rows();
@@ -688,7 +693,7 @@ void draw_add_menu();
 const char* const kAddMenuHelp = "図形・ライト・カメラなどを選んで足すメニューを開きます";
 
 //---------------------------------------------------------------------
-//	editor_inspector.cpp: 右の設定の入口と、オブジェクトに共通の設定 (ピボット・親・出す範囲・整列)
+//	editor_inspector.cpp: 右の設定の入口 (タブ・一番上の行)、オブジェクトに共通の設定 (ピボット・親・出す範囲・整列)
 //---------------------------------------------------------------------
 void pivot_buttons(const std::string& id, const std::function<void(Vec3)>& set);
 void parent_row(const std::string& id);
@@ -698,7 +703,7 @@ void draw_inspector();
 //	editor_inspector_text.cpp: 右の設定: 3Dテキスト (ダイアログの文字の項目・文字アニメ・カーニング)
 //---------------------------------------------------------------------
 void apply_items_local();
-void draw_text_inspector();
+void draw_text_inspector(ObjectTab tab);
 const char* text_anim_kind_label(TextAnimKind kind);
 
 //---------------------------------------------------------------------
@@ -731,10 +736,27 @@ std::string shadow_summary(const ShadowFlags& f);  // 見出しの要点 (落と
 //---------------------------------------------------------------------
 void draw_effects_inspector();
 void draw_environment_inspector();
+// 景色の格子と明るさ・回転 (「環境」のタブと「概要」)。compact: 小さな格子だけにして、画像を足すボタンなどは出さない
+void draw_environment_basics(Environment& e, bool compact);
 void draw_fog_inspector();
 void draw_quality_rows(RenderQuality& q, bool rays);  // 描き方の品質の項目。rays: レイトレースも (出力だけ)
 void draw_settings_inspector();
 void draw_controls_inspector();
+
+//---------------------------------------------------------------------
+//	editor_inspector_overview.cpp: 右の設定: シーンのタブの表と、何も選んでいないときの「概要」
+//---------------------------------------------------------------------
+// シーンのタブ = 一覧の「シーン」の行。どちらもこの 1 つの表から作る。概要 (Selection::None) は一覧に出さない
+struct SceneRow {
+    const char* label;
+    const char* words;  // 検索の別名
+    ui::Icon icon;
+    Selection which;
+};
+std::span<const SceneRow> scene_tabs();  // 概要 + 一覧の 7 行
+std::span<const SceneRow> scene_rows();  // 一覧の 7 行
+std::string scene_summary();             // 「1920 × 1080・60 fps・5 秒」
+void draw_scene_overview();
 
 //---------------------------------------------------------------------
 //	editor_inspector_shape.cpp: 右の設定: 図形・宝石・押し出し・回転体・スイープ
@@ -743,9 +765,10 @@ void draw_shape_section(Object& o);
 void draw_bevel_rows(Object& o);
 // ベベルの形を選ぶ格子 (絵 = その形の断面の線)。value: ダイアログの値 (bevel_profile_dialog_value)
 ui::Edit bevel_profile_grid(int* value, const char* help);
-void draw_extrude_sections(Object& o);
-void draw_revolve_sections(Object& o);
-void draw_sweep_sections(Object& o);
+// 種類ごとの見出し。tab のタブに置くものだけを出す (UI_GUIDE の「右の設定のタブ」)
+void draw_extrude_sections(Object& o, ObjectTab tab);
+void draw_revolve_sections(Object& o, ObjectTab tab);
+void draw_sweep_sections(Object& o, ObjectTab tab);
 
 //---------------------------------------------------------------------
 //	editor_inspector_material.cpp: 右の設定: 質感 (値・テクスチャ・シェーダー)、質感の枠の行・割り当て・ドラッグ
@@ -761,6 +784,7 @@ struct MaterialDrag {
 int material_users(const std::string& id);
 ImTextureID material_thumb(const Material& m, float size, bool in_row = false);
 ImTextureID preset_thumb(const std::string& key, float size);
+Material* eval_material(std::string_view id);  // 無ければ null
 void select_material(const std::string& id);
 std::optional<MaterialDrag> parse_material_drag(const std::string& payload);
 MaterialDrag preset_drag(const std::string& key);
@@ -816,7 +840,7 @@ void add_preset_material_later(const std::string& key);
 //	editor_inspector_model.cpp: 右の設定: 読み込んだモデル (ファイル・メッシュ・質感スロット)
 //---------------------------------------------------------------------
 void assign_meshes_later(const std::string& object_id, std::vector<std::string> meshes, const MaterialDrag& drag);
-void draw_model_sections(Object& o);
+void draw_model_sections(Object& o, ObjectTab tab);
 
 //---------------------------------------------------------------------
 //	editor_inspector_modifiers.cpp: 右の設定: モディファイア (変形・くり抜き・合体・散布)
@@ -829,8 +853,8 @@ void draw_boolean_group_section(Object& o);
 //---------------------------------------------------------------------
 //	editor_inspector_air.cpp: 右の設定: 煙・雲と浮遊物
 //---------------------------------------------------------------------
-void draw_volume_sections(Object& o);
-void draw_motes_sections(Object& o);
+void draw_volume_sections(Object& o, ObjectTab tab);
+void draw_motes_sections(Object& o, ObjectTab tab);
 
 //---------------------------------------------------------------------
 //	editor_library.cpp: 下の区画の「質感」「モデル」の一覧 (サムネイルの格子)

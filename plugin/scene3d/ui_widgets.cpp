@@ -361,9 +361,6 @@ Num int_look(float speed, int lo, int hi, const char* unit, Range usual) {
 }
 int to_int(float v) { return static_cast<int>(std::lround(v)); }
 
-// ヘルプマーク (?) の幅 (行の高さより少し狭い)
-float help_mark_width() { return ImGui::GetTextLineHeight() + px(space::xs); }
-
 // ヘルプマーク: 薄い丸の枠と「?」。マウスを乗せると明るくして説明を出す
 void help_mark_button(const char* text, float w, float h) {
     ImGui::InvisibleButton("##help", ImVec2(w, h));
@@ -451,6 +448,9 @@ bool is_long_help(const char* text) {
     if (!text || !*text) return false;
     return ImGui::CalcTextSize(text).x > ImGui::GetFontSize() * kHelpMarkEm;
 }
+
+// 行の高さより少し狭い
+float help_mark_width() { return ImGui::GetTextLineHeight() + px(space::xs); }
 
 void help_mark(const char* text) {
     if (!text) return;
@@ -1091,21 +1091,6 @@ DropPeek drop_peek(const char* type, std::string* payload) {
     }
     ImGui::EndDragDropTarget();
     return r;
-}
-
-void title(const char* kind, const char* name, const char* sub) {
-    ImGui::AlignTextToFramePadding();
-    ImGui::PushStyleColor(ImGuiCol_Text, color::text_weak);
-    ImGui::TextUnformatted(kind);
-    ImGui::PopStyleColor();
-    ImGui::SameLine(0.0f, px(space::s));
-    push_heading_font();
-    ImGui::TextUnformatted(name && *name ? name : "(名前なし)");
-    pop_font();
-    if (sub && *sub) {
-        ImGui::SameLine(0.0f, px(space::s));
-        note_inline("%s", sub);
-    }
 }
 
 Edit drag_number_width(const char* id, float* v, const Num& n, float reset, float width) {
