@@ -87,9 +87,9 @@ void add_backdrop_levels(DecodedTexture& out, EnvImage&& img) {
 // 縦横が max_size 以下の段だけを残す (0 なら全部)
 void keep_small(DecodedTexture& d, int max_size) {
     if (max_size <= 0) return;
-    const auto small = std::find_if(d.levels.begin(), d.levels.end(),
-                                    [&](const DecodedLevel& lv) { return std::max(lv.width, lv.height) <= static_cast<UINT>(max_size); });
-    if (small != d.levels.end()) d.levels.erase(d.levels.begin(), small);
+    const auto fits = std::find_if(d.levels.begin(), d.levels.end(),
+                                   [&](const DecodedLevel& lv) { return std::max(lv.width, lv.height) <= static_cast<UINT>(max_size); });
+    if (fits != d.levels.end()) d.levels.erase(d.levels.begin(), fits);
 }
 
 DecodedPtr decode(const FileStamp& file, TextureUse use, int max_size) {
