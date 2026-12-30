@@ -269,6 +269,7 @@ Change draw_picked(PresetPlaces& places, PresetPlace* place, const PresetGroup* 
     ui::begin_disabled(!why.empty());
     bool save = is_save;
     if (ui::check("##save", &save)) change = {Change::What::SaveHere, save ? place->path : std::string()};
+    if (!why.empty()) ui::help(why.c_str());
     ui::end_disabled();
     if (place->folder) {
         ui::prop_row("見る深さ", "フォルダの何段下まで探すか。0 なら、そのフォルダの中だけ。深くすると、読む時間が長くなります。保存先は、1 段は必ず見ます");
