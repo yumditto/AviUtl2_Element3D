@@ -119,6 +119,7 @@ add_executable(scene3d_core_tests
   scene3d/test_perf_scenes.cpp
   scene3d/test_add_catalog.cpp
   scene3d/test_editor_layout.cpp
+  scene3d/test_timeline_layout.cpp
   scene3d/test_inspector_tabs.cpp
   scene3d/test_effect_switch.cpp
   scene3d/test_editor_settings.cpp

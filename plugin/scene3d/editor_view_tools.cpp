@@ -111,7 +111,7 @@ void draw_menus(ImVec2 at, float room, bool locked) {
     menu_below(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
     if (ui::begin_panel_menu("##show_menu")) {
         show_menu();
-        ui::end_menu();
+        ui::end_panel_menu();
     }
     ui::end_disabled();
     ui::end_overlay();

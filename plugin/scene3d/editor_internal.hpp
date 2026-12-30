@@ -567,6 +567,7 @@ const char* const kAxisNames[] = {"X", "Y", "Z"};
 
 const char* ease_label(Ease e);
 bool ease_menu_items(Ease& ease, const char* hold_help);
+std::span<const Ease> ease_menu();  // 選べるイージング (一覧の並び)
 std::string letter_label(const std::string& text, int index);
 const std::string& cached_label(const std::string& target);
 const std::string& cached_value_label(const std::string& target);
@@ -757,6 +758,7 @@ void draw_text_inspector(ObjectTab tab);
 //	editor_inspector_text_anim.cpp: 右の設定: 文字アニメのカードと、追加のメニュー
 //---------------------------------------------------------------------
 const char* text_anim_kind_label(TextAnimKind kind);
+ui::Icon text_anim_icon(TextAnimKind kind);
 std::string text_anim_name(const Scene& scene, std::size_t index);  // カードとタイムラインの名前。同じ種類が 2 つ以上あれば番号を付ける
 void add_text_anim_menu();
 void draw_text_anim_cards();
@@ -936,7 +938,13 @@ void paste_library_item();
 void delete_library_item();
 
 //---------------------------------------------------------------------
-//	editor_timeline.cpp: タイムライン: 再生・時間・キーの設定・範囲のバー
+//	editor_timeline_bar.cpp: タイムラインの上の行: 再生・時間と、選んだキーの設定
+//---------------------------------------------------------------------
+void draw_timeline_bar(float tabs_right);  // tabs_right: 左のタブの右端 (画面の座標)。行の高さ・場所は、直前のタブに合わせる
+double play_length();                      // 再生の長さ (editor_timeline.cpp)
+
+//---------------------------------------------------------------------
+//	editor_timeline.cpp: タイムライン: 再生・目盛り・行・キー・範囲のバー
 //---------------------------------------------------------------------
 void seek_host();
 void start_playback();
@@ -946,12 +954,15 @@ std::vector<ImVec2> ease_graph(const EaseCurve& curve, int steps);
 void slide_picked_to_now(bool start);
 void delete_selected_key();
 void go_to_key(bool next);  // 前・次のキーの時間へ
-void draw_timeline();
+void draw_timeline(float names_right);  // names_right: 名前の列の右端 (画面の座標)
 
 //---------------------------------------------------------------------
 //	editor_curve.cpp: イージングの曲線の窓
 //---------------------------------------------------------------------
-bool has_curve_shape(Ease e);
+bool has_curve_shape(Ease e);   // 形を変えられる
+bool has_curve_window(Ease e);  // 曲線の窓に出せる (「止める」は見るだけ)
+const char* curve_window_name(Ease e);  // 窓を開く操作の名前と説明
+const char* curve_window_help(Ease e);
 bool curve_window_button(Ease e);
 void open_curve_for_key();
 void open_curve_for_anim(const std::string& id);

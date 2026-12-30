@@ -94,7 +94,8 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | `editor_view_tools.cpp` | 視点の上に重ねる道具: 左上の「カメラ」と「表示」、右上の向きの印、右下のボタン、出力の枠の線 | `draw_view_tools`・`camera_menu`・`show_menu`・`draw_axis_mark`・`start_turn` | [m3-ui.md](m3-ui.md) |
 | `editor_backdrop.cpp` | プレビューの背景の設定 (3 か所に同じものを出す) と、画像の読み込み | `draw_backdrop_settings`・`refresh_backdrop_image` | [m3-ui.md](m3-ui.md) |
 | `editor_gizmo.cpp` | 視点のギズモ (移動・回転・拡大縮小・文字のカーニング)、吸着、外接直方体 | `handle_gizmo`・`draw_gizmo`・`snap_move`・`body_of` | [s4-gizmo.md](s4-gizmo.md) |
-| `editor_timeline.cpp` | タイムライン: 再生、時間、キーの設定、範囲のバー | `draw_timeline`・`draw_key_panel`・`seek_host` | [s2-timeline.md](s2-timeline.md) |
+| `editor_timeline.cpp` | タイムライン: 再生、時間の目盛りと再生位置の印、行、キー、範囲のバー | `draw_timeline`・`draw_ruler`・`seek_host` | [s2-timeline.md](s2-timeline.md) |
+| `editor_timeline_bar.cpp` | タイムラインの上の行: 再生と時間、選んだキーの設定 (並べた形・1 つのボタンにまとめた形)。置き場所は core の `timeline_layout.hpp` | `draw_timeline_bar`・`draw_key_row`・`draw_key_menu` | [m3-ui.md](m3-ui.md) |
 | `editor_curve.cpp` | イージングの曲線の窓 | `draw_curve_editor`・`open_curve_for_key` | [s2-timeline.md](s2-timeline.md) |
 | `editor_path.cpp` | パスの窓 (押し出し・回転体の断面・スイープのレール) | `draw_path_editor`・`open_path_editor` | [s6-path.md](s6-path.md) |
 | `editor_library.cpp` | 下の区画の「質感」「モデル」の一覧 (サムネイルの格子)、PBR セットの読み込み | `draw_material_panel`・`draw_model_panel` | [m1-material-design.md](m1-material-design.md) |
@@ -164,6 +165,7 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | 一覧の操作・親子・元に戻す | `object_edit.hpp`・`hierarchy.hpp`・`history.hpp` |
 | 追加できる物の表 (名前・分類・別名)・文字の検索 | `add_catalog.hpp`・`text_search.hpp` |
 | エディタの画面の割り付け・設定・プレビューのまとめ | `editor_layout.hpp`・`editor_settings.hpp`・`preview_quality.hpp` |
+| タイムラインの上の行・名前の列・時間の目盛りの置き場所 | `timeline_layout.hpp` |
 | 右の設定のタブの並び・効果のオンとオフ | `inspector_tabs.hpp`・`effect_switch.hpp` |
 | 視点の出力の枠・向きの印・プレビューの背景 | `view_frame.hpp`・`view_axes.hpp`・`preview_background.hpp` |
 | ギズモ・吸着・整列・数値の式 | `gizmo.hpp`・`arrange.hpp`・`number_input.hpp` |

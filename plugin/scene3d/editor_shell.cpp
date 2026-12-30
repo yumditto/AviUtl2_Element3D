@@ -7,6 +7,7 @@
 #include <algorithm>
 
 #include "scene3d/preview_quality.hpp"
+#include "scene3d/timeline_layout.hpp"
 
 namespace scene3d::plugin::editor {
 
@@ -68,7 +69,7 @@ void preview_menu(ImVec2 right_bottom) {
     }
     if (!now) ui::note("カスタム (3 つのまとめのどれとも違う値です)");
     draw_quality_rows(q, false);
-    ui::end_menu();
+    ui::end_panel_menu();
 }
 
 const char* const kWorkHelp[kWorkspaceCount] = {
@@ -171,7 +172,7 @@ void snap_steps_menu(ImVec2 button_min) {
     if (!ui::begin_panel_menu("##snap_steps")) return;
     ui::note("スナップの刻み");
     draw_snap_steps();
-    ui::end_menu();
+    ui::end_panel_menu();
 }
 
 // list_button: 一覧を隠しているので、開くボタンを一番上に出す
@@ -259,8 +260,8 @@ void draw_inspector_panel(const Area& area) {
 }
 
 // 下の区画: タイムラインと質感・モデルの一覧をタブで切り替える (M1-3・M2-33)。
-// タブと同じ行に続けて、区画の中身の 1 行目を置く
-void draw_bottom_panel(const Area& area) {
+// タブと同じ行に続けて、区画の中身の 1 行目を置く。names_right: タイムラインの名前の列の右端 (画面の座標)
+void draw_bottom_panel(const Area& area, float names_right) {
     begin_panel("timeline", area, ui::color::panel_dark, true, kFixed);
     claim_place(place::kBottom);
     ui::remember_sections(nullptr);
@@ -275,9 +276,15 @@ void draw_bottom_panel(const Area& area) {
     tab("質感", BottomTab::Materials, "質感の一覧 (サムネイルを視点の立体へドラッグで割り当て)");
     ImGui::SameLine(0.0f, 0.0f);
     if (tab("モデル", BottomTab::Models, "モデルのプリセットの一覧 (サムネイルを視点へドラッグでシーンに追加)")) reload_models_later();
+    if (now == BottomTab::Timeline) {
+        draw_timeline_bar(ImGui::GetItemRectMax().x);
+        draw_timeline(names_right);
+        ImGui::EndChild();
+        return;
+    }
     ImGui::SameLine(0.0f, ui::px(ui::space::l));
     switch (now) {
-        case BottomTab::Timeline: draw_timeline(); break;
+        case BottomTab::Timeline: break;
         case BottomTab::Materials: draw_material_panel(); break;
         case BottomTab::Models: draw_model_panel(); break;
     }
@@ -328,7 +335,10 @@ void draw_panels(const EditorLayout& l, bool locked) {
     if (const Area a = to_area(l.view); !a.empty()) draw_view_panel(a, locked);
     ui::begin_disabled(locked);
     if (const Area a = to_area(l.inspector); !a.empty()) draw_inspector_panel(a);
-    if (const Area a = to_area(l.bottom); !a.empty()) draw_bottom_panel(a);
+    if (const Area a = to_area(l.bottom); !a.empty()) {
+        const float names = timeline_names_right(l.bottom.w, l.outliner.right(), l.outliner_hidden, ui::kToolsWidth + ui::kOutlinerMin);
+        draw_bottom_panel(a, ImGui::GetMainViewport()->WorkPos.x + std::round(ui::px(names)));
+    }
     ui::end_disabled();
     draw_splitters(l);
     ui::begin_disabled(locked);

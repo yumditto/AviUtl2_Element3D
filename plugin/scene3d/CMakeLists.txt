@@ -32,6 +32,7 @@ scene3d_add_aux2(scene3d
   editor_presets.cpp
   editor_shell.cpp
   editor_timeline.cpp
+  editor_timeline_bar.cpp
   editor_view.cpp
   editor_view_tools.cpp
   environment_thumbs.cpp

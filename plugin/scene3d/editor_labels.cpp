@@ -27,6 +27,8 @@ constexpr Ease kEaseMenu[] = {Ease::Linear, Ease::Bezier,  Ease::Elastic,   Ease
 
 }  // namespace
 
+std::span<const Ease> ease_menu() { return kEaseMenu; }
+
 const char* ease_label(Ease e) {
     const int i = static_cast<int>(e);
     return i >= 0 && i < static_cast<int>(Ease::Count) ? kEaseNames[i] : "?";
