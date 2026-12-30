@@ -7,16 +7,6 @@
 
 namespace scene3d {
 
-namespace {
-std::string path_key(std::string_view path) {
-    std::string key = normalize_path(path);
-    for (char& c : key) {
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    }
-    return key;
-}
-}  // namespace
-
 bool same_file_path(std::string_view a, std::string_view b) { return path_key(a) == path_key(b); }
 
 void add_recent_file(std::vector<std::string>& list, std::string_view path, std::size_t limit) {

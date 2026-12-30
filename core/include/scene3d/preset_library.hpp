@@ -15,6 +15,7 @@
 namespace scene3d {
 
 enum class PresetKind { Environment, Model, Material };
+inline constexpr std::size_t kPresetKinds = 3;
 // 種類のフォルダの名前 ("Environment"・"Model"・"Material")
 std::string_view preset_kind_folder(PresetKind kind);
 
@@ -66,6 +67,8 @@ std::vector<std::string> add_preset_objects(Scene& scene, const StoredPreset& pr
 // 名前だけを変える。フォルダの名前は変えない (中の画像を使っているシーンから見つからなくならないように)
 bool rename_stored_preset(const std::string& path, PresetKind kind, std::string_view name);
 
+// scene が使う外部ファイル (重なりなし。内蔵の画像は除く)
+std::vector<AssetPath> scene_assets(const Scene& scene);
 // scene の外部ファイル (絶対パス) を、プロジェクトからの相対に直す (project_file が空なら絶対のまま)
 void place_preset_assets(Scene& scene, std::string_view project_file);
 // scene が directory (絶対パス) の中のファイルを使っているか (プリセットを消す前の確認)

@@ -262,8 +262,8 @@ void keep_item_visible();
 //	ショートカットキーの割り当て (エディタの設定。M2-70。ui_keys.cpp)
 //---------------------------------------------------------------------
 using KeyCaps = std::vector<std::string>;  // キーの札 (「Ctrl」「D」)
-// 一覧のまとまりの題 (太字。右に sub を薄く)。line: 上に区切りの線
-void list_heading(const char* name, const char* sub = nullptr, bool line = true);
+// 一覧のまとまりの題 (太字。右に sub を薄く)。line: 上に区切りの線、weak: 名前も薄く (使えないまとまり)
+void list_heading(const char* name, const char* sub = nullptr, bool line = true, bool weak = false);
 // キーを待っている欄 (アクセント色の枠)。text: 押しているキー (空なら「キーを押してください」)
 void key_field(const char* id, const char* text);
 float key_field_width(const char* text);
@@ -292,6 +292,32 @@ struct KeyAnswer {
 int key_answers(const char* text, const KeyAnswer* answers, int count);
 
 //---------------------------------------------------------------------
+//	プリセットの参照先 (エディタの設定。M2-71。ui_places.cpp)
+//---------------------------------------------------------------------
+// 参照先の 1 行 (カードの形): つまみ・アイコン・場所・その下に様子・右に 保存先か読むだけ・スイッチ・場所を開く
+struct PlaceRow {
+    bool folder = true;
+    const char* path = "";
+    const char* note = "";   // 下の行 (件数など)
+    bool warn = false;       // それを注意の色に
+    bool busy = false;       // 読んでいる途中 (下に動く線)
+    bool on = true;
+    bool weak = false;       // 場所を薄く (見つからない・オフ)
+    bool save = false;       // 保存先 (青い札)。でなければ「読むだけ」
+    bool selected = false;
+    const char* drag_type = nullptr;  // つまみをドラッグして運ぶ物の種類。null なら動かせない (つまみを出さない)
+    std::string drag_payload;
+};
+struct PlaceRowResult {
+    bool pressed = false;
+    bool menu = false;     // 右クリックされた
+    bool toggled = false;  // スイッチが押された
+    bool opened = false;   // 「場所を開く」が押された
+    ImVec2 mn, mx;
+};
+PlaceRowResult place_row(const char* id, const PlaceRow& row);
+
+//---------------------------------------------------------------------
 //	質感の窓 (M1-3): 区画のタブ・サムネイルの格子・画像
 //---------------------------------------------------------------------
 // 区画のタブ (下の区画の「タイムライン」「質感」)。見た目は segmented と同じで、幅は名前に合わせる。押されたら true
@@ -310,6 +336,29 @@ ImVec2 thumbnail_cell_size(ImVec2 size);
 // 幅いっぱいの格子を始める・終わる (中に thumbnail_cell を並べる)。height を超えたら縦に流れる
 void begin_thumbnail_grid(const char* id, float height);
 void end_thumbnail_grid();
+// マスの格子 (今の窓の中に、今の場所から並べる)。見えている行のマスだけを作るので、何千個あっても重くならない (M2-71)
+class CellGrid {
+public:
+    // cell: 1 マスの大きさ (今の画面の px)、gap: 横の間、columns: 1 段の数。0 なら横 1 列に並べる (低い窓で横に流すとき)
+    // row_gap: 段の間 (負なら、ふつうの行の間)
+    CellGrid(ImVec2 cell, float gap, int columns, float row_gap = -1.0f);
+    ~CellGrid() { close(); }
+    CellGrid(const CellGrid&) = delete;
+    CellGrid& operator=(const CellGrid&) = delete;
+    // count 個を続きに並べる。cell(番号) は、マスを 1 つ置く (PushID は済んでいる)。keep: 見えていなくても作る番号 (名前を打っているマス
+    // など。無ければ -1)。reveal: それが見える所まで流す
+    void cells(int count, const std::function<void(int)>& cell, int keep = -1, bool reveal = false);
+    // まとまりの題 (参照先など) を置き、次のマスを新しい段から並べる。横 1 列なら、題も 1 つのマスにする
+    void heading(const char* name, const std::string& sub, bool weak = false);
+    bool empty() const { return count_ == 0; }
+
+private:
+    void close();  // ここまでの大きさを窓に知らせ、続きを次の段の頭からにする
+    ImVec2 at(int index) const;
+    ImVec2 cell_, origin_;
+    float gap_, row_gap_, x_ = 0.0f;  // x_: 横 1 列のときの、次のマスの場所
+    int columns_, n_ = 0, count_ = 0, sections_ = 0;
+};
 // 画像の小さなボタン (質感の枠の行の左のサムネイル。高さは入力欄と同じ)。押されたら true
 bool image_button(const char* id, ImTextureID tex, const char* help = nullptr);
 // 画像の無いスロットの小さなボタン (＋。押すと画像を選ぶ)。大きさは image_button と同じ
@@ -494,6 +543,7 @@ bool splitter(const char* id, bool vertical, ImVec2 pos, ImVec2 size, float* edg
 //---------------------------------------------------------------------
 // 今のフレームに、動いている途中の部品 (スイッチの丸) がある。エディタは入力が来るまで描かないので、true の間は描き続ける
 bool animating();
+void keep_animating();  // このフレームに、動いている部品がある (部品の中から呼ぶ)
 // mn〜mx からはみ出す分を切った文字 (1 行)。描く命令を分けないので、欄や行ごとに使ってよい (PushClipRect は命令が増える)
 void clipped_text(ImDrawList* dl, ImVec2 mn, ImVec2 mx, ImVec2 pos, ImU32 col, const char* text, const char* end = nullptr);
 // ◇ (filled なら ◆)

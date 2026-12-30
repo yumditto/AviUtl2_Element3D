@@ -60,7 +60,9 @@ enum class Icon {
     Camera,
     Smoke, Cloud,
     Dust, Glow, Snow,
-    Folder,        // グループ
+    Folder,        // グループ・フォルダ
+    File,          // ファイル (角を折った紙)
+    OpenOutside,   // 外で開く (枠から外へ出る矢印)
     Boolean,       // くり抜き・合体 (重なった 2 つの丸)
     // 一覧の「シーン」
     ViewFrame,     // 視点 (枠の四隅)

@@ -262,8 +262,8 @@ void slot_material_row(Object& o, int slot, const char* label, const char* help,
         if (ui::begin_submenu("プリセットから作る")) {
             constexpr const char* slot_help =
                 "この枠だけの質感なら値をプリセットにし、ほかと共有していればプリセットの新しい質感を作ります";
-            if (const UserPreset* p = user_preset_commands(slot_help)) {
-                set_slot_values(g.eval, o, slot, place_user_preset(p->material, project_file()));
+            if (const PresetItemPtr p = user_preset_commands(slot_help)) {
+                set_slot_values(g.eval, o, slot, place_user_preset(p->material(), project_file()));
                 track(true);
             }
             if (const SelectChoice* c = builtin_preset_commands(slot_help)) {
@@ -337,14 +337,23 @@ namespace {
 //	質感の窓 (M1-3): 右の設定の質感の項目
 //---------------------------------------------------------------------
 // プレビュー (右の設定の上。質感が変わったときだけ描き直す)。形は 自動 (一覧と同じ) / 球 / 箱 / 文字 / 宝石
-void draw_material_preview(const Material& m) {
+// file: 参照先のプリセットなら、その物 (画像が大きいことがあるので、裏で読んで縮めて使う)
+void draw_material_preview(const Material& m, const PresetItem* file = nullptr) {
     const float size = std::floor(std::min(ImGui::GetContentRegionAvail().x, ui::px(ui::kPreviewSize)));
     const float x = ImGui::GetCursorPosX() + std::floor((ImGui::GetContentRegionAvail().x - size) * 0.5f);
     ImGui::SetCursorPosX(x);
-    const ImTextureID tex =
-        g.thumbs.get("preview", make_material_preview_scene(g.eval, m, g.preview_shape, preview_font()),
-                     std::max(static_cast<int>(size), 1));
-    ui::image(tex, size);
+    const Scene scene = make_material_preview_scene(g.eval, m, g.preview_shape, preview_font());
+    const int px = std::max(static_cast<int>(size), 1);
+    if (file) {
+        PresetThumbnails::MaterialLook look;
+        look.size = px;
+        look.texture_size = 1024;
+        look.keep = false;
+        look.glyphs = g.glyphs.get();
+        ui::image(g.thumbs_of(PresetKind::Material).material("preview", scene, look).tex, size);
+    } else {
+        ui::image(g.thumbs.get("preview", scene, px), size);
+    }
     // 形はエディタの表示の設定 (シーンに入れない・元に戻すの履歴に積まない)
     static const char* const kShapes[kPreviewShapeCount] = {"自動", "球", "箱", "文字", "宝石"};  // PreviewShape の順
     ui::prop_row("プレビュー", "プレビューの形 (エディタの表示だけ。シーンには入りません)\n自動 = 光が中を通る質感は宝石、ほかは球 (一覧と同じ)");
@@ -644,8 +653,8 @@ void draw_material_inspector() {
             const char* preview = m->preset ? preset_name(current) : "(独自)";
             ui::prop_row("プリセット", "選ぶと全部の値をそのプリセットの値にします (名前・キー・選んだ画像はそのまま。木目・コンクリート・ホログラムと自作のプリセットは画像も入れ替えます)");
             if (ui::begin_combo("##preset", preview)) {
-                if (const UserPreset* p = user_preset_commands("画像も含めて、全部の値をこのプリセットの値にします")) {
-                    replace_material_values(*m, place_user_preset(p->material, project_file()));
+                if (const PresetItemPtr p = user_preset_commands("画像も含めて、全部の値をこのプリセットの値にします")) {
+                    replace_material_values(*m, place_user_preset(p->material(), project_file()));
                     track(true);
                 }
                 if (const SelectChoice* c = builtin_preset_commands(nullptr, current)) {
@@ -748,15 +757,23 @@ void draw_preset_inspector() {
         return;
     }
     m->id = "_preset";
-    draw_material_preview(*m);
+    const PresetItemPtr file = find_user_preset(g.sel_preset);
+    if (file) {
+        for (std::size_t k = 0; k < m->textures.size(); ++k) m->textures[k].file = file->material().textures[k].file;  // 絶対パスのまま
+    }
+    draw_material_preview(*m, file.get());
     ui::note("プリセットの値は変えられません。視点の立体へドラッグするか「シーンに追加」で、このプリセットの新しい質感を作ります");
     if (ui::button("シーンに追加", "このプリセットの質感をシーンの質感の一覧に足して選びます")) add_preset_material_later(g.sel_preset);
-    if (const UserPreset* p = find_user_preset(g.sel_preset)) {
-        ImGui::SameLine();
-        const bool deletable = preset_deletable(preset_directory(*p));
-        ui::begin_disabled(!deletable);
-        if (ui::button("削除", preset_delete_help(deletable))) delete_user_preset_later(g.sel_preset);
-        ui::end_disabled();
+    if (const PresetItemPtr p = find_user_preset(g.sel_preset)) {
+        if (is_preset_file(*p)) {
+            ImGui::SameLine();
+            const std::string why = preset_delete_block(PresetKind::Material, *p);
+            ui::begin_disabled(!why.empty());
+            if (ui::button("削除", why.empty() ? kPresetDeleteHelp : why.c_str())) delete_preset_later(PresetKind::Material, p->key());
+            ui::end_disabled();
+        }
+        ui::prop_row("場所", "プリセットのファイルか、PBR セットの画像の場所");
+        ui::value_text(p->file.c_str());
     }
 }
 

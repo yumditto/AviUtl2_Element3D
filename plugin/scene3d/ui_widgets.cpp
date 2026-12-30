@@ -1227,6 +1227,7 @@ void polar_plot(const char* id, const std::function<float(float)>& main, const s
 }
 
 bool animating() { return g_moving_frame == ImGui::GetFrameCount(); }
+void keep_animating() { g_moving_frame = ImGui::GetFrameCount(); }
 
 void clipped_text(ImDrawList* dl, ImVec2 mn, ImVec2 mx, ImVec2 pos, ImU32 col, const char* text, const char* end) {
     const ImVec4 clip(mn.x, mn.y, mx.x, mx.y);

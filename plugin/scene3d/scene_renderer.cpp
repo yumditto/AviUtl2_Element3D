@@ -157,6 +157,10 @@ bool has_two_sided(const FrameObject& fo) {
 }
 }  // namespace
 
+std::string preloaded_key(const AssetPath& file, TextureKind kind) {
+    return (text3d::texture_is_color(kind) ? "c:" : "d:") + std::to_string(file.image) + ":" + file.path;
+}
+
 bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& input, SceneRenderReport& report) {
     if (!target || !input.scene) {
         report.render.error = L"描く先かシーンがありません";
@@ -232,6 +236,12 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
             for (std::size_t k = 0; k < m.textures.size(); ++k) {
                 if (!t.maps[k].on) continue;
                 t.files[k].image = m.textures[k].file.image;
+                if (input.textures) {
+                    if (const auto it = input.textures->find(preloaded_key(m.textures[k].file, static_cast<TextureKind>(k))); it != input.textures->end()) {
+                        t.files[k].loaded = it->second;
+                        continue;
+                    }
+                }
                 for (const std::string& c : asset_candidates(m.textures[k].file, project)) t.files[k].paths.push_back(from_utf8(c));
             }
             text3d::TextureMap& height = t.maps[static_cast<std::size_t>(TextureKind::Height)];

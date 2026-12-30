@@ -50,8 +50,13 @@ struct SceneRenderInput {
     bool wait_shaders = true;  // クリスタルのシェーダができるまで待つか。false なら、できるまで表面だけから計算した絵になる
     // 出力の枠 (M2-66。エディタの視点だけ): target の中の、出力になる四角 (px)。無ければ target の全体が出力
     text3d::win::FrameParams::OutputFrame frame;
+    // 質感の画像を先に読んだもの (一覧の小さな絵。M2-71)。鍵 = preloaded_key。あれば、ファイルを探さず・読まずに使う
+    const std::map<std::string, std::shared_ptr<const text3d::win::TextureRequest>>* textures = nullptr;
     bool uv_checker = false;  // 質感の代わりに UV の市松模様で描く (エディタの視点の「UV チェッカー」。M1-4)
 };
+
+// SceneRenderInput::textures の鍵
+std::string preloaded_key(const AssetPath& file, TextureKind kind);
 
 struct SceneRenderReport {
     text3d::win::RenderReport render;

@@ -72,6 +72,13 @@ constexpr Item background_color(const char* key) {
             [](EditorSettings& s, const json::Value& v) { read_color(v, s.view.background.*Member); }};
 }
 
+// プリセットの参照先。1 つの種類の並びを 1 つの項目として書く
+template <PresetKind Kind>
+constexpr Item preset_places(const char* key) {
+    return {"presets", key, [](const EditorSettings& s) { return write_preset_places(s.places(Kind)); },
+            [](EditorSettings& s, const json::Value& v) { s.places(Kind) = read_preset_places(v); }};
+}
+
 constexpr Item kItems[] = {
     general_flag<&EditorSettings::live_update>("live_update"),
     general_flag<&EditorSettings::wheel_lens>("wheel_lens"),
@@ -108,6 +115,9 @@ constexpr Item kItems[] = {
      [](EditorSettings& s, const json::Value& v) { s.view.background.image = v.as_string(); }},
     {"view", "background_fit", [](const EditorSettings& s) { return json::Value(kFitNames[static_cast<std::size_t>(s.view.background.fit)]); },
      [](EditorSettings& s, const json::Value& v) { read_name(v, kFitNames, s.view.background.fit); }},
+    preset_places<PresetKind::Material>("material"),
+    preset_places<PresetKind::Model>("model"),
+    preset_places<PresetKind::Environment>("environment"),
 };
 
 // ファイルの中身。空ならオブジェクト、読めなければ broken

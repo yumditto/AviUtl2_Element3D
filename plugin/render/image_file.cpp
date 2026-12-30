@@ -54,7 +54,8 @@ void format_depth(IWICImagingFactory* factory, const WICPixelFormatGUID& format,
 }
 
 // 呼び出し側のスレッドで COM が使えるようにしてから呼ぶ。memory があればファイルの代わりにその中身を読む (形式は中身で決まる)
-bool load_with_wic(const std::wstring& path, std::vector<std::uint8_t>* memory, bool keep_16bit, ImageData& out, std::wstring& error) {
+bool load_with_wic(const std::wstring& path, std::vector<std::uint8_t>* memory, const ImageReadOptions& options, ImageData& out,
+                   std::wstring& error) {
     ComPtr<IWICImagingFactory> factory;
     HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
     if (FAILED(hr)) {
@@ -77,12 +78,23 @@ bool load_with_wic(const std::wstring& path, std::vector<std::uint8_t>* memory, 
     UINT bits = 8;
     bool is_float = false;
     if (SUCCEEDED(hr)) format_depth(factory.Get(), source, bits, is_float);
-    const bool wide = keep_16bit && !is_float && bits > 8;
+    const bool wide = options.keep_16bit && !is_float && bits > 8;
+    // 縮めながら読む。JPG は縮小を直接読めるので、画素を直す前に掛ける (元の画像のままより何倍も速い)。できなければ元の大きさで
+    ComPtr<IWICBitmapSource> pixels = frame;
+    UINT full_w = 0, full_h = 0;
+    if (SUCCEEDED(hr) && options.max_side > 0 && SUCCEEDED(frame->GetSize(&full_w, &full_h))) {
+        const UINT side = std::max(full_w, full_h), want = static_cast<UINT>(options.max_side);
+        ComPtr<IWICBitmapScaler> scaler;
+        if (side > want && side <= kMaxImageSize && SUCCEEDED(factory->CreateBitmapScaler(&scaler)) &&
+            SUCCEEDED(scaler->Initialize(frame.Get(), std::max(full_w * want / side, 1u), std::max(full_h * want / side, 1u), WICBitmapInterpolationModeFant))) {
+            pixels = scaler;
+        }
+    }
     ComPtr<IWICFormatConverter> conv;
     if (SUCCEEDED(hr)) hr = factory->CreateFormatConverter(&conv);
     if (SUCCEEDED(hr)) {
         // 浮動小数はリニアのまま読む (整数へ直すと sRGB のカーブが掛かるため)
-        hr = conv->Initialize(frame.Get(),
+        hr = conv->Initialize(pixels.Get(),
                               is_float ? GUID_WICPixelFormat128bppRGBAFloat
                               : wide   ? GUID_WICPixelFormat64bppRGBA
                                        : GUID_WICPixelFormat32bppRGBA,
@@ -224,7 +236,7 @@ bool read_image_file(const std::wstring& path, const ImageReadOptions& options, 
     const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     bool ok = false;
     try {
-        ok = load_with_wic(path, options.image >= 0 ? &embedded : nullptr, options.keep_16bit, out, error);
+        ok = load_with_wic(path, options.image >= 0 ? &embedded : nullptr, options, out, error);
     } catch (...) {
         if (SUCCEEDED(co)) CoUninitialize();
         throw;

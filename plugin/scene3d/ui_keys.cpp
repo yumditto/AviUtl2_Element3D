@@ -57,7 +57,7 @@ void key_field(const char* id, const char* text) {
     draw_field(ImGui::GetWindowDrawList(), ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), text);
 }
 
-void list_heading(const char* name, const char* sub, bool line) {
+void list_heading(const char* name, const char* sub, bool line, bool weak) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 mn = ImGui::GetCursorScreenPos();
     const float width = ImGui::GetContentRegionAvail().x, top = line ? px(space::s) : 0.0f, h = ImGui::GetFrameHeight();
@@ -65,7 +65,7 @@ void list_heading(const char* name, const char* sub, bool line) {
     ImGui::Dummy(ImVec2(width, top + h));
     const float cy = mn.y + top + h * 0.5f;
     push_heading_font();
-    dl->AddText(ImVec2(mn.x, std::floor(cy - ImGui::GetTextLineHeight() * 0.5f)), ImGui::GetColorU32(color::text), name);
+    dl->AddText(ImVec2(mn.x, std::floor(cy - ImGui::GetTextLineHeight() * 0.5f)), ImGui::GetColorU32(weak ? color::text_weak : color::text), name);
     pop_font();
     if (!sub) return;
     push_note_font();

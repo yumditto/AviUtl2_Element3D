@@ -85,10 +85,11 @@ constexpr std::string_view kModelId = "model:";  // 「最近」に残す、モ�
 // メニューに並べる 1 つ: 表の物か、モデルの一覧の物 (自作のプリセット・フォルダに置いたファイル)
 struct Entry {
     const AddItem* item = nullptr;
-    std::string path, name;  // モデルの一覧の物
-    const StoredPreset* preset = nullptr;
+    PresetItemPtr model;        // モデルの一覧の物
+    const char* place = "";     // その参照先 (見出し。参照先が 1 つだけなら空)
 
-    std::string id() const { return item ? std::string(item->id) : std::string(kModelId) + path; }
+    std::string id() const { return item ? std::string(item->id) : std::string(kModelId) + model->key(); }
+    const char* heading() const { return item ? item->heading : place; }
     bool enabled() const { return !item || item->type != ObjectType::Text || !find_object(g.scene, kTextObjectId); }
     ui::MenuCell cell() const {
         ui::MenuCell c{};
@@ -101,25 +102,19 @@ struct Entry {
         } else {
             c.icon = ui::Icon::Model;
             c.icon_color = kind_style(ObjectKind::Solid).icon;
-            c.name = name.c_str();
-            c.help = name.c_str();
+            c.name = model->name().c_str();
+            c.help = model->file.c_str();
         }
         return c;
     }
 };
 
-Entry model_entry(const StoredPreset& p) { return {nullptr, p.path, p.name, &p}; }
-Entry file_entry(const std::string& path) { return {nullptr, path, asset_file_name({path, {}}), nullptr}; }
-
-// 「最近」の名前から。もう無い物 (消したプリセット) なら nullopt
+// 「最近」の名前から。もう無い物 (消したプリセット・つながっていない参照先の物) なら nullopt
 std::optional<Entry> recent_entry(const std::string& id) {
-    if (const AddItem* item = find_add_item(id)) return Entry{item, {}, {}, nullptr};
+    if (const AddItem* item = find_add_item(id)) return Entry{item, nullptr, ""};
     if (!id.starts_with(kModelId)) return std::nullopt;
-    const std::string path = id.substr(kModelId.size());
-    if (const StoredPreset* p = g.model_presets.find(path)) return model_entry(*p);
-    const std::vector<std::string>& files = g.model_presets.files();
-    if (std::find(files.begin(), files.end(), path) != files.end()) return file_entry(path);
-    return std::nullopt;
+    const PresetItemPtr p = g.shelf(PresetKind::Model).find(std::string_view(id).substr(kModelId.size()));
+    return p ? std::optional(Entry{nullptr, p, ""}) : std::nullopt;
 }
 
 enum class Zone { Grid, Categories, Recent };
@@ -139,27 +134,24 @@ struct Menu {
 // 今並べる物。検索中は、分類をまたいで合うものだけ
 std::vector<Entry> entries() {
     std::vector<Entry> out;
-    const auto add_models = [&](auto wanted) {
-        for (const StoredPreset& p : g.model_presets.list()) {
-            if (wanted(p.name)) out.push_back(model_entry(p));
-        }
-        for (const std::string& f : g.model_presets.files()) {
-            if (Entry e = file_entry(f); wanted(e.name)) out.push_back(std::move(e));
-        }
-    };
+    const PresetGroups& models = g.shelf(PresetKind::Model).groups();
     const SearchQuery query(menu.query);
     if (!query.empty()) {
-        for (const AddItem* item : search_add_items(query)) out.push_back({item, {}, {}, nullptr});
-        add_models([&](const std::string& name) {
-            const SearchText text(name);
-            return query.match({&text, &add_category_search(AddCategory::Model)}).has_value();
-        });
+        for (const AddItem* item : search_add_items(query)) out.push_back({item, nullptr, ""});
+        for (const PresetGroup& group : models.list) {
+            for (const PresetItemPtr& p : group.items) {
+                if (query.match({&p->search, &add_category_search(AddCategory::Model)})) out.push_back({nullptr, p, ""});
+            }
+        }
         return out;
     }
     for (const AddItem& item : add_items()) {
-        if (item.category == menu.category) out.push_back({&item, {}, {}, nullptr});
+        if (item.category == menu.category) out.push_back({&item, nullptr, ""});
     }
-    if (menu.category == AddCategory::Model) add_models([](const std::string&) { return true; });
+    if (menu.category != AddCategory::Model) return out;
+    for (const PresetGroup& group : models.list) {
+        for (const PresetItemPtr& p : group.items) out.push_back({nullptr, p, models.list.size() > 1 ? group.name.c_str() : ""});
+    }
     return out;
 }
 
@@ -167,9 +159,7 @@ void show_category(AddCategory category) {
     menu.query.clear();
     menu.cursor = 0;
     menu.follow = true;
-    if (category == menu.category) return;
     menu.category = category;
-    if (category == AddCategory::Model) reload_models_later();
 }
 
 void choose(const Entry& e) {
@@ -182,7 +172,7 @@ void choose(const Entry& e) {
     if (e.item) {
         add_item_later(*e.item);
     } else {
-        add_model_item_later(e.path);
+        add_model_item_later(e.model->key());
     }
     ui::close_menu();
 }
@@ -249,52 +239,52 @@ void draw_categories(float height) {
     ImGui::EndChild();
 }
 
-void draw_grid(const std::vector<Entry>& list, float height) {
+void draw_grid(const std::vector<Entry>& list, std::span<const int> sections, float height) {
     ImGui::BeginChild("##grid", ImVec2(0.0f, height));
     if (list.empty()) ui::note("見つかりません");
     const float gap = ui::px(ui::space::s), full = ImGui::GetContentRegionAvail().x;
     const float w = std::floor((full - gap * static_cast<float>(ui::kAddMenuColumns - 1)) / static_cast<float>(ui::kAddMenuColumns));
     const ImVec2 size(w, std::floor(ui::px(ui::kMenuCellHeight)));
-    const bool headings = menu.query.empty();
-    std::string_view heading;
-    int column = 0;
-    for (int i = 0; i < static_cast<int>(list.size()); ++i) {
+    int pressed = -1;
+    const auto draw = [&](int i) {
         const Entry& e = list[static_cast<std::size_t>(i)];
-        if (const std::string_view h = headings && e.item ? e.item->heading : ""; h != heading) {
-            heading = h;
-            column = 0;
-            if (i > 0) ImGui::Dummy(ImVec2(0.0f, ui::px(ui::space::xs)));
-            ui::note(e.item->heading);
-        }
-        if (column > 0) ImGui::SameLine(0.0f, gap);
-        else if (i > 0) ImGui::SetCursorPosY(ImGui::GetCursorPosY() + gap - ImGui::GetStyle().ItemSpacing.y);
-        column = (column + 1) % ui::kAddMenuColumns;
         ui::MenuCell cell = e.cell();
         cell.selected = menu.zone == Zone::Grid && menu.cursor == i;
         std::string broken;
-        if (!e.item && ImGui::IsRectVisible(size)) {
-            const ModelThumbnails::Thumb thumb = model_thumb(e.path, e.preset);
+        if (e.model) {
+            // 一覧と同じ大きさで頼む (大きさを変えると描き直しになる)
+            const PresetThumbnails::Thumb thumb = item_thumb(PresetKind::Model, *e.model, library_cell_size() - ui::px(ui::space::xs) * 2.0f);
             cell.image = thumb.tex;
-            if (!thumb.error.empty()) cell.help = (broken = e.name + "\n" + thumb.error).c_str();
+            if (!thumb.error.empty()) cell.help = (broken = e.model->name() + "\n" + thumb.error).c_str();
         }
         if (e.item && e.item->type == ObjectType::Light && e.item->kind == static_cast<int>(LightType::Directional)) {
             cell.name = "ディレクショナル\nライト";  // 1 行に入らない
         }
-        ImGui::PushID(i);
-        const bool pressed = ui::menu_cell("##cell", cell, size);
+        if (ui::menu_cell("##cell", cell, size)) pressed = i;
         if (ui::item_pointed()) {
             menu.zone = Zone::Grid;
             menu.cursor = i;
         }
-        if (cell.selected && menu.follow) {
-            ui::keep_item_visible();
-            menu.follow = false;
+    };
+    // 見出しごとに並べる
+    int from = 0;
+    for (const int count : sections) {
+        const char* heading = list[static_cast<std::size_t>(from)].heading();
+        if (menu.query.empty() && *heading) {
+            if (from > 0) ImGui::Dummy(ImVec2(0.0f, ui::px(ui::space::xs)));
+            ui::note(heading);
         }
+        const int cursor = menu.zone == Zone::Grid && menu.cursor >= from && menu.cursor < from + count ? menu.cursor - from : -1;
+        ImGui::PushID(from);
+        ui::CellGrid grid(size, gap, ui::kAddMenuColumns, gap);
+        grid.cells(count, [&](int i) { draw(from + i); }, cursor, cursor >= 0 && menu.follow);
         ImGui::PopID();
-        if (pressed) choose(e);
+        from += count;
     }
+    menu.follow = false;
+    if (pressed >= 0) choose(list[static_cast<std::size_t>(pressed)]);
     if (menu.query.empty() && menu.category == AddCategory::Model && list.size() == 1) {
-        ui::note("一覧のモデルを右クリック → 「プリセットとして保存」で保存したものが、ここに並びます");
+        ui::note("一覧のモデルを右クリック → 「プリセットとして保存」で保存したものと、参照先のファイルが、ここに並びます");
     }
     ImGui::EndChild();
 }
@@ -332,6 +322,7 @@ void open_add_menu(std::optional<ImVec2> at) {
     menu = Menu{};
     menu.opening = true;
     menu.at = at;
+    g.shelf(PresetKind::Model).open();  // 検索と「最近」に、参照先の物も出す
     request_frame();
 }
 
@@ -351,6 +342,7 @@ void draw_add_menu() {
         menu.cursor = 0;
         menu.follow = true;
     }
+    if (menu.category == AddCategory::Model || !menu.query.empty()) show_shelf(PresetKind::Model);
     std::vector<Entry> recent;
     for (const std::string& id : g.arrange.recent_adds) {
         if (std::optional<Entry> e = recent_entry(id)) recent.push_back(std::move(*e));
@@ -359,7 +351,7 @@ void draw_add_menu() {
         std::vector<int> counts;
         const char* heading = nullptr;
         for (const Entry& e : list) {
-            const char* h = menu.query.empty() && e.item ? e.item->heading : "";
+            const char* h = menu.query.empty() ? e.heading() : "";
             if (counts.empty() || std::string_view(h) != heading) counts.push_back(0);
             heading = h;
             ++counts.back();
@@ -376,7 +368,7 @@ void draw_add_menu() {
     const float height = std::max(ImGui::GetContentRegionAvail().y - foot, ui::px(ui::kMinArea));
     draw_categories(height);
     ImGui::SameLine(0.0f, ui::px(ui::space::m));
-    draw_grid(list, height);
+    draw_grid(list, sections_of(list), height);
     // 下: 最近足した物
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + gap - ImGui::GetStyle().ItemSpacing.y);
     const ImVec2 line = ImGui::GetCursorScreenPos();

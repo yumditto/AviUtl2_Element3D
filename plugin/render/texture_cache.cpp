@@ -17,13 +17,6 @@
 
 namespace text3d::win {
 
-namespace {
-
-using Microsoft::WRL::ComPtr;
-using Clock = std::chrono::steady_clock;
-
-double seconds(Clock::duration d) { return std::chrono::duration<double>(d).count(); }
-
 // GPU へ送れる形にした画像 (大きい順の全部の段)
 struct DecodedLevel {
     UINT width = 0, height = 0;
@@ -37,6 +30,14 @@ struct DecodedTexture {
     std::size_t bytes = 0;
     std::wstring error;
 };
+
+namespace {
+
+using Microsoft::WRL::ComPtr;
+using Clock = std::chrono::steady_clock;
+
+double seconds(Clock::duration d) { return std::chrono::duration<double>(d).count(); }
+
 using DecodedPtr = std::shared_ptr<const DecodedTexture>;
 
 void add_levels(DecodedTexture& out, EnvImage&& img) {
@@ -83,7 +84,15 @@ void add_backdrop_levels(DecodedTexture& out, EnvImage&& img) {
     for (std::size_t i = 1; i < mips.size(); ++i) add(mips[i]);
 }
 
-DecodedPtr decode(const FileStamp& file, TextureUse use) {
+// 縦横が max_size 以下の段だけを残す (0 なら全部)
+void keep_small(DecodedTexture& d, int max_size) {
+    if (max_size <= 0) return;
+    const auto fits = std::find_if(d.levels.begin(), d.levels.end(),
+                                   [&](const DecodedLevel& lv) { return std::max(lv.width, lv.height) <= static_cast<UINT>(max_size); });
+    if (fits != d.levels.end()) d.levels.erase(d.levels.begin(), fits);
+}
+
+DecodedPtr decode(const FileStamp& file, TextureUse use, int max_size) {
     auto out = std::make_shared<DecodedTexture>();
     const bool color = use == TextureUse::Color;
     try {
@@ -100,6 +109,7 @@ DecodedPtr decode(const FileStamp& file, TextureUse use) {
         ImageReadOptions options;
         options.keep_16bit = !color;
         options.image = file.image;
+        options.max_side = max_size * 2;  // 残りは縮小版を作るときに (細かい模様がちらつかないように)
         ImageData data;
         if (!read_image_file(file.path, options, data, out->error)) return out;
         if (!color) out->ranges = std::visit([](const auto& image) { return channel_ranges(image); }, data);
@@ -118,6 +128,7 @@ DecodedPtr decode(const FileStamp& file, TextureUse use) {
         return out;
     }
     if (out->levels.empty()) out->error = L"画像が空です";
+    keep_small(*out, max_size);
     for (const DecodedLevel& lv : out->levels) out->bytes += lv.bytes.size();
     return out;
 }
@@ -126,6 +137,7 @@ DecodedPtr decode(const FileStamp& file, TextureUse use) {
 struct CpuEntry {
     FileStamp stamp;
     TextureUse use = TextureUse::Color;
+    int max_size = 0;
     std::shared_future<DecodedPtr> decoded;
     Clock::time_point used;
 };
@@ -134,8 +146,13 @@ std::list<CpuEntry> g_cpu;  // 前ほど最近使った
 
 bool ready(const CpuEntry& e) { return e.decoded.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }
 
+struct DecodeFile {
+    FileStamp stamp;
+    TextureUse use = TextureUse::Color;
+    int max_size = 0;
+};
 // 読む (作り置きがあればそれ。ほかのスレッドが読んでいる途中なら待つ)。decoded: 今回読んだ数
-std::vector<DecodedPtr> decode_all(const std::vector<std::pair<FileStamp, TextureUse>>& files, int& decoded) {
+std::vector<DecodedPtr> decode_all(const std::vector<DecodeFile>& files, int& decoded) {
     std::vector<std::shared_future<DecodedPtr>> futures(files.size());
     std::vector<std::promise<DecodedPtr>> promises(files.size());
     std::vector<std::size_t> mine;
@@ -144,7 +161,7 @@ std::vector<DecodedPtr> decode_all(const std::vector<std::pair<FileStamp, Textur
         const auto now = Clock::now();
         for (std::size_t i = 0; i < files.size(); ++i) {
             const auto it = std::find_if(g_cpu.begin(), g_cpu.end(), [&](const CpuEntry& e) {
-                return e.use == files[i].second && e.stamp == files[i].first;
+                return e.use == files[i].use && e.max_size == files[i].max_size && e.stamp == files[i].stamp;
             });
             if (it != g_cpu.end()) {
                 it->used = now;
@@ -153,13 +170,13 @@ std::vector<DecodedPtr> decode_all(const std::vector<std::pair<FileStamp, Textur
                 continue;
             }
             futures[i] = promises[i].get_future().share();
-            g_cpu.push_front({files[i].first, files[i].second, futures[i], now});
+            g_cpu.push_front({files[i].stamp, files[i].use, files[i].max_size, futures[i], now});
             mine.push_back(i);
         }
     }
     parallel_for(mine.size(), [&](std::size_t k) {
         const std::size_t i = mine[k];
-        promises[i].set_value(decode(files[i].first, files[i].second));
+        promises[i].set_value(decode(files[i].stamp, files[i].use, files[i].max_size));
     });
     decoded += static_cast<int>(mine.size());
     std::vector<DecodedPtr> out;
@@ -315,7 +332,7 @@ std::shared_ptr<const HeightPixels> load_height_pixels(const TextureRequest& req
         }
     }
     int decoded = 0;
-    const DecodedPtr d = decode_all({{want.stamp, TextureUse::Data}}, decoded).front();
+    const DecodedPtr d = decode_all({{want.stamp, TextureUse::Data, 0}}, decoded).front();
     if (d->error.empty() && !d->levels.empty()) {
         const auto level = std::find_if(d->levels.begin(), d->levels.end(), [&](const DecodedLevel& lv) {
             return static_cast<int>(std::max(lv.width, lv.height)) <= std::max(max_size, 1);
@@ -340,6 +357,18 @@ std::shared_ptr<const HeightPixels> load_height_pixels(const TextureRequest& req
     ready_list.push_front(want);
     while (ready_list.size() > kKeep) ready_list.pop_back();
     return want.pixels;
+}
+
+void preload_texture(TextureRequest& request) {
+    for (const std::wstring& path : request.paths) {
+        FileStamp stamp;
+        if (path.empty() || !stamp_of(path, stamp)) continue;
+        stamp.image = request.image;
+        int decoded = 0;
+        request.pixels = decode_all({{stamp, request.use(), request.max_size}}, decoded).front();
+        request.known = std::move(stamp);
+        return;
+    }
 }
 
 std::shared_ptr<TextureCache> TextureCache::for_device(ID3D11Device* device) {
@@ -369,29 +398,35 @@ std::vector<TextureResult> TextureCache::get(std::span<const TextureRequest> req
     const auto now = Clock::now();
     std::vector<TextureResult> out(requests.size());
     std::vector<Entry*> found(requests.size(), nullptr);
-    std::vector<std::pair<FileStamp, TextureUse>> missing;
+    std::vector<DecodeFile> missing;
     std::vector<Entry*> missing_entries;
     for (std::size_t i = 0; i < requests.size(); ++i) {
-        const Checked* file = nullptr;
+        const FileStamp* file = requests[i].pixels ? &requests[i].known : nullptr;
         for (const std::wstring& path : requests[i].paths) {
-            const Checked& c = check(path, now);
-            if (c.exists) {
-                file = &c;
-                break;
-            }
+            if (file) break;
+            if (const Checked& c = check(path, now); c.exists) file = &c.stamp;
         }
         if (!file) {
             out[i].error = L"ファイルが見つかりません";
             continue;
         }
-        FileStamp stamp = file->stamp;
+        FileStamp stamp = *file;
         stamp.image = requests[i].image;
-        Entry& e = entries_[{stamp.path, stamp.image, requests[i].use()}];  // map なので、足しても場所は変わらない
+        Entry& e = entries_[{stamp.path, stamp.image, requests[i].use(), requests[i].max_size}];  // map なので、足しても場所は変わらない
         e.used = now;
         found[i] = &e;
         if (e.stamp == stamp) continue;  // 読んである (読めなかったことも覚えている)
         e = Entry{stamp, {}, 0, now};
-        missing.emplace_back(std::move(stamp), requests[i].use());
+        if (requests[i].pixels) {
+            const DecodedTexture& d = *requests[i].pixels;
+            e.result.error = d.error;
+            if (d.error.empty() && upload(device_.Get(), d, requests[i].use() == TextureUse::Color, e.result)) {
+                e.bytes = d.bytes;
+                ++stats.uploaded;
+            }
+            continue;
+        }
+        missing.push_back({std::move(stamp), requests[i].use(), requests[i].max_size});
         missing_entries.push_back(&e);
     }
     if (!missing.empty()) {
@@ -401,7 +436,7 @@ std::vector<TextureResult> TextureCache::get(std::span<const TextureRequest> req
             Entry& e = *missing_entries[k];
             if (!decoded[k]->error.empty()) {
                 e.result.error = decoded[k]->error;
-            } else if (upload(device_.Get(), *decoded[k], missing[k].second == TextureUse::Color, e.result)) {
+            } else if (upload(device_.Get(), *decoded[k], missing[k].use == TextureUse::Color, e.result)) {
                 e.bytes = decoded[k]->bytes;
                 ++stats.uploaded;
             }

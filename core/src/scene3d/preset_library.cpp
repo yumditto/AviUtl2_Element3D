@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <set>
@@ -215,6 +216,7 @@ std::string folder_stem(std::string_view name) {
 
 }  // namespace
 
+static_assert(std::size(kKindFolders) == kPresetKinds && std::size(kKindNames) == kPresetKinds);
 std::string_view preset_kind_folder(PresetKind kind) { return kKindFolders[static_cast<std::size_t>(kind)]; }
 
 std::string preset_root_from(std::string_view app_data, std::string_view plugin_file) {
@@ -444,6 +446,15 @@ std::vector<std::string> add_preset_objects(Scene& scene, const StoredPreset& pr
         p = {p.x + position.x, p.y + position.y, p.z + position.z};
     }
     return added;
+}
+
+std::vector<AssetPath> scene_assets(const Scene& scene) {
+    std::vector<AssetPath> out;
+    each_asset(scene, [&](const AssetPath& a) {
+        AssetPath file{a.path, a.absolute, -1};
+        if (std::find(out.begin(), out.end(), file) == out.end()) out.push_back(std::move(file));
+    });
+    return out;
 }
 
 void place_preset_assets(Scene& scene, std::string_view project_file) {

@@ -257,12 +257,7 @@ void add_camera_later() {
 // モデルのファイルを選ぶ (glTF・OBJ・SVG)。選ばなければ空
 std::wstring choose_model_file() {
     std::wstring chosen;
-    if (!choose_open_path(g.hwnd, L"モデル",
-                          L"モデル (*.gltf;*.glb;*.obj;*.svg)\0*.gltf;*.glb;*.obj;*.svg\0glTF (*.gltf;*.glb)\0*.gltf;*.glb\0"
-                          L"OBJ (*.obj)\0*.obj\0SVG (*.svg)\0*.svg\0すべてのファイル (*.*)\0*.*\0",
-                          chosen)) {
-        return {};
-    }
+    if (!choose_open_path(g.hwnd, L"モデル", kModelFileFilter, chosen)) return {};
     return chosen;
 }
 

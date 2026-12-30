@@ -41,11 +41,16 @@ enum class TextureUse {
     Color,     // 色 (sRGB)
     Backdrop,  // 背景に描く景色 (M2-20。環境と同じ読み方で、細かさは画像のまま。1 画素 4 バイトの RGB9E5)
 };
+struct DecodedTexture;  // 読んだ画素 (texture_cache.cpp)
 struct TextureRequest {
     std::vector<std::wstring> paths;  // 探す順 (最初に見つかったもの)
     bool color = true;                // 色 (sRGB) か、データ (リニア) か
     int image = -1;                   // 0 以上なら、paths はモデルで、その中のこの番号の画像 (M1-9)
     bool backdrop = false;            // 背景に描く景色 (color は見ない)
+    int max_size = 0;                 // 0 より大きければ、縦横がこれ以下になる段まで縮めたもの (一覧の小さな絵用。M2-71)
+    // preload_texture で先に読んだもの。あれば、ファイルを探さず・読まずに使う
+    FileStamp known{};
+    std::shared_ptr<const DecodedTexture> pixels{};
 
     TextureUse use() const { return backdrop ? TextureUse::Backdrop : color ? TextureUse::Color : TextureUse::Data; }
 };
@@ -74,6 +79,10 @@ struct HeightPixels {
 // request (color = false) の画像を、縦横が max_size 以下になる段まで縮めて返す。読めなければ null。
 // 同じ頼みの結果はしばらく持つ。ファイルを書き換えると読み直す (確かめるのは 1 秒に 1 回まで)。スレッド安全
 std::shared_ptr<const HeightPixels> load_height_pixels(const TextureRequest& request, int channel, bool invert, int max_size);
+
+// request のファイルを探して読み、known と pixels に入れる (読めなければ理由は get の結果に出る)。
+// 画面のスレッドを止めないように、裏のスレッドで先に読むとき用。スレッド安全
+void preload_texture(TextureRequest& request);
 
 class TextureCache {
 public:
@@ -105,7 +114,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Device> device_;
     std::mutex mutex_;
     std::atomic<std::uint64_t> revision_{0};
-    std::map<std::tuple<std::wstring, int, TextureUse>, Entry> entries_;  // (パス, 埋め込みの画像の番号, 使い方) → テクスチャ
+    std::map<std::tuple<std::wstring, int, TextureUse, int>, Entry> entries_;  // (パス, 埋め込みの画像の番号, 使い方, max_size) → テクスチャ
     std::unordered_map<std::wstring, Checked> checked_;
 };
 
