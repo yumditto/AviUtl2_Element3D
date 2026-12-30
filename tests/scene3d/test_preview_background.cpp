@@ -64,3 +64,22 @@ TEST_CASE("画像を枠に合わせる: 収める・覆う・伸ばす") {
     // 大きさの無い画像でも壊れない
     CHECK(place_image(160.0f, 90.0f, 0.0f, 0.0f, ImageFit::Contain).width == 160.0f);
 }
+
+TEST_CASE("プレビューの背景: 切り替えは 1 周で全部を通る") {
+    PreviewBackground b;
+    for (const bool image : {false, true}) {
+        b = {};
+        if (image) b.image = "C:\\a.png";
+        std::vector<PreviewBackgroundKind> seen;
+        do {
+            seen.push_back(b.kind);
+            b.kind = next_background(b);
+            CHECK((b.kind != PreviewBackgroundKind::Image || image));
+        } while (b.kind != PreviewBackgroundKind::Gray && seen.size() < 20);
+        CHECK(seen.size() == static_cast<std::size_t>(kPreviewBackgroundKinds) - (image ? 0 : 1));
+    }
+    // 画像のファイルが無いまま「画像」になっていても、止まらない
+    b = {};
+    b.kind = PreviewBackgroundKind::Image;
+    CHECK(next_background(b) == PreviewBackgroundKind::Gray);
+}

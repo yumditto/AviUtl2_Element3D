@@ -377,7 +377,7 @@ enum class Command {
     // 全体
     Play, Undo, Redo, WideView, LiveUpdate, WorkLayout, WorkMaterial, WorkAnime, EditorSettings,
     // 道具
-    ToolSelect, ToolMove, ToolRotate, ToolScale, Snap, Magnet, Grid, OutputFrame,
+    ToolSelect, ToolMove, ToolRotate, ToolScale, Snap, Magnet, Grid, OutputFrame, CameraSwitch, BackdropSwitch,
     // オブジェクト
     Add, Duplicate, Split, Copy, Paste, Rename, SelectAll, Group, Ungroup, Delete,
     // タイムライン
@@ -387,22 +387,44 @@ enum class Command {
     // 右の設定のカード
     CardDelete,
 };
+constexpr int kCommandCount = static_cast<int>(Command::CardDelete) + 1;
 
 const char* command_name(Command c);
+unsigned command_places(Command c);  // 効く場所 (place::)
 // 今のキー (「Ctrl+Z」。無ければ空)。メニューの右に出す
 const char* key_text(Command c);
 // 今のキーの全部 (「Ctrl+Y / Ctrl+Shift+Z」)。ボタンの説明に出す
 const char* keys_text(Command c);
-// 文の中の {命令の id} を今のキーに置き換えたもの (「選んだ質感を複製します ({item_duplicate})」)。
-// pattern は文字列リテラル (場所で覚えて、2 回目からは作らない)
+// 文の中の {命令の id} を今のキーに置き換えたもの。キーが無ければ「命令の名前」になる。
+// <…> で囲んだ所は、キーが無ければ消える (「選んだ質感を複製します< ({item_duplicate})>」)。
+// pattern は文字列リテラル (場所で覚えて、キーが変わるまで作り直さない)。戻り値は、このフレームの間だけ使う
 const char* with_keys(const char* pattern);
 // メニューの 1 項目。右に今のキーを出す。label が null なら命令の名前。押されたら true (実行はしない)
 bool menu_command(Command c, const char* help = nullptr, bool enabled = true, const char* label = nullptr);
 void run_command(Command c);
 // 押されたキーの命令を行う (画面を並べ終わった後に 1 回)。locked: 本体が再生・出力中 (表示だけの命令は効く)
 void run_shortcuts(bool locked);
-// Alt とこの文字の組み合わせに命令があるか (本体のメニューを開かせないため)
-bool is_alt_shortcut(wchar_t ch);
+// 窓のキーボードのメッセージを誰に渡すか。ImGui にも本体 (DefWindowProc) にも渡す・ImGui にだけ・どちらにも渡さない
+enum class KeyRoute { Everyone, ImGuiOnly, Nobody };
+KeyRoute route_key_message(UINT msg, WPARAM wparam, LPARAM lparam);
+
+// キーの割り当て (エディタの設定の「ショートカットキー」。M2-70)。表の順は Command と同じ
+std::span<const KeyCommand> key_table();
+std::span<const ChordPair> keys_now();
+void set_key_changes(KeyChanges changes);  // 変えた命令 (g.settings.keys) を置き換える
+void rebuild_keymap();                     // g.settings を読み直した後
+std::vector<std::string> chord_caps(const KeyChord& chord);  // キーの札 (「Ctrl」「D」。今のキーボードの刻印)
+std::string chord_text(const KeyChord& chord);               // 「Ctrl+D」
+const std::vector<std::string>& key_caps(Command c, std::size_t slot);  // 今のキーの札 (無ければ空)
+// 次に押されたキーを、命令にも本体にも渡さずに受け取る (stop_waiting_key まで)
+struct CaughtKey {
+    std::optional<KeyChord> chord;
+    bool cancelled = false;         // Esc
+    const char* refused = nullptr;  // 登録できないキー (理由)
+};
+void wait_for_key();
+void stop_waiting_key();
+CaughtKey take_caught_key();
 
 //---------------------------------------------------------------------
 //	editor_messages.cpp: 視点の下に重ねる知らせ (注意・エラー・途中の表示) と、処理時間
@@ -434,6 +456,12 @@ void load_preferences();     // 起動したとき 1 回
 void save_preferences();     // 変わっていれば書く (操作の途中は呼ばない)
 void draw_settings_window(bool locked);
 void draw_snap_steps(bool one_row = false);  // スナップの刻みの欄 (左の道具の右クリックと、「視点」のページ)
+
+//---------------------------------------------------------------------
+//	editor_preferences_keys.cpp: 「エディタの設定」の「ショートカットキー」のページ (M2-70)
+//---------------------------------------------------------------------
+void draw_keys_page();
+void leave_keys_page();  // ページを出していない間 (キーを待つのをやめる)
 
 //---------------------------------------------------------------------
 //	editor_host.cpp: 本体とのやり取り: 時間・シーンを開く・保存・確定・元に戻す・ダイアログの文字の項目の書き戻し
@@ -593,6 +621,7 @@ void draw_output_frame(ImDrawList* dl, ImVec2 area_min, ImVec2 area_max, const B
 void draw_view_tools(ImVec2 area_min, ImVec2 area_max, bool locked);
 // 押した向きへの動きの続き (視点を並べる前に、毎フレーム 1 回)。動いていれば true
 bool advance_view_turn();
+void switch_camera();  // 見るカメラの切り替え (命令「カメラの切り替え」)
 
 //---------------------------------------------------------------------
 //	editor_backdrop.cpp: プレビューの背景の設定 (環境のタブ・視点の「表示」・エディタの設定の 3 か所で同じもの) (M2-66)
@@ -600,6 +629,7 @@ bool advance_view_turn();
 enum class BackdropPlace { Compact, Large };  // 小さな絵を 1 行・大きな絵を 3 列
 void draw_backdrop_settings(BackdropPlace place);
 void refresh_backdrop_image();  // 選んでいる画像を読む (フレームの始めに 1 回)
+void switch_backdrop();         // 次の背景へ (命令「プレビューの背景の切り替え」)
 
 //---------------------------------------------------------------------
 //	editor_gizmo.cpp: 視点のギズモ (移動・回転・拡大縮小・文字のカーニング)・吸着・外接直方体

@@ -50,6 +50,7 @@ void load_settings() {
     const EditorSettingsFile file = read_editor_settings(text);
     if (file.broken) set_aside_broken(path);
     g.settings = g_settings_read = g_settings_tried = file.values;
+    rebuild_keymap();
 }
 
 // 書く直前に読み直し、自分が変えた項目だけを書く (AviUtl2 を 2 つ開いていても、もう一方の変更を消さない)
@@ -97,7 +98,8 @@ void general_page() {
     ui::check("##timing", &s.show_timing);
     ui::note("視点の上で: 右ドラッグ = 回り込み / 中ドラッグか Shift + 右ドラッグ = 平行移動 / ホイール = 上で選んだ動き (Ctrl で逆)");
     EditorSettings initial = kInitial;
-    initial.view = s.view;  // 「視点」のページの項目はそのまま
+    initial.view = s.view;  // 「視点」と「ショートカットキー」のページの項目はそのまま
+    initial.keys = s.keys;
     const bool changed = !(s == initial);
     ui::begin_disabled(!changed);
     if (ui::button("初めに戻す", changed ? "「全般」の項目を全部、初めの値に戻します" : "どれも初めの値です")) s = initial;
@@ -199,19 +201,23 @@ void save_preferences() {
 }
 
 void draw_settings_window(bool locked) {
-    if (!g.settings_open) return;
+    if (!g.settings_open) return leave_keys_page();
     struct Page {
         ui::Icon icon;
         const char* name;
     };
-    static constexpr Page kPages[] = {{ui::Icon::General, "全般"}, {ui::Icon::ViewFrame, "視点"}, {ui::Icon::Gauge, "計測"}};
-    // 窓が小さければ、入る大きさまで縮める。開いたときに真ん中へ置く
+    static constexpr Page kPages[] = {{ui::Icon::General, "全般"}, {ui::Icon::ViewFrame, "視点"}, {ui::Icon::Keyboard, "ショートカットキー"}, {ui::Icon::Gauge, "計測"}};
+    constexpr int kKeysPage = 2;
+    // 窓が小さければ、入る大きさまで縮める。開いたとき・エディタの大きさが変わったときに真ん中へ置く
     const ImGuiViewport* vp = ImGui::GetMainViewport();
+    static ImVec2 placed_in;
+    const bool resized = placed_in.x != vp->WorkSize.x || placed_in.y != vp->WorkSize.y;
+    placed_in = vp->WorkSize;
     const float margin = ui::px(ui::space::s);
     const ImVec2 most(std::max(vp->WorkSize.x - margin * 2.0f, 1.0f), std::max(vp->WorkSize.y - margin * 2.0f, 1.0f));
     const ImVec2 size(std::min(ui::px(ui::kSettingsWidth), most.x), std::min(ui::px(ui::kSettingsHeight), most.y));
     ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + (vp->WorkSize.x - size.x) * 0.5f, vp->WorkPos.y + (vp->WorkSize.y - size.y) * 0.5f),
-                            ImGuiCond_Appearing);
+                            resized ? ImGuiCond_Always : ImGuiCond_Appearing);
     ImGui::SetNextWindowSize(size);
     if (ImGui::Begin("エディタの設定", &g.settings_open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoScrollbar)) {
         ui::remember_sections(nullptr);  // この窓の見出しは覚えない
@@ -222,9 +228,11 @@ void draw_settings_window(bool locked) {
         ImGui::EndChild();
         ImGui::SameLine();
         ImGui::BeginChild("##page", ImVec2(0.0f, 0.0f), ImGuiChildFlags_AlwaysUseWindowPadding);
+        if (g.settings_page != kKeysPage) leave_keys_page();
         switch (g.settings_page) {
             case 0: general_page(); break;
             case 1: view_page(); break;
+            case kKeysPage: draw_keys_page(); break;
             default: perf_page(locked); break;
         }
         ImGui::EndChild();

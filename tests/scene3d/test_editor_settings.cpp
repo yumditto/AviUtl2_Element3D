@@ -57,6 +57,7 @@ TEST_CASE("エディタの設定: 全部の項目が、書いて読むと同じ"
     b.gradient_bottom = 0x010203;
     b.image = "C:\\動画\\1 枚目.png";
     b.fit = ImageFit::Stretch;
+    now.keys = {{"grid", {KeyChord{KeyCode::G}}}, {"undo", {}}};
     CHECK(read_editor_settings(merge_editor_settings("", {}, now)).values == now);
 }
 
@@ -103,4 +104,23 @@ TEST_CASE("エディタの設定: 書く直前に壊れていたら、変えた�
     EditorSettings now = before;
     now.show_timing = true;
     CHECK(read_editor_settings(merge_editor_settings("{ broken", before, now)).values == now);
+}
+
+TEST_CASE("エディタの設定: ショートカットキーは命令ごとに書く (M2-70)") {
+    const ChordPair g{KeyChord{KeyCode::G}}, two{KeyChord{KeyCode::Y, true}, KeyChord{KeyCode::Z, true, true}};
+    EditorSettings before, now;
+    before.keys = {{"grid", g}, {"snap", g}};
+    now.keys = {{"grid", g}, {"redo", two}, {"undo", {}}};
+    // 別の AviUtl2 が変えた magnet と、新しい版の命令 (読めないキーも) は残す
+    const std::string current = R"({"keys": {"grid": ["G"], "snap": ["G"], "magnet": ["M"], "later": ["Ctrl+Media"]}})";
+    const std::string text = merge_editor_settings(current, before, now);
+    CHECK(json::parse(text) ==
+          json::parse(R"({"keys": {"grid": ["G"], "magnet": ["M"], "later": ["Ctrl+Media"], "redo": ["Ctrl+Y", "Ctrl+Shift+Z"], "undo": []}})"));
+    const KeyChanges read = read_editor_settings(text).values.keys;
+    CHECK(read == KeyChanges{{"grid", g}, {"magnet", {KeyChord{KeyCode::M}}}, {"redo", two}, {"undo", {}}});
+    // 全部を初めに戻すと、分類ごと消える
+    before.keys = {{"grid", g}};
+    CHECK(json::parse(merge_editor_settings(R"({"keys": {"grid": ["G"]}})", before, {})) == json::parse("{}"));
+    // 形の違う値
+    CHECK(read_editor_settings(R"({"keys": ["G"]})").values == EditorSettings{});
 }

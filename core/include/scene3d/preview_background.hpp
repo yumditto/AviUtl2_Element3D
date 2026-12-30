@@ -32,6 +32,9 @@ struct PreviewBackground {
 // 色を「最近使った色」の先頭へ入れる (同じ色は 1 つ。多すぎれば古いものから消す)
 void remember_color(std::vector<std::uint32_t>& recent, std::uint32_t color);
 
+// 「プレビューの背景の切り替え」で次に敷くもの (画面に並ぶ順。画像を選んでいなければ「画像」は飛ばす)
+PreviewBackgroundKind next_background(const PreviewBackground& now);
+
 // 見た目の明るさ (0 = 黒〜1 = 白)
 float shown_brightness(std::uint32_t color);
 

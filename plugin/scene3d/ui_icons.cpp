@@ -518,6 +518,16 @@ void draw_icon(ImDrawList* dl, Icon icon, ImVec2 c, float size, ImU32 col) {
             p.path({{3.5f, 15.0f}, {3.5f, 18.0f}, {20.5f, 18.0f}, {20.5f, 15.0f}});
             p.path({{12.0f, 15.0f}, {15.5f, 10.5f}});
             break;
+        case Icon::Keyboard:
+            p.path({{2.5f, 6.5f}, {21.5f, 6.5f}, {21.5f, 17.5f}, {2.5f, 17.5f}}, true);
+            for (const float x : {6.4f, 10.1f, 13.9f, 17.6f}) p.path({{x - 0.5f, 10.2f}, {x + 0.5f, 10.2f}});
+            p.path({{7.5f, 14.0f}, {16.5f, 14.0f}});
+            break;
+        case Icon::Warn:
+            p.path({{12.0f, 4.0f}, {21.0f, 19.5f}, {3.0f, 19.5f}}, true);
+            p.path({{12.0f, 10.0f}, {12.0f, 14.0f}});
+            p.path({{12.0f, 16.6f}, {12.0f, 17.0f}});
+            break;
         case Icon::Search:
             p.circle({10.4f, 10.4f}, 6.4f);
             p.path({{15.2f, 15.2f}, {20.6f, 20.6f}});

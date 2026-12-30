@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 
+#include "scene3d/key_bindings.hpp"
 #include "scene3d/preview_background.hpp"
 
 namespace scene3d {
@@ -30,6 +31,7 @@ struct EditorSettings {
     bool lens_keep_size = true;  // 画角を変えても注視点の面の大きさを保つ (視点を前後に動かす)
     bool show_timing = false;    // 処理時間を視点の左下に出す
     ViewSettings view;
+    KeyChanges keys;  // ショートカットキー: 初めから変えた命令だけ (M2-70)
     bool operator==(const EditorSettings&) const = default;
 };
 

@@ -1,6 +1,7 @@
 #include "scene3d/preview_background.hpp"
 
 #include <algorithm>
+#include <iterator>
 
 namespace scene3d {
 
@@ -19,6 +20,15 @@ void remember_color(std::vector<std::uint32_t>& recent, std::uint32_t color) {
     std::erase(recent, color);
     recent.insert(recent.begin(), color);
     if (recent.size() > kRecentColors) recent.resize(kRecentColors);
+}
+
+PreviewBackgroundKind next_background(const PreviewBackground& now) {
+    using enum PreviewBackgroundKind;
+    static constexpr PreviewBackgroundKind kOrder[] = {Gray, Checker, Black, White, Color, Gradient, Image};
+    static_assert(std::size(kOrder) == kPreviewBackgroundKinds);
+    const auto at = std::find(std::begin(kOrder), std::end(kOrder), now.kind);
+    const PreviewBackgroundKind next = at == std::end(kOrder) || at + 1 == std::end(kOrder) ? Gray : at[1];
+    return next == Image && now.image.empty() ? Gray : next;
 }
 
 float shown_brightness(std::uint32_t color) {

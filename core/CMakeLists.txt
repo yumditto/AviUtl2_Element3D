@@ -100,6 +100,7 @@ add_library(scene3d_core STATIC
   src/scene3d/inspector_tabs.cpp
   src/scene3d/effect_switch.cpp
   src/scene3d/editor_settings.cpp
+  src/scene3d/key_bindings.cpp
   src/scene3d/preview_background.cpp
   src/scene3d/view_frame.cpp
   src/scene3d/view_axes.cpp
