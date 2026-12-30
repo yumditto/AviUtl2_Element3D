@@ -39,7 +39,7 @@
 | `renderer_state.hpp` | 描画の前後で、本体のデバイスの状態を退避・復元・比較する所 | `StateSnapshot`・`ManualStateBackup` | |
 | `renderer_internal.hpp` | 上のファイルだけが使う共通の物: シェーダの番号 (b・t・s・u) の表、HLSL と同じ並びの構造体、小さな変換 | | |
 | `ray_scene.*` | 光線が調べる形 (三角形の木) を GPU に置く | | [m2-raytracing.md](m2-raytracing.md) |
-| `texture_cache.*`・`image_file.*`・`env_loader.*` | 画像のファイルを読む・使い回す | | [m1-material-design.md](m1-material-design.md) |
+| `texture_cache.*`・`image_file.*`・`env_loader.*` | 画像のファイルを読む・使い回す・裏で先に読む (`preload_texture`) | | [m1-material-design.md](m1-material-design.md) |
 | `shader_code.*`・`shaders.cmake` | シェーダを 1 つずつ受け取る所と、シェーダの一覧 | `load_shader` | [m3-foundation.md](m3-foundation.md) |
 | `dwrite_glyph_source.*` | DirectWrite から字形を取り出す | | |
 
@@ -69,7 +69,7 @@
 | `host_camera_module.*`・`scripts/*.cam2` | 本体のカメラ制御を受け取る |
 | `host_space_gpu.*` | 3D配置 (本体の 3D 空間へ置く) の GPU 側 |
 | `perf_run.*` | 重さの計測 ([performance.md](performance.md)) |
-| `user_presets.*` | ユーザーのプリセットの保存と読み込み ([m2-presets.md](m2-presets.md)) |
+| `preset_hub.*` | プリセットの参照先: プロセスに 1 つの読み取り役 (`preset_reader`)、いつもの場所、シーンの見つからないファイルを参照先から探す所 (`find_missing_assets`) ([m2-presets.md](m2-presets.md)) |
 | `common.*` | ログ・文字コード・ファイルの小さな部品 |
 
 ### エディタ
@@ -85,6 +85,7 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | `key_input.*` | キーボード: 押されたキーの場所、Ctrl などの押し具合、今の配列の刻印 (日本語配列の「@」など)、`KeyCode` と ImGui のキーの対応 | `key_of_message`・`key_label`・`engraved_key`・`imgui_chord` | |
 | `editor_messages.cpp` | 視点の下に重ねる知らせ: 注意 (6 秒)・エラー (直るまで)・途中の表示・処理時間 | `notify`・`notify_done`・`set_trouble`・`draw_messages` | |
 | `editor_preferences.cpp` | エディタの設定の窓と、設定・画面の配置のファイル (`%APPDATA%\scene3d`)、スナップの刻みの欄 | `draw_settings_window`・`draw_snap_steps`・`load_preferences`・`save_preferences` | |
+| `editor_preferences_presets.cpp` | エディタの設定の「プリセット」のページ: 参照先を足す・並べ替える・保存先と見る深さ、エクスプローラーからのドラッグ | `draw_presets_page`・`drop_places` | [m2-presets.md](m2-presets.md) |
 | `editor_preferences_keys.cpp` | エディタの設定の「ショートカットキー」のページ: 一覧・探す・割り当て・重なりの答え・書き出しと読み込み | `draw_keys_page` | [m3-ui.md](m3-ui.md) |
 | `editor_internal.hpp` | 下のファイルだけが使う共通の物: `Editor`、別のファイルから呼ぶ関数の宣言、2 つ以上のファイルが使う定数と構造体 | | |
 | `editor_host.cpp` | 本体とのやり取り: 時間、シーンを開く・保存・確定・元に戻す、ダイアログの文字の項目の書き戻し | `open_document`・`commit`・`push_to_host`・`undo`・`refresh_look`・`update_shown` | [s1-editor.md](s1-editor.md)・[s4-dialog-items.md](s4-dialog-items.md) |
@@ -101,7 +102,7 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | `editor_curve.cpp` | イージングの曲線の窓 | `draw_curve_editor`・`open_curve_for_key` | [s2-timeline.md](s2-timeline.md) |
 | `editor_path.cpp` | パスの窓 (押し出し・回転体の断面・スイープのレール) | `draw_path_editor`・`open_path_editor` | [s6-path.md](s6-path.md) |
 | `editor_library.cpp` | 下の区画の「質感」「モデル」の一覧 (サムネイルの格子)、PBR セットの読み込み | `draw_material_panel`・`draw_model_panel` | [m1-material-design.md](m1-material-design.md) |
-| `editor_presets.cpp` | プリセット: 質感のプリセットの鍵と操作、自作のプリセットの共通の部品 | `preset_choices`・`preset_material_of`・`save_user_preset_later` | [m2-presets.md](m2-presets.md) |
+| `editor_presets.cpp` | プリセット: 質感のプリセットの鍵と操作、参照先の一覧の共通の部品 (検索と絞り込みの行・マス・保存・名前の変更・削除) | `show_shelf`・`shelf_tools`・`shelf_cells`・`item_thumb`・`save_preset_later`・`update_presets` | [m2-presets.md](m2-presets.md) |
 | `editor_labels.cpp` | 値の名前 (タイムラインとコントロールの一覧に出す)、イージングの一覧。キーを打てる値を足したら、ここに名前を足す | `property_label_parts`・`ease_menu_items` | |
 
 右の設定 (選んだ物ごとの画面):
@@ -129,12 +130,15 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | `ui_theme.*` | 色・大きさなどの見た目の値 |
 | `ui_widgets.*` | 共通の部品。宣言は全部 `ui_widgets.hpp`。中身は、値の部品 (数値の欄・スイッチ・色・選ぶ一覧)・ボタン・行・文がここ |
 | `ui_panels.cpp` | まとまりの部品の中身: 見出し (`section`)・形を選ぶ格子 (`choice_grid`)・絵で選ぶ格子 (`picture_grid`)・色見本・アイコンのボタン・縦のタブ・一番上の行 (`title_row`)・オンとオフのまとめ (`switch_row`)・カード (`begin_card`)・視点の上に重ねる箱 (`begin_overlay`) |
-| `ui_list.cpp` | 探す・並べる部品の中身: 探す欄 (`search_input`)・一覧の行 (`icon_row`)・絵の並ぶメニュー (`menu_cell`)・種類を選んで足すメニュー (`menu_entry`)・押してほしいボタン (`primary_button`) |
+| `ui_list.cpp` | 探す・並べる部品の中身: 探す欄 (`search_input`)・一覧の行 (`icon_row`)・絵の並ぶメニュー (`menu_cell`)・種類を選んで足すメニュー (`menu_entry`)・押してほしいボタン (`primary_button`)・見えている分だけを作る格子 (`CellGrid`) |
 | `ui_keys.cpp` | ショートカットキーの割り当ての行: キーの札と、キーを待つ欄 (`key_row`・`key_field`)・重なりの答え (`key_answers`)・一覧の題 (`list_heading`) |
+| `ui_places.cpp` | 参照先の行 (`place_row`) |
 | `ui_icons.*` | 線のアイコン (24×24 のマス、太さ 1.6)。足すときは `Icon` に名前、`draw_icon` に線 |
 | `view_grid_gpu.*` | 視点のグリッド |
 | `view_backdrop.*` | プレビューの背景を描く・画像を裏で読む・背景の明るさで線の色を分ける (`by_tone`) |
-| `material_thumbs.*`・`model_thumbs.*`・`environment_thumbs.*` | 質感・モデル・環境の一覧の小さな絵 |
+| `material_thumbs.*` | シーンの質感と、用意してある質感の小さな絵 |
+| `preset_thumbs.*` | 参照先の質感・モデル・環境マップの小さな絵: 裏で読み・作り、ファイルに残す |
+| `preset_shelf.*` | 1 つの種類の一覧の中身 (`PresetShelf`): 参照先ごとの並び・検索・保存・名前の変更・削除。裏で行うファイルの操作 (`BackgroundTasks`) |
 | `perf_panel.*` | 「計測」の画面 (エディタの設定の「計測」) |
 
 ### エディタに新しい画面を足すとき
@@ -163,6 +167,7 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | 散布 | `scatter.hpp`・`scatter_surface.hpp`・`scene_copies.hpp` |
 | 文字 | `text_look.hpp`・`kerning.hpp`、`text3d/` の `text_mesh.hpp`・`text_animator.hpp`・`bevel.hpp`・`border.hpp` |
 | 質感 | `material_edit.hpp`・`material_preset.hpp`・`pbr_set.hpp`、`text3d/` の `pbr.hpp`・`surface_shader.hpp`・`texture_map.hpp` |
+| プリセットと参照先 | `preset_library.hpp` (1 つのプリセットの保存と読み込み)・`preset_places.hpp` (参照先の設定)・`preset_reader.hpp` (裏で読む)・`preset_groups.hpp` (一覧の並び)・`asset_index.hpp` (ファイルの場所の索引)・`io_thread.hpp` (止まるかもしれない読み書き)・`thumb_cache.hpp` (小さな絵を残すファイル) ([m2-presets.md](m2-presets.md)) |
 | カメラ・ライト・影 | `camera_object.hpp`・`light.hpp`・`light_profile.hpp`・`shadow.hpp`・`light_caustics.hpp` |
 | 空気の物 | `fog.hpp`・`volume.hpp`・`motes.hpp` (`scene3d/` はシーンの値、`text3d/` は式) |
 | 一覧の操作・親子・元に戻す | `object_edit.hpp`・`hierarchy.hpp`・`history.hpp` |

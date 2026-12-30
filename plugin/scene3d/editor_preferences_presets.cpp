@@ -280,13 +280,22 @@ Change draw_picked(PresetPlaces& places, PresetPlace* place, const PresetGroup* 
     return change;
 }
 
+// 一覧に何も出ない理由
+const char* why_empty(const PresetShelf& shelf, const PresetGroup* group) {
+    if (!group) return "オフの参照先は、一覧に出ません";
+    if (place_lost(*group)) return "見つかりません";
+    if (!group->contents || group->contents->state != PlaceContents::State::Ready) return "読んでいます…";
+    if (group->contents->items.empty()) return "読める物がありません";
+    // 読めた物があるのに出ない: 上限に達したか、先の参照先に同じ物がある
+    return shelf.groups().found > shelf.groups().shown ? "一覧に出せる数の上限に達しました。上の行へドラッグすると、先に出ます" : "同じ物が、先の参照先に出ています";
+}
+
 // 選んでいる参照先の、初めの何個か
-void draw_samples(PresetKind kind, const PresetGroup* group, const std::string& name) {
+void draw_samples(PresetKind kind, const PresetShelf& shelf, const PresetGroup* group, const std::string& name) {
     const std::string sub = name + "  " + (group ? place_state(*group, group->items.size()) : std::string("オフ"));
     ui::list_heading("一覧での見え方", sub.c_str());
     if (!group || group->items.empty()) {
-        const bool ready = group && group->contents && group->contents->state == PlaceContents::State::Ready;
-        ui::note(!group ? "オフの参照先は、一覧に出ません" : ready ? "読める物がありません (ほかの参照先にもある物は、先の参照先に出ます)" : place_lost(*group) ? "見つかりません" : "読んでいます…");
+        ui::note(why_empty(shelf, group));
         return;
     }
     const float gap = ui::px(ui::space::s), w = std::floor((ImGui::GetContentRegionAvail().x - gap * static_cast<float>(kSamples - 1)) / static_cast<float>(kSamples));
@@ -349,7 +358,7 @@ void draw_presets_page() {
     const std::string name = place ? place_name(place->path) : std::string(kUsualPlaceName);
     if (place || places.save_place()) ui::list_heading("選んだ参照先", name.c_str());
     if (const Change c = draw_picked(places, place, group); c.what != Change::What::None) change = c;
-    draw_samples(kind, group, name);
+    draw_samples(kind, shelf, group, name);
     apply(places, change);
 }
 
