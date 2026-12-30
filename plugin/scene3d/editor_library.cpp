@@ -264,15 +264,19 @@ private:
     std::optional<ui::CellGrid> grid_;
 };
 
-// 参照先ごとに見出しを付けて並べる (参照先が 1 つだけなら、見出し無しで)
-void shelf_sections(ThumbnailGrid& grid, PresetShelf& shelf, const std::function<void(const PresetItemPtr&)>& cell) {
-    const bool headings = shelf.groups().list.size() > 1;
+// 参照先ごとに並べる
+// 何か出したら true
+bool shelf_sections(ThumbnailGrid& grid, PresetShelf& shelf, const std::function<void(const PresetItemPtr&)>& cell) {
+    bool shown = false;
     for (const PresetGroup& group : shelf.filtered().list) {
         ImGui::PushID(group.source.path.c_str());
-        if (headings) grid->heading(group.name.c_str(), place_state(group, group.items.size()), place_lost(group));
+        const bool titled = place_titled(shelf, group);
+        if (titled) grid->heading(group.name.c_str(), place_state(group, group.items.size()), place_lost(group));
         shelf_cells(*grid, shelf.kind(), group, cell);
+        shown = shown || titled || !group.items.empty();
         ImGui::PopID();
     }
+    return shown;
 }
 
 // 名前で絞った、内蔵のプリセット
@@ -505,12 +509,13 @@ void draw_model_panel() {
     const float size = library_cell_size();
     ThumbnailGrid grid("##model_grid", size);
     claim_library_keys();
-    shelf_sections(grid, shelf, [&](const PresetItemPtr& p) { model_cell(*p, size); });
-    if (grid->empty()) {
+    if (!shelf_sections(grid, shelf, [&](const PresetItemPtr& p) { model_cell(*p, size); })) {
         if (!shelf.query.empty()) {
             ui::note("見つかりません");
         } else if (shelf.groups().list.size() <= 1) {
             ui::note("モデルを選んで「プリセットとして保存」を押すと並びます。「フォルダを開く」で開いた所に glTF・OBJ・SVG を置いても、「参照先」でフォルダを足しても並びます");
+        } else {
+            ui::note("参照先に、読める物がありません");
         }
     }
 }

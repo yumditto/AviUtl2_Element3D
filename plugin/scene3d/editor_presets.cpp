@@ -124,6 +124,11 @@ std::string place_state(const PresetGroup& group, std::size_t shown) {
     return "読んでいます… " + count_text(group.contents ? group.contents->found : 0) + " 件";
 }
 
+bool place_titled(const PresetShelf& shelf, const PresetGroup& group) {
+    if (shelf.groups().list.size() <= 1) return false;
+    return !group.items.empty() || !shelf.only.empty() || !group.contents || group.contents->state != PlaceContents::State::Ready;
+}
+
 std::string cut_note(const PresetGroups& groups) {
     if (groups.found <= groups.shown) return {};
     return count_text(groups.found) + " 件のうち " + count_text(groups.shown) + " 件を出しています (多すぎるため)。参照先の見る深さを浅くするか、参照先を分けてオフにしてください";

@@ -295,7 +295,7 @@ void draw_environment_grid(Environment& e, bool compact) {
     for (const PresetGroup& group : groups.list) {
         total += group.items.size();
         rows += rows_of(group.items.size());
-        ++titles;
+        titles += place_titled(shelf, group) ? 1 : 0;
     }
     if (headings) {
         rows += rows_of(scenes.size()) + rows_of(recent.size());
@@ -307,7 +307,7 @@ void draw_environment_grid(Environment& e, bool compact) {
     const float full = row * static_cast<float>(rows) + static_cast<float>(titles) * (ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y + gap);
     const float most = row * static_cast<float>(compact ? ui::kEnvOverviewRows : ui::kEnvGridRows) + (headings ? ImGui::GetFrameHeight() : 0.0f);
     ui::begin_thumbnail_grid("##environments", std::clamp(full, row, most));
-    if (total == 0 && !headings) ui::note("見つかりません");
+    if (total == 0 && titles == 0) ui::note("見つかりません");
     {
         ui::CellGrid grid(ui::thumbnail_cell_size(image), gap, columns);
         if (headings && !scenes.empty()) grid.heading("用意された景色", count_text(scenes.size()) + " 件");
@@ -331,7 +331,7 @@ void draw_environment_grid(Environment& e, bool compact) {
         }
         for (const PresetGroup& group : groups.list) {
             ImGui::PushID(group.source.path.c_str());
-            if (headings) grid.heading(group.name.c_str(), place_state(group, group.items.size()), place_lost(group));
+            if (headings && place_titled(shelf, group)) grid.heading(group.name.c_str(), place_state(group, group.items.size()), place_lost(group));
             shelf_cells(grid, PresetKind::Environment, group, [&](const PresetItemPtr& p) { environment_cell(e, *p, image, p == used); });
             ImGui::PopID();
         }

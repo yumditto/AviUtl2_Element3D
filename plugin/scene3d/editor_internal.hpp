@@ -933,6 +933,7 @@ void open_places_later(PresetKind kind);        // エディタの設定の「�
 std::string count_text(std::size_t n);          // 「1,204」
 std::string place_state(const PresetGroup& group, std::size_t shown);  // 見出しの右の文字 (件数・読んでいます…・見つかりません)
 bool place_lost(const PresetGroup& group);
+bool place_titled(const PresetShelf& shelf, const PresetGroup& group);  // 一覧で見出しを付けるか (参照先が 1 つだけ・読み終わって空なら付けない)
 std::string cut_note(const PresetGroups& groups);  // 上限を超えて出していない物があるときの説明 (無ければ空)
 bool is_preset_file(const PresetItem& item);       // 保存したプリセット (そのまま置いたファイルと PBR セットではない)
 const char* item_mark(const PresetItem& item);     // 名前の右の印 (無ければ null)
