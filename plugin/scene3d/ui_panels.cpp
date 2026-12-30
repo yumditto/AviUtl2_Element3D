@@ -196,7 +196,7 @@ Edit picture_grid(const char* id, int* value, const Choice* items, int count, in
             draw(dl, i, ImVec2(mn.x + inset, mn.y + inset), ImVec2(low.x - inset, low.y - inset));
             const float dim = ImGui::GetStyle().Alpha;  // 使えない間は、絵も薄く
             if (dim < 1.0f) dl->AddRectFilled(mn, low, color::with_alpha(color::panel, static_cast<std::uint32_t>((1.0f - dim) * 255.0f)));
-            const ImU32 line = ImGui::GetColorU32(selected ? color::accent : hovered ? color::text_weak : color::border);
+            const ImU32 line = ImGui::GetColorU32(selected ? color::accent : hovered ? color::text_weak : color::mark_line);  // 地と近い色の絵 (灰色) も見えるように
             dl->AddRect(mn, low, line, px(kLineBold), ImDrawFlags_None, selected ? px(kLineBold) : px(kLine));
             if (names) {
                 const float text_w = ImGui::CalcTextSize(items[i].name).x;
@@ -252,7 +252,7 @@ Swatches color_swatches(const char* id, const std::uint32_t* colors, int count, 
             if (pressed) out.pressed = i;
             dl->AddRectFilled(mn, mx, ImGui::GetColorU32(hex(colors[i])), px(kRadiusFrame));
             const bool on = i == selected;
-            const ImU32 line = ImGui::GetColorU32(on ? color::accent : hovered ? color::text_weak : color::border);
+            const ImU32 line = ImGui::GetColorU32(on ? color::accent : hovered ? color::text_weak : color::mark_line);
             dl->AddRect(mn, mx, line, px(kRadiusFrame), ImDrawFlags_None, on ? px(kLineBold) : px(kLine));
         }
         ImGui::PopID();

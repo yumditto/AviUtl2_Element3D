@@ -443,6 +443,7 @@ void editor_shutdown() {
     g.renderer.reset();
     g.thumbs.reset();
     g.env_thumbs.reset();
+    g.backdrop.reset();
     g.model_thumbs.reset();
     g.texture_used.clear();
     g.textures.reset();

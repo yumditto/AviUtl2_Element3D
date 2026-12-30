@@ -83,14 +83,16 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | `editor_shell.cpp` | 画面の枠: 上の帯、左の道具、区画の並べ方と境目、作業の切り替え、視点を広げる。四角の計算は core の `editor_layout.hpp` | `draw_ui`・`draw_top_bar`・`draw_tools`・`set_workspace`・`toggle_wide_view` | [m3-ui.md](m3-ui.md) |
 | `editor_keymap.cpp` | 命令の表: キーで動く操作の名前・効く場所・キー・実行する関数。メニューの右のキーとボタンの説明もここから読む | `kCommands`・`run_shortcuts`・`menu_command`・`with_keys` | [m3-ui.md](m3-ui.md) |
 | `editor_messages.cpp` | 視点の下に重ねる知らせ: 注意 (6 秒)・エラー (直るまで)・途中の表示・処理時間 | `notify`・`notify_done`・`set_trouble`・`draw_messages` | |
-| `editor_preferences.cpp` | エディタの設定の窓と、設定・画面の配置のファイル (`%APPDATA%\scene3d`) | `draw_settings_window`・`load_preferences`・`save_preferences` | |
+| `editor_preferences.cpp` | エディタの設定の窓と、設定・画面の配置のファイル (`%APPDATA%\scene3d`)、スナップの刻みの欄 | `draw_settings_window`・`draw_snap_steps`・`load_preferences`・`save_preferences` | |
 | `editor_internal.hpp` | 下のファイルだけが使う共通の物: `Editor`、別のファイルから呼ぶ関数の宣言、2 つ以上のファイルが使う定数と構造体 | | |
 | `editor_host.cpp` | 本体とのやり取り: 時間、シーンを開く・保存・確定・元に戻す、ダイアログの文字の項目の書き戻し | `open_document`・`commit`・`push_to_host`・`undo`・`refresh_look`・`update_shown` | [s1-editor.md](s1-editor.md)・[s4-dialog-items.md](s4-dialog-items.md) |
 | `editor_commands.cpp` | オブジェクトの選択と、追加・複製・分割・グループ・親子・削除などの操作 | `select_object`・`picked_ids`・`add_*_later`・`duplicate_later`・`group_later`・`delete_later` | [s4-hierarchy.md](s4-hierarchy.md) |
 | `editor_fields.cpp` | 設定の 1 行 (キーの印・数値・色・選ぶ一覧) と、変えた値の確定の見張り。見た目の部品は `ui_widgets.*` | `num_key`・`vec3_key`・`check`・`combo_enum`・`track` | |
 | `editor_outliner.cpp` | 左の一覧: 検索、行、右クリックのメニュー | `draw_outliner`・`object_row`・`object_menu`・`rename_picked` | [m3-ui.md](m3-ui.md) |
 | `editor_add_menu.cpp` | 追加メニュー: 分類・検索・最近・キーボード、種類ごとのアイコン。並べる物の表は core の `add_catalog.cpp` | `open_add_menu`・`draw_add_menu`・`kind_icon`・`add_item_later` | [m3-ui.md](m3-ui.md) |
-| `editor_view.cpp` | 視点: 3D の絵、選択の枠、ライトとカメラの印、ドラッグで落とす所、マウスの操作、右クリックのメニュー | `render_view`・`draw_view`・`handle_view_mouse` | |
+| `editor_view.cpp` | 視点: 3D の絵、選択の枠、ライトとカメラの印、ドラッグで落とす所、マウスの操作、右クリックのメニュー。出力の枠と描く範囲の割り付けは core の `view_frame.hpp` | `render_view`・`draw_view`・`draw_view_picture`・`handle_view_mouse` | [m3-ui.md](m3-ui.md) |
+| `editor_view_tools.cpp` | 視点の上に重ねる道具: 左上の「カメラ」と「表示」、右上の向きの印、右下のボタン、出力の枠の線 | `draw_view_tools`・`camera_menu`・`show_menu`・`draw_axis_mark`・`start_turn` | [m3-ui.md](m3-ui.md) |
+| `editor_backdrop.cpp` | プレビューの背景の設定 (3 か所に同じものを出す) と、画像の読み込み | `draw_backdrop_settings`・`refresh_backdrop_image` | [m3-ui.md](m3-ui.md) |
 | `editor_gizmo.cpp` | 視点のギズモ (移動・回転・拡大縮小・文字のカーニング)、吸着、外接直方体 | `handle_gizmo`・`draw_gizmo`・`snap_move`・`body_of` | [s4-gizmo.md](s4-gizmo.md) |
 | `editor_timeline.cpp` | タイムライン: 再生、時間、キーの設定、範囲のバー | `draw_timeline`・`draw_key_panel`・`seek_host` | [s2-timeline.md](s2-timeline.md) |
 | `editor_curve.cpp` | イージングの曲線の窓 | `draw_curve_editor`・`open_curve_for_key` | [s2-timeline.md](s2-timeline.md) |
@@ -120,10 +122,11 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 |---|---|
 | `ui_theme.*` | 色・大きさなどの見た目の値 |
 | `ui_widgets.*` | 共通の部品。宣言は全部 `ui_widgets.hpp`。中身は、値の部品 (数値の欄・スイッチ・色・選ぶ一覧)・ボタン・行・文がここ |
-| `ui_panels.cpp` | まとまりの部品の中身: 見出し (`section`)・形を選ぶ格子 (`choice_grid`)・アイコンのボタン・縦のタブ・カード (`begin_card`) |
+| `ui_panels.cpp` | まとまりの部品の中身: 見出し (`section`)・形を選ぶ格子 (`choice_grid`)・絵で選ぶ格子 (`picture_grid`)・色見本・アイコンのボタン・縦のタブ・カード (`begin_card`)・視点の上に重ねる箱 (`begin_overlay`) |
 | `ui_list.cpp` | 探す・並べる部品の中身: 探す欄 (`search_input`)・一覧の行 (`icon_row`)・絵の並ぶメニュー (`menu_cell`)・押してほしいボタン (`primary_button`) |
 | `ui_icons.*` | 線のアイコン (24×24 のマス、太さ 1.6)。足すときは `Icon` に名前、`draw_icon` に線 |
 | `view_grid_gpu.*` | 視点のグリッド |
+| `view_backdrop.*` | プレビューの背景を描く・画像を裏で読む・背景の明るさで線の色を分ける (`by_tone`) |
 | `material_thumbs.*`・`model_thumbs.*`・`environment_thumbs.*` | 質感・モデル・環境の一覧の小さな絵 |
 | `perf_panel.*` | 「計測」の画面 (エディタの設定の「計測」) |
 
@@ -158,5 +161,6 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | 一覧の操作・親子・元に戻す | `object_edit.hpp`・`hierarchy.hpp`・`history.hpp` |
 | 追加できる物の表 (名前・分類・別名)・文字の検索 | `add_catalog.hpp`・`text_search.hpp` |
 | エディタの画面の割り付け・設定・プレビューのまとめ | `editor_layout.hpp`・`editor_settings.hpp`・`preview_quality.hpp` |
+| 視点の出力の枠・向きの印・プレビューの背景 | `view_frame.hpp`・`view_axes.hpp`・`preview_background.hpp` |
 | ギズモ・吸着・整列・数値の式 | `gizmo.hpp`・`arrange.hpp`・`number_input.hpp` |
 | 本体のカメラ・3D配置 | `host_camera.hpp`・`host_space.hpp` |

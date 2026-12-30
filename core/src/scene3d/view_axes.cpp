@@ -9,8 +9,6 @@ namespace scene3d {
 
 namespace {
 
-constexpr float kDeg = 3.14159265358979f / 180.0f;
-
 float finite_or(float v, float fallback) { return std::isfinite(v) ? v : fallback; }
 
 // -180〜180

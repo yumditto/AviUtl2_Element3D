@@ -59,7 +59,7 @@ void camera_menu() {
     const std::vector<const Object*> cams = scene_cameras();
     if (cams.size() < 2) return;
     ui::menu_separator();
-    ui::note("描画カメラに使うカメラ");
+    ui::note_inline("描画カメラに使うカメラ");  // note は折り返すので、開いてすぐのメニューの幅で高さを決めてしまう
     for (const Object* cam : cams) {
         ImGui::PushID(cam->id.c_str());
         if (ui::command_check(cam->name.empty() ? "カメラ" : cam->name.c_str(), cam == active, "本体に出すカメラを、このカメラにします (元に戻せます)")) {
@@ -76,7 +76,7 @@ void show_menu() {
         g.uv_checker = on;
     };
     if (ui::command_check("質感", !g.uv_checker, "本体と同じ質感で描きます")) uv(false);
-    if (ui::command_check("UVチェッカー", g.uv_checker,
+    if (ui::command_check("UV チェッカー", g.uv_checker,
                           "質感の代わりに、画像の貼られ方 (UV) を市松模様で出します (右ほど赤、下ほど緑。描画には出ません)")) {
         uv(true);
     }
@@ -95,7 +95,7 @@ void draw_menus(ImVec2 at, float room, bool locked) {
                                : !viewing_render_camera() ? "エディットカメラ"
                                : active && !active->name.empty() ? active->name.c_str()
                                                                  : "描画カメラ";
-    const char* const shown = g.uv_checker ? "UVチェッカー" : "質感";
+    const char* const shown = g.uv_checker ? "UV チェッカー" : "質感";
     const float gap = ui::px(ui::space::xs), h = ImGui::GetFrameHeight(), shown_w = ui::menu_button_width(shown);
     const float camera_w = std::floor(std::clamp(std::min(ui::menu_button_width(camera), room - gap - shown_w), ui::px(ui::kMinArea), ui::px(ui::kViewMenuMax)));
     ui::begin_overlay("##view_menus", at, ImVec2(camera_w + gap + shown_w, h));
