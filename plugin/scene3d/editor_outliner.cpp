@@ -66,6 +66,10 @@ void object_menu() {
     const Object* last = picked.empty() ? nullptr : find_object(g.eval, picked.back());
     const bool can_rename = last && !is_locked(g.eval, *last);
     if (menu_command(Command::Rename, can_rename ? "一覧の行で名前を打ちます (行のダブルクリックでも)" : kLockedHelp, can_rename)) rename_picked();
+    if (menu_command(Command::Solo, g.solo ? "全部の物を視点に出します" : "選んだ物だけを視点に出します (本体の絵と出力は変わりません)", true,
+                     g.solo ? "ソロを解除" : nullptr)) {
+        toggle_solo();
+    }
     if (const Object* o = picked_model(); o && ui::command("プリセットとして保存", nullptr, kSaveModelHelp)) save_model_preset_later(o->id);
     const std::vector<std::string> free = picked_unlocked();
     bool has_group = false, has_parent = false;
@@ -314,6 +318,7 @@ void draw_object_rows(const std::vector<TreeRow>& list) {
     if (!reveal.empty()) request_frame();  // 流した後の絵は、次のフレームで出る
     shown = now;
     bool rename_shown = false;
+    const std::vector<char> solo = g.solo ? solo_hidden(*g.solo, g.eval) : std::vector<char>(g.eval.objects.size(), 0);
     int hidden_depth = std::numeric_limits<int>::max();  // 隠している物の段。これより深い行も隠れている
     for (std::size_t at = 0; at < list.size(); ++at) {
         const TreeRow& row = list[at];
@@ -329,7 +334,7 @@ void draw_object_rows(const std::vector<TreeRow>& list) {
         look.draw_guides(dl, at, x0, step, top, std::floor(y + h * 0.5f), bottom,
                          x0 + step * static_cast<float>(row.depth) + (toggle ? 0.0f : ui::icon_width() * 0.6f));
         const auto badge = badges.find(o.id);
-        object_row(o, row, badge != badges.end() ? badge->second : nullptr, hidden || row.context, o.id == reveal);
+        object_row(o, row, badge != badges.end() ? badge->second : nullptr, hidden || row.context || solo[row.index], o.id == reveal);
         rename_shown = rename_shown || g.renaming_material == kRenameObject + o.id;
         for (int i = 0; i < row.depth; ++i) ui::end_indent();
     }

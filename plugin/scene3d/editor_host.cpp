@@ -181,6 +181,7 @@ void close_document() {
     for (std::string& t : g.trouble) t.clear();  // エラーはどれも、開いていたシーンのもの
     g.loaded_data.clear();
     g.scene = Scene{};
+    g.solo.reset();
     g.committed = Scene{};
     g.committed_host.reset();
     g.pending_items.clear();
@@ -312,6 +313,38 @@ void update_shown() {
         apply_linked_camera(g.host_time.host_camera, c);
         override_active_camera(g.shown, c);
     }
+    // ソロ表示 (M2-73): 描く写しにだけ印を付ける (g.scene・g.eval に付けると、本体の絵や保存に出てしまう)
+    if (g.solo && !follow_solo(*g.solo, g.scene)) {
+        g.solo.reset();
+        request_frame();  // 視点の上の「ソロ」を消す
+    }
+    if (g.solo) apply_solo(*g.solo, g.shown);
+}
+
+void toggle_solo() {
+    if (g.solo) return end_solo();
+    if (!g.has_doc) return;
+    const std::vector<std::string> ids = picked_ids();
+    g.solo = start_solo(g.eval, ids);
+    if (!g.solo) {
+        notify(ids.empty() ? L"ソロにする物を選んでください" : L"カメラと空のグループは、ソロにできません");
+        return;
+    }
+    g.view_dirty = true;
+    request_frame();
+}
+
+void end_solo() {
+    if (!g.solo) return;
+    g.solo.reset();
+    g.view_dirty = true;
+    request_frame();
+}
+
+bool solo_hides(std::string_view id) {
+    if (!g.solo) return false;
+    const Object* o = find_object(g.shown, id);
+    return o && o->solo_hidden;
 }
 
 // このオブジェクトを本体のカメラ制御の対象にする (3D配置)・対象から外す (本体のカメラで 2 回写されないように)。本体の Undo に積まれる

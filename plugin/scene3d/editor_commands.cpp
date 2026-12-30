@@ -117,7 +117,8 @@ void range_pick(const std::string& id) {
 
 }  // namespace
 
-// Ctrl+A: オブジェクトを全部選ぶ (最後に選んでいたものはそのまま)。一覧で検索中は、合ったものだけ
+// Ctrl+A: オブジェクトを全部選ぶ (最後に選んでいたものはそのまま)。一覧で検索中は、合ったものだけ。
+// ソロ表示の間は、隠れた物を選ばない (見えない物まで動かす・消すのを防ぐ)
 void select_all() {
     std::vector<std::string> all;
     if (g.outliner_query.empty()) {
@@ -127,6 +128,7 @@ void select_all() {
             if (!row.context) all.push_back(g.eval.objects[row.index].id);
         }
     }
+    std::erase_if(all, solo_hides);
     if (all.empty()) return;
     const std::vector<std::string> before = picked_ids();
     if (const auto it = before.empty() ? all.end() : std::find(all.begin(), all.end(), before.back()); it != all.end()) std::rotate(it, it + 1, all.end());

@@ -587,6 +587,11 @@ void draw_icon(ImDrawList* dl, Icon icon, ImVec2 c, float size, ImU32 col) {
             p.path({{12.0f, 6.5f}, {12.0f, 18.0f}});
             p.path({{6.3f, 10.8f}, {17.7f, 10.8f}});
             break;
+        case Icon::Solo:
+            p.circle({12.0f, 12.0f}, 6.4f);
+            p.circle({2.4f, 12.0f}, 1.2f);
+            p.circle({21.6f, 12.0f}, 1.2f);
+            break;
         case Icon::Picture:
             p.rect({3.5f, 5.0f}, {20.5f, 19.0f}, 2.0f);
             p.circle({8.4f, 9.6f}, 1.5f);

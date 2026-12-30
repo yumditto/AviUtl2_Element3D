@@ -120,7 +120,7 @@ std::string pick_motes(const Scene& scene, const FrameCamera& camera, float widt
     view.height = height;
     std::vector<text3d::MoteDot> dots;
     for (const Object& o : scene.objects) {
-        if (o.type != ObjectType::Motes || !is_visible(scene, o, &ids)) continue;
+        if (o.type != ObjectType::Motes || !is_shown(scene, o, &ids)) continue;
         const MotesLook look = motes_look(o.motes, {}, {});
         if (!look.visible()) continue;
         dots.clear();

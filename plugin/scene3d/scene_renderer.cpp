@@ -511,7 +511,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     if (!input.uv_checker && !input.geometry) {
         std::vector<text3d::AirVolume> volumes;
         for (const Object& o : scene.objects) {
-            if (o.type != ObjectType::Volume || !is_visible(scene, o, &scene_ids)) continue;
+            if (o.type != ObjectType::Volume || !is_shown(scene, o, &scene_ids)) continue;
             const VolumeLook look = volume_look(o.volume, environment_color(), rig.ambient);
             const text3d::Mat4 world = world_matrix(scene, o, &scene_ids);
             const std::optional<text3d::Mat4> local = inverse_transform(world);
@@ -539,7 +539,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         seen.focus_z = p.dof_focus_z;
         seen.dof = p.dof;
         for (const Object& o : scene.objects) {
-            if (o.type != ObjectType::Motes || !is_visible(scene, o, &scene_ids)) continue;
+            if (o.type != ObjectType::Motes || !is_shown(scene, o, &scene_ids)) continue;
             const MotesLook look = motes_look(o.motes, environment_color(), rig.ambient);
             if (!look.visible()) continue;
             text3d::place_motes(text3d::make_motes(look.params), world_matrix(scene, o, &scene_ids), seen, static_cast<std::uint32_t>(p.mote_looks.size()), p.motes);

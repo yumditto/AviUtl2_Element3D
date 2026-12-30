@@ -115,6 +115,7 @@ add_library(scene3d_core STATIC
   src/scene3d/preview_quality.cpp
   src/scene3d/gizmo.cpp
   src/scene3d/hierarchy.cpp
+  src/scene3d/solo.cpp
   src/scene3d/arrange.cpp
   src/scene3d/number_input.cpp
   src/scene3d/asset_path.cpp

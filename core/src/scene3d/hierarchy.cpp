@@ -713,9 +713,12 @@ std::string click_target(const Scene& scene, std::string_view hit, std::string_v
         if (!cur) break;
         if (is_group(*cur)) chain.insert(chain.begin(), cur->id);
     }
-    // 今選んでいるものを囲むグループの中には入っている
+    // 今選んでいるものを囲むグループの中には入っている。ソロ表示で隠れた物の入っているグループも、開いたものとして中を選ぶ (M2-73)
+    const auto holds_hidden = [&](const std::string& group) {
+        return std::any_of(scene.objects.begin(), scene.objects.end(), [&](const Object& x) { return x.solo_hidden && is_ancestor(scene, group, x.id); });
+    };
     std::size_t i = 0;
-    while (i + 1 < chain.size() && is_ancestor(scene, chain[i], active)) ++i;
+    while (i + 1 < chain.size() && (is_ancestor(scene, chain[i], active) || holds_hidden(chain[i]))) ++i;
     if (deeper && chain[i] == active && i + 1 < chain.size()) ++i;
     return chain[i];
 }

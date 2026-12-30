@@ -94,7 +94,7 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | `editor_outliner.cpp` | 左の一覧: 検索、行、右クリックのメニュー | `draw_outliner`・`object_row`・`object_menu`・`rename_picked` | [m3-ui.md](m3-ui.md) |
 | `editor_add_menu.cpp` | 追加メニュー: 分類・検索・最近・キーボード、種類ごとのアイコン。並べる物の表は core の `add_catalog.cpp` | `open_add_menu`・`draw_add_menu`・`kind_icon`・`add_item_later` | [m3-ui.md](m3-ui.md) |
 | `editor_view.cpp` | 視点: 3D の絵、選択の枠、ライトとカメラの印、ドラッグで落とす所、マウスの操作、右クリックのメニュー。出力の枠と描く範囲の割り付けは core の `view_frame.hpp` | `render_view`・`draw_view`・`draw_view_picture`・`handle_view_mouse` | [m3-ui.md](m3-ui.md) |
-| `editor_view_tools.cpp` | 視点の上に重ねる道具: 左上の「カメラ」と「表示」、右上の向きの印、右下のボタン、出力の枠の線 | `draw_view_tools`・`camera_menu`・`switch_camera`・`show_menu`・`draw_axis_mark`・`start_turn` | [m3-ui.md](m3-ui.md) |
+| `editor_view_tools.cpp` | 視点の上に重ねる道具: 左上の「カメラ」と「表示」、上の真ん中のソロの印、右上の向きの印、右下のボタン、出力の枠の線 | `draw_view_tools`・`camera_menu`・`switch_camera`・`show_menu`・`draw_axis_mark`・`start_turn` | [m3-ui.md](m3-ui.md) |
 | `editor_backdrop.cpp` | プレビューの背景の設定 (3 か所に同じものを出す) と、画像の読み込み | `draw_backdrop_settings`・`switch_backdrop`・`refresh_backdrop_image` | [m3-ui.md](m3-ui.md) |
 | `editor_gizmo.cpp` | 視点のギズモ (移動・回転・拡大縮小・文字のカーニング)、吸着、外接直方体 | `handle_gizmo`・`draw_gizmo`・`snap_move`・`body_of` | [s4-gizmo.md](s4-gizmo.md) |
 | `editor_timeline.cpp` | タイムライン: 再生、時間の目盛りと再生位置の印、行、キー、範囲のバー | `draw_timeline`・`draw_ruler`・`seek_host` | [s2-timeline.md](s2-timeline.md) |
@@ -173,6 +173,7 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | カメラ・ライト・影 | `camera_object.hpp`・`light.hpp`・`light_profile.hpp`・`shadow.hpp`・`light_caustics.hpp` |
 | 空気の物 | `fog.hpp`・`volume.hpp`・`motes.hpp` (`scene3d/` はシーンの値、`text3d/` は式) |
 | 一覧の操作・親子・元に戻す | `object_edit.hpp`・`hierarchy.hpp`・`history.hpp` |
+| ソロ表示 (選んだ物だけを視点に出す) | `solo.hpp` (だれを出すか)。描く・当たる・吸着・照らす所は `frame.hpp` の `is_shown`、計算だけに使う所は `is_visible` ([m3-operation.md](m3-operation.md)) |
 | 追加できる物の表 (名前・分類・別名)・文字の検索 | `add_catalog.hpp`・`text_search.hpp` |
 | エディタの画面の割り付け・設定・プレビューのまとめ | `editor_layout.hpp`・`editor_settings.hpp`・`preview_quality.hpp` |
 | ショートカットキーの割り当て (重なり・入れ替え・ファイル・文の中のキー) | `key_bindings.hpp` |

@@ -75,6 +75,7 @@ const ui::Icon* icon_of(Command c) {
         {Command::ToolMove, Icon::Move},       {Command::ToolRotate, Icon::Rotate},   {Command::ToolScale, Icon::Scale},
         {Command::Snap, Icon::Snap},           {Command::Magnet, Icon::Magnet},       {Command::Grid, Icon::FloorGrid},
         {Command::OutputFrame, Icon::ViewFrame}, {Command::CameraSwitch, Icon::Camera}, {Command::BackdropSwitch, Icon::Picture},
+        {Command::Solo, Icon::Solo},
         {Command::Add, Icon::Plus},            {Command::Group, Icon::Folder},        {Command::Delete, Icon::Trash},
         {Command::DeleteKey, Icon::Trash},     {Command::PreviousKey, Icon::PreviousKey}, {Command::NextKey, Icon::NextKey},
         {Command::ItemDelete, Icon::Trash},    {Command::CardDelete, Icon::Trash},

@@ -213,6 +213,7 @@ std::vector<TimelineGroup> timeline_groups() {
     };
     int hidden_depth = std::numeric_limits<int>::max();  // 隠している物の段。これより深い行も隠れている
     const std::unordered_map<std::string_view, const char*> badges = boolean_badges(g.scene);
+    const std::vector<char> solo = g.solo ? solo_hidden(*g.solo, g.scene) : std::vector<char>(g.scene.objects.size(), 0);
     for (const TreeRow& row : tree_rows(g.scene)) {
         const Object& o = g.scene.objects[row.index];
         take(o.id, row.depth, true);
@@ -220,7 +221,7 @@ std::vector<TimelineGroup> timeline_groups() {
         out.back().icon = object_icon(o);
         out.back().icon_color = kind_style(out.back().kind).icon;
         if (row.depth <= hidden_depth) hidden_depth = o.visible ? std::numeric_limits<int>::max() : row.depth;
-        out.back().weak = hidden_depth != std::numeric_limits<int>::max();
+        out.back().weak = hidden_depth != std::numeric_limits<int>::max() || solo[row.index];
         if (const auto it = badges.find(o.id); it != badges.end()) out.back().badge = it->second;
         if (o.id != kTextObjectId) continue;
         for (const TextAnimator& a : g.scene.text_animators) {

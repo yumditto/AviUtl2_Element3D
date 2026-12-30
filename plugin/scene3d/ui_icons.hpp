@@ -67,6 +67,7 @@ enum class Icon {
     // 一覧の「シーン」
     ViewFrame,     // 視点 (枠の四隅)
     FloorGrid,     // 床のグリッド (奥へ狭まる格子)
+    Solo,          // ソロ表示 (大きな丸と、両どなりの小さな丸)
     Picture,       // 画像 (山と太陽)
     Globe,         // 環境
     Fog,           // 霧

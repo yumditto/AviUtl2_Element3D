@@ -16,7 +16,7 @@ namespace scene3d::plugin::editor {
 
 // 吸着・整列・選んだものの枠で使う形の外接直方体とワールド行列。グループは中身全体 (見えるもの)、
 // 形がまだ無いものはピボットの点。scattered = false なら、o の散布 (M2-49) の写しを入れない (元の 1 つだけ。中の物の散布は入れる)
-Body body_of(const Scene& scene, const Object& o, bool scattered) {
+Body body_of(const Scene& scene, const Object& o, bool scattered, bool shown_only) {
     Body b;
     b.world = world_matrix(scene, o);
     SceneCopies copies(scene, worker_shape);
@@ -24,6 +24,7 @@ Body body_of(const Scene& scene, const Object& o, bool scattered) {
     if (is_group(o)) {
         std::deque<text3d::Bounds> keep;  // 調べ終わるまで外接直方体を持っておく
         const std::optional<text3d::Bounds> box = subtree_bounds(scene, o, [&](const Object& x) -> const text3d::Bounds* {
+            if (shown_only && solo_hides(x.id)) return nullptr;
             // 変形したくり抜き・合体 (M2-17・M2-46) は、組み合わせる座標で変形した外接直方体 (中の形ごとに囲むと回転の分だけ大きくなる)
             const auto stack_box = [&](const Object* root) -> std::optional<text3d::Bounds> {
                 if (!root || root->deforms.empty() || !g.worker) return std::nullopt;
@@ -74,11 +75,11 @@ GizmoTarget gizmo_target_of(const std::string& id) {
         const Object* slot = find_object(g.eval, kTextObjectId);
         if (!slot || is_locked(g.eval, *slot) || !g.has_look) return {};
         const Object* shown = find_object(g.shown, kTextObjectId);
-        if (!shown || !is_visible(g.shown, *shown)) return {};
+        if (!shown || !is_shown(g.shown, *shown)) return {};
         return {&g.shown, shown, true};
     }
     const Object* o = eval_object(id);
-    if (!o || is_locked(g.eval, *o) || !is_visible(g.eval, *o)) return {};
+    if (!o || is_locked(g.eval, *o) || !is_visible(g.eval, *o) || solo_hides(id)) return {};
     // 描画カメラで見ているときの、そのカメラ自身: 視点そのものなのでギズモは出さない (再生中に点滅していた)
     if (o->type == ObjectType::Camera && viewing_render_camera() && o == active_camera_object(g.eval)) return {};
     return {&g.eval, o, false};
@@ -194,7 +195,7 @@ std::optional<float> typed_amount() {
 Transform snap_move(const Scene& scene, const Object& o, Transform t, ImVec2 size, text3d::Vec2 mouse) {
     Object moved = o;
     moved.transform = t;
-    const Body mb = body_of(scene, moved);
+    const Body mb = body_of(scene, moved, true, true);
     std::vector<Body> others;
     // 動いているもの (選んでいるもの・その中身) とグループ (中身の枠と重なる)、輪郭のない煙・雲と浮遊物には吸い付かない
     const auto moving = [&](const Object& x) {
@@ -202,7 +203,7 @@ Transform snap_move(const Scene& scene, const Object& o, Transform t, ImVec2 siz
         return std::any_of(g.picked.begin(), g.picked.end(), [&](const std::string& p) { return is_ancestor(g.shown, p, x.id); });
     };
     for (const Object& x : g.shown.objects) {
-        if (is_group(x) || x.type == ObjectType::Light || x.type == ObjectType::Camera || x.type == ObjectType::Volume || x.type == ObjectType::Motes || moving(x) || !is_visible(g.shown, x)) continue;
+        if (is_group(x) || x.type == ObjectType::Light || x.type == ObjectType::Camera || x.type == ObjectType::Volume || x.type == ObjectType::Motes || moving(x) || !is_shown(g.shown, x)) continue;
         others.push_back(body_of(g.shown, x));
     }
     const GizmoFrame& f = g.gizmo_drag.frame;

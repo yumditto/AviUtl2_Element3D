@@ -132,7 +132,8 @@ std::optional<text3d::Bounds> subtree_bounds(const Scene& scene, const Object& o
 
 // 視点のクリックで選ぶもの。hit: 当たったオブジェクト、active: 今選んでいるもの (無ければ空)。
 // グループの中身をクリックすると、一番外のグループを選ぶ。すでにグループの中のものを選んでいれば、そのグループの中で選ぶ。
-// deeper (ダブルクリック): 選ぶものがもう選ばれていれば、1 つ内側 (当たったものの方) へ
+// deeper (ダブルクリック): 選ぶものがもう選ばれていれば、1 つ内側 (当たったものの方) へ。
+// ソロ表示 (M2-73) で隠れた物の入っているグループは選ばず、その中で選ぶ (見えない物まで一緒に動かさないように)
 std::string click_target(const Scene& scene, std::string_view hit, std::string_view active, bool deeper);
 
 // 読み込み時の直し: 無い親・輪になった親子の親を外す (輪は、並びで後ろのものの親を外して切る)。直したオブジェクトの id
