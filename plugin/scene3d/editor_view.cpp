@@ -185,7 +185,7 @@ std::vector<LightMark> light_marks(ImVec2 size) {
             out.push_back(std::move(m));
             continue;
         }
-        if (o.type != ObjectType::Light || !is_visible(g.shown, o)) continue;
+        if (o.type != ObjectType::Light || !is_shown(g.shown, o)) continue;
         const text3d::Mat4 w = world_matrix(g.shown, o);
         const Vec3 pos{w.m[0][3], w.m[1][3], w.m[2][3]};
         LightMark m;
@@ -341,7 +341,7 @@ namespace {
 // Shift+クリック: 選んでいる文字のオブジェクトの文字の上なら、その文字を選ぶ・外す。文字の上でなければ false
 bool toggle_letter_at(float x, float y, ImVec2 size) {
     const Object* owner = letter_owner();
-    if (!owner || !g.worker) return false;
+    if (!owner || !g.worker || owner->solo_hidden) return false;
     const std::shared_ptr<const BuiltShape> shape = g.worker->shape(owner->id);
     if (!shape || !shape->mesh) return false;
     const int i = pick_letter(g.shown, *owner, *shape->mesh, view_camera(size), size.x, size.y, x, y, worker_shape);
@@ -374,7 +374,7 @@ void pick_in_view(float x, float y, ImVec2 size) {
 
 // オブジェクトを囲む立体の枠 (形の外接直方体の 12 本の辺。グループは中身全体)
 void draw_object_box(ImDrawList* dl, ImVec2 pos, ImVec2 size, const FrameCamera& cam, const Object& o, float width) {
-    const Body body = body_of(g.shown, o);
+    const Body body = body_of(g.shown, o, true, true);
     if (same_vec3(body.bounds.min, body.bounds.max)) return;
     const auto edges = bounds_edges(body.world, body.bounds, cam, size.x, size.y);
     for (const ScreenEdge& e : edges) {
@@ -397,7 +397,7 @@ void draw_bounds_box(ImDrawList* dl, ImVec2 pos, ImVec2 size, const FrameCamera&
 void draw_mesh_boxes(ImDrawList* dl, ImVec2 pos, ImVec2 size, const FrameCamera& cam) {
     if (g.mesh_sel.empty() || g.sel != Selection::Object || g.sel_id != g.mesh_owner) return;
     const Object* o = find_object(g.shown, g.mesh_owner);
-    if (!o || o->type != ObjectType::Model || !is_visible(g.shown, *o)) return;
+    if (!o || o->type != ObjectType::Model || !is_shown(g.shown, *o)) return;
     const std::shared_ptr<const BuiltShape> shape = g.worker->shape(o->id);
     if (!shape || !shape->model || !shape->model->ok()) return;
     if (g.mesh_boxes_file.lock() != shape->model || g.mesh_boxes_sel != g.mesh_sel || g.mesh_boxes_fit != o->model.fit) {
@@ -428,12 +428,12 @@ void draw_selection_box(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
     dl->PushClipRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), true);
     for (const std::string& id : ids) {
         const Object* o = find_object(g.shown, id);
-        if (!o || !is_visible(g.shown, *o)) continue;
+        if (!o || !is_shown(g.shown, *o)) continue;
         draw_object_box(dl, pos, size, cam, *o, ui::px(id == ids.back() && ids.size() > 1 ? ui::kLineBold : ui::kLine));
     }
     draw_mesh_boxes(dl, pos, size, cam);
     // 選んでいる文字 (M2-10): 文字ごとの枠 (太く)
-    if (const Object* owner = letter_owner(); owner && !g.letters.empty() && g.worker) {
+    if (const Object* owner = letter_owner(); owner && !owner->solo_hidden && !g.letters.empty() && g.worker) {
         if (const std::shared_ptr<const BuiltShape> shape = g.worker->shape(owner->id); shape && shape->mesh) {
             const text3d::Mat4 world = world_matrix(g.shown, *owner);
             for (const int i : g.letters) {
@@ -511,7 +511,7 @@ void handle_material_drop(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
         if (targets.size() >= 2 && std::find(targets.begin(), targets.end(), o->id) != targets.end()) {
             dl->PushClipRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), true);
             for (const std::string& id : targets) {
-                if (const Object* x = find_object(g.shown, id); x && is_visible(g.shown, *x)) {
+                if (const Object* x = find_object(g.shown, id); x && is_shown(g.shown, *x)) {
                     draw_object_box(dl, pos, size, cam, *x, ui::px(ui::kLineBold));
                 }
             }

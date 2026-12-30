@@ -1,4 +1,4 @@
-// 視点に重ねる道具: 出力の枠・左上の「カメラ」と「表示」・右上の向きの印・右下のボタン (M2-66。docs/code-map.md)
+// 視点に重ねる道具: 出力の枠・左上の「カメラ」と「表示」・上の真ん中のソロの印・右上の向きの印・右下のボタン (M2-66・M2-73。docs/code-map.md)
 //
 // 道具は視点の上に小さな窓として重ねるので、その上ではマウスが視点 (選ぶ・回り込み) に届かない。
 // 枠の割り付けは core の layout_view_frame、向きの計算は core の view_axes (どちらも ImGui に頼らない)
@@ -95,7 +95,8 @@ void menu_below(ImVec2 button_min, ImVec2 button_max) {
     ImGui::SetNextWindowPos(ImVec2(button_min.x, button_max.y + ui::px(ui::space::xs)), ImGuiCond_Appearing);
 }
 
-void draw_menus(ImVec2 at, float room, bool locked) {
+// 戻り値: 並べた幅
+float draw_menus(ImVec2 at, float room, bool locked) {
     const Object* active = active_camera_object(g.eval);
     const char* const camera = showing_host_camera()      ? "本体のカメラ"
                                : !viewing_render_camera() ? "エディットカメラ"
@@ -122,6 +123,39 @@ void draw_menus(ImVec2 at, float room, bool locked) {
         ui::end_panel_menu();
     }
     ui::end_disabled();
+    ui::end_overlay();
+    return camera_w + gap + shown_w;
+}
+
+//---------------------------------------------------------------------
+//	上の真ん中: ソロ表示の印 (M2-73)
+//---------------------------------------------------------------------
+// ソロの間はいつも出す (隠せない)。物が消えたと間違えないように、名前と、戻すボタンを並べる。
+// left・right: 左上のボタンと右上の印の間。入らなければ、left_below から始まる 1 段下に置く
+void draw_solo_mark(ImVec2 area_min, ImVec2 area_max, float left, float left_below, float right) {
+    const std::vector<std::string> tops = solo_tops(*g.solo, g.eval);
+    const Object* first = tops.empty() ? nullptr : find_object(g.eval, tops.front());
+    std::string text = std::string("ソロ: ") + (first ? object_label(*first) : "");
+    if (tops.size() > 1) text += " ほか " + std::to_string(tops.size() - 1);
+    constexpr const char* kEnd = "解除";
+    const float in = ui::px(ui::space::xs), gap = ui::px(ui::space::s), button = ui::px(ui::kSmallButtonHeight), icon = ui::icon_width();
+    const float fixed = gap + icon + in + gap + ui::button_width(kEnd) + in, wanted = std::ceil(std::min(ImGui::CalcTextSize(text.c_str()).x, ui::px(ui::kSoloNameMax)));
+    ImVec2 at(0.0f, area_min.y);
+    if (right - left < fixed + wanted) {
+        left = left_below;
+        at.y += ImGui::GetFrameHeight() + in;
+    }
+    const float name = std::max(std::min(wanted, right - left - fixed), 0.0f);
+    const ImVec2 size(std::ceil(fixed + name), std::ceil(button + in * 2.0f));
+    at.x = std::floor(std::max(std::min((area_min.x + area_max.x - size.x) * 0.5f, right - size.x), left));
+    ui::begin_overlay("##view_solo", at, size, ui::color::accent_bg);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float mid = at.y + size.y * 0.5f, line = ImGui::GetTextLineHeight();
+    ui::draw_icon(dl, ui::Icon::Solo, ImVec2(at.x + gap + icon * 0.5f, mid), icon, ui::color::accent);
+    const ImVec2 mn(at.x + gap + icon + in, std::floor(mid - line * 0.5f));
+    ui::clipped_text(dl, mn, ImVec2(mn.x + name, mn.y + line), mn, ui::color::text, text.c_str());
+    ImGui::SetCursorPos(ImVec2(size.x - in - ui::button_width(kEnd), in));
+    if (ui::small_button(kEnd, with_keys("ソロ表示をやめて、全部の物を視点に出します< ({solo})>"))) end_solo();
     ui::end_overlay();
 }
 
@@ -201,11 +235,11 @@ void draw_axis_mark(ImVec2 at, bool locked) {
 }
 
 //---------------------------------------------------------------------
-//	右下: 出力の枠とグリッド
+//	右下: 出力の枠・グリッド・ソロ表示
 //---------------------------------------------------------------------
 void draw_toggles(ImVec2 area_max) {
     const float pad = ui::px(ui::space::s), in = ui::px(ui::space::xs), button = std::floor(ui::px(ui::kViewToolButton));
-    const ImVec2 size(button * 2.0f + in * 3.0f, button + in * 2.0f);
+    const ImVec2 size(button * 3.0f + in * 4.0f, button + in * 2.0f);
     g.view_tools_min = ImVec2(std::floor(area_max.x - pad - size.x), std::floor(area_max.y - pad - size.y));
     ui::begin_overlay("##view_toggles", g.view_tools_min, size, ui::color::view_tools);
     const auto toggle = [&](int place, const char* id, ui::Icon icon, Command c, bool on, const char* help) {
@@ -219,6 +253,8 @@ void draw_toggles(ImVec2 area_max) {
     ui::end_disabled();
     toggle(1, "##grid", ui::Icon::FloorGrid, Command::Grid, g.settings.view.grid,
            "床 (y = 0 の面) のグリッドと X・Z の軸を視点に重ねて出します (描画には出ません)");
+    toggle(2, "##solo", ui::Icon::Solo, Command::Solo, g.solo.has_value(),
+           "選んだ物だけを視点に出します。ライトだけを選んでいれば、そのライトだけで照らします (本体の絵と出力は変わりません)");
     ui::end_overlay();
 }
 
@@ -276,8 +312,10 @@ void draw_output_frame(ImDrawList* dl, ImVec2 area_min, ImVec2 area_max, const B
 
 void draw_view_tools(ImVec2 area_min, ImVec2 area_max, bool locked) {
     const float pad = ui::px(ui::space::s), mark = std::floor(ui::px(ui::kAxisMark));
-    draw_menus(ImVec2(area_min.x + pad, area_min.y + pad), area_max.x - area_min.x - mark - pad * 3.0f, locked);
-    draw_axis_mark(ImVec2(area_max.x - pad - mark, area_min.y + pad), locked);
+    const float left = area_min.x + pad, top = area_min.y + pad, right = area_max.x - pad - mark;
+    const float menus = draw_menus(ImVec2(left, top), right - pad - left, locked);
+    draw_axis_mark(ImVec2(right, top), locked);
+    if (g.solo) draw_solo_mark(ImVec2(area_min.x, top), area_max, left + menus + pad, left, right - pad);
     draw_toggles(area_max);
 }
 

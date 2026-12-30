@@ -240,6 +240,7 @@ constexpr float kAxisReach = 29.0f;        // その真ん中から丸までの�
 constexpr float kAxisBall = 9.0f;          // 丸の半径
 constexpr float kAxisFont = 11.0f;         // 丸の中の X・Y・Z
 constexpr float kViewToolButton = 28.0f;   // 右下のボタン
+constexpr float kSoloNameMax = 260.0f;     // 上の真ん中の「ソロ: 名前」の一番広い幅 (長い名前は切る)
 constexpr float kLightMark = 7.0f;            // 視点のライトの印の半径 (クリックで選べる範囲もこれの倍)
 constexpr float kLightAim = 48.0f;            // 視点のライトの向きの線の長さ
 constexpr float kPolarPlot = 72.0f;           // 配光曲線の半径

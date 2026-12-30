@@ -94,6 +94,7 @@ add_executable(scene3d_core_tests
   scene3d/test_relief.cpp
   scene3d/test_gizmo.cpp
   scene3d/test_hierarchy.cpp
+  scene3d/test_solo.cpp
   scene3d/test_arrange.cpp
   scene3d/test_number_input.cpp
   scene3d/test_keyframe_edit.cpp

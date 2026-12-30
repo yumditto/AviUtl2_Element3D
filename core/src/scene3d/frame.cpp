@@ -190,6 +190,10 @@ bool is_visible(const Scene& scene, const Object& object, const SceneIds* ids) {
     return true;
 }
 
+bool is_shown(const Scene& scene, const Object& object, const SceneIds* ids) {
+    return !object.solo_hidden && is_visible(scene, object, ids);
+}
+
 text3d::MeshMaterials object_materials(const Scene& scene, const Object& object, const SceneIds* table) {
     const text3d::PbrMaterial fallback = text3d::preset_material(kUnassignedLook);
     const FaceMaterialIds& mat = object.materials;
@@ -503,7 +507,7 @@ std::vector<FrameObject> frame_objects(const Scene& scene) {
     out.reserve(scene.objects.size());
     const SceneIds ids(scene);  // 親・質感を id の表で探す (オブジェクトごとに全部を調べない。S4-8)
     for (const Object& o : scene.objects) {
-        if (!has_shape(o) || !is_visible(scene, o, &ids) || is_disabled_tool(scene, o, &ids)) continue;
+        if (!has_shape(o) || !is_shown(scene, o, &ids) || is_disabled_tool(scene, o, &ids)) continue;
         text3d::Mat4 world = world_matrix(scene, o, &ids);
         // glTF・OBJ の形は基準の大きさで作ってあるので、見た目の大きさを掛ける (形の座標 → オブジェクトの座標)
         if (const float s = model_draw_scale(o); s != 1.0f) {

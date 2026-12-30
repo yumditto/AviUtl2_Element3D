@@ -325,8 +325,10 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
             return DLGC_WANTALLKEYS | DLGC_WANTCHARS | DLGC_WANTARROWS | DLGC_WANTTAB;
         case WM_SHOWWINDOW:
             if (wparam) follow_focus(false, nullptr);
+            else if (lparam == 0) end_solo();  // エディタを閉じた (lparam が 0 でないのは、本体の最小化など)
             break;
         case WM_APP_EVENT: {
+            if (!IsWindowVisible(hwnd)) end_solo();  // 親の窓ごと閉じたときは WM_SHOWWINDOW が来ない
             const auto type = static_cast<EVENT_TYPE>(wparam);
             if (type == EVENT_TYPE::CHANGE_FOCUS_OBJECT || type == EVENT_TYPE::UPDATE_OBJECT) {
                 follow_focus(false, nullptr);

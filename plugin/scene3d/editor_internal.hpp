@@ -51,6 +51,7 @@
 #include "scene3d/preset_groups.hpp"
 #include "scene3d/scene.hpp"
 #include "scene3d/shape_worker.hpp"
+#include "scene3d/solo.hpp"
 #include "scene3d/text_look.hpp"
 #include "scene3d/user_preset.hpp"
 #include "scene3d/view_axes.hpp"
@@ -286,6 +287,8 @@ struct Editor {
     bool popup_open = false;    // このフレームの始めに、メニュー・選ぶ一覧が開いていた
     bool typing = false;        // 同じく、文字を打っていた
     bool dragging = false;      // 同じく、何かをドラッグしていた
+    // ソロ表示 (M2-73)。視点に出す物だけを変え、シーンにも履歴にも入れない。始める・終えるのは toggle_solo
+    std::optional<Solo> solo;
     // 視点のギズモ (S4-3)
     GizmoMode gizmo_mode = GizmoMode::Move;
     bool select_only = false;  // 道具が「選択」: ギズモを出さず、クリックで選ぶだけ (M2-64)
@@ -386,7 +389,7 @@ enum class Command {
     // 全体
     Play, Undo, Redo, WideView, LiveUpdate, WorkLayout, WorkMaterial, WorkAnime, EditorSettings,
     // 道具
-    ToolSelect, ToolMove, ToolRotate, ToolScale, Snap, Magnet, Grid, OutputFrame, CameraSwitch, BackdropSwitch,
+    ToolSelect, ToolMove, ToolRotate, ToolScale, Snap, Magnet, Grid, OutputFrame, CameraSwitch, BackdropSwitch, Solo,
     // オブジェクト
     Add, Duplicate, Split, Copy, Paste, Rename, SelectAll, Group, Ungroup, Delete,
     // タイムライン
@@ -506,6 +509,9 @@ bool showing_host_camera();
 bool viewing_render_camera();
 Camera view_cam_in(const Scene& scene);
 void update_shown();
+void toggle_solo();  // 選んでいる物のソロ表示を始める・終える (命令「ソロ表示」)
+void end_solo();
+bool solo_hides(std::string_view id);  // ソロ表示で隠れている (視点で選べない・動かせない)
 void set_camera_target(bool on);
 void reset_edit_camera();
 void push_to_host(bool live);
@@ -661,8 +667,9 @@ struct GizmoTarget {
     explicit operator bool() const { return object != nullptr; }
 };
 
-// 吸着・整列で使う形の外接直方体とワールド行列 (グループは中身全体。形の無いものはピボットの点)
-Body body_of(const Scene& scene, const Object& o, bool scattered = true);
+// 吸着・整列で使う形の外接直方体とワールド行列 (グループは中身全体。形の無いものはピボットの点)。
+// shown_only: グループの中身のうち、ソロ表示で隠れた物は入れない (選択の枠・吸着の角)
+Body body_of(const Scene& scene, const Object& o, bool scattered = true, bool shown_only = false);
 GizmoTarget gizmo_target();
 void set_gizmo_tool(std::optional<GizmoMode> mode);  // 道具を替える (空なら「選択」)。ギズモのドラッグ中は替えない
 void handle_gizmo(ImVec2 size, const GizmoFrame& frame, const GizmoTarget& target);

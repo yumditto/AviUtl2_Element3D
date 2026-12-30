@@ -23,6 +23,7 @@
 #include "scene3d/pbr_set.hpp"
 #include "scene3d/perf_scenes.hpp"
 #include "scene3d/shape.hpp"
+#include "scene3d/solo.hpp"
 #include "scene3d/text_look.hpp"
 #include "scene3d/motes.hpp"
 #include "scene3d/volume.hpp"
@@ -5116,6 +5117,106 @@ TestScene effects_off() {
     return t;
 }
 
+// ソロ表示 (M2-73) の 2 つの場面で使うシーン
+struct SoloStage {
+    Scene scene;
+    std::string floor, spikes, box, ball, ring, spot;  // ソロにする物
+};
+SoloStage solo_stage() {
+    SoloStage t;
+    Scene& s = t.scene;
+    s = make_default_stage(base_settings());
+    Object& floor = shape(s, BasicShapeKind::Box, {0.0f, 210.0f, 60.0f}, MaterialPreset::WhitePlastic);
+    floor.shape.size = {1600.0f, 20.0f, 900.0f};
+    front_material(s, floor).base_color = {0.28f, 0.28f, 0.28f};
+    t.floor = floor.id;
+    // 球の表面にとげを散らす (とげだけのソロでも、球の表面に置く)
+    Object& hill = shape(s, BasicShapeKind::Sphere, {-500.0f, 70.0f, 40.0f}, MaterialPreset::RedMetal);
+    hill.shape.size = {240.0f, 240.0f, 240.0f};
+    const std::string on = hill.id;
+    Object& spikes = shape(s, BasicShapeKind::Cone, {}, MaterialPreset::Gold);
+    spikes.shape.size = {24.0f, 70.0f, 24.0f};
+    scatter_on(spikes, on, 90.0f).facing = SurfaceFacing::All;
+    t.spikes = spikes.id;
+    // 箱から球をくり抜く (箱だけを選んでも、穴のあいた箱が出る)
+    const std::string group = add_boolean_group(s);
+    object(s, group).transform.position = {-120.0f, 80.0f, 0.0f};
+    object(s, group).transform.rotation = {0.0f, 30.0f, 0.0f};
+    Object& box = shape(s, BasicShapeKind::Box, {}, MaterialPreset::BlueMetal);
+    box.shape.size = {230.0f, 230.0f, 230.0f};
+    box.parent = group;
+    t.box = box.id;
+    Object& bite = shape(s, BasicShapeKind::Sphere, {-60.0f, -70.0f, -90.0f}, MaterialPreset::Gold);
+    bite.shape.size = {240.0f, 240.0f, 240.0f};
+    bite.parent = group;
+    bite.boolean_op = BooleanOp::Subtract;
+    // 円錐 (親) の先に浮かぶ輪 (子)
+    Object& cone = shape(s, BasicShapeKind::Cone, {150.0f, 40.0f, 260.0f}, MaterialPreset::GreenMetal);
+    cone.shape.size = {200.0f, 320.0f, 200.0f};
+    cone.transform.rotation = {0.0f, 0.0f, 12.0f};
+    const std::string parent = cone.id;
+    Object& ring = shape(s, BasicShapeKind::Torus, {0.0f, -190.0f, 0.0f}, MaterialPreset::PinkGold);
+    ring.shape.size = {200.0f, 200.0f, 50.0f};
+    ring.transform.rotation = {60.0f, 0.0f, 0.0f};
+    ring.parent = parent;
+    t.ring = ring.id;
+    // 鏡の球と、そのとなりの赤い柱 (床の影と球の映り込みにも出ないか)
+    Object& ball = shape(s, BasicShapeKind::Sphere, {330.0f, 90.0f, -60.0f}, MaterialPreset::Chrome);
+    ball.shape.size = {220.0f, 220.0f, 220.0f};
+    t.ball = ball.id;
+    Object& post = shape(s, BasicShapeKind::Box, {580.0f, 20.0f, 0.0f}, MaterialPreset::RedMetal);
+    post.shape.size = {130.0f, 360.0f, 130.0f};
+    Object& smoke = object(s, add_volume(s, VolumePreset::Smoke));
+    smoke.transform.position = {150.0f, -60.0f, 60.0f};
+    smoke.volume.size = {420.0f, 420.0f, 300.0f};
+    object(s, add_motes(s, MotesPreset::Dust));
+    light(s, LightType::Directional, {-400.0f, -700.0f, -500.0f}, {0.0f, 0.0f, 0.0f}).light.intensity = 1.6f;
+    Object& warm = light(s, LightType::Point, {500.0f, -260.0f, -260.0f}, {});
+    warm.light.color = {1.0f, 0.6f, 0.3f};
+    warm.light.radius = 260.0f;
+    Object& spot = light(s, LightType::Spot, {-200.0f, -620.0f, -420.0f}, {-60.0f, 60.0f, 0.0f});
+    spot.light.color = {0.45f, 0.65f, 1.0f};
+    spot.light.intensity = 3.0f;
+    spot.light.cone = 50.0f;
+    spot.light.feather = 30.0f;
+    t.spot = spot.id;
+    remove_unused_materials(s);
+    set_camera(s, {60.0f, -330.0f, -1250.0f}, {20.0f, 40.0f, 0.0f});
+    return t;
+}
+// エディタの視点と同じく、描く写しにだけ印を付ける
+TestScene solo_scene(std::string name, std::string about, const Scene& scene, const std::vector<std::string>& picked) {
+    const std::optional<Solo> solo = start_solo(scene, picked);
+    if (!solo) throw std::runtime_error("見た目のテスト: ソロにできない: " + name);
+    Scene shown = frame_of(scene, 0.0, nullptr);
+    apply_solo(*solo, shown);
+    TestScene t = make(std::move(name), std::move(about), std::move(shown));
+    t.quality.ssaa = 2;
+    return t;
+}
+
+// 130. 形のソロ (M2-73): 床・とげ・くり抜きの箱・輪・鏡の球だけ。とげの付く球、輪の親の円錐、赤い柱、煙、ほこりは、影・映り込み・すき間の陰りにも出ない
+TestScene solo_objects() {
+    SoloStage stage = solo_stage();
+    stage.scene.effects.ao.enabled = true;
+    stage.scene.effects.ao.strength = 1.0f;
+    stage.scene.effects.ao.radius = 80.0f;
+    TestScene t = solo_scene("solo_objects", "形のソロ: 床・とげ・穴のあいた箱・輪・鏡の球だけが、元の場所に出る。隠れた球・円錐・赤い柱・煙・ほこりは、影・映り込み・すき間の陰りにも出ない",
+                             stage.scene, {stage.floor, stage.spikes, stage.box, stage.ring, stage.ball});
+    t.quality.reflection = ReflectionQuality::High;
+    return t;
+}
+
+// 131. ライトだけのソロ (M2-73): 形は全部残し、青いスポットだけで照らす。ほかのライトと大気の太陽は消え、空の映り込みと明るさは残る
+TestScene solo_light() {
+    SoloStage stage = solo_stage();
+    stage.scene.environment.preset = text3d::EnvPreset::Atmosphere;
+    stage.scene.environment.atmosphere.sky.sun_elevation = 35.0f;
+    stage.scene.environment.background.show = true;
+    stage.scene.environment.intensity = 0.4f;
+    return solo_scene("solo_light", "ライトのソロ: 形は全部残り、青いスポットだけで照らす。ディレクショナル・ポイント・大気の太陽は消え、空は残る", stage.scene, {stage.spot});
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -5244,6 +5345,8 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(view_backdrop());
     v.push_back(view_backdrop_image(assets_dir));
     v.push_back(effects_off());
+    v.push_back(solo_objects());
+    v.push_back(solo_light());
     return v;
 }
 

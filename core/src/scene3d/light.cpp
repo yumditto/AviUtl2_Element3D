@@ -117,7 +117,7 @@ LightRig resolve_lights(const Scene& scene) {
     for (const Object& o : scene.objects) {
         if (o.type != ObjectType::Light) continue;
         any = true;
-        if (!is_visible(scene, o)) continue;
+        if (!is_shown(scene, o)) continue;
         const LightProps& p = o.light;
         const float intensity = std::max(finite_or(p.intensity, 0.0f), 0.0f);
         const Vec3 c{std::clamp(finite_or(p.color.x, 1.0f), 0.0f, 1.0f), std::clamp(finite_or(p.color.y, 1.0f), 0.0f, 1.0f),

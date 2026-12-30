@@ -62,6 +62,7 @@ constexpr CommandRow kCommands[] = {
      }, true},
     {Command::CameraSwitch, "camera_switch", "カメラの切り替え", place::kAnywhere, {}, switch_camera},
     {Command::BackdropSwitch, "backdrop_switch", "プレビューの背景の切り替え", place::kAnywhere, {}, switch_backdrop, true},
+    {Command::Solo, "solo", "ソロ表示", place::kAnywhere, {key(KeyCode::Slash)}, toggle_solo, true},
     // オブジェクト
     {Command::Add, "add", "追加", place::kObjects, {shift(KeyCode::A)}, [] { open_add_menu(); }},
     {Command::Duplicate, "duplicate", "複製", place::kObjects, {ctrl(KeyCode::D)}, duplicate_later},

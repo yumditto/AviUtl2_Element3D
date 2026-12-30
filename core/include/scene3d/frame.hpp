@@ -85,6 +85,9 @@ text3d::Mat4 transform_matrix(const Transform& t);
 text3d::Mat4 world_matrix(const Scene& scene, const Object& object, const SceneIds* ids = nullptr);
 // 親をたどって見えるか (自分か親のどれかが visible == false なら見えない)
 bool is_visible(const Scene& scene, const Object& object, const SceneIds* ids = nullptr);
+// 描くか・視点のクリックに当たるか・吸着の相手になるか・照らすか (M2-73)。is_visible で、ソロ表示で隠していないもの。
+// ほかの物の場所や形を決める計算 (くり抜き・散布の表面・注視点など) では、これではなく is_visible を使う
+bool is_shown(const Scene& scene, const Object& object, const SceneIds* ids = nullptr);
 
 // オブジェクトの面ごと・縁ごとの質感 (FaceMaterialIds と Border::material から)。
 // 空の id は「前面と同じ」、前面も空 / 見つからなければ既定の質感 (金)

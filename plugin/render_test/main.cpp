@@ -607,7 +607,7 @@ int run() {
                 if (pass_no == 0) r.note += format("霧 %d 万升 ", (report.render.fog_cells + 5000) / 10000);
             }
             // 煙・雲 (M2-55)。同じシーンの 2 回目は、濃さの格子を作り直さない
-            if (std::any_of(t.scene.objects.begin(), t.scene.objects.end(), [](const scene3d::Object& o) { return o.type == scene3d::ObjectType::Volume; })) {
+            if (std::any_of(t.scene.objects.begin(), t.scene.objects.end(), [](const scene3d::Object& o) { return o.type == scene3d::ObjectType::Volume && !o.solo_hidden; })) {
                 if (!report.render.volume_error.empty() || report.render.volumes == 0 || (pass_no == 1 && report.render.volumes_built > 0)) {
                     r.note += "煙・雲を描けないか、使い回せません: " + narrow(report.render.volume_error) + " ";
                     ok = false;
@@ -616,7 +616,7 @@ int run() {
                 if (pass_no == 0) r.note += format("煙・雲 %d 個 ", report.render.volumes);
             }
             // 空気中の浮遊物 (M2-56)
-            if (std::any_of(t.scene.objects.begin(), t.scene.objects.end(), [](const scene3d::Object& o) { return o.type == scene3d::ObjectType::Motes; })) {
+            if (std::any_of(t.scene.objects.begin(), t.scene.objects.end(), [](const scene3d::Object& o) { return o.type == scene3d::ObjectType::Motes && !o.solo_hidden; })) {
                 if (!report.render.motes_error.empty() || report.render.motes == 0) {
                     r.note += "浮遊物を描けません: " + narrow(report.render.motes_error) + " ";
                     ok = false;

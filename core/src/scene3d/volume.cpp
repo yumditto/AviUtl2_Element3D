@@ -104,7 +104,7 @@ std::string pick_volume(const Scene& scene, const FrameCamera& camera, float wid
     float best_cover = 0.0f, best_enter = 0.0f;
     const SceneIds ids(scene);
     for (const Object& o : scene.objects) {
-        if (o.type != ObjectType::Volume || !is_visible(scene, o, &ids)) continue;
+        if (o.type != ObjectType::Volume || !is_shown(scene, o, &ids)) continue;
         const text3d::VolumeParams v = volume_look(o.volume, {}, {}).params;
         const std::optional<text3d::Mat4> local = inverse_transform(world_matrix(scene, o, &ids));
         if (!(v.density > 0.0f) || !local) continue;
