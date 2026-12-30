@@ -1,14 +1,16 @@
-// タイムライン: 再生・時間・キーの設定・範囲のバー (docs/code-map.md)
+// タイムライン: 再生・時間の目盛り・行・キー・範囲のバー (docs/code-map.md)。上の 1 行は editor_timeline_bar.cpp
 #include "editor_internal.hpp"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 
 #include "common.hpp"
 #include "scene3d/keyframe_edit.hpp"
 #include "scene3d/object_edit.hpp"
+#include "scene3d/timeline_layout.hpp"
 
 namespace scene3d::plugin::editor {
 
@@ -75,6 +77,8 @@ void set_time(double t) {
     g.request_shapes = true;
 }
 
+}  // namespace
+
 // 再生の長さ: 「設定」の長さ (0 ならキーの最後まで)
 double play_length() {
     double len = g.scene.settings.duration;
@@ -85,8 +89,6 @@ double play_length() {
     }
     return len;
 }
-
-}  // namespace
 
 void start_playback() {
     if (play_length() <= 0.0) return;
@@ -149,55 +151,12 @@ std::vector<ImVec2> ease_graph(const EaseCurve& curve, int steps) {
 
 namespace {
 
-// キーを選んでいるときの設定 (イージング)
-void draw_key_panel() {
-    Track* tr = find_track(g.scene, g.key_target);
-    if (!tr || g.key_index < 0 || g.key_index >= static_cast<int>(tr->keys.size())) {
-        g.key_index = -1;
-        return;
-    }
-    Key& k = tr->keys[static_cast<std::size_t>(g.key_index)];
-    ImGui::SameLine();
-    ui::note_inline("| キー %.2f 秒", k.t);
-    ImGui::SameLine();
-    const bool last = g.key_index + 1 >= static_cast<int>(tr->keys.size());
-    ui::begin_disabled(last);
-    if (ui::begin_combo_width("##ease", ease_label(k.ease), ImGui::GetFontSize() * ui::kEaseComboEm)) {
-        if (ease_menu_items(k.ease, kHoldKeyHelp)) {
-            if (has_curve_shape(k.ease)) open_curve_for_key();
-            g.view_dirty = true;
-            g.pending_commit = true;
-        }
-        ui::end_combo();
-    }
-    ui::help(last ? "最後のキーです (イージングは次のキーまでの値の変わり方)" : "このキーから次のキーまでのイージング");
-    ImGui::SameLine();
-    if (curve_window_button(k.ease)) open_curve_for_key();
-    if (has_curve_shape(k.ease)) {
-        ImGui::SameLine();
-        if (ui::check_inline("反転", &k.reverse, "イージングを前後に裏返す")) {
-            g.view_dirty = true;
-            g.pending_commit = true;
-        }
-    }
-    // 動き方の形を小さく描く
-    ImGui::SameLine();
-    const float h = ImGui::GetFrameHeight();
-    const ImVec2 p0 = ImGui::GetCursorScreenPos();
-    ImGui::Dummy(ImVec2(h * 1.6f, h));
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRect(p0, ImVec2(p0.x + h * 1.6f, p0.y + h), ui::color::graph_line);
-    const std::vector<ImVec2> graph = ease_graph(last ? EaseCurve{} : k, 24);
-    const float pad = !last && k.ease == Ease::Hold ? h * 0.2f : 0.0f;  // 段の縦の線が枠と重ならないように
-    ImVec2 prev = p0;
-    for (std::size_t i = 0; i < graph.size(); ++i) {
-        const ImVec2 q(p0.x + pad + graph[i].x * (h * 1.6f - pad * 2.0f), p0.y + h - std::clamp(graph[i].y, -0.2f, 1.2f) * h * 0.8f - h * 0.1f);
-        if (i > 0) dl->AddLine(prev, q, ui::color::accent, ui::px(ui::kLine));
-        prev = q;
-    }
-    ui::end_disabled();
-    ImGui::SameLine();
-    if (ui::small_button("キーを削除", with_keys("選んだキーを削除します ({delete_key})"))) delete_selected_key();
+// シーンの設定の持ち主 (環境・霧・効果)
+Selection timeline_group_selection(const std::string& id) {
+    if (id == "environment") return Selection::Environment;
+    if (id == "fog") return Selection::Fog;
+    if (id == "effects") return Selection::Effects;
+    return Selection::None;
 }
 
 // タイムラインの持ち主の行 (M2-4): 一覧のオブジェクト (一覧と同じ並び・字下げ)、文字アニメ (3Dテキストの下)、
@@ -208,8 +167,27 @@ struct TimelineGroup {
     bool object = false;
     ObjectKind kind = ObjectKind::Solid;  // object のときの種類 (バーの色。M2-14)
     const char* badge = nullptr;          // くり抜き・合体の中の形: 組み合わせ方 (元・引く・足す・重なり)
+    // 一覧と同じ、種類のアイコンと色 (M2-69)。weak: 隠している (親を隠した中も) ので薄く出す
+    ui::Icon icon = ui::Icon::Material;
+    ImU32 icon_color = ui::color::text_weak;
+    bool weak = false;
     std::vector<std::size_t> tracks;
 };
+
+// オブジェクトでない持ち主 (文字アニメ・環境・霧・効果・質感) のアイコン
+void set_owner_icon(TimelineGroup& gr) {
+    for (const TextAnimator& a : g.scene.text_animators) {
+        if (a.id != gr.id) continue;
+        gr.icon = text_anim_icon(a.kind);
+        gr.icon_color = ui::color::kind_solid_icon;
+        return;
+    }
+    const Selection which = timeline_group_selection(gr.id);
+    if (which == Selection::None) return;
+    for (const SceneRow& row : scene_rows()) {
+        if (row.which == which) gr.icon = row.icon;
+    }
+}
 
 std::vector<TimelineGroup> timeline_groups() {
     std::unordered_map<std::string, std::vector<std::size_t>> by_owner;
@@ -229,14 +207,20 @@ std::vector<TimelineGroup> timeline_groups() {
         gr.depth = depth;
         gr.object = object;
         if (const auto it = by_owner.find(id); it != by_owner.end()) gr.tracks = it->second;
+        if (!object) set_owner_icon(gr);
         placed.insert(id);
         out.push_back(std::move(gr));
     };
+    int hidden_depth = std::numeric_limits<int>::max();  // 隠している物の段。これより深い行も隠れている
     const std::unordered_map<std::string_view, const char*> badges = boolean_badges(g.scene);
     for (const TreeRow& row : tree_rows(g.scene)) {
         const Object& o = g.scene.objects[row.index];
         take(o.id, row.depth, true);
         out.back().kind = object_kind(o);
+        out.back().icon = object_icon(o);
+        out.back().icon_color = kind_style(out.back().kind).icon;
+        if (row.depth <= hidden_depth) hidden_depth = o.visible ? std::numeric_limits<int>::max() : row.depth;
+        out.back().weak = hidden_depth != std::numeric_limits<int>::max();
         if (const auto it = badges.find(o.id); it != badges.end()) out.back().badge = it->second;
         if (o.id != kTextObjectId) continue;
         for (const TextAnimator& a : g.scene.text_animators) {
@@ -252,13 +236,6 @@ std::vector<TimelineGroup> timeline_groups() {
 bool is_text_animator(const std::string& id) {
     const std::vector<TextAnimator>& list = g.scene.text_animators;
     return std::any_of(list.begin(), list.end(), [&](const TextAnimator& a) { return a.id == id; });
-}
-// シーンの設定の持ち主 (環境・霧・効果)
-Selection timeline_group_selection(const std::string& id) {
-    if (id == "environment") return Selection::Environment;
-    if (id == "fog") return Selection::Fog;
-    if (id == "effects") return Selection::Effects;
-    return Selection::None;
 }
 bool timeline_group_selected(const std::string& id) {
     if (g.picked_anim == id) return g.sel == Selection::Text;
@@ -453,111 +430,153 @@ void go_to_key(bool next) {
     if (t) set_time(*t);
 }
 
-void draw_timeline() {
-    const ImGuiStyle& style = ImGui::GetStyle();
-    const double fps = edit_fps();
+namespace {
 
-    // 上の行: 再生、前・次のキー、今の時間、選んだキーの設定
-    if (ui::button(g.playing ? "停止###play" : "再生###play",
-                   with_keys("エディタの中だけで再生します ({play})。止めた所へ本体のカーソルを合わせます"))) {
-        run_command(Command::Play);
-    }
-    ImGui::SameLine();
-    if (ui::arrow_button("##prev", ImGuiDir_Left)) run_command(Command::PreviousKey);
-    ui::help("前のキーへ動く");
-    ImGui::SameLine();
-    if (ui::arrow_button("##next", ImGuiDir_Right)) run_command(Command::NextKey);
-    ui::help("次のキーへ動く");
-    ImGui::SameLine();
-    ImGui::Text("%.2f 秒 (%lld フレーム)", g.time, static_cast<long long>(std::llround(g.time * fps)));
-    if (!g.has_host_time) {
-        ImGui::SameLine();
-        ui::note_inline("(本体のプレビューにこのオブジェクトが出ると、本体のカーソルに合わせます)");
-    } else if (g.host_time.mode == TimeMode::Direct) {
-        ImGui::SameLine();
-        ui::note_inline("(時間の指定: 直接指定)");
-    }
-    draw_key_panel();
+// 時間を並べる範囲 (画面の座標)
+struct TimeArea {
+    float left = 0.0f, right = 0.0f;  // 名前の列の右端から、区画の右の端まで
+    float x0 = 0.0f, w = 1.0f;        // 0 秒の場所と、length 秒の長さ (左右は、端のキーと印が切れないように空ける)
+    double length = 1.0;
 
-    // 時間の目盛り (ドラッグで時間を動かす。本体のカーソルも動く)
-    const float label_w = ui::px(ui::kTimelineLabelWidth);
-    const ImVec2 origin = ImGui::GetCursorScreenPos();
-    const float area_x0 = origin.x + label_w;
-    const float area_w = std::max(ImGui::GetContentRegionAvail().x - label_w - ui::px(ui::space::s), ui::px(ui::kMinArea));
-    const double len = timeline_length();
-    const auto x_of = [&](double t) { return area_x0 + static_cast<float>(t / len) * area_w; };
-    const auto t_of = [&](float x) { return std::clamp(static_cast<double>((x - area_x0) / area_w) * len, 0.0, len); };
-    const float ruler_h = ImGui::GetFrameHeight();
-    ImGui::SetCursorScreenPos(ImVec2(area_x0, origin.y));
-    ImGui::InvisibleButton("##ruler", ImVec2(area_w, ruler_h));
+    float x_of(double t) const { return x0 + static_cast<float>(t / length) * w; }
+    double t_of(float x) const { return std::clamp(static_cast<double>((x - x0) / w) * length, 0.0, length); }
+};
+
+// 時間の目盛りと、再生位置の線の上の札。どこをドラッグしても時間が動く (本体のカーソルも)。
+// 札をつかんだときは、つかんだ所からの動きの分だけ動かす (押しただけでは動かない)
+void draw_ruler(const TimeArea& area, float top, float h) {
+    const auto mark_text = [] {
+        // 動かしている間は、フレーム数も
+        static char text[64];
+        if (g.scrubbing) {
+            std::snprintf(text, sizeof(text), "%.2f 秒  %lld フレーム", g.time, static_cast<long long>(std::llround(g.time * edit_fps())));
+        } else {
+            std::snprintf(text, sizeof(text), "%.2f", g.time);
+        }
+        return text;
+    };
+    struct Mark {
+        ImVec2 mn, mx;
+    };
+    const auto mark_box = [&](const char* text) {
+        const float w = ImGui::CalcTextSize(text).x + ui::px(ui::space::s) * 2.0f, mark_h = std::floor(ui::px(ui::kTimeMarkHeight));
+        const float x = std::floor(centered_label(area.x_of(g.time), w, area.left, area.right)), y = std::floor(top + (h - mark_h) * 0.5f);
+        return Mark{ImVec2(x, y), ImVec2(x + w, y + mark_h)};
+    };
+    ui::push_note_font();
+    const Mark before = mark_box(mark_text());
+    ui::pop_font();
+    ImGui::SetCursorScreenPos(ImVec2(area.left, top));
+    ImGui::InvisibleButton("##ruler", ImVec2(std::max(area.right - area.left, 1.0f), h));
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const bool on_mark = ImGui::IsItemHovered() && mouse.x >= before.mn.x && mouse.x < before.mx.x;
+    static float grab = 0.0f;  // つかんだ所と、再生位置の線の差
+    if (ImGui::IsItemActivated()) grab = on_mark ? mouse.x - area.x_of(g.time) : 0.0f;
     if (ImGui::IsItemActive()) {
         g.playing = false;
         g.scrubbing = true;
-        const double t = snap_time(t_of(ImGui::GetIO().MousePos.x));
+        const double t = snap_time(area.t_of(mouse.x - grab));
         if (t != g.time) set_time(t);
     }
     if (ImGui::IsItemDeactivated()) {
         g.scrubbing = false;
         g.seek_pending = true;
     }
-    ui::help("ドラッグで時間を動かす (本体のカーソルも動きます)");
+    const bool held = ImGui::IsItemActive();
+    if (on_mark || held) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+    if (!held) ui::help("ドラッグで時間を動かす (本体のカーソルも動きます)");
+
+    // 目盛り: 数字の所は長い線、その間は短い線
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(ImVec2(area_x0, origin.y), ImVec2(area_x0 + area_w, origin.y + ruler_h), ui::color::bg);
-    static const double kSteps[] = {0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 300.0};
-    double step = kSteps[std::size(kSteps) - 1];
-    for (const double s : kSteps) {
-        if (s / len * area_w >= ui::px(ui::kTimelineTickGap)) {
-            step = s;
-            break;
-        }
-    }
+    const TimeRuler ruler = time_ruler(area.length, area.w, ui::px(ui::kTimelineTickGap));
+    const float text_y = std::floor(top + (h - ImGui::GetTextLineHeight()) * 0.5f), bottom = top + h;
     for (int i = 0;; ++i) {
-        const double t = step * i;
-        if (t > len + 1e-9) break;
-        const float x = x_of(t);
-        dl->AddLine(ImVec2(x, origin.y + ruler_h * 0.55f), ImVec2(x, origin.y + ruler_h), ui::color::graph_line, ui::px(ui::kLine));
+        const double t = ruler.step * i / ruler.parts;
+        if (t > area.length + 1e-9) break;
+        const float x = std::floor(area.x_of(t));
+        if (i % ruler.parts != 0) {
+            dl->AddLine(ImVec2(x, top + h * 0.7f), ImVec2(x, bottom), ui::color::graph_line, ui::px(ui::kLine));
+            continue;
+        }
+        dl->AddLine(ImVec2(x, top + h * 0.3f), ImVec2(x, bottom), ui::color::graph_line, ui::px(ui::kLine));
         char buf[24];
         std::snprintf(buf, sizeof(buf), "%gs", t);
-        dl->AddText(ImVec2(x + ui::px(ui::space::xs), origin.y), ui::color::text_weak, buf);
+        const float text_x = x + ui::px(ui::space::xs);
+        if (text_x + ImGui::CalcTextSize(buf).x <= area.right) dl->AddText(ImVec2(text_x, text_y), ui::color::text_weak, buf);
     }
     // シーンの長さ (設定の「長さ」) の終わり
-    if (g.scene.settings.duration > 0.0 && g.scene.settings.duration < len) {
-        const float x = x_of(g.scene.settings.duration);
-        dl->AddLine(ImVec2(x, origin.y), ImVec2(x, origin.y + ruler_h), ui::color::text_weak, ui::px(ui::kLineBold));
+    if (g.scene.settings.duration > 0.0 && g.scene.settings.duration < area.length) {
+        const float x = area.x_of(g.scene.settings.duration);
+        dl->AddLine(ImVec2(x, top), ImVec2(x, bottom), ui::color::text_weak, ui::px(ui::kLineBold));
     }
 
+    // 再生位置の線と札 (目盛りの上に重ねる)
+    ui::push_note_font();
+    const char* const text = mark_text();
+    const Mark mark = mark_box(text);
+    const float x = area.x_of(g.time);
+    dl->AddLine(ImVec2(x, mark.mn.y), ImVec2(x, bottom), ui::color::accent, ui::px(ui::kLineBold));
+    dl->AddRectFilled(mark.mn, mark.mx, held ? ui::color::accent_active : on_mark ? ui::color::accent_hover : ui::color::accent, ui::px(ui::kRadiusFrame));
+    dl->AddText(ImVec2(mark.mn.x + ui::px(ui::space::s), std::floor((mark.mn.y + mark.mx.y - ImGui::GetTextLineHeight()) * 0.5f)),
+                ui::color::on_accent, text);
+    ui::pop_font();
+}
+
+}  // namespace
+
+void draw_timeline(float names_right) {
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const float ruler_h = std::floor(ImGui::GetFrameHeight());
+    TimeArea area;
+    area.left = names_right;
+    area.right = origin.x + ImGui::GetContentRegionAvail().x;
+    area.x0 = area.left + ui::px(ui::space::m);
+    area.w = std::max(area.right - ui::px(ui::space::l) - area.x0, ui::px(ui::kMinArea));  // 右は、流れる棒の分
+    area.length = timeline_length();
+    const auto x_of = [&](double t) { return area.x_of(t); };
+    const auto t_of = [&](float x) { return area.t_of(x); };
+    const float area_x0 = area.x0, area_w = area.w;
+
+    // 目盛りから下は、区画の端まで一番奥の色 (上の行は panel_dark)
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 win = ImGui::GetWindowPos(), win_end(win.x + ImGui::GetWindowWidth(), win.y + ImGui::GetWindowHeight());
+    dl->PushClipRect(win, win_end, false);
+    dl->AddRectFilled(ImVec2(win.x, origin.y), win_end, ui::color::bg);
+    dl->PopClipRect();
+    draw_ruler(area, origin.y, ruler_h);
+
     // トラック (1 行 = 1 つのプロパティ)
-    const float rows_top = origin.y + ruler_h + style.ItemSpacing.y;
-    ImGui::SetCursorScreenPos(ImVec2(origin.x, rows_top));
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ui::color::bg);  // 行は一番奥の色 (上の行は panel_dark)
+    ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + ruler_h));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ui::color::bg);
     ImGui::BeginChild("##tracks", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
     ImGui::PopStyleColor();
     ImDrawList* rdl = ImGui::GetWindowDrawList();
     const float row_h = std::floor(ui::px(ui::kRowHeight));
-    if (g.scene.animation.empty()) {
-        ui::note("キーはまだありません。右の設定の ◇ を押すと、今の時間にキーを打てます。");
-    }
+    // 見えている行か (見えない行は、部品だけを置いて描かない。つかんだまま流しても続けられるように)
+    const float clip_top = rdl->GetClipRectMin().y, clip_bottom = rdl->GetClipRectMax().y;
+    const auto in_view = [&](float y) { return y + row_h > clip_top && y < clip_bottom; };
+    const float text_top = std::floor((row_h - ImGui::GetFontSize()) * 0.5f);
+    const float names_end = area.left - ui::px(ui::space::xs);  // 名前を切る所
     bool changed_keys = false;
     // まとまりの帯 (M2-14)。行はすき間なく並ぶので、つながって 1 つの帯に見える
     const auto draw_bands = [&](ImVec2 row, const std::vector<TreeLook::Band>& bands) {
-        for (const TreeLook::Band& b : bands) rdl->AddRectFilled(row, ImVec2(area_x0 + area_w, row.y + row_h), b.color);
+        for (const TreeLook::Band& b : bands) rdl->AddRectFilled(row, ImVec2(area.right, row.y + row_h), b.color);
     };
-    // 値 1 つの行 (キーの ◆。indent: 名前の字下げ px)
-    const auto track_row = [&](std::size_t ti, float indent, const std::vector<TreeLook::Band>& bands) {
+    // 値 1 つの行 (キーの ◆。name_x: 名前の左端)
+    const auto track_row = [&](std::size_t ti, float name_x, const std::vector<TreeLook::Band>& bands) {
         Track& tr = g.scene.animation[ti];
         ImGui::PushID(static_cast<int>(ti));
         const ImVec2 row = ImGui::GetCursorScreenPos();
         const bool selected_row = tr.target == g.key_target;
-        rdl->AddRectFilled(ImVec2(area_x0, row.y), ImVec2(area_x0 + area_w, row.y + row_h),
-                           selected_row ? ui::color::accent_bg : ui::color::bg);
-        draw_bands(row, bands);
-        const std::string& label = cached_value_label(tr.target);
-        rdl->PushClipRect(row, ImVec2(area_x0 - ui::px(ui::space::xs), row.y + row_h), true);
-        rdl->AddText(ImVec2(row.x + indent + ui::px(ui::space::xs), row.y + (row_h - ImGui::GetFontSize()) * 0.5f),
-                     selected_row ? ui::color::text : ui::color::text_weak, label.c_str());
-        rdl->PopClipRect();
+        const bool shown = in_view(row.y);
+        if (shown) {
+            if (selected_row) rdl->AddRectFilled(ImVec2(area.left, row.y), ImVec2(area.right, row.y + row_h), ui::color::accent_bg);
+            draw_bands(row, bands);
+            ui::clipped_text(rdl, row, ImVec2(names_end, row.y + row_h), ImVec2(name_x, row.y + text_top),
+                             selected_row ? ui::color::text : ui::color::text_weak, cached_value_label(tr.target).c_str());
+        }
         // キーとキーの間に線 (動いている区間 = 実線、止めている区間 = 破線)
-        for (std::size_t k = 1; k < tr.keys.size(); ++k) {
+        for (std::size_t k = 1; shown && k < tr.keys.size(); ++k) {
             const float y = row.y + row_h * 0.5f;
             const float from = x_of(tr.keys[k - 1].t), to = x_of(tr.keys[k].t);
             if (tr.keys[k - 1].ease == Ease::Hold) {
@@ -582,8 +601,8 @@ void draw_timeline() {
             // キーは文字の色、選んだキーはアクセント色 (マウスが乗ると明るく)
             ImU32 col = selected ? ui::color::accent : ui::color::text_weak;
             if (ImGui::IsItemHovered() && !selected) col = ui::color::text;
-            ui::draw_diamond(rdl, c, ui::px(ui::kTimelineKeyRadius), col, true);
-            if (selected) ui::draw_diamond(rdl, c, ui::px(ui::kTimelineKeyRing), ui::color::accent, false);
+            if (shown) ui::draw_diamond(rdl, c, ui::px(ui::kTimelineKeyRadius), col, true);
+            if (shown && selected) ui::draw_diamond(rdl, c, ui::px(ui::kTimelineKeyRing), ui::color::accent, false);
             ImGui::SetItemTooltip("%.2f 秒 (ドラッグで移動・右クリックでイージング)", tr.keys[k].t);
             // ドラッグで時間を動かす (動かしている間はキーの番号が変わるので、下でまとめて扱う)
             if (ImGui::IsItemActive() && !g.key_dragging && ImGui::IsMouseDragging(ImGuiMouseButton_Left, ui::px(ui::kDragThreshold))) {
@@ -603,6 +622,12 @@ void draw_timeline() {
                     g.pending_commit = true;
                 }
                 ImGui::Separator();
+                if (!changed_keys && has_curve_window(tr.keys[k].ease) &&
+                    ui::menu_item(curve_window_name(tr.keys[k].ease), curve_window_help(tr.keys[k].ease))) {
+                    g.key_target = tr.target;
+                    g.key_index = static_cast<int>(k);
+                    open_curve_for_key();
+                }
                 if (ui::menu_item("キーを削除")) {
                     remove_key(g.scene, tr.target, static_cast<int>(k));
                     g.key_index = -1;
@@ -634,9 +659,8 @@ void draw_timeline() {
         const bool open = has && g.timeline_closed.count(gr.id) == 0;
         const bool picked = gr.object ? is_picked(gr.id) : timeline_group_selected(gr.id);
         const float indent = indent_w * static_cast<float>(gr.depth);
-        rdl->AddRectFilled(ImVec2(area_x0, row.y), ImVec2(area_x0 + area_w, row.y + row_h), ui::color::bg);
-        draw_bands(row, look.bands[gi]);
-        if (picked) rdl->AddRectFilled(row, ImVec2(area_x0 - ui::px(ui::space::xs), row.y + row_h), ui::color::accent_bg, ui::px(ui::kRadiusButton));
+        const bool shown = in_view(row.y);
+        if (shown) draw_bands(row, look.bands[gi]);
         // 開く・閉じる三角と名前 (名前を押すと一覧・右の設定でそれを選ぶ)
         ImGui::SetCursorScreenPos(ImVec2(row.x + indent, row.y + (row_h - ui::row_height()) * 0.5f));
         if (ui::tree_toggle("##open", open, has)) {
@@ -647,7 +671,8 @@ void draw_timeline() {
             }
         }
         const ImVec2 name_at = ImGui::GetCursorScreenPos();
-        const float name_w = std::max(area_x0 - ui::px(ui::space::xs) - name_at.x, 1.0f);
+        const float name_w = std::max(names_end - name_at.x, 1.0f);
+        const float glyph = ui::px(ui::kIconSize), text_x = name_at.x + ui::px(ui::space::xs) + glyph + ui::px(ui::space::s);
         ImGui::SetCursorScreenPos(ImVec2(name_at.x, row.y));
         const std::string& name = cached_owner_label(gr.id);
         if (ImGui::InvisibleButton("##name", ImVec2(name_w, row_h))) {
@@ -657,6 +682,7 @@ void draw_timeline() {
                 select_timeline_group(gr);
             }
         }
+        const bool name_hovered = ImGui::IsItemHovered();
         // 名前をドラッグ: 並べ替え・グループへの出し入れ (M2-15)。選んでいる行なら選んでいるもの全部を運ぶ
         if (gr.object) {
             const std::vector<std::string> ids = picked ? picked_ids() : std::vector<std::string>{gr.id};
@@ -670,18 +696,31 @@ void draw_timeline() {
             gr, !gr.object ? "押すと選びます。左の三角で値ごとのキーの行を開く・閉じる"
                 : has      ? "押すと選びます。ドラッグで並べ替え (グループの上に置くと中へ)。左の三角で値ごとのキーの行を開く・閉じる"
                            : "押すと選びます。ドラッグで並べ替え (グループの上に置くと中へ)");
-        // くり抜き・合体の中の形: 右の端に組み合わせ方 (元・引く・足す・重なり)
-        float name_right = area_x0 - ui::px(ui::space::xs);
-        if (gr.badge) {
-            const float w = ImGui::CalcTextSize(gr.badge).x;
-            rdl->AddText(ImVec2(name_right - w - ui::px(ui::space::xs), row.y + (row_h - ImGui::GetFontSize()) * 0.5f),
-                         picked ? ui::color::text : ui::color::kind_boolean_picked, gr.badge);
-            name_right -= w + ui::px(ui::space::s);
+        // 名前の右クリック: 一覧の行と同じメニュー (範囲の操作のメニューは、バーの右クリック)
+        if (gr.object && ui::begin_item_menu("##menu")) {
+            if (!is_picked(gr.id)) select_object(gr.id);
+            object_menu();
+            ui::end_menu();
         }
-        rdl->PushClipRect(ImVec2(name_at.x, row.y), ImVec2(std::max(name_right, name_at.x), row.y + row_h), true);
-        rdl->AddText(ImVec2(name_at.x, row.y + (row_h - ImGui::GetFontSize()) * 0.5f),
-                     picked || ImGui::IsItemHovered() ? ui::color::text : ui::color::text_weak, name.c_str());
-        rdl->PopClipRect();
+        if (shown) {
+            // 一覧の行と同じ見た目: 種類のアイコンと名前、右の端に組み合わせ方 (元・引く・足す・重なり)
+            const ImVec2 mn(name_at.x, row.y), mx(names_end, row.y + row_h);
+            if (picked || name_hovered) {
+                const ImU32 back = !picked ? ui::color::raised_hover : name_hovered ? ui::color::accent_bg_hover : ui::color::accent_bg;
+                rdl->AddRectFilled(mn, mx, back, ui::px(ui::kRadiusButton));
+            }
+            const auto faded = [&](ImU32 col) { return gr.weak ? ui::color::with_alpha(col, ui::color::weak_icon_alpha) : col; };
+            ui::draw_icon(rdl, gr.icon, ImVec2(name_at.x + ui::px(ui::space::xs) + glyph * 0.5f, row.y + row_h * 0.5f), glyph, faded(gr.icon_color));
+            float name_right = names_end;
+            if (gr.badge) {
+                const float w = ImGui::CalcTextSize(gr.badge).x;
+                rdl->AddText(ImVec2(name_right - w - ui::px(ui::space::xs), row.y + text_top),
+                             picked ? ui::color::text : faded(ui::color::kind_boolean_icon), gr.badge);
+                name_right -= w + ui::px(ui::space::s);
+            }
+            ui::clipped_text(rdl, mn, ImVec2(std::max(name_right, mn.x), mx.y), ImVec2(text_x, row.y + text_top),
+                             gr.weak && !picked && !name_hovered ? ui::color::text_weak : ui::color::text, name.c_str());
+        }
         if (gr.object && gr.id == kTextObjectId) {
             timeline_text_bar(gr.id, row, row_h, area_x0, area_w, picked);
         } else if (gr.object) {
@@ -712,13 +751,13 @@ void draw_timeline() {
         ImGui::SetCursorScreenPos(ImVec2(row.x, row.y + row_h));
         if (open) {
             for (const std::size_t ti : gr.tracks) {
-                track_row(ti, indent + indent_w * 2.0f, look.bands[gi]);
+                track_row(ti, text_x + ui::px(ui::space::s), look.bands[gi]);
                 if (changed_keys) break;
             }
         }
         // 並べ替えの行き先 (M2-15)
         if (gr.object) {
-            const ImVec2 end(area_x0 + area_w, ImGui::GetCursorScreenPos().y);
+            const ImVec2 end(area.right, ImGui::GetCursorScreenPos().y);
             std::string payload;
             bool dropped = false;
             const ui::DropSpot spot =
@@ -752,9 +791,15 @@ void draw_timeline() {
             }
             if (dropped && spot != ui::DropSpot::None) move_objects_later(split_ids(payload), groups[at].id, place);
         }
-        look.draw_guides(rdl, gi, row.x, indent_w, row.y, std::floor(row.y + row_h * 0.5f),
-                         ImGui::GetCursorScreenPos().y, row.x + indent + (has ? 0.0f : indent_w * 0.6f));
+        if (const float next = ImGui::GetCursorScreenPos().y; next > clip_top && row.y < clip_bottom) {
+            look.draw_guides(rdl, gi, row.x, indent_w, row.y, std::floor(row.y + row_h * 0.5f), next, row.x + indent + (has ? 0.0f : indent_w * 0.6f));
+        }
         ImGui::PopID();
+    }
+    float line_bottom = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;  // 再生位置の線の下の端 (注の字には重ねない)
+    if (g.scene.animation.empty()) {
+        line_bottom = std::min(line_bottom, ImGui::GetCursorScreenPos().y);
+        ui::note("キーはまだありません。右の設定の ◇ を押すと、今の時間にキーを打てます。");
     }
     // 行の下の空いた所へ: 一番上の段の一番後ろ (グループの外) へ (M2-15)
     if (ImGui::GetDragDropPayload()) {
@@ -767,9 +812,9 @@ void draw_timeline() {
         std::string payload;
         bool dropped = false;
         if (last < groups.size() &&
-            ui::drop_spot("##drop_end", kDragObjects, mn, ImVec2(area_x0 + area_w, bottom), row_h, false, &payload, &dropped) !=
+            ui::drop_spot("##drop_end", kDragObjects, mn, ImVec2(area.right, bottom), row_h, false, &payload, &dropped) !=
                 ui::DropSpot::None) {
-            ui::drop_line(mn.x, area_x0 + area_w, mn.y);
+            ui::drop_line(mn.x, area.right, mn.y);
             if (dropped) move_objects_later(split_ids(payload), groups[last].id, DropPlace::After);
         }
     }
@@ -794,14 +839,10 @@ void draw_timeline() {
     // 今の時間の線
     {
         const float x = x_of(g.time);
-        const ImVec2 wmin = ImGui::GetWindowPos();
-        const ImVec2 wsize = ImGui::GetWindowSize();
-        rdl->AddLine(ImVec2(x, wmin.y), ImVec2(x, wmin.y + wsize.y), ui::color::accent, ui::px(ui::kLineBold));
+        rdl->AddLine(ImVec2(x, ImGui::GetWindowPos().y), ImVec2(x, line_bottom), ui::color::accent, ui::px(ui::kLineBold));
     }
     if (ImGui::IsWindowFocused()) g.place_now = g.place_now.value_or(place::kNone) | place::kKeys;  // Delete で選んだキーを消す
     ImGui::EndChild();
-    const float x = x_of(g.time);
-    dl->AddLine(ImVec2(x, origin.y), ImVec2(x, origin.y + ruler_h), ui::color::accent, ui::px(ui::kLineBold));
 }
 
 }  // namespace scene3d::plugin::editor

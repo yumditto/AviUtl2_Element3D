@@ -298,6 +298,9 @@ bool icon_button(const char* id, Icon icon, const char* name, const char* shortc
     if (look == ButtonLook::Tool) {
         back = color::accent;
         ink = color::on_accent;
+    } else if (look == ButtonLook::Primary) {
+        back = held ? color::accent_active : hovered ? color::accent_hover : color::accent;
+        ink = color::on_accent;
     } else if (look == ButtonLook::On) {
         back = held ? color::accent_bg_active : hovered ? color::accent_bg_hover : color::accent_bg;
         ink = hovered ? color::text : color::accent;

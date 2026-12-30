@@ -27,8 +27,6 @@ std::string text_anim_name(const Scene& scene, std::size_t index) {
     return numbered_name(text_anim_kind_label(list[index].kind), list, index, [](const TextAnimator& a) { return a.kind; });
 }
 
-namespace {
-
 ui::Icon text_anim_icon(TextAnimKind kind) {
     switch (kind) {
         case TextAnimKind::Entrance: return ui::Icon::Entrance;
@@ -42,6 +40,8 @@ ui::Icon text_anim_icon(TextAnimKind kind) {
     }
     return ui::Icon::Delay;
 }
+
+namespace {
 
 // 追加のメニューに出す 1 行の説明 (くわしくは text_anim_kind_help)
 const char* text_anim_kind_note(TextAnimKind kind) {

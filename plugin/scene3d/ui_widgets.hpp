@@ -103,9 +103,10 @@ bool menu_item(const char* label, const char* help = nullptr, bool selected = fa
 // ボタンで開くメニュー (open_menu で開き、begin_menu が true なら menu_item を並べて end_menu)
 void open_menu(const char* id);
 bool begin_menu(const char* id);
-// 設定の行 (prop_row) を並べるメニュー (幅は kPopupWidth)
-bool begin_panel_menu(const char* id);
 void end_menu();
+// 設定の行 (prop_row) を並べるメニュー (width: 100% 表示の px)。中のボタンは、カードの中と同じ地に溶けない色
+bool begin_panel_menu(const char* id, float width = kPopupWidth);
+void end_panel_menu();
 // オン・オフのスイッチ。値の列の右端に置く (同じ行の左に値の部品を置くときは、先に reserve_right(check_width()))
 Edit check(const char* id, bool* v);
 // 色 (sRGB の 0〜1)。右の四角を押すと色を選ぶ窓。右クリックで初めの値に戻す
@@ -123,8 +124,6 @@ void value_table(const char* id, const std::vector<std::string>& headers, const 
 //---------------------------------------------------------------------
 // 名前付きのオン・オフ (名前の右にスイッチ)
 bool check_inline(const char* label, bool* v, const char* help = nullptr);
-// 矢印のボタン (前へ・次へ)
-bool arrow_button(const char* id, ImGuiDir dir);
 // いくつかから 1 つを選ぶ丸
 bool radio(const char* label, bool active);
 // 説明を 1 行で (並びの途中に置ける。printf と同じ書き方)
@@ -260,7 +259,7 @@ void keep_item_visible();
 //---------------------------------------------------------------------
 //	質感の窓 (M1-3): 区画のタブ・サムネイルの格子・画像
 //---------------------------------------------------------------------
-// 区画のタブ (下の区画の「タイムライン」「質感」)。選んでいるものは文字を明るくしてアクセント色の下線。押されたら true
+// 区画のタブ (下の区画の「タイムライン」「質感」)。見た目は segmented と同じで、幅は名前に合わせる。押されたら true
 bool tab(const char* label, bool active, const char* help = nullptr);
 // 画像を正方形 size px で描く (サムネイル・プレビュー)。tex が 0 なら描いている途中として灰色の丸
 void image(ImTextureID tex, float size);
@@ -339,6 +338,7 @@ enum class ButtonLook {
     Plain,  // 押すだけ
     On,     // オンにしてある (スナップなど。青い下地に青い絵)
     Tool,   // 使っている道具 (アクセント色で塗る。並びの中で 1 つだけ)
+    Primary,  // 押してほしいボタン (アクセント色で塗る。1 つの区画に 1 つだけ。「再生」)
 };
 bool icon_button(const char* id, Icon icon, const char* name, const char* shortcut = nullptr, ButtonLook look = ButtonLook::Plain,
                  const char* help = nullptr, float size = 0.0f);

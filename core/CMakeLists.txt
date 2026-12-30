@@ -96,6 +96,7 @@ add_library(scene3d_core STATIC
   src/scene3d/add_catalog.cpp
   src/scene3d/text_search.cpp
   src/scene3d/editor_layout.cpp
+  src/scene3d/timeline_layout.cpp
   src/scene3d/inspector_tabs.cpp
   src/scene3d/effect_switch.cpp
   src/scene3d/editor_settings.cpp

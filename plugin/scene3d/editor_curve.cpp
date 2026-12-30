@@ -14,19 +14,17 @@ namespace scene3d::plugin::editor {
 //---------------------------------------------------------------------
 // 形をグラフで編集できる動き方か
 bool has_curve_shape(Ease e) { return e == Ease::Bezier || e == Ease::Elastic || e == Ease::Bounce; }
-
-namespace {
-
 // 曲線の窓に出せる動き方か (「止める」は段の形を見るだけで、編集はできない。M2-57)
 bool has_curve_window(Ease e) { return has_curve_shape(e) || e == Ease::Hold; }
 
-}  // namespace
+const char* curve_window_name(Ease e) { return e == Ease::Hold ? "曲線を表示" : "曲線を編集"; }
+const char* curve_window_help(Ease e) {
+    if (e == Ease::Hold) return "段の形を見ます (形は決まっているので編集できません)";
+    return has_curve_shape(e) ? "点をドラッグして形を変える窓を開きます" : "形の決まったイージングです (ベジェ曲線・Elastic・Bounce は形を変えられます)";
+}
 
 // 曲線の窓を開くボタン (窓に出せない動き方なら何も出さない)。押したら true
-bool curve_window_button(Ease e) {
-    if (has_curve_shape(e)) return ui::small_button("曲線を編集");
-    return e == Ease::Hold && ui::small_button("曲線を表示", "段の形を見る (形は決まっているので編集できません)");
-}
+bool curve_window_button(Ease e) { return has_curve_window(e) && ui::small_button(curve_window_name(e), curve_window_help(e)); }
 
 namespace {
 
