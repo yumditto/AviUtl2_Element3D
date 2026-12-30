@@ -1,6 +1,7 @@
 #include "scene3d/asset_path.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <utility>
 
 #include "text3d/builtin_image.hpp"
@@ -97,6 +98,12 @@ std::string normalize_path(std::string_view path) {
     return join_parts(s.root, s.parts);
 }
 
+std::string path_key(std::string_view path) {
+    std::string key = normalize_path(path);
+    for (char& c : key) c = lower_ascii(c);
+    return key;
+}
+
 std::string parent_directory(std::string_view path) {
     const Split s = split_path(path);
     if (s.parts.empty()) return s.root;
@@ -167,6 +174,11 @@ std::string_view inside_preset_root(std::string_view path) {
 
 }  // namespace
 
+namespace {
+std::atomic<AssetFinder> g_finder{nullptr};
+}
+void set_asset_finder(AssetFinder finder) { g_finder = finder; }
+
 void set_preset_root(std::string root) { preset_root_value() = std::move(root); }
 const std::string& preset_root() { return preset_root_value(); }
 
@@ -193,6 +205,7 @@ std::vector<std::string> asset_candidates(const AssetPath& asset, std::string_vi
         if (inside.empty()) inside = inside_preset_root(asset.path);
         if (!inside.empty()) add(normalize_path(preset_root() + "\\" + std::string(inside)));
     }
+    if (const AssetFinder finder = g_finder; finder && !out.empty()) add(finder(out));
     return out;
 }
 

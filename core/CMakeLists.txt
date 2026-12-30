@@ -89,6 +89,12 @@ add_library(scene3d_core STATIC
   src/scene3d/material_preset.cpp
   src/scene3d/user_preset.cpp
   src/scene3d/preset_library.cpp
+  src/scene3d/preset_places.cpp
+  src/scene3d/preset_reader.cpp
+  src/scene3d/preset_groups.cpp
+  src/scene3d/asset_index.cpp
+  src/scene3d/io_thread.cpp
+  src/scene3d/thumb_cache.cpp
   src/scene3d/material_preview.cpp
   src/scene3d/model_preview.cpp
   src/scene3d/pbr_set.cpp
@@ -146,6 +152,8 @@ target_link_libraries(scene3d_core PUBLIC text3d::core)
 target_link_libraries(scene3d_core PRIVATE scene3d_cgltf scene3d_nanosvg text3d_clipper2)
 # くり抜き・合体 (S6-6) は Manifold。実装の詳細なので公開しない
 target_link_libraries(scene3d_core PRIVATE scene3d_manifold)
+# 小さな絵のファイル (M2-71) は zlib で縮める。実装の詳細なので公開しない
+target_link_libraries(scene3d_core PRIVATE scene3d_zlib)
 scene3d_configure_target(scene3d_core)
 # 重さの計測の場面 (M2-59): 1 場面 1 つの JSON を、文字の並びにして中へ入れる (長い文字列は MSVC で書けないため)
 set(_perf_scene_data "// core/src/scene3d/perf_scenes/*.json から CMake が作る\n#pragma once\nnamespace scene3d::perf_scene_data {\n")

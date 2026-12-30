@@ -4,10 +4,12 @@
 // 使う人ごとの、エディタの見え方と使い方だけの値。シーンには入れない (出力の絵を変える値は置かない)。
 // %APPDATA%\scene3d\settings.json に、初めの値から変えた項目だけを書く (置き場所とファイルの読み書きはプラグイン側)。
 // 項目を足すとき: EditorSettings に値を足し、editor_settings.cpp の表に名前を足す
+#include <array>
 #include <string>
 #include <string_view>
 
 #include "scene3d/key_bindings.hpp"
+#include "scene3d/preset_places.hpp"
 #include "scene3d/preview_background.hpp"
 
 namespace scene3d {
@@ -32,7 +34,11 @@ struct EditorSettings {
     bool show_timing = false;    // 処理時間を視点の左下に出す
     ViewSettings view;
     KeyChanges keys;  // ショートカットキー: 初めから変えた命令だけ (M2-70)
+    std::array<PresetPlaces, kPresetKinds> presets;  // プリセットの参照先: 種類ごと (M2-71)
     bool operator==(const EditorSettings&) const = default;
+
+    PresetPlaces& places(PresetKind kind) { return presets[static_cast<std::size_t>(kind)]; }
+    const PresetPlaces& places(PresetKind kind) const { return presets[static_cast<std::size_t>(kind)]; }
 };
 
 struct EditorSettingsFile {

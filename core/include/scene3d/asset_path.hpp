@@ -23,6 +23,9 @@ bool is_absolute_path(std::string_view path);
 // "." と ".." をたどり、区切りを \ にそろえる (".." が頭を越える分は残す)
 std::string normalize_path(std::string_view path);
 
+// 同じファイルかを比べる鍵 (normalize_path してから、ASCII の大文字を小文字に。Windows と同じ)
+std::string path_key(std::string_view path);
+
 // path のあるフォルダ (最後の区切りより前)。区切りが無ければ空
 std::string parent_directory(std::string_view path);
 
@@ -37,13 +40,18 @@ AssetPath make_asset_path(std::string_view absolute, std::string_view project_fi
 AssetPath sibling_asset(const AssetPath& file, std::string_view name);
 
 // ファイルを探す順 (内蔵の画像 "builtin:..." ならそれだけ。text3d/builtin_image.hpp): プロジェクトからの相対 → path が絶対ならそれ → 予備の絶対パス
-// → プリセットの保存先の中のファイルなら、今の保存先の同じ場所 (重なりは除く)
+// → プリセットの保存先の中のファイルなら、今の保存先の同じ場所 (重なりは除く) → 参照先の中から探したもの (下の AssetFinder)
 std::vector<std::string> asset_candidates(const AssetPath& asset, std::string_view project_file);
 
 // プリセットの保存先 (本体の Plugin\scene3d の絶対パス。M2-31。preset_library.hpp)。プリセットの画像を使うシーンを、保存先の場所が
 // 違うほかの PC で開いても、同じプリセットを入れてあれば見つかるようにする。起動のとき (ほかのスレッドを作る前) に 1 回だけ決める
 void set_preset_root(std::string root);
 const std::string& preset_root();
+
+// 上の場所のどこにも無いファイルを、使う人が足したプリセットの参照先 (M2-71。preset_reader.hpp) の中から探す。
+// candidates: 上の場所 (探す順)。見つからない・決められなければ空。どのスレッドからも呼ばれる。起動のときに 1 回だけ決める
+using AssetFinder = std::string (*)(const std::vector<std::string>& candidates);
+void set_asset_finder(AssetFinder finder);
 
 // 画面に出す名前 (ファイル名だけ。内蔵の画像なら「木目 (内蔵)」、埋め込みの画像なら「a.glb (画像 1)」など)
 std::string asset_file_name(const AssetPath& asset);

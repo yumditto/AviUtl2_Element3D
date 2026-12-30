@@ -75,6 +75,8 @@ add_executable(scene3d_core_tests
   scene3d/test_material_preset.cpp
   scene3d/test_user_preset.cpp
   scene3d/test_preset_library.cpp
+  scene3d/test_preset_places.cpp
+  scene3d/test_preset_reader.cpp
   scene3d/test_model_presets.cpp
   scene3d/test_material_textures.cpp
   scene3d/test_material_audit.cpp
