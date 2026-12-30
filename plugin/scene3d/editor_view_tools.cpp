@@ -108,14 +108,14 @@ void draw_menus(ImVec2 at, float room, bool locked) {
                                                                      : "視点で見るカメラを選びます";
     ui::begin_overlay("##view_menus", at, ImVec2(camera_w + gap + shown_w, h));
     ui::begin_disabled(locked);
-    if (ui::menu_button("##camera", camera, camera_w, "カメラ", keys_text(Command::CameraSwitch), camera_help)) ui::open_menu("##camera_menu");
+    if (ui::menu_button("##camera", camera, camera_w, "カメラ", keys_text(Command::CameraSwitch), camera_help)) ui::open_menu_below("##camera_menu");
     menu_below(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
     if (ui::begin_menu("##camera_menu")) {
         camera_menu();
         ui::end_menu();
     }
     ImGui::SameLine(0.0f, gap);
-    if (ui::menu_button("##show", shown, shown_w, "表示", nullptr, "描き方と、プレビューの背景を選びます")) ui::open_menu("##show_menu");
+    if (ui::menu_button("##show", shown, shown_w, "表示", nullptr, "描き方と、プレビューの背景を選びます")) ui::open_menu_below("##show_menu");
     menu_below(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
     if (ui::begin_panel_menu("##show_menu")) {
         show_menu();

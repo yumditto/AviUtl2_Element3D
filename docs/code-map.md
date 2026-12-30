@@ -102,7 +102,7 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | `editor_curve.cpp` | イージングの曲線の窓 | `draw_curve_editor`・`open_curve_for_key` | [s2-timeline.md](s2-timeline.md) |
 | `editor_path.cpp` | パスの窓 (押し出し・回転体の断面・スイープのレール) | `draw_path_editor`・`open_path_editor` | [s6-path.md](s6-path.md) |
 | `editor_library.cpp` | 下の区画の「質感」「モデル」の一覧 (サムネイルの格子)、PBR セットの読み込み | `draw_material_panel`・`draw_model_panel` | [m1-material-design.md](m1-material-design.md) |
-| `editor_presets.cpp` | プリセット: 質感のプリセットの鍵と操作、参照先の一覧の共通の部品 (検索と絞り込みの行・マス・保存・名前の変更・削除) | `show_shelf`・`shelf_tools`・`shelf_cells`・`item_thumb`・`save_preset_later`・`update_presets` | [m2-presets.md](m2-presets.md) |
+| `editor_presets.cpp` | プリセット: 質感のプリセットの鍵と操作、参照先の一覧の共通の部品 (検索と絞り込みの行・マス・保存・名前の変更・削除) | `show_shelf`・`shelf_tools`・`shelf_sections`・`item_thumb`・`save_preset_later`・`update_presets` | [m2-presets.md](m2-presets.md) |
 | `editor_labels.cpp` | 値の名前 (タイムラインとコントロールの一覧に出す)、イージングの一覧。キーを打てる値を足したら、ここに名前を足す | `property_label_parts`・`ease_menu_items` | |
 
 右の設定 (選んだ物ごとの画面):
@@ -128,11 +128,13 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | ファイル | 役割 |
 |---|---|
 | `ui_theme.*` | 色・大きさなどの見た目の値 |
-| `ui_widgets.*` | 共通の部品。宣言は全部 `ui_widgets.hpp`。中身は、値の部品 (数値の欄・スイッチ・色・選ぶ一覧)・ボタン・行・文がここ |
-| `ui_panels.cpp` | まとまりの部品の中身: 見出し (`section`)・形を選ぶ格子 (`choice_grid`)・絵で選ぶ格子 (`picture_grid`)・色見本・アイコンのボタン・縦のタブ・一番上の行 (`title_row`)・オンとオフのまとめ (`switch_row`)・カード (`begin_card`)・視点の上に重ねる箱 (`begin_overlay`) |
+| `ui_widgets.*` | 共通の部品。宣言は全部 `ui_widgets.hpp`。中身は、値の部品 (数値の欄・スイッチ・選ぶ一覧)・ボタン・行・文がここ |
+| `ui_panels.cpp` | まとまりの部品の中身: 見出し (`section`)・形を選ぶ格子 (`choice_grid`)・絵で選ぶ格子 (`picture_grid`)・アイコンのボタン・縦のタブ・一番上の行 (`title_row`)・オンとオフのまとめ (`switch_row`)・カード (`begin_card`)・視点の上に重ねる箱 (`begin_overlay`) |
 | `ui_list.cpp` | 探す・並べる部品の中身: 探す欄 (`search_input`)・一覧の行 (`icon_row`)・絵の並ぶメニュー (`menu_cell`)・種類を選んで足すメニュー (`menu_entry`)・押してほしいボタン (`primary_button`)・見えている分だけを作る格子 (`CellGrid`) |
 | `ui_keys.cpp` | ショートカットキーの割り当ての行: キーの札と、キーを待つ欄 (`key_row`・`key_field`)・重なりの答え (`key_answers`)・一覧の題 (`list_heading`) |
 | `ui_places.cpp` | 参照先の行 (`place_row`) |
+| `ui_window.cpp` | 浮かべる窓の枠 (`begin_window`)・何も無い画面の案内 (`empty_state`) |
+| `ui_color.cpp` | 色の欄 (`color_edit`)・色見本 (`color_swatches`)・色を選ぶ窓。色の計算は core の `color_pick.hpp` |
 | `ui_icons.*` | 線のアイコン (24×24 のマス、太さ 1.6)。足すときは `Icon` に名前、`draw_icon` に線 |
 | `view_grid_gpu.*` | 視点のグリッド |
 | `view_backdrop.*` | プレビューの背景を描く・画像を裏で読む・背景の明るさで線の色を分ける (`by_tone`) |
@@ -175,6 +177,8 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | エディタの画面の割り付け・設定・プレビューのまとめ | `editor_layout.hpp`・`editor_settings.hpp`・`preview_quality.hpp` |
 | ショートカットキーの割り当て (重なり・入れ替え・ファイル・文の中のキー) | `key_bindings.hpp` |
 | タイムラインの上の行・名前の列・時間の目盛りの置き場所 | `timeline_layout.hpp` |
+| 質感・モデルの一覧の上の行の置き場所 | `library_layout.hpp` |
+| 色を選ぶ窓の計算 (HSV・16 進) | `color_pick.hpp` |
 | 右の設定のタブの並び・効果のオンとオフ | `inspector_tabs.hpp`・`effect_switch.hpp` |
 | 視点の出力の枠・向きの印・プレビューの背景 | `view_frame.hpp`・`view_axes.hpp`・`preview_background.hpp` |
 | ギズモ・吸着・整列・数値の式 | `gizmo.hpp`・`arrange.hpp`・`number_input.hpp` |

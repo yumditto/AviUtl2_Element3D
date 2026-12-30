@@ -621,7 +621,7 @@ void draw_timeline(float names_right) {
                     g.view_dirty = true;
                     g.pending_commit = true;
                 }
-                ImGui::Separator();
+                ui::menu_separator();
                 if (!changed_keys && has_curve_window(tr.keys[k].ease) &&
                     ui::menu_item(curve_window_name(tr.keys[k].ease), curve_window_help(tr.keys[k].ease))) {
                     g.key_target = tr.target;

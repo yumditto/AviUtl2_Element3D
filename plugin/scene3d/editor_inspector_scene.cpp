@@ -255,7 +255,7 @@ void draw_environment_grid(Environment& e, bool compact) {
                        "元の画像を消しても、ほかのプロジェクトでも使えます")) {
             save_environment_preset();
         }
-        shelf_tools(shelf);
+        shelf_tools(shelf, ImGui::GetContentRegionAvail().x);
     }
     const PresetGroups& groups = compact ? shelf.groups() : shelf.filtered();
     const SearchQuery query(compact ? std::string() : shelf.query);

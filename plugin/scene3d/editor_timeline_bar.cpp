@@ -276,7 +276,7 @@ void draw_timeline_bar(float tabs_right) {
     } else if (sel.key && at.keys_width > ui::px(ui::kFrameHeight)) {
         const std::string button_text = std::string("キー ") + ease_label(sel.key->ease);
         ImGui::SetCursorScreenPos(ImVec2(std::floor(x0 + at.keys), y));
-        if (ui::menu_button("##key", button_text.c_str(), at.keys_width, "選んだキーの設定", nullptr, "イージング・反転・曲線・削除")) ui::open_menu("##key_menu");
+        if (ui::menu_button("##key", button_text.c_str(), at.keys_width, "選んだキーの設定", nullptr, "イージング・反転・曲線・削除")) ui::open_menu_below("##key_menu");
         draw_key_menu(sel, ImVec2(x0 + at.keys + at.keys_width, y));
     }
     ImGui::SetCursorScreenPos(ImVec2(x0, y + ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y));

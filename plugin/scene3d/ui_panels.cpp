@@ -211,56 +211,6 @@ Edit picture_grid(const char* id, int* value, const Choice* items, int count, in
     return e;
 }
 
-Swatches color_swatches(const char* id, const std::uint32_t* colors, int count, int selected, std::uint32_t* made) {
-    Swatches out;
-    const float s = std::floor(px(kSwatchSize)), gap = px(space::xs), h = ImGui::GetFrameHeight();
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    ImGui::PushID(id);
-    for (int i = 0; i <= count; ++i) {
-        if (i > 0) same_line_or_wrap(s, gap);
-        ImGui::PushID(i);
-        const bool add = i == count;
-        const bool pressed = ImGui::InvisibleButton(add ? "##add" : "##swatch", ImVec2(s, h));
-        const bool hovered = ImGui::IsItemHovered();
-        const ImVec2 mn(ImGui::GetItemRectMin().x, std::floor(ImGui::GetItemRectMin().y + (h - s) * 0.5f)), mx(mn.x + s, mn.y + s);
-        if (add) {
-            help("好きな色を選びます (使った色は、新しい順に 8 つ残ります)");
-            dl->AddRectFilled(mn, mx, ImGui::GetColorU32(hovered ? color::raised_hover : color::raised), px(kRadiusFrame));
-            draw_icon(dl, Icon::Plus, middle(mn, mx), px(kChevronSize), ImGui::GetColorU32(hovered ? color::text : color::text_weak));
-            if (pressed) {
-                ImGui::OpenPopup("##picker");
-                out.opened = true;
-            }
-            if (ImGui::BeginPopup("##picker")) {
-                float rgb[3] = {static_cast<float>((*made >> 16) & 0xFFu) / 255.0f, static_cast<float>((*made >> 8) & 0xFFu) / 255.0f,
-                                static_cast<float>(*made & 0xFFu) / 255.0f};
-                ImGui::SetNextItemWidth(px(kPreviewSize));
-                if (ImGui::ColorPicker3("##color", rgb, ImGuiColorEditFlags_DisplayHex | ImGuiColorEditFlags_NoOptions | ImGuiColorEditFlags_NoSidePreview |
-                                                            ImGuiColorEditFlags_NoLabel | ImGuiColorEditFlags_NoDragDrop)) {
-                    const auto byte = [](float v) { return static_cast<std::uint32_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)); };
-                    const std::uint32_t next = byte(rgb[0]) << 16 | byte(rgb[1]) << 8 | byte(rgb[2]);
-                    out.edit.changed = next != *made;
-                    *made = next;
-                }
-                out.edit.finished = ImGui::IsItemDeactivatedAfterEdit();
-                ImGui::EndPopup();
-            }
-        } else {
-            char name[16];
-            std::snprintf(name, sizeof(name), "#%06X", static_cast<unsigned>(colors[i] & 0xFFFFFFu));
-            help(name);
-            if (pressed) out.pressed = i;
-            dl->AddRectFilled(mn, mx, ImGui::GetColorU32(hex(colors[i])), px(kRadiusFrame));
-            const bool on = i == selected;
-            const ImU32 line = ImGui::GetColorU32(on ? color::accent : hovered ? color::text_weak : color::mark_line);
-            dl->AddRect(mn, mx, line, px(kRadiusFrame), ImDrawFlags_None, on ? px(kLineBold) : px(kLine));
-        }
-        ImGui::PopID();
-    }
-    ImGui::PopID();
-    return out;
-}
-
 void caption(const char* name, const char* sub, const char* help_text) {
     ImGui::AlignTextToFramePadding();
     const float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
@@ -312,9 +262,13 @@ bool icon_button(const char* id, Icon icon, const char* name, const char* shortc
     return pressed;
 }
 
-bool segmented(const char* id, int* cur, const SegmentItem* items, int count, float width) {
+bool segmented(const char* id, int* cur, const SegmentItem* items, int count, float width, bool grooved) {
     const float h = ImGui::GetFrameHeight(), x0 = ImGui::GetCursorPosX();
     bool pressed = false;
+    if (grooved) {
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        ImGui::GetWindowDrawList()->AddRectFilled(at, ImVec2(at.x + std::floor(width), at.y + h), ImGui::GetColorU32(color::frame), px(kRadiusButton));
+    }
     ImGui::PushID(id);
     for (int i = 0; i < count; ++i) {
         const float a = std::floor(width * static_cast<float>(i) / static_cast<float>(count));
@@ -415,10 +369,10 @@ bool vertical_tabs(const char* id, int* cur, const TabItem* items, int count, fl
     return changed;
 }
 
-void begin_strip(const char* id, ImVec2 size, ImU32 back) {
+void begin_strip(const char* id, ImVec2 size, ImU32 back, bool padded) {
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
     ImGui::PushStyleColor(ImGuiCol_ChildBg, back);
-    ImGui::BeginChild(id, size, ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::BeginChild(id, size, padded ? ImGuiChildFlags_AlwaysUseWindowPadding : ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::PopStyleColor();
     ImGui::PopStyleVar();
 }

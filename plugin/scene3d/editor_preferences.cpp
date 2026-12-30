@@ -221,26 +221,17 @@ void draw_settings_window(bool locked) {
         const char* name;
     };
     static constexpr Page kPages[] = {{ui::Icon::General, "全般"}, {ui::Icon::ViewFrame, "視点"}, {ui::Icon::Keyboard, "ショートカットキー"}, {ui::Icon::Folder, "プリセット"}, {ui::Icon::Gauge, "計測"}};
-    // 窓が小さければ、入る大きさまで縮める。開いたとき・エディタの大きさが変わったときに真ん中へ置く
-    const ImGuiViewport* vp = ImGui::GetMainViewport();
-    static ImVec2 placed_in;
-    const bool resized = placed_in.x != vp->WorkSize.x || placed_in.y != vp->WorkSize.y;
-    placed_in = vp->WorkSize;
-    const float margin = ui::px(ui::space::s);
-    const ImVec2 most(std::max(vp->WorkSize.x - margin * 2.0f, 1.0f), std::max(vp->WorkSize.y - margin * 2.0f, 1.0f));
-    const ImVec2 size(std::min(ui::px(ui::kSettingsWidth), most.x), std::min(ui::px(ui::kSettingsHeight), most.y));
-    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + (vp->WorkSize.x - size.x) * 0.5f, vp->WorkPos.y + (vp->WorkSize.y - size.y) * 0.5f),
-                            resized ? ImGuiCond_Always : ImGuiCond_Appearing);
-    ImGui::SetNextWindowSize(size);
-    if (ImGui::Begin("エディタの設定", &g.settings_open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoScrollbar)) {
+    ui::WindowFrame frame{ui::Icon::Sliders, "エディタの設定", nullptr, nullptr, ui::kSettingsWidth, ui::kSettingsHeight};
+    frame.list = ui::kSettingsList;
+    if (ui::begin_window(frame, &g.settings_open)) {
         ui::remember_sections(nullptr);  // この窓の見出しは覚えない
-        ImGui::BeginChild("##pages", ImVec2(ui::px(ui::kSettingsList), 0.0f));
+        ui::begin_strip("##pages", ImVec2(ui::px(ui::kSettingsList), 0.0f), 0, true);
         for (int i = 0; i < static_cast<int>(std::size(kPages)); ++i) {
             if (ui::nav_item(kPages[i].icon, kPages[i].name, g.settings_page == i)) g.settings_page = i;
         }
-        ImGui::EndChild();
-        ImGui::SameLine();
-        ImGui::BeginChild("##page", ImVec2(0.0f, 0.0f), ImGuiChildFlags_AlwaysUseWindowPadding);
+        ui::end_strip();
+        ImGui::SameLine(0.0f, 0.0f);
+        ui::begin_scroll_body("##page");
         if (g.settings_page != kKeysPage) leave_keys_page();
         if (g.settings_page != kPresetsPage) leave_presets_page();
         switch (g.settings_page) {
@@ -250,13 +241,13 @@ void draw_settings_window(bool locked) {
             case kPresetsPage: draw_presets_page(); break;
             default: perf_page(locked); break;
         }
-        ImGui::EndChild();
+        ui::end_scroll_body();
     }
     if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) {
         g.place_now = place::kNone;
         if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !g.popup_open && !g.typing && !g.dragging) g.settings_open = false;
     }
-    ImGui::End();
+    ui::end_window();
 }
 
 }  // namespace scene3d::plugin::editor

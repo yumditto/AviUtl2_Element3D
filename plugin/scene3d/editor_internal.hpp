@@ -938,8 +938,12 @@ std::string cut_note(const PresetGroups& groups);  // 上限を超えて出し�
 bool is_preset_file(const PresetItem& item);       // 保存したプリセット (そのまま置いたファイルと PBR セットではない)
 const char* item_mark(const PresetItem& item);     // 名前の右の印 (無ければ null)
 PresetThumbnails::Thumb item_thumb(PresetKind kind, const PresetItem& item, float size);  // 小さな絵 (見えている物だけ呼ぶ)
-// 検索の欄と、参照先で絞るメニューのボタン。今の行の続きに置く (入らなければ次の行)
-void shelf_tools(PresetShelf& shelf);
+// 検索の欄と、参照先で絞るメニューのボタン。幅 width (今の画面の px) の中に並べる (検索の欄が伸び縮みする)
+struct ShelfToolsWidth {
+    float usual, least;  // ふつうの幅と、一番狭い幅
+};
+ShelfToolsWidth shelf_tools_width(const PresetShelf& shelf);
+void shelf_tools(PresetShelf& shelf, float width);
 // 1 つの参照先の物を格子に並べる。index: group.items の番号
 void shelf_cells(ui::CellGrid& grid, PresetKind kind, const PresetGroup& group, const std::function<void(const PresetItemPtr&)>& cell);
 
@@ -1000,8 +1004,9 @@ const char* const kSaveModelHelp =
 void save_model_preset_later(const std::string& id);
 void add_model_item_later(const std::string& key, Vec3 at = {});
 float library_cell_size();  // 質感・モデルの一覧の 1 マスの 1 辺 (今の画面の px)
-void draw_material_panel();
-void draw_model_panel();
+// tabs_right: 左のタブの右端 (画面の座標)。上の行の高さ・場所は、直前のタブに合わせる
+void draw_material_panel(float tabs_right);
+void draw_model_panel(float tabs_right);
 // 質感・モデルの一覧で選んでいるものへの操作 (命令の表から)
 void rename_library_item();
 void duplicate_library_item();

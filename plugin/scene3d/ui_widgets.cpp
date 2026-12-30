@@ -124,29 +124,6 @@ bool switch_button(const char* label, bool on) {
     return pressed;
 }
 
-// 選ぶ丸と、右の名前。押せる高さは入力欄と同じ (丸だけを小さく描く)
-bool radio_button(const char* label, bool on) {
-    const float h = ImGui::GetFrameHeight(), s = std::floor(px(kRadioSize));
-    ImGui::AlignTextToFramePadding();
-    const bool pressed = ImGui::InvisibleButton(label, ImVec2(radio_width(label), h));
-    if (pressed) ImGui::MarkItemEdited(ImGui::GetItemID());
-    if (!ImGui::IsItemVisible()) return pressed;
-    const ImVec2 mn = ImGui::GetItemRectMin();
-    const float y = std::floor(mn.y + (h - s) * 0.5f);
-    const ImU32 back = ImGui::GetColorU32(ImGui::IsItemActive() ? color::raised_active : ImGui::IsItemHovered() ? color::raised_hover : color::frame);
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 c(mn.x + s * 0.5f, y + s * 0.5f);
-    dl->AddCircleFilled(c, s * 0.5f, back);
-    dl->AddCircle(c, (s - px(kLine)) * 0.5f, ImGui::GetColorU32(color::mark_line), 0, px(kLine));
-    if (on) dl->AddCircleFilled(c, s * 0.25f, ImGui::GetColorU32(color::accent));
-    const char* end = label_end(label);
-    if (end != label) {
-        dl->AddText(ImVec2(mn.x + s + ImGui::GetStyle().ItemInnerSpacing.x, mn.y + (h - ImGui::GetTextLineHeight()) * 0.5f),
-                    ImGui::GetColorU32(ImGuiCol_Text), label, end);
-    }
-    return pressed;
-}
-
 // キーの印の説明
 const char* mark_help(KeyMark mark) {
     switch (mark) {
@@ -646,6 +623,12 @@ bool menu_item(const char* label, const char* help_text, bool selected) {
 }
 
 void open_menu(const char* id) { ImGui::OpenPopup(id); }
+void open_menu_below(const char* id) {
+    const ImRect& button = GImGui->LastItemData.Rect;
+    ImGui::OpenPopup(id);
+    // 画面からはみ出すときは、ImGui がこの場所から内側へ寄せる
+    if (!GImGui->OpenPopupStack.empty()) GImGui->OpenPopupStack.back().OpenPopupPos = ImVec2(button.Min.x, button.Max.y + px(space::xs));
+}
 bool begin_menu(const char* id) { return list_spacing(ImGui::BeginPopup(id)); }
 bool begin_panel_menu(const char* id, float width) {
     ImGui::SetNextWindowSize(ImVec2(px(width), 0.0f));
@@ -672,18 +655,6 @@ Edit check(const char* id, bool* v) {
     const bool pressed = switch_button(id, *v);
     if (pressed) *v = !*v;
     return result(pressed);
-}
-
-Edit color_edit(const char* id, float rgb[3], const float reset[3]) {
-    value_width();
-    bool changed = ImGui::ColorEdit3(id, rgb,
-                                     ImGuiColorEditFlags_DisplayHex | ImGuiColorEditFlags_NoOptions |
-                                         ImGuiColorEditFlags_NoLabel | ImGuiColorEditFlags_NoDragDrop);
-    if (right_clicked() && (rgb[0] != reset[0] || rgb[1] != reset[1] || rgb[2] != reset[2])) {
-        for (int i = 0; i < 3; ++i) rgb[i] = reset[i];
-        changed = true;
-    }
-    return result(changed);
 }
 
 Edit text_input(const char* id, std::string* s) {
@@ -750,7 +721,12 @@ bool check_inline(const char* label, bool* v, const char* help_text) {
     return pressed;
 }
 
-bool radio(const char* label, bool active) { return radio_button(label, active); }
+float note_width(const char* text) {
+    push_note_font();
+    const float w = ImGui::CalcTextSize(text).x;
+    pop_font();
+    return w;
+}
 
 void warn_inline(const char* text) {
     push_note_font();
@@ -775,30 +751,23 @@ void note_inline(const char* fmt, ...) {
 
 float row_height() { return std::floor(px(kRowHeight)) - ImGui::GetStyle().ItemSpacing.y; }
 
-bool list_item(const char* label, bool selected) {
-    const float w = std::max(ImGui::GetContentRegionAvail().x, px(kMinArea));
-    return selectable(label, selected, ImGuiSelectableFlags_None, ImVec2(w, row_height()));
-}
-
 bool list_item_sub(const char* label, const char* sub, bool selected) {
     const float w = std::max(ImGui::GetContentRegionAvail().x, px(kMinArea));
+    ImGui::PushID(label);
     const bool pressed = selectable("##row", selected, ImGuiSelectableFlags_None, ImVec2(w, row_height()));
     const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
     const float y = mn.y + (mx.y - mn.y - ImGui::GetTextLineHeight()) * 0.5f;
-    const float gap = px(space::s);
+    const float gap = px(space::s), x = mn.x + px(space::xs), right = mx.x - px(space::xs);
     // 右の文は行の半分まで
     const float sub_w = sub && sub[0] ? std::min(ImGui::CalcTextSize(sub).x, (mx.x - mn.x) * 0.5f) : 0.0f;
-    const float name_end = mx.x - (sub_w > 0.0f ? sub_w + gap : 0.0f);
+    const float name_end = right - (sub_w > 0.0f ? sub_w + gap : 0.0f);
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->PushClipRect(mn, ImVec2(name_end, mx.y), true);
-    dl->AddText(ImVec2(mn.x, y), color::text, label);
-    dl->PopClipRect();
+    clipped_text(dl, mn, ImVec2(name_end, mx.y), ImVec2(x, y), ImGui::GetColorU32(color::text), label);
     if (sub_w > 0.0f) {
-        dl->PushClipRect(ImVec2(mx.x - sub_w, mn.y), mx, true);
-        dl->AddText(ImVec2(mx.x - sub_w, y), selected ? color::text : color::text_weak, sub);
-        dl->PopClipRect();
+        clipped_text(dl, ImVec2(right - sub_w, mn.y), mx, ImVec2(right - sub_w, y), ImGui::GetColorU32(selected ? color::text : color::text_weak), sub);
     }
-    if (mn.x + ImGui::CalcTextSize(label).x > name_end) help(label);
+    if (x + ImGui::CalcTextSize(label).x > name_end) help(label);
+    ImGui::PopID();
     return pressed;
 }
 
@@ -1036,9 +1005,7 @@ bool thumbnail_cell(const char* id, ImTextureID tex, ImVec2 size, const char* na
     const float gap = sub_size.x > 0.0f ? px(space::xs) : 0.0f;
     const float name_w = std::min(ImGui::CalcTextSize(name).x, std::max(cell.x - sub_size.x - gap - pad * 2.0f, 0.0f));
     const float x0 = mn.x + std::max((cell.x - name_w - gap - sub_size.x) * 0.5f, pad);
-    dl->PushClipRect(ImVec2(x0, text_y), ImVec2(x0 + name_w, text_y + ImGui::GetTextLineHeight()), true);
-    dl->AddText(ImVec2(x0, text_y), color::text, name);
-    dl->PopClipRect();
+    clipped_text(dl, ImVec2(x0, text_y), ImVec2(x0 + name_w, text_y + ImGui::GetTextLineHeight()), ImVec2(x0, text_y), color::text, name);
     if (sub_size.x > 0.0f) dl->AddText(ImVec2(x0 + name_w + gap, text_y), color::text_weak, sub);
     if (selected) dl->AddRect(mn, mx, color::accent, px(kRadiusButton), 0, px(kLineBold));
     // 名前が切れているときは全部を吹き出しに
@@ -1145,10 +1112,6 @@ void same_line_or_wrap(float next_width, float spacing) {
 }
 
 float button_width(const char* label) { return ImGui::CalcTextSize(label, label_end(label)).x + ImGui::GetStyle().FramePadding.x * 2.0f; }
-float radio_width(const char* label) {
-    const char* end = label_end(label);
-    return px(kRadioSize) + (end != label ? ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(label, end).x : 0.0f);
-}
 float check_width(const char* label) {
     const char* end = label_end(label);
     return px(kSwitchWidth) + (end != label ? ImGui::CalcTextSize(label, end).x + px(space::s) : 0.0f);
@@ -1231,7 +1194,22 @@ void keep_animating() { g_moving_frame = ImGui::GetFrameCount(); }
 
 void clipped_text(ImDrawList* dl, ImVec2 mn, ImVec2 mx, ImVec2 pos, ImU32 col, const char* text, const char* end) {
     const ImVec4 clip(mn.x, mn.y, mx.x, mx.y);
-    dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), pos, col, text, end, 0.0f, &clip);
+    ImFont* font = ImGui::GetFont();
+    const float size = ImGui::GetFontSize(), room = mx.x - pos.x;
+    if (!end) end = text + std::strlen(text);
+    // 1 バイトは 1 文字の幅より広くならないので、短い文字は測らなくても入ると分かる。端数の丸めで 1 px 足りないのは、はみ出しと見ない
+    if (static_cast<float>(end - text) * size > room && font->CalcTextSizeA(size, FLT_MAX, 0.0f, text, end).x > room + px(kLine)) {
+        constexpr const char* kMore = "…";
+        const float more = font->CalcTextSizeA(size, FLT_MAX, 0.0f, kMore).x;
+        const char* cut = text;
+        const float used = room > more ? font->CalcTextSizeA(size, room - more, 0.0f, text, end, &cut).x : 0.0f;
+        if (cut > text) {
+            dl->AddText(font, size, pos, col, text, cut, 0.0f, &clip);
+            dl->AddText(font, size, ImVec2(pos.x + used, pos.y), col, kMore, nullptr, 0.0f, &clip);
+            return;
+        }
+    }
+    dl->AddText(font, size, pos, col, text, end, 0.0f, &clip);
 }
 
 void draw_diamond(ImDrawList* dl, ImVec2 c, float r, ImU32 col, bool filled) {
