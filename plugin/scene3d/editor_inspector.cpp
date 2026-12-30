@@ -187,7 +187,7 @@ void draw_object_inspector(Object& o, ObjectTab tab) {
     }
     if (place && has_shape(o) && ui::section("影", true, shadow_summary(o.shadow))) draw_object_shadow_section(o.shadow);
     // くり抜き・合体のグループは、組み合わせた形全体に掛ける (M2-17)。ふつうのグループは散布だけ (M2-51)
-    if (tab == ObjectTab::Modifier && ui::section("モディファイア", true, count_summary(o.deforms.size(), "個"))) draw_modifier_section(o);
+    if (tab == ObjectTab::Modifier) draw_modifier_cards(o);
     ui::end_disabled();
 }
 
@@ -397,9 +397,45 @@ std::optional<std::string> title_line(ui::TitleRow row, const std::string& key, 
     return g.rename_text;
 }
 
-void object_title(Object& o) {
+// カードを積むタブ (モディファイア・文字アニメ) の「追加」のボタンとメニュー。at: ボタンの左上
+void add_card_button(Object& o, ObjectTab tab, ImVec2 at, float width) {
+    const bool anim = tab == ObjectTab::TextAnim;
+    static_assert(kMaxTextAnimators == 4, "下の説明の数と合わせる");
+    const char* why = nullptr;
+    if (is_locked(g.eval, o)) {
+        why = "ロック中は追加できません";
+    } else if (anim && static_cast<int>(g.eval.text_animators.size()) >= kMaxTextAnimators) {
+        why = "文字アニメは 4 つまでです";
+    } else if (!anim && o.type == ObjectType::Text && !g.has_look) {
+        why = "本体のプレビューにこのオブジェクトが一度表示されると、追加できます";
+    }
+    ImGui::SetCursorScreenPos(at);
+    ui::begin_disabled(why);
+    const bool pressed = ui::primary_button("##add_card", ui::Icon::Plus, "追加",
+                                            why    ? why
+                                            : anim ? "文字を 1 文字ずつ動かします。上から順に重ねてかかります (ダイアログの文字アニメはその前)"
+                                                   : "種類を選んで追加します。上から順に掛かります");
+    ui::end_disabled();
+    if (pressed) ui::open_menu("##add_card_menu");
+    if (!ui::begin_entry_menu("##add_card_menu", ImVec2(at.x + width, at.y + ImGui::GetFrameHeight() + ui::px(ui::space::xs)))) return;
+    if (anim) {
+        add_text_anim_menu();
+    } else {
+        add_modifier_menu(o);
+    }
+    ui::end_menu();
+}
+
+void object_title(Object& o, ObjectTab tab) {
     const std::string name = object_label(o);
     ui::TitleRow row{object_icon(o), kind_style(object_kind(o)).icon, name.c_str(), object_kind_label(o)};
+    const bool cards = tab == ObjectTab::Modifier || tab == ObjectTab::TextAnim;
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const float right = at.x + ImGui::GetContentRegionAvail().x;
+    if (cards) {  // 右端は、種類の名前の代わりに「追加」のボタン
+        row.kind = "";
+        row.reserve = ui::primary_button_width("追加");
+    }
     if (o.type == ObjectType::Text) {
         row.mark_help = with_keys("ここで変えた値はダイアログにも書きます ({undo} でも本体の「元に戻す」でも戻せます)。ダイアログの文字アニメは、ダイアログで変えます");
     }
@@ -407,6 +443,7 @@ void object_title(Object& o) {
         o.name = std::move(*renamed);
         track(true);
     }
+    if (cards) add_card_button(o, tab, ImVec2(right - row.reserve, at.y), row.reserve);
 }
 
 void scene_title(const SceneRow& tab) {
@@ -467,7 +504,7 @@ void draw_inspector() {
     if (o || scene) ImGui::SameLine(0.0f, 0.0f);
     ui::begin_strip("##main", ImVec2(0.0f, 0.0f), ui::color::panel);
     ui::begin_title_area();
-    if (o) object_title(*o);
+    if (o) object_title(*o, tab);
     if (scene) scene_title(*scene);
     if (material) material_title();
     ui::end_title_area();
@@ -492,6 +529,7 @@ void draw_inspector() {
     }
     ui::end_scroll_body();
     ui::end_strip();
+    g.card_delete = false;  // 消す相手のカードを出していなかった
 }
 
 }  // namespace scene3d::plugin::editor

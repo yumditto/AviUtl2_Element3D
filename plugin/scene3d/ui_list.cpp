@@ -279,6 +279,67 @@ bool menu_chip(const char* id, const MenuCell& cell, float width) {
     return box.pressed;
 }
 
+//---------------------------------------------------------------------
+//	種類を選んで足すメニュー (M2-68)
+//---------------------------------------------------------------------
+namespace {
+
+constexpr const char* kTwoLines = "\n\n";
+float entry_height(const MenuEntry& e) { return e.note ? ImGui::CalcTextSize(kTwoLines).y : ImGui::GetTextLineHeight(); }
+
+// アイコンは縦の真ん中、名前の下に小さい文字の説明。arrow: 入れ子の印を右端に
+void draw_entry(ImDrawList* dl, const MenuEntry& e, ImVec2 mn, ImVec2 mx, bool arrow) {
+    const float glyph = px(kToolGlyph), cy = (mn.y + mx.y) * 0.5f, x = mn.x + glyph + px(space::s);
+    const ImVec2 end(arrow ? mx.x - px(kChevronSize) - px(space::xs) : mx.x, mx.y);
+    draw_icon(dl, e.icon, ImVec2(mn.x + glyph * 0.5f, cy), glyph, ImGui::GetColorU32(e.icon_color));
+    if (arrow) draw_icon(dl, Icon::Right, ImVec2(mx.x - px(kChevronSize) * 0.5f, cy), px(kChevronSize), ImGui::GetColorU32(color::text_weak));
+    clipped_text(dl, mn, end, ImVec2(x, mn.y), ImGui::GetColorU32(ImGuiCol_Text), e.name);
+    if (!e.note) return;
+    push_note_font();
+    clipped_text(dl, mn, end, ImVec2(x, std::floor(mx.y - ImGui::GetTextLineHeight())), ImGui::GetColorU32(color::text_weak), e.note);
+    pop_font();
+}
+
+}  // namespace
+
+bool begin_entry_menu(const char* id, ImVec2 right_top) {
+    ImGui::SetNextWindowPos(right_top, ImGuiCond_Always, ImVec2(1.0f, 0.0f));
+    ImGui::SetNextWindowSize(ImVec2(px(kPopupWidth), 0.0f));
+    const bool open = ImGui::BeginPopup(id);
+    if (open) ImGui::PushStyleVarY(ImGuiStyleVar_ItemSpacing, px(space::m));  // 2 行の項目が、隣とくっついて見えないように (end_menu で戻す)
+    return open;
+}
+
+bool menu_entry(const char* id, const MenuEntry& entry) {
+    begin_disabled(!entry.enabled);
+    // 幅は、開いている窓に合わせる。中身から幅が決まる入れ子のメニューでは、名前の入る幅 (長すぎる名前は切る)
+    const float need = std::min(px(kToolGlyph) + px(space::s) + ImGui::CalcTextSize(entry.name).x, px(kPopupWidth));
+    ImGui::PushID(id);
+    const bool pressed = ImGui::Selectable("##entry", false, ImGuiSelectableFlags_None, ImVec2(std::max(ImGui::GetContentRegionAvail().x, need), entry_height(entry)));
+    ImGui::PopID();
+    help(entry.help);
+    if (ImGui::IsItemVisible()) {
+        const ImVec2 half(0.0f, ImGui::GetStyle().ItemSpacing.y * 0.5f);  // Selectable は、行の間のすき間の半分ずつまで広がっている
+        const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+        draw_entry(ImGui::GetWindowDrawList(), entry, ImVec2(ImGui::GetCursorScreenPos().x, mn.y + std::floor(half.y)), ImVec2(mx.x, mx.y - half.y), false);
+    }
+    end_disabled();
+    return pressed;
+}
+
+bool begin_entry_submenu(const char* id, const MenuEntry& entry) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 mn = ImGui::GetCursorScreenPos(), mx(mn.x + ImGui::GetContentRegionAvail().x, mn.y + entry_height(entry));
+    // 高さを menu_entry とそろえるために空の行を渡し、文字と印は自分で描く (ImGui の印は塗った三角)
+    const std::string label = std::string(entry.note ? kTwoLines : "\n") + "##" + id;
+    ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32_BLACK_TRANS);
+    const bool open = ImGui::BeginMenu(label.c_str());
+    ImGui::PopStyleColor();
+    if (!open) help(entry.help);
+    draw_entry(dl, entry, mn, mx, true);
+    return open;
+}
+
 bool item_pointed() {
     const ImVec2 d = ImGui::GetIO().MouseDelta;
     return (d.x != 0.0f || d.y != 0.0f) && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);

@@ -16,6 +16,7 @@ namespace {
 // id を最後に選んだもの (設定に出すもの) にする。選んでいるものの並びは変えない
 void make_active(const std::string& id) {
     g.picked_anim.clear();
+    g.picked_modifier.clear();
     if (id == kTextObjectId) {
         g.sel = Selection::Text;
         g.sel_id.clear();

@@ -239,7 +239,7 @@ void property_label_parts(const Scene& s, const std::string& target, std::string
                     what += " (" + letter_label(o.kerning.text, l.index) + ")";
                 }
             }
-            // 変形 (S6-5): deform.<id>.<名前> → 「1. 曲げの角度」(右の設定の見出しと同じ番号)
+            // 変形 (S6-5): deform.<id>.<名前> → 「曲げの角度」(右の設定のカードと同じ名前)
             if (name.rfind("deform.", 0) == 0) {
                 const std::size_t d2 = name.find('.', 7);
                 const std::string did = name.substr(7, d2 == std::string::npos ? std::string::npos : d2 - 7);
@@ -248,14 +248,14 @@ void property_label_parts(const Scene& s, const std::string& target, std::string
                     const Deformer& d = o.deforms[i];
                     if (d.id != did) continue;
                     what = deform_value_label(d.type, field);
-                    what = std::to_string(i + 1) + ". " + deform_type_label(d.type) + "の" + what;
+                    what = deform_name(o, i) + "の" + what;
                 }
             }
         }
         for (std::size_t i = 0; i < s.text_animators.size(); ++i) {
             const TextAnimator& a = s.text_animators[i];
             if (a.id != id) continue;
-            who = "文字アニメ" + std::to_string(i + 1) + " (" + text_anim_kind_label(a.kind) + ")";
+            who = "文字アニメ (" + text_anim_name(s, i) + ")";
             if (name == "wiggle_scale" && a.kind == TextAnimKind::Scatter) what = "拡大率のばらつき";
         }
     }

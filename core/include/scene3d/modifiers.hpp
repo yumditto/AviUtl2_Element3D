@@ -69,8 +69,12 @@ int scatter_step_count(const Object& host);
 const Deformer* scatter_step(const Object& root);
 // 形に掛ける変形の範囲 (散布があれば、その前まで)
 std::span<const Deformer> shape_deforms(const Object& root);
-// 段の番号 index を 1 つ上 (step < 0)・下へ動かせるか (散布はくり抜き・合体より前に置けない。ふつうのグループの変形は、使わなくなるので散布より前に置けない)
+// 段の番号 index を 1 つ上 (step < 0)・下へ動かせるか (散布はくり抜き・合体より前に置けない。ふつうのグループの変形は、使わなくなるので散布より前へ出せない。後ろへは出せる)
 bool can_move_step(const Object& host, std::size_t index, int step);
+// 段の番号 from を、動かした後の番号 to へ動かせるか (間の段を 1 つずつ越えたのと同じ。動かないなら false。カードの並べ替え M2-68)
+bool can_move_step_to(const Object& host, std::size_t from, std::size_t to);
+// 段の番号 from を番号 to へ動かす (間の段は詰める)。動かせないなら false で、何も変えない
+bool move_step(Object& host, std::size_t from, std::size_t to);
 // 散布の段がくり抜き・合体の段より前にあれば、最後のくり抜き・合体のすぐ後ろへ移す (読み込んだとき)。移したら true
 bool order_scatter_step(Object& host);
 // 散布の段を一番下に足す。足した段の id (形の無いもの・もうあるなら空)

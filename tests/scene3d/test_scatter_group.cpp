@@ -303,8 +303,9 @@ TEST_CASE("グループの散布: 段の決まり。散布より後ろの変形�
     CHECK(near_to(unit_turn(flat[3], kUp), kUp, 1e-3f));
     push(DeformType::Bend, 180.0f);
     push(DeformType::Wave, 0.0f);
-    CHECK_FALSE(can_move_step(g, 0, 1));  // 変形を散布の前へは動かせない
-    CHECK_FALSE(can_move_step(g, 1, 1));
+    CHECK(can_move_step(g, 0, 1));  // 使っていない変形は、散布の後ろへ出せる
+    CHECK(can_move_step(g, 1, -1));
+    CHECK_FALSE(can_move_step(g, 1, 1));  // 変形を散布の前へは動かせない
     CHECK_FALSE(can_move_step(g, 2, -1));
     CHECK(can_move_step(g, 2, 1));
     Built built(t.scene);

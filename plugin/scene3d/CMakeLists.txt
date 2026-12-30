@@ -4,6 +4,7 @@ scene3d_add_aux2(scene3d
   editor.cpp
   editor_add_menu.cpp
   editor_backdrop.cpp
+  editor_cards.cpp
   editor_commands.cpp
   editor_curve.cpp
   editor_fields.cpp
@@ -20,6 +21,7 @@ scene3d_add_aux2(scene3d
   editor_inspector_scene.cpp
   editor_inspector_shape.cpp
   editor_inspector_text.cpp
+  editor_inspector_text_anim.cpp
   editor_keymap.cpp
   editor_labels.cpp
   editor_library.cpp
