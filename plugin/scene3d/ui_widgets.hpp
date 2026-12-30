@@ -128,6 +128,8 @@ bool check_inline(const char* label, bool* v, const char* help = nullptr);
 bool radio(const char* label, bool active);
 // 説明を 1 行で (並びの途中に置ける。printf と同じ書き方)
 void note_inline(const char* fmt, ...) IM_FMTARGS(1);
+// 注意を 1 行で (同じ高さ)
+void warn_inline(const char* text);
 
 //---------------------------------------------------------------------
 //	一覧 (左のオブジェクト一覧)
@@ -255,6 +257,39 @@ bool begin_entry_submenu(const char* id, const MenuEntry& entry);
 bool item_pointed();
 // 直前の部品が見えるように、窓を流す
 void keep_item_visible();
+
+//---------------------------------------------------------------------
+//	ショートカットキーの割り当て (エディタの設定。M2-70。ui_keys.cpp)
+//---------------------------------------------------------------------
+using KeyCaps = std::vector<std::string>;  // キーの札 (「Ctrl」「D」)
+// 一覧のまとまりの題 (太字。右に sub を薄く)。line: 上に区切りの線
+void list_heading(const char* name, const char* sub = nullptr, bool line = true);
+// キーを待っている欄 (アクセント色の枠)。text: 押しているキー (空なら「キーを押してください」)
+void key_field(const char* id, const char* text);
+float key_field_width(const char* text);
+// 命令の 1 行: 変えた印 (青い点)・アイコン・名前・薄い補足・右端にキーの札 (2 つまで)。1 つだけなら、乗せたときに「＋」を出す
+struct KeyRow {
+    const char* name = "";
+    const char* note = "";        // 初めのキー・効く場所
+    const Icon* icon = nullptr;
+    bool changed = false;
+    const KeyCaps* keys[2] = {};  // null か空なら無し
+    int waiting = -1;             // キーを待っている欄 (0 か 1)。そこを key_field にして、行を明るくする
+    const char* caught = "";      // その欄に出す文字
+    bool joined = false;          // 下に key_answers を続ける (下地をつなげる)
+};
+struct KeyRowResult {
+    int pressed = -1;   // 押された欄 (「＋」は空いている欄、名前の所は 0)
+    bool menu = false;  // 右クリックされた
+};
+KeyRowResult key_row(const char* id, const KeyRow& row);
+// key_row の下に続ける注意: 文と、答えのボタン (使える初めの 1 つをアクセント色で塗る)。押された番号か -1
+struct KeyAnswer {
+    const char* name;
+    const char* help = nullptr;
+    bool enabled = true;
+};
+int key_answers(const char* text, const KeyAnswer* answers, int count);
 
 //---------------------------------------------------------------------
 //	質感の窓 (M1-3): 区画のタブ・サムネイルの格子・画像
@@ -428,6 +463,8 @@ CardHead begin_card(const char* id, const Card& card);
 CardBox end_card();
 // ボタン (名前は短く体言止め: 「再生」「追加」「カメラの注視点へ」)。help はマウスを乗せたときの説明
 bool button(const char* label, const char* help = nullptr);
+// 押してほしいボタン (アクセント色で塗る。アイコン付きは primary_button)
+bool accent_button(const char* label, const char* help = nullptr);
 // 前の部品と同じ行に続ける。幅 next_width の部品が入らなければ次の行へ折り返す (道具の並びが窓の幅を超えるとき)。
 // spacing: 前の部品との間 (負なら既定)
 void same_line_or_wrap(float next_width, float spacing = -1.0f);

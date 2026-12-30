@@ -13,8 +13,6 @@ namespace scene3d::plugin {
 inline constexpr wchar_t kFilterName[] = L"3Dシーン";
 inline constexpr wchar_t kWindowName[] = L"3Dシーン エディタ";
 inline constexpr wchar_t kVersionText[] = L"scene3d v0.1.0 (S1)";
-inline constexpr wchar_t kSceneFileFilter[] = L"3Dシーン (*.t3dscene)\0*.t3dscene\0すべてのファイル (*.*)\0*.*\0";
-inline constexpr wchar_t kSceneExtension[] = L"t3dscene";
 
 void set_logger(LOG_HANDLE* logger);
 void log_info(const std::wstring& message);
@@ -53,9 +51,9 @@ std::wstring resolve_path(const std::wstring& base_dir, const std::wstring& path
 // 比べる用の正規化 (絶対パス・区切りを \ に・小文字)
 std::wstring normalize_path_key(const std::wstring& path);
 
-// 保存ダイアログ。default_dir / default_name は空でもよい。選ばれなければ false
-bool choose_save_path(HWND owner, const std::wstring& title, const std::wstring& default_dir,
-                      const std::wstring& default_name, std::wstring& out);
+// 保存ダイアログ。name: 初めに入れておく名前、extension: 打った名前に無ければ足す拡張子。選ばれなければ false
+bool choose_save_path(HWND owner, const std::wstring& title, const wchar_t* filter, const wchar_t* extension,
+                      const std::wstring& name, std::wstring& out);
 bool choose_open_path(HWND owner, const std::wstring& title, const wchar_t* filter, std::wstring& out);
 // 何枚でも選べる (絶対パス)。選ばれなければ false
 bool choose_open_paths(HWND owner, const std::wstring& title, const wchar_t* filter, std::vector<std::wstring>& out);

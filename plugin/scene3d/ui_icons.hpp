@@ -45,6 +45,8 @@ enum class Icon {
     // エディタの設定の分類
     General,   // 全般 (縦のつまみ)
     Gauge,     // 計測 (目盛り)
+    Keyboard,  // ショートカットキー
+    Warn,      // 注意 (三角に !)
     // 探す欄
     Search,    // 虫めがね
     // オブジェクトの種類 (一覧の行・追加メニュー。どの物がどの絵かは editor_add_menu.cpp の kind_icon)

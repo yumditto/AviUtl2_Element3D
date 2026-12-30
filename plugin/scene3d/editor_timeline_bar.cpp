@@ -249,7 +249,7 @@ void draw_key_menu(const SelectedKey& sel, ImVec2 button_right_top) {
     ui::end_disabled();
     ui::end_disabled();
     ui::same_line_button("キーを削除");
-    if (ui::button("キーを削除", with_keys("選んだキーを消します ({delete_key})"))) {
+    if (ui::button("キーを削除", with_keys("選んだキーを消します< ({delete_key})>"))) {
         ui::close_menu();
         run_command(Command::DeleteKey);
     }

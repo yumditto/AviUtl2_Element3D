@@ -18,16 +18,16 @@ namespace {
 //---------------------------------------------------------------------
 constexpr const char* kMaterialPanelHelp =
     "クリック: 選ぶ (右の設定に項目が出ます)\n"
-    "ダブルクリック・{item_rename}: 名前を変更\n"
+    "ダブルクリック<・{item_rename}>: 名前を変更\n"
     "視点の立体へドラッグ: 離した所の面 (前面・ベベル・側面・縁取りなど) に割り当て\n"
     "Shift を押しながら離す: そのオブジェクトの全部の面に割り当て (選択中の物の上なら、選択中の全部)\n"
     "Ctrl を押しながら離す: モデルのそのメッシュだけに割り当て\n"
     "右クリック: 選択中のオブジェクトにまとめて割り当て\n"
     "右の設定の質感の行へドラッグ: その枠に割り当て\n"
     "プリセットを落とす: そのプリセットの新しい質感を作って割り当て\n"
-    "プリセットとして保存: 画像ごと、プリセットの列に自作のプリセットとして足す ({item_rename}: 名前を変更 / {item_delete}: 削除)\n"
+    "プリセットとして保存: 画像ごと、プリセットの列に自作のプリセットとして足す (名前を変更< {item_rename}>・削除< {item_delete}>)\n"
     "シーンの列でドラッグ: 並び替え\n"
-    "{item_delete}: 削除 / {item_duplicate}: 複製 / {item_copy}: コピー / {item_paste}: 貼り付け";
+    "削除< ({item_delete})>・複製< ({item_duplicate})>・コピー< ({item_copy})>・貼り付け< ({item_paste})> はボタンで";
 
 void new_material_later() {
     later([] {
@@ -285,18 +285,18 @@ void draw_material_panel() {
     }
     ui::same_line_button("複製");
     ui::begin_disabled(!selm);
-    if (ui::button("複製", with_keys("選んだ質感を値とキーごと複製します ({item_duplicate})")) && selm) duplicate_material_later(selm->id);
+    if (ui::button("複製", with_keys("選んだ質感を値とキーごと複製します< ({item_duplicate})>")) && selm) duplicate_material_later(selm->id);
     ui::same_line_button("削除");
-    if (ui::button("削除", with_keys("選んだ質感を削除します。使っている枠は割り当てなし (なし・前面と同じ など) に戻ります ({item_delete})")) && selm) {
+    if (ui::button("削除", with_keys("選んだ質感を削除します。使っている枠は割り当てなし (なし・前面と同じ など) に戻ります< ({item_delete})>")) && selm) {
         delete_material_later(selm->id);
     }
     ui::same_line_button("プリセットとして保存");
     if (ui::button("プリセットとして保存", kSavePresetHelp) && selm) save_user_preset_later(selm->id);
     ui::same_line_button("コピー");
-    if (ui::button("コピー", with_keys("選んだ質感をクリップボードへ (別の 3Dシーンにも貼れます。{item_copy})")) && selm) copy_material(selm->id);
+    if (ui::button("コピー", with_keys("選んだ質感をクリップボードへ (別の 3Dシーンにも貼れます<。{item_copy}>)")) && selm) copy_material(selm->id);
     ui::end_disabled();
     ui::same_line_button("貼り付け");
-    if (ui::button("貼り付け", with_keys("クリップボードの質感を新しい質感として足します ({item_paste})"))) paste_material_later();
+    if (ui::button("貼り付け", with_keys("クリップボードの質感を新しい質感として足します< ({item_paste})>"))) paste_material_later();
     ui::same_line_button("未使用を削除");
     {
         char help[128];
@@ -385,7 +385,7 @@ constexpr const char* kModelPanelHelp =
     "クリック: 選ぶ\n"
     "ダブルクリック: シーンに追加\n"
     "視点へドラッグ: 離した所に追加\n"
-    "{item_rename}: 名前を変更 / {item_delete}: 削除 (自作のプリセットだけ)\n"
+    "名前を変更< ({item_rename})>・削除< ({item_delete})>: 自作のプリセットだけ\n"
     "Plugin\\scene3d\\Model に置いた glTF・OBJ・SVG のファイルも並びます";
 
 }  // namespace

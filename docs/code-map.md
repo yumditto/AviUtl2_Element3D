@@ -81,9 +81,11 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 |---|---|---|---|
 | `editor.hpp`・`editor.cpp` | 窓: D3D11 と ImGui の用意、1 フレームの流れ、窓のメッセージ、公開の関数 | `editor_create`・`window_proc`・`frame`・`prepare_keys` | |
 | `editor_shell.cpp` | 画面の枠: 上の帯、左の道具、区画の並べ方と境目、作業の切り替え、視点を広げる。四角の計算は core の `editor_layout.hpp` | `draw_ui`・`draw_top_bar`・`draw_tools`・`set_workspace`・`toggle_wide_view` | [m3-ui.md](m3-ui.md) |
-| `editor_keymap.cpp` | 命令の表: キーで動く操作の名前・効く場所・キー・実行する関数。メニューの右のキーとボタンの説明もここから読む | `kCommands`・`run_shortcuts`・`menu_command`・`with_keys` | [m3-ui.md](m3-ui.md) |
+| `editor_keymap.cpp` | 命令の表: キーで動く操作の名前・効く場所・初めのキー・実行する関数。今のキー (設定で変えた分も) と、メニュー・説明に出す文字、窓に来たキーを誰に渡すか | `kCommands`・`run_shortcuts`・`menu_command`・`with_keys`・`route_key_message` | [m3-ui.md](m3-ui.md) |
+| `key_input.*` | キーボード: 押されたキーの場所、Ctrl などの押し具合、今の配列の刻印 (日本語配列の「@」など)、`KeyCode` と ImGui のキーの対応 | `key_of_message`・`key_label`・`engraved_key`・`imgui_chord` | |
 | `editor_messages.cpp` | 視点の下に重ねる知らせ: 注意 (6 秒)・エラー (直るまで)・途中の表示・処理時間 | `notify`・`notify_done`・`set_trouble`・`draw_messages` | |
 | `editor_preferences.cpp` | エディタの設定の窓と、設定・画面の配置のファイル (`%APPDATA%\scene3d`)、スナップの刻みの欄 | `draw_settings_window`・`draw_snap_steps`・`load_preferences`・`save_preferences` | |
+| `editor_preferences_keys.cpp` | エディタの設定の「ショートカットキー」のページ: 一覧・探す・割り当て・重なりの答え・書き出しと読み込み | `draw_keys_page` | [m3-ui.md](m3-ui.md) |
 | `editor_internal.hpp` | 下のファイルだけが使う共通の物: `Editor`、別のファイルから呼ぶ関数の宣言、2 つ以上のファイルが使う定数と構造体 | | |
 | `editor_host.cpp` | 本体とのやり取り: 時間、シーンを開く・保存・確定・元に戻す、ダイアログの文字の項目の書き戻し | `open_document`・`commit`・`push_to_host`・`undo`・`refresh_look`・`update_shown` | [s1-editor.md](s1-editor.md)・[s4-dialog-items.md](s4-dialog-items.md) |
 | `editor_commands.cpp` | オブジェクトの選択と、追加・複製・分割・グループ・親子・削除などの操作 | `select_object`・`picked_ids`・`add_*_later`・`duplicate_later`・`group_later`・`delete_later` | [s4-hierarchy.md](s4-hierarchy.md) |
@@ -91,8 +93,8 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | `editor_outliner.cpp` | 左の一覧: 検索、行、右クリックのメニュー | `draw_outliner`・`object_row`・`object_menu`・`rename_picked` | [m3-ui.md](m3-ui.md) |
 | `editor_add_menu.cpp` | 追加メニュー: 分類・検索・最近・キーボード、種類ごとのアイコン。並べる物の表は core の `add_catalog.cpp` | `open_add_menu`・`draw_add_menu`・`kind_icon`・`add_item_later` | [m3-ui.md](m3-ui.md) |
 | `editor_view.cpp` | 視点: 3D の絵、選択の枠、ライトとカメラの印、ドラッグで落とす所、マウスの操作、右クリックのメニュー。出力の枠と描く範囲の割り付けは core の `view_frame.hpp` | `render_view`・`draw_view`・`draw_view_picture`・`handle_view_mouse` | [m3-ui.md](m3-ui.md) |
-| `editor_view_tools.cpp` | 視点の上に重ねる道具: 左上の「カメラ」と「表示」、右上の向きの印、右下のボタン、出力の枠の線 | `draw_view_tools`・`camera_menu`・`show_menu`・`draw_axis_mark`・`start_turn` | [m3-ui.md](m3-ui.md) |
-| `editor_backdrop.cpp` | プレビューの背景の設定 (3 か所に同じものを出す) と、画像の読み込み | `draw_backdrop_settings`・`refresh_backdrop_image` | [m3-ui.md](m3-ui.md) |
+| `editor_view_tools.cpp` | 視点の上に重ねる道具: 左上の「カメラ」と「表示」、右上の向きの印、右下のボタン、出力の枠の線 | `draw_view_tools`・`camera_menu`・`switch_camera`・`show_menu`・`draw_axis_mark`・`start_turn` | [m3-ui.md](m3-ui.md) |
+| `editor_backdrop.cpp` | プレビューの背景の設定 (3 か所に同じものを出す) と、画像の読み込み | `draw_backdrop_settings`・`switch_backdrop`・`refresh_backdrop_image` | [m3-ui.md](m3-ui.md) |
 | `editor_gizmo.cpp` | 視点のギズモ (移動・回転・拡大縮小・文字のカーニング)、吸着、外接直方体 | `handle_gizmo`・`draw_gizmo`・`snap_move`・`body_of` | [s4-gizmo.md](s4-gizmo.md) |
 | `editor_timeline.cpp` | タイムライン: 再生、時間の目盛りと再生位置の印、行、キー、範囲のバー | `draw_timeline`・`draw_ruler`・`seek_host` | [s2-timeline.md](s2-timeline.md) |
 | `editor_timeline_bar.cpp` | タイムラインの上の行: 再生と時間、選んだキーの設定 (並べた形・1 つのボタンにまとめた形)。置き場所は core の `timeline_layout.hpp` | `draw_timeline_bar`・`draw_key_row`・`draw_key_menu` | [m3-ui.md](m3-ui.md) |
@@ -128,6 +130,7 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | `ui_widgets.*` | 共通の部品。宣言は全部 `ui_widgets.hpp`。中身は、値の部品 (数値の欄・スイッチ・色・選ぶ一覧)・ボタン・行・文がここ |
 | `ui_panels.cpp` | まとまりの部品の中身: 見出し (`section`)・形を選ぶ格子 (`choice_grid`)・絵で選ぶ格子 (`picture_grid`)・色見本・アイコンのボタン・縦のタブ・一番上の行 (`title_row`)・オンとオフのまとめ (`switch_row`)・カード (`begin_card`)・視点の上に重ねる箱 (`begin_overlay`) |
 | `ui_list.cpp` | 探す・並べる部品の中身: 探す欄 (`search_input`)・一覧の行 (`icon_row`)・絵の並ぶメニュー (`menu_cell`)・種類を選んで足すメニュー (`menu_entry`)・押してほしいボタン (`primary_button`) |
+| `ui_keys.cpp` | ショートカットキーの割り当ての行: キーの札と、キーを待つ欄 (`key_row`・`key_field`)・重なりの答え (`key_answers`)・一覧の題 (`list_heading`) |
 | `ui_icons.*` | 線のアイコン (24×24 のマス、太さ 1.6)。足すときは `Icon` に名前、`draw_icon` に線 |
 | `view_grid_gpu.*` | 視点のグリッド |
 | `view_backdrop.*` | プレビューの背景を描く・画像を裏で読む・背景の明るさで線の色を分ける (`by_tone`) |
@@ -143,7 +146,7 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 4. シーンの値を変えたら `track`、一覧の並びや中身を変えたら `structure_changed` を呼ぶ。保存と元に戻すは、フレームの終わりにまとめて行われる。
    ファイルを選ぶ窓や本体への書き込みは、`later` でフレームの外に出す。
 5. キーで動く操作は、`editor_internal.hpp` の `Command` と `editor_keymap.cpp` の `kCommands` に足す。ほかのファイルで `IsKeyPressed` を書かない
-   (別の窓の中だけのキーは除く)。知らせは `notify`、直るまで残すエラーは `set_trouble`。
+   (別の窓の中だけのキーは除く)。「ショートカットキー」のページには、表の並びのまま自動で出る (まとまりは `editor_preferences_keys.cpp` の `kGroups`)。知らせは `notify`、直るまで残すエラーは `set_trouble`。
 
 ## 計算 (core)
 
@@ -165,6 +168,7 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | 一覧の操作・親子・元に戻す | `object_edit.hpp`・`hierarchy.hpp`・`history.hpp` |
 | 追加できる物の表 (名前・分類・別名)・文字の検索 | `add_catalog.hpp`・`text_search.hpp` |
 | エディタの画面の割り付け・設定・プレビューのまとめ | `editor_layout.hpp`・`editor_settings.hpp`・`preview_quality.hpp` |
+| ショートカットキーの割り当て (重なり・入れ替え・ファイル・文の中のキー) | `key_bindings.hpp` |
 | タイムラインの上の行・名前の列・時間の目盛りの置き場所 | `timeline_layout.hpp` |
 | 右の設定のタブの並び・効果のオンとオフ | `inspector_tabs.hpp`・`effect_switch.hpp` |
 | 視点の出力の枠・向きの印・プレビューの背景 | `view_frame.hpp`・`view_axes.hpp`・`preview_background.hpp` |

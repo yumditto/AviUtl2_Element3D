@@ -75,14 +75,14 @@ void draw_range_rows(Object& o) {
     float in = o.time_in;
     const float in_max = o.time_out >= 0.0f ? std::max(o.time_out - frame, 0.0f) : 100000.0f;
     const std::vector<std::string> one{o.id};
-    if (num("始め", with_keys("この時間から出します (AE のイン点)。{trim_start} で今の時間に。始めにあるキーもついていきます"), &in,
+    if (num("始め", with_keys("この時間から出します (AE のイン点)。<{trim_start} で今の時間に。>始めにあるキーもついていきます"), &in,
             {0.01f, 0.0f, in_max, "%.2f", "秒"}, 0.0f)) {
         const float v = std::clamp(in, 0.0f, in_max);
         move_edge_keys(g.scene, one, static_cast<double>(o.time_in), static_cast<double>(v), key_tolerance());
         o.time_in = v;
     }
     bool has_out = o.time_out >= 0.0f;
-    ui::prop_row("終わり", with_keys("この時間の前まで出します (AE のアウト点)。オフなら最後まで。{trim_end} で今の時間に。終わりにあるキーもついていきます"));
+    ui::prop_row("終わり", with_keys("この時間の前まで出します (AE のアウト点)。オフなら最後まで。<{trim_end} で今の時間に。>終わりにあるキーもついていきます"));
     ImGui::PushID("time_out");
     if (has_out) {
         float out = o.time_out;
@@ -437,7 +437,7 @@ void object_title(Object& o, ObjectTab tab) {
         row.reserve = ui::primary_button_width("追加");
     }
     if (o.type == ObjectType::Text) {
-        row.mark_help = with_keys("ここで変えた値はダイアログにも書きます ({undo} でも本体の「元に戻す」でも戻せます)。ダイアログの文字アニメは、ダイアログで変えます");
+        row.mark_help = with_keys("ここで変えた値はダイアログにも書きます (<{undo} でも>本体の「元に戻す」でも戻せます)。ダイアログの文字アニメは、ダイアログで変えます");
     }
     if (std::optional<std::string> renamed = title_line(row, o.id, is_locked(g.eval, o))) {
         o.name = std::move(*renamed);

@@ -353,12 +353,12 @@ void timeline_range_bar(Object& o, ImVec2 row, float row_h, float area_x0, float
         }
         if (end == 0) {
             ImGui::SetItemTooltip("始め %.2f 秒 (%s)", static_cast<double>(o.time_in),
-                                  with_keys("ドラッグで変える・{trim_start} で今の時間に。始めのキーもついていく"));
+                                  with_keys("ドラッグで変える<・{trim_start} で今の時間に>。始めのキーもついていく"));
         } else if (has_out) {
             ImGui::SetItemTooltip("終わり %.2f 秒 (%s)", static_cast<double>(o.time_out),
-                                  with_keys("ドラッグで変える・{trim_end} で今の時間に。終わりのキーもついていく"));
+                                  with_keys("ドラッグで変える<・{trim_end} で今の時間に>。終わりのキーもついていく"));
         } else {
-            ImGui::SetItemTooltip("終わりなし (%s)", with_keys("ドラッグで終わりを決める・{trim_end} で今の時間に"));
+            ImGui::SetItemTooltip("終わりなし (%s)", with_keys("ドラッグで終わりを決める<・{trim_end} で今の時間に>"));
         }
         if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f)) {
             const double t = snap_time(t_of(ImGui::GetIO().MousePos.x));

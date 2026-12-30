@@ -123,6 +123,7 @@ add_executable(scene3d_core_tests
   scene3d/test_inspector_tabs.cpp
   scene3d/test_effect_switch.cpp
   scene3d/test_editor_settings.cpp
+  scene3d/test_key_bindings.cpp
   scene3d/test_preview_background.cpp
   scene3d/test_view_frame.cpp
   scene3d/test_view_axes.cpp

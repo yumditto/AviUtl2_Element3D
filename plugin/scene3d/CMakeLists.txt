@@ -29,6 +29,7 @@ scene3d_add_aux2(scene3d
   editor_outliner.cpp
   editor_path.cpp
   editor_preferences.cpp
+  editor_preferences_keys.cpp
   editor_presets.cpp
   editor_shell.cpp
   editor_timeline.cpp
@@ -41,6 +42,7 @@ scene3d_add_aux2(scene3d
   material_thumbs.cpp
   host_camera_module.cpp
   host_space_gpu.cpp
+  key_input.cpp
   media_object.cpp
   model_thumbs.cpp
   perf_panel.cpp
@@ -51,6 +53,7 @@ scene3d_add_aux2(scene3d
   scene_store.cpp
   text_items.cpp
   ui_icons.cpp
+  ui_keys.cpp
   ui_list.cpp
   ui_panels.cpp
   ui_theme.cpp

@@ -25,6 +25,12 @@ constexpr int kKindCount = static_cast<int>(std::size(kKinds));
 int g_shown_frame = -10;                // 設定を最後に出したフレーム (画像の見本を出すため)
 std::vector<std::uint32_t> g_recent_before;  // 「+」の窓を開いたときの、最近使った色 (窓の中で選び直す間、途中の色を残さない)
 
+constexpr const char* kCovered = "環境の「背景に出す」がオンなので、隠れて見えません";
+bool backdrop_covered() {
+    const EnvironmentBackground& env = g.eval.environment.background;
+    return g.has_doc && env.show && env.opacity >= 1.0f;
+}
+
 void choose_image_later() {
     later([] {
         std::vector<std::wstring> chosen;
@@ -120,17 +126,22 @@ void refresh_backdrop_image() {
     set_trouble(Trouble::Backdrop, failed ? L"プレビューの背景の画像を読めません: " + from_utf8(g.backdrop.error()) : std::wstring());
 }
 
+void switch_backdrop() {
+    PreviewBackground& b = g.settings.view.background;
+    b.kind = next_background(b);
+    if (backdrop_covered()) notify(L"プレビューの背景: " + from_utf8(kind_name(b)) + L" (" + from_utf8(kCovered) + L")");
+}
+
 void draw_backdrop_settings(BackdropPlace place) {
     static const PreviewBackground kInitial;
     PreviewBackground& b = g.settings.view.background;
     const bool large = place == BackdropPlace::Large;
     g_shown_frame = ImGui::GetFrameCount();
-    const EnvironmentBackground& env = g.eval.environment.background;
-    const bool covered = g.has_doc && env.show && env.opacity >= 1.0f;
+    const bool covered = backdrop_covered();
     ImGui::PushID("##preview_background");
     ui::caption("プレビューの背景", "プレビューだけ",
-                "視点の、何も無い所に見えるもの。本体の絵・出力・映り込みには出ません。シーンには入らず、このエディタの設定に残ります");
-    if (covered) ui::note("環境の「背景に出す」がオンなので、隠れて見えません");
+                with_keys("視点の、何も無い所に見えるもの。本体の絵・出力・映り込みには出ません。シーンには入らず、このエディタの設定に残ります<。{backdrop_switch} で次の背景に替わります>"));
+    if (covered) ui::note(kCovered);
     ui::begin_disabled(covered);
     int kind = static_cast<int>(b.kind);
     if (ui::picture_grid("##kinds", &kind, kKinds, kKindCount, large ? 3 : kKindCount, large, [large](ImDrawList* dl, int i, ImVec2 mn, ImVec2 mx) {

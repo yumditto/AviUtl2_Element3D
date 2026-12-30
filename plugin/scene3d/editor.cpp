@@ -252,7 +252,13 @@ void frame() {
 
 LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     if (g.imgui_ready && ImGui::GetCurrentContext()) {
+        const KeyRoute route = route_key_message(msg, wparam, lparam);
+        if (route == KeyRoute::Nobody) return 0;
         if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wparam, lparam)) return TRUE;
+        if (route == KeyRoute::ImGuiOnly) {
+            request_frame();
+            return 0;
+        }
     }
     switch (msg) {
         case WM_PAINT: {
@@ -286,8 +292,6 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
         case WM_SYSCOMMAND:
             // 曲線の窓で Alt (グリッドに合わせる) を使うので、本体のメニューを開かない
             if ((wparam & 0xFFF0) == SC_KEYMENU && (g.curve_hovered || g.path_hovered)) return 0;
-            // 命令の表にある Alt の組み合わせ (Alt+[ など) で、本体のメニューを開かない・音を鳴らさない
-            if ((wparam & 0xFFF0) == SC_KEYMENU && is_alt_shortcut(static_cast<wchar_t>(lparam))) return 0;
             break;
         case WM_MOUSEMOVE:
         case WM_MOUSEWHEEL:

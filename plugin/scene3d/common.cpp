@@ -152,19 +152,18 @@ std::wstring normalize_path_key(const std::wstring& path) {
     return full;
 }
 
-bool choose_save_path(HWND owner, const std::wstring& title, const std::wstring& default_dir,
-                      const std::wstring& default_name, std::wstring& out) {
+bool choose_save_path(HWND owner, const std::wstring& title, const wchar_t* filter, const wchar_t* extension,
+                      const std::wstring& name, std::wstring& out) {
     wchar_t buf[MAX_PATH * 4] = {};
-    for (std::size_t i = 0; i < default_name.size() && i + 1 < std::size(buf); ++i) buf[i] = default_name[i];
+    for (std::size_t i = 0; i < name.size() && i + 1 < std::size(buf); ++i) buf[i] = name[i];
     OPENFILENAMEW ofn{};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = owner;
-    ofn.lpstrFilter = kSceneFileFilter;
+    ofn.lpstrFilter = filter;
     ofn.lpstrFile = buf;
     ofn.nMaxFile = static_cast<DWORD>(std::size(buf));
     ofn.lpstrTitle = title.c_str();
-    ofn.lpstrInitialDir = default_dir.empty() ? nullptr : default_dir.c_str();
-    ofn.lpstrDefExt = kSceneExtension;
+    ofn.lpstrDefExt = extension;
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     if (!GetSaveFileNameW(&ofn)) return false;
     out = buf;

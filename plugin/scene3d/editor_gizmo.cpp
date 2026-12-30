@@ -382,7 +382,7 @@ void handle_letter_gizmo(ImVec2 size, const GizmoFrame& frame) {
         g.gizmo_pressed = true;
         Object* slot = kerning_slot(*owner);
         if (g.gizmo_mode != GizmoMode::Move) {
-            notify(from_utf8(with_keys("選んだ文字は動かすだけです (移動 {tool_move}。横はカーニング、縦はベースラインシフト)")));
+            notify(from_utf8(with_keys("選んだ文字は動かすだけです (移動< {tool_move}>。横はカーニング、縦はベースラインシフト)")));
         } else if (!slot) {
             notify(L"ロック中の文字は動かせません");
         } else {

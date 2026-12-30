@@ -752,6 +752,15 @@ bool check_inline(const char* label, bool* v, const char* help_text) {
 
 bool radio(const char* label, bool active) { return radio_button(label, active); }
 
+void warn_inline(const char* text) {
+    push_note_font();
+    ImGui::AlignTextToFramePadding();
+    ImGui::PushStyleColor(ImGuiCol_Text, color::warn);
+    ImGui::TextUnformatted(text);
+    ImGui::PopStyleColor();
+    pop_font();
+}
+
 void note_inline(const char* fmt, ...) {
     push_note_font();
     ImGui::AlignTextToFramePadding();
@@ -1146,6 +1155,17 @@ float check_width(const char* label) {
 }
 
 void same_line_button(const char* next_label) { same_line_or_wrap(button_width(next_label)); }
+
+bool accent_button(const char* label, const char* help_text) {
+    ImGui::PushStyleColor(ImGuiCol_Button, color::accent);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, color::accent_hover);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, color::accent_active);
+    ImGui::PushStyleColor(ImGuiCol_Text, color::on_accent);
+    const bool pressed = button(label);
+    ImGui::PopStyleColor(4);
+    help(help_text);
+    return pressed;
+}
 
 bool small_button(const char* label, const char* help_text) {
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, px(kRadiusButton));

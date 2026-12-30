@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <iterator>
+#include <optional>
 #include <utility>
 
 #include "scene3d/json.hpp"
@@ -119,6 +120,8 @@ json::Value parse_file(std::string_view text, bool& broken) {
     return broken ? json::Value{json::Object{}} : root;
 }
 
+constexpr const char* kKeyGroup = "keys";  // ショートカットキー。項目は命令の id なので、表 (kItems) には並べない
+
 void erase_key(json::Value& from, std::string_view key) {
     json::Object members = from.as_object();
     std::erase_if(members, [&](const json::Member& m) { return m.key == key; });
@@ -135,6 +138,7 @@ EditorSettingsFile read_editor_settings(std::string_view text) {
         const json::Value* v = group ? group->find(item.key) : nullptr;
         if (v) item.read(out.values, *v);
     }
+    if (const json::Value* keys = root.find(kKeyGroup)) out.values.keys = read_key_changes(*keys);
     return out;
 }
 
@@ -143,21 +147,33 @@ std::string merge_editor_settings(std::string_view current, const EditorSettings
     bool broken = false;
     json::Value root = parse_file(current, broken);
     const EditorSettings& from = broken ? kInitial : before;
+    // 1 つの項目を書く。value が nullopt なら消す (初めの値)
+    const auto put = [&root](const char* group_name, std::string_view key, std::optional<json::Value> value) {
+        const json::Value* found = root.find(group_name);
+        json::Value group = found && found->is_object() ? *found : json::Value{json::Object{}};
+        if (value) {
+            group.set(key, std::move(*value));
+        } else {
+            erase_key(group, key);
+        }
+        if (group.as_object().empty()) {
+            erase_key(root, group_name);
+        } else {
+            root.set(group_name, std::move(group));
+        }
+    };
     for (const Item& item : kItems) {
         json::Value value = item.write(now);
         if (value == item.write(from)) continue;
-        const json::Value* found = root.find(item.group);
-        json::Value group = found && found->is_object() ? *found : json::Value{json::Object{}};
-        if (value == item.write(kInitial)) {
-            erase_key(group, item.key);
-        } else {
-            group.set(item.key, std::move(value));
-        }
-        if (group.as_object().empty()) {
-            erase_key(root, item.group);
-        } else {
-            root.set(item.group, std::move(group));
-        }
+        const bool initial = value == item.write(kInitial);
+        put(item.group, item.key, initial ? std::nullopt : std::optional(std::move(value)));
+    }
+    // ショートカットキー: 変えた命令を書き、初めに戻した命令を消す
+    for (const auto& [id, chords] : now.keys) {
+        if (const auto it = from.keys.find(id); it == from.keys.end() || it->second != chords) put(kKeyGroup, id, write_chords(chords));
+    }
+    for (const auto& [id, chords] : from.keys) {
+        if (!now.keys.contains(id)) put(kKeyGroup, id, std::nullopt);
     }
     return json::write(root) + "\n";
 }

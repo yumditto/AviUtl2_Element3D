@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "common.hpp"
+
 namespace scene3d::plugin::editor {
 
 namespace {
@@ -33,21 +35,25 @@ void take_edit_camera() {
 //---------------------------------------------------------------------
 //	左上: 「カメラ」と「表示」
 //---------------------------------------------------------------------
+constexpr const char* kNoCamera = "カメラがありません (追加 → カメラ)";
+
+// 見るカメラを替える。render: 描画カメラ (from_host なら本体のカメラ)、でなければエディットカメラ
+void look(bool render, bool from_host) {
+    g.view_render = render;
+    g.view_host_camera = from_host;
+    g.view_turn.reset();
+    g.view_dirty = true;
+}
+
 void camera_menu() {
     const bool host = showing_host_camera(), linked = host_camera_linked();
     const Object* active = active_camera_object(g.eval);
-    const auto look = [](bool render, bool from_host) {
-        g.view_render = render;
-        g.view_host_camera = from_host;
-        g.view_turn.reset();
-        g.view_dirty = true;
-    };
     if (ui::command_check("エディットカメラ", !viewing_render_camera(),
                           linked ? kEditCameraLinked : "作業用の視点で見ます (マウスで動かしてもシーンは変わりません)", !linked)) {
         look(false, g.view_host_camera);
     }
     if (ui::command_check("描画カメラ", viewing_render_camera() && !host,
-                          active ? "本体に出すカメラで見ます (マウスで動かすと描画カメラが動きます)" : "カメラがありません (追加 → カメラ)", active || linked)) {
+                          active ? "本体に出すカメラで見ます (マウスで動かすと描画カメラが動きます)" : kNoCamera, active || linked)) {
         look(true, false);
     }
     if (ui::command_check("本体のカメラ", host,
@@ -98,9 +104,11 @@ void draw_menus(ImVec2 at, float room, bool locked) {
     const char* const shown = g.uv_checker ? "UV チェッカー" : "質感";
     const float gap = ui::px(ui::space::xs), h = ImGui::GetFrameHeight(), shown_w = ui::menu_button_width(shown);
     const float camera_w = std::floor(std::clamp(std::min(ui::menu_button_width(camera), room - gap - shown_w), ui::px(ui::kMinArea), ui::px(ui::kViewMenuMax)));
+    const char* const camera_help = *key_text(Command::CameraSwitch) ? "視点で見るカメラを選びます。キーでは、エディットカメラと描画カメラを切り替えます"
+                                                                     : "視点で見るカメラを選びます";
     ui::begin_overlay("##view_menus", at, ImVec2(camera_w + gap + shown_w, h));
     ui::begin_disabled(locked);
-    if (ui::menu_button("##camera", camera, camera_w, "カメラ", nullptr, "視点で見るカメラを選びます")) ui::open_menu("##camera_menu");
+    if (ui::menu_button("##camera", camera, camera_w, "カメラ", keys_text(Command::CameraSwitch), camera_help)) ui::open_menu("##camera_menu");
     menu_below(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
     if (ui::begin_menu("##camera_menu")) {
         camera_menu();
@@ -215,6 +223,14 @@ void draw_toggles(ImVec2 area_max) {
 }
 
 }  // namespace
+
+// エディットカメラ ↔ 描画カメラ。本体のカメラ制御と連携している間は、エディットカメラが使えないので 描画カメラ ↔ 本体のカメラ
+void switch_camera() {
+    if (host_camera_linked()) return look(true, !showing_host_camera());
+    if (viewing_render_camera()) return look(false, g.view_host_camera);
+    if (active_camera_object(g.eval)) return look(true, false);
+    notify(from_utf8(kNoCamera));
+}
 
 bool advance_view_turn() {
     if (!g.view_turn) return false;
