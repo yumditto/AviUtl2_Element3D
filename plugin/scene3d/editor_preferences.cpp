@@ -4,6 +4,7 @@
 #include "editor_internal.hpp"
 
 #include <algorithm>
+#include <type_traits>
 
 #include "common.hpp"
 #include "perf_panel.hpp"
@@ -100,7 +101,7 @@ void general_page() {
     ui::check("##keep", &s.lens_keep_size);
     ui::prop_row("処理時間", "視点と形を描くのにかかった時間を、視点の左下に出します");
     ui::check("##timing", &s.show_timing);
-    ui::note("視点の上で: 右ドラッグ = 回り込み / 中ドラッグか Shift + 右ドラッグ = 平行移動 / ホイール = 上で選んだ動き (Ctrl で逆)");
+    ui::note("視点の上で: 右ドラッグ = 回り込み / 中ドラッグか Shift + 右ドラッグ = 平行移動 / ホイール = 上で選んだ動き (Ctrl で逆)。中心は「視点」で選びます");
     EditorSettings initial = kInitial;
     initial.view = s.view;  // 「視点」「ショートカットキー」「プリセット」のページの項目はそのまま
     initial.keys = s.keys;
@@ -116,7 +117,32 @@ void general_page() {
     }
 }
 
-// 「視点」: 絵の見せ方。どれもプレビューだけで、シーンにも出力にも入らない (M2-66)
+// 回り込みとホイールの中心 (M2-74)
+void draw_pivot_settings() {
+    ViewSettings& v = g.settings.view;
+    const auto choose = [](const char* id, auto& value, const ui::SegmentItem* items, int count) {
+        int cur = static_cast<int>(value);
+        if (ui::segmented(id, &cur, items, count, ImGui::GetContentRegionAvail().x)) value = static_cast<std::remove_reference_t<decltype(value)>>(cur);
+    };
+    constexpr const char* kTargetHelp = "いつも注視点を中心にします";
+    static constexpr ui::SegmentItem kOrbit[kOrbitPivots] = {
+        {"選んだ物", nullptr, "選んだ物を全部囲む箱の真ん中。何も選んでいないか、隠れていれば、カーソルの下を使います"},
+        {"カーソルの下", nullptr, "ドラッグを始めた所に見えている面。何も無い所では、注視点と同じ奥行きを使います"},
+        {"注視点", nullptr, kTargetHelp},
+    };
+    static constexpr ui::SegmentItem kWheel[kWheelPivots] = {
+        {"カーソルの下", nullptr, "カーソルの下に見えている面へ寄ります。何も無い所では、注視点と同じ奥行きへ寄ります"},
+        {"注視点", nullptr, kTargetHelp},
+    };
+    ui::prop_row("回り込みの中心", "右ドラッグと、向きの印のドラッグで回る中心");
+    choose("##orbit", v.orbit_pivot, kOrbit, kOrbitPivots);
+    ui::prop_row("ホイールの中心", "ホイールで寄る先 (「レンズ」の動きでは注視点)");
+    choose("##wheel", v.wheel_pivot, kWheel, kWheelPivots);
+    ui::prop_row("描画カメラでも", "オフ: 描画カメラでは注視点を中心に動かします");
+    ui::check("##render", &v.pivot_render_camera);
+}
+
+// 「視点」: 絵の見せ方と、マウスで動かすときの中心。どれもプレビューだけで、シーンにも出力にも入らない (M2-66)
 void view_page() {
     static const ViewSettings kInitial;
     ViewSettings& v = g.settings.view;
@@ -127,6 +153,8 @@ void view_page() {
     ui::prop_row("出力の枠", "描画カメラ・本体のカメラで見ているとき、出力に写る範囲を線で囲み、外側を暗くします。視点の右下のボタンと同じ");
     ui::check("##frame", &v.frame);
     draw_snap_steps(true);
+    ui::menu_separator();
+    draw_pivot_settings();
     ViewSettings initial = kInitial;
     initial.background.image = v.background.image;  // 選んだ画像と、使った色は残す
     initial.background.recent_colors = v.background.recent_colors;

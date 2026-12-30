@@ -198,8 +198,10 @@ void draw_axis_mark(ImVec2 at, bool locked) {
     if (active && dragged && (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f)) {
         take_edit_camera();
         g.view_turn.reset();
-        if (orbit_camera(g.edit_cam, io.MouseDelta.x * kOrbitSpeed, io.MouseDelta.y * kOrbitSpeed)) g.view_dirty = true;
+        if (!g.orbit) begin_orbit();
+        if (orbit_view(g.edit_cam, io.MouseDelta)) g.view_dirty = true;
     }
+    if (ImGui::IsItemDeactivated()) g.orbit.reset();
     if (ImGui::IsItemDeactivated() && ImGui::IsMouseReleased(ImGuiMouseButton_Left) && !dragged) {
         if (const std::optional<AxisBall> hit = hit_axis_ball(balls, mouse, r / reach)) start_turn(*hit);
     }

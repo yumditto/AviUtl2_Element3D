@@ -49,6 +49,9 @@ TEST_CASE("エディタの設定: 全部の項目が、書いて読むと同じ"
     now.view.snap_move = 2.5f;
     now.view.snap_angle = 7.5f;
     now.view.snap_scale = 0.05f;
+    now.view.orbit_pivot = OrbitPivot::Target;
+    now.view.wheel_pivot = WheelPivot::Target;
+    now.view.pivot_render_camera = !now.view.pivot_render_camera;
     PreviewBackground& b = now.view.background;
     b.kind = PreviewBackgroundKind::Image;
     b.color = 0x00FF7F;
@@ -83,6 +86,19 @@ TEST_CASE("エディタの設定: 視点の項目 (M2-66)") {
     want.view.snap_move = 0.1f;
     want.view.snap_angle = 360.0f;
     CHECK(odd == want);
+}
+
+TEST_CASE("エディタの設定: 回り込みとホイールの中心 (M2-74)") {
+    const EditorSettings initial;
+    CHECK(initial.view.orbit_pivot == OrbitPivot::Selection);
+    CHECK(initial.view.wheel_pivot == WheelPivot::Cursor);
+    CHECK_FALSE(initial.view.pivot_render_camera);
+    EditorSettings now;
+    now.view.orbit_pivot = OrbitPivot::Cursor;
+    now.view.pivot_render_camera = true;
+    CHECK(json::parse(merge_editor_settings("", {}, now)) == json::parse(R"({"view": {"orbit_center": "cursor", "center_render_camera": true}})"));
+    // 分からない名前は、初めの値のまま
+    CHECK(read_editor_settings(R"({"view": {"orbit_center": "origin", "wheel_center": 1, "center_render_camera": "yes"}})").values == initial);
 }
 
 TEST_CASE("エディタの設定: 知らない項目と、別の AviUtl2 が変えた項目を残す") {

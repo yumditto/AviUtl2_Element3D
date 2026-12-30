@@ -56,6 +56,7 @@
 #include "scene3d/user_preset.hpp"
 #include "scene3d/view_axes.hpp"
 #include "scene3d/view_frame.hpp"
+#include "scene3d/view_pivot.hpp"
 #include "scene3d/volume.hpp"
 #include "scene_renderer.hpp"
 #include "text_items.hpp"
@@ -135,6 +136,14 @@ struct Editor {
     // 向きの印を押したときの動き (kTurnSeconds。エディットカメラを回す)
     std::optional<ViewTurn> view_turn;
     std::chrono::steady_clock::time_point view_turn_start{};
+    // 回り込みの途中 (M2-74。視点の右ドラッグ・向きの印のドラッグ)。中心はドラッグの始めに決める (ワールド。空なら注視点)
+    struct Orbit {
+        std::optional<Vec3> center;
+        bool turning = true;  // 中心の点を出す (途中で Shift を押して平行移動している間は出さない)
+    };
+    std::optional<Orbit> orbit;
+    std::optional<Vec3> wheel_center;  // ホイールの中心。続けて回している間 (wheel_until まで) は変えない
+    std::chrono::steady_clock::time_point wheel_until{};
     ImVec2 view_label_min{}, view_label_max{};  // 「出力 1920 × 1080」の場所 (画面の座標。知らせと重ねないため)
     ImVec2 view_tools_min{};                    // 右下のボタンの左上
     bool view_dirty = true;
@@ -630,16 +639,30 @@ const std::vector<std::string>& cached_targets();
 //---------------------------------------------------------------------
 void render_view(bool moving);
 FrameCamera view_camera(ImVec2 size);
+// 視点の点 (x, y: 描く絵の左上から px) に写っている、一番手前の面 (形の無い煙・雲とライトは除く)
+std::optional<SurfaceHit> surface_at(const FrameCamera& camera, float x, float y, ImVec2 size);
 std::optional<text3d::Bounds> picked_letters_bounds(const Object& owner);
 void draw_view();
 // 視点の絵 (枠の中だけ) を四角 mn〜mx に小さく重ねる (縦横比が違えば、四角を覆うように切る)
 void draw_view_picture(ImDrawList* dl, ImVec2 mn, ImVec2 mx);
 
 //---------------------------------------------------------------------
+//	editor_view_pivot.cpp: 回り込みとホイールの中心 (M2-74)
+//---------------------------------------------------------------------
+constexpr float kOrbitSpeed = 0.3f;  // 回り込みの、マウス 1px の角度 (度)
+constexpr auto kWheelGap = std::chrono::milliseconds(400);  // ホイールが止まったとみなすまで (保存する・中心を決め直す)
+// 回り込みの中心を決めて g.orbit に入れる (ドラッグの始めに 1 回)。cursor: カーソルの場所 (描く絵の左上から px)。
+// 無ければ (向きの印のドラッグ)、「カーソルの下」の代わりに注視点を使う
+void begin_orbit(const ImVec2* cursor = nullptr, ImVec2 size = {});
+bool orbit_view(Camera& camera, ImVec2 moved);  // マウスを moved (px) 動かした分だけ、g.orbit の中心のまわりに回す
+// ホイールの中心 (空なら注視点)。続けて回している間は、初めに決めた所のまま
+std::optional<Vec3> wheel_center(ImVec2 cursor, ImVec2 size);
+void draw_orbit_center(ImDrawList* dl, ImVec2 pos, ImVec2 size);  // 回している間の、中心の点
+
+//---------------------------------------------------------------------
 //	editor_view_tools.cpp: 視点に重ねる道具: 出力の枠・左上の「カメラ」と「表示」・右上の向きの印・右下のボタン (M2-66)
 //---------------------------------------------------------------------
 // 枠の外を暗くし、枠の線と「出力 1920 × 1080」を描く。area: 視点の区画、tone: 枠の中の背景の明るさ
-constexpr float kOrbitSpeed = 0.3f;  // 回り込みの、マウス 1px の角度 (度。視点の右ドラッグも同じ)
 void draw_output_frame(ImDrawList* dl, ImVec2 area_min, ImVec2 area_max, const BackdropTone& tone);
 void draw_view_tools(ImVec2 area_min, ImVec2 area_max, bool locked);
 // 押した向きへの動きの続き (視点を並べる前に、毎フレーム 1 回)。動いていれば true

@@ -49,6 +49,10 @@ constexpr std::string_view kBackgroundNames[] = {"gray", "checker", "black", "wh
 static_assert(std::size(kBackgroundNames) == kPreviewBackgroundKinds);
 constexpr std::string_view kFitNames[] = {"contain", "cover", "stretch"};
 static_assert(std::size(kFitNames) == kImageFits);
+constexpr std::string_view kOrbitNames[] = {"selection", "cursor", "target"};
+static_assert(std::size(kOrbitNames) == kOrbitPivots);
+constexpr std::string_view kWheelNames[] = {"cursor", "target"};
+static_assert(std::size(kWheelNames) == kWheelPivots);
 template <typename Enum, std::size_t N>
 void read_name(const json::Value& v, const std::string_view (&names)[N], Enum& out) {
     const auto it = std::find(std::begin(names), std::end(names), std::string_view(v.as_string()));
@@ -115,6 +119,11 @@ constexpr Item kItems[] = {
      [](EditorSettings& s, const json::Value& v) { s.view.background.image = v.as_string(); }},
     {"view", "background_fit", [](const EditorSettings& s) { return json::Value(kFitNames[static_cast<std::size_t>(s.view.background.fit)]); },
      [](EditorSettings& s, const json::Value& v) { read_name(v, kFitNames, s.view.background.fit); }},
+    {"view", "orbit_center", [](const EditorSettings& s) { return json::Value(kOrbitNames[static_cast<std::size_t>(s.view.orbit_pivot)]); },
+     [](EditorSettings& s, const json::Value& v) { read_name(v, kOrbitNames, s.view.orbit_pivot); }},
+    {"view", "wheel_center", [](const EditorSettings& s) { return json::Value(kWheelNames[static_cast<std::size_t>(s.view.wheel_pivot)]); },
+     [](EditorSettings& s, const json::Value& v) { read_name(v, kWheelNames, s.view.wheel_pivot); }},
+    view_flag<&ViewSettings::pivot_render_camera>("center_render_camera"),
     preset_places<PresetKind::Material>("material"),
     preset_places<PresetKind::Model>("model"),
     preset_places<PresetKind::Environment>("environment"),
