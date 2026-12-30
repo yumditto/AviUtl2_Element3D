@@ -1,4 +1,4 @@
-// 右の設定の入口と、オブジェクトに共通の設定 (ピボット・親・出す範囲・整列) (docs/code-map.md)
+// 右の設定の入口 (左のタブ・一番上の行) と、オブジェクトに共通の設定 (ピボット・親・出す範囲・整列) (docs/code-map.md)
 #include "editor_internal.hpp"
 
 #include <algorithm>
@@ -104,92 +104,90 @@ void draw_range_rows(Object& o) {
     ImGui::PopID();
 }
 
-// 一覧で選んだオブジェクト (ダイアログの文字のほか)
-void draw_object_inspector() {
-    Object* o = eval_object(g.sel_id);
-    if (!o) {
-        ui::note("選択中のオブジェクトはありません");
-        return;
-    }
-    const bool locked = is_locked(g.eval, *o);
-    if (ui::section("オブジェクト")) {
+// 一覧で選んだオブジェクト (ダイアログの文字のほか) の、タブ tab の中身。見出しの並びは UI_GUIDE の「右の設定のタブ」の表のとおり
+void draw_object_inspector(Object& o, ObjectTab tab) {
+    const bool locked = is_locked(g.eval, o), place = tab == ObjectTab::Place;
+    if (place && ui::section("オブジェクト")) {
         ui::begin_disabled(locked);
-        text_row("名前", "一覧に出る名前", &o->name);
-        parent_row(o->id);
+        text_row("名前", "一覧に出る名前", &o.name);
+        parent_row(o.id);
         ui::end_disabled();
-        check("表示", is_group(*o) ? "オフにすると中身も視点・本体に出しません" : "オフにすると視点にも本体にも出しません",
-              &o->visible);
-        check("ロック", is_group(*o) ? "中身ごとエディタで変更できなくします (見た目は変わりません)"
-                                     : "エディタで変更できなくします (見た目は変わりません)",
-              &o->locked);
+        check("表示", is_group(o) ? "オフにすると中身も視点・本体に出しません" : "オフにすると視点にも本体にも出しません",
+              &o.visible);
+        check("ロック", is_group(o) ? "中身ごとエディタで変更できなくします (見た目は変わりません)"
+                                    : "エディタで変更できなくします (見た目は変わりません)",
+              &o.locked);
         ui::begin_disabled(locked);
-        draw_range_rows(*o);
+        draw_range_rows(o);
         ui::end_disabled();
     }
-    if (o->locked) {
-        ui::note("ロック中 (「ロック」を外すと変更できます)");
+    if (o.locked) {
+        ui::note(place ? "ロック中 (「ロック」を外すと変更できます)" : "ロック中 (一覧でロック解除すると変更できます)");
     } else if (locked) {
         ui::note("親がロック中 (親のロックを外すと変更できます)");
     }
-    if (is_group(*o) && !o->boolean) {
+    if (place && is_group(o) && !o.boolean) {
         ui::note("グループ: 動かすと中身が一緒に動きます。一覧で行をこの行へドラッグすると中に入ります。");
     }
     ui::begin_disabled(locked);
-    if (o->type == ObjectType::Light) {
-        if (ui::section("位置・向き")) draw_light_place_section(*o);
-        if (ui::section("ライト")) draw_light_section(*o);
-        if ((o->light.type == LightType::Point || o->light.type == LightType::Spot) && ui::section("配光")) draw_light_profile_section(*o);
-        if (ui::section("影", true, o->light.casts_shadows && o->light.type != LightType::Ambient ? "落とす" : "なし")) draw_light_shadow_section(*o);
+    if (o.type == ObjectType::Light) {
+        if (place && ui::section("位置・向き")) draw_light_place_section(o);
+        if (tab == ObjectTab::Light) {
+            if (ui::section("ライト")) draw_light_section(o);
+            if ((o.light.type == LightType::Point || o.light.type == LightType::Spot) && ui::section("配光")) draw_light_profile_section(o);
+        }
+        if (tab == ObjectTab::Shadow && ui::section("影", true, o.light.casts_shadows && o.light.type != LightType::Ambient ? "落とす" : "なし")) {
+            draw_light_shadow_section(o);
+        }
         ui::end_disabled();
         return;
     }
-    if (o->type == ObjectType::Camera) {
-        if (ui::section("位置・向き")) draw_camera_place_section(*o);
-        if (ui::section("カメラ")) draw_camera_lens_section(*o);
-        if (ui::section("被写界深度", true, on_off_summary(o->camera.dof))) draw_camera_focus_section(*o);
-        if (ui::section("ぼけの大きさ")) draw_camera_blur_section(*o);
-        if (ui::section("ぼけの形")) draw_camera_bokeh_section(*o);
+    if (o.type == ObjectType::Camera) {
+        if (place && ui::section("位置・向き")) draw_camera_place_section(o);
+        if (tab == ObjectTab::Lens && ui::section("カメラ")) draw_camera_lens_section(o);
+        if (tab == ObjectTab::Blur) {
+            if (ui::section("被写界深度", true, on_off_summary(o.camera.dof))) draw_camera_focus_section(o);
+            if (ui::section("ぼけの大きさ")) draw_camera_blur_section(o);
+            if (ui::section("ぼけの形")) draw_camera_bokeh_section(o);
+        }
         ui::end_disabled();
         return;
     }
-    if (ui::section("位置・回転・大きさ")) {
-        const std::string& id = o->id;
-        vec3_key("位置", "ピボットの置き場所 (親の座標。親が無ければ X 右・Y 下・Z 奥)", &o->transform.position,
+    if (place && ui::section("位置・回転・大きさ")) {
+        const std::string& id = o.id;
+        vec3_key("位置", "ピボットの置き場所 (親の座標。親が無ければ X 右・Y 下・Z 奥)", &o.transform.position,
                  {1.0f, 0.0f, 0.0f, "%.1f"}, Vec3{0.0f, 0.0f, 0.0f}, id + ".position");
-        vec3_key("回転", "X → Y → Z の順に回す角度", &o->transform.rotation, {0.5f, 0.0f, 0.0f, "%.1f", "°"},
+        vec3_key("回転", "X → Y → Z の順に回す角度", &o.transform.rotation, {0.5f, 0.0f, 0.0f, "%.1f", "°"},
                  Vec3{0.0f, 0.0f, 0.0f}, id + ".rotation");
-        vec3_key("拡大率", "X・Y・Z の向きごとの大きさの倍率", &o->transform.scale, percent(0.5f, 0.0f, 100000.0f),
+        vec3_key("拡大率", "X・Y・Z の向きごとの大きさの倍率", &o.transform.scale, percent(0.5f, 0.0f, 100000.0f),
                  Vec3{1.0f, 1.0f, 1.0f}, id + ".scale");
         // ピボット: 変えても見た目の場所は動かさない (位置をずらす)
-        Vec3 pivot = o->transform.pivot;
+        Vec3 pivot = o.transform.pivot;
         if (vec3_key("ピボット", "回転・拡大縮小の中心 (オブジェクトの座標)。位置はピボットの置き場所です", &pivot,
                      {1.0f, 0.0f, 0.0f, "%.1f"}, Vec3{0.0f, 0.0f, 0.0f}, id + ".pivot")) {
-            move_pivot_keep_place(o->transform, pivot);
+            move_pivot_keep_place(o.transform, pivot);
         }
-        Transform& t = o->transform;
+        Transform& t = o.transform;
         pivot_buttons(id, [&t](Vec3 p) { move_pivot_keep_place(t, p); });
     }
+    if (o.type == ObjectType::Shape) {
+        if (place && ui::section("形")) draw_shape_section(o);
+        if (tab == ObjectTab::Material && ui::section("質感")) draw_shape_material_section(o);
+    }
+    if (o.type == ObjectType::Volume) draw_volume_sections(o, tab);
+    if (o.type == ObjectType::Motes) draw_motes_sections(o, tab);
+    if (o.type == ObjectType::Model) draw_model_sections(o, tab);
+    if (o.type == ObjectType::Extrude) draw_extrude_sections(o, tab);
+    if (o.type == ObjectType::Revolve) draw_revolve_sections(o, tab);
+    if (o.type == ObjectType::Sweep) draw_sweep_sections(o, tab);
     // くり抜き・合体 (S6-6): グループのオン・オフと中の形の一覧 / 中の形の組み合わせ方
-    if (const bool part = in_boolean(*o); (part || is_group(*o)) && ui::section("くり抜き・合体")) {
-        if (part) draw_boolean_operand_section(*o);
-        if (is_group(*o)) draw_boolean_group_section(*o);
+    if (const bool part = in_boolean(o); place && (part || is_group(o)) && ui::section("くり抜き・合体")) {
+        if (part) draw_boolean_operand_section(o);
+        if (is_group(o)) draw_boolean_group_section(o);
     }
+    if (place && has_shape(o) && ui::section("影", true, shadow_summary(o.shadow))) draw_object_shadow_section(o.shadow);
     // くり抜き・合体のグループは、組み合わせた形全体に掛ける (M2-17)。ふつうのグループは散布だけ (M2-51)
-    if (is_group(*o) && ui::section("モディファイア", true, count_summary(o->deforms.size(), "個"))) draw_modifier_section(*o);
-    if (o->type == ObjectType::Shape) {
-        if (ui::section("形")) draw_shape_section(*o);
-        if (ui::section("質感")) draw_shape_material_section(*o);
-    }
-    if (o->type == ObjectType::Volume) draw_volume_sections(*o);
-    if (o->type == ObjectType::Motes) draw_motes_sections(*o);
-    if (o->type == ObjectType::Model) draw_model_sections(*o);
-    if (o->type == ObjectType::Extrude) draw_extrude_sections(*o);
-    if (o->type == ObjectType::Revolve) draw_revolve_sections(*o);
-    if (o->type == ObjectType::Sweep) draw_sweep_sections(*o);
-    if (has_shape(*o)) {
-        if (ui::section("モディファイア", true, count_summary(o->deforms.size(), "個"))) draw_modifier_section(*o);
-        if (ui::section("影", true, shadow_summary(o->shadow))) draw_object_shadow_section(o->shadow);
-    }
+    if (tab == ObjectTab::Modifier && ui::section("モディファイア", true, count_summary(o.deforms.size(), "個"))) draw_modifier_section(o);
     ui::end_disabled();
 }
 
@@ -318,51 +316,182 @@ void draw_align_section(std::size_t count) {
     ui::end_disabled();
 }
 
+//---------------------------------------------------------------------
+//	左のタブと、一番上の行 (M2-67)
+//---------------------------------------------------------------------
+ui::Icon tab_icon(ObjectTab tab) {
+    switch (tab) {
+        case ObjectTab::Place: return ui::Icon::Shape;
+        case ObjectTab::Material:
+        case ObjectTab::Look: return ui::Icon::Material;
+        case ObjectTab::Modifier: return ui::Icon::Modifier;
+        case ObjectTab::TextAnim: return ui::Icon::TextAnim;
+        case ObjectTab::Effect: return ui::Icon::Effect;
+        case ObjectTab::Light: return ui::Icon::LightPoint;
+        case ObjectTab::Shadow: return ui::Icon::Shadow;
+        case ObjectTab::Lens: return ui::Icon::Camera;
+        case ObjectTab::Blur: return ui::Icon::Blur;
+    }
+    return ui::Icon::Shape;
+}
+
+// 区画の左端の列にタブを並べる。押されたら true
+bool tab_column(int* cur, const std::vector<ui::TabItem>& items) {
+    const float w = std::floor(ui::px(ui::kInspectorTabs)), h = ImGui::GetContentRegionAvail().y, pad = ui::px(ui::space::s), gap = ImGui::GetStyle().ItemSpacing.y;
+    const float button = tool_button_size(h, static_cast<int>(items.size()), gap, pad * 2.0f, std::floor(ui::px(ui::kIconButton)), ui::px(ui::kToolButtonMin));
+    ui::begin_strip("##tabs", ImVec2(w, h), ui::color::panel_dark);
+    ImGui::SetCursorPos(ImVec2(std::floor((w - button) * 0.5f), pad));
+    const bool changed = ui::vertical_tabs("##tab", cur, items.data(), static_cast<int>(items.size()), button);
+    ui::end_strip();
+    return changed;
+}
+
+// オブジェクトのタブ。覚えるのは押したタブだけ (作業ごと)。選んだ物に無ければ、覚えたまま一番上を出す
+ObjectTab object_tab_column(const Object& o) {
+    ObjectTab& wanted = g.arrange.now().object_tab;
+    if (g.anim_reveal && o.type == ObjectType::Text) wanted = ObjectTab::TextAnim;  // タイムラインの文字アニメの行が押された
+    ObjectTab now = shown_tab(o.type, wanted);
+    std::vector<ui::TabItem> items;
+    int cur = 0;
+    for (const ObjectTab t : object_tabs(o.type)) {
+        if (t == now) cur = static_cast<int>(items.size());
+        items.push_back({tab_icon(t), object_tab_label(o.type, t)});
+    }
+    if (tab_column(&cur, items)) wanted = now = object_tabs(o.type)[static_cast<std::size_t>(cur)];
+    return now;
+}
+
+// シーンのタブは、一覧の「シーン」の行 (g.sel) そのもの
+const SceneRow& scene_tab_column() {
+    const std::span<const SceneRow> tabs = scene_tabs();
+    std::vector<ui::TabItem> items;
+    int cur = 0;
+    for (const SceneRow& t : tabs) {
+        if (t.which == g.sel) cur = static_cast<int>(items.size());
+        items.push_back({t.icon, t.label});
+    }
+    if (tab_column(&cur, items)) select_scene(tabs[static_cast<std::size_t>(cur)].which);
+    return tabs[static_cast<std::size_t>(cur)];
+}
+
+const std::string kRenameTitle = "t:";  // 一番上の行で名前を変えている印 (g.renaming_material) の先頭
+
+// 一番上の行。key: 名前を変えられる物の id (変えられなければ空)、locked: ロック中。名前を変えたら、新しい名前を返す
+std::optional<std::string> title_line(ui::TitleRow row, const std::string& key, bool locked = false) {
+    if (g.renaming_material.starts_with(kRenameTitle) && g.renaming_material != kRenameTitle + key) g.renaming_material.clear();  // 別の物を選んだ
+    const bool renaming = !key.empty() && g.renaming_material == kRenameTitle + key;
+    const std::string name = row.name;
+    std::string help_text;
+    if (!key.empty()) help_text = name + (locked ? "\nロック中は変更できません" : "\nダブルクリックで名前を変更");
+    row.name_help = key.empty() ? nullptr : help_text.c_str();
+    if (renaming) row.rename = &g.rename_text;
+    const ui::TitleResult r = ui::title_row("##title", row);
+    if (r.double_clicked && !key.empty() && !locked) {
+        g.renaming_material = kRenameTitle + key;
+        g.rename_text = name;
+        request_frame();
+    }
+    if (!renaming || !r.rename.finished) return std::nullopt;
+    g.renaming_material.clear();
+    if (g.rename_text.empty() || g.rename_text == name) return std::nullopt;
+    return g.rename_text;
+}
+
+void object_title(Object& o) {
+    const std::string name = object_label(o);
+    ui::TitleRow row{object_icon(o), kind_style(object_kind(o)).icon, name.c_str(), object_kind_label(o)};
+    if (o.type == ObjectType::Text) {
+        row.mark_help = with_keys("ここで変えた値はダイアログにも書きます ({undo} でも本体の「元に戻す」でも戻せます)。ダイアログの文字アニメは、ダイアログで変えます");
+    }
+    if (std::optional<std::string> renamed = title_line(row, o.id, is_locked(g.eval, o))) {
+        o.name = std::move(*renamed);
+        track(true);
+    }
+}
+
+void scene_title(const SceneRow& tab) {
+    const bool overview = tab.which == Selection::None;
+    const std::string summary = overview ? scene_summary() : "シーン";
+    title_line({tab.icon, ui::color::text_weak, overview ? "シーン" : tab.label, summary.c_str()}, {});
+}
+
+// 質感・プリセット (下の区画の一覧で選んだもの)
+void material_title() {
+    if (g.sel == Selection::Preset) {
+        const std::optional<Material> m = preset_material_of(g.sel_preset);
+        if (!m) return;
+        const std::string kind = is_user_preset_key(g.sel_preset) ? std::string("プリセット・") + kUserPresetMark : "プリセット";
+        title_line({ui::Icon::Material, ui::color::text_weak, m->name.c_str(), kind.c_str()}, {});
+        return;
+    }
+    Material* m = eval_material(g.sel_material);
+    if (!m) return;
+    const int users = material_users(m->id);
+    const std::string kind = users > 0 ? "質感・使用中 " + std::to_string(users) + " か所" : "質感・未使用";
+    if (std::optional<std::string> renamed = title_line({ui::Icon::Material, ui::color::text_weak, m->name.c_str(), kind.c_str()}, m->id)) {
+        m->name = std::move(*renamed);
+        track(true);
+    }
+}
+
+void draw_scene_tab(Selection which) {
+    switch (which) {
+        case Selection::Camera: draw_camera_inspector(); return;
+        case Selection::Lighting: draw_lighting_inspector(); return;
+        case Selection::Environment: draw_environment_inspector(); return;
+        case Selection::Fog: draw_fog_inspector(); return;
+        case Selection::Effects: draw_effects_inspector(); return;
+        case Selection::Controls: draw_controls_inspector(); return;
+        case Selection::Settings: draw_settings_inspector(); return;
+        default: draw_scene_overview(); return;
+    }
+}
+
 }  // namespace
 
+// 左にタブの列、右に一番上の行 (動かない) とタブの中身。中身の窓はタブごとに分けて、流した場所をそれぞれ覚える
 void draw_inspector() {
-    if (g.sel == Selection::Object || g.sel == Selection::Text) {
-        const std::size_t n = picked_ids().size();
-        if (n >= 2) draw_align_section(n);
+    const bool text = g.sel == Selection::Text, picked = text || g.sel == Selection::Object;
+    const bool material = g.sel == Selection::Material || g.sel == Selection::Preset;
+    Object* o = picked ? eval_object(text ? std::string_view(kTextObjectId) : std::string_view(g.sel_id)) : nullptr;
+    ObjectTab tab = ObjectTab::Place;
+    const SceneRow* scene = nullptr;
+    std::string body = "##body_";
+    if (o) {
+        tab = object_tab_column(*o);
+        body += object_tab_label(o->type, tab);
+    } else if (!picked && !material) {
+        scene = &scene_tab_column();
+        body += scene->label;
     }
-    switch (g.sel) {
-        case Selection::Text:
-            draw_text_inspector();
-            return;
-        case Selection::Object:
-            draw_object_inspector();
-            return;
-        case Selection::Lighting:
-            draw_lighting_inspector();
-            return;
-        case Selection::Effects:
-            draw_effects_inspector();
-            return;
-        case Selection::Camera:
-            draw_camera_inspector();
-            return;
-        case Selection::Environment:
-            draw_environment_inspector();
-            return;
-        case Selection::Fog:
-            draw_fog_inspector();
-            return;
-        case Selection::Controls:
-            draw_controls_inspector();
-            return;
-        case Selection::Settings:
-            draw_settings_inspector();
-            return;
-        case Selection::Material:
+    if (o || scene) ImGui::SameLine(0.0f, 0.0f);
+    ui::begin_strip("##main", ImVec2(0.0f, 0.0f), ui::color::panel);
+    ui::begin_title_area();
+    if (o) object_title(*o);
+    if (scene) scene_title(*scene);
+    if (material) material_title();
+    ui::end_title_area();
+    ui::begin_scroll_body(body.c_str());
+    if (o) {
+        if (const std::size_t n = picked_ids().size(); n >= 2) draw_align_section(n);
+        if (text) {
+            draw_text_inspector(tab);
+        } else {
+            draw_object_inspector(*o, tab);
+        }
+    } else if (scene) {
+        draw_scene_tab(scene->which);
+    } else if (material) {
+        if (g.sel == Selection::Material) {
             draw_material_inspector();
-            return;
-        case Selection::Preset:
+        } else {
             draw_preset_inspector();
-            return;
-        case Selection::None:
-            break;
+        }
+    } else {
+        ui::note(text ? "3Dテキストはありません (一覧の「追加」→ 3Dテキスト)" : "選択中のオブジェクトはありません");
     }
-    ui::note("左の一覧から選んでください");
+    ui::end_scroll_body();
+    ui::end_strip();
 }
 
 }  // namespace scene3d::plugin::editor

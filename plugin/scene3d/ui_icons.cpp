@@ -324,6 +324,30 @@ void draw_icon(ImDrawList* dl, Icon icon, ImVec2 c, float size, ImU32 col) {
             p.curve({12.0f, 5.5f}, {16.0f, 5.5f}, {15.5f, 18.5f}, {21.0f, 18.5f});
             break;
         case Icon::Effect: sparkle(p, {12.0f, 12.0f}, 9.0f); break;
+        case Icon::Shadow:
+            p.circle({12.0f, 8.6f}, 5.4f);
+            p.ellipse({12.0f, 19.0f}, 8.0f, 2.2f);
+            break;
+        case Icon::Blur: {
+            // 6 枚の羽根: 真ん中の六角形の辺を、片方だけ外の丸まで延ばす
+            constexpr float r = 9.0f, hole = 4.4f, step = kPi / 3.0f;
+            p.circle({12.0f, 12.0f}, r);
+            for (int i = 0; i < 6; ++i) {
+                const float a = step * static_cast<float>(i), b = a + step;
+                const ImVec2 from(std::cos(a) * hole, std::sin(a) * hole), to(std::cos(b) * hole, std::sin(b) * hole);
+                // from から to の向きへ進んで、半径 r に着く所 (辺の長さは hole と同じ)
+                const float dx = (to.x - from.x) / hole, dy = (to.y - from.y) / hole, along = from.x * dx + from.y * dy;
+                const float t = -along + std::sqrt(along * along + r * r - hole * hole);
+                p.path({{12.0f + from.x, 12.0f + from.y}, {12.0f + from.x + dx * t, 12.0f + from.y + dy * t}});
+            }
+            break;
+        }
+        case Icon::Overview:
+            p.rect({3.5f, 4.0f}, {20.5f, 20.0f}, 2.5f);
+            p.path({{3.5f, 9.2f}, {20.5f, 9.2f}});
+            p.path({{7.0f, 13.0f}, {13.0f, 13.0f}});
+            p.path({{7.0f, 16.6f}, {17.0f, 16.6f}});
+            break;
         case Icon::Undo: turn_back(p, false); break;
         case Icon::Redo: turn_back(p, true); break;
         case Icon::Expand:

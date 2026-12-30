@@ -21,6 +21,7 @@
 #include "plugin_state.hpp"
 #include "scene3d/animation.hpp"
 #include "scene3d/camera_object.hpp"
+#include "scene3d/effect_switch.hpp"
 #include "scene3d/host_camera.hpp"
 #include "scene3d/host_space.hpp"
 #include "scene3d/scene_copies.hpp"
@@ -416,7 +417,7 @@ bool draw_host_space(FILTER_PROC_VIDEO* video, const Scene& scene, const std::ve
     const auto t_collect = Clock::now();
     g.triangles(tris);
     // 発光・グリントは絵の全体へ広がる。無ければ、ぼけの半径と縁の画素の分だけ
-    const Effects& fx = scene.effects;
+    const Effects fx = active_effects(scene.effects);
     const bool glow = fx.bloom.intensity > 0.0f || fx.glint.intensity > 0.0f;
     const std::optional<Camera> camera = active_camera(scene);
     const float dof = camera ? text3d::dof_max_radius(camera_dof_params(*camera, static_cast<float>(hs.width), static_cast<float>(hs.height), 1.0f)) : 0.0f;

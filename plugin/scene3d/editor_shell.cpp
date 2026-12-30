@@ -72,9 +72,9 @@ void preview_menu(ImVec2 right_bottom) {
 }
 
 const char* const kWorkHelp[kWorkspaceCount] = {
-    "物を置いて、形と見た目を決める。区画の大きさと下のタブは、作業ごとに覚えます",
-    "下に質感の一覧を出す。区画の大きさと下のタブは、作業ごとに覚えます",
-    "タイムラインを広く出す。区画の大きさと下のタブは、作業ごとに覚えます",
+    "物を置いて、形と見た目を決める。区画の大きさと、下と右のタブは、作業ごとに覚えます",
+    "下に質感の一覧を、右に質感のタブを出す。区画の大きさと、下と右のタブは、作業ごとに覚えます",
+    "タイムラインを広く出す。区画の大きさと、下と右のタブは、作業ごとに覚えます",
 };
 constexpr Command kWorkCommands[kWorkspaceCount] = {Command::WorkLayout, Command::WorkMaterial, Command::WorkAnime};
 
@@ -251,7 +251,7 @@ void draw_view_panel(const Area& area, bool locked) {
 }
 
 void draw_inspector_panel(const Area& area) {
-    begin_panel("inspector", area, ui::color::panel, true);
+    begin_panel("inspector", area, ui::color::panel, false, kFixed);
     claim_place(place::kNone);
     ui::remember_sections(&g.arrange.sections, "設定");
     draw_inspector();

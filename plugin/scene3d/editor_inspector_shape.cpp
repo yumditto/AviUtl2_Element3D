@@ -282,11 +282,12 @@ void draw_extrude_material_section(Object& o) {
 
 }  // namespace
 
-void draw_extrude_sections(Object& o) {
+void draw_extrude_sections(Object& o, ObjectTab tab) {
+    if (tab == ObjectTab::Material && ui::section("質感")) draw_extrude_material_section(o);
+    if (tab != ObjectTab::Place) return;
     if (ui::section("形")) draw_extrude_shape_section(o);
     if (ui::section("ベベル", true, o.bevel.sides == text3d::BevelSides::None ? "なし" : bevel_profile_label(o.bevel.profile))) draw_bevel_rows(o);
     if (ui::section("縁取り", true, count_summary(o.borders.size(), "本"))) draw_extrude_border_section(o);
-    if (ui::section("質感")) draw_extrude_material_section(o);
 }
 
 namespace {
@@ -315,9 +316,9 @@ void draw_revolve_material_section(Object& o) {
 
 }  // namespace
 
-void draw_revolve_sections(Object& o) {
-    if (ui::section("形")) draw_revolve_shape_section(o);
-    if (ui::section("質感")) draw_revolve_material_section(o);
+void draw_revolve_sections(Object& o, ObjectTab tab) {
+    if (tab == ObjectTab::Place && ui::section("形")) draw_revolve_shape_section(o);
+    if (tab == ObjectTab::Material && ui::section("質感")) draw_revolve_material_section(o);
 }
 
 namespace {
@@ -384,9 +385,9 @@ void draw_sweep_material_section(Object& o) {
 
 }  // namespace
 
-void draw_sweep_sections(Object& o) {
-    if (ui::section("形")) draw_sweep_shape_section(o);
-    if (ui::section("質感")) draw_sweep_material_section(o);
+void draw_sweep_sections(Object& o, ObjectTab tab) {
+    if (tab == ObjectTab::Place && ui::section("形")) draw_sweep_shape_section(o);
+    if (tab == ObjectTab::Material && ui::section("質感")) draw_sweep_material_section(o);
 }
 
 }  // namespace scene3d::plugin::editor

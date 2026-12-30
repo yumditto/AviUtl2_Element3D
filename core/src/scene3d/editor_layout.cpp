@@ -118,6 +118,10 @@ namespace {
 
 constexpr const char* kWorkspaceKeys[kWorkspaceCount] = {"layout", "material", "anime"};
 constexpr const char* kBottomTabKeys[kBottomTabCount] = {"timeline", "materials", "models"};
+// 右の設定にタブの列を足したとき (M2-67) に、初めの幅を広げた分。前のファイルの幅も、同じだけ広げて読む
+constexpr float kInspectorWidened = 20.0f;
+constexpr const char* kObjectTabKeys[kObjectTabCount] = {"place", "material", "modifier", "text_anim", "effect",
+                                                         "light", "shadow",   "lens",     "blur",      "look"};
 
 template <typename Enum, std::size_t N>
 void read_name(const json::Value* v, const char* const (&names)[N], Enum& out) {
@@ -138,6 +142,7 @@ EditorArrangement initial_arrangement(const LayoutRules& rules) {
     EditorArrangement a;
     for (WorkspacePanels& p : a.spaces) p.sizes = rules.initial;
     a.spaces[static_cast<std::size_t>(Workspace::Material)].tab = BottomTab::Materials;
+    a.spaces[static_cast<std::size_t>(Workspace::Material)].object_tab = ObjectTab::Material;
     a.spaces[static_cast<std::size_t>(Workspace::Anime)].sizes.bottom = rules.bottom_anime;
     return a;
 }
@@ -154,6 +159,7 @@ std::string write_arrangement(const EditorArrangement& a) {
         v.set("inspector", p.sizes.inspector);
         v.set("bottom", p.sizes.bottom);
         v.set("bottom_tab", kBottomTabKeys[static_cast<std::size_t>(p.tab)]);
+        v.set("object_tab", kObjectTabKeys[static_cast<std::size_t>(p.object_tab)]);
         spaces.set(kWorkspaceKeys[i], std::move(v));
     }
     root.set("workspaces", std::move(spaces));
@@ -182,6 +188,9 @@ EditorArrangement read_arrangement(std::string_view text, const LayoutRules& rul
             read_size(*v, "inspector", p.sizes.inspector, rules.min.inspector, rules.max.inspector);
             read_size(*v, "bottom", p.sizes.bottom, rules.min.bottom, 1.0e5f);  // 上限は窓の高さで決まる
             read_name(v->find("bottom_tab"), kBottomTabKeys, p.tab);
+            const json::Value* tab = v->find("object_tab");
+            read_name(tab, kObjectTabKeys, p.object_tab);
+            if (!tab && v->find("inspector")) p.sizes.inspector = std::min(p.sizes.inspector + kInspectorWidened, rules.max.inspector);
         }
     }
     if (const json::Value* sections = root.find("sections")) {

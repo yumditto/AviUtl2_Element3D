@@ -1366,12 +1366,14 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
             er.read("exposure", s.effects.exposure);
             if (const json::Value* b = er.get("bloom")) {
                 Reader br(*b, "effects.bloom", w);
+                br.read("enabled", s.effects.bloom.enabled);
                 br.read("intensity", s.effects.bloom.intensity);
                 br.read("threshold", s.effects.bloom.threshold);
                 br.read("scatter", s.effects.bloom.scatter);
             }
             if (const json::Value* g = er.get("glint")) {
                 Reader gr(*g, "effects.glint", w);
+                gr.read("enabled", s.effects.glint.enabled);
                 gr.read("intensity", s.effects.glint.intensity);
                 gr.read("threshold", s.effects.glint.threshold);
                 gr.read("rays", s.effects.glint.rays);
@@ -1381,6 +1383,7 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
             }
             if (const json::Value* a = er.get("ao")) {
                 Reader ar(*a, "effects.ao", w);
+                ar.read("enabled", s.effects.ao.enabled);
                 ar.read("strength", s.effects.ao.strength);
                 ar.read("radius", s.effects.ao.radius);
             }
@@ -1975,12 +1978,15 @@ json::Value scene_to_json(const Scene& s) {
     {
         json::Value e;
         e.set("exposure", s.effects.exposure);
+        // オンとオフは、オフのときだけ書く (前のデータには無い。無ければオン)
         json::Value b;
+        if (!s.effects.bloom.enabled) b.set("enabled", false);
         b.set("intensity", s.effects.bloom.intensity);
         b.set("threshold", s.effects.bloom.threshold);
         b.set("scatter", s.effects.bloom.scatter);
         e.set("bloom", std::move(b));
         json::Value g;
+        if (!s.effects.glint.enabled) g.set("enabled", false);
         g.set("intensity", s.effects.glint.intensity);
         g.set("threshold", s.effects.glint.threshold);
         g.set("rays", s.effects.glint.rays);
@@ -1989,6 +1995,7 @@ json::Value scene_to_json(const Scene& s) {
         g.set("spacing", s.effects.glint.spacing);
         e.set("glint", std::move(g));
         json::Value a;
+        if (!s.effects.ao.enabled) a.set("enabled", false);
         a.set("strength", s.effects.ao.strength);
         a.set("radius", s.effects.ao.radius);
         e.set("ao", std::move(a));

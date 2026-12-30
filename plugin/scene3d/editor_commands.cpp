@@ -32,6 +32,16 @@ void select_object(const std::string& id) {
     g.picked.assign(1, id);
 }
 
+void select_scene(Selection which) {
+    g.sel = which;
+    g.sel_id.clear();
+    g.picked.clear();
+}
+
+void deselect_objects() {
+    if (g.sel == Selection::Object || g.sel == Selection::Text) select_scene(Selection::None);
+}
+
 // 選んでいるオブジェクト (シーンにあるものだけ。最後 = 設定に出すもの)
 std::vector<std::string> picked_ids() {
     std::vector<std::string> out;
@@ -557,9 +567,7 @@ void ungroup_later() {
         if (!contents.empty()) {
             select_added(contents);
         } else {
-            g.sel = Selection::None;
-            g.sel_id.clear();
-            g.picked.clear();
+            select_scene(Selection::None);
         }
     });
 }
@@ -602,9 +610,7 @@ void delete_later() {
             if (!g.picked.empty()) {
                 make_active(g.picked.back());
             } else {
-                g.sel = Selection::None;
-                g.sel_id.clear();
-                g.picked.clear();
+                select_scene(Selection::None);
             }
         }
     });

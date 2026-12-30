@@ -238,7 +238,7 @@ void draw_model_added_slots(Object& o, const ModelFile* file) {
     }
     const bool can = file && file->meshes.size() >= 2;
     ui::begin_disabled(!can);
-    if (ui::button("質感スロットを追加", can ? "メッシュに割り当てるための質感スロットを足します。上の「メッシュ」で選んで割り当てます"
+    if (ui::button("質感スロットを追加", can ? "メッシュに割り当てるための質感スロットを足します。下の「メッシュ」で選んで割り当てます"
                                              : "メッシュが 2 つ以上あるモデルで使えます (SVG は色ごとの質感を使います)")) {
         later([id = o.id] {
             for (Object& x : g.scene.objects) {
@@ -324,18 +324,21 @@ void draw_model_material_sections(Object& o, const BuiltShape* shape) {
 
 }  // namespace
 
-void draw_model_sections(Object& o) {
+void draw_model_sections(Object& o, ObjectTab tab) {
     const std::shared_ptr<const BuiltShape> shape = g.worker ? g.worker->shape(o.id) : nullptr;
-    if (ui::section("モデル")) draw_model_file_section(o, shape.get());
-    if (model_format_of(o.model.file.path) == ModelFormat::Svg && ui::section("押し出し")) draw_model_extrude_section(o);
+    if (tab == ObjectTab::Place) {
+        if (ui::section("モデル")) draw_model_file_section(o, shape.get());
+        if (model_format_of(o.model.file.path) == ModelFormat::Svg && ui::section("押し出し")) draw_model_extrude_section(o);
+    }
     if (g.mesh_owner != o.id) {
         g.mesh_owner = o.id;
         g.mesh_sel.clear();
         g.mesh_anchor.clear();
     }
+    if (tab != ObjectTab::Material) return;
+    draw_model_material_sections(o, shape.get());
     const ModelFile* file = shape && shape->model && shape->model->ok() ? shape->model.get() : nullptr;
     if (file && file->meshes.size() >= 2 && ui::section("メッシュ")) draw_model_mesh_section(o, *file);
-    draw_model_material_sections(o, shape.get());
 }
 
 }  // namespace scene3d::plugin::editor

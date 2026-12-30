@@ -184,6 +184,11 @@ AddCategory add_category_of(const Object& o) {
     return AddCategory::Shape;
 }
 
+const char* object_kind_label(const Object& o) {
+    const AddItem* item = item_of(o);
+    return item ? item->name : add_category_label(add_category_of(o));
+}
+
 bool object_matches(const SearchQuery& query, const Object& object, std::string_view name) {
     const SearchText own(name);
     const AddItem* item = item_of(object);

@@ -5104,6 +5104,18 @@ TestScene view_backdrop_image(const std::string& assets_dir) {
     return t;
 }
 
+// 129. 効果のスイッチ (M2-67): 2 と同じ文字で、ブルーム・グリント・すき間の陰りを「オフ」にする。強さが残っていても描かない
+TestScene effects_off() {
+    TestScene t = text_effects();
+    t.name = "effects_off";
+    t.about = "効果をオフ: 強さが残っていても、ブルーム・グリント・すき間の陰りが出ない (文字の質感の効果は残る)";
+    Effects& e = t.scene.effects;
+    e.ao.strength = 1.0f;
+    e.ao.radius = 60.0f;
+    e.bloom.enabled = e.glint.enabled = e.ao.enabled = false;
+    return t;
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -5231,6 +5243,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(view_frame());
     v.push_back(view_backdrop());
     v.push_back(view_backdrop_image(assets_dir));
+    v.push_back(effects_off());
     return v;
 }
 

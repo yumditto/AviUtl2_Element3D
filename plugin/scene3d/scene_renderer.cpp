@@ -10,6 +10,7 @@
 #include "common.hpp"
 #include "env_loader.hpp"
 #include "plugin_state.hpp"
+#include "scene3d/effect_switch.hpp"
 #include "scene3d/fog.hpp"
 #include "scene3d/frame.hpp"
 #include "scene3d/hierarchy.hpp"
@@ -287,7 +288,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         p.fog.backdrop = input.geometry == nullptr;  // 3D配置 では、本体の物の手前に何も無い所の霧を敷かない
     }
     // 効果: 露出・ブルーム・グリント (値の意味は 3Dtext のダイアログと同じ。グリントの長さ・間隔は画像の高さに対する割合)
-    const Effects& fx = scene.effects;
+    const Effects fx = active_effects(scene.effects);
     p.exposure = std::isfinite(fx.exposure) ? std::max(fx.exposure, 0.0f) : 1.0f;
     p.bloom.intensity = std::max(fx.bloom.intensity, 0.0f);
     p.bloom.threshold = std::max(fx.bloom.threshold, 0.0f);

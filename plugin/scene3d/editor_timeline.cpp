@@ -279,9 +279,7 @@ void select_timeline_group(const TimelineGroup& gr) {
     }
     const Selection s = timeline_group_selection(gr.id);
     if (s == Selection::None) return;
-    g.sel = s;
-    g.sel_id.clear();
-    g.picked.clear();
+    select_scene(s);
 }
 
 // 直前の部品 (行の名前) の説明: 種類・くり抜き・合体での組み合わせ方と、操作 (M2-14)
