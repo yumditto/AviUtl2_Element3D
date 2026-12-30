@@ -164,6 +164,7 @@ struct MaterialTextures {
     struct File {
         std::vector<std::wstring> paths;  // 探す順
         int image = -1;                   // 0 以上なら、モデルに埋め込まれた画像の番号 (M1-9)
+        std::shared_ptr<const TextureRequest> loaded;  // 先に読んだもの (preload_texture)。あれば上の 2 つは見ない (M2-71)
     };
     std::array<File, kTextureKindCount> files;
 };

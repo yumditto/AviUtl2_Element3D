@@ -204,7 +204,7 @@ void draw_model_mesh_section(Object& o, const ModelFile& file) {
         }
         if (ui::begin_submenu("プリセットから作る")) {
             constexpr const char* mesh_help = "プリセットの新しい質感を作って割り当てます";
-            if (const UserPreset* p = user_preset_commands(mesh_help)) assign_meshes_later(o.id, picked, preset_drag(user_preset_key(*p)));
+            if (const PresetItemPtr p = user_preset_commands(mesh_help)) assign_meshes_later(o.id, picked, preset_drag(preset_mark(PresetKind::Material, p->key())));
             if (const SelectChoice* c = builtin_preset_commands(mesh_help)) assign_meshes_later(o.id, picked, preset_drag(preset_key(c->value)));
             ui::end_submenu();
         }

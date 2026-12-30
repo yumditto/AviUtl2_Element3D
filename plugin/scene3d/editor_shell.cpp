@@ -267,15 +267,13 @@ void draw_bottom_panel(const Area& area, float names_right) {
     ui::remember_sections(nullptr);
     BottomTab& now = g.arrange.now().tab;
     const auto tab = [&now](const char* label, BottomTab which, const char* help) {
-        const bool pressed = ui::tab(label, now == which, help);
-        if (pressed) now = which;
-        return pressed;
+        if (ui::tab(label, now == which, help)) now = which;
     };
     tab("タイムライン", BottomTab::Timeline, "キーとイージング");
     ImGui::SameLine(0.0f, 0.0f);
     tab("質感", BottomTab::Materials, "質感の一覧 (サムネイルを視点の立体へドラッグで割り当て)");
     ImGui::SameLine(0.0f, 0.0f);
-    if (tab("モデル", BottomTab::Models, "モデルのプリセットの一覧 (サムネイルを視点へドラッグでシーンに追加)")) reload_models_later();
+    tab("モデル", BottomTab::Models, "モデルのプリセットの一覧 (サムネイルを視点へドラッグでシーンに追加)");
     if (now == BottomTab::Timeline) {
         draw_timeline_bar(ImGui::GetItemRectMax().x);
         draw_timeline(names_right);
@@ -352,7 +350,6 @@ void draw_panels(const EditorLayout& l, bool locked) {
 void set_workspace(Workspace w) {
     g.arrange.workspace = w;
     g.arrange.view_wide = false;  // 広げたままだと、切り替えても何も変わって見えない
-    if (g.arrange.now().tab == BottomTab::Models) reload_models_later();
     request_frame();
 }
 

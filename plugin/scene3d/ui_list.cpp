@@ -345,6 +345,107 @@ bool item_pointed() {
     return (d.x != 0.0f || d.y != 0.0f) && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
 }
 
+//---------------------------------------------------------------------
+//	マスの格子
+//---------------------------------------------------------------------
+CellGrid::CellGrid(ImVec2 cell, float gap, int columns, float row_gap)
+    : cell_(cell), origin_(ImGui::GetCursorPos()), gap_(gap), row_gap_(row_gap >= 0.0f ? row_gap : ImGui::GetStyle().ItemSpacing.y), columns_(columns) {}
+
+ImVec2 CellGrid::at(int index) const {
+    if (columns_ <= 0) return ImVec2(origin_.x + x_ + static_cast<float>(index - n_) * (cell_.x + gap_), origin_.y);
+    return ImVec2(origin_.x + static_cast<float>(index % columns_) * (cell_.x + gap_), origin_.y + static_cast<float>(index / columns_) * (cell_.y + row_gap_));
+}
+
+void CellGrid::cells(int count, const std::function<void(int)>& cell, int keep, bool reveal) {
+    if (count <= 0) return;
+    // 見えている段 (横 1 列なら、列) の番号
+    const ImVec2 scroll(ImGui::GetScrollX(), ImGui::GetScrollY()), size = ImGui::GetWindowSize();
+    int from = 0, to = count;
+    if (columns_ <= 0) {
+        const float pitch = cell_.x + gap_, x = scroll.x - origin_.x - x_;
+        from = static_cast<int>(std::floor(x / pitch));
+        to = static_cast<int>(std::ceil((x + size.x) / pitch));
+    } else {
+        const float pitch = cell_.y + row_gap_, y = scroll.y - origin_.y;
+        from = static_cast<int>(std::floor(y / pitch)) * columns_ - n_;
+        to = static_cast<int>(std::ceil((y + size.y) / pitch)) * columns_ - n_;
+    }
+    from = std::clamp(from, 0, count);
+    to = std::clamp(to, from, count);
+    const auto place = [&](int i) {
+        ImGui::SetCursorPos(at(n_ + i));
+        ImGui::PushID(i);
+        cell(i);
+        ImGui::PopID();
+    };
+    for (int i = from; i < to; ++i) place(i);
+    if (keep >= 0 && keep < count) {
+        if (keep < from || keep >= to) place(keep);
+        if (reveal) {
+            const ImVec2 mn = at(n_ + keep), pad = ImGui::GetStyle().WindowPadding;
+            const ImVec2 room(size.x - pad.x * 2.0f, size.y - pad.y * 2.0f - (columns_ <= 0 ? ImGui::GetStyle().ScrollbarSize : 0.0f));
+            if (columns_ <= 0) {
+                if (mn.x < scroll.x + pad.x) ImGui::SetScrollX(mn.x - pad.x);
+                if (mn.x + cell_.x > scroll.x + pad.x + room.x) ImGui::SetScrollX(mn.x + cell_.x - room.x - pad.x);
+            } else {
+                if (mn.y < scroll.y + pad.y) ImGui::SetScrollY(mn.y - pad.y);
+                if (mn.y + cell_.y > scroll.y + pad.y + room.y) ImGui::SetScrollY(mn.y + cell_.y - room.y - pad.y);
+            }
+        }
+    }
+    if (columns_ <= 0) {
+        x_ += static_cast<float>(count) * (cell_.x + gap_);
+    } else {
+        n_ += count;
+    }
+    count_ += count;
+}
+
+void CellGrid::close() {
+    const int rows = columns_ > 0 ? (n_ + columns_ - 1) / columns_ : 0;
+    const ImVec2 size = columns_ <= 0 ? ImVec2(std::max(x_ - gap_, 0.0f), x_ > 0.0f ? cell_.y : 0.0f)
+                                      : ImVec2(rows > 0 ? cell_.x : 0.0f, static_cast<float>(rows) * (cell_.y + row_gap_) - (rows > 0 ? row_gap_ : 0.0f));
+    n_ = 0;
+    if (size.y <= 0.0f) return;
+    ImGui::SetCursorPos(origin_);
+    ImGui::Dummy(size);
+}
+
+void CellGrid::heading(const char* name, const std::string& sub, bool weak) {
+    if (columns_ > 0) {
+        close();
+        list_heading(name, sub.c_str(), sections_ > 0, weak);
+        origin_ = ImGui::GetCursorPos();
+        ++sections_;
+        return;
+    }
+    // 横 1 列: 左の線と、折り返した名前
+    const float pad = px(space::s), width = std::floor(px(kGridHeading)), wrap = width - pad;
+    ImGui::SetCursorPos(ImVec2(origin_.x + x_, origin_.y));
+    const ImVec2 mn = ImGui::GetCursorScreenPos();
+    ImGui::PushID(sections_);
+    ImGui::Dummy(ImVec2(width, cell_.y));
+    help(name);
+    ImGui::PopID();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (sections_ > 0) dl->AddLine(mn, ImVec2(mn.x, mn.y + cell_.y), ImGui::GetColorU32(color::border), px(kLine));
+    const float x = mn.x + pad;
+    dl->PushClipRect(mn, ImVec2(mn.x + width, mn.y + cell_.y), true);
+    push_heading_font();
+    const float line = ImGui::GetTextLineHeight();
+    const float name_h = std::min(ImGui::CalcTextSize(name, nullptr, false, wrap).y, line * 3.0f);
+    dl->PushClipRect(ImVec2(x, mn.y), ImVec2(x + wrap, mn.y + pad + name_h), true);
+    dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(x, mn.y + pad), ImGui::GetColorU32(weak ? color::text_weak : color::text), name, nullptr, wrap);
+    dl->PopClipRect();
+    pop_font();
+    push_note_font();
+    dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(x, mn.y + pad + name_h + px(space::xs)), ImGui::GetColorU32(color::text_weak), sub.c_str(), nullptr, wrap);
+    pop_font();
+    dl->PopClipRect();
+    x_ += width + gap_;
+    ++sections_;
+}
+
 void keep_item_visible() { ImGui::ScrollToItem(ImGuiScrollFlags_KeepVisibleEdgeY); }
 
 }  // namespace scene3d::plugin::ui

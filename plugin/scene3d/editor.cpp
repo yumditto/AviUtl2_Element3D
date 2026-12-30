@@ -168,8 +168,7 @@ void frame() {
     if (g.has_doc && g.thumbs.render_pending(g.device.Get(), g.glyphs.get(), kThumbBudgetMs)) {
         g.extra_frames = std::max(g.extra_frames, 1);
     }
-    if (g.has_doc && g.model_thumbs.render_pending(g.device.Get(), kThumbBudgetMs)) g.extra_frames = std::max(g.extra_frames, 1);
-    if (g.env_thumbs.upload(g.device.Get())) g.extra_frames = std::max(g.extra_frames, 1);
+    update_presets();
     refresh_backdrop_image();
     g.drop_hint.clear();
     g.texture_used.clear();
@@ -241,7 +240,7 @@ void frame() {
     if (!g.deferred.empty() || g.pending_commit || g.live_push) PostMessageW(g.hwnd, WM_APP_DEFERRED, 0, 0);
     if (g.extra_frames > 0) --g.extra_frames;
     const bool keep = interacting || g.playing || ImGui::GetIO().WantTextInput || g.extra_frames > 0 || g.wheel_pending || ui::animating() ||
-                      (g.worker && !g.worker->idle()) || (g.has_doc && (g.thumbs.pending() || g.model_thumbs.pending() || g.crystal_pending || g.reflection_pending || g.fog_pending || g.volume_pending || g.motes_pending)) || g.env_thumbs.pending() ||
+                      (g.worker && !g.worker->idle()) || (g.has_doc && (g.thumbs.pending() || g.crystal_pending || g.reflection_pending || g.fog_pending || g.volume_pending || g.motes_pending)) || presets_pending() ||
                       g.view_turn || g.backdrop.pending();
     if (keep) {
         SetTimer(g.hwnd, kFrameTimer, kFrameTimerMs, nullptr);
@@ -281,6 +280,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
         case WM_TIMER:
             if (wparam == kFrameTimer) InvalidateRect(hwnd, nullptr, FALSE);
             if (wparam == kNoticeTimer) expire_notice();
+            if (wparam == kPlacesTimer && g.imgui_ready) check_places();
             return 0;
         case WM_RBUTTONDOWN:
         case WM_LBUTTONDOWN:
@@ -373,6 +373,12 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                 if (g.look_version != before || g.has_look != had || g.host_time_version != time_before) request_frame();
             }
             return 0;
+        case WM_APP_PRESETS:
+            presets_changed();
+            return 0;
+        case WM_DROPFILES:
+            drop_places(reinterpret_cast<HDROP>(wparam));
+            return 0;
         case WM_APP_SHAPES:
             g.view_dirty = true;
             InvalidateRect(hwnd, nullptr, FALSE);
@@ -416,6 +422,7 @@ void editor_create(HOST_APP_TABLE* host) {
     const HWND hwnd = g.hwnd;
     g.worker = std::make_unique<ShapeWorker>(*g.glyphs, &state().shapes,
                                              [hwnd] { PostMessageW(hwnd, WM_APP_SHAPES, 0, 0); }, &height_images());
+    start_presets();
     host->register_window_client(kWindowName, g.hwnd);
 }
 
@@ -434,6 +441,7 @@ void editor_notify_rendered(OBJECT_HANDLE) {
 
 void editor_shutdown() {
     g.worker.reset();  // 裏のスレッドを止める
+    stop_presets();
     shutdown_perf();
     if (g.imgui_ready) {
         save_preferences();
@@ -446,9 +454,7 @@ void editor_shutdown() {
     if (g.has_doc && g.object) SceneStore::instance().release(g.object);
     g.renderer.reset();
     g.thumbs.reset();
-    g.env_thumbs.reset();
     g.backdrop.reset();
-    g.model_thumbs.reset();
     g.texture_used.clear();
     g.textures.reset();
     g.view_blend.Reset();

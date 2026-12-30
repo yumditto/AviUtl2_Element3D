@@ -19,6 +19,7 @@
 #include "height_images.hpp"
 #include "host_space_gpu.hpp"
 #include "plugin_state.hpp"
+#include "preset_hub.hpp"
 #include "scene3d/animation.hpp"
 #include "scene3d/camera_object.hpp"
 #include "scene3d/effect_switch.hpp"
@@ -40,6 +41,10 @@ namespace {
 
 constexpr wchar_t kItemTimeMode[] = L"時間の指定";
 constexpr wchar_t kItemSceneTime[] = L"シーン時間(秒)";
+
+// シーンのファイルをプリセットの参照先から探すときに、読み終わるのを待つ時間 (preset_hub.hpp)
+constexpr std::chrono::milliseconds kFindForPreview{1000};
+constexpr std::chrono::milliseconds kFindForExport{120000};
 
 FILTER_ITEM_SELECT::ITEM time_mode_list[] = {
     {L"経過時間", static_cast<int>(TimeMode::Elapsed)},
@@ -231,11 +236,15 @@ std::vector<float> sample_anim_curve(FILTER_PROC_VIDEO* video) {
     return text3d::normalize_custom_curve(samples);
 }
 
-bool use_final_quality() {
-    const auto mode = static_cast<QualityMode>(std::clamp(quality_item.value, 0, 2));
-    if (mode != QualityMode::Auto) return mode == QualityMode::Final;
+// 本体が動画などへ出力している
+bool exporting() {
     EDIT_HANDLE* edit = state().edit;
     return edit && edit->get_edit_state && edit->get_edit_state() == EDIT_HANDLE::EDIT_STATE_SAVE;
+}
+
+bool use_final_quality() {
+    const auto mode = static_cast<QualityMode>(std::clamp(quality_item.value, 0, 2));
+    return mode == QualityMode::Auto ? exporting() : mode == QualityMode::Final;
 }
 
 //---------------------------------------------------------------------
@@ -487,12 +496,14 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
             compose_text_scene(evaluate_frame(*base, t, std::span<const float>(controls.data(), control_count)), look);
         apply_text_animators(*base, t, scene);  // エディタの文字アニメ (シーン時間で。ディレイはキーを遅れた時刻で読む)
         const double eval_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_eval).count();
+        // 画像・モデルが元の場所に無ければ、プリセットの参照先から探す (M2-71)。読み終わっていないときだけ待つ (出力は、違う絵にしないよう長めに)
+        find_missing_assets(scene, project_file(), exporting() ? kFindForExport : kFindForPreview);
+        if (const std::wstring undecided = undecided_assets(scene, project_file()); !undecided.empty()) log_once(inst, L"[scene3d] " + undecided, true);
         publish_text_look(video->object->handle, look, snapshot_text_items());
         // エディタが本体のカーソルの時間を出せるように (前後のフレームを参照する描画・出力中は知らせない)
         ObjectTime pending_ot;
         bool publish_ot = false;
-        if (!video->scene->is_reference_frame() && !(state().edit && state().edit->get_edit_state &&
-                                                     state().edit->get_edit_state() == EDIT_HANDLE::EDIT_STATE_SAVE)) {
+        if (!video->scene->is_reference_frame() && !exporting()) {
             ObjectTime ot;
             ot.scene_time = t;
             ot.object_time = video->object->time;

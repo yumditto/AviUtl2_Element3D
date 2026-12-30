@@ -457,7 +457,8 @@ void material_title() {
     if (g.sel == Selection::Preset) {
         const std::optional<Material> m = preset_material_of(g.sel_preset);
         if (!m) return;
-        const std::string kind = is_user_preset_key(g.sel_preset) ? std::string("プリセット・") + kUserPresetMark : "プリセット";
+        const PresetItemPtr item = find_user_preset(g.sel_preset);
+        const std::string kind = !item ? "プリセット" : is_preset_file(*item) ? std::string("プリセット・") + kUserPresetMark : "PBR セット";
         title_line({ui::Icon::Material, ui::color::text_weak, m->name.c_str(), kind.c_str()}, {});
         return;
     }

@@ -104,8 +104,8 @@ void choose_environment_later() {
         std::vector<std::string>& recent = recent_environments();
         for (auto it = chosen.rbegin(); it != chosen.rend(); ++it) {
             add_recent_file(recent, u8(*it), kRecentEnvironments);
-            g.env_thumbs.forget(*it);
         }
+        g.thumbs_of(PresetKind::Environment).recheck();
         save_recent_environments();
         g.scene.environment.file = make_asset_path(u8(chosen.front()), project_file());  // プロジェクトからの相対
         g.view_dirty = true;
@@ -114,26 +114,15 @@ void choose_environment_later() {
 }
 
 // ---- 環境マップのプリセット (M2-32) ----
-const std::string kEnvironmentPresetKey = "e:";  // 名前を変えている印 (g.renaming_material) の先頭
-
-void start_rename_environment(const StoredPreset& p) {
-    g.renaming_material = kEnvironmentPresetKey + p.path;
-    g.rename_text = p.name;
-}
-void save_environment_preset_later() {
-    later([] {
-        Scene s;
-        s.environment = g.eval.environment;  // 今の時間の値 (見えているとおり)
-        std::string name = kEnvNames[static_cast<int>(s.environment.preset)];
-        if (!s.environment.file.empty()) {
-            name = asset_file_name(s.environment.file);
-            name.resize(std::min(name.size(), name.find_last_of('.')));
-        }
-        const PresetSaveResult r = g.env_presets.save(name, std::move(s), project_file());
-        const StoredPreset* saved = r.ok() ? g.env_presets.find(r.path) : nullptr;
-        show_preset_saved(r, saved ? saved->name : name);
-        if (saved) start_rename_environment(*saved);  // 環境には名前が無いので、続けて付けられるように
-    });
+void save_environment_preset() {
+    Scene s;
+    s.environment = g.eval.environment;  // 今の時間の値 (見えているとおり)
+    std::string name = kEnvNames[static_cast<int>(s.environment.preset)];
+    if (!s.environment.file.empty()) {
+        name = asset_file_name(s.environment.file);
+        name.resize(std::min(name.size(), name.find_last_of('.')));
+    }
+    save_preset_later(PresetKind::Environment, std::move(name), std::move(s), true);  // 環境には名前が無いので、続けて付けられるように
 }
 
 // 今の環境の画像の絶対パス (見つかった候補。無ければ最初の候補)。画像でなければ空。
@@ -172,76 +161,90 @@ void draw_backdrop_note() {
     ui::note(text);
 }
 
-// 環境マップのプリセットの 1 マス。押すと環境の全部の値をその値にする (キーはそのまま)
-void environment_preset_cell(Environment& e, const StoredPreset& p, ImVec2 image, bool selected) {
-    const Environment& x = p.scene.environment;
-    const std::string key = kEnvironmentPresetKey + p.path;
-    const bool renaming = g.renaming_material == key;
-    EnvironmentThumbnails::Thumb thumb;
-    if (ImGui::IsRectVisible(ui::thumbnail_cell_size(image))) thumb = g.env_thumbs.get(x, from_utf8(x.file.path));
-    const std::string help_text = thumb.error.empty() ? p.name : p.name + "\n" + u8(thumb.error);
+// 今使っている物: 参照先のプリセット (画像なら同じファイル、用意された景色・大気なら全部の値が同じもの) か、画像
+struct EnvironmentUse {
+    std::uint64_t version = 0;
+    std::string current;  // 今の画像の絶対パス (画像でなければ空)
+    Environment environment;
+    PresetItemPtr preset, file;  // 同じプリセット・参照先の中の同じ画像
+};
+const EnvironmentUse& environment_use(const PresetShelf& shelf, const Environment& e, const std::string& current) {
+    static EnvironmentUse use;
+    if (use.version == shelf.version() && use.current == current && use.environment == e) return use;
+    use = {shelf.version(), current, e, nullptr, nullptr};
+    const std::string id = path_key(current);
+    for (const PresetGroup& group : shelf.groups().list) {
+        for (const PresetItemPtr& p : group.items) {
+            if (!is_preset_file(*p)) continue;
+            const Environment& x = p->preset.scene.environment;
+            if (x.file.empty() ? current.empty() && x == e : !current.empty() && path_key(x.file.path) == id) use.preset = p;
+        }
+    }
+    if (!current.empty() && !use.preset) use.file = shelf.find(current);
+    return use;
+}
+
+// 参照先の物の 1 マス。押すと、プリセットなら環境の全部の値をその値に (キーはそのまま)、画像なら画像だけを替える
+void environment_cell(Environment& e, const PresetItem& p, ImVec2 image, bool selected) {
+    const bool preset = is_preset_file(p);
+    const bool renaming = g.renaming_material == preset_mark(PresetKind::Environment, p.key());
+    const PresetThumbnails::Thumb thumb = item_thumb(PresetKind::Environment, p, image.x);
+    const std::string help_text = (preset ? p.name() + "\n" : std::string()) + (thumb.error.empty() ? p.file : thumb.error);
     const ImVec2 at = ImGui::GetCursorScreenPos();
-    const bool pressed = ui::thumbnail_cell("##cell", thumb.tex, image, renaming ? "" : p.name.c_str(),
-                                            renaming ? nullptr : thumb.error.empty() ? kUserPresetMark : "(読めません)", selected,
-                                            help_text.c_str());
-    if (pressed && !renaming && !ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {  // 右クリックはメニューだけ
-        Scene placed;
-        placed.environment = x;
-        place_preset_assets(placed, project_file());
-        e = placed.environment;
+    const bool pressed = ui::thumbnail_cell("##cell", thumb.tex, image, renaming ? "" : p.name().c_str(),
+                                            renaming ? nullptr : thumb.error.empty() ? item_mark(p) : "(読めません)", selected, help_text.c_str());
+    if (pressed && !renaming && !(selected && !preset) && !ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {  // 右クリックはメニューだけ
+        if (preset) {
+            Scene placed;
+            placed.environment = p.preset.scene.environment;
+            place_preset_assets(placed, project_file());
+            e = placed.environment;
+        } else {
+            e.file = make_asset_path(p.file, project_file());
+        }
         track(true);
     }
     if (ui::begin_item_menu("##menu")) {
-        if (ui::command("名前を変更")) start_rename_environment(p);
-        if (ui::command("プリセットのフォルダを開く", nullptr, kPresetFolderHelp)) {
-            later([path = p.path] { open_preset_folder(directory_of(from_utf8(path))); });
-        }
-        ui::menu_separator();
-        const bool deletable = preset_deletable(parent_directory(p.path));
-        if (ui::command("削除", nullptr, preset_delete_help(deletable), deletable)) {
-            later([path = p.path, name = p.name] { show_preset_deleted(g.env_presets.remove(path), name); });
+        preset_item_commands(PresetKind::Environment, p, false);
+        ui::end_menu();
+    }
+    if (renaming && cell_rename_input(at, image)) rename_preset_later(PresetKind::Environment, p.key(), g.rename_text);
+}
+
+// 最近使った画像の 1 マス (参照先に無いもの)
+void recent_environment_cell(Environment& e, const std::string& f, ImVec2 image, bool selected) {
+    const PresetThumbnails::Thumb thumb = g.thumbs_of(PresetKind::Environment).environment(f);
+    const std::string name = asset_file_name(AssetPath{f, {}});
+    const std::string help_text = thumb.error.empty() ? f : f + "\n" + thumb.error;
+    const bool pressed = ui::thumbnail_cell("##cell", thumb.tex, image, name.c_str(), thumb.error.empty() ? nullptr : "(読めません)", selected, help_text.c_str());
+    if (pressed && !selected && !ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
+        e.file = make_asset_path(f, project_file());
+        track(true);
+    }
+    if (ui::begin_item_menu("##menu")) {
+        if (ui::command("ファイルのフォルダを開く", nullptr, f.c_str())) open_place_later(f, false);
+        const bool listed = std::any_of(g.recent_env.begin(), g.recent_env.end(), [&](const std::string& r) { return same_file_path(r, f); });
+        if (ui::command("一覧から削除", nullptr, listed ? "一覧から外します (ファイルは消しません)" : "一覧にまだ無い画像です", listed)) {
+            later([f] {
+                if (remove_recent_file(g.recent_env, f)) save_recent_environments();
+            });
         }
         ui::end_menu();
     }
-    if (!renaming) return;
-    if (!ImGui::IsRectVisible(at, ImVec2(at.x + 1.0f, at.y + ui::thumbnail_cell_size(image).y))) ImGui::SetScrollHereY();  // 保存した直後
-    if (cell_rename_input(at, image) && !g.rename_text.empty() && g.rename_text != p.name) {
-        later([path = p.path, name = g.rename_text] {
-            if (!g.env_presets.rename(path, name)) notify(L"プリセットの名前を変えられません");
-        });
-    }
 }
 
-// compact: 「概要」の小さな格子 (画像を足すボタンと、選んだ画像の細かさは出さない)
+// compact: 「概要」の小さな格子 (画像を足すボタンと、見出し・検索・選んだ画像の細かさは出さない)
 void draw_environment_grid(Environment& e, bool compact) {
+    PresetShelf& shelf = show_shelf(PresetKind::Environment);
     const std::string current = current_environment_file(e);
-    // 出し直したら、フォルダに足したプリセットも出す
-    if (g.env_grid_frame < ImGui::GetFrameCount() - 1) g.env_presets.reload();
-    g.env_grid_frame = ImGui::GetFrameCount();
+    const EnvironmentUse& use = environment_use(shelf, e, current);
     // 小さな格子は 2 段しか見えないので、出したときに、使っているマスまで流す
     static int compact_frame = -1;
-    const bool reveal = compact && compact_frame < ImGui::GetFrameCount() - 1;
-    if (compact) compact_frame = ImGui::GetFrameCount();
-    const std::vector<StoredPreset>& presets = g.env_presets.list();
-    // 今使っているプリセット: 画像なら同じファイル、用意された景色・大気なら全部の値が同じもの
-    const StoredPreset* active = nullptr;
-    for (const StoredPreset& p : presets) {
-        const Environment& x = p.scene.environment;
-        if (x.file.empty() ? current.empty() && x == e : !current.empty() && same_file_path(x.file.path, current)) active = &p;
+    static bool reveal = false;
+    if (compact) {
+        if (compact_frame < ImGui::GetFrameCount() - 1) reveal = true;
+        compact_frame = ImGui::GetFrameCount();
     }
-    // 画像: フォルダにそのまま置いたもの、最近使ったもの (重なりは除く)。今の画像がどこにも無ければ (ほかの PC で作った
-    // プロジェクトなど) 先頭に出す
-    std::vector<std::string> files = g.env_presets.files();
-    const std::size_t in_folder = files.size();
-    const auto has_file = [&](const std::string& f) {
-        return std::any_of(files.begin(), files.end(), [&](const std::string& x) { return same_file_path(x, f); });
-    };
-    for (const std::string& f : recent_environments()) {
-        if (!has_file(f)) files.push_back(f);
-    }
-    const bool lone = !current.empty() && !active && !has_file(current);
-    if (lone) files.insert(files.begin(), current);
-
     if (!compact) {
         if (ui::button("画像を選択...", "周りの景色の画像 (.hdr・.exr・.png など) を選んで使います。何枚も選ぶと、全部を下の一覧に足します")) {
             choose_environment_later();
@@ -250,83 +253,106 @@ void draw_environment_grid(Environment& e, bool compact) {
         if (ui::button("プリセットとして保存",
                        "今の環境の全部の値 (明るさ・回転・大気・色・背景など) と画像を、自作のプリセットとして保存します (キーは含みません)。"
                        "元の画像を消しても、ほかのプロジェクトでも使えます")) {
-            save_environment_preset_later();
+            save_environment_preset();
+        }
+        shelf_tools(shelf);
+    }
+    const PresetGroups& groups = compact ? shelf.groups() : shelf.filtered();
+    const SearchQuery query(compact ? std::string() : shelf.query);
+    const bool everywhere = compact || shelf.only.empty();
+    const bool headings = !compact && shelf.groups().list.size() > 1;
+    std::vector<int> scenes;  // 用意された景色
+    for (int p = 0; p < text3d::kEnvPresetCount && everywhere; ++p) {
+        const SearchText name(kEnvNames[p]);
+        if (query.empty() || query.match({&name})) scenes.push_back(p);
+    }
+    // 最近使った画像のうち、参照先に無いもの。今の画像がどこにも無ければ (ほかの PC で作ったプロジェクトなど) 先頭に出す
+    std::vector<const std::string*> recent;
+    if (everywhere) {
+        const auto add = [&](const std::string& f) {
+            const SearchText name(asset_file_name(AssetPath{f, {}}));
+            if (query.empty() || query.match({&name})) recent.push_back(&f);
+        };
+        const std::vector<std::string>& used = recent_environments();
+        const auto same = [&](const std::string& f) { return same_file_path(f, current); };
+        if (!current.empty() && !use.preset && !use.file && std::none_of(used.begin(), used.end(), same)) add(current);
+        for (const std::string& f : used) {
+            if (!shelf.find(f)) add(f);
         }
     }
+
     const float gap = ui::px(ui::space::s);
     const float bar = ImGui::GetStyle().ScrollbarSize;
     const float avail = std::max(ImGui::GetContentRegionAvail().x - bar, 1.0f);
     const int columns = compact ? ui::kEnvOverviewColumns : std::max(1, static_cast<int>((avail + gap) / (ui::px(ui::kEnvThumbMin) + gap)));
     const float w = std::floor((avail - gap * static_cast<float>(columns - 1)) / static_cast<float>(columns));
     const ImVec2 image(w, std::floor(w * 0.5f));
+    // 高さ: 中身の分。段の数が多ければ、中で流す
     const float row = ui::thumbnail_cell_size(image).y + ImGui::GetStyle().ItemSpacing.y;
-    const int rows = (text3d::kEnvPresetCount + static_cast<int>(presets.size() + files.size()) + columns - 1) / columns;
-    ui::begin_thumbnail_grid("##environments", row * static_cast<float>(std::min(rows, compact ? ui::kEnvOverviewRows : ui::kEnvGridRows)));
-    int n = 0;
-    const auto next_cell = [&] {
-        if (n % columns != 0) ImGui::SameLine(0.0f, gap);
-        ImGui::PushID(n++);
-    };
-    const auto end_cell = [&](bool selected) {
-        if (reveal && selected) {
-            ui::keep_item_visible();
+    const auto rows_of = [columns](std::size_t n) { return static_cast<int>((n + static_cast<std::size_t>(columns) - 1) / static_cast<std::size_t>(columns)); };
+    int rows = 0, titles = 0;
+    std::size_t total = scenes.size() + recent.size();
+    for (const PresetGroup& group : groups.list) {
+        total += group.items.size();
+        rows += rows_of(group.items.size());
+        ++titles;
+    }
+    if (headings) {
+        rows += rows_of(scenes.size()) + rows_of(recent.size());
+        titles += (scenes.empty() ? 0 : 1) + (recent.empty() ? 0 : 1);
+    } else {
+        rows = rows_of(total);
+        titles = 0;
+    }
+    const float full = row * static_cast<float>(rows) + static_cast<float>(titles) * (ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y + gap);
+    const float most = row * static_cast<float>(compact ? ui::kEnvOverviewRows : ui::kEnvGridRows) + (headings ? ImGui::GetFrameHeight() : 0.0f);
+    ui::begin_thumbnail_grid("##environments", std::clamp(full, row, most));
+    if (total == 0 && !headings) ui::note("見つかりません");
+    {
+        ui::CellGrid grid(ui::thumbnail_cell_size(image), gap, columns);
+        if (headings && !scenes.empty()) grid.heading("用意された景色", count_text(scenes.size()) + " 件");
+        ImGui::PushID("scenes");
+        grid.cells(static_cast<int>(scenes.size()), [&](int i) {
+            const int p = scenes[static_cast<std::size_t>(i)];
+            const auto preset = static_cast<text3d::EnvPreset>(p);
+            const bool selected = current.empty() && !use.preset && e.preset == preset;
+            const ImTextureID tex = g.thumbs_of(PresetKind::Environment).environment(preset).tex;
+            if (ui::thumbnail_cell("##cell", tex, image, kEnvNames[p], nullptr, selected) && !selected && !ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
+                e.preset = preset;
+                e.file = AssetPath{};
+                track(true);
+            }
+        });
+        ImGui::PopID();
+        const PresetItemPtr& used = use.preset ? use.preset : use.file;
+        if (reveal && compact && used) {
+            g.reveal_preset = preset_mark(PresetKind::Environment, used->key());
+            reveal = false;
+        }
+        for (const PresetGroup& group : groups.list) {
+            ImGui::PushID(group.source.path.c_str());
+            if (headings) grid.heading(group.name.c_str(), place_state(group, group.items.size()), place_lost(group));
+            shelf_cells(grid, PresetKind::Environment, group, [&](const PresetItemPtr& p) { environment_cell(e, *p, image, p == used); });
+            ImGui::PopID();
+        }
+        if (headings && !recent.empty()) grid.heading("最近使った画像", count_text(recent.size()) + " 件");
+        const auto in_use = std::find_if(recent.begin(), recent.end(), [&](const std::string* f) { return !current.empty() && !used && same_file_path(*f, current); });
+        const int at = in_use == recent.end() ? -1 : static_cast<int>(in_use - recent.begin());
+        const bool show = reveal && compact && at >= 0;
+        if (show) {
+            reveal = false;
             request_frame();
         }
+        ImGui::PushID("recent");
+        grid.cells(static_cast<int>(recent.size()), [&](int i) { recent_environment_cell(e, *recent[static_cast<std::size_t>(i)], image, i == at); }, show ? at : -1, show);
         ImGui::PopID();
-    };
-    for (int p = 0; p < text3d::kEnvPresetCount; ++p) {
-        next_cell();
-        const auto preset = static_cast<text3d::EnvPreset>(p);
-        const bool selected = current.empty() && !active && e.preset == preset;
-        if (ui::thumbnail_cell("##cell", g.env_thumbs.get(preset).tex, image, kEnvNames[p], nullptr, selected) && !selected &&
-            !ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
-            e.preset = preset;
-            e.file = AssetPath{};
-            track(true);
-        }
-        end_cell(selected);
-    }
-    for (const StoredPreset& p : presets) {
-        next_cell();
-        environment_preset_cell(e, p, image, &p == active);
-        end_cell(&p == active);
-    }
-    for (std::size_t i = 0; i < files.size(); ++i) {
-        const std::string& f = files[i];
-        next_cell();
-        // 見えている分だけ読む (流して見えたときに読み始める)
-        EnvironmentThumbnails::Thumb thumb;
-        if (ImGui::IsRectVisible(ui::thumbnail_cell_size(image))) thumb = g.env_thumbs.get(from_utf8(f));
-        const bool selected = !current.empty() && !active && same_file_path(f, current);
-        const std::string name = asset_file_name(AssetPath{f, {}});
-        const std::string help_text = thumb.error.empty() ? f : f + "\n" + u8(thumb.error);
-        const bool pressed = ui::thumbnail_cell("##cell", thumb.tex, image, name.c_str(), thumb.error.empty() ? nullptr : "(読めません)",
-                                                selected, help_text.c_str());
-        if (pressed && !selected && !ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {  // 右クリックはメニューだけ
-            e.file = make_asset_path(f, project_file());
-            track(true);
-        }
-        if (ui::begin_item_menu("##menu")) {
-            const std::size_t at = i - (lone ? 1 : 0);  // lone で先頭に足した分をずらす (i = 0 なら大きな数になり、フォルダの外)
-            if (at < in_folder && ui::command("プリセットのフォルダを開く", nullptr, kPresetFolderHelp)) {
-                later([f] { open_preset_folder(directory_of(from_utf8(f))); });
-            }
-            const bool listed = std::any_of(g.recent_env.begin(), g.recent_env.end(), [&](const std::string& r) { return same_file_path(r, f); });
-            if (ui::command("一覧から削除", nullptr, listed ? "一覧から外します (ファイルは消しません)" : "一覧にまだ無い画像です", listed)) {
-                later([f] {
-                    if (remove_recent_file(g.recent_env, f)) save_recent_environments();
-                });
-            }
-            ui::end_menu();
-        }
-        end_cell(selected);
     }
     ui::end_thumbnail_grid();
     if (!e.file.empty() && !compact) {
         ui::prop_row("画像", "プロジェクトファイルからの相対で持ちます (保存前に選んだものは絶対パス)。画像をやめるときは、上の一覧の用意された景色を選びます");
         ui::value_text(e.file.path.c_str());
-        const std::wstring error = g.env_thumbs.get(from_utf8(current)).error;
-        if (!error.empty()) ui::error((u8(error) + " (用意された景色で描いています)").c_str());
+        const std::string error = g.thumbs_of(PresetKind::Environment).environment(current).error;
+        if (!error.empty()) ui::error((error + " (用意された景色で描いています)").c_str());
         static const char* const kNames[] = {"1024", "2048", "4096"};
         int index = e.resolution >= 4096 ? 2 : e.resolution >= 2048 ? 1 : 0;
         ui::prop_row("解像度", "画像を何 px の幅で使うか。大きいほど、鏡のような面 (粗さが 0 に近い金属) の映り込みが細かくなります。"

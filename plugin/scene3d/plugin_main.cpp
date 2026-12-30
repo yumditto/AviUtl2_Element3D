@@ -17,10 +17,10 @@
 #include "host_camera_module.hpp"
 #include "media_object.hpp"
 #include "plugin_state.hpp"
+#include "preset_hub.hpp"
 #include "scene_renderer.hpp"
 #include "shader_code.hpp"
 #include "text3d/parallel.hpp"
-#include "user_presets.hpp"
 
 namespace {
 
@@ -40,13 +40,13 @@ COMMON_PLUGIN_TABLE common_plugin_table = {
 
 EXTERN_C __declspec(dllexport) void InitializeLogger(LOG_HANDLE* logger) { scene3d::plugin::set_logger(logger); }
 
-// 本体のアプリケーションデータのフォルダ (プリセットの保存先に使う)。InitializePlugin より先に呼ばれる (SDK config2.h。古い本体では呼ばれない)
+// 本体のアプリケーションデータのフォルダ (プリセットのいつもの場所に使う)。InitializePlugin より先に呼ばれる (SDK config2.h。古い本体では呼ばれない)
 EXTERN_C __declspec(dllexport) void InitializeConfig(CONFIG_HANDLE* config) {
-    scene3d::plugin::init_preset_root(config && config->app_data_path ? config->app_data_path : L"");
+    scene3d::plugin::init_presets(config && config->app_data_path ? config->app_data_path : L"");
 }
 
 EXTERN_C __declspec(dllexport) bool InitializePlugin(DWORD version) {
-    if (scene3d::preset_root().empty()) scene3d::plugin::init_preset_root({});
+    if (!scene3d::plugin::presets_initialized()) scene3d::plugin::init_presets({});
     scene3d::plugin::state().dwrite = text3d::win::create_dwrite_factory();
     scene3d::plugin::log_info(scene3d::plugin::format(L"[scene3d] InitializePlugin host_version=%lu",
                                                       static_cast<unsigned long>(version)));
@@ -57,6 +57,7 @@ EXTERN_C __declspec(dllexport) void UninitializePlugin() {
     if (g_env_warmup.joinable()) g_env_warmup.join();
     scene3d::plugin::editor_shutdown();
     scene3d::plugin::media_object_shutdown();
+    scene3d::plugin::shutdown_presets();
     scene3d::plugin::state().dwrite.Reset();
     text3d::parallel_shutdown();  // 最後に (上の片付けの中で待つ処理も使うため)
 }

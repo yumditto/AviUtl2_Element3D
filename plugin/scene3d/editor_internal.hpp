@@ -6,6 +6,7 @@
 // エディタの外 (メディアオブジェクトなど) からは include しない。外へ見せる物は editor.hpp と plugin_state.hpp
 #include <d3d11.h>
 #include <dxgi1_2.h>
+#include <shellapi.h>
 #include <wrl/client.h>
 
 #include <array>
@@ -27,12 +28,12 @@
 #include <utility>
 #include <vector>
 
-#include "environment_thumbs.hpp"
 #include "glyph_factory.hpp"
-#include "material_thumbs.hpp"
-#include "model_thumbs.hpp"
 #include "imgui.h"
+#include "material_thumbs.hpp"
 #include "plugin_state.hpp"
+#include "preset_shelf.hpp"
+#include "preset_thumbs.hpp"
 #include "scene3d/add_catalog.hpp"
 #include "scene3d/arrange.hpp"
 #include "scene3d/editor_layout.hpp"
@@ -47,9 +48,11 @@
 #include "scene3d/model.hpp"
 #include "scene3d/motes.hpp"
 #include "scene3d/pbr_set.hpp"
+#include "scene3d/preset_groups.hpp"
 #include "scene3d/scene.hpp"
 #include "scene3d/shape_worker.hpp"
 #include "scene3d/text_look.hpp"
+#include "scene3d/user_preset.hpp"
 #include "scene3d/view_axes.hpp"
 #include "scene3d/view_frame.hpp"
 #include "scene3d/volume.hpp"
@@ -57,7 +60,6 @@
 #include "text_items.hpp"
 #include "ui_theme.hpp"
 #include "ui_widgets.hpp"
-#include "user_presets.hpp"
 #include "view_backdrop.hpp"
 
 namespace scene3d::plugin::editor {
@@ -79,6 +81,10 @@ enum class MaterialList { Scene, Presets, Unused };
 constexpr const char* kMaterialPayload = "SCENE3D_MATERIAL";
 // モデルの一覧から視点へのドラッグ (M2-33)。中身は preset.json かモデルのファイルの絶対パス
 constexpr const char* kModelPayload = "SCENE3D_MODEL";
+// モデルを選ぶ窓の、ファイルの種類
+inline constexpr wchar_t kModelFileFilter[] =
+    L"モデル (*.gltf;*.glb;*.obj;*.svg)\0*.gltf;*.glb;*.obj;*.svg\0glTF (*.gltf;*.glb)\0*.gltf;*.glb\0"
+    L"OBJ (*.obj)\0*.obj\0SVG (*.svg)\0*.svg\0すべてのファイル (*.*)\0*.*\0";
 // キーが効く場所 (最後に押した区画)。命令の表 (editor_keymap.cpp) が、命令ごとに組み合わせて持つ
 namespace place {
 constexpr unsigned kObjects = 1u << 0;  // 一覧・視点
@@ -99,8 +105,9 @@ enum class Trouble {
     HostPaused,  // 再生・出力中なので本体へ反映できない (止めたら反映する)
     HostWrite,   // 本体へ反映できない
     Backdrop,    // プレビューの背景の画像を読めない
+    Undecided,   // 参照先に同じ名前のファイルが 2 つ以上あって、選べない (M2-71)
 };
-constexpr int kTroubleCount = 6;
+constexpr int kTroubleCount = 7;
 // 時間で消える注意の種類。Cursor は、本体のカーソルを動かせたら先に消す
 enum class Notice { Other, Cursor };
 
@@ -329,14 +336,19 @@ struct Editor {
     MaterialList material_list = MaterialList::Scene;
     float thumb_size = 0.0f;        // サムネイルの大きさ (100% 表示の px。0 なら初めの値)
     std::string sel_material;       // sel == Material のときの質感の id
-    std::string sel_preset;         // sel == Preset のときのプリセットの鍵 (preset_key・user_preset_key)
-    UserPresets user_presets;       // ユーザーのプリセット (M1-8)
+    std::string sel_preset;         // sel == Preset のときのプリセットの鍵 (preset_key・preset_mark)
     PreviewShape preview_shape = PreviewShape::Auto;  // 右の設定のプレビューの形
-    std::string renaming_material;  // 格子で名前を変えている質感の id (プリセットならプリセットの鍵、一覧のオブジェクトなら「o:<id>」)
+    std::string renaming_material;  // 格子で名前を変えている質感の id (プリセットなら preset_mark、一覧のオブジェクトなら「o:<id>」)
     std::string rename_text;
+    // プリセットの一覧 (M2-71)。順は PresetKind。参照先は settings.presets
+    std::array<PresetShelf, kPresetKinds> shelves{PresetShelf(PresetKind::Environment), PresetShelf(PresetKind::Model), PresetShelf(PresetKind::Material)};
+    PresetShelf& shelf(PresetKind kind) { return shelves[static_cast<std::size_t>(kind)]; }
+    std::array<PresetThumbnails, kPresetKinds> preset_thumbs{PresetThumbnails(2), PresetThumbnails(1), PresetThumbnails(2)};
+    PresetThumbnails& thumbs_of(PresetKind kind) { return preset_thumbs[static_cast<std::size_t>(kind)]; }
+    BackgroundTasks file_tasks;    // プリセットの保存・名前の変更・削除 (裏で)
+    std::string reveal_preset;     // 一覧の見える所まで流すプリセット (preset_mark。1 回だけ)
+    PresetKind places_kind = PresetKind::Material;  // エディタの設定の「プリセット」で見ている種類
     // モデルの一覧 (M2-33)
-    StoredPresets model_presets{PresetKind::Model, [](std::string_view name) { return model_format_of(name) != ModelFormat::Unknown; }, 2};
-    ModelThumbnails model_thumbs;
     std::string sel_model;  // 選んでいるマス (preset.json かモデルのファイルの絶対パス)
     // モデルのメッシュの一覧 (M1-7) で選んでいるメッシュ (名前) と、その持ち主のオブジェクト
     std::set<std::string> mesh_sel;
@@ -352,10 +364,7 @@ struct Editor {
     // 質感の画像 (M1-5): スロットの小さな絵とエラー (視点の描画と同じ作り置き)
     std::shared_ptr<text3d::win::TextureCache> textures;
     // 環境の格子 (M1-5b)。最近使った画像はエディタの設定 (ユーザーごとのファイル。シーンに入れない)
-    EnvironmentThumbnails env_thumbs;
     std::vector<std::string> recent_env;
-    StoredPresets env_presets{PresetKind::Environment, is_image_file_name, 1};  // 環境マップのプリセット (M2-32)
-    int env_grid_frame = -1;  // 環境の格子を最後に出したフレーム (出し直したときにフォルダを読み直す)
     bool recent_env_loaded = false;
     std::vector<ComPtr<ID3D11ShaderResourceView>> texture_used;  // このフレームの画面に出す絵 (画面を描き終わるまで放さない)
     std::uint64_t texture_revision = 0;
@@ -462,6 +471,14 @@ void draw_snap_steps(bool one_row = false);  // スナップの刻みの欄 (左
 //---------------------------------------------------------------------
 void draw_keys_page();
 void leave_keys_page();  // ページを出していない間 (キーを待つのをやめる)
+
+//---------------------------------------------------------------------
+//	editor_preferences_presets.cpp: 「エディタの設定」の「プリセット」(参照先) のページ (M2-71)
+//---------------------------------------------------------------------
+void draw_presets_page();
+void leave_presets_page();  // ページを出していない間 (エクスプローラーからのドラッグを受け取らない)
+void open_places_page();    // 窓を開いて、このページにする (種類は g.places_kind)
+void drop_places(HDROP drop);  // WM_DROPFILES
 
 //---------------------------------------------------------------------
 //	editor_host.cpp: 本体とのやり取り: 時間・シーンを開く・保存・確定・元に戻す・ダイアログの文字の項目の書き戻し
@@ -870,7 +887,7 @@ struct MaterialDrag {
 
 int material_users(const std::string& id);
 ImTextureID material_thumb(const Material& m, float size, bool in_row = false);
-ImTextureID preset_thumb(const std::string& key, float size);
+ImTextureID preset_thumb(const std::string& key, float size);  // 内蔵のプリセット
 Material* eval_material(std::string_view id);  // 無ければ null
 void select_material(const std::string& id);
 std::optional<MaterialDrag> parse_material_drag(const std::string& payload);
@@ -889,12 +906,12 @@ void draw_material_inspector();
 void draw_preset_inspector();
 
 //---------------------------------------------------------------------
-//	editor_presets.cpp: プリセット: 質感のプリセットの鍵と操作・自作のプリセットの共通の部品
+//	editor_presets.cpp: プリセット: 参照先ごとの一覧と操作 (3 種類の共通の部品)・質感のプリセットの鍵
 //---------------------------------------------------------------------
-// ---- ユーザーのプリセットの共通の部品 (M2-31。質感・環境マップ) ----
 const char* const kUserPresetMark = "自作";  // 一覧の名前の右の印
+const char* const kPbrMark = "PBR";          // PBR セットの画像 (押すと、質感の値はその場で作る)
 const char* const kPresetFolderHelp =
-    "自作のプリセットの場所 (1 つ 1 フォルダ)。フォルダごと渡せば、ほかの人も画像・モデルのファイルごと使えます。もらったものを入れたら、一覧を開き直すと出ます";
+    "プリセットの場所 (1 つ 1 フォルダ)。フォルダごと渡せば、ほかの人も画像・モデルのファイルごと使えます。もらったものを入れたら、一覧を開き直すと出ます";
 
 const char* const kNoMaterial = "なし";      // 前面の枠に質感を割り当てていない (白 (非金属) で描く。M2-12)
 
@@ -902,25 +919,51 @@ const char* const kNoMaterial = "なし";      // 前面の枠に質感を割り
 const char* const kSavePresetHelp =
     "選んだ質感の今の値と画像を、自作のプリセットとして保存します (キーは含みません)。元の画像を消しても、ほかのプロジェクトでも使えます";
 
-bool preset_deletable(const std::string& directory);
-const char* preset_delete_help(bool deletable);
-void show_preset_saved(const PresetSaveResult& r, const std::string& name);
-void show_preset_deleted(bool ok, const std::string& name);
-void open_preset_folder(const std::wstring& folder);
+// ---- 一覧と参照先 (M2-31・M2-71。質感・モデル・環境マップ) ----
+constexpr UINT WM_APP_PRESETS = WM_APP + 6;     // 参照先を読んだ・保存などが終わった (裏のスレッドから)
+constexpr UINT_PTR kPlacesTimer = 3;            // 外した参照先が戻ったかを見るタイマー (一覧を出している間だけ)
+void start_presets();                           // 窓を作ったとき
+void stop_presets();
+void update_presets();                          // フレームの始めに 1 回: 参照先の設定が変わっていれば読み直し、小さな絵を描く
+void presets_changed();                         // WM_APP_PRESETS
+void check_places();                            // kPlacesTimer
+bool presets_pending();                         // 描いている途中の小さな絵がある
+PresetShelf& show_shelf(PresetKind kind);       // 一覧を並べる前に毎フレーム
+void open_places_later(PresetKind kind);        // エディタの設定の「プリセット」を開く
+std::string count_text(std::size_t n);          // 「1,204」
+std::string place_state(const PresetGroup& group, std::size_t shown);  // 見出しの右の文字 (件数・読んでいます…・見つかりません)
+bool place_lost(const PresetGroup& group);
+std::string cut_note(const PresetGroups& groups);  // 上限を超えて出していない物があるときの説明 (無ければ空)
+bool is_preset_file(const PresetItem& item);       // 保存したプリセット (そのまま置いたファイルと PBR セットではない)
+const char* item_mark(const PresetItem& item);     // 名前の右の印 (無ければ null)
+PresetThumbnails::Thumb item_thumb(PresetKind kind, const PresetItem& item, float size);  // 小さな絵 (見えている物だけ呼ぶ)
+// 検索の欄と、参照先で絞るメニューのボタン。今の行の続きに置く (入らなければ次の行)
+void shelf_tools(PresetShelf& shelf);
+// 1 つの参照先の物を格子に並べる。index: group.items の番号
+void shelf_cells(ui::CellGrid& grid, PresetKind kind, const PresetGroup& group, const std::function<void(const PresetItemPtr&)>& cell);
+
+std::string preset_mark(PresetKind kind, std::string_view key);  // 選んでいる・名前を変えている印 (質感は選択・ドラッグの中身の鍵も)
+void start_rename_preset(PresetKind kind, const PresetItem& item);  // できなければ理由を知らせる
+void rename_preset_later(PresetKind kind, const std::string& key, std::string name);
+void delete_preset_later(PresetKind kind, const std::string& key);
+void open_place_later(const std::string& path, bool folder);  // エクスプローラーで開く (folder でなければ、そのファイルのフォルダ)
+void open_save_place_later(PresetKind kind);
+// 右クリックのメニューの、名前を変更・フォルダを開く・削除 (keys: 一覧の命令のキーを右に出す)
+void preset_item_commands(PresetKind kind, const PresetItem& item, bool keys);
+std::string preset_delete_block(PresetKind kind, const PresetItem& item);  // 削除できない理由 (できれば空)
+extern const char* const kPresetDeleteHelp;
+void save_preset_later(PresetKind kind, std::string name, Scene scene, bool rename_after);
+
 bool cell_rename_input(ImVec2 at, ImVec2 image);
 const std::vector<SelectChoice>& preset_choices();
 const char* preset_name(int value);
 std::string preset_key(int value);
-std::string user_preset_key(const UserPreset& p);
 bool is_user_preset_key(const std::string& key);
-const UserPreset* find_user_preset(const std::string& key);
+PresetItemPtr find_user_preset(const std::string& key);
 std::optional<Material> preset_material_of(const std::string& key);
-const UserPreset* user_preset_commands(const char* help);
+PresetItemPtr user_preset_commands(const char* help);  // メニューに自作のプリセットを並べる。押されたもの (無ければ null)
 const SelectChoice* builtin_preset_commands(const char* help, int current = -1);
 void save_user_preset_later(const std::string& material);
-void rename_user_preset_later(const std::string& key, std::string name);
-void delete_user_preset_later(const std::string& key);
-void open_preset_folder_later(const std::string& key = {});
 void add_preset_material_later(const std::string& key);
 
 //---------------------------------------------------------------------
@@ -955,9 +998,7 @@ const char* const kSaveModelHelp =
 
 void save_model_preset_later(const std::string& id);
 void add_model_item_later(const std::string& key, Vec3 at = {});
-// モデルの一覧の 1 つの小さな絵 (key: preset.json かファイルの絶対パス。preset: プリセットなら、その中身)。大きさは一覧のマスに合わせる
-ModelThumbnails::Thumb model_thumb(const std::string& key, const StoredPreset* preset);
-void reload_models_later();  // モデルのフォルダを読み直す
+float library_cell_size();  // 質感・モデルの一覧の 1 マスの 1 辺 (今の画面の px)
 void draw_material_panel();
 void draw_model_panel();
 // 質感・モデルの一覧で選んでいるものへの操作 (命令の表から)

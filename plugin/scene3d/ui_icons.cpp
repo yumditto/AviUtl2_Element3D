@@ -262,6 +262,15 @@ bool draw_kind(const Pen& p, Icon icon) {
             }
             return true;
         case Icon::Folder: p.path({{2.8f, 19.0f}, {2.8f, 5.0f}, {9.4f, 5.0f}, {11.8f, 8.0f}, {21.2f, 8.0f}, {21.2f, 19.0f}}, true); return true;
+        case Icon::File:
+            p.path({{5.5f, 3.0f}, {14.0f, 3.0f}, {18.5f, 7.6f}, {18.5f, 21.0f}, {5.5f, 21.0f}}, true);
+            p.path({{13.8f, 3.4f}, {13.8f, 7.8f}, {18.2f, 7.8f}});
+            return true;
+        case Icon::OpenOutside:
+            p.path({{10.5f, 5.0f}, {4.5f, 5.0f}, {4.5f, 19.5f}, {19.0f, 19.5f}, {19.0f, 13.5f}});
+            p.path({{14.0f, 3.5f}, {20.5f, 3.5f}, {20.5f, 10.0f}});
+            p.path({{20.2f, 3.8f}, {11.5f, 12.5f}});
+            return true;
         case Icon::Boolean:
             p.circle({9.0f, 9.0f}, 6.2f);
             p.circle({15.0f, 15.0f}, 6.2f);

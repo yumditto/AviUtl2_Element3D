@@ -30,13 +30,13 @@ scene3d_add_aux2(scene3d
   editor_path.cpp
   editor_preferences.cpp
   editor_preferences_keys.cpp
+  editor_preferences_presets.cpp
   editor_presets.cpp
   editor_shell.cpp
   editor_timeline.cpp
   editor_timeline_bar.cpp
   editor_view.cpp
   editor_view_tools.cpp
-  environment_thumbs.cpp
   glyph_factory.cpp
   height_images.cpp
   material_thumbs.cpp
@@ -44,11 +44,13 @@ scene3d_add_aux2(scene3d
   host_space_gpu.cpp
   key_input.cpp
   media_object.cpp
-  model_thumbs.cpp
   perf_panel.cpp
   perf_run.cpp
   plugin_main.cpp
   plugin_state.cpp
+  preset_hub.cpp
+  preset_shelf.cpp
+  preset_thumbs.cpp
   scene_renderer.cpp
   scene_store.cpp
   text_items.cpp
@@ -56,9 +58,9 @@ scene3d_add_aux2(scene3d
   ui_keys.cpp
   ui_list.cpp
   ui_panels.cpp
+  ui_places.cpp
   ui_theme.cpp
   ui_widgets.cpp
-  user_presets.cpp
   view_backdrop.cpp
   view_grid_gpu.cpp
 )

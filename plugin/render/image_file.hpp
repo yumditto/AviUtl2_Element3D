@@ -35,6 +35,7 @@ struct ImageReadOptions {
     bool keep_16bit = false;
     int image = -1;  // 0 以上なら、path はモデル (glTF・GLB) で、その中のこの番号の画像を読む (M1-9)
     int shrink_width = 0;  // .hdr・.exr を、横がこの値を下回らない範囲で縮めながら読む (0 = 縮めない)
+    int max_side = 0;      // PNG・JPG など (WIC で読むもの) を、長い辺がこの値になるまで縮めながら読む (0 = 縮めない。M2-71)
 };
 // 拡張子で形式を決めて読む。失敗したら false と理由。COM はこの中で使えるようにする
 bool read_image_file(const std::wstring& path, const ImageReadOptions& options, ImageData& out, std::wstring& error);

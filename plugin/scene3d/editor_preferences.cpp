@@ -15,6 +15,10 @@ namespace {
 const wchar_t* const kSettingsFile = L"settings.json";
 const wchar_t* const kLayoutFile = L"editor_layout.json";
 
+// 窓の左の分類の番号 (draw_settings_window の kPages の順)
+constexpr int kKeysPage = 2;
+constexpr int kPresetsPage = 3;
+
 EditorSettings g_settings_read;   // ファイルにある値 (最後に読んだ・書いた)
 EditorSettings g_settings_tried;  // 最後に書こうとした値 (書けなかったときに、毎フレーム書き直さない)
 EditorArrangement g_layout_tried;
@@ -98,8 +102,9 @@ void general_page() {
     ui::check("##timing", &s.show_timing);
     ui::note("視点の上で: 右ドラッグ = 回り込み / 中ドラッグか Shift + 右ドラッグ = 平行移動 / ホイール = 上で選んだ動き (Ctrl で逆)");
     EditorSettings initial = kInitial;
-    initial.view = s.view;  // 「視点」と「ショートカットキー」のページの項目はそのまま
+    initial.view = s.view;  // 「視点」「ショートカットキー」「プリセット」のページの項目はそのまま
     initial.keys = s.keys;
+    initial.presets = s.presets;
     const bool changed = !(s == initial);
     ui::begin_disabled(!changed);
     if (ui::button("初めに戻す", changed ? "「全般」の項目を全部、初めの値に戻します" : "どれも初めの値です")) s = initial;
@@ -200,14 +205,22 @@ void save_preferences() {
     save_arrangement();
 }
 
+void open_places_page() {
+    g.settings_open = true;
+    g.settings_page = kPresetsPage;
+}
+
 void draw_settings_window(bool locked) {
-    if (!g.settings_open) return leave_keys_page();
+    if (!g.settings_open) {
+        leave_keys_page();
+        leave_presets_page();
+        return;
+    }
     struct Page {
         ui::Icon icon;
         const char* name;
     };
-    static constexpr Page kPages[] = {{ui::Icon::General, "全般"}, {ui::Icon::ViewFrame, "視点"}, {ui::Icon::Keyboard, "ショートカットキー"}, {ui::Icon::Gauge, "計測"}};
-    constexpr int kKeysPage = 2;
+    static constexpr Page kPages[] = {{ui::Icon::General, "全般"}, {ui::Icon::ViewFrame, "視点"}, {ui::Icon::Keyboard, "ショートカットキー"}, {ui::Icon::Folder, "プリセット"}, {ui::Icon::Gauge, "計測"}};
     // 窓が小さければ、入る大きさまで縮める。開いたとき・エディタの大きさが変わったときに真ん中へ置く
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     static ImVec2 placed_in;
@@ -229,10 +242,12 @@ void draw_settings_window(bool locked) {
         ImGui::SameLine();
         ImGui::BeginChild("##page", ImVec2(0.0f, 0.0f), ImGuiChildFlags_AlwaysUseWindowPadding);
         if (g.settings_page != kKeysPage) leave_keys_page();
+        if (g.settings_page != kPresetsPage) leave_presets_page();
         switch (g.settings_page) {
             case 0: general_page(); break;
             case 1: view_page(); break;
             case kKeysPage: draw_keys_page(); break;
+            case kPresetsPage: draw_presets_page(); break;
             default: perf_page(locked); break;
         }
         ImGui::EndChild();
