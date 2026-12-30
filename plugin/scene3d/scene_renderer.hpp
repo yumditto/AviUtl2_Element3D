@@ -48,6 +48,8 @@ struct SceneRenderInput {
     std::vector<SceneGeometryItem>* geometry = nullptr;  // 描いた物の形を受け取る
     bool moving = false;       // エディタで動かしている途中か再生中 (クリスタルを軽くする。M2-35)
     bool wait_shaders = true;  // クリスタルのシェーダができるまで待つか。false なら、できるまで表面だけから計算した絵になる
+    // 出力の枠 (M2-66。エディタの視点だけ): target の中の、出力になる四角 (px)。無ければ target の全体が出力
+    text3d::win::FrameParams::OutputFrame frame;
     bool uv_checker = false;  // 質感の代わりに UV の市松模様で描く (エディタの視点の「UV チェッカー」。M1-4)
 };
 

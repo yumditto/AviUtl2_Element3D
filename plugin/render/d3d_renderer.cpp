@@ -524,49 +524,8 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
     }
     texture_sets_.clear();
 
-    // 3. ブルーム・グリント (HDR のまま)
-    ID3D11ShaderResourceView* bloom_srv = run_bloom(ctx, params, report);
-    ID3D11ShaderResourceView* glint_srv = run_glint(ctx, params, report);
-
-    // 4. トーンマップして object 画像へ書き込む (乗算済みα)
-    ID3D11RenderTargetView* out_rtv = target_rtv.Get();
-    ctx->OMSetRenderTargets(1, &out_rtv, nullptr);
-    ctx->OMSetDepthStencilState(ds_off_.Get(), 0);
-    ctx->RSSetState(rs_post_.Get());
-    ctx->IASetInputLayout(nullptr);
-    ID3D11Buffer* no_vb = nullptr;
-    const UINT zero = 0;
-    ctx->IASetVertexBuffers(0, 1, &no_vb, &zero, &zero);
-    ctx->VSSetShader(post_vs_.Get(), nullptr, 0);
-    ctx->PSSetShader(post_ps_.Get(), nullptr, 0);
-    const D3D11_VIEWPORT post_vp{0.0f, 0.0f, static_cast<float>(report.target_desc.Width),
-                                 static_cast<float>(report.target_desc.Height), 0.0f, 1.0f};
-    ctx->RSSetViewports(1, &post_vp);
-    D3D11_MAPPED_SUBRESOURCE mapped{};
-    if (SUCCEEDED(ctx->Map(post_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-        const PostConstants pc{params.tonemap ? 1u : 0u,
-                               params.output_srgb ? 1u : 0u,
-                               bloom_srv ? params.bloom.intensity : 0.0f,
-                               glint_srv ? params.glint.intensity : 0.0f,
-                               {static_cast<float>(width_), static_cast<float>(height_)},
-                               static_cast<std::uint32_t>(ssaa_),
-                               0.0f};
-        std::memcpy(mapped.pData, &pc, sizeof(pc));
-        ctx->Unmap(post_cb_.Get(), 0);
-    }
-    ID3D11Buffer* cb = post_cb_.Get();
-    ctx->PSSetConstantBuffers(0, 1, &cb);
-    ID3D11ShaderResourceView* srvs[3] = {resolved_srv_.Get(), bloom_srv, glint_srv};
-    ctx->PSSetShaderResources(0, 3, srvs);
-    ID3D11SamplerState* post_smp[1] = {linear_clamp_.Get()};
-    ctx->PSSetSamplers(0, 1, post_smp);
-    ctx->Draw(3, 0);
-
-    // 自前のリソースを外しておく (本体の画像を参照し続けないため)
-    ID3D11ShaderResourceView* no_srv[3] = {nullptr, nullptr, nullptr};
-    ctx->PSSetShaderResources(0, 3, no_srv);
-    ID3D11RenderTargetView* no_rtv = nullptr;
-    ctx->OMSetRenderTargets(1, &no_rtv, nullptr);
+    // 3. ブルーム・グリントを足し、トーンマップして object 画像へ書き込む (乗算済みα)
+    finish_image(ctx, target_rtv.Get(), params, report);
 
     if (measure) {
         ctx->End(q_end_.Get());

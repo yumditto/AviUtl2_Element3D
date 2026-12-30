@@ -48,7 +48,11 @@ constexpr CommandRow kCommands[] = {
     {Command::ToolScale, "tool_scale", "拡大縮小", place::kObjects, {ImGuiKey_R}, pick_tool<GizmoMode::Scale>},
     {Command::Snap, "snap", "スナップ", place::kAnywhere, {}, [] { g.snap_grid = !g.snap_grid; }},
     {Command::Magnet, "magnet", "吸着", place::kAnywhere, {}, [] { g.snap_objects = !g.snap_objects; }},
-    {Command::Grid, "grid", "グリッド", place::kAnywhere, {}, [] { g.show_grid = !g.show_grid; }, true},
+    {Command::Grid, "grid", "グリッド", place::kAnywhere, {}, [] { g.settings.view.grid = !g.settings.view.grid; }, true},
+    {Command::OutputFrame, "output_frame", "出力の枠", place::kAnywhere, {}, [] {
+         g.settings.view.frame = !g.settings.view.frame;
+         g.view_dirty = true;
+     }, true},
     // オブジェクト
     {Command::Add, "add", "追加", place::kObjects, {kShift | ImGuiKey_A}, [] { open_add_menu(); }},
     {Command::Duplicate, "duplicate", "複製", place::kObjects, {kCtrl | ImGuiKey_D}, duplicate_later},

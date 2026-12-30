@@ -59,6 +59,8 @@ enum class Icon {
     Boolean,       // くり抜き・合体 (重なった 2 つの丸)
     // 一覧の「シーン」
     ViewFrame,     // 視点 (枠の四隅)
+    FloorGrid,     // 床のグリッド (奥へ狭まる格子)
+    Picture,       // 画像 (山と太陽)
     Globe,         // 環境
     Fog,           // 霧
 };

@@ -9,24 +9,33 @@
 
 namespace text3d::win {
 
-bool Renderer::ensure_bloom(int levels, RenderReport& report) {
+Renderer::InnerFrame Renderer::inner_frame(const FrameParams& params) const {
+    const FrameParams::OutputFrame& f = params.frame;
+    const InnerFrame whole{0, 0, width_, height_};
+    if (f.width <= 0 || f.height <= 0 || f.x < 0 || f.y < 0) return whole;
+    const UINT k = static_cast<UINT>(ssaa_);
+    const InnerFrame in{static_cast<UINT>(f.x) * k, static_cast<UINT>(f.y) * k, static_cast<UINT>(f.width) * k, static_cast<UINT>(f.height) * k};
+    return in.x + in.width <= width_ && in.y + in.height <= height_ ? in : whole;
+}
+
+bool Renderer::ensure_bloom(GlowTargets& to, UINT width, UINT height, int levels, RenderReport& report) {
     const auto matches = [&](const std::vector<BloomLevel>& v, int count) {
         if (static_cast<int>(v.size()) != count) return false;
         for (int i = 0; i < count; ++i) {
-            if (v[static_cast<size_t>(i)].width != static_cast<UINT>(bloom_level_size(static_cast<int>(width_), i)) ||
-                v[static_cast<size_t>(i)].height != static_cast<UINT>(bloom_level_size(static_cast<int>(height_), i)))
+            if (v[static_cast<size_t>(i)].width != static_cast<UINT>(bloom_level_size(static_cast<int>(width), i)) ||
+                v[static_cast<size_t>(i)].height != static_cast<UINT>(bloom_level_size(static_cast<int>(height), i)))
                 return false;
         }
         return true;
     };
-    if (matches(bloom_down_, levels) && matches(bloom_up_, levels - 1)) return true;
-    bloom_down_.clear();
-    bloom_up_.clear();
+    if (matches(to.down, levels) && matches(to.up, levels - 1)) return true;
+    to.down.clear();
+    to.up.clear();
     const auto make = [&](std::vector<BloomLevel>& v, int count) {
         for (int i = 0; i < count; ++i) {
             BloomLevel lv;
-            const HRESULT hr = create_level(static_cast<UINT>(bloom_level_size(static_cast<int>(width_), i)),
-                                            static_cast<UINT>(bloom_level_size(static_cast<int>(height_), i)), kColorFormat, lv);
+            const HRESULT hr = create_level(static_cast<UINT>(bloom_level_size(static_cast<int>(width), i)),
+                                            static_cast<UINT>(bloom_level_size(static_cast<int>(height), i)), kColorFormat, lv);
             if (FAILED(hr)) {
                 report.error = hr_text(L"ブルーム用テクスチャの作成に失敗", hr);
                 return false;
@@ -35,9 +44,9 @@ bool Renderer::ensure_bloom(int levels, RenderReport& report) {
         }
         return true;
     };
-    if (!make(bloom_down_, levels) || !make(bloom_up_, levels - 1)) {
-        bloom_down_.clear();
-        bloom_up_.clear();
+    if (!make(to.down, levels) || !make(to.up, levels - 1)) {
+        to.down.clear();
+        to.up.clear();
         return false;
     }
     report.resources_recreated = true;
@@ -96,27 +105,29 @@ void Renderer::end_glow_passes(ID3D11DeviceContext* ctx) {
 }
 
 // ブルーム (core の compute_bloom と同じ手順)。にじみ (1/2 の大きさ) の SRV を返す。失敗・なしなら null
-ID3D11ShaderResourceView* Renderer::run_bloom(ID3D11DeviceContext* ctx, const FrameParams& params, RenderReport& report) {
+ID3D11ShaderResourceView* Renderer::run_bloom(ID3D11DeviceContext* ctx, const FrameParams& params, const GlowSource& image,
+                                              GlowTargets& to, RenderReport& report) {
     if (!(params.bloom.intensity > 0.0f)) return nullptr;
-    const int levels = bloom_level_count(static_cast<int>(width_), static_cast<int>(height_), params.bloom.max_levels);
-    if (!ensure_bloom(levels, report)) return nullptr;
+    // にじみの広さは段の数で決まるので、出力の大きさから数える
+    const int levels = bloom_level_count(static_cast<int>(image.frame_width), static_cast<int>(image.frame_height), params.bloom.max_levels);
+    if (!ensure_bloom(to, image.width, image.height, levels, report)) return nullptr;
     begin_glow_passes(ctx);
     GlowConstants c{};
     c.threshold = params.bloom.threshold;
     c.knee = params.bloom.knee;
     c.scatter = std::clamp(params.bloom.scatter, 0.0f, 1.0f);
 
-    glow_pass(ctx, bloom_prefilter_ps_.Get(), resolved_srv_.Get(), nullptr, width_, height_, bloom_down_[0], c, nullptr);
+    glow_pass(ctx, bloom_prefilter_ps_.Get(), image.srv, nullptr, image.width, image.height, to.down[0], c, nullptr);
     for (int i = 1; i < levels; ++i) {
-        const BloomLevel& prev = bloom_down_[static_cast<size_t>(i - 1)];
+        const BloomLevel& prev = to.down[static_cast<size_t>(i - 1)];
         glow_pass(ctx, bloom_down_ps_.Get(), prev.srv.Get(), nullptr, prev.width, prev.height,
-                  bloom_down_[static_cast<size_t>(i)], c, nullptr);
+                  to.down[static_cast<size_t>(i)], c, nullptr);
     }
     // 拡大: up[i] = lerp(down[i], 拡大 (up[i+1]), scatter)。一番小さい段は down をそのまま使う
-    const BloomLevel* lower = &bloom_down_[static_cast<size_t>(levels - 1)];
+    const BloomLevel* lower = &to.down[static_cast<size_t>(levels - 1)];
     for (int i = levels - 2; i >= 0; --i) {
-        const BloomLevel& dst = bloom_up_[static_cast<size_t>(i)];
-        glow_pass(ctx, bloom_up_ps_.Get(), lower->srv.Get(), bloom_down_[static_cast<size_t>(i)].srv.Get(), lower->width,
+        const BloomLevel& dst = to.up[static_cast<size_t>(i)];
+        glow_pass(ctx, bloom_up_ps_.Get(), lower->srv.Get(), to.down[static_cast<size_t>(i)].srv.Get(), lower->width,
                   lower->height, dst, c, nullptr);
         lower = &dst;
     }
@@ -210,37 +221,40 @@ void Renderer::run_ao(ID3D11DeviceContext* ctx, const FrameParams& params, ID3D1
     end_glow_passes(ctx);
 }
 
-bool Renderer::ensure_glint(RenderReport& report) {
-    const UINT w = static_cast<UINT>(bloom_level_size(static_cast<int>(width_), 0));
-    const UINT h = static_cast<UINT>(bloom_level_size(static_cast<int>(height_), 0));
-    if (glint_.size() == kGlintTextures && glint_[0].width == w && glint_[0].height == h) return true;
-    glint_.clear();
+bool Renderer::ensure_glint(GlowTargets& to, UINT width, UINT height, RenderReport& report) {
+    const UINT w = static_cast<UINT>(bloom_level_size(static_cast<int>(width), 0));
+    const UINT h = static_cast<UINT>(bloom_level_size(static_cast<int>(height), 0));
+    if (to.glint.size() == kGlintTextures && to.glint[0].width == w && to.glint[0].height == h) return true;
+    to.glint.clear();
     for (size_t i = 0; i < kGlintTextures; ++i) {
         BloomLevel lv;
         const HRESULT hr = create_level(w, h, kColorFormat, lv);
         if (FAILED(hr)) {
             report.error = hr_text(L"グリント用テクスチャの作成に失敗", hr);
-            glint_.clear();
+            to.glint.clear();
             return false;
         }
-        glint_.push_back(std::move(lv));
+        to.glint.push_back(std::move(lv));
     }
     report.resources_recreated = true;
     return true;
 }
 
 // グリント (core の compute_glint と同じ手順)。筋 (1/2 の大きさ) の SRV を返す。失敗・なしなら null
-ID3D11ShaderResourceView* Renderer::run_glint(ID3D11DeviceContext* ctx, const FrameParams& params, RenderReport& report) {
+ID3D11ShaderResourceView* Renderer::run_glint(ID3D11DeviceContext* ctx, const FrameParams& params, const GlowSource& image,
+                                              GlowTargets& to, RenderReport& report) {
     const GlintParams& gp = params.glint;
     if (!(gp.intensity > 0.0f)) return nullptr;
-    if (!ensure_glint(report)) return nullptr;
-    BloomLevel& bright = glint_[0];
-    BloomLevel& rowmax = glint_[1];
-    BloomLevel& source = glint_[2];
-    BloomLevel& ping = glint_[3];
-    BloomLevel& pong = glint_[4];
-    BloomLevel& accum = glint_[5];
-    const float a = glint_attenuation(gp, static_cast<int>(bright.height));
+    if (!ensure_glint(to, image.width, image.height, report)) return nullptr;
+    // 筋の長さと間隔は、出力の高さに対する割合
+    const int frame_height = bloom_level_size(static_cast<int>(image.frame_height), 0);
+    BloomLevel& bright = to.glint[0];
+    BloomLevel& rowmax = to.glint[1];
+    BloomLevel& source = to.glint[2];
+    BloomLevel& ping = to.glint[3];
+    BloomLevel& pong = to.glint[4];
+    BloomLevel& accum = to.glint[5];
+    const float a = glint_attenuation(gp, frame_height);
     const float clear[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     ctx->ClearRenderTargetView(accum.rtv.Get(), clear);
     if (a <= 0.0f) return accum.srv.Get();
@@ -249,9 +263,9 @@ ID3D11ShaderResourceView* Renderer::run_glint(ID3D11DeviceContext* ctx, const Fr
     GlowConstants c{};
     c.threshold = gp.threshold;
     c.knee = gp.knee;
-    c.glint_radius = glint_spacing_radius(gp, static_cast<int>(bright.height));
+    c.glint_radius = glint_spacing_radius(gp, frame_height);
     // 1. 明るい所を抜き出し、2. まわりで一番明るい点だけ残す
-    glow_pass(ctx, glint_bright_ps_.Get(), resolved_srv_.Get(), nullptr, width_, height_, bright, c, nullptr);
+    glow_pass(ctx, glint_bright_ps_.Get(), image.srv, nullptr, image.width, image.height, bright, c, nullptr);
     const BloomLevel* src = &bright;
     if (c.glint_radius > 0) {
         glow_pass(ctx, glint_rowmax_ps_.Get(), bright.srv.Get(), nullptr, bright.width, bright.height, rowmax, c, nullptr);
@@ -281,6 +295,78 @@ ID3D11ShaderResourceView* Renderer::run_glint(ID3D11DeviceContext* ctx, const Fr
     }
     end_glow_passes(ctx);
     return accum.srv.Get();
+}
+
+// ---- 仕上げ ----
+
+// area (内部の px) をトーンマップして target へ書く。bloom・glint は、area と同じ所の光 (1/2 の大きさ)
+void Renderer::post_pass(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* target, const FrameParams& params, const InnerFrame& area,
+                         ID3D11ShaderResourceView* bloom, ID3D11ShaderResourceView* glint) {
+    ctx->OMSetRenderTargets(1, &target, nullptr);
+    ctx->OMSetDepthStencilState(ds_off_.Get(), 0);
+    ctx->RSSetState(rs_post_.Get());
+    ctx->IASetInputLayout(nullptr);
+    ID3D11Buffer* no_vb = nullptr;
+    const UINT zero = 0;
+    ctx->IASetVertexBuffers(0, 1, &no_vb, &zero, &zero);
+    ctx->VSSetShader(post_vs_.Get(), nullptr, 0);
+    ctx->PSSetShader(post_ps_.Get(), nullptr, 0);
+    const UINT k = static_cast<UINT>(ssaa_);
+    const D3D11_VIEWPORT vp{static_cast<float>(area.x / k), static_cast<float>(area.y / k), static_cast<float>(area.width / k),
+                            static_cast<float>(area.height / k), 0.0f, 1.0f};
+    ctx->RSSetViewports(1, &vp);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (SUCCEEDED(ctx->Map(post_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        const PostConstants pc{params.tonemap ? 1u : 0u,
+                               params.output_srgb ? 1u : 0u,
+                               bloom ? params.bloom.intensity : 0.0f,
+                               glint ? params.glint.intensity : 0.0f,
+                               {static_cast<float>(area.width), static_cast<float>(area.height)},
+                               static_cast<std::uint32_t>(ssaa_),
+                               0.0f,
+                               {static_cast<float>(area.x), static_cast<float>(area.y)},
+                               {}};
+        std::memcpy(mapped.pData, &pc, sizeof(pc));
+        ctx->Unmap(post_cb_.Get(), 0);
+    }
+    ID3D11Buffer* cb = post_cb_.Get();
+    ctx->PSSetConstantBuffers(0, 1, &cb);
+    ID3D11ShaderResourceView* srvs[3] = {resolved_srv_.Get(), bloom, glint};
+    ctx->PSSetShaderResources(0, 3, srvs);
+    ID3D11SamplerState* smp[1] = {linear_clamp_.Get()};
+    ctx->PSSetSamplers(0, 1, smp);
+    ctx->Draw(3, 0);
+
+    // 自前のリソースを外しておく (本体の画像を参照し続けないため)
+    ID3D11ShaderResourceView* no_srv[3] = {nullptr, nullptr, nullptr};
+    ctx->PSSetShaderResources(0, 3, no_srv);
+    ID3D11RenderTargetView* no_rtv = nullptr;
+    ctx->OMSetRenderTargets(1, &no_rtv, nullptr);
+}
+
+void Renderer::finish_image(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* target, const FrameParams& params, RenderReport& report) {
+    const InnerFrame whole{0, 0, width_, height_}, frame = inner_frame(params);
+    const auto finish = [&](const InnerFrame& area, ID3D11ShaderResourceView* image, GlowTargets& to) {
+        const GlowSource source{image, area.width, area.height, frame.width, frame.height};
+        ID3D11ShaderResourceView* bloom = run_bloom(ctx, params, source, to, report);
+        ID3D11ShaderResourceView* glint = run_glint(ctx, params, source, to, report);
+        post_pass(ctx, target, params, area, bloom, glint);
+    };
+    finish(whole, resolved_srv_.Get(), glow_whole_);
+    // 枠の中は、枠の中だけの絵から作った光で書き直す (M2-66)。光が無ければ同じ絵なので要らない
+    const bool glows = params.bloom.intensity > 0.0f || params.glint.intensity > 0.0f;
+    if (!params.frame.own_glow || !glows || (frame.width == width_ && frame.height == height_)) return;
+    if (!frame_copy_.tex || frame_copy_.width != frame.width || frame_copy_.height != frame.height) {
+        if (const HRESULT hr = create_level(frame.width, frame.height, kColorFormat, frame_copy_); FAILED(hr)) {
+            frame_copy_ = BloomLevel{};
+            report.error = hr_text(L"出力の枠の写しの作成に失敗", hr);
+            return;
+        }
+        report.resources_recreated = true;
+    }
+    const D3D11_BOX box{frame.x, frame.y, 0, frame.x + frame.width, frame.y + frame.height, 1};
+    ctx->CopySubresourceRegion(frame_copy_.tex.Get(), 0, 0, 0, 0, resolved_.Get(), 0, &box);
+    finish(frame, frame_copy_.srv.Get(), glow_frame_);
 }
 
 }  // namespace text3d::win

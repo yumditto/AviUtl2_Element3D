@@ -118,6 +118,7 @@ cbuffer Scene : register(b0) {
     float3 env_tint;       float env_saturation;
     float env_contrast;    float env_inv_average; float env_reflection; float env_diffuse;
     uint env_flags;        uint3 env_pad;  // bit 0 傾きあり、bit 1 色の調節あり
+    float4 frame_info;     // 出力の枠 (M2-66): xy 左上 (px)、z 1 / 高さ、w 幅。エディタの視点のほかは、絵の全体
 };
 
 // ライトの影のスライス (core の scene3d::ShadowSlice)。flags: bit 0 正射影、bit 1 何も写らない (影なし)
@@ -1283,9 +1284,9 @@ float halftone_ink(float pattern_height, float darkness, float width) {
     return 1.0 - smoothstep(edge - w, edge + w, 1.0 - pattern_height);
 }
 
-// px: 画面の位置。点の間隔は画面の高さ 1080 のときの px (解像度を変えても同じ見た目)
+// px: 出力の枠の中の位置。点の間隔は枠の高さ 1080 のときの px (解像度を変えても同じ見た目)
 float3 halftone_color(Style st, float3 base_color, float3 light, float3 mirror, float2 px, float highlight_step) {
-    float cell = max(st.params.x / (1080.0 * copy_info.y), 3.0);
+    float cell = max(st.params.x / (1080.0 * frame_info.z), 3.0);
     float s, c;
     sincos(st.params.y, s, c);
     float2 q = float2(px.x * c + px.y * s, -px.x * s + px.y * c) / cell;
@@ -1449,7 +1450,8 @@ float4 psmain(VSOut i) : SV_Target {
         float2 uv = material_uv(m.projection, i.uv, i.rest);
         return float4(uv_checker(uv, saturate(dot(N, V))), 1.0) * alpha;
     }
-    float noise = shadow_noise(i.pos.xy);
+    float2 frame_px = i.pos.xy - frame_info.xy;  // 出力の枠の中の位置
+    float noise = shadow_noise(frame_px);
 
     float rough = saturate(m.roughness);
     float metal = saturate(m.metallic);
@@ -1704,7 +1706,7 @@ float4 psmain(VSOut i) : SV_Target {
     float3 toon_light = lerp(lit, color, metal);
     float2 footprint = fwidth(float2(luminance_of(toon_light), luminance_of(color)));
     if (toon) {
-        color = halftone ? halftone_color(st, m.base_color, toon_light, color, i.pos.xy, footprint.y)
+        color = halftone ? halftone_color(st, m.base_color, toon_light, color, frame_px, footprint.y)
                          : toon_color(st, m.base_color, toon_light, color, footprint);
         diff = float3(0, 0, 0);
     } else if (velvet) {
@@ -1737,7 +1739,7 @@ float4 psmain(VSOut i) : SV_Target {
         }
         float ior = clamp(m.ior, 1.0, 4.0);
         float disp = clamp(m.dispersion, 0.0, 0.5);
-        float lod = min(log2(max(copy_info.w, 1.0)) * rough * saturate(ior * 2.0 - 2.0) * saturate(m.thickness / VOLUME_FULL), copy_info.z);
+        float lod = min(log2(max(frame_info.w, 1.0)) * rough * saturate(ior * 2.0 - 2.0) * saturate(m.thickness / VOLUME_FULL), copy_info.z);
         float4 br = scene_behind(i.wpos, V, N, m, ior - disp, lod);
         float4 bg = scene_behind(i.wpos, V, N, m, ior, lod);
         float4 bb = scene_behind(i.wpos, V, N, m, ior + disp, lod);

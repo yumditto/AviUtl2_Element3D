@@ -170,6 +170,7 @@ void frame() {
     }
     if (g.has_doc && g.model_thumbs.render_pending(g.device.Get(), kThumbBudgetMs)) g.extra_frames = std::max(g.extra_frames, 1);
     if (g.env_thumbs.upload(g.device.Get())) g.extra_frames = std::max(g.extra_frames, 1);
+    refresh_backdrop_image();
     g.drop_hint.clear();
     g.texture_used.clear();
 
@@ -227,7 +228,7 @@ void frame() {
     if (g.fog_pending && text3d::win::fog_shaders_ready()) g.view_dirty = true;
     if (g.volume_pending && text3d::win::volume_shaders_ready()) g.view_dirty = true;
     if (g.motes_pending && text3d::win::motes_shaders_ready()) g.view_dirty = true;
-    render_view(interacting || g.playing || g.wheel_pending);
+    render_view(interacting || g.playing || g.wheel_pending || g.view_turn);
 
     const ImVec4 clear = ui::vec4(ui::color::bg);
     ID3D11RenderTargetView* rtv = g.back_rtv.Get();
@@ -240,7 +241,8 @@ void frame() {
     if (!g.deferred.empty() || g.pending_commit || g.live_push) PostMessageW(g.hwnd, WM_APP_DEFERRED, 0, 0);
     if (g.extra_frames > 0) --g.extra_frames;
     const bool keep = interacting || g.playing || ImGui::GetIO().WantTextInput || g.extra_frames > 0 || g.wheel_pending || ui::animating() ||
-                      (g.worker && !g.worker->idle()) || (g.has_doc && (g.thumbs.pending() || g.model_thumbs.pending() || g.crystal_pending || g.reflection_pending || g.fog_pending || g.volume_pending || g.motes_pending)) || g.env_thumbs.pending();
+                      (g.worker && !g.worker->idle()) || (g.has_doc && (g.thumbs.pending() || g.model_thumbs.pending() || g.crystal_pending || g.reflection_pending || g.fog_pending || g.volume_pending || g.motes_pending)) || g.env_thumbs.pending() ||
+                      g.view_turn || g.backdrop.pending();
     if (keep) {
         SetTimer(g.hwnd, kFrameTimer, kFrameTimerMs, nullptr);
     } else {
@@ -441,6 +443,7 @@ void editor_shutdown() {
     g.renderer.reset();
     g.thumbs.reset();
     g.env_thumbs.reset();
+    g.backdrop.reset();
     g.model_thumbs.reset();
     g.texture_used.clear();
     g.textures.reset();

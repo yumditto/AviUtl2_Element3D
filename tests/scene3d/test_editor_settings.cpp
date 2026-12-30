@@ -44,7 +44,44 @@ TEST_CASE("エディタの設定: 全部の項目が、書いて読むと同じ"
     now.wheel_lens = !now.wheel_lens;
     now.lens_keep_size = !now.lens_keep_size;
     now.show_timing = !now.show_timing;
+    now.view.grid = !now.view.grid;
+    now.view.frame = !now.view.frame;
+    now.view.snap_move = 2.5f;
+    now.view.snap_angle = 7.5f;
+    now.view.snap_scale = 0.05f;
+    PreviewBackground& b = now.view.background;
+    b.kind = PreviewBackgroundKind::Image;
+    b.color = 0x00FF7F;
+    b.recent_colors = {0x00FF7F, 0x123456, 0x000001};
+    b.gradient_top = 0xFFFFFF;
+    b.gradient_bottom = 0x010203;
+    b.image = "C:\\動画\\1 枚目.png";
+    b.fit = ImageFit::Stretch;
     CHECK(read_editor_settings(merge_editor_settings("", {}, now)).values == now);
+}
+
+TEST_CASE("エディタの設定: 視点の項目 (M2-66)") {
+    EditorSettings now;
+    now.view.snap_scale = 0.2f;
+    now.view.background.kind = PreviewBackgroundKind::Checker;
+    now.view.background.color = 0xABCDEF;
+    const std::string text = merge_editor_settings("", {}, now);
+    CHECK(json::parse(text) == json::parse(R"({"view": {"snap_scale": 0.2, "background": "checker", "background_color": "#ABCDEF"}})"));
+    // 種類は全部、書いて読むと同じ
+    for (int k = 0; k < kPreviewBackgroundKinds; ++k) {
+        now.view.background.kind = static_cast<PreviewBackgroundKind>(k);
+        CHECK(read_editor_settings(merge_editor_settings("", {}, now)).values == now);
+    }
+    // 分からない名前・形の違う値・範囲の外
+    const EditorSettings odd = read_editor_settings(R"({"view": {"background": "movie", "background_fit": 3, "background_color": "red",
+        "background_top": "#12345G", "background_recent": ["#000002", 5, "x", "#000001", "#000002"], "grid": "no",
+        "snap_move": -5, "snap_angle": 1e300, "snap_scale": null}})")
+                                   .values;
+    EditorSettings want;
+    want.view.background.recent_colors = {2, 1};
+    want.view.snap_move = 0.1f;
+    want.view.snap_angle = 360.0f;
+    CHECK(odd == want);
 }
 
 TEST_CASE("エディタの設定: 知らない項目と、別の AviUtl2 が変えた項目を残す") {

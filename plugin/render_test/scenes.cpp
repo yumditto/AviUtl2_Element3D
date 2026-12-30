@@ -5047,6 +5047,63 @@ TestScene perf_scene(PerfScene id, const char* name) {
     return t;
 }
 
+// 126〜128 の出力の枠: 絵の真ん中に 16:9
+constexpr PixelRect kViewFrame{64, 36, 352, 198};
+
+// 126. 出力の枠の外まで描く (M2-66): エディタの視点の描き方。枠の線をまたぐ物・枠の外だけにある物が続いて見え、
+//      ブルーム・グリント・被写界深度・すき間の陰り・霧は枠の大きさで決まる (枠の外の光は、枠の中へにじまない)
+TestScene view_frame() {
+    TestScene t = camera_fx();
+    t.name = "view_frame";
+    t.about = "出力の枠の外まで描く: 枠 (352×198) をまたぐ物・外だけにある光る球。ブルーム・グリント・被写界深度・すき間の陰り・霧は枠の大きさで決まる";
+    t.quality.ssaa = 1;
+    t.frame = kViewFrame;
+    Scene& s = t.scene;
+    const auto lamp = [&s](Vec3 position) {
+        Object& o = shape(s, BasicShapeKind::Sphere, position, MaterialPreset::WhitePlastic);
+        o.shape.size = {90.0f, 90.0f, 90.0f};
+        front_material(s, o).emission = {6.0f, 4.0f, 1.5f};
+    };
+    lamp({-850.0f, -60.0f, 0.0f});  // 枠の外だけ
+    lamp({700.0f, -160.0f, 0.0f});  // 枠の線の上
+    s.environment.intensity = 0.3f;
+    s.effects.bloom.intensity = 0.6f;
+    s.effects.glint.intensity = 0.6f;
+    s.fog.enabled = true;
+    s.fog.density = 12.0f;
+    s.fog.range = 4000.0f;
+    return t;
+}
+
+// 127. プレビューの背景 (M2-66): グラデーション (上が明るく、下が暗い) の上に、透ける物とグリッド。
+//      グリッドは、背景が明るい所では暗い線、暗い所では明るい線になる。物の奥の線は隠れたまま
+TestScene view_backdrop() {
+    TestScene t = view_grid();
+    t.name = "view_backdrop";
+    t.about = "プレビューの背景「グラデーション」: 枠の上の端〜下の端で色が変わる。ガラスは透けて重なり、グリッドの線は明るい所で暗く、暗い所で明るい";
+    t.frame = kViewFrame;
+    Object& pane = shape(t.scene, BasicShapeKind::Box, {0.0f, -160.0f, -200.0f}, MaterialPreset::Glass);
+    pane.shape.size = {160.0f, 240.0f, 30.0f};
+    PreviewBackground b;
+    b.kind = PreviewBackgroundKind::Gradient;
+    b.gradient_top = 0xF4F6FA;
+    b.gradient_bottom = 0x101318;
+    t.background = b;
+    return t;
+}
+
+// 128. プレビューの背景「画像」(M2-66): 枠の中に、縦横比を保って全部が入る大きさで敷く。余る所と枠の外は灰色
+TestScene view_backdrop_image(const std::string& assets_dir) {
+    TestScene t = view_backdrop();
+    t.name = "view_backdrop_image";
+    t.about = "プレビューの背景「画像」: 枠の中に収める大きさで敷き、余る所と枠の外は灰色。ガラスは透けて重なる";
+    t.view_grid = false;
+    t.background->kind = PreviewBackgroundKind::Image;
+    t.background->image = assets_dir + "/tex_color.png";
+    t.background->fit = ImageFit::Contain;
+    return t;
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -5171,6 +5228,9 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(perf_scene(PerfScene::Crystal, "perf_crystal"));
     v.push_back(perf_scene(PerfScene::Fog, "perf_fog"));
     v.push_back(perf_scene(PerfScene::Scatter, "perf_scatter"));
+    v.push_back(view_frame());
+    v.push_back(view_backdrop());
+    v.push_back(view_backdrop_image(assets_dir));
     return v;
 }
 

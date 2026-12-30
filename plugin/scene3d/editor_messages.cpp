@@ -24,6 +24,21 @@ struct Line {
     ImU32 color;
 };
 
+// 視点の下にある物 (「出力 1920 × 1080」・右下のボタン・処理時間)。知らせは、これに重ならない所まで上げる
+struct Placed {
+    ImVec2 min, max;
+};
+// 高さ size.y の箱 (左の端 x) を、bottom から上へ、placed に重ならない所に置いたときの下の端
+float free_bottom(const std::vector<Placed>& placed, float x, ImVec2 size, float bottom, float gap) {
+    for (std::size_t pass = 0; pass < placed.size(); ++pass) {
+        for (const Placed& p : placed) {
+            const bool over = x < p.max.x + gap && x + size.x > p.min.x - gap && bottom - size.y < p.max.y + gap && bottom > p.min.y - gap;
+            if (over) bottom = p.min.y - gap;
+        }
+    }
+    return bottom;
+}
+
 }  // namespace
 
 void notify(std::wstring_view text, Notice kind) { show_notice(text, kind, false); }
@@ -56,18 +71,23 @@ void draw_messages(ImVec2 mn, ImVec2 mx, bool locked) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->PushClipRect(mn, mx, true);
     float bottom = mx.y - gap;
+    std::vector<Placed> placed;
+    if (g.has_doc) {
+        if (g.view_label_max.x > g.view_label_min.x) placed.push_back({g.view_label_min, g.view_label_max});
+        placed.push_back({g.view_tools_min, mx});
+    }
     // 処理時間は視点の左下。知らせはその上に積む
     if (g.settings.show_timing && g.has_doc) {
         char buf[80];
         std::snprintf(buf, sizeof(buf), "視点 %.1f ms  形 %.1f ms", g.view_ms, g.worker ? g.worker->last_build_ms() : 0.0);
         ui::push_note_font();
         const ImVec2 ts = ImGui::CalcTextSize(buf);
-        const ImVec2 at(mn.x + gap, bottom - ts.y);
         const float pad = ui::px(ui::space::xs);
+        const ImVec2 at(mn.x + gap, free_bottom(placed, mn.x + gap, ts, bottom, pad) - ts.y);
         dl->AddRectFilled(ImVec2(at.x - pad, at.y - pad), ImVec2(at.x + ts.x + pad, at.y + ts.y + pad), ui::color::panel, ui::px(ui::kRadiusFrame));
         dl->AddText(at, ui::color::text_weak, buf);
         ui::pop_font();
-        bottom = at.y - pad - gap;
+        placed.push_back({ImVec2(at.x - pad, at.y - pad), ImVec2(at.x + ts.x + pad, at.y + ts.y + pad)});
     }
     // 下から: 途中の表示・注意・エラー・編集できない理由
     std::vector<Line> lines;
@@ -88,7 +108,8 @@ void draw_messages(ImVec2 mn, ImVec2 mx, bool locked) {
     for (const Line& line : lines) {
         const ImVec2 ts = ImGui::CalcTextSize(line.text, nullptr, false, wrap);
         const ImVec2 size(ts.x + pad_x * 2.0f, ts.y + pad_y * 2.0f);
-        const ImVec2 at(std::floor((mn.x + mx.x - size.x) * 0.5f), std::floor(bottom - size.y));
+        const float x = std::floor((mn.x + mx.x - size.x) * 0.5f);
+        const ImVec2 at(x, std::floor(free_bottom(placed, x, size, bottom, ui::px(ui::space::xs)) - size.y));
         dl->AddRectFilled(at, ImVec2(at.x + size.x, at.y + size.y), ui::color::raised, ui::px(ui::kRadiusCard));
         dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(at.x + pad_x, at.y + pad_y), line.color, line.text, nullptr, wrap);
         bottom = at.y - ui::px(ui::space::xs);

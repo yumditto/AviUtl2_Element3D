@@ -379,6 +379,11 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
         c.copy_info[1] = 1.0f / static_cast<float>(height_);
         c.copy_info[2] = std::floor(std::log2(static_cast<float>(std::max(width_, height_))));
         c.copy_info[3] = static_cast<float>(width_);
+        const InnerFrame frame = inner_frame(params);
+        c.frame_info[0] = static_cast<float>(frame.x);
+        c.frame_info[1] = static_cast<float>(frame.y);
+        c.frame_info[2] = 1.0f / static_cast<float>(frame.height);
+        c.frame_info[3] = static_cast<float>(frame.width);
         c.ambient[0] = params.ambient.x;
         c.ambient[1] = params.ambient.y;
         c.ambient[2] = params.ambient.z;

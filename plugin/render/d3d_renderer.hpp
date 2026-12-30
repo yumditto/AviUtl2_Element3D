@@ -358,6 +358,12 @@ struct FrameParams {
     // クリスタルの中を通る光 (M2-35。docs/m2-crystal.md): 0 = 表面だけから計算、1 = 標準、2 = 高品質。質感 (view_mode 0) で、
     // ray_passes が 0 のときだけ
     int crystal = 0;               // core の kCrystalOff など
+    // 出力の枠 (M2-66。エディタの視点だけ): 描く先の中の、出力になる四角 (px)。width 0 なら描く先の全体が出力。
+    // 画面の大きさに頼る計算 (ブルーム・グリント・網点・屈折のぼけ・霧の格子) は枠を基準にし、枠の外も同じ大きさで続ける
+    struct OutputFrame {
+        int x = 0, y = 0, width = 0, height = 0;
+        bool own_glow = false;  // 枠の中のブルームとグリントは、枠の中の光だけで作る (出力と同じ。枠の外の光は入れない)
+    } frame;
     bool crystal_moving = false;   // エディタで動かしている途中 (軽くする。映り込みも)
     bool wait_crystal = true;      // シェーダができるまで待つか。false なら、できるまで表面だけから計算する (RenderReport::crystal_pending)
     // 映り込み (M2-39。docs/m2-reflection.md): 金属・つやのある面に、ほかの物を映す。0 = 環境だけ、1 = 標準、2 = 高品質。
@@ -647,14 +653,35 @@ private:
     static constexpr std::size_t kGlintTextures = 6;  // 明るい所・横の最大・間引いた光源・作業 2 枚・筋の合計
     // mips > 1 なら、書いた後に GenerateMips で段々に縮めた絵を作れる
     HRESULT create_level(UINT w, UINT h, DXGI_FORMAT format, BloomLevel& lv, UINT mips = 1, UINT bind = 0);
-    bool ensure_bloom(int levels, RenderReport& report);
-    bool ensure_glint(RenderReport& report);
+    // 出力の枠 (内部の px)。無ければ全体
+    struct InnerFrame {
+        UINT x = 0, y = 0, width = 0, height = 0;
+    };
+    InnerFrame inner_frame(const FrameParams& params) const;
+    // ブルームとグリントの絵 1 組。枠の外まで描くときは、全体と枠の 2 組を使う (M2-66)
+    struct GlowTargets {
+        std::vector<BloomLevel> down;   // 縮小 (1/2, 1/4, …)
+        std::vector<BloomLevel> up;     // 拡大して重ねた結果 (段の数 - 1)
+        std::vector<BloomLevel> glint;  // グリント (1/2 の大きさ、kGlintTextures 枚)
+    };
+    // 光らせる絵と、長さの基準にする出力の大きさ (内部の px)
+    struct GlowSource {
+        ID3D11ShaderResourceView* srv = nullptr;
+        UINT width = 0, height = 0;
+        UINT frame_width = 0, frame_height = 0;
+    };
+    bool ensure_bloom(GlowTargets& to, UINT width, UINT height, int levels, RenderReport& report);
+    bool ensure_glint(GlowTargets& to, UINT width, UINT height, RenderReport& report);
     void begin_glow_passes(ID3D11DeviceContext* ctx);
     void glow_pass(ID3D11DeviceContext* ctx, ID3D11PixelShader* ps, ID3D11ShaderResourceView* t0, ID3D11ShaderResourceView* t1,
                    UINT src_w, UINT src_h, const BloomLevel& dst, GlowConstants c, ID3D11BlendState* blend);
     void end_glow_passes(ID3D11DeviceContext* ctx);
-    ID3D11ShaderResourceView* run_bloom(ID3D11DeviceContext* ctx, const FrameParams& params, RenderReport& report);
-    ID3D11ShaderResourceView* run_glint(ID3D11DeviceContext* ctx, const FrameParams& params, RenderReport& report);
+    ID3D11ShaderResourceView* run_bloom(ID3D11DeviceContext* ctx, const FrameParams& params, const GlowSource& image, GlowTargets& to, RenderReport& report);
+    ID3D11ShaderResourceView* run_glint(ID3D11DeviceContext* ctx, const FrameParams& params, const GlowSource& image, GlowTargets& to, RenderReport& report);
+    // 仕上げ: 光 (ブルーム・グリント) を足し、トーンマップして target へ書く
+    void finish_image(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* target, const FrameParams& params, RenderReport& report);
+    void post_pass(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* target, const FrameParams& params, const InnerFrame& area,
+                   ID3D11ShaderResourceView* bloom, ID3D11ShaderResourceView* glint);
     bool ensure_ao(RenderReport& report);
     void run_ao(ID3D11DeviceContext* ctx, const FrameParams& params, ID3D11RenderTargetView* target, RenderReport& report);
     bool ensure_dof(UINT layer_w, UINT layer_h, UINT tile_w, UINT tile_h, RenderReport& report);
@@ -1052,11 +1079,10 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Texture2D> copy_;  // 後ろの物の屈折で読む写し (ミップ付き。使うときだけ作る。M1-6)
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> copy_srv_;
 
-    std::vector<BloomLevel> bloom_down_;  // 縮小 (1/2, 1/4, …)
+    GlowTargets glow_whole_, glow_frame_;  // ブルームとグリント: 全体・出力の枠だけ
+    BloomLevel frame_copy_;                // 出力の枠の中だけの写し (光を枠の中だけで作るとき)
     int ssaa_ = 1;                       // 今のフレームの高品質の縮小の倍率
     std::vector<BloomLevel> ao_;         // AO: 生と ぼかした後 (元の大きさ、2 枚)
-    std::vector<BloomLevel> bloom_up_;    // 拡大して重ねた結果 (段の数 - 1)
-    std::vector<BloomLevel> glint_;       // グリント (1/2 の大きさ、kGlintTextures 枚)
     // 被写界深度: 層など (縮小した大きさ。並びは renderer_dof.cpp の DofTexture) と、元の画像のコピー
     std::vector<BloomLevel> dof_;
     BloomLevel dof_sharp_;

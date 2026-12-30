@@ -143,7 +143,14 @@ bool Renderer::ensure_fog(const FrameParams& params, RenderReport& report) {
         if (SUCCEEDED(hr)) hr = device_->CreateComputeShader(b->sum_cs->GetBufferPointer(), b->sum_cs->GetBufferSize(), nullptr, fog_sum_cs_.ReleaseAndGetAddressOf());
         if (SUCCEEDED(hr)) hr = device_->CreateComputeShader(b->cs->GetBufferPointer(), b->cs->GetBufferSize(), nullptr, &fog_cs_);
     }
-    const FogGrid grid = fog_grid(params.fog.quality, static_cast<int>(width_) / ssaa_, static_cast<int>(height_) / ssaa_);
+    // 升目の大きさは出力の枠から決め、枠の外 (エディタの視点。M2-66) へ同じ大きさで続ける
+    const InnerFrame frame = inner_frame(params);
+    FogGrid grid = fog_grid(params.fog.quality, static_cast<int>(frame.width) / ssaa_, static_cast<int>(frame.height) / ssaa_);
+    const auto widen = [](int cells, UINT whole, UINT part) {
+        return static_cast<int>((static_cast<std::uint64_t>(cells) * whole + part - 1) / part);
+    };
+    grid.width = widen(grid.width, width_, frame.width);
+    grid.height = widen(grid.height, height_, frame.height);
     if (SUCCEEDED(hr) && (!fog_uav_[1] || grid.width != fog_grid_.width || grid.height != fog_grid_.height || grid.slices != fog_grid_.slices)) {
         release_fog();
         D3D11_TEXTURE3D_DESC td{};
@@ -181,10 +188,12 @@ void Renderer::build_fog(ID3D11DeviceContext* ctx, const FrameParams& params, bo
     const FogParams& f = params.fog.params;
     ViewRays rays;
     if (!view_rays(params.view_proj, 0.0f, EnvAdjust{}, rays)) return;
-    // 奥行きは正面の向きに測るので、霧の始まりは、画面で一番斜めの向き (角) に合わせる
+    // 奥行きは正面の向きに測るので、霧の始まりは、出力の枠で一番斜めの向き (角) に合わせる
+    const InnerFrame frame = inner_frame(params);
+    const float share_x = static_cast<float>(frame.width) / static_cast<float>(width_), share_y = static_cast<float>(frame.height) / static_cast<float>(height_);
     float longest = 1.0f;
-    for (const float x : {-1.0f, 1.0f}) {
-        for (const float y : {-1.0f, 1.0f}) longest = std::max(longest, length(rays.center + rays.right * x + rays.down * y));
+    for (const float x : {-share_x, share_x}) {
+        for (const float y : {-share_y, share_y}) longest = std::max(longest, length(rays.center + rays.right * x + rays.down * y));
     }
     const FogSlices slices{std::max(f.start, 0.0f) / longest, f.range};
     FogConstants c{};

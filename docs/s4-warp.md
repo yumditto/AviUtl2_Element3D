@@ -104,6 +104,9 @@
 | motes_dof | 玉ぼけ (M2-56): ピントから離れた光の粒が絞りの形 (六角形) に広がる・奥の粒は手前の物に隠れる |
 | motes_dof_lens | 玉ぼけの高品質 (M2-56): `motes_dof` と同じ物を、レンズの位置をずらして描く |
 | perf_text・perf_models・perf_crystal・perf_fog・perf_scatter | 重さの計測の 5 つの場面 (M2-59。[performance.md](performance.md))。中身が変わると前の計測と比べられないので、変わっていないことを確かめる |
+| view_frame | エディタの視点の、出力の枠 (M2-66): 枠 (352×198) の外まで描く。枠をまたぐ箱と光る球・枠の外だけの光る球。ブルーム・グリント・被写界深度・すき間の陰り・霧の広さは枠の大きさで決まり、枠の外の光は枠の中へにじまない |
+| view_backdrop | プレビューの背景のグラデーション (M2-66): 視点の絵の下に敷く・ガラスは透ける。グリッドの線は、背景の明るい上の方で暗い線、暗い下の方で明るい線になる |
+| view_backdrop_image | プレビューの背景の画像 (M2-66、`assets/tex_color.png`、収める): 枠の高さに収まり、まわりは灰色 |
 
 大きさは 480x270 (シーンの基準 1920x1080 を縮めて描く。エディタの表示と同じ道)。フォントは Arial (どの Windows にもある)。
 モデルのファイルは `plugin/render_test/assets/` (そこにプロジェクトがあることにして相対パスで読む)。
@@ -143,10 +146,14 @@
 scene3d_render_test.exe [--out DIR] [--baseline DIR] [--assets DIR] [--only NAME] [--update]
 scene3d_render_test.exe --shaders
 scene3d_render_test.exe --perf [--gpu]
+scene3d_render_test.exe --view-frame [--only NAME]
 ```
 
 `--shaders` は描かずに、一覧 (`plugin/render/shaders.cmake`) のシェーダを 1 つずつコンパイルして時間と大きさを出し、プラグインに入れた
 中間コードと比べる (M2-58)。シェーダを変えたときの、コンパイル時間の前後の比較に使う。
+
+`--view-frame` は基準画像と比べずに、枠の外まで描いた絵の「出力の枠」の中を、枠の大きさだけで描いた絵と比べて差を出す (M2-66)。描く側に、
+画面の大きさに頼る計算を足したときに使う。残ってよい差の理由は [m3-ui.md](m3-ui.md) の「PR 5」。
 
 `--perf` は絵を比べずに、プラグインの「計測」と同じ計測をして表を出す (M2-59)。WARP で 480x270・5 枚。`--gpu` を付けると、実機の GPU で
 プラグインと同じ大きさと回数で測る。描けない場面があれば終了コード 1。

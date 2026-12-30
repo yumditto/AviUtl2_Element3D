@@ -3,6 +3,7 @@ scene3d_add_aux2(scene3d
   common.cpp
   editor.cpp
   editor_add_menu.cpp
+  editor_backdrop.cpp
   editor_commands.cpp
   editor_curve.cpp
   editor_fields.cpp
@@ -29,6 +30,7 @@ scene3d_add_aux2(scene3d
   editor_shell.cpp
   editor_timeline.cpp
   editor_view.cpp
+  editor_view_tools.cpp
   environment_thumbs.cpp
   glyph_factory.cpp
   height_images.cpp
@@ -50,6 +52,7 @@ scene3d_add_aux2(scene3d
   ui_theme.cpp
   ui_widgets.cpp
   user_presets.cpp
+  view_backdrop.cpp
   view_grid_gpu.cpp
 )
 # comdlg32: シーン・画像のファイル選択、ole32・uuid: フォルダの選択、shell32: ごみ箱・フォルダを開く

@@ -171,6 +171,122 @@ Edit choice_grid(const char* id, int* value, const Choice* items, int count, int
     return e;
 }
 
+Edit picture_grid(const char* id, int* value, const Choice* items, int count, int columns, bool names, const PictureDraw& draw) {
+    Edit e;
+    const float gap = px(names ? space::s : space::xs), inset = px(kLineBold);
+    const float full = std::max(ImGui::GetContentRegionAvail().x, px(kMinArea));
+    const float w = std::floor((full - gap * static_cast<float>(columns - 1)) / static_cast<float>(columns));
+    const float picture = std::floor((w - inset * 2.0f) * kPictureRatio) + inset * 2.0f;
+    ImGui::PushID(id);
+    push_note_font();
+    const float h = picture + (names ? std::floor(ImGui::GetTextLineHeight() + px(space::xs)) : 0.0f);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    for (int i = 0; i < count; ++i) {
+        if (i % columns > 0) ImGui::SameLine(0.0f, gap);
+        ImGui::PushID(i);
+        const bool selected = items[i].value == *value;
+        if (ImGui::InvisibleButton("##picture", ImVec2(w, h))) {  // 選んでいる物を押したときも知らせる (画像を選び直すなど)
+            *value = items[i].value;
+            e.changed = e.finished = true;
+        }
+        if (!names) name_tooltip(items[i].name, nullptr, nullptr);
+        const bool hovered = ImGui::IsItemHovered();
+        const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax(), low(mx.x, mn.y + picture);
+        if (ImGui::IsItemVisible()) {
+            draw(dl, i, ImVec2(mn.x + inset, mn.y + inset), ImVec2(low.x - inset, low.y - inset));
+            const float dim = ImGui::GetStyle().Alpha;  // 使えない間は、絵も薄く
+            if (dim < 1.0f) dl->AddRectFilled(mn, low, color::with_alpha(color::panel, static_cast<std::uint32_t>((1.0f - dim) * 255.0f)));
+            const ImU32 line = ImGui::GetColorU32(selected ? color::accent : hovered ? color::text_weak : color::mark_line);  // 地と近い色の絵 (灰色) も見えるように
+            dl->AddRect(mn, low, line, px(kLineBold), ImDrawFlags_None, selected ? px(kLineBold) : px(kLine));
+            if (names) {
+                const float text_w = ImGui::CalcTextSize(items[i].name).x;
+                clipped_text(dl, mn, mx, ImVec2(std::floor(std::max((mn.x + mx.x - text_w) * 0.5f, mn.x)), std::floor(low.y + px(space::xs) * 0.5f)),
+                             ImGui::GetColorU32(selected ? color::accent : hovered ? color::text : color::text_weak), items[i].name);
+            }
+        }
+        ImGui::PopID();
+    }
+    pop_font();
+    ImGui::PopID();
+    return e;
+}
+
+Swatches color_swatches(const char* id, const std::uint32_t* colors, int count, int selected, std::uint32_t* made) {
+    Swatches out;
+    const float s = std::floor(px(kSwatchSize)), gap = px(space::xs), h = ImGui::GetFrameHeight();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImGui::PushID(id);
+    for (int i = 0; i <= count; ++i) {
+        if (i > 0) same_line_or_wrap(s, gap);
+        ImGui::PushID(i);
+        const bool add = i == count;
+        const bool pressed = ImGui::InvisibleButton(add ? "##add" : "##swatch", ImVec2(s, h));
+        const bool hovered = ImGui::IsItemHovered();
+        const ImVec2 mn(ImGui::GetItemRectMin().x, std::floor(ImGui::GetItemRectMin().y + (h - s) * 0.5f)), mx(mn.x + s, mn.y + s);
+        if (add) {
+            help("好きな色を選びます (使った色は、新しい順に 8 つ残ります)");
+            dl->AddRectFilled(mn, mx, ImGui::GetColorU32(hovered ? color::raised_hover : color::raised), px(kRadiusFrame));
+            draw_icon(dl, Icon::Plus, middle(mn, mx), px(kChevronSize), ImGui::GetColorU32(hovered ? color::text : color::text_weak));
+            if (pressed) {
+                ImGui::OpenPopup("##picker");
+                out.opened = true;
+            }
+            if (ImGui::BeginPopup("##picker")) {
+                float rgb[3] = {static_cast<float>((*made >> 16) & 0xFFu) / 255.0f, static_cast<float>((*made >> 8) & 0xFFu) / 255.0f,
+                                static_cast<float>(*made & 0xFFu) / 255.0f};
+                ImGui::SetNextItemWidth(px(kPreviewSize));
+                if (ImGui::ColorPicker3("##color", rgb, ImGuiColorEditFlags_DisplayHex | ImGuiColorEditFlags_NoOptions | ImGuiColorEditFlags_NoSidePreview |
+                                                            ImGuiColorEditFlags_NoLabel | ImGuiColorEditFlags_NoDragDrop)) {
+                    const auto byte = [](float v) { return static_cast<std::uint32_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)); };
+                    const std::uint32_t next = byte(rgb[0]) << 16 | byte(rgb[1]) << 8 | byte(rgb[2]);
+                    out.edit.changed = next != *made;
+                    *made = next;
+                }
+                out.edit.finished = ImGui::IsItemDeactivatedAfterEdit();
+                ImGui::EndPopup();
+            }
+        } else {
+            char name[16];
+            std::snprintf(name, sizeof(name), "#%06X", static_cast<unsigned>(colors[i] & 0xFFFFFFu));
+            help(name);
+            if (pressed) out.pressed = i;
+            dl->AddRectFilled(mn, mx, ImGui::GetColorU32(hex(colors[i])), px(kRadiusFrame));
+            const bool on = i == selected;
+            const ImU32 line = ImGui::GetColorU32(on ? color::accent : hovered ? color::text_weak : color::mark_line);
+            dl->AddRect(mn, mx, line, px(kRadiusFrame), ImDrawFlags_None, on ? px(kLineBold) : px(kLine));
+        }
+        ImGui::PopID();
+    }
+    ImGui::PopID();
+    return out;
+}
+
+void caption(const char* name, const char* sub, const char* help_text) {
+    ImGui::AlignTextToFramePadding();
+    const float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
+    ImGui::TextUnformatted(name);
+    help(help_text);
+    if (!sub) return;
+    push_note_font();
+    const float w = ImGui::CalcTextSize(sub).x;
+    ImGui::SameLine(0.0f, px(space::s));
+    ImGui::SetCursorPosX(std::max(right - w, ImGui::GetCursorPosX()));
+    ImGui::PushStyleColor(ImGuiCol_Text, color::text_weak);
+    ImGui::TextUnformatted(sub);
+    ImGui::PopStyleColor();
+    pop_font();
+}
+
+void begin_overlay(const char* id, ImVec2 pos, ImVec2 size, ImU32 back) {
+    ImGui::SetCursorScreenPos(pos);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, px(kRadiusCard));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, back);
+    ImGui::BeginChild(id, size, ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
+}
+void end_overlay() { ImGui::EndChild(); }
+
 bool icon_button(const char* id, Icon icon, const char* name, const char* shortcut, ButtonLook look, const char* help_text, float size) {
     const float s = std::floor(px(size > 0.0f ? size : kIconButton));
     const bool pressed = ImGui::InvisibleButton(id, ImVec2(s, s));

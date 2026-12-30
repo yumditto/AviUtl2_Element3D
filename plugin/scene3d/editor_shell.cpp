@@ -164,19 +164,13 @@ void draw_top_bar(const Area& area, bool locked) {
 //---------------------------------------------------------------------
 //	左の道具
 //---------------------------------------------------------------------
-// スナップの刻み (スナップの右クリック)。ボタンの右に出す
+// スナップの刻み (スナップの右クリック)。ボタンの右に出す。同じ値を、エディタの設定の「視点」でも変えられる
 void snap_steps_menu(ImVec2 button_min) {
     const float right = ImGui::GetWindowPos().x + ImGui::GetWindowWidth();
     ImGui::SetNextWindowPos(ImVec2(right + ui::px(ui::space::xs), button_min.y), ImGuiCond_Appearing);
     if (!ui::begin_panel_menu("##snap_steps")) return;
-    static const GizmoSnap kDef;
     ui::note("スナップの刻み");
-    ui::prop_row("位置", "移動のグリッドの間隔");
-    ui::drag_number("##move", &g.snap_steps.move, {0.5f, 0.1f, 10000.0f, "%.1f", "px"}, kDef.move);
-    ui::prop_row("角度", "回転の刻み");
-    ui::drag_number("##angle", &g.snap_steps.angle, {0.5f, 0.1f, 360.0f, "%.1f", "°"}, kDef.angle);
-    ui::prop_row("拡大率", "拡大縮小の刻み");
-    ui::drag_number("##scale", &g.snap_steps.scale, {0.5f, 0.1f, 10000.0f, "%.1f", "%", 100.0f}, kDef.scale);
+    draw_snap_steps();
     ui::end_menu();
 }
 
@@ -251,6 +245,7 @@ void draw_view_panel(const Area& area, bool locked) {
     ui::begin_disabled(locked);
     draw_view();
     ui::end_disabled();
+    draw_view_tools(area.min, area.max, locked);
     draw_messages(area.min, area.max, locked);
     ImGui::EndChild();
 }
