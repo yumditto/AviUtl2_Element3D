@@ -170,16 +170,17 @@ bool can_move_step(const Object& host, std::size_t index, int step) {
 }
 
 bool can_move_step_to(const Object& host, std::size_t from, std::size_t to) {
-    const std::vector<Deformer>& list = host.deforms;
+    const std::span<const Deformer> list = host.deforms;
     if (from >= list.size() || to >= list.size() || from == to) return false;
     const Deformer& moved = list[from];
-    if (to < from) return std::all_of(list.begin() + to, list.begin() + from, [&](const Deformer& d) { return can_swap_steps(host, d, moved); });
-    return std::all_of(list.begin() + from + 1, list.begin() + to + 1, [&](const Deformer& d) { return can_swap_steps(host, moved, d); });
+    const std::span<const Deformer> passed = to < from ? list.subspan(to, from - to) : list.subspan(from + 1, to - from);  // 越える段
+    return std::all_of(passed.begin(), passed.end(),
+                       [&](const Deformer& d) { return to < from ? can_swap_steps(host, d, moved) : can_swap_steps(host, moved, d); });
 }
 
 bool move_step(Object& host, std::size_t from, std::size_t to) {
     if (!can_move_step_to(host, from, to)) return false;
-    const auto first = host.deforms.begin();
+    Deformer* const first = host.deforms.data();
     if (to < from) {
         std::rotate(first + to, first + from, first + from + 1);
     } else {
