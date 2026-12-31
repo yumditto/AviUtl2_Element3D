@@ -2,6 +2,7 @@
 #include <doctest.h>
 
 #include <cstdint>
+#include <ostream>  // MSVC: shared_ptr を CHECK で調べるときに要る
 #include <set>
 #include <vector>
 
