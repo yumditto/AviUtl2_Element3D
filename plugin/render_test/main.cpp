@@ -727,10 +727,10 @@ int run() {
             ComPtr<ID3D11Texture2D> half;
             if (t.kept_half) {
                 // エディタの view_render と同じ: 出力の枠も半分にする
-                scene3d::plugin::SceneRenderInput small = in;
-                small.frame = {t.frame.x / 2, t.frame.y / 2, t.frame.width / 2, t.frame.height / 2, true};
+                scene3d::plugin::SceneRenderInput half_in = in;
+                half_in.frame = {t.frame.x / 2, t.frame.y / 2, t.frame.width / 2, t.frame.height / 2, true};
                 half = make_target(device.Get(), scene3d::half_of(scene3d::render_test::kImageWidth), scene3d::half_of(scene3d::render_test::kImageHeight), DXGI_FORMAT_B8G8R8A8_UNORM);
-                if (!half || !renderer.render(half.Get(), small, report)) {
+                if (!half || !renderer.render(half.Get(), half_in, report)) {
                     r.note += "半分の大きさで描けません: " + narrow(report.render.error) + " ";
                     ok = false;
                     break;
