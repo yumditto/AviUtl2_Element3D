@@ -524,18 +524,11 @@ void group_later(std::optional<BooleanOp> boolean) {
             const std::vector<std::string> top = topmost(s, ids);
             if (top.empty()) return false;
             // 中身の外接直方体 (ワールド) の中心。ダイアログの文字は描くシーン (g.shown) の値で
-            std::optional<text3d::Bounds> box;
+            std::vector<text3d::Bounds> boxes;
             for (const std::string& id : top) {
-                const Object* o = find_object(g.shown, id);
-                if (!o) continue;
-                const text3d::Bounds b = world_bounds(body_of(g.shown, *o));
-                if (!box) {
-                    box = b;
-                } else {
-                    box->min = {std::min(box->min.x, b.min.x), std::min(box->min.y, b.min.y), std::min(box->min.z, b.min.z)};
-                    box->max = {std::max(box->max.x, b.max.x), std::max(box->max.y, b.max.y), std::max(box->max.z, b.max.z)};
-                }
+                if (const Object* o = find_object(g.shown, id)) boxes.push_back(world_bounds(body_of(g.shown, *o)));
             }
+            const std::optional<text3d::Bounds> box = merged_bounds(boxes);
             const Vec3 center = box ? (box->min + box->max) * 0.5f : Vec3{0.0f, 0.0f, 0.0f};
             const std::string gid = boolean ? make_boolean_group(s, top, *boolean, center, g.time, host_controls())
                                             : group_objects(s, top, center, g.time, host_controls());

@@ -132,6 +132,7 @@ add_executable(scene3d_core_tests
   scene3d/test_preview_background.cpp
   scene3d/test_view_frame.cpp
   scene3d/test_view_axes.cpp
+  scene3d/test_view_pivot.cpp
 )
 target_link_libraries(scene3d_core_tests PRIVATE scene3d::core text3d_doctest)
 scene3d_configure_target(scene3d_core_tests)

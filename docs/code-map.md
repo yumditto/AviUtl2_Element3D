@@ -93,7 +93,8 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | `editor_fields.cpp` | 設定の 1 行 (キーの印・数値・色・選ぶ一覧) と、変えた値の確定の見張り。見た目の部品は `ui_widgets.*` | `num_key`・`vec3_key`・`check`・`combo_enum`・`track` | |
 | `editor_outliner.cpp` | 左の一覧: 検索、行、右クリックのメニュー | `draw_outliner`・`object_row`・`object_menu`・`rename_picked` | [m3-ui.md](m3-ui.md) |
 | `editor_add_menu.cpp` | 追加メニュー: 分類・検索・最近・キーボード、種類ごとのアイコン。並べる物の表は core の `add_catalog.cpp` | `open_add_menu`・`draw_add_menu`・`kind_icon`・`add_item_later` | [m3-ui.md](m3-ui.md) |
-| `editor_view.cpp` | 視点: 3D の絵、選択の枠、ライトとカメラの印、ドラッグで落とす所、マウスの操作、右クリックのメニュー。出力の枠と描く範囲の割り付けは core の `view_frame.hpp` | `render_view`・`draw_view`・`draw_view_picture`・`handle_view_mouse` | [m3-ui.md](m3-ui.md) |
+| `editor_view.cpp` | 視点: 3D の絵、選択の枠、ライトとカメラの印、ドラッグで落とす所、マウスの操作、右クリックのメニュー。出力の枠と描く範囲の割り付けは core の `view_frame.hpp` | `render_view`・`draw_view`・`draw_view_picture`・`handle_view_mouse`・`surface_at` (マウスの所の面) | [m3-ui.md](m3-ui.md) |
+| `editor_view_pivot.cpp` | 回り込みとホイールの中心: 選んだ物・カーソルの下・注視点のどれを、いつ決めるか。回している間の点。動かす計算は core の `view_pivot.hpp` | `begin_orbit`・`orbit_view`・`wheel_center`・`draw_orbit_center` | [m3-operation.md](m3-operation.md) |
 | `editor_view_tools.cpp` | 視点の上に重ねる道具: 左上の「カメラ」と「表示」、上の真ん中のソロの印、右上の向きの印、右下のボタン、出力の枠の線 | `draw_view_tools`・`camera_menu`・`switch_camera`・`show_menu`・`draw_axis_mark`・`start_turn` | [m3-ui.md](m3-ui.md) |
 | `editor_backdrop.cpp` | プレビューの背景の設定 (3 か所に同じものを出す) と、画像の読み込み | `draw_backdrop_settings`・`switch_backdrop`・`refresh_backdrop_image` | [m3-ui.md](m3-ui.md) |
 | `editor_gizmo.cpp` | 視点のギズモ (移動・回転・拡大縮小・文字のカーニング)、吸着、外接直方体 | `handle_gizmo`・`draw_gizmo`・`snap_move`・`body_of` | [s4-gizmo.md](s4-gizmo.md) |
@@ -182,5 +183,6 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | 色を選ぶ窓の計算 (HSV・16 進) | `color_pick.hpp` |
 | 右の設定のタブの並び・効果のオンとオフ | `inspector_tabs.hpp`・`effect_switch.hpp` |
 | 視点の出力の枠・向きの印・プレビューの背景 | `view_frame.hpp`・`view_axes.hpp`・`preview_background.hpp` |
+| 視点の回り込みとホイールの中心 | `view_pivot.hpp` ([m3-operation.md](m3-operation.md)) |
 | ギズモ・吸着・整列・数値の式 | `gizmo.hpp`・`arrange.hpp`・`number_input.hpp` |
 | 本体のカメラ・3D配置 | `host_camera.hpp`・`host_space.hpp` |

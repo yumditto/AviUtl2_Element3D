@@ -13,8 +13,6 @@ namespace scene3d::plugin::editor {
 
 namespace {
 
-constexpr auto kWheelCommitDelay = std::chrono::milliseconds(400);  // ホイールが止まってから保存するまで
-
 constexpr int kMaxViewportSize = 4096;
 
 // 描く絵の大きさ (とても大きな窓では、縦横比を保って縮める)
@@ -112,6 +110,17 @@ FrameCamera view_camera(ImVec2 size) {
     const float scene_h = static_cast<float>(std::max(g.scene.settings.height, 1));
     const Camera c = view_cam_in(g.shown);
     return make_frame_camera(&c, size.x, size.y, scene_h, static_cast<float>(g.view_frame.frame.height) / scene_h);
+}
+
+std::optional<SurfaceHit> surface_at(const FrameCamera& camera, float x, float y, ImVec2 size) {
+    if (!g.worker) return std::nullopt;
+    std::vector<std::shared_ptr<const BuiltShape>> keep;  // 調べ終わるまで形を持っておく
+    return pick_surface(g.shown, camera, size.x, size.y, x, y, [&](const Object& o) -> const text3d::TextMesh* {
+        std::shared_ptr<const BuiltShape> shape = g.worker->shape(o.id);
+        if (!shape || !shape->mesh) return nullptr;
+        keep.push_back(shape);
+        return shape->mesh.get();
+    }, worker_shape);
 }
 
 namespace {
@@ -294,15 +303,8 @@ std::string view_target_at(float x, float y, ImVec2 size, bool deeper) {
     // ライト・カメラの印を先に (形が無いので、印の近くをクリックして選ぶ)
     if (std::string light = pick_light_mark(x, y, size); !light.empty()) return light;
     if (!g.worker) return {};
-    std::vector<std::shared_ptr<const BuiltShape>> keep;  // 調べ終わるまで形を持っておく
     const FrameCamera camera = view_camera(size);
-    const std::optional<SurfaceHit> hit =
-        pick_surface(g.shown, camera, size.x, size.y, x, y, [&](const Object& o) -> const text3d::TextMesh* {
-            std::shared_ptr<const BuiltShape> shape = g.worker->shape(o.id);
-            if (!shape || !shape->mesh) return nullptr;
-            keep.push_back(shape);
-            return shape->mesh.get();
-        }, worker_shape);
+    const std::optional<SurfaceHit> hit = surface_at(camera, x, y, size);
     // 煙・雲 (M2-55): 後ろの物を半分より多く隠しているか、後ろに何も無ければ、そちらを選ぶ
     std::string id = pick_volume(g.shown, camera, size.x, size.y, x, y, hit ? hit->depth : std::numeric_limits<float>::infinity());
     if (id.empty() && hit) id = hit->id;
@@ -461,14 +463,7 @@ void handle_material_drop(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
     if (!drag) return;
     const ImVec2 mouse = ImGui::GetIO().MousePos;
     const FrameCamera cam = view_camera(size);
-    std::vector<std::shared_ptr<const BuiltShape>> keep;  // 調べ終わるまで形を持っておく
-    const std::optional<SurfaceHit> hit =
-        pick_surface(g.shown, cam, size.x, size.y, mouse.x - pos.x, mouse.y - pos.y, [&](const Object& o) -> const text3d::TextMesh* {
-            std::shared_ptr<const BuiltShape> shape = g.worker->shape(o.id);
-            if (!shape || !shape->mesh) return nullptr;
-            keep.push_back(shape);
-            return shape->mesh.get();
-        }, worker_shape);
+    const std::optional<SurfaceHit> hit = surface_at(cam, mouse.x - pos.x, mouse.y - pos.y, size);
     if (!hit) {
         g.drop_hint = "立体の上で離すと、その面に割り当てます";
         return;
@@ -565,6 +560,7 @@ void view_menu() {
 
 void handle_view_mouse(ImVec2 size) {
     ImGuiIO& io = ImGui::GetIO();
+    if (ImGui::IsItemActivated() || ImGui::IsItemDeactivated()) g.orbit.reset();
     // 左クリック (ドラッグしていない): そこに写っているオブジェクトを選ぶ
     const float drag = ui::px(ui::kDragThreshold);
     if (ImGui::IsItemDeactivated() && ImGui::IsMouseReleased(ImGuiMouseButton_Left) && !g.gizmo_pressed &&
@@ -617,7 +613,10 @@ void handle_view_mouse(ImVec2 size) {
     const float focal_view = text3d::focal_px_from_fov_y(scene_h, std::clamp(cam->fov, 1.0f, 170.0f)) *
                              (static_cast<float>(g.view_frame.frame.height) / scene_h);
 
-    if (ImGui::IsItemActive() && (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f)) {
+    const ImVec2 mouse(io.MousePos.x - ImGui::GetItemRectMin().x, io.MousePos.y - ImGui::GetItemRectMin().y);
+
+    // 押した瞬間のフレームの動きは、押す前のもの (数えると、回し始めに絵が飛ぶ)
+    if (ImGui::IsItemActive() && !ImGui::IsItemActivated() && (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f)) {
         const float dx = io.MouseDelta.x, dy = io.MouseDelta.y;
         const CameraBasis b = camera_basis(cam->position, cam->target);
         const bool pan = ImGui::IsMouseDown(ImGuiMouseButton_Middle) ||
@@ -625,9 +624,13 @@ void handle_view_mouse(ImVec2 size) {
         if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && !pan) {
             // 左ドラッグではカメラを動かさない (左クリックはオブジェクトを選ぶ。ドラッグは後で移動に使う)
         } else if (!pan) {
-            // 右ドラッグ: 注視点のまわりを回る (向きは本体のカメラ制御に合わせる)
-            if (orbit_camera(*cam, dx * kOrbitSpeed, dy * kOrbitSpeed)) moved = true;
+            // 右ドラッグ: 中心 (選んだ物・カーソルの下・注視点。M2-74) のまわりを回る (向きは本体のカメラ制御に合わせる)
+            const ImVec2 from(mouse.x - dx, mouse.y - dy);
+            if (!g.orbit) begin_orbit(&from, size);
+            g.orbit->turning = true;
+            if (orbit_view(*cam, io.MouseDelta)) moved = true;
         } else {
+            if (g.orbit) g.orbit->turning = false;
             // 平行移動 (絵がマウスに付いてくる向き)
             const float dist = text3d::length(cam->target - cam->position);
             const Vec3 shift = (b.right * dx + b.down * dy) * (-dist / focal_view);
@@ -648,17 +651,13 @@ void handle_view_mouse(ImVec2 size) {
             const float to = std::clamp(from * std::pow(1.1f, -io.MouseWheel), 1.0f, 150.0f);
             cam->fov = to;
             cam->position = dolly_zoom_eye(cam->position, cam->target, from, to);
-        } else {
-            const Vec3 d = cam->position - cam->target;
-            const float scale = std::pow(0.9f, io.MouseWheel);
-            const float len = std::clamp(text3d::length(d) * scale, 10.0f, 1.0e6f);
-            const float cur = text3d::length(d);
-            if (cur > 0.0f) cam->position = cam->target + d * (len / cur);
+            moved = true;
+        } else if (dolly_camera(*cam, wheel_center(mouse, size), std::pow(0.9f, io.MouseWheel))) {
+            moved = true;  // 中心 (カーソルの下・注視点。M2-74) へ寄る・離れる
         }
-        moved = true;
-        if (render_cam) {
+        if (moved && render_cam) {
             g.wheel_pending = true;
-            g.wheel_deadline = std::chrono::steady_clock::now() + kWheelCommitDelay;
+            g.wheel_deadline = std::chrono::steady_clock::now() + kWheelGap;
         }
     }
     if (!moved) return;
@@ -704,6 +703,7 @@ void draw_view_picture(ImDrawList* dl, ImVec2 mn, ImVec2 mx) {
 void draw_view() {
     const ImVec2 area = ImGui::GetContentRegionAvail(), area_min = ImGui::GetCursorScreenPos();
     const ImVec2 area_max(area_min.x + area.x, area_min.y + area.y);
+    if (!ImGui::IsAnyItemActive()) g.orbit.reset();
     if (advance_view_turn()) g.extra_frames = std::max(g.extra_frames, 2);
     // 区画いっぱいに描き、その中に出力の枠を置く。物の大きさは、枠を出さないとき (エディットカメラなど) も同じ
     const bool framed = g.settings.view.frame && viewing_render_camera();
@@ -779,6 +779,9 @@ void draw_view() {
     draw_gizmo_amount(dl, pos, size);
     dl->PopClipRect();
     handle_view_mouse(size);
+    dl->PushClipRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), true);
+    draw_orbit_center(dl, pos, size);
+    dl->PopClipRect();
 }
 
 }  // namespace scene3d::plugin::editor

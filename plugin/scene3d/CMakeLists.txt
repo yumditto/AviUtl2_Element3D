@@ -36,6 +36,7 @@ scene3d_add_aux2(scene3d
   editor_timeline.cpp
   editor_timeline_bar.cpp
   editor_view.cpp
+  editor_view_pivot.cpp
   editor_view_tools.cpp
   glyph_factory.cpp
   height_images.cpp

@@ -11,6 +11,7 @@
 #include "scene3d/key_bindings.hpp"
 #include "scene3d/preset_places.hpp"
 #include "scene3d/preview_background.hpp"
+#include "scene3d/view_pivot.hpp"
 
 namespace scene3d {
 
@@ -23,6 +24,10 @@ struct ViewSettings {
     float snap_move = 10.0f;   // px
     float snap_angle = 15.0f;  // 度
     float snap_scale = 0.1f;   // 拡大率 (1 = 100%)
+    // 右ドラッグ・ホイールの中心 (M2-74)
+    OrbitPivot orbit_pivot = OrbitPivot::Selection;
+    WheelPivot wheel_pivot = WheelPivot::Cursor;
+    bool pivot_render_camera = false;  // 描画カメラで見ているときも使う (オフなら、描画カメラでは注視点)
     bool operator==(const ViewSettings&) const = default;
 };
 

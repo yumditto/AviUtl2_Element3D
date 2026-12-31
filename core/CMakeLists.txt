@@ -112,6 +112,7 @@ add_library(scene3d_core STATIC
   src/scene3d/preview_background.cpp
   src/scene3d/view_frame.cpp
   src/scene3d/view_axes.cpp
+  src/scene3d/view_pivot.cpp
   src/scene3d/preview_quality.cpp
   src/scene3d/gizmo.cpp
   src/scene3d/hierarchy.cpp
