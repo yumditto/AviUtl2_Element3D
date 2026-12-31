@@ -7,6 +7,7 @@
 #include <optional>
 #include <set>
 #include <type_traits>
+#include <unordered_map>
 
 #include "scene3d/animation.hpp"
 #include "scene3d/hierarchy.hpp"
@@ -16,6 +17,7 @@
 #include "scene3d/model.hpp"
 #include "scene3d/scene_text.hpp"
 #include "scene3d/shader_fields.hpp"
+#include "scene3d/text_anim_edit.hpp"
 #include "scene3d/text_style_fields.hpp"
 
 namespace scene3d {
@@ -986,6 +988,7 @@ TextAnimator read_text_animator(const json::Value& v, const std::string& path, s
     r.read_enum("kind", kTextAnimKindNames, a.kind);
     a = make_text_animator(a.kind, "");
     r.read("id", a.id);
+    r.read("object", a.object);  // 無ければダイアログの文字 (M2-81 より前のデータ)
     r.read("name", a.name);
     r.read("enabled", a.enabled);
     r.read_enum("unit", kAnimUnitNames, a.unit);
@@ -1580,11 +1583,13 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
             for (Key& k : t.keys) k.hold();
         }
         each(r, "controls", [&](const json::Value& v, const std::string& p) { s.controls.push_back(read_control(v, p, w)); });
+        std::unordered_map<std::string, int> anim_count;  // 文字ごとの数
         each(r, "text_animators", [&](const json::Value& v, const std::string& p) {
-            if (static_cast<int>(s.text_animators.size()) < kMaxTextAnimators) {
-                s.text_animators.push_back(read_text_animator(v, p, w));
+            TextAnimator a = read_text_animator(v, p, w);
+            if (++anim_count[a.object] <= kMaxTextAnimators) {
+                s.text_animators.push_back(std::move(a));
             } else {
-                w.push_back(p + " は文字アニメの上限 (" + std::to_string(kMaxTextAnimators) + " つ) を超えています (読み飛ばします)");
+                w.push_back(p + " は 1 つの文字に掛ける文字アニメの上限 (" + std::to_string(kMaxTextAnimators) + " つ) を超えています (読み飛ばします)");
             }
         });
     }
@@ -1601,6 +1606,7 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
     repair_parents(s);
     for (Object& o : s.objects) order_scatter_step(o);
     prune_boolean_steps(s);  // 指す形の無いくり抜き・合体の段 (警告は validate で出した。M2-46)
+    prune_text_animators(s);  // 掛ける文字の無い文字アニメ (警告は validate で出した。M2-81)
     out = std::move(s);
     res.ok = true;
     return res;
@@ -2253,6 +2259,7 @@ json::Value scene_to_json(const Scene& s) {
         for (const TextAnimator& a : s.text_animators) {
             json::Value v;
             v.set("id", a.id);
+            if (a.object != kTextObjectId) v.set("object", a.object);  // ダイアログの文字なら書かない (前の版と同じ中身)
             v.set("name", a.name);
             v.set("enabled", a.enabled);
             v.set("kind", name_of(kTextAnimKindNames, a.kind));

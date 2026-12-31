@@ -14,6 +14,7 @@
 #include "scene3d/sweep.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/scene_text.hpp"
+#include "scene3d/text_anim_edit.hpp"
 #include "scene3d/text_look.hpp"
 #include "scene3d/text_style_fields.hpp"
 
@@ -281,6 +282,11 @@ std::string copy_objects(const Scene& scene, std::span<const std::string> ids) {
     for (Object& o : clip.objects) {
         if (!owners.count(o.parent)) o.parent.clear();
     }
+    for (const TextAnimator& a : scene.text_animators) {  // 写す文字に掛けている文字アニメ (M2-81)
+        if (!owners.count(a.object)) continue;
+        clip.text_animators.push_back(a);
+        owners.insert(a.id);
+    }
     for (const Track& t : scene.animation) {
         if (owners.count(owner_of(t.target))) clip.animation.push_back(t);
     }
@@ -295,6 +301,7 @@ std::vector<std::string> paste_objects_impl(Scene& scene, std::string_view text,
     if (!parse_scene(text, clip).ok) return {};
     std::map<std::string, std::string> materials;  // コピー元の id → 新しい id
     std::map<std::string, std::string> objects;
+    std::map<std::string, std::string> animators;
     std::set<std::string> referenced;  // オブジェクトから指されている質感
     for (const Object& o : clip.objects) {
         for (const std::string& r : material_refs(o)) referenced.insert(r);
@@ -345,11 +352,21 @@ std::vector<std::string> paste_objects_impl(Scene& scene, std::string_view text,
         scene.objects.push_back(std::move(copy));
         added.push_back(it->second);
     }
+    for (const TextAnimator& a : clip.text_animators) {  // 相手を、写した文字へ付け替える (M2-81)
+        const auto to = objects.find(a.object);
+        if (to == objects.end()) continue;
+        TextAnimator copy = a;
+        copy.id = make_unique_id(scene, "textanim");
+        copy.object = to->second;
+        animators[a.id] = copy.id;
+        scene.text_animators.push_back(std::move(copy));
+    }
     for (const Track& t : clip.animation) {
         const std::string owner = owner_of(t.target);
         std::string to;
         if (const auto a = objects.find(owner); a != objects.end()) to = a->second;
         if (const auto b = materials.find(owner); b != materials.end()) to = b->second;
+        if (const auto c = animators.find(owner); c != animators.end()) to = c->second;
         if (to.empty()) continue;
         Track copy = t;
         copy.target = to + t.target.substr(owner.size());
@@ -492,6 +509,44 @@ void keep_split_text_time(Scene& scene, Object& front, Object& back, double time
     else shift_text_time(scene, front, "anim.timing", time - end);
 }
 
+// ids に、ids の文字に掛けている文字アニメの id を足す (M2-81)。文字を分ける・端を動かすとき、文字のキーと一緒に扱うもの。
+// ダイアログの文字のものは入れない (出す範囲が無い)。ディレイは、遅れた分だけ前の時間のキーを読むので、今の時間でキーを
+// 切り分ける (cut) と絵が変わる。そのときは入れず、分けた両方に全部のキーを残す
+std::vector<std::string> with_animators(const Scene& scene, std::vector<std::string> ids, bool cut) {
+    const std::set<std::string, std::less<>> texts(ids.begin(), ids.end());
+    for (const TextAnimator& a : scene.text_animators) {
+        if (a.object == kTextObjectId || !texts.contains(a.object) || (cut && a.kind == TextAnimKind::Delay)) continue;
+        ids.push_back(a.id);
+    }
+    return ids;
+}
+
+// 文字を時間でずらしたとき (M2-81): その文字に掛けている文字アニメの始まり (シーンの時間) とキーも、同じだけずらす。
+// 絶対の時間を値に持つのは登場・退場とタイプライターの「始まり」だけ
+void slide_animators(Scene& scene, const std::vector<std::string>& texts, double delta) {
+    const std::set<std::string_view> moved(texts.begin(), texts.end());
+    std::set<std::string_view> ids, starts;
+    for (TextAnimator& a : scene.text_animators) {
+        if (!moved.contains(a.object)) continue;
+        ids.insert(a.id);
+        if (a.kind != TextAnimKind::Entrance && a.kind != TextAnimKind::Typewriter) continue;
+        a.start = static_cast<float>(static_cast<double>(a.start) + delta);
+        starts.insert(a.id);
+    }
+    if (ids.empty()) return;
+    for (Track& tr : scene.animation) {
+        const std::size_t dot = tr.target.find('.');
+        const std::string_view owner = std::string_view(tr.target).substr(0, dot);
+        if (!ids.contains(owner)) continue;
+        const bool is_start = starts.contains(owner) && tr.target.compare(dot, std::string::npos, ".start") == 0;
+        for (Key& k : tr.keys) {
+            k.t += delta;
+            if (!is_start) continue;
+            for (float& v : k.v) v = static_cast<float>(static_cast<double>(v) + delta);
+        }
+    }
+}
+
 bool owned_by(const std::string& target, const std::vector<std::string>& ids) {
     return std::any_of(ids.begin(), ids.end(), [&](const std::string& id) {
         return target.size() > id.size() && target.compare(0, id.size(), id) == 0 && target[id.size()] == '.';
@@ -512,14 +567,14 @@ std::string split_object(Scene& scene, std::string_view id_view, double time) {
     // 分けた両方の端にキーを置く (12/22 ゆむさん): 動いている値 (キーのあるトラック) に今の時間のキーを足してから複製し、
     // 前は今の時間より後ろ、後ろのコピーは今の時間より前のキーを消す (端の長さを変えると端のキーがついていく)
     const std::vector<std::string> one{id};
-    const std::vector<std::string> front_ids = with_descendants(scene, one);
+    const std::vector<std::string> front_ids = with_animators(scene, with_descendants(scene, one), true);
     for (Track& tr : scene.animation) {
         if (owned_by(tr.target, front_ids)) insert_split_key(tr, time, kSameTime);
     }
     const std::string copy = duplicate_object(scene, id);  // src は動くので、ここからは id で探す
     if (copy.empty()) return {};
     const std::vector<std::string> copy_one{copy};
-    const std::vector<std::string> back_ids = with_descendants(scene, copy_one);
+    const std::vector<std::string> back_ids = with_animators(scene, with_descendants(scene, copy_one), true);
     for (Track& tr : scene.animation) {
         if (owned_by(tr.target, front_ids)) std::erase_if(tr.keys, [&](const Key& k) { return k.t > time + kSameTime; });
         if (owned_by(tr.target, back_ids)) std::erase_if(tr.keys, [&](const Key& k) { return k.t < time - kSameTime; });
@@ -544,7 +599,7 @@ std::string split_object(Scene& scene, std::string_view id_view, double time) {
 int move_edge_keys(Scene& scene, std::span<const std::string> ids, double from, double to, double tolerance) {
     if (!std::isfinite(from) || !std::isfinite(to) || std::abs(to - from) <= tolerance) return 0;
     std::vector<std::string> prefixes;
-    for (const std::string& id : with_descendants(scene, ids)) {
+    for (const std::string& id : with_animators(scene, with_descendants(scene, ids), false)) {
         if (id != kTextObjectId) prefixes.push_back(id + ".");
     }
     int moved = 0;
@@ -587,6 +642,7 @@ double slide_objects(Scene& scene, std::span<const std::string> ids, double delt
             for (Key& k : tr.keys) k.t += delta;
         }
     }
+    slide_animators(scene, moved, delta);
     return delta;
 }
 

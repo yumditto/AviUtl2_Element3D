@@ -6,6 +6,7 @@
 #include <limits>
 
 #include "common.hpp"
+#include "scene3d/text_anim_edit.hpp"
 
 namespace scene3d::plugin::editor {
 
@@ -219,8 +220,9 @@ std::vector<std::string> split_ids(const std::string& s) {
 namespace {
 
 // 一覧の 1 行: 開く・閉じる・種類のアイコン・名前・ロック・表示。行をドラッグして別の行に落とすと、その子にする。
-// badge: くり抜き・合体の中の形の組み合わせ方 (名前の右の端に出す。無ければ null)。weak: 薄く出す。reveal: 見える所まで一覧を流す
-void object_row(Object& o, const TreeRow& row, const char* badge, bool weak, bool reveal) {
+// badge: くり抜き・合体の中の形の組み合わせ方 (名前の右の端に出す。無ければ null)。weak: 薄く出す。reveal: 見える所まで一覧を流す。
+// animators: この文字に掛かる文字アニメの数 (あれば印を出す)
+void object_row(Object& o, const TreeRow& row, const char* badge, std::size_t animators, bool weak, bool reveal) {
     ImGui::PushID(o.id.c_str());
     const bool selected = is_picked(o.id);
     const char* name = object_label(o);
@@ -242,8 +244,8 @@ void object_row(Object& o, const TreeRow& row, const char* badge, bool weak, boo
     look.buttons = 2;
     static constexpr ui::Icon kAnimMark = ui::Icon::TextAnim;
     char anim_help[96];
-    if (o.id == kTextObjectId && !g.eval.text_animators.empty()) {
-        std::snprintf(anim_help, sizeof(anim_help), "文字アニメ %zu 個 (右の設定の「文字アニメ」)", g.eval.text_animators.size());
+    if (animators > 0) {
+        std::snprintf(anim_help, sizeof(anim_help), "文字アニメ %zu 個 (右の設定の「文字アニメ」)", animators);
         look.mark = &kAnimMark;
         look.mark_help = anim_help;
     }
@@ -304,6 +306,7 @@ void scene_row(const SceneRow& row) {
 // 一覧のオブジェクトの行。グループ・くり抜き・合体のまとまりは、タイムラインと同じ帯と線で見せる (12/23 ゆむさん)
 void draw_object_rows(const std::vector<TreeRow>& list) {
     const std::unordered_map<std::string_view, const char*> badges = boolean_badges(g.eval);
+    const TextAnimatorTable animators = text_animator_table(g.eval);
     std::vector<TreeLook::Row> looks;
     for (const TreeRow& row : list) looks.push_back({row.depth, &kind_style(object_kind(g.eval.objects[row.index]))});
     const TreeLook look(std::move(looks));
@@ -334,7 +337,9 @@ void draw_object_rows(const std::vector<TreeRow>& list) {
         look.draw_guides(dl, at, x0, step, top, std::floor(y + h * 0.5f), bottom,
                          x0 + step * static_cast<float>(row.depth) + (toggle ? 0.0f : ui::icon_width() * 0.6f));
         const auto badge = badges.find(o.id);
-        object_row(o, row, badge != badges.end() ? badge->second : nullptr, hidden || row.context || solo[row.index], o.id == reveal);
+        const auto anim = animators.find(o.id);
+        object_row(o, row, badge != badges.end() ? badge->second : nullptr, anim != animators.end() ? anim->second.size() : 0,
+                   hidden || row.context || solo[row.index], o.id == reveal);
         rename_shown = rename_shown || g.renaming_material == kRenameObject + o.id;
         for (int i = 0; i < row.depth; ++i) ui::end_indent();
     }

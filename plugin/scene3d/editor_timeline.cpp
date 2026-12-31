@@ -10,6 +10,7 @@
 #include "common.hpp"
 #include "scene3d/keyframe_edit.hpp"
 #include "scene3d/object_edit.hpp"
+#include "scene3d/text_anim_edit.hpp"
 #include "scene3d/timeline_layout.hpp"
 
 namespace scene3d::plugin::editor {
@@ -114,7 +115,7 @@ Selection timeline_group_selection(const std::string& id) {
     return Selection::None;
 }
 
-// タイムラインの持ち主の行 (M2-4): 一覧のオブジェクト (一覧と同じ並び・字下げ)、文字アニメ (3Dテキストの下)、
+// タイムラインの持ち主の行 (M2-4): 一覧のオブジェクト (一覧と同じ並び・字下げ)、文字アニメ (掛ける 3Dテキストの下。M2-81)、
 // そのほかキーのある持ち主 (質感・環境・効果)。tracks: その持ち主のキーの行 (g.scene.animation の番号)
 struct TimelineGroup {
     std::string id;
@@ -129,14 +130,8 @@ struct TimelineGroup {
     std::vector<std::size_t> tracks;
 };
 
-// オブジェクトでない持ち主 (文字アニメ・環境・霧・効果・質感) のアイコン
+// シーンの設定の持ち主 (環境・霧・効果) のアイコン。ほか (質感) は初めの値のまま
 void set_owner_icon(TimelineGroup& gr) {
-    for (const TextAnimator& a : g.scene.text_animators) {
-        if (a.id != gr.id) continue;
-        gr.icon = text_anim_icon(a.kind);
-        gr.icon_color = ui::color::kind_solid_icon;
-        return;
-    }
     const Selection which = timeline_group_selection(gr.id);
     if (which == Selection::None) return;
     for (const SceneRow& row : scene_rows()) {
@@ -162,12 +157,12 @@ std::vector<TimelineGroup> timeline_groups() {
         gr.depth = depth;
         gr.object = object;
         if (const auto it = by_owner.find(id); it != by_owner.end()) gr.tracks = it->second;
-        if (!object) set_owner_icon(gr);
         placed.insert(id);
         out.push_back(std::move(gr));
     };
     int hidden_depth = std::numeric_limits<int>::max();  // 隠している物の段。これより深い行も隠れている
     const std::unordered_map<std::string_view, const char*> badges = boolean_badges(g.scene);
+    const TextAnimatorTable animators = text_animator_table(g.scene);
     const std::vector<char> solo = g.solo ? solo_hidden(*g.solo, g.scene) : std::vector<char>(g.scene.objects.size(), 0);
     for (const TreeRow& row : tree_rows(g.scene)) {
         const Object& o = g.scene.objects[row.index];
@@ -178,23 +173,32 @@ std::vector<TimelineGroup> timeline_groups() {
         if (row.depth <= hidden_depth) hidden_depth = o.visible ? std::numeric_limits<int>::max() : row.depth;
         out.back().weak = hidden_depth != std::numeric_limits<int>::max() || solo[row.index];
         if (const auto it = badges.find(o.id); it != badges.end()) out.back().badge = it->second;
-        if (o.id != kTextObjectId) continue;
-        for (const TextAnimator& a : g.scene.text_animators) {
-            if (by_owner.count(a.id)) take(a.id, row.depth + 1, false);
+        const auto own = animators.find(o.id);
+        if (own == animators.end()) continue;
+        for (const std::size_t i : own->second) {
+            const TextAnimator& a = g.scene.text_animators[i];
+            if (!by_owner.count(a.id)) continue;
+            take(a.id, row.depth + 1, false);
+            out.back().icon = text_anim_icon(a.kind);
+            out.back().icon_color = ui::color::kind_solid_icon;
         }
     }
     for (const std::string& id : order) {
-        if (!placed.count(id)) take(id, 0, false);
+        if (placed.count(id)) continue;
+        take(id, 0, false);
+        set_owner_icon(out.back());
     }
     return out;
 }
 
-bool is_text_animator(const std::string& id) {
+// 文字アニメの id なら、掛ける文字の id (文字アニメでなければ空)
+std::string text_of_animator(const std::string& id) {
     const std::vector<TextAnimator>& list = g.scene.text_animators;
-    return std::any_of(list.begin(), list.end(), [&](const TextAnimator& a) { return a.id == id; });
+    const auto it = std::find_if(list.begin(), list.end(), [&](const TextAnimator& a) { return a.id == id; });
+    return it != list.end() ? it->object : std::string();
 }
 bool timeline_group_selected(const std::string& id) {
-    if (g.picked_anim == id) return g.sel == Selection::Text;
+    if (g.picked_anim == id) return is_picked(text_of_animator(id));  // シーンの設定を選んでも picked_anim は残っている
     const Selection s = timeline_group_selection(id);
     return s != Selection::None && g.sel == s;
 }
@@ -204,8 +208,8 @@ void select_timeline_group(const TimelineGroup& gr) {
         select_object(gr.id);
         return;
     }
-    if (is_text_animator(gr.id)) {  // 文字の設定の「文字アニメ」の、その見出しまで流す
-        select_object(kTextObjectId);
+    if (const std::string text = text_of_animator(gr.id); !text.empty()) {  // その文字の「文字アニメ」の、そのカードまで流す
+        select_object(text);
         g.picked_anim = gr.id;
         g.anim_reveal = true;
         return;

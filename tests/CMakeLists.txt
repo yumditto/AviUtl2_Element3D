@@ -119,6 +119,7 @@ add_executable(scene3d_core_tests
   scene3d/test_camera_dof.cpp
   scene3d/test_shape.cpp
   scene3d/test_shape_worker.cpp
+  scene3d/test_text_anim_edit.cpp
   scene3d/test_text_look.cpp
   scene3d/test_perf_scenes.cpp
   scene3d/test_add_catalog.cpp

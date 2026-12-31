@@ -509,7 +509,9 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         const auto scene_texts = std::count_if(scene.objects.begin(), scene.objects.end(), is_scene_text);
         compose_scene_texts(scene, t);  // シーンの文字 (M2-80)
         const double texts_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_texts).count();
+        const auto t_anims = std::chrono::steady_clock::now();
         apply_text_animators(*base, t, scene);  // エディタの文字アニメ (シーン時間で。ディレイはキーを遅れた時刻で読む)
+        const double anims_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_anims).count();
         const double eval_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_eval).count();
         // 画像・モデルが元の場所に無ければ、プリセットの参照先から探す (M2-71)。読み終わっていないときだけ待つ (出力は、違う絵にしないよう長めに)
         find_missing_assets(scene, project_file(), exporting() ? kFindForExport : kFindForPreview);
@@ -728,6 +730,7 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
                 line += format(L" 文字の効果=%d組 (送り直し %d)", report.render.text_effects, report.render.text_effect_uploads);
             }
             if (scene_texts > 0) line += format(L" シーンの文字=%d個 (%.2fms)", static_cast<int>(scene_texts), texts_ms);
+            if (!base->text_animators.empty()) line += format(L" エディタの文字アニメ=%zu個 (%.2fms)", base->text_animators.size(), anims_ms);
             if (report.render.fog_cells > 0) line += format(L" 霧=%d万升", (report.render.fog_cells + 5000) / 10000);
             if (report.render.volumes > 0) {
                 line += format(L" 煙・雲=%d個", report.render.volumes);

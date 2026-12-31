@@ -208,7 +208,10 @@ void draw_curve_editor() {
               "・Ctrl + ホイール: 拡大縮小\n・中ドラッグ: 移動\n・Shift: 縦か横だけ\n・Alt: グリッドに合わせる"
             : "・1 回目の谷をドラッグ: 左へ寄せるほど跳ねる回数が増え、下げるほど高く跳ねる\n"
               "・Ctrl + ホイール: 拡大縮小\n・中ドラッグ: 移動\n・Shift: 縦か横だけ\n・Alt: グリッドに合わせる";
-    const std::string editing = g.curve_anim.empty() ? cached_label(g.key_target) + " のキー" : std::string("文字アニメ (登場・退場)");
+    std::string editing = g.curve_anim.empty() ? cached_label(g.key_target) + " のキー" : std::string();
+    for (std::size_t i = 0; i < g.eval.text_animators.size() && editing.empty(); ++i) {
+        if (g.eval.text_animators[i].id == g.curve_anim) editing = text_anim_full_name(g.eval, i);
+    }
     ui::WindowFrame frame{ui::Icon::Curve, "イージングの曲線", editing.c_str(), about, ui::kCurveWindowWidth, ui::kCurveWindowHeight};
     frame.min_width = ui::kCurveWindowMinWidth;
     frame.min_height = ui::kCurveWindowMinHeight;

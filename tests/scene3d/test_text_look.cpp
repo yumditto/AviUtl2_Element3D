@@ -531,7 +531,7 @@ private:
 }  // namespace
 
 TEST_CASE("エディタの文字アニメ: シーンに書いて読み戻せて、値にキーを打てる") {
-    Scene s;
+    Scene s = with_text({});
     s.text_animators.push_back(make_text_animator(TextAnimKind::Entrance, "textanim1"));
     TextAnimator d = make_text_animator(TextAnimKind::Delay, "textanim2");
     d.delay = 0.1f;
@@ -624,7 +624,7 @@ TEST_CASE("エディタの文字アニメ: 時間で決めて重ねてかける 
 }
 
 TEST_CASE("エディタの文字アニメ: 登場・退場の動き方はキーと同じ選び方 (Elastic・Bounce・反転)") {
-    Scene s;
+    Scene s = with_text({});
     TextAnimator a = make_text_animator(TextAnimKind::Entrance, "textanim1");
     a.curve.ease = Ease::Elastic;
     a.curve.reverse = true;
@@ -683,7 +683,7 @@ TEST_CASE("エディタの文字アニメ: 登場・退場の動き方はキー�
 TEST_CASE("エディタの文字アニメ: 「止める」 (登場・退場のカーブとディレイのキー) (M2-57)") {
     TextLook look;
     look.text.string = "ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMN";  // 40 文字
-    Scene base;
+    Scene base = with_text({});
     TextAnimator in = make_text_animator(TextAnimKind::Entrance, "textanim1");
     in.start = 0.0f;
     in.duration = 4.0f;
@@ -780,7 +780,7 @@ TEST_CASE("エディタの文字アニメ: 弧に並べる") {
     CHECK(rainbow[4].offset.z == doctest::Approx(0.0f).epsilon(1e-3));
 
     // シーン: 保存して読み戻せて、曲げ・向き・送りにキーを打てる
-    Scene s;
+    Scene s = with_text({});
     TextAnimator a = make_text_animator(TextAnimKind::Arc, "textanim1");
     a.bend = 270.0f;
     a.bend_direction = 90.0f;
@@ -866,7 +866,7 @@ TEST_CASE("エディタの文字アニメ: ゆらぎ") {
     still.rotation = {};
 
     // シーン: 保存して読み戻せて、揺れ幅などにキーを打てる
-    Scene s;
+    Scene s = with_text({});
     a.wiggle_speed = 3.0f;
     a.wiggle_correlation = 25.0f;
     a.wiggle_scale = 12.0f;
@@ -962,7 +962,7 @@ TEST_CASE("エディタの文字アニメ: 波") {
     a = make_text_animator(TextAnimKind::Wave, "textanim1");
     a.wave_length = 5.5f;
     a.order = text3d::AnimOrder::Reverse;
-    Scene s;
+    Scene s = with_text({});
     s.text_animators.push_back(a);
     Scene back;
     const LoadResult lr = parse_scene(write_scene(s), back);
@@ -1008,7 +1008,7 @@ TEST_CASE("エディタの文字アニメ: ばらつき") {
     CHECK(text_anim_at_rest(anim_layer_at(still, "ABC", 0.0)));
     CHECK_FALSE(text_anim_at_rest(anim_layer_at(a, "ABC", 0.0)));
 
-    Scene s;
+    Scene s = with_text({});
     a.wiggle_scale = 15.0f;
     s.text_animators.push_back(a);
     Scene back;
@@ -1099,7 +1099,7 @@ TEST_CASE("エディタの文字アニメ: 範囲") {
     a.range_end = 60.0f;
     a.range_offset = -5.0f;
     a.range_shape = text3d::RangeShape::RampDown;
-    Scene s;
+    Scene s = with_text({});
     s.text_animators.push_back(a);
     Scene back;
     const LoadResult lr = parse_scene(write_scene(s), back);
@@ -1198,7 +1198,7 @@ TEST_CASE("エディタの文字アニメ: タイプライター") {
     CHECK_FALSE(text_anim_at_rest(anim_layer_at(a, "ABC", 1.05)));
     CHECK(text_anim_at_rest(anim_layer_at(a, "ABC", 2.0)));
 
-    Scene s;
+    Scene s = with_text({});
     a.type_speed = 7.5f;
     a.type_fade = 0.2f;
     a.direction = text3d::AnimDirection::Out;

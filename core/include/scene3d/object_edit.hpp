@@ -67,19 +67,19 @@ Material* shape_material(Scene& scene, Object& object);
 // 図形の質感の種類を変える (色はカラーメタルのときだけ使う。sRGB ではなくリニア)。set_slot_material の前面と同じ
 void set_shape_material(Scene& scene, Object& object, text3d::MaterialPreset preset, Vec3 color);
 
-// オブジェクトを複製して元のすぐ後ろに置く (キーも。子孫 (グループの中身) も一緒に)。質感は元と共有する (M1-1)。
+// オブジェクトを複製して元のすぐ後ろに置く (キーも。子孫 (グループの中身) と、文字なら掛けている文字アニメ (M2-81) も一緒に)。質感は元と共有する (M1-1)。
 // ダイアログの文字 (_text) は複製できない (空を返す)
 std::string duplicate_object(Scene& scene, std::string_view id);
 // 今の時間 time で 2 つに分ける (M2-5。AE のレイヤーの分割)。元は time まで、すぐ後ろに足すコピー (同じ名前・キー・
-// 子も一緒) は time から。time が出す範囲の中 (端を除く) でない・ダイアログの文字・無いなら何もしない (空)。コピーの id
+// 子・文字アニメも一緒) は time から。time が出す範囲の中 (端を除く) でない・ダイアログの文字・無いなら何もしない (空)。コピーの id
 std::string split_object(Scene& scene, std::string_view id, double time);
 // 出す範囲の端についていくキー (12/22 ゆむさん): ids とその子孫のキー (target が "<id>." で始まるトラック) のうち、
 // 時間 from (± tolerance) にあるものを to へ動かす。端の長さを変えたときに呼ぶ。to (± tolerance) にもうキーがある
-// トラックは動かさない。質感のキーは動かさない。動かしたキーの数を返す
+// トラックは動かさない。質感のキーは動かさない。文字に掛けている文字アニメのキーは一緒に動かす (M2-81)。動かしたキーの数を返す
 int move_edge_keys(Scene& scene, std::span<const std::string> ids, double from, double to, double tolerance);
 // 時間でずらす (12/22。AE のレイヤーを時間方向に動かす): ids と、その子孫 (グループの中身。分割と同じく一緒に扱う) の
 // 出す範囲 (始め・終わり) とキー (target が "<id>." で始まるトラック。カーニングも) をまとめて delta 秒動かす。
-// 質感のキーは動かさない (ほかの物と共有するため)。始めが 0 より前にならないよう delta を縮める (全部で同じ量)。
+// 文字に掛けている文字アニメは、キーと「始まり」を一緒に動かす (M2-81)。質感のキーは動かさない (ほかの物と共有するため)。始めが 0 より前にならないよう delta を縮める (全部で同じ量)。
 // ダイアログの文字 (_text)・無い id は動かさない。動かした量を返す
 double slide_objects(Scene& scene, std::span<const std::string> ids, double delta);
 
@@ -87,7 +87,7 @@ double slide_objects(Scene& scene, std::span<const std::string> ids, double delt
 // ダイアログの文字 (_text) も消せる (描かなくなる。add_dialog_text で戻せる)
 bool delete_object(Scene& scene, std::string_view id);
 
-// コピー: ids のオブジェクトと、その質感・キーを JSON (1 行) にする。ダイアログの文字 (_text) は入れない
+// コピー: ids のオブジェクトと、その質感・キー・文字に掛けている文字アニメを JSON (1 行) にする。ダイアログの文字 (_text) は入れない
 std::string copy_objects(const Scene& scene, std::span<const std::string> ids);
 // 貼り付け: copy_objects の文字列 (シーンデータでもよい) のオブジェクトを新しい id で足す。足した id (読めなければ空)
 std::vector<std::string> paste_objects(Scene& scene, std::string_view text);

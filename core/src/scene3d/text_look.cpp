@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <optional>
 #include <string_view>
+#include <unordered_map>
 
 #include "scene3d/animation.hpp"
 #include "scene3d/kerning.hpp"
@@ -11,6 +13,7 @@
 #include "scene3d/object_edit.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/shape.hpp"
+#include "scene3d/text_anim_edit.hpp"
 
 namespace scene3d {
 
@@ -565,15 +568,40 @@ std::vector<text3d::AnimTransform> typewriter_transforms(const TextAnimator& a, 
     return out;
 }
 
+namespace {
+
+// ディレイが読むキーの元: 文字アニメの id → 元の値 (キーのあるシーン) と、そのキー。
+// 文字もキーも多いシーンで、ディレイ 1 つごとに一覧の全部を調べないように、1 度だけ作る
+struct AnimatorTracks {
+    const TextAnimator* base = nullptr;
+    std::vector<const Track*> tracks;
+};
+std::unordered_map<std::string_view, AnimatorTracks> animator_tracks(const Scene& base) {
+    std::unordered_map<std::string_view, AnimatorTracks> out;
+    for (const TextAnimator& a : base.text_animators) out.try_emplace(a.id, AnimatorTracks{&a, {}});
+    for (const Track& t : base.animation) {
+        const auto it = out.find(std::string_view(t.target).substr(0, t.target.find('.')));
+        if (it != out.end()) it->second.tracks.push_back(&t);
+    }
+    return out;
+}
+
+}  // namespace
+
 void apply_text_animators(const Scene& base, double time, Scene& shown) {
     if (shown.text_animators.empty()) return;
+    const TextAnimatorTable table = text_animator_table(shown);
+    std::optional<std::unordered_map<std::string_view, AnimatorTracks>> sources;  // ディレイがあるときだけ作る
     for (Object& o : shown.objects) {
         if (o.type != ObjectType::Text) continue;
         std::vector<TextAnimLayer>& layers = o.effects.anim.layers;
         layers.clear();
+        const auto own = table.find(o.id);  // この文字に掛けるもの (M2-81)
+        if (own == table.end()) continue;
         const std::size_t letters = display_text(o.text.string).size();
         int count = 0;
-        for (const TextAnimator& a : shown.text_animators) {
+        for (const std::size_t index : own->second) {
+            const TextAnimator& a = shown.text_animators[index];
             if (count++ >= kMaxTextAnimators) break;
             if (!a.enabled) continue;
             TextAnimLayer l;
@@ -650,13 +678,13 @@ void apply_text_animators(const Scene& base, double time, Scene& shown) {
                 l.delay_params.seed = seed;
                 l.delay_params.delay = finite_or(a.delay, 0.0f);
                 // この文字アニメの変形のキー (base のトラック) を、単位ごとに遅れた時刻で読む
-                const std::string prefix = a.id + ".";
+                if (!sources) sources = animator_tracks(base);
                 Scene mini;
-                for (const TextAnimator& b : base.text_animators) {
-                    if (b.id == a.id) mini.text_animators.push_back(b);
-                }
-                for (const Track& t : base.animation) {
-                    if (t.target.rfind(prefix, 0) == 0 && t.target != prefix + "delay") mini.animation.push_back(t);
+                if (const auto it = sources->find(a.id); it != sources->end()) {
+                    mini.text_animators.push_back(*it->second.base);
+                    for (const Track* t : it->second.tracks) {
+                        if (t->target.compare(a.id.size(), std::string::npos, ".delay") != 0) mini.animation.push_back(*t);
+                    }
                 }
                 const text3d::AnimTransform now = animator_transform(a);
                 const std::size_t n = std::max<std::size_t>(letters, 1);

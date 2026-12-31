@@ -93,8 +93,8 @@ void apply_text_materials(Object& text, const Object& slot, const Scene& scene, 
 // 本体が描いたときに「エディタへ知らせる見た目が変わったか」を決めるのに使う
 std::string text_look_key(const TextLook& look);
 
-// シーンの文字アニメ (エディタで作る、text_animators) を time (シーン時間) で決め、shown の文字のオブジェクトの
-// effects.anim.layers に入れる。base はキーのあるシーン (evaluate する前)、shown は evaluate と compose_text_scene の後。
+// シーンの文字アニメ (エディタで作る、text_animators) を time (シーン時間) で決め、shown の文字のうち、それぞれの相手
+// (TextAnimator::object。M2-81) の effects.anim.layers に入れる。base はキーのあるシーン (evaluate する前)、shown は evaluate と compose_text_scene の後。
 // ディレイは base のキーを単位ごとに遅れた時刻で読む
 void apply_text_animators(const Scene& base, double time, Scene& shown);
 

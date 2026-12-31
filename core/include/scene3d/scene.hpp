@@ -932,7 +932,7 @@ enum class TextAnimKind : std::uint8_t {
     Typewriter = 7,  // タイプライター: 始まりから 1 秒に type_speed 単位ずつ出す (退場なら消す)
 };
 inline constexpr int kTextAnimKindCount = 8;
-inline constexpr int kMaxTextAnimators = 4;
+inline constexpr int kMaxTextAnimators = 4;  // 1 つの文字に掛けられる数
 
 // 文字アニメ (登場・退場) の動き方の既定 (減速)
 inline EaseCurve default_text_anim_curve() {
@@ -943,6 +943,7 @@ inline EaseCurve default_text_anim_curve() {
 
 struct TextAnimator {
     std::string id;    // "textanim1" など (キーの target の前半)
+    std::string object = kTextObjectId;  // 掛ける文字のオブジェクトの id (M2-81。前のデータには無い = ダイアログの文字)
     std::string name;
     bool enabled = true;
     TextAnimKind kind = TextAnimKind::Delay;
@@ -1002,7 +1003,7 @@ struct Scene {
     RenderSettings render;
     std::vector<Track> animation;
     std::vector<Control> controls;
-    std::vector<TextAnimator> text_animators;  // 文字アニメ (最大 kMaxTextAnimators)
+    std::vector<TextAnimator> text_animators;  // 文字アニメ。全部の文字の分を 1 本に並べる (文字ごとに kMaxTextAnimators まで。text_anim_edit.hpp)
     // 次に作る id の番号。id は消したあとも使い回さない (キーや親子の参照が別のものに付かないように)
     std::uint32_t next_id = 1;
 };
@@ -1074,7 +1075,7 @@ Scene make_new_scene(const Settings& settings);
 // 新しい id を作る (prefix + 番号)。番号は scene.next_id から取り、使ったら進める (消した id は使い回さない)
 std::string make_unique_id(Scene& scene, std::string_view prefix);
 
-// オブジェクトを消す。子は親なしにし (子は消さない)、そのオブジェクトのキーとコントロールの結び付けも消す。
+// オブジェクトを消す。子は親なしにし (子は消さない)、そのオブジェクトのキーとコントロールの結び付け・文字アニメも消す。
 // 消した id は make_unique_id で二度と使わない。見つからなければ false
 bool remove_object(Scene& scene, std::string_view id);
 
