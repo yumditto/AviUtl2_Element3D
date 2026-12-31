@@ -39,6 +39,11 @@ std::shared_ptr<const KeptPicture> PlayCache::find(long long frame, const Pictur
     return it->second.picture;
 }
 
+std::size_t PlayCache::bytes_of(const PictureKey& key) const {
+    const auto it = pictures_.find(key);
+    return it == pictures_.end() ? 0 : it->second.bytes;
+}
+
 PlayCache::Rank PlayCache::rank_of(long long frame) const {
     if (!span_.contains(frame)) {
         const long long away = frame < span_.start ? span_.start - frame : frame - span_.end + 1;
@@ -65,6 +70,7 @@ void PlayCache::keep(long long frame, const PictureKey& key, KeptPicture picture
         e.picture = std::make_shared<const KeptPicture>(std::move(picture));
         bytes_ += e.bytes;
         ++kept_;
+        ++version_;
         ++unused_;  // 次の行で frame が使う
     }
     e.last_used = ++clock_;
@@ -96,6 +102,7 @@ void PlayCache::trim() {
         if (it->second.frames == 0) --unused_;
         pictures_.erase(it);
         ++dropped_;
+        ++version_;
     }
     std::erase_if(at_, [&](const auto& a) { return !has(a.second); });
 }
@@ -106,6 +113,7 @@ void PlayCache::clear() {
     at_.clear();
     bytes_ = 0;
     unused_ = 0;
+    ++version_;
 }
 
 PlayCacheStats PlayCache::stats() const { return {kept_, used_, dropped_, pictures_.size(), bytes_}; }

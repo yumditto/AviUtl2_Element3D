@@ -142,6 +142,7 @@ constexpr Item kItems[] = {
              if (size <= mb) s.play.cache_mb = size;
          }
      }},
+    play_flag<&PlaySettings::cache_idle>("cache_idle"),
     preset_places<PresetKind::Material>("material"),
     preset_places<PresetKind::Model>("model"),
     preset_places<PresetKind::Environment>("environment"),

@@ -9,6 +9,7 @@ void poll_perf();
 // 中身を描く (窓のスレッド)。redraw: 進み具合が変わったときに裏のスレッドから呼ぶ (窓を描き直させる)。
 // このフレームで計測を始めたら true (エディタの再生を止める)
 bool draw_perf_panel(const std::function<void()>& redraw);
+bool perf_busy();  // 計測している途中
 // 中止する (本体の再生・出力が始まったとき)
 void cancel_perf();
 // 中止して、裏のスレッドが終わるまで待つ (プラグインの終わり)

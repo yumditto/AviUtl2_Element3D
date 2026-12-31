@@ -64,7 +64,7 @@ void draw_transport(const Transport& t, float x, float y) {
     ui::begin_disabled(!playable);
     if (ui::icon_button("##play", g.playing ? ui::Icon::Stop : ui::Icon::Play, g.playing ? "停止" : "再生", keys_text(Command::Play),
                         ui::ButtonLook::Primary,
-                        playable ? "エディタの中だけで再生します。止めた所へ本体のカーソルを合わせます。右クリックで繰り返し方・止め方" : "「設定」の「長さ」が 0 秒で、キーも無いので再生できません",
+                        playable ? "エディタの中だけで再生します。止めた所へ本体のカーソルを合わせます。右クリックで先読み・繰り返し方・止め方" : "「設定」の「長さ」が 0 秒で、キーも無いので再生できません",
                         ui::kFrameHeight)) {
         run_command(Command::Play);
     }

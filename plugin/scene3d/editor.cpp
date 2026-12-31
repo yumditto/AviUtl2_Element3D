@@ -238,6 +238,7 @@ void frame() {
     g.context->ClearRenderTargetView(rtv, &clear.x);
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
     g.swap_chain->Present(1, 0);
+    advance_play_ahead();
 
     // 操作中・入力中・確定待ちは描き続ける。それ以外は入力が来るまで描かない
     if (!g.deferred.empty() || g.pending_commit || g.live_push) PostMessageW(g.hwnd, WM_APP_DEFERRED, 0, 0);
@@ -245,13 +246,14 @@ void frame() {
     if (ui::tooltip_waiting()) g.extra_frames = std::max(g.extra_frames, 2);  // 吹き出しは、出したフレームで大きさを決め、次のフレームから見える
     const bool keep = interacting || g.playing || ImGui::GetIO().WantTextInput || g.extra_frames > 0 || g.wheel_pending || ui::animating() ||
                       (g.worker && !g.worker->idle()) || (g.has_doc && (g.thumbs.pending() || g.crystal_pending || g.reflection_pending || g.fog_pending || g.volume_pending || g.motes_pending)) || presets_pending() ||
-                      g.view_turn || g.backdrop.pending();
+                      g.view_turn || g.backdrop.pending() || play_ahead_busy();
     if (keep) {
         SetTimer(g.hwnd, kFrameTimer, kFrameTimerMs, nullptr);
     } else {
         KillTimer(g.hwnd, kFrameTimer);
     }
     schedule_play_frame();
+    update_idle_timer();
 }
 
 void on_editor_closed() {
@@ -290,6 +292,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
         case WM_TIMER:
             if (wparam == kFrameTimer) InvalidateRect(hwnd, nullptr, FALSE);
             if (wparam == kNoticeTimer) expire_notice();
+            if (wparam == kAheadTimer) check_idle_ahead();
             if (wparam == kPlacesTimer && g.imgui_ready) check_places();
             return 0;
         case WM_RBUTTONDOWN:
@@ -457,6 +460,7 @@ void editor_shutdown() {
     stop_presets();
     release_play_clock();
     clear_play_cache();
+    release_play_ahead();
     shutdown_perf();
     if (g.imgui_ready) {
         save_preferences();

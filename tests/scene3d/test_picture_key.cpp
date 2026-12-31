@@ -241,6 +241,123 @@ TEST_CASE("先読みの鍵: 保存する値を 1 つずつ変えると、絵に�
     }
 }
 
+// 絵の元の鍵 (M2-78) は、どの時間の絵が変わる値でも変わる。漏れると、タイムラインの青い線が古いままになる
+TEST_CASE("絵の元の鍵: 保存する値を 1 つずつ変えると、絵に出ない値のほかは変わる") {
+    Scene base = everything();
+    for (const std::string& target : list_properties(base)) {
+        std::vector<float> v = read_property(base, target);
+        for (float& x : v) x += x >= 1.0f ? -0.25f : 0.25f;
+        const PropertyRef ref = find_property(base, target);
+        for (std::size_t i = 0; i < v.size(); ++i) *ref.components[i] = v[i];
+    }
+    Key eased{0.5, {10, 20, 30}, Ease::Elastic, {0.1f, 0.2f, 0.3f, 0.4f}, {CurvePoint{}}};
+    eased.reverse = true;
+    eased.elastic = {0.2f, 0.5f, 0.6f};
+    Key bounced{0.75, {15, 20, 30}, Ease::Bounce};
+    bounced.bounce = {0.5f, 0.6f};
+    Key curved{1.0, {20, 20, 30}, Ease::Bezier, {0.1f, 0.2f, 0.3f, 0.4f}, {CurvePoint{}}};
+    base.animation.push_back(Track{"box1.position", {eased, bounced, curved, Key{2.0, {0, 0, 0}}}});
+    base.controls.push_back({"c1", "動き", 10.0f, 1.0f, 90.0f, {{"gem1.position", 0, 2.0f, 3.0f}}});
+    json::Value root = scene_to_json(base);
+    Scene loaded;
+    REQUIRE(scene_from_json(root, loaded).ok);
+    const auto of = [](const Scene& s) {
+        PictureSource in;
+        in.scene = &s;
+        return source_key(in);
+    };
+    const PictureKey before = of(loaded);
+    int changed = 0;
+    std::vector<std::string> same;
+    each_leaf(root, "", [&](const std::string& path) {
+        Scene s;
+        if (!scene_from_json(root, s).ok) return;
+        if (write_scene(s) == write_scene(loaded)) return;
+        if (of(s) == before) same.push_back(path);
+        else ++changed;
+    });
+    CHECK(changed > 500);
+    for (const std::string& path : same) {
+        CAPTURE(path);
+        CHECK((path.starts_with("/render/final/") || path == "/next_id" || path == "/format" ||
+               ends_with_any(path, {"/name", "/preset", "/locked", "/smooth", "/id", "/size_link", "/curve/0/6"})));  // 最後は中継点の split (ハンドルの動かし方)
+    }
+}
+
+TEST_CASE("絵の元の鍵: 見る側・ダイアログの文字・本体の時間が変われば変わる。進み具合だけなら変わらない") {
+    const Scene scene = everything();
+    TextLook look;
+    look.anim.enabled = true;
+    look.shine.duration = 1.0f;
+    PictureSource base;
+    base.scene = &scene;
+    base.look = &look;
+    base.text_time = PictureSource::TextTime{TimeMode::Elapsed, 0.0, 100.0, 5.0, 1.0};
+    base.width = 640;
+    base.height = 360;
+    std::vector<PictureKey> seen{source_key(base)};
+    CHECK(source_key(base) == seen[0]);
+    const auto with = [&](const std::function<void(PictureSource&, TextLook&)>& f) {
+        PictureSource in = base;
+        TextLook other = look;
+        in.look = &other;
+        f(in, other);
+        const PictureKey k = source_key(in);
+        for (const PictureKey& old : seen) CHECK_FALSE(k == old);
+        seen.push_back(k);
+    };
+    const Camera camera;
+    Solo solo;
+    solo.ids = {"box1"};
+    const float control = 4.0f;
+    with([](PictureSource& in, TextLook&) { in.width = 641; });
+    with([](PictureSource& in, TextLook&) { in.height = 361; });
+    with([](PictureSource& in, TextLook&) { in.frame.width = 3; });
+    with([](PictureSource& in, TextLook&) { in.framed = true; });
+    with([](PictureSource& in, TextLook&) { in.uv_checker = true; });
+    with([](PictureSource& in, TextLook&) { in.with_depth = true; });
+    with([](PictureSource& in, TextLook&) { in.outside.a = 1; });
+    with([](PictureSource& in, TextLook&) { in.fps = 30.0; });
+    with([](PictureSource& in, TextLook&) { in.text_pivot.x = 1.0f; });
+    with([](PictureSource& in, TextLook&) { in.look = nullptr; });
+    with([&](PictureSource& in, TextLook&) { in.camera = &camera; });
+    with([&](PictureSource& in, TextLook&) {
+        in.camera = &camera;
+        in.host_camera = true;
+    });
+    with([&](PictureSource& in, TextLook&) { in.controls = {&control, 1}; });
+    with([&](PictureSource& in, TextLook&) { in.solo = &solo; });
+    solo.lights = true;
+    with([&](PictureSource& in, TextLook&) { in.solo = &solo; });
+    with([](PictureSource& in, TextLook&) { in.text_time->offset = 1.0; });
+    with([](PictureSource& in, TextLook&) { in.text_time->speed = 50.0; });
+    with([](PictureSource& in, TextLook&) { in.text_time->total = 6.0; });
+    with([](PictureSource& in, TextLook&) { in.text_time->mode = TimeMode::Loop; });
+    with([](PictureSource& in, TextLook&) {
+        in.text_time->mode = TimeMode::Loop;
+        in.text_time->now = 9.0;  // 繰り返しでは、近い周が変わる
+    });
+    with([](PictureSource& in, TextLook&) { in.text_time.reset(); });
+    with([](PictureSource&, TextLook& l) { l.text.string += "x"; });
+    with([](PictureSource&, TextLook& l) { l.transform.position.x += 1.0f; });
+    with([](PictureSource&, TextLook& l) { l.borders[0].width += 1.0f; });
+    with([](PictureSource&, TextLook& l) { l.patterns[0].scale += 1.0f; });
+    with([](PictureSource&, TextLook& l) { l.gradient.stops[1].position += 0.1f; });
+    with([](PictureSource&, TextLook& l) { l.shine.delay += 1.0f; });
+    with([](PictureSource&, TextLook& l) { l.anim.timing += 1.0f; });
+    // 本体のカーソルを動かしただけ: 進み具合は、エディタの時間から決め直すので関係ない
+    PictureSource moved = base;
+    TextLook later = look;
+    later.anim.active = true;
+    later.anim.progress = 0.3f;
+    later.shine.position = 0.9f;
+    moved.look = &later;
+    moved.text_time->now = 2.0;
+    CHECK(source_key(moved) == seen[0]);
+    moved.text_time.reset();  // 決め直せないときは、届いた値のまま出る
+    CHECK_FALSE(source_key(moved) == seen[0]);
+}
+
 TEST_CASE("先読みの鍵: 保存しない値 (その時間に決まる値・ダイアログの文字の効果) でも変わる") {
     const Scene base = shown_at(everything(), 1.0);
     const PictureKey before = key_of(base);

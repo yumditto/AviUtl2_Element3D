@@ -37,6 +37,7 @@
 #include <fstream>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "common.hpp"
@@ -48,6 +49,7 @@
 #include "image_io.hpp"
 #include "perf_run.hpp"
 #include "plugin_state.hpp"
+#include "scene3d/play_ahead.hpp"
 #include "scene_renderer.hpp"
 #include "scenes.hpp"
 #include "shader_code.hpp"
@@ -385,11 +387,26 @@ ComPtr<ID3D11Texture2D> make_target(ID3D11Device* device, int width, int height,
 // 残した奥行きは 1 段が 0.07% なので、グリッドの線が隠れ始める境目だけは違ってよい (画素の数。480x270 の 0.02%)
 constexpr std::size_t kKeptGridPixels = 25;
 
+// 絵 b を (dx, dy) px ずらしたときの、絵 a との平均の差 (0〜255)。端の 2 px は比べない
+double mean_difference(const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b, int width, int height, int dx, int dy) {
+    double sum = 0.0;
+    for (int y = 2; y < height - 2; ++y) {
+        for (int x = 2; x < width - 2; ++x) {
+            const std::uint8_t *p = a.data() + (y * width + x) * 4, *q = b.data() + ((y + dy) * width + x + dx) * 4;
+            for (int c = 0; c < 4; ++c) sum += std::abs(int{p[c]} - int{q[c]});
+        }
+    }
+    return sum / (4.0 * (width - 4) * (height - 4));
+}
+
 // 先読み (M2-76) と同じく target (BGRA8) を残し、戻した絵に入れ替える。グリッドと背景も重ねた絵にする。
-// 直接描いた絵と 1 画素でも違うか、重ねた後に kKeptGridPixels より多く違えば false (error に理由)
+// 直接描いた絵と 1 画素でも違うか、重ねた後に kKeptGridPixels より多く違えば false (error に理由)。
+// half: 縦横半分に描いた絵 (M2-78。renderer が最後に描いた絵)。target の代わりにこれを残し、広げて戻す。
+// ぼやけるので画素は違ってよいが、直接描いた絵と 1 px でもずれているか、kHalfDifference より大きく違えば false
 bool replace_with_kept(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* target, const scene3d::plugin::SceneRenderer& renderer,
-                       const TestScene& t, std::string& note, std::string& error) {
+                       const TestScene& t, ID3D11Texture2D* half, std::string& note, std::string& error) {
     constexpr int kW = scene3d::render_test::kImageWidth, kH = scene3d::render_test::kImageHeight;
+    constexpr double kHalfDifference = 4.0;
     scene3d::plugin::PictureKeeper keeper;
     std::optional<scene3d::plugin::PictureKeeper::Depth> depth;
     if (t.view_grid) {
@@ -397,7 +414,7 @@ bool replace_with_kept(ID3D11Device* device, ID3D11DeviceContext* context, ID3D1
         depth = {renderer.depth_view(), camera.near_z, camera.far_z};
     }
     const ComPtr<ID3D11Texture2D> direct = make_target(device, kW, kH, DXGI_FORMAT_B8G8R8A8_UNORM);
-    if (!direct || !keeper.capture(context, target, depth, 0, {})) {
+    if (!direct || !keeper.capture(context, half ? half : target, depth, 0, {})) {
         error = "絵を残せません";
         return false;
     }
@@ -411,6 +428,20 @@ bool replace_with_kept(ID3D11Device* device, ID3D11DeviceContext* context, ID3D1
         return false;
     }
     note = format("残した大きさ 絵 %.0f KB・奥行き %.0f KB ", static_cast<double>(kept->picture.color.memory()) / 1024.0, static_cast<double>(kept->picture.depth.memory()) / 1024.0);
+    if (half) {
+        D3D11_TEXTURE2D_DESC desc{};
+        std::vector<std::uint8_t> a, b;
+        if (!read_pixels(device, direct.Get(), desc, a, error) || !read_pixels(device, target, desc, b, error)) return false;
+        const double here = mean_difference(a, b, kW, kH, 0, 0);
+        double shifted = 255.0;
+        for (const auto& [dx, dy] : {std::pair{-1, 0}, std::pair{1, 0}, std::pair{0, -1}, std::pair{0, 1}}) shifted = std::min(shifted, mean_difference(a, b, kW, kH, dx, dy));
+        note += format("直接描いた絵との平均の差 %.2f (1 px ずらすと %.2f) ", here, shifted);
+        if (here > kHalfDifference || here >= shifted) {
+            error = "半分の大きさから広げた絵が、直接描いた絵と合わない";
+            return false;
+        }
+        return scene3d::render_test::overlay_view(device, context, target, keeper.grid_depth(), t, error);
+    }
     // 重ねる前 (α も) と後の、2 回比べる
     for (const bool overlaid : {false, true}) {
         if (overlaid && (!scene3d::render_test::overlay_view(device, context, direct.Get(), {renderer.depth_view(), false}, t, error) ||
@@ -693,7 +724,19 @@ int run() {
             }
             std::string error;
             std::string kept_note;
-            const bool overlaid = t.kept ? replace_with_kept(device.Get(), context.Get(), target.Get(), renderer, t, kept_note, error)
+            ComPtr<ID3D11Texture2D> half;
+            if (t.kept_half) {
+                // エディタの view_render と同じ: 出力の枠も半分にする
+                scene3d::plugin::SceneRenderInput half_in = in;
+                half_in.frame = {t.frame.x / 2, t.frame.y / 2, t.frame.width / 2, t.frame.height / 2, true};
+                half = make_target(device.Get(), scene3d::half_of(scene3d::render_test::kImageWidth), scene3d::half_of(scene3d::render_test::kImageHeight), DXGI_FORMAT_B8G8R8A8_UNORM);
+                if (!half || !renderer.render(half.Get(), half_in, report)) {
+                    r.note += "半分の大きさで描けません: " + narrow(report.render.error) + " ";
+                    ok = false;
+                    break;
+                }
+            }
+            const bool overlaid = t.kept ? replace_with_kept(device.Get(), context.Get(), target.Get(), renderer, t, half.Get(), kept_note, error)
                                          : !(t.view_grid || t.background) || scene3d::render_test::overlay_view(device.Get(), context.Get(), target.Get(),
                                                                                                                 {renderer.depth_view(), false}, t, error);
             if (pass_no == 0) r.note += kept_note;

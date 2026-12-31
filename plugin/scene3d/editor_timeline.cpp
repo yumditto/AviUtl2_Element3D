@@ -470,11 +470,20 @@ void draw_ruler(const TimeArea& area, float top, float h) {
     ui::pop_font();
 }
 
+// 目盛りの下の細い段: 描いてあるコマの線と、上下につながる今の時間の線
+void draw_kept_row(const TimeArea& area, float top, float h) {
+    draw_kept_frames(area, top, h);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    shade_outside_range(dl, area, top, top + h);
+    const float x = area.x_of(g.time);
+    dl->AddLine(ImVec2(x, top), ImVec2(x, top + h), ui::color::accent, ui::px(ui::kLineBold));
+}
+
 }  // namespace
 
 void draw_timeline(float names_right) {
     const ImVec2 origin = ImGui::GetCursorScreenPos();
-    const float range_h = std::floor(ui::px(ui::kPlayRangeHeight)), ruler_h = std::floor(ImGui::GetFrameHeight());
+    const float range_h = std::floor(ui::px(ui::kPlayRangeHeight)), ruler_h = std::floor(ImGui::GetFrameHeight()), kept_h = std::floor(ui::px(ui::kKeptRow));
     TimeArea area;
     area.left = names_right;
     area.right = origin.x + ImGui::GetContentRegionAvail().x;
@@ -493,9 +502,10 @@ void draw_timeline(float names_right) {
     dl->PopClipRect();
     draw_play_range(area, origin.y, range_h);
     draw_ruler(area, origin.y + range_h, ruler_h);
+    draw_kept_row(area, origin.y + range_h + ruler_h, kept_h);
 
     // トラック (1 行 = 1 つのプロパティ)
-    ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + range_h + ruler_h));
+    ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + range_h + ruler_h + kept_h));
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ui::color::bg);
     ImGui::BeginChild("##tracks", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
     ImGui::PopStyleColor();

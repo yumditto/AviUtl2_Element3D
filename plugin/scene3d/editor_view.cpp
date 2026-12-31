@@ -21,22 +21,14 @@ double view_picture_scale() {
     return std::min(1.0, static_cast<double>(kMaxViewportSize) / static_cast<double>(std::max({c.width, c.height, 1})));
 }
 
+int view_picture_side(int canvas) { return std::max(static_cast<int>(canvas * view_picture_scale()), 1); }
+
 bool ensure_view_texture() {
-    const double k = view_picture_scale();
-    const int w = std::max(static_cast<int>(g.view_frame.canvas.width * k), 1), h = std::max(static_cast<int>(g.view_frame.canvas.height * k), 1);
+    const int w = view_picture_side(g.view_frame.canvas.width), h = view_picture_side(g.view_frame.canvas.height);
     if (g.view_tex && g.view_w == w && g.view_h == h) return true;
-    g.view_tex.Reset();
     g.view_srv.Reset();
-    D3D11_TEXTURE2D_DESC td{};
-    td.Width = static_cast<UINT>(w);
-    td.Height = static_cast<UINT>(h);
-    td.MipLevels = 1;
-    td.ArraySize = 1;
-    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-    td.SampleDesc.Count = 1;
-    td.Usage = D3D11_USAGE_DEFAULT;
-    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-    if (FAILED(g.device->CreateTexture2D(&td, nullptr, &g.view_tex))) return false;
+    g.view_tex = make_view_texture(w, h);
+    if (!g.view_tex) return false;
     if (FAILED(g.device->CreateShaderResourceView(g.view_tex.Get(), nullptr, &g.view_srv))) {
         g.view_tex.Reset();
         return false;
@@ -55,34 +47,63 @@ bool ensure_view_texture() {
 
 }  // namespace
 
+ComPtr<ID3D11Texture2D> make_view_texture(int width, int height) {
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = static_cast<UINT>(width);
+    td.Height = static_cast<UINT>(height);
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> texture;
+    g.device->CreateTexture2D(&td, nullptr, &texture);
+    return texture;
+}
+
+ViewRender view_render(const Scene& shown, const Camera& camera, bool moving, PictureSize size) {
+    ViewRender r;
+    SceneRenderInput& in = r.in;
+    in.scene = &shown;
+    in.owner = &g;
+    in.quality = shown.render.preview;
+    in.quality.ssaa = 1;  // エディタは表示の大きさで描くので、高品質の縮小はしない
+    in.quality.ray_passes = 0;  // レイトレーシングは出力だけ (M2-34)
+    // 何十回も描く被写界深度の「高品質」は、止まってから描く。動かしている間は「標準」
+    r.light = moving && in.quality.dof == DofQuality::High;
+    if (r.light) in.quality.dof = DofQuality::Standard;
+    in.moving = moving;
+    in.wait_shaders = false;
+    in.camera = &camera;
+    in.uv_checker = g.uv_checker;
+    const bool half = size == PictureSize::Half;
+    r.width = view_picture_side(g.view_frame.canvas.width);
+    r.height = view_picture_side(g.view_frame.canvas.height);
+    if (half) {
+        r.width = half_of(r.width);
+        r.height = half_of(r.height);
+    }
+    // 枠の中は、枠の大きさだけで描いたのと同じ絵にする (M2-66)。枠を出しているときは、光のにじみを枠の外から受け取らない
+    const PixelRect f = g.view_frame.frame_in_canvas();
+    const auto at = [k = view_picture_scale() * (half ? 0.5 : 1.0)](int v) { return static_cast<int>(v * k); };
+    in.frame = {at(f.x), at(f.y), std::max(at(f.width), 1), std::max(at(f.height), 1), g.frame_shown};
+    in.guard = text3d::win::StateGuard::Manual;  // 自前のデバイスなので軽い方で
+    in.shape_of = worker_shape;
+    return r;
+}
+
 // moving: 値・視点・時間を動かしている途中か、再生中
 void render_view(bool moving, bool play_only) {
     if (!g.view_tex || !g.has_doc || (!g.view_dirty && (moving || !g.view_light))) return;
     g.view_dirty = false;
     const auto t0 = std::chrono::steady_clock::now();
-    SceneRenderInput in;
-    in.scene = &g.shown;
-    in.owner = &g;
-    in.quality = g.shown.render.preview;
-    in.quality.ssaa = 1;  // エディタは表示の大きさで描くので、高品質の縮小はしない
-    in.quality.ray_passes = 0;  // レイトレーシングは出力だけ (M2-34)
-    // 何十回も描く被写界深度の「高品質」は、止まってから描く。動かしている間は「標準」
-    g.view_light = moving && in.quality.dof == DofQuality::High;
-    if (g.view_light) in.quality.dof = DofQuality::Standard;
-    in.moving = moving;
-    in.wait_shaders = false;
     const Camera view = view_cam_in(g.shown);
-    in.camera = &view;
-    in.uv_checker = g.uv_checker;
-    // 枠の中は、枠の大きさだけで描いたのと同じ絵にする (M2-66)。枠を出しているときは、光のにじみを枠の外から受け取らない
-    const PixelRect f = g.view_frame.frame_in_canvas();
-    const auto at = [k = view_picture_scale()](int v) { return static_cast<int>(v * k); };
-    in.frame = {at(f.x), at(f.y), std::max(at(f.width), 1), std::max(at(f.height), 1), g.frame_shown};
-    in.guard = text3d::win::StateGuard::Manual;  // 自前のデバイスなので軽い方で
-    in.shape_of = worker_shape;
+    const ViewRender r = view_render(g.shown, view, moving);
+    g.view_light = r.light;
     const auto spent = [&] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); };
     // 前の周で残したコマがあれば、描かずに出す (M2-76)
-    if (begin_play_picture(in, play_only)) {
+    if (begin_play_picture(r, play_only)) {
         g.view_light = true;
         if (!g.picked.empty()) follow_play_shapes(false);  // 選択の枠とギズモの大きさのため
         g.view_ms = spent();
@@ -91,7 +112,7 @@ void render_view(bool moving, bool play_only) {
     if (g.playing) follow_play_shapes(play_only);  // 再生しながら視点を動かしている間は、待たずに頼むだけ
     const bool shapes_ready = play_only && play_shapes_ready();
     SceneRenderReport report;
-    const bool drawn = g.renderer.render(g.view_tex.Get(), in, report);
+    const bool drawn = g.renderer.render(g.view_tex.Get(), r.in, report);
     keep_play_picture(report, drawn, shapes_ready);
     set_trouble(Trouble::Render, drawn ? std::wstring() : L"描画に失敗: " + report.render.error);
     // クリスタル・映り込み・霧・煙も、動かしている間は軽く描く
@@ -117,10 +138,10 @@ void render_view(bool moving, bool play_only) {
 //	画面: 中 (視点)
 //---------------------------------------------------------------------
 // 視点のカメラ (size: 描く絵 = g.view_frame.canvas の大きさ。物の大きさは出力の枠の高さで決まる。render_view と同じ写り方)
-FrameCamera view_camera(ImVec2 size) {
+FrameCamera view_camera(ImVec2 size) { return view_camera(view_cam_in(g.shown), size); }
+FrameCamera view_camera(const Camera& camera, ImVec2 size) {
     const float scene_h = static_cast<float>(std::max(g.scene.settings.height, 1));
-    const Camera c = view_cam_in(g.shown);
-    return make_frame_camera(&c, size.x, size.y, scene_h, static_cast<float>(g.view_frame.frame.height) / scene_h);
+    return make_frame_camera(&camera, size.x, size.y, scene_h, static_cast<float>(g.view_frame.frame.height) / scene_h);
 }
 
 std::optional<SurfaceHit> surface_at(const FrameCamera& camera, float x, float y, ImVec2 size) {

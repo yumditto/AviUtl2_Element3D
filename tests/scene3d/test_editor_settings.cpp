@@ -56,6 +56,7 @@ TEST_CASE("エディタの設定: 全部の項目が、書いて読むと同じ"
     now.play.return_to_start = !now.play.return_to_start;
     now.play.cache = !now.play.cache;
     now.play.cache_mb = 4096;
+    now.play.cache_idle = !now.play.cache_idle;
     PreviewBackground& b = now.view.background;
     b.kind = PreviewBackgroundKind::Image;
     b.color = 0x00FF7F;
@@ -118,6 +119,7 @@ TEST_CASE("エディタの設定: 先読み (M2-76)") {
     const EditorSettings initial;
     CHECK(initial.play.cache);
     CHECK(initial.play.cache_mb == 1024);
+    CHECK_FALSE(initial.play.cache_idle);
     // メモリの上限は、選べる大きさに直す
     const auto size = [](const char* text) { return read_editor_settings(text).values.play.cache_mb; };
     CHECK(size(R"({"play": {"cache_mb": 512}})") == 512);

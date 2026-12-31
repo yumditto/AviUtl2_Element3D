@@ -20,6 +20,12 @@ struct DepthParams {
     float rest[4];
 };
 static_assert(sizeof(DepthParams) == 48);
+// shaders/enlarge.hlsl の cbuffer EnlargeParams
+struct EnlargeParams {
+    float to_uv[2];
+    float pad[2];
+};
+static_assert(sizeof(EnlargeParams) == 16);
 
 bool make_texture(ID3D11Device* device, UINT width, UINT height, DXGI_FORMAT format, D3D11_USAGE usage, UINT bind, UINT cpu, ComPtr<ID3D11Texture2D>& out) {
     D3D11_TEXTURE2D_DESC td{};
@@ -34,6 +40,34 @@ bool make_texture(ID3D11Device* device, UINT width, UINT height, DXGI_FORMAT for
     td.CPUAccessFlags = cpu;
     out.Reset();
     return SUCCEEDED(device->CreateTexture2D(&td, nullptr, &out));
+}
+
+// 全画面三角形を rtv に描く状態にする (シェーダと入力は、この後に呼ぶ側が決める)
+void begin_fullscreen(ID3D11DeviceContext* context, ID3D11VertexShader* vs, ID3D11RenderTargetView* rtv, UINT width, UINT height) {
+    context->OMSetRenderTargets(1, &rtv, nullptr);
+    context->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
+    context->OMSetDepthStencilState(nullptr, 0);
+    context->RSSetState(nullptr);
+    const D3D11_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f};
+    context->RSSetViewports(1, &vp);
+    context->IASetInputLayout(nullptr);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->VSSetShader(vs, nullptr, 0);
+    context->GSSetShader(nullptr, nullptr, 0);
+    context->HSSetShader(nullptr, nullptr, 0);
+    context->DSSetShader(nullptr, nullptr, 0);
+}
+
+// t1 の絵を読んで描く。次に描くときに書く先として使えるように、描いた後に外す
+void draw_fullscreen(ID3D11DeviceContext* context, ID3D11PixelShader* ps, ID3D11Buffer* cb, ID3D11ShaderResourceView* srv) {
+    context->PSSetShader(ps, nullptr, 0);
+    context->PSSetConstantBuffers(0, 1, &cb);
+    context->PSSetShaderResources(1, 1, &srv);
+    context->Draw(3, 0);
+    srv = nullptr;
+    context->PSSetShaderResources(1, 1, &srv);
+    ID3D11RenderTargetView* none = nullptr;
+    context->OMSetRenderTargets(1, &none, nullptr);
 }
 
 bool same_size(ID3D11Texture2D* texture, UINT width, UINT height) {
@@ -86,29 +120,55 @@ bool PictureKeeper::draw_depth(ID3D11Device* device, ID3D11DeviceContext* contex
     p.near_z = depth.near_z;
     p.far_z = depth.far_z;
     context->UpdateSubresource(cb_.Get(), 0, nullptr, &p, 0, 0);
-    ID3D11RenderTargetView* rtv = depth_rtv_.Get();
-    context->OMSetRenderTargets(1, &rtv, nullptr);
-    context->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
-    context->OMSetDepthStencilState(nullptr, 0);
-    context->RSSetState(nullptr);
-    const D3D11_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f};
-    context->RSSetViewports(1, &vp);
-    context->IASetInputLayout(nullptr);
-    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    context->VSSetShader(vs_.Get(), nullptr, 0);
-    context->GSSetShader(nullptr, nullptr, 0);
-    context->HSSetShader(nullptr, nullptr, 0);
-    context->DSSetShader(nullptr, nullptr, 0);
-    context->PSSetShader(ps_[depth.view.samples > 1 ? 1 : 0].Get(), nullptr, 0);
-    ID3D11Buffer* cb = cb_.Get();
-    context->PSSetConstantBuffers(0, 1, &cb);
-    ID3D11ShaderResourceView* srv = depth.view.srv;
-    context->PSSetShaderResources(1, 1, &srv);
-    context->Draw(3, 0);
-    srv = nullptr;  // 次に描くときに深度として使うため、外す
-    context->PSSetShaderResources(1, 1, &srv);
-    rtv = nullptr;
-    context->OMSetRenderTargets(1, &rtv, nullptr);
+    begin_fullscreen(context, vs_.Get(), depth_rtv_.Get(), width, height);
+    draw_fullscreen(context, ps_[depth.view.samples > 1 ? 1 : 0].Get(), cb_.Get(), depth.view.srv);
+    return true;
+}
+
+// 縦横半分の絵 (unpacked_ に戻したもの) を、color の大きさに広げて書く
+bool PictureKeeper::enlarge(ID3D11DeviceContext* context, const PackedPicture& picture, ID3D11Texture2D* color) {
+    ComPtr<ID3D11Device> device;
+    context->GetDevice(&device);
+    if (!small_.sampler) {
+        ComPtr<ID3DBlob> vs, ps;
+        std::wstring error;
+        D3D11_BUFFER_DESC bd{};
+        bd.ByteWidth = sizeof(EnlargeParams);
+        bd.Usage = D3D11_USAGE_DEFAULT;
+        bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        D3D11_SAMPLER_DESC sd{};
+        sd.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+        sd.MaxLOD = D3D11_FLOAT32_MAX;
+        if (!text3d::win::load_shader("post", "vsmain", "vs_5_0", vs, error) || !text3d::win::load_shader("enlarge", "psenlarge", "ps_5_0", ps, error) ||
+            FAILED(device->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &small_.vs)) ||
+            FAILED(device->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &small_.ps)) ||
+            FAILED(device->CreateBuffer(&bd, nullptr, &small_.cb)) || FAILED(device->CreateSamplerState(&sd, &small_.sampler))) {
+            small_ = {};
+            return false;
+        }
+    }
+    const auto w = static_cast<UINT>(picture.width), h = static_cast<UINT>(picture.height);
+    if (!small_.srv || !same_size(small_.texture.Get(), w, h)) {
+        small_.srv.Reset();
+        if (!make_texture(device.Get(), w, h, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, small_.texture) ||
+            FAILED(device->CreateShaderResourceView(small_.texture.Get(), nullptr, &small_.srv))) {
+            return false;
+        }
+    }
+    ComPtr<ID3D11RenderTargetView> rtv;
+    if (FAILED(device->CreateRenderTargetView(color, nullptr, &rtv))) return false;
+    context->UpdateSubresource(small_.texture.Get(), 0, nullptr, unpacked_.data(), w * 4, 0);
+    D3D11_TEXTURE2D_DESC td{};
+    color->GetDesc(&td);
+    // 半分の大きさは切り上げなので、大きさが奇数のときは、右と下が半画素はみ出している。倍率は、いつもちょうど 2
+    const EnlargeParams p{{0.5f / static_cast<float>(w), 0.5f / static_cast<float>(h)}, {}};
+    context->UpdateSubresource(small_.cb.Get(), 0, nullptr, &p, 0, 0);
+    begin_fullscreen(context, small_.vs.Get(), rtv.Get(), td.Width, td.Height);
+    ID3D11SamplerState* sampler = small_.sampler.Get();
+    context->PSSetSamplers(0, 1, &sampler);
+    draw_fullscreen(context, small_.ps.Get(), small_.cb.Get(), small_.srv.Get());
     return true;
 }
 
@@ -147,6 +207,16 @@ bool PictureKeeper::capture(ID3D11DeviceContext* context, ID3D11Texture2D* color
         thread_ = std::thread([this] { run(); });
     }
     return true;
+}
+
+int PictureKeeper::pending() const {
+    const std::lock_guard lock(mutex_);
+    return static_cast<int>(std::count_if(slots_.begin(), slots_.end(), [](const Slot& s) { return s.state != State::Free; }));
+}
+
+int PictureKeeper::reading() const {
+    const std::lock_guard lock(mutex_);
+    return static_cast<int>(std::count_if(slots_.begin(), slots_.end(), [](const Slot& s) { return s.state == State::Reading; }));
 }
 
 void PictureKeeper::unmap(ID3D11DeviceContext* context, Slot& slot) {
@@ -219,8 +289,12 @@ void PictureKeeper::run() {
 
 bool PictureKeeper::show(ID3D11DeviceContext* context, const KeptPicture& picture, ID3D11Texture2D* color) {
     const PackedPicture &c = picture.color, &d = picture.depth;
-    if (c.empty() || !same_size(color, static_cast<UINT>(c.width), static_cast<UINT>(c.height))) return false;
+    if (c.empty() || !color) return false;
     const auto w = static_cast<UINT>(c.width), h = static_cast<UINT>(c.height);
+    D3D11_TEXTURE2D_DESC td{};
+    color->GetDesc(&td);
+    const bool full = td.Width == w && td.Height == h;
+    if (!full && (half_of(static_cast<int>(td.Width)) != c.width || half_of(static_cast<int>(td.Height)) != c.height)) return false;
     if (!d.empty() && (!shown_srv_ || shown_w_ != w || shown_h_ != h)) {
         shown_srv_.Reset();
         ComPtr<ID3D11Device> device;
@@ -234,7 +308,8 @@ bool PictureKeeper::show(ID3D11DeviceContext* context, const KeptPicture& pictur
     }
     unpacked_.resize(std::size_t{w} * h * 4);
     unpack_picture(c, unpacked_.data(), std::size_t{w} * 4);
-    context->UpdateSubresource(color, 0, nullptr, unpacked_.data(), w * 4, 0);
+    if (full) context->UpdateSubresource(color, 0, nullptr, unpacked_.data(), w * 4, 0);
+    else if (!enlarge(context, c, color)) return false;
     if (!d.empty()) {
         unpack_picture(d, unpacked_.data(), std::size_t{w} * 2);
         context->UpdateSubresource(shown_depth_.Get(), 0, nullptr, unpacked_.data(), w * 2, 0);
@@ -271,6 +346,7 @@ void PictureKeeper::release() {
     depth_rtv_.Reset();
     shown_depth_.Reset();
     shown_srv_.Reset();
+    small_ = {};
     showing_ = showing_depth_ = false;
     std::vector<std::uint8_t>().swap(unpacked_);
 }

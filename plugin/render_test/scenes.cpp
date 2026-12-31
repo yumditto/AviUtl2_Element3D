@@ -5243,6 +5243,15 @@ TestScene play_cache_mix() {
     return t;
 }
 
+// 134. 先読みの「縦横を半分にする」(M2-78): 127 と同じ場面を半分の大きさで描き、残して、広げて出す。ぼやけるだけで、ずれない
+TestScene play_cache_half() {
+    TestScene t = view_backdrop();
+    t.name = "play_cache_half";
+    t.about = "先読み: 縦横半分に描いた絵を、広げて出す。直接描いた絵 (play_cache_view) より少しぼやけるだけで、場所はずれない。物の奥のグリッドは隠れる";
+    t.kept = t.kept_half = true;
+    return t;
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -5375,6 +5384,7 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(solo_light());
     v.push_back(play_cache_view());
     v.push_back(play_cache_mix());
+    v.push_back(play_cache_half());
     return v;
 }
 

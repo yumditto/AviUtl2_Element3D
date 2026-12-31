@@ -43,7 +43,7 @@ float free_bottom(const std::vector<Placed>& placed, float x, ImVec2 size, float
 }  // namespace
 
 void notify(std::wstring_view text, Notice kind) { show_notice(text, kind, false); }
-void notify_done(std::wstring_view text) { show_notice(text, Notice::Other, true); }
+void notify_done(std::wstring_view text, Notice kind) { show_notice(text, kind, true); }
 
 void expire_notice() {
     if (g.hwnd) KillTimer(g.hwnd, kNoticeTimer);
@@ -95,7 +95,11 @@ void draw_messages(ImVec2 mn, ImVec2 mx, bool locked) {
         ui::pop_font();
         placed.push_back({ImVec2(at.x - pad, at.y - pad), ImVec2(at.x + ts.x + pad, at.y + ts.y + pad)});
     }
-    // 下から: 途中の表示・注意・エラー・編集できない理由
+    // 下から: 先読みの箱・途中の表示・注意・エラー・編集できない理由
+    if (const auto top = draw_play_ahead_box(mn, mx, [&](float x, ImVec2 size) { return std::floor(free_bottom(placed, x, size, bottom, ui::px(ui::space::xs))); })) {
+        bottom = *top - ui::px(ui::space::xs);
+        ImGui::SetCursorScreenPos(mn);
+    }
     std::vector<Line> lines;
     const auto now = std::chrono::steady_clock::now();
     const bool busy = g.has_doc && g.worker && !g.worker->idle();

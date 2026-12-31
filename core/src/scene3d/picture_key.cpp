@@ -10,6 +10,8 @@
 #include "scene3d/modifiers.hpp"
 #include "scene3d/relief.hpp"
 #include "scene3d/shape.hpp"
+#include "scene3d/solo.hpp"
+#include "scene3d/text_look.hpp"
 
 namespace scene3d {
 
@@ -73,9 +75,13 @@ concept MadeOf = requires { T{std::declval<A>()...}; };
 
 // シーンの値を鍵に入れる。
 // 構造体は「const auto& [全部のメンバー] = o;」と受けてから、絵に効くものを渡す。メンバーを足すとここがコンパイルできなくなるので、
-// 絵に効く値なら並びと all(...) の両方へ、効かない値なら並びだけに足す (効かない理由も書く)。テストは test_picture_key.cpp
+// 絵に効く値なら並びと all(...) の両方へ、効かない値なら並びだけに足す (効かない理由も書く)。テストは test_picture_key.cpp。
+// 時間で変わる値の元 (速さ・出す範囲・キーなど) は、その時間の絵には要らないが、「どの時間でも同じ絵になるか」には要る。
+// source_ のとき (source_key) だけ入れる
 class SceneKey : public KeyHash {
 public:
+    explicit SceneKey(bool source = false) : source_(source) {}
+
     template <class... T>
     void all(const T&... v) {
         (add(v), ...);
@@ -380,12 +386,14 @@ public:
     void add(const VolumeProps& o) {
         const auto& [shape, size, color, density, edge, noise, noise_size, detail, puff, noise_speed, noise_change, light, anisotropy, ambient, shadow,
                      glow_color, glow, noise_moved, noise_turned] = o;  // 速さは、流れた量 (noise_moved・noise_turned) に入っている
+        if (source_) all(noise_speed, noise_change);
         all(shape, size, color, density, edge, noise, noise_size, detail, puff, light, anisotropy, ambient, shadow, glow_color, glow, noise_moved,
             noise_turned);
     }
     void add(const MotesProps& o) {
         const auto& [shape, size, edge, count, seed, mote_size, size_random, color, opacity, soft, flow, flow_random, sway, sway_speed, twinkle,
                      twinkle_speed, light, anisotropy, ambient, glow_color, glow, flow_moved, sway_turned, twinkle_turned] = o;  // 速さは同じく
+        if (source_) all(flow, sway_speed, twinkle_speed);
         all(shape, size, edge, count, seed, mote_size, size_random, color, opacity, soft, flow_random, sway, twinkle, light, anisotropy, ambient,
             glow_color, glow, flow_moved, sway_turned, twinkle_turned);
     }
@@ -399,6 +407,7 @@ public:
                      light, model, extrude, revolve, sweep, camera, volume, motes, shadow, deforms, boolean, boolean_op, time_in, time_out, in_range,
                      solo_hidden] = o;
         all(id, type, parent, visible, transform, materials, shadow, deforms, boolean, boolean_op, in_range, solo_hidden);
+        if (source_) all(time_in, time_out);
         const auto extruded = [&] { all(bevel, borders, border_join); };
         switch (type) {
             case ObjectType::Empty: break;
@@ -430,6 +439,7 @@ public:
     void add(const Settings& o) {
         const auto& [width, height, fps, duration] = o;  // 大きさは写り方に効く。fps・長さは絵に出ない
         all(width, height);
+        if (source_) all(fps, duration);
     }
     void add(const EnvironmentBackground& o) {
         const auto& [show, blur, brightness, opacity] = o;
@@ -446,6 +456,7 @@ public:
     void add(const Fog& o) {
         const auto& [enabled, color, density, start, range, height_base, height_fade, noise, noise_size, noise_speed, noise_change, light, anisotropy,
                      ambient, glow, noise_moved, noise_turned] = o;  // 速さは、流れた量に入っている
+        if (source_) all(noise_speed, noise_change);
         all(enabled, color, density, start, range, height_base, height_fade, noise, noise_size, light, anisotropy, ambient, glow, noise_moved,
             noise_turned);
     }
@@ -473,6 +484,81 @@ public:
         // render は、描くときの品質 (PictureInput::quality) だけを使う。animation・controls・text_animators は、その時間の値になっている
         const auto& [settings, materials, objects, active_camera, environment, fog, effects, render, animation, controls, text_animators, next_id] = o;
         all(settings, materials, objects, active_camera, environment, fog, effects);
+        if (source_) all(render.preview, animation, controls, text_animators);  // render.final は出力だけ
+    }
+
+    //-----------------------------------------------------------------
+    //	時間で変わる値の元 (source_key だけが使う)
+    //-----------------------------------------------------------------
+    void add(const ElasticShape& o) {
+        const auto& [peak, decay, amplitude] = o;
+        all(peak, decay, amplitude);
+    }
+    void add(const BounceShape& o) {
+        const auto& [x, y] = o;
+        all(x, y);
+    }
+    void add(const CurvePoint& o) {
+        const auto& [x, y, in_x, in_y, out_x, out_y, split] = o;  // split はハンドルの動かし方
+        all(x, y, in_x, in_y, out_x, out_y);
+    }
+    void add(const EaseCurve& o) {
+        const auto& [ease, bezier, curve, reverse, elastic, bounce] = o;
+        all(ease, bezier, curve, reverse, elastic, bounce);
+    }
+    void add(const Key& o) {
+        add(static_cast<const EaseCurve&>(o));
+        all(o.t, o.v);
+    }
+    void add(const Track& o) {
+        const auto& [target, keys] = o;
+        all(target, keys);
+    }
+    void add(const ControlBinding& o) {
+        const auto& [target, index, scale, offset] = o;
+        all(target, index, scale, offset);
+    }
+    void add(const Control& o) {
+        const auto& [id, name, default_value, min, max, bindings] = o;  // id・name は一覧の表示
+        all(default_value, min, max, bindings);
+    }
+    void add(const TextAnimator& o) {
+        const auto& [id, name, enabled, kind, unit, order, seed, direction, start, duration, overlap, curve, delay, bend, bend_direction, arc_rotate,
+                     arc_align, wiggle_speed, wiggle_correlation, wiggle_scale, wave_length, scatter_opacity, range_start, range_end, range_offset,
+                     range_shape, type_speed, type_fade, position, rotation, scale, opacity, pivot] = o;
+        all(id, enabled, kind, unit, order, seed, direction, start, duration, overlap, curve, delay, bend, bend_direction, arc_rotate, arc_align,
+            wiggle_speed, wiggle_correlation, wiggle_scale, wave_length, scatter_opacity, range_start, range_end, range_offset, range_shape, type_speed,
+            type_fade, position, rotation, scale, opacity, pivot);  // id はキーの行き先
+    }
+
+    // ダイアログの文字。timed: 文字アニメとシャインの進み具合は、エディタの時間から決め直す (今入っている値は使わない)
+    void add(const BorderLook& o) {
+        const auto& [width, step_back, thickness, bevel, bevel_profile, material, color, glow, gradient, gradient_color, gradient_angle, splits,
+                     split_width, split_depth, split_material, split_color, split_height] = o;
+        all(width, step_back, thickness, bevel, bevel_profile, material, color, glow, gradient, gradient_color, gradient_angle, splits, split_width,
+            split_depth, split_material, split_color, split_height);
+    }
+    void add(const TextGradientLook& o) {
+        const auto& [enabled, count, stops, angle, range, target, blend] = o;
+        all(enabled, count, stops, angle, range, target, blend);
+    }
+    void add(const PatternLook& o) {
+        const auto& [type, target, strength, scale, angle, color] = o;
+        all(type, target, strength, scale, angle, color);
+    }
+    void add_look(const TextLook& look, bool timed) {
+        const auto& [shape, bevel, face_material, side_material, roughness_scale, color, gradient, glow, shine, pattern_count, patterns, anim,
+                     border_count, border_join, borders, transform] = look;
+        all(shape, bevel, face_material, side_material, roughness_scale, color, gradient, glow, pattern_count, patterns, border_count, border_join,
+            borders, transform);
+        {
+            const auto& [strength, position, duration, delay, interval, angle, width, softness, tint, target] = shine;
+            all(strength, duration, delay, interval, angle, width, softness, tint, target);
+            if (!timed || !(duration > 0.0f)) add(position);  // resolve_shine_time と同じ条件
+        }
+        const auto& [enabled, duration, timing, unit, order, overlap, easing, seed, moved, custom_curve, active, direction, progress] = anim;
+        all(enabled, duration, timing, unit, order, overlap, easing, seed, moved, custom_curve);
+        if (!timed) all(active, direction, progress);
     }
     void add(const PixelRect& o) {
         const auto& [x, y, width, height] = o;
@@ -523,6 +609,9 @@ public:
         }
         add(o.deforms);  // 変形の細かさに合わせて切った形になる
     }
+
+private:
+    bool source_;
 };
 
 }  // namespace
@@ -530,6 +619,29 @@ public:
 PictureKey picture_key(const PictureInput& input) {
     SceneKey k;
     k.add(input);
+    return k.result();
+}
+
+PictureKey source_key(const PictureSource& s) {
+    SceneKey k(true);
+    k.all(s.scene != nullptr, s.look != nullptr, s.text_time.has_value(), s.camera != nullptr, s.host_camera, s.solo != nullptr);
+    if (s.scene) k.add(*s.scene);
+    if (s.look) {
+        k.add_look(*s.look, s.text_time.has_value());
+        k.add(s.text_pivot);
+        if (s.text_time) {
+            const PictureSource::TextTime& t = *s.text_time;
+            k.all(t.mode, t.offset, t.speed, t.total);
+            // 繰り返しのときは、本体のカーソルに近い周の時間になる
+            const bool moves = s.look->anim.enabled || s.look->shine.duration > 0.0f;
+            if (t.mode == TimeMode::Loop && moves) k.add(t.now);
+        }
+    }
+    k.word(s.controls.size());
+    for (const float v : s.controls) k.add(v);
+    if (s.camera) k.add(*s.camera);
+    if (s.solo) k.all(s.solo->lights, s.solo->ids);  // known は、足した物を見分けるだけ
+    k.all(s.fps, s.width, s.height, s.frame, s.framed, s.uv_checker, s.with_depth, s.outside);
     return k.result();
 }
 

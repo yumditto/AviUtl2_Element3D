@@ -99,8 +99,9 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | `editor_backdrop.cpp` | プレビューの背景の設定 (3 か所に同じものを出す) と、画像の読み込み | `draw_backdrop_settings`・`switch_backdrop`・`refresh_backdrop_image` | [m3-ui.md](m3-ui.md) |
 | `editor_gizmo.cpp` | 視点のギズモ (移動・回転・拡大縮小・文字のカーニング)、吸着、外接直方体 | `handle_gizmo`・`draw_gizmo`・`snap_move`・`body_of` | [s4-gizmo.md](s4-gizmo.md) |
 | `editor_timeline.cpp` | タイムライン: 時間の目盛りと再生位置の印、行、キー、出す範囲のバー | `draw_timeline`・`draw_ruler`・`seek_host` | [s2-timeline.md](s2-timeline.md) |
-| `editor_playback.cpp` | エディタの再生 (進め方・次のコマの時刻に描かせるタイマー・止め方のメニュー) と、目盛りの上の再生範囲の帯。出すコマの計算は core の `play_range.hpp` | `start_playback`・`advance_playback`・`schedule_play_frame`・`draw_play_range`・`set_range_edge` | [m3-operation.md](m3-operation.md) |
+| `editor_playback.cpp` | エディタの再生 (進め方・次のコマの時刻に描かせるタイマー・止め方のメニュー) と、目盛りの上の再生範囲の帯。出すコマの計算は core の `play_range.hpp` | `start_playback`・`advance_playback`・`schedule_play_frame`・`draw_play_range`・`set_range_edge`・`start_prepared_playback` | [m3-operation.md](m3-operation.md) |
 | `editor_play_cache.cpp` | 再生の先読み: 残したコマを探して出す・残してよい絵かを決める・メモリの上限・捨てる時。鍵と残し方は core の `picture_key.hpp`・`play_cache.hpp`、GPU との間は `picture_keeper.*` | `begin_play_picture`・`keep_play_picture`・`update_play_cache`・`clear_play_cache`・`follow_play_shapes` | [m3-operation.md](m3-operation.md) |
+| `editor_play_ahead.cpp` | 再生の前に描いておく: 「範囲を先読みして再生」と、手を止めている間の先読み。視点の下の箱 (進み具合・大きさの選択) と、目盛りの下の青い線。段取りは core の `play_ahead.hpp`、残す所は `editor_play_cache.cpp` | `toggle_play_ahead`・`advance_play_ahead`・`check_idle_ahead`・`draw_play_ahead_box`・`draw_kept_frames` | [m3-operation.md](m3-operation.md) |
 | `editor_timeline_bar.cpp` | タイムラインの上の行: 再生と時間、選んだキーの設定 (並べた形・1 つのボタンにまとめた形)。置き場所は core の `timeline_layout.hpp` | `draw_timeline_bar`・`draw_key_row`・`draw_key_menu` | [m3-ui.md](m3-ui.md) |
 | `editor_curve.cpp` | イージングの曲線の窓 | `draw_curve_editor`・`open_curve_for_key` | [s2-timeline.md](s2-timeline.md) |
 | `editor_path.cpp` | パスの窓 (押し出し・回転体の断面・スイープのレール) | `draw_path_editor`・`open_path_editor` | [s6-path.md](s6-path.md) |
@@ -132,7 +133,7 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 |---|---|
 | `ui_theme.*` | 色・大きさなどの見た目の値 |
 | `ui_widgets.*` | 共通の部品。宣言は全部 `ui_widgets.hpp`。中身は、値の部品 (数値の欄・スイッチ・選ぶ一覧)・ボタン・行・文がここ |
-| `ui_panels.cpp` | まとまりの部品の中身: 見出し (`section`)・形を選ぶ格子 (`choice_grid`)・絵で選ぶ格子 (`picture_grid`)・アイコンのボタン・縦のタブ・一番上の行 (`title_row`)・オンとオフのまとめ (`switch_row`)・カード (`begin_card`)・視点の上に重ねる箱 (`begin_overlay`) |
+| `ui_panels.cpp` | まとまりの部品の中身: 見出し (`section`)・形を選ぶ格子 (`choice_grid`)・絵で選ぶ格子 (`picture_grid`)・アイコンのボタン・縦のタブ・一番上の行 (`title_row`)・オンとオフのまとめ (`switch_row`)・カード (`begin_card`)・視点の上に重ねる箱 (`begin_overlay`)・時間のかかる作業の箱 (`task_box`) |
 | `ui_list.cpp` | 探す・並べる部品の中身: 探す欄 (`search_input`)・一覧の行 (`icon_row`)・絵の並ぶメニュー (`menu_cell`)・種類を選んで足すメニュー (`menu_entry`)・押してほしいボタン (`primary_button`)・見えている分だけを作る格子 (`CellGrid`) |
 | `ui_keys.cpp` | ショートカットキーの割り当ての行: キーの札と、キーを待つ欄 (`key_row`・`key_field`)・重なりの答え (`key_answers`)・一覧の題 (`list_heading`) |
 | `ui_places.cpp` | 参照先の行 (`place_row`) |
@@ -140,7 +141,7 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | `ui_color.cpp` | 色の欄 (`color_edit`)・色見本 (`color_swatches`)・色を選ぶ窓。色の計算は core の `color_pick.hpp` |
 | `ui_icons.*` | 線のアイコン (24×24 のマス、太さ 1.6)。足すときは `Icon` に名前、`draw_icon` に線 |
 | `view_grid_gpu.*` | 視点のグリッド |
-| `picture_keeper.*` | 視点の絵 (とグリッド用の奥行き) を GPU から読み戻して裏で詰める・残した絵を視点へ書く (先読み) |
+| `picture_keeper.*` | 視点の絵 (とグリッド用の奥行き) を GPU から読み戻して裏で詰める・残した絵を視点へ書く (先読み。縦横半分の絵は広げる) |
 | `view_backdrop.*` | プレビューの背景を描く・画像を裏で読む・背景の明るさで線の色を分ける (`by_tone`) |
 | `material_thumbs.*` | シーンの質感と、用意してある質感の小さな絵 |
 | `preset_thumbs.*` | 参照先の質感・モデル・環境マップの小さな絵: 裏で読み・作り、ファイルに残す |
@@ -183,7 +184,7 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | ショートカットキーの割り当て (重なり・入れ替え・ファイル・文の中のキー) | `key_bindings.hpp` |
 | タイムラインの上の行・名前の列・時間の目盛り・再生範囲のつまみの置き場所 | `timeline_layout.hpp` |
 | 再生範囲と、エディタの再生で出すコマ | `play_range.hpp` ([m3-operation.md](m3-operation.md)) |
-| 再生の先読み | `play_cache.hpp` (残す・引く・捨てる順・上限)・`picture_key.hpp` (同じ絵かどうかの鍵。描く値を足したら、ここにも足す)・`picture_pack.hpp` (絵を劣化なしで詰める) ([m3-operation.md](m3-operation.md)) |
+| 再生の先読み | `play_cache.hpp` (残す・引く・捨てる順・上限)・`picture_key.hpp` (同じ絵かどうかの鍵。描く値を足したら、ここにも足す)・`picture_pack.hpp` (絵を劣化なしで詰める)・`play_ahead.hpp` (先に描く段取り・コマの番号と鍵の表・青い線・残り時間) ([m3-operation.md](m3-operation.md)) |
 | 質感・モデルの一覧の上の行の置き場所 | `library_layout.hpp` |
 | 色を選ぶ窓の計算 (HSV・16 進) | `color_pick.hpp` |
 | 右の設定のタブの並び・効果のオンとオフ | `inspector_tabs.hpp`・`effect_switch.hpp` |

@@ -32,6 +32,7 @@
 #include "glyph_factory.hpp"
 #include "imgui.h"
 #include "material_thumbs.hpp"
+#include "picture_keeper.hpp"
 #include "plugin_state.hpp"
 #include "preset_shelf.hpp"
 #include "preset_thumbs.hpp"
@@ -49,6 +50,7 @@
 #include "scene3d/model.hpp"
 #include "scene3d/motes.hpp"
 #include "scene3d/pbr_set.hpp"
+#include "scene3d/play_ahead.hpp"
 #include "scene3d/play_cache.hpp"
 #include "scene3d/play_range.hpp"
 #include "scene3d/preset_groups.hpp"
@@ -114,8 +116,8 @@ enum class Trouble {
     Undecided,   // 参照先に同じ名前のファイルが 2 つ以上あって、選べない (M2-71)
 };
 constexpr int kTroubleCount = 7;
-// 時間で消える注意の種類。Cursor は、本体のカーソルを動かせたら先に消す
-enum class Notice { Other, Cursor };
+// 時間で消える注意の種類。Cursor は、本体のカーソルを動かせたら先に消す。PlayAhead は、もう一度先読みを始めたら先に消す
+enum class Notice { Other, Cursor, PlayAhead };
 
 struct Editor {
     HWND hwnd = nullptr;
@@ -406,7 +408,7 @@ extern Editor g;
 // キーで動く操作の全部 (キーの無い操作も)。並びは表 (kCommands) と同じ
 enum class Command {
     // 全体
-    Play, RangeStart, RangeEnd, Undo, Redo, WideView, LiveUpdate, WorkLayout, WorkMaterial, WorkAnime, EditorSettings,
+    Play, PlayAhead, RangeStart, RangeEnd, Undo, Redo, WideView, LiveUpdate, WorkLayout, WorkMaterial, WorkAnime, EditorSettings,
     // 道具
     ToolSelect, ToolMove, ToolRotate, ToolScale, Snap, Magnet, Grid, OutputFrame, CameraSwitch, BackdropSwitch, Solo,
     // オブジェクト
@@ -463,7 +465,7 @@ CaughtKey take_caught_key();
 constexpr UINT_PTR kNoticeTimer = 2;  // 注意を消すタイマー (window_proc が expire_notice を呼ぶ)
 
 void notify(std::wstring_view text, Notice kind = Notice::Other);  // 注意。kMessageSeconds で消える
-void notify_done(std::wstring_view text);                          // 終わった知らせ (「保存しました」など)
+void notify_done(std::wstring_view text, Notice kind = Notice::Other);  // 終わった知らせ (「保存しました」など)
 void clear_notice(Notice kind);  // その種類の注意が出ていれば消す
 void expire_notice();
 void set_trouble(Trouble kind, std::wstring_view text);  // 空なら直った
@@ -527,6 +529,7 @@ bool host_camera_linked();
 bool showing_host_camera();
 bool viewing_render_camera();
 Camera view_cam_in(const Scene& scene);
+Scene shown_at(double time);  // その時間に、視点に描くシーン
 void update_shown();
 void toggle_solo();  // 選んでいる物のソロ表示を始める・終える (命令「ソロ表示」)
 void end_solo();
@@ -648,7 +651,17 @@ const std::vector<std::string>& cached_targets();
 //	editor_view.cpp: 視点: 3D の絵・選択の枠・ライトとカメラの印・ドラッグで落とす所・マウスの操作
 //---------------------------------------------------------------------
 void render_view(bool moving, bool play_only);  // play_only: 再生だけで動いている (操作の途中でない)
+// 視点の絵を描くときに渡す値
+struct ViewRender {
+    SceneRenderInput in;  // scene・camera は、呼ぶ側の物を指す
+    int width = 0, height = 0;  // 描く先の大きさ
+    bool light = false;   // 動かしている間だけ、質を落とした
+};
+// moving: 動かしている途中か再生中 (少し軽く描く)、size: 先読みで縦横半分に描くとき Half
+ViewRender view_render(const Scene& shown, const Camera& camera, bool moving, PictureSize size = PictureSize::Full);
+ComPtr<ID3D11Texture2D> make_view_texture(int width, int height);  // その描く先 (作れなければ null)
 FrameCamera view_camera(ImVec2 size);
+FrameCamera view_camera(const Camera& camera, ImVec2 size);  // g.shown のカメラでなく、camera で見るとき
 // 視点の点 (x, y: 描く絵の左上から px) に写っている、一番手前の面 (形の無い煙・雲とライトは除く)
 std::optional<SurfaceHit> surface_at(const FrameCamera& camera, float x, float y, ImVec2 size);
 std::optional<text3d::Bounds> picked_letters_bounds(const Object& owner);
@@ -1081,24 +1094,64 @@ void draw_timeline(float names_right);  // names_right: 名前の列の右端 (�
 //---------------------------------------------------------------------
 //	editor_play_cache.cpp: 再生の先読み (描いたコマを残して、次の周で出す。M2-76)
 //---------------------------------------------------------------------
-// 今のコマの絵を残してあれば、視点の絵に書いて true。in: 今描くはずの絵。play_only でなければ、いつも false
-bool begin_play_picture(const SceneRenderInput& in, bool play_only);
+// 今のコマの絵を残してあれば、視点の絵に書いて true。r: 今描くはずの絵。play_only でなければ、いつも false
+bool begin_play_picture(const ViewRender& r, bool play_only);
 // 描いた絵を残し始める (残してよい絵なら)。shapes_ready: 今の値の形で描けた
 void keep_play_picture(const SceneRenderReport& report, bool drawn, bool shapes_ready);
 // 再生中に形の値が変わっていたら、形を頼み直す。wait: 出来るまで少し待つ
 void follow_play_shapes(bool wait);
 bool play_shapes_ready();     // 今の値の形が出来ている
 void forget_play_shapes();    // ほかの所が形を頼んだ
-void update_play_cache();     // フレームごと: 残し終わった絵を受け取る
+void update_play_cache();     // フレームごと: 残し終わった絵を受け取り、今の値での各コマの鍵を確かめる
 void clear_play_cache();      // 全部捨てる (シーンを切り替えた・エディタを閉じた)
 view_grid_gpu::GridDepth shown_depth();  // 今出している視点の絵の深度
 PlayCacheStats play_cache_stats();
+// ---- ここから、再生の前に描くとき (editor_play_ahead.cpp) だけが使う ----
+PlayCache& play_cache();
+FrameKeys& play_keys();        // コマごとの、今の値での鍵 (大きさは Full)
+PictureKeeper& play_keeper();
+void take_play_pictures();     // 残し終わった絵を受け取る
+// 今の値の元 (source_key)。どのコマの鍵も、これが同じ間は変わらない
+void refresh_play_source();
+PictureKey play_source();
+PictureKey play_outside();     // 画像などのファイルとフォントの鍵
+bool play_files_settled();     // そのファイルは、しばらく変わっていない (変わった直後は、前の画像で描くことがある)
+PictureKey play_frame_key(long long frame);
+std::size_t play_raw_bytes();  // 詰める前の 1 枚の大きさ
+PictureSize play_size();       // 先に描いた大きさ。半分なら、再生でも半分の絵から出す
+void set_play_size(PictureSize size);
+// 描いた絵が残してよい物か: 途中 (シェーダの用意ができたら変わる)・足りない (読めない画像などがある)
+enum class PictureState { Whole, Making, Broken };
+PictureState picture_state(const SceneRenderReport& report);
+bool capture_play_picture(ID3D11Texture2D* picture, const Camera& camera, long long frame, const PictureKey& key);  // 残し始める。空きが無ければ false
+void save_view_depth();        // 視点と違う絵を描く前に: 視点の絵の深度は同じ所に上書きされるので、写しておく
+void count_ahead_picture();
+
+//---------------------------------------------------------------------
+//	editor_play_ahead.cpp: 範囲を先に描いておく (「範囲を先読みして再生」・手を止めている間の先読み。M2-78)
+//---------------------------------------------------------------------
+constexpr UINT_PTR kAheadTimer = 4;  // 手を止めたかを見るタイマー (「自動で先読み」がオンの間だけ)
+void toggle_play_ahead();       // 命令「範囲を先読みして再生」。描いている途中か、それで始めた再生の間なら、やめる
+bool escape_play_ahead();       // Esc: 描いている途中ならやめて true
+void leave_play_ahead();        // 何も知らせずにやめる (描いたコマは残る)
+void advance_play_ahead();      // 続きを数枚描く (画面を出した後に、毎フレーム 1 回)
+bool play_ahead_busy();         // 続きがある (画面を出し続ける)
+void update_idle_timer();
+void check_idle_ahead();        // kAheadTimer
+void throw_play_pictures();     // 使う人が全部捨てる
+void release_play_ahead();      // 終わるとき
+// 視点の下の箱 (進み具合か、大きさの選択)。bottom_of: 左の端 x・大きさ size の箱を置ける下の端。出したら上の端
+std::optional<float> draw_play_ahead_box(ImVec2 mn, ImVec2 mx, const std::function<float(float x, ImVec2 size)>& bottom_of);
+void draw_kept_frames(const TimeArea& area, float top, float h);  // 目盛りの下の青い線
 
 //---------------------------------------------------------------------
 //	editor_playback.cpp: エディタの再生と、タイムラインの再生範囲
 //---------------------------------------------------------------------
 bool can_play();  // 再生の長さがある
 void start_playback();
+void start_prepared_playback(const std::optional<FrameSpan>& part);  // 先に描いた後。part: 全部は入らなかったとき、描いてある所だけ
+bool playing_prepared();            // それで始めた再生の途中
+Playback whole_playback();          // 今の範囲の全部を、始めから再生するもの
 // stay: 「止めたら始めた時間に戻る」でも、今の時間に止める (値を変えたとき。キーを打った時間から離れないように)
 void stop_playback(bool stay = false);
 void advance_playback();               // 再生中: 実時間で時間を進める (フレームの始めに)
