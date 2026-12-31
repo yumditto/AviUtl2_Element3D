@@ -430,7 +430,8 @@ bool Renderer::draw_scene(ID3D11DeviceContext* ctx, ID3D11Texture2D* target, con
         buffers[i] = vertex_buffer(items[i], report);
         if (buffers[i]) plans[i] = plan_item(items[i], *buffers[i], params);
     }
-    if (!prepare_textures(plans, params, report)) return false;  // 質感の画像 (M1-5)
+    if (!prepare_effects(ctx, items, plans, report)) return false;  // 文字の質感の効果 (M2-79)
+    if (!prepare_textures(plans, params, report)) return false;     // 質感の画像 (M1-5)
     const bool rays = ray_traced(params);
     if (rays && !prepare_rays(ctx, items, plans, params, buffers, report)) {
         // 光線で調べる形を GPU に置けない (メモリ不足など): 今までの描き方で描く

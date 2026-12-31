@@ -1,6 +1,7 @@
 // 先読みの鍵: 絵を決める値が変われば、必ず変わる (M2-76)。抜けると、再生で古い絵が出る
 #include <doctest.h>
 
+#include <algorithm>
 #include <functional>
 #include <set>
 #include <string>
@@ -405,6 +406,31 @@ TEST_CASE("先読みの鍵: 保存しない値 (その時間に決まる値・�
     changes("弧", [&](Scene& s) { text(s).effects.anim.layers[0].arc_params.bend_deg += 1.0f; });
     changes("範囲", [&](Scene& s) { text(s).effects.anim.layers[0].range_params.offset += 0.1f; });
     changes("くり抜きのグループ", [&](Scene& s) { of(s, ObjectType::Shape).boolean = true; });
+}
+
+TEST_CASE("先読みの鍵: 2 つ目の文字の効果でも変わる") {
+    // 文字ごとに自分の効果で描く (M2-79)。どの文字の効果が変わっても、古い絵を出さない
+    Scene s = shown_at(everything(), 1.0);
+    const auto first = std::find_if(s.objects.begin(), s.objects.end(), [](const Object& o) { return o.type == ObjectType::Text; });
+    REQUIRE(first != s.objects.end());
+    Object second = *first;
+    second.id = "text2";
+    s.objects.push_back(second);
+    const PictureKey before = key_of(s);
+    const auto changes = [&](const char* what, const std::function<void(TextEffects&)>& f) {
+        CAPTURE(what);
+        Scene t = s;
+        f(t.objects.back().effects);
+        CHECK_FALSE(key_of(t) == before);
+    };
+    changes("グラデーション", [](TextEffects& e) { e.gradient.enabled = true; });
+    changes("縁取りのグラデーション", [](TextEffects& e) { e.border_gradients[0].angle_deg = 20.0f; });
+    changes("縁取りの発光", [](TextEffects& e) { e.border_glow[0] = 1.0f; });
+    changes("発光", [](TextEffects& e) { e.glow.strength = 1.0f; });
+    changes("溝", [](TextEffects& e) { e.grooves[1].count = 3; });
+    changes("溝の底", [](TextEffects& e) { e.inlays[1].material.roughness = 0.9f; });
+    changes("シャイン", [](TextEffects& e) { e.shine.position = 0.7f; });
+    changes("模様", [](TextEffects& e) { e.patterns[0].scale = 3.0f; });
 }
 
 TEST_CASE("先読みの鍵: 見る側と外のものが変われば変わる") {

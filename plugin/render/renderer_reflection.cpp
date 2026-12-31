@@ -156,6 +156,7 @@ void Renderer::trace_reflection(ID3D11DeviceContext* ctx, const ScreenRect& rect
         ID3D11ShaderResourceView* profiles = params.light_profiles.empty() ? nullptr : profile_srv_.Get();
         ctx->CSSetShaderResources(kProfileSrv, 1, &profiles);
         ray_scene_.bind_compute(ctx);
+        bind_effect_table(ctx);
         ID3D11ShaderResourceView* late[2 + kReflectSrvs] = {msaa_ > 1 ? nullptr : crystal_depth_srv_.Get(), msaa_ > 1 ? crystal_depth_srv_.Get() : nullptr,
                                                              reflect_position_.srv.Get(), reflect_normals_.srv.Get(), nullptr, nullptr};
         ctx->CSSetShaderResources(kReflectSrvFirst - 2, 2 + kReflectSrvs, late);
@@ -200,6 +201,7 @@ void Renderer::trace_reflection(ID3D11DeviceContext* ctx, const ScreenRect& rect
         ctx->CSSetUnorderedAccessViews(0, 2, out, nullptr);
         ID3D11ShaderResourceView* none[kComputeSrvs] = {};
         ctx->CSSetShaderResources(0, kComputeSrvs, none);
+        bind_effect_table(ctx, false);
         unbind_fog(ctx, true);
         ctx->CSSetShader(nullptr, nullptr, 0);
         ++report.reflections;

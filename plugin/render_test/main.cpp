@@ -646,6 +646,12 @@ int run() {
                               report.render.texture_stats.decoded, report.render.texture_stats.load_ms);
                 r.note += buf;
             }
+            // 文字の質感の効果 (M2-79)。文字ごとに自分の組を使い、同じシーンの 2 回目は送り直さない
+            if ((t.text_effects >= 0 && report.render.text_effects != t.text_effects) || (pass_no == 1 && report.render.text_effect_uploads > 0)) {
+                r.note += format("文字の効果の組が違うか、使い回せません: %d 組 (送り直し %d) ", report.render.text_effects, report.render.text_effect_uploads);
+                ok = false;
+                break;
+            }
             // 同じシーンの 2 回目は、影の画像を描き直さない (M2-24)
             if (pass_no == 1 && report.render.shadow_reused > 0) {
                 r.note += "影の使い回し " + std::to_string(report.render.shadow_reused) + " 枚 ";

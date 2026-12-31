@@ -49,6 +49,8 @@ struct StateSnapshot {
     ComPtr<ID3D11ShaderResourceView> ps_volume[kVolumeSrvs], cs_volume[kVolumeSrvs];
     ComPtr<ID3D11SamplerState> ps_volume_samplers[2], cs_volume_samplers[2];
     ComPtr<ID3D11ShaderResourceView> vs_motes[kMotesVsSrvs];  // 頂点シェーダの t30・t31 (空気中の浮遊物。M2-56)
+    ComPtr<ID3D11Buffer> effects_cb;                          // b11・計算シェーダの t37・t38 (文字の質感の効果。M2-79)
+    ComPtr<ID3D11ShaderResourceView> cs_effects[kEffectsSrvs];
     ComPtr<ID3D11RasterizerState> rs;
     UINT viewport_count = 0;
     D3D11_VIEWPORT viewport0{};
@@ -116,6 +118,8 @@ struct StateSnapshot {
             ctx->CSGetSamplers(kVolumeSampler + i, 1, &cs_volume_samplers[i]);
         }
         for (UINT i = 0; i < kMotesVsSrvs; ++i) ctx->VSGetShaderResources(kMotesSrvFirst + i, 1, &vs_motes[i]);
+        ctx->PSGetConstantBuffers(kEffectsCb, 1, &effects_cb);
+        for (UINT i = 0; i < kEffectsSrvs; ++i) ctx->CSGetShaderResources(kEffectsSrvFirst + i, 1, &cs_effects[i]);
         ctx->RSGetState(&rs);
         viewport_count = 1;
         ctx->RSGetViewports(&viewport_count, &viewport0);
@@ -178,6 +182,7 @@ struct StateSnapshot {
                 std::equal(std::begin(cs_volume_samplers), std::end(cs_volume_samplers), std::begin(o.cs_volume_samplers)),
             L"Sampler13-14");
         add(std::equal(std::begin(vs_motes), std::end(vs_motes), std::begin(o.vs_motes)), L"VS_SRV30-31");
+        add(effects_cb == o.effects_cb && std::equal(std::begin(cs_effects), std::end(cs_effects), std::begin(o.cs_effects)), L"PS_CB11/CS_SRV37-38");
         add(rs == o.rs, L"Rasterizer");
         add(viewport_count == o.viewport_count && viewport0.TopLeftX == o.viewport0.TopLeftX &&
                 viewport0.TopLeftY == o.viewport0.TopLeftY && viewport0.Width == o.viewport0.Width &&
@@ -301,6 +306,12 @@ public:
         for (UINT i = 0; i < kMotesVsSrvs; ++i) {
             ID3D11ShaderResourceView* motes_srv = snap_.vs_motes[i].Get();
             ctx_->VSSetShaderResources(kMotesSrvFirst + i, 1, &motes_srv);
+        }
+        ID3D11Buffer* effects_cb = snap_.effects_cb.Get();
+        ctx_->PSSetConstantBuffers(kEffectsCb, 1, &effects_cb);
+        for (UINT i = 0; i < kEffectsSrvs; ++i) {
+            ID3D11ShaderResourceView* srv = snap_.cs_effects[i].Get();
+            ctx_->CSSetShaderResources(kEffectsSrvFirst + i, 1, &srv);
         }
         ctx_->RSSetState(snap_.rs.Get());
         ctx_->RSSetViewports(viewport_count_, viewports_);

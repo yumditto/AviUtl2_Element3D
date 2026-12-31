@@ -252,6 +252,10 @@ constexpr UINT kVolumeUav = 1;          // u1・u2 (値・光。u0 は fog_volum
 static_assert(kFogSrv + 1 == kVolumeSrvFirst);
 // 空気中の浮遊物 (motes.hlsl。M2-56) は、煙・雲と同じ所を使う: b10・u1・t30〜t34 (粒・届いた光・質感・深度・MSAA の深度)。t30・t31 は VS も
 constexpr UINT kMotesCb = kVolumeCb, kMotesUav = kVolumeUav, kMotesSrvFirst = kVolumeSrvFirst, kMotesVsSrvs = 2;
+constexpr UINT kEffectsCb = 11;          // PS の b11 (描く文字の質感の効果。M2-79)
+constexpr UINT kEffectsSrvFirst = 37;    // CS の t37・t38 (使う効果の組の表。光線の先で引く)
+constexpr UINT kEffectsSrvs = 2;
+static_assert(kVolumeSrvFirst + kVolumeSrvs == kEffectsSrvFirst);
 static_assert(kTexSamplerFirst + kTexSlots == kMirrorSampler);
 static_assert(kTexSrvFirst + kTexSlots == kProfileSrv);
 static_assert(kProfileSrv + 1 == kRaySrvFirst);
@@ -269,6 +273,43 @@ struct SceneConstants {
     float ambient[3];
     GpuLight lights[kMaxSceneLights];
     GpuMaterial materials[kMeshMaterialSlots];  // core の mesh_material_slot の順
+    std::uint32_t item_flags;  // bit 0 = 影を受ける、bit 1 = 影だけ (S4-6)、bit 2・8〜 = 奥行きの区切り (scene.hlsl)
+    std::uint32_t copy_count;  // 写しの数 (0 なら写しでなく 1 つ。M2-49)
+    std::uint32_t item_pad[2];
+    // 変形 (S6-5)
+    GpuDeform deforms[kMaxMeshDeforms];
+    std::uint32_t deform_count;
+    float deform_eps;
+    // 平面・三面投影の範囲 (core の ProjectionFrame。M1-4)
+    float proj_inv_planar;
+    float proj_inv_box;
+    float proj_center[3];
+    std::uint32_t deform_in_group;  // グループの座標で変形する (M2-17)
+    GpuDeformSpace deform_space;
+    // 後ろの物の屈折 (M1-6)
+    float view_proj[16];
+    float copy_info[4];  // 1 / 写しの大きさ、一番粗いミップの段、写しの幅
+    // 環境の詳しい調節 (M2-21)
+    float env_tilt[3][4];
+    float env_tint[3];
+    float env_saturation;
+    float env_contrast;
+    float env_inv_average;
+    float env_reflection;
+    float env_diffuse;
+    std::uint32_t env_flags;  // bit 0 傾きあり、bit 1 色の調節あり
+    std::uint32_t env_pad[3];
+    float frame_info[4];  // 出力の枠 (M2-66): 左上 (px)、1 / 高さ、幅
+};
+static_assert(kMeshMaterialSlots == 36, "scene.hlsl の materials[] の数と合わせる");
+static_assert(kMaxSceneLights == 32, "scene.hlsl の lights[] の数と合わせる");
+static_assert(sizeof(SceneConstants) == 176 + 96 * kMaxSceneLights + sizeof(GpuMaterial) * kMeshMaterialSlots + 16 + 80 * kMaxMeshDeforms + 32 +
+                                            sizeof(GpuDeformSpace) + 80 + 96 + 16);
+static_assert(offsetof(SceneConstants, deforms) % 16 == 0);
+
+// 文字の質感の効果 1 組 (M2-79。core の TextEffectParams)。scene.hlsl の struct TextEffects・LetterEffects と同じ並び。
+// 描くときは cbuffer (b11)、光線の先では表 (t37・t38) で読む。表の 1 つは 2048 バイトまで
+struct GpuTextEffects {
     float shine_dir[2];
     float shine_center;
     float shine_width;
@@ -276,8 +317,7 @@ struct SceneConstants {
     float shine_softness;
     float shine_strength;
     std::uint32_t shine_mask;
-    std::uint32_t item_flags;  // bit 0 = 影を受ける、bit 1 = 影だけ (S4-6)、bit 2・8〜 = 奥行きの区切り (scene.hlsl)
-    std::uint32_t copy_count;  // 写しの数 (0 なら写しでなく 1 つ。M2-49)
+    float shine_pad[2];
     GpuPattern patterns[kMaxSurfacePatterns];  // 傷や模様
     float grad_stops[kMaxGradientStops][4];    // 多色グラデーション: 色 (リニア) と位置 (0〜1)、位置の小さい順
     float grad_dir[2];
@@ -308,47 +348,28 @@ struct SceneConstants {
     float bgrad_box[kEffectBorderLayers][4];          // 範囲 = 縁取りの外接矩形 (lo.x, lo.y, hi.x, hi.y)
     float bgrad_dir[kEffectBorderLayers][4];          // 向き (x, y, -, -)
     std::uint32_t bgrad_info[kEffectBorderLayers][4];  // 色の数 (0 ならなし), 当てる面のビット, 0 掛ける / 1 置き換える, 発光の強さ (float のビット)
-    // 文字ごとの質感: [(番号 - 1) * 4 + 面] の材質、文字のグラデーションも掛けるか (ビット 番号 - 1)、
-    // 位置ごとの番号 (4 ビットずつ、1 つの uint に 8 文字)
-    GpuMaterial letter_mats[kMaxLetterMaterials * 4];
-    std::uint32_t letter_flags[4];
-    std::uint32_t letter_ids[kMaxLetterMaterialLetters / 8];
-    // 変形 (S6-5)
-    GpuDeform deforms[kMaxMeshDeforms];
-    std::uint32_t deform_count;
-    float deform_eps;
-    // 平面・三面投影の範囲 (core の ProjectionFrame。M1-4)
-    float proj_inv_planar;
-    float proj_inv_box;
-    float proj_center[3];
-    std::uint32_t deform_in_group;  // グループの座標で変形する (M2-17)
-    GpuDeformSpace deform_space;
-    // 後ろの物の屈折 (M1-6)
-    float view_proj[16];
-    float copy_info[4];  // 1 / 写しの大きさ、一番粗いミップの段、写しの幅
-    // 環境の詳しい調節 (M2-21)
-    float env_tilt[3][4];
-    float env_tint[3];
-    float env_saturation;
-    float env_contrast;
-    float env_inv_average;
-    float env_reflection;
-    float env_diffuse;
-    std::uint32_t env_flags;  // bit 0 傾きあり、bit 1 色の調節あり
-    std::uint32_t env_pad[3];
-    float frame_info[4];  // 出力の枠 (M2-66): 左上 (px)、1 / 高さ、幅
 };
-static_assert(kMeshMaterialSlots == 36, "scene.hlsl の materials[] の数と合わせる");
+// 文字ごとの質感: [(番号 - 1) * 4 + 面] の材質、文字のグラデーションも掛けるか (ビット 番号 - 1)、
+// 位置ごとの番号 (4 ビットずつ、1 つの uint に 8 文字)
+struct GpuLetterEffects {
+    GpuMaterial mats[kMaxLetterMaterials * 4];
+    std::uint32_t flags[4];
+    std::uint32_t ids[kMaxLetterMaterialLetters / 8];
+};
+struct GpuEffectSet {
+    GpuTextEffects text;
+    GpuLetterEffects letters;
+};
 static_assert(kMaxSurfacePatterns == 4, "scene.hlsl の patterns[] の数と合わせる");
 static_assert(kMaxGradientStops == 8, "scene.hlsl の grad_stops[] の数と合わせる");
-static_assert(kMaxSceneLights == 32, "scene.hlsl の lights[] の数と合わせる");
-static_assert(sizeof(SceneConstants) == 176 + 96 * kMaxSceneLights + sizeof(GpuMaterial) * kMeshMaterialSlots + 48 + 32 * kMaxSurfacePatterns + 16 * kMaxGradientStops + 48 + 32 + 32 + (16 * 3 + sizeof(GpuMaterial)) * (kEffectBorderLayers + 1) +
-              16 * kMaxGradientStops * kEffectBorderLayers + 48 * kEffectBorderLayers + sizeof(GpuMaterial) * 4 * kMaxLetterMaterials + 16 +
-              4 * (kMaxLetterMaterialLetters / 8) + 80 * kMaxMeshDeforms + 32 + sizeof(GpuDeformSpace) + 80 + 96 + 16);
 static_assert(kEffectBorderLayers == 4, "scene.hlsl の bgrad_*・groove_range の数と合わせる");
-static_assert(kMaxLetterMaterials == 3 && kMaxLetterMaterialLetters == 1024, "scene.hlsl の letter_* の数と合わせる");
-static_assert(offsetof(SceneConstants, letter_ids) % 16 == 0);
-static_assert(offsetof(SceneConstants, deforms) % 16 == 0);
+static_assert(kMaxLetterMaterials == 3 && kMaxLetterMaterialLetters == 1024, "scene.hlsl の LetterEffects の数と合わせる");
+static_assert(sizeof(GpuTextEffects) == 48 + 32 * kMaxSurfacePatterns + 16 * kMaxGradientStops + 48 + 32 + 32 + (16 * 3 + sizeof(GpuMaterial)) * (kEffectBorderLayers + 1) +
+                                            16 * kMaxGradientStops * kEffectBorderLayers + 48 * kEffectBorderLayers);
+static_assert(sizeof(GpuLetterEffects) == sizeof(GpuMaterial) * 4 * kMaxLetterMaterials + 16 + 4 * (kMaxLetterMaterialLetters / 8));
+static_assert(sizeof(GpuTextEffects) <= 2048 && sizeof(GpuTextEffects) % 16 == 0 && sizeof(GpuLetterEffects) <= 2048 && sizeof(GpuLetterEffects) % 16 == 0);
+static_assert(offsetof(GpuTextEffects, patterns) % 16 == 0 && offsetof(GpuTextEffects, groove_info) % 16 == 0 && offsetof(GpuTextEffects, bgrad_stops) % 16 == 0);
+static_assert(offsetof(GpuEffectSet, letters) == sizeof(GpuTextEffects));
 
 inline GpuLight to_gpu(const SceneLight& l) {
     GpuLight g{};

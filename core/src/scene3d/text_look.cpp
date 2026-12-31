@@ -218,6 +218,29 @@ void resolve_text_anim(TextLook& look, double object_time, double total_time) {
                                                total_time, a.direction, a.progress);
 }
 
+text3d::TextEffectParams text_effect_params(const TextEffects& e, const text3d::TextMesh& mesh) {
+    const auto lo = [](const text3d::Bounds& b) { return text3d::Vec2{b.min.x, b.min.y}; };
+    const auto hi = [](const text3d::Bounds& b) { return text3d::Vec2{b.max.x, b.max.y}; };
+    text3d::TextEffectParams p;
+    p.shine = e.shine;
+    if (e.shine.strength > 0.0f) p.shine_center = text3d::shine_center(mesh.bounds, e.shine);
+    p.patterns = e.patterns;
+    p.gradient = e.gradient;
+    p.gradient_lo = lo(mesh.letters_bounds);
+    p.gradient_hi = hi(mesh.letters_bounds);
+    p.border_gradients = e.border_gradients;
+    p.border_glow = e.border_glow;
+    for (std::size_t i = 0; i < p.border_gradient_lo.size(); ++i) {
+        p.border_gradient_lo[i] = lo(mesh.layer_bounds[i + 1]);
+        p.border_gradient_hi[i] = hi(mesh.layer_bounds[i + 1]);
+    }
+    p.text_glow = e.glow;
+    p.side_grooves = e.grooves;
+    p.groove_inlays = e.inlays;
+    std::copy_n(mesh.side_z.begin(), p.side_z.size(), p.side_z.begin());
+    return p;
+}
+
 void resolve_shine_time(TextLook& look, double object_time) {
     ShineLook& s = look.shine;
     if (!(s.duration > 0.0f) || !std::isfinite(object_time)) return;

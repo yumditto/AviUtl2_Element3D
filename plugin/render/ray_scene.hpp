@@ -36,6 +36,7 @@ public:
         const DrawItem* item = nullptr;
         const MeshMaterials* materials = nullptr;  // 面の枠の質感 (見えない枠の三角形を除くため)
         std::uint32_t material_base = 0;           // 質感の表の中での始まり
+        std::uint32_t effects = 0;                 // 文字の質感の効果の組の番号 (0 = 効果なし。M2-79)
         bool alone = false;                        // この物だけを調べることがある (root_of を使う。クリスタル)
     };
     struct Stats {

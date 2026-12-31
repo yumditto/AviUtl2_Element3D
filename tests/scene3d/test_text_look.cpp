@@ -365,6 +365,50 @@ TEST_CASE("ダイアログの文字: グラデーション・縁取りのグラ�
     CHECK_FALSE(make_text_effects(look).border_gradients[1].enabled);
 }
 
+TEST_CASE("文字の効果: 描画に渡す組は、その文字の値と形から作る") {
+    TextLook look = sample_look();
+    look.gradient.enabled = true;
+    look.shine.strength = 1.0f;
+    look.shine.position = 0.25f;
+    look.glow.strength = 0.5f;
+    look.pattern_count = 1;
+    look.patterns[0].type = text3d::PatternType::Dot;
+    look.borders[1].gradient = true;
+    look.borders[0].splits = 3;
+    look.borders[0].split_depth = 100.0f;
+    look.borders[0].split_material = static_cast<int>(text3d::MaterialPreset::Gold);
+    TextEffects e = make_text_effects(look);
+
+    text3d::TextMesh mesh;
+    mesh.bounds = {{-120.0f, -60.0f, -10.0f}, {120.0f, 60.0f, 10.0f}};
+    mesh.letters_bounds = {{-100.0f, -40.0f, -10.0f}, {90.0f, 30.0f, 10.0f}};
+    for (std::size_t i = 0; i < mesh.layer_bounds.size(); ++i) {
+        const float f = static_cast<float>(i);
+        mesh.layer_bounds[i] = {{-100.0f - f, -40.0f - f, 0.0f}, {90.0f + f, 30.0f + f, 0.0f}};
+        mesh.side_z[i] = {-10.0f - f, 10.0f + f};
+    }
+    const text3d::TextEffectParams p = text_effect_params(e, mesh);
+    // 値はそのまま
+    CHECK(p.gradient.count == e.gradient.count);
+    CHECK(p.border_gradients[1].enabled);
+    CHECK(p.border_glow == e.border_glow);
+    CHECK(p.text_glow.strength == doctest::Approx(0.5f));
+    CHECK(p.patterns[0].type == text3d::PatternType::Dot);
+    CHECK(p.side_grooves[1].count == 3);
+    CHECK_FALSE(p.groove_inlays[1].from_inner);
+    // 位置は形から: 文字のグラデーションは縁取りを除いた範囲、縁取り i + 1 はその縁取りの範囲
+    CHECK(p.gradient_lo.x == doctest::Approx(-100.0f));
+    CHECK(p.gradient_hi.y == doctest::Approx(30.0f));
+    CHECK(p.border_gradient_lo[0].x == doctest::Approx(-101.0f));
+    CHECK(p.border_gradient_hi[3].y == doctest::Approx(34.0f));
+    CHECK(p.side_z[0].x == doctest::Approx(-10.0f));
+    CHECK(p.side_z[4].y == doctest::Approx(14.0f));
+    // シャインの帯の中心は、縁取りも入れた全体で決める。シャインが無ければ 0 (形が違っても同じ組になる)
+    CHECK(p.shine_center == doctest::Approx(text3d::shine_center(mesh.bounds, e.shine)));
+    e.shine.strength = 0.0f;
+    CHECK(text_effect_params(e, mesh).shine_center == 0.0f);
+}
+
 TEST_CASE("ダイアログの文字: シャインと模様") {
     TextLook look = sample_look();
     const TextEffects none = make_text_effects(look);

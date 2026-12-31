@@ -17,6 +17,7 @@ add_library(scene3d_render STATIC
   renderer_air.cpp
   renderer_crystal.cpp
   renderer_dof.cpp
+  renderer_effects.cpp
   renderer_environment.cpp
   renderer_items.cpp
   renderer_materials.cpp

@@ -244,6 +244,7 @@ void Renderer::trace_crystal(ID3D11DeviceContext* ctx, std::size_t index, const 
         ctx->CSSetShaderResources(kCausticSrvFirst, kCausticSrvs, caustics);
         bind_fog(ctx, true);
         ray_scene_.bind_compute(ctx);
+        bind_effect_table(ctx);
         ID3D11ShaderResourceView* depth[2] = {msaa_ > 1 ? nullptr : crystal_depth_srv_.Get(), msaa_ > 1 ? crystal_depth_srv_.Get() : nullptr};
         ctx->CSSetShaderResources(kCrystalSrvFirst + 1, 2, depth);
         ID3D11UnorderedAccessView* uavs[2] = {crystal_light_uav_.Get(), crystal_next_uav_.Get()};
@@ -267,6 +268,7 @@ void Renderer::trace_crystal(ID3D11DeviceContext* ctx, std::size_t index, const 
         ctx->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
         ID3D11ShaderResourceView* none[kComputeSrvs] = {};
         ctx->CSSetShaderResources(0, kComputeSrvs, none);
+        bind_effect_table(ctx, false);
         unbind_fog(ctx, true);
         ctx->CSSetShader(nullptr, nullptr, 0);
         ++report.crystals;
@@ -473,7 +475,7 @@ void Renderer::draw_caustic_depth(ID3D11DeviceContext* ctx, const std::vector<Dr
 }
 
 void Renderer::draw_caustics(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items, const std::vector<MeshBuffer*>& buffers,
-                             const std::vector<ItemPlan>& plans, const FrameParams& params, std::span<const std::byte> effects, RenderReport& report) {
+                             const std::vector<ItemPlan>& plans, const FrameParams& params, RenderReport& report) {
     const std::size_t count = std::min(params.caustics.size(), kMaxCaustics);
     const CausticQuality q = caustic_quality(params.crystal, params.crystal_moving, static_cast<int>(count));
     if (!ensure_caustics(q.map, static_cast<int>(count), report.caustic_error)) return;
@@ -549,12 +551,15 @@ void Renderer::draw_caustics(ID3D11DeviceContext* ctx, const std::vector<DrawIte
         }
     }
     bool reusable = true;
+    // 文字の効果の組は、初めて使う所で中身を、次からは何番目に出てきたかだけを入れる (effect_sets_ の番号は、同じ場面でも変わりうる)
+    std::vector<std::uint32_t> seen_effects(effect_sets_.size(), 0);
+    std::uint32_t effects_count = 0;
     for (std::size_t i = 0; i < items.size(); ++i) {
         const DrawItem& item = items[i];
         if (!buffers[i]) continue;
         // 画像で切り抜く範囲がある物は、画像で光の通り方が変わるので使い回さない
         if (plans[i].any_clip) reusable = false;
-        const std::uint32_t flags = (item.shadow_slices != 0 ? 1u : 0u) | (item.shadow_only ? 2u : 0u) | (item.text_effects ? 4u : 0u);
+        const std::uint32_t flags = (item.shadow_slices != 0 ? 1u : 0u) | (item.shadow_only ? 2u : 0u);
         ShadowPassConstants shape{};
         copy_matrix(shape.slice_world_view_proj, item.world);
         put_deforms(item, shape.deforms, shape.deform_count, shape.deform_eps);
@@ -564,9 +569,16 @@ void Renderer::draw_caustics(ID3D11DeviceContext* ctx, const std::vector<DrawIte
         add_bytes(&shape, sizeof(shape));
         const std::uint64_t copies = item.copies ? item.copies->serial : 0;
         add_bytes(&copies, sizeof(copies));
+        std::uint32_t& effects = seen_effects[plans[i].effects];
+        const bool first = effects == 0;
+        if (first) effects = ++effects_count;
+        add_bytes(&effects, sizeof(effects));
+        if (first) {
+            const std::span<const std::byte> bytes = lasting_effects(plans[i]);
+            add_bytes(bytes.data(), bytes.size());
+        }
     }
     add_bytes(ray_materials_.data(), ray_materials_.size());
-    add_bytes(effects.data(), effects.size());
     report.caustics = static_cast<int>(count);
     caustics_ready_ = true;
     if (reusable && key == caustic_key_) return;
@@ -599,6 +611,7 @@ void Renderer::draw_caustics(ID3D11DeviceContext* ctx, const std::vector<DrawIte
     ID3D11ShaderResourceView* profiles = params.light_profiles.empty() ? nullptr : profile_srv_.Get();
     ctx->CSSetShaderResources(kProfileSrv, 1, &profiles);
     ray_scene_.bind_compute(ctx);
+    bind_effect_table(ctx);
     ID3D11ShaderResourceView* depth = caustic_depth_srv_.Get();
     ctx->CSSetShaderResources(kCausticSrvFirst + 1, 1, &depth);
     for (std::size_t i = 0; i < count; ++i) {
@@ -634,6 +647,7 @@ void Renderer::draw_caustics(ID3D11DeviceContext* ctx, const std::vector<DrawIte
     ID3D11ShaderResourceView* none[1 + kRaySrvs] = {};
     ctx->CSSetShaderResources(kProfileSrv, 1 + kRaySrvs, none);
     ctx->CSSetShaderResources(kCausticSrvFirst + 1, 1, none);
+    bind_effect_table(ctx, false);
     ID3D11RenderTargetView* no_rtv = nullptr;
     ctx->OMSetRenderTargets(1, &no_rtv, nullptr);
 }

@@ -51,6 +51,7 @@ static const float RAY_FAR = 1e30;
 #define RAY_NONE 0xffffffffu
 #define RAY_CASTS_SHADOW 2u    // core の kRayCastsShadow
 #define RAY_RECEIVES_SHADOW 4u  // core の kRayReceivesShadow
+#define RAY_EFFECTS_SHIFT 8u    // core の kRayEffectsShift
 
 // ---- くじ (core の ray_hash・ray_seed・ray_random) ----
 uint ray_hash(uint x) {
@@ -331,6 +332,9 @@ RaySurface ray_surface(RayHit hit, float3 o, float3 d) {
     s.ng = normalize(inst.to_object[0].xyz * ng.x + inst.to_object[1].xyz * ng.y + inst.to_object[2].xyz * ng.z);
     s.n = normalize(inst.to_object[0].xyz * n.x + inst.to_object[1].xyz * n.y + inst.to_object[2].xyz * n.z);
     s.flags = inst.flags;
+#ifdef EFFECT_TABLE
+    effect_set = inst.flags >> RAY_EFFECTS_SHIFT;  // 当たった文字の効果を使う (FX・LETTER_FX)
+#endif
     // 質感。文字のグラデーション・発光・シャインまで (模様・虹色・ふつうの溝・画像の細かさは光線の先では省く)
     uint slot = mesh_material_slot(tri.face), at = slot, paint = slot;
     bool text = (inst.flags & 1u) != 0u, painted = text;
@@ -338,11 +342,11 @@ RaySurface ray_surface(RayHit hit, float3 o, float3 d) {
     if (tri.range != 0u) at = RAY_RANGE_MATERIALS + tri.range - 1u;
     if (lid != 0u) {
         at = RAY_LETTER_MATERIALS + (lid - 1u) * 4u + (slot & 3u);
-        painted = ((letter_flags.x >> (lid - 1u)) & 1u) != 0u;
+        painted = ((LETTER_FX.flags.x >> (lid - 1u)) & 1u) != 0u;
     }
     if ((tri.face & 0xffu) == 2u && ((tri.face >> 8) & 0xffu) == 1u) {  // 底まで切った溝の底・段の帯 (groove_inlay)
         uint layer = min(slot / 4u, 4u);
-        bool inner = text && groove_info[layer].w != 0u && slot >= 4u;
+        bool inner = text && FX.groove_info[layer].w != 0u && slot >= 4u;
         if (inner) paint = slot - 4u;
         at = inner ? paint : RAY_GROOVE_MATERIALS + layer;
         painted = inner;

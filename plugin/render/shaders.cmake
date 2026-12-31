@@ -51,7 +51,7 @@ set(_shader_variants
   "dof|psdofmean|ps_5_0"
   # レイトレーシング (M2-34・M2-36)
   "scene|psrays|ps_5_0|TEXTURES=1|STYLES=1|RAYS=1"
-  "scene|csraytrace|cs_5_0|TEXTURES=1|STYLES=1|RAYS=1"
+  "scene|csraytrace|cs_5_0|TEXTURES=1|STYLES=1|RAYS=1|RAY_HITS=1"
   "scene|csraylist|cs_5_0|TEXTURES=1|STYLES=1|RAYS=1"
   "scene|psraymix|ps_5_0|TEXTURES=1|STYLES=1|RAYS=1"
   "ray_stop|psraynoise|ps_5_0"

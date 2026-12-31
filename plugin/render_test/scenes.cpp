@@ -5252,6 +5252,205 @@ TestScene play_cache_half() {
     return t;
 }
 
+// ---- 文字ごとの質感の効果 (M2-79。docs/m3-text.md) ----
+
+// 3Dテキストを、自分の見た目 (質感・縁取り・効果) でもう 1 つ足す。今のシーンデータには 1 つしか入らないので、描く瞬間のシーンに直接入れる
+Object& extra_text(Scene& shown, const std::string& id, const TextLook& look) {
+    const auto own = [&](std::string& material) {
+        if (material.starts_with(kTextMaterialPrefix)) material = id + "_" + material.substr(std::string_view(kTextMaterialPrefix).size());
+    };
+    Object o = make_text_object(look);
+    o.id = o.name = id;
+    for (std::string* m : {&o.materials.front, &o.materials.bevel, &o.materials.side, &o.materials.back}) own(*m);
+    for (Border& b : o.borders) own(b.material);
+    for (Material& m : make_text_materials(look)) {
+        own(m.id);
+        shown.materials.push_back(std::move(m));
+    }
+    shown.objects.push_back(std::move(o));
+    return shown.objects.back();
+}
+
+// 効果のまったく違う 3 つの見た目
+std::array<TextLook, 3> three_looks() {
+    std::array<TextLook, 3> looks;
+    // 1: 金に、上から下への 3 色のグラデーションとシャイン
+    TextLook& a = looks[0] = text_look("AB");
+    a.gradient.enabled = true;
+    a.shine.strength = 1.6f;
+    a.shine.position = 0.42f;
+    a.shine.width = 70.0f;
+    a.border_count = 1;
+    a.borders[0].width = 12.0f;
+    a.borders[0].material = MaterialPreset::BlackPlastic;
+    // 2: 銀に、縁取りまで続く青い水玉の模様。太い縁取りの側面を 3 本の溝で底まで切り、底は赤。
+    // 底を少し下げて本物の段にする (段の無い溝は、光線の先では省く)
+    TextLook& b = looks[1] = text_look("CD");
+    b.face_material = b.side_material = MaterialPreset::Silver;
+    b.pattern_count = 1;
+    b.patterns[0].type = text3d::PatternType::Dot;
+    b.patterns[0].target = text3d::PatternTarget::Everything;
+    b.patterns[0].scale = 24.0f;
+    b.patterns[0].strength = 0.9f;
+    b.patterns[0].color = {0.02f, 0.05f, 0.45f};
+    b.border_count = 1;
+    b.borders[0].width = 16.0f;
+    b.borders[0].bevel = 0.0f;
+    b.borders[0].material = MaterialPreset::WhitePlastic;
+    b.borders[0].splits = 3;
+    b.borders[0].split_width = 16.0f;
+    b.borders[0].split_depth = 100.0f;
+    b.borders[0].split_height = -5.0f;
+    b.borders[0].split_material = static_cast<int>(MaterialPreset::WhitePlastic);
+    b.borders[0].split_color = {0.9f, 0.04f, 0.03f};
+    // 3: 文字ごとの横向きのグラデーション (緑)・文字の発光・縁取りのグラデーションの発光 (水色 → 桃色)・縁取りの浅い溝
+    TextLook& c = looks[2] = text_look("EF");
+    c.face_material = MaterialPreset::WhitePlastic;
+    c.gradient.enabled = true;
+    c.gradient.count = 2;
+    c.gradient.stops[0] = {{0.02f, 0.35f, 0.08f}, 0.0f};
+    c.gradient.stops[1] = {{0.55f, 1.0f, 0.2f}, 1.0f};
+    c.gradient.angle = 90.0f;
+    c.gradient.range = text3d::GradientRange::PerGlyph;
+    c.gradient.target = text3d::GradientTarget::TextWithSide;
+    c.glow.strength = 0.35f;
+    c.glow.mode = text3d::TextGlowColor::Surface;
+    c.border_count = 1;
+    c.borders[0].width = 16.0f;
+    c.borders[0].material = MaterialPreset::WhitePlastic;
+    c.borders[0].color = {0.05f, 0.75f, 0.95f};
+    c.borders[0].gradient = true;
+    c.borders[0].gradient_color = {1.0f, 0.12f, 0.5f};
+    c.borders[0].glow = 0.6f;
+    c.borders[0].splits = 2;
+    c.borders[0].split_width = 14.0f;
+    c.borders[0].split_depth = 60.0f;
+    for (TextLook& look : looks) look.text.size = 300.0f;
+    return looks;
+}
+
+// 135. 効果の違う 3 つの文字を並べる。真ん中の下に、効果の無い金の文字も置く: どの文字にも、ほかの文字の効果は出ない
+TestScene texts_effects() {
+    Scene s = make_default_stage(base_settings());
+    s.effects.bloom.intensity = 0.3f;
+    set_camera(s, {0.0f, -60.0f, -1300.0f}, {0.0f, 0.0f, 0.0f});
+    light(s, LightType::Directional, {-300.0f, -700.0f, -600.0f}, {0.0f, 0.0f, 0.0f});
+    Scene shown = frame_of(s, 0.0, nullptr);
+    const std::array<TextLook, 3> looks = three_looks();
+    for (int i = 0; i < 3; ++i) {
+        Object& o = extra_text(shown, "text" + std::to_string(i + 1), looks[static_cast<std::size_t>(i)]);
+        o.transform.position = {-530.0f + 530.0f * static_cast<float>(i), -110.0f, 0.0f};
+        o.transform.rotation = {-14.0f, 26.0f, 0.0f};
+    }
+    TextLook plain = text_look("PLAIN");
+    plain.text.size = 170.0f;
+    plain.text.depth = 50.0f;
+    extra_text(shown, "text4", plain).transform.position = {0.0f, 230.0f, 0.0f};
+    TestScene t = make("texts_effects", "文字ごとの効果: 左 = 3 色のグラデーションとシャイン・中 = 水玉と底の赤い溝・右 = 文字ごとの緑のグラデーションと光る縁取り・下 = 効果なし。混ざらない", std::move(shown));
+    t.text_effects = 3;
+    return t;
+}
+
+// 136・137 の場面: 3 つの文字が、奥の鏡の壁 (裏と側面) とつやのある床に映る
+Scene texts_and_mirror() {
+    Scene s = make_default_stage(base_settings());
+    Object& mirror = shape(s, BasicShapeKind::Plane, {0.0f, -80.0f, 420.0f}, MaterialPreset::Chrome);
+    mirror.shape.size = {2000.0f, 760.0f, 0.0f};
+    front_material(s, mirror).roughness = 0.02f;
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 180.0f, 0.0f}, MaterialPreset::BlackPlastic);
+    floor.shape.size = {3000.0f, 1800.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    front_material(s, floor).roughness = 0.08f;
+    light(s, LightType::Directional, {-300.0f, -700.0f, -600.0f}, {0.0f, 0.0f, 0.0f});
+    remove_unused_materials(s);
+    set_camera(s, {-200.0f, -330.0f, -1250.0f}, {0.0f, 10.0f, 60.0f});
+    Scene shown = frame_of(s, 0.0, nullptr);
+    const std::array<TextLook, 3> looks = three_looks();
+    for (int i = 0; i < 3; ++i) {
+        Object& o = extra_text(shown, "text" + std::to_string(i + 1), looks[static_cast<std::size_t>(i)]);
+        o.transform.position = {-500.0f + 500.0f * static_cast<float>(i), 20.0f, 60.0f};
+        o.transform.rotation = {0.0f, 150.0f, 0.0f};  // 表の面を鏡へ向ける
+    }
+    return shown;
+}
+
+// 136. 映り込み: 鏡の中の文字も、それぞれ自分のグラデーション・溝の底・発光・シャインで映る
+TestScene texts_reflect() {
+    TestScene t = make("texts_reflect", "文字ごとの効果の映り込み: 鏡と床に映った 3 つの文字も、それぞれ自分のグラデーション・溝の底の色・発光・シャイン。混ざらない (写しに無い所の模様と浅い溝は、前から省く)", texts_and_mirror());
+    t.quality.reflection = ReflectionQuality::Standard;
+    t.text_effects = 3;
+    return t;
+}
+
+// 137. レイトレーシングでも同じ
+TestScene texts_rays() {
+    TestScene t = ray_traced(make("texts_rays", "文字ごとの効果のレイトレーシング: 136 と同じ場面。見えている面も、鏡と床の中も、それぞれ自分の効果", texts_and_mirror()));
+    t.text_effects = 3;
+    return t;
+}
+
+// 138. 混ぜた場面: 被写界深度の高品質・クリスタルの球と文字・フェード中の文字・影・集光模様・映り込み・霧。
+// 右の 2 つの小さな文字は中身が同じなので、効果の組は 1 つにまとまる
+TestScene texts_mix() {
+    Scene s = make_default_stage(base_settings());
+    s.environment.background.show = true;
+    s.environment.background.blur = 0.6f;
+    s.fog.enabled = true;
+    s.fog.density = 4.0f;
+    CameraProps& cam = blur_camera(s, 10.0f);
+    cam.focus_range = 200.0f;
+    cam.focus_falloff = 500.0f;
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 180.0f, 100.0f}, MaterialPreset::BlackPlastic);
+    floor.shape.size = {3400.0f, 2200.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    front_material(s, floor).base_color = {0.2f, 0.2f, 0.22f};
+    front_material(s, floor).roughness = 0.12f;
+    Object& ball = shape(s, BasicShapeKind::Sphere, {-80.0f, 60.0f, -330.0f}, MaterialPreset::Crystal);
+    ball.shape.size = {230.0f, 230.0f, 230.0f};
+    front_material(s, ball).thickness = 230.0f;
+    front_material(s, ball).roughness = 0.0f;
+    Object& sun = light(s, LightType::Directional, {500.0f, -800.0f, 200.0f}, {0.0f, 0.0f, 0.0f});
+    sun.light.caustics = 100.0f;
+    remove_unused_materials(s);
+    set_camera(s, {60.0f, -300.0f, -1250.0f}, {0.0f, 20.0f, 0.0f});
+    // 後半の文字を薄くするのは、足した文字の全部にかける
+    TextAnimator fade = make_text_animator(TextAnimKind::Range, "textanim1");
+    fade.range_start = 50.0f;
+    fade.range_end = 100.0f;
+    fade.position = fade.rotation = {0.0f, 0.0f, 0.0f};
+    fade.scale = 100.0f;
+    fade.range_shape = text3d::RangeShape::Square;
+    fade.opacity = 45.0f;
+    s.text_animators.push_back(fade);
+    Scene shown = frame_of(s, 0.0, nullptr);
+    std::array<TextLook, 3> looks = three_looks();
+    // 真ん中は、縁取りの溝の底だけがクリスタルの文字
+    looks[1].borders[0].split_material = static_cast<int>(MaterialPreset::Crystal);
+    looks[1].borders[0].split_color = {1.0f, 0.5f, 0.4f};
+    const Vec3 at[3] = {{-430.0f, 20.0f, 180.0f}, {60.0f, 20.0f, 120.0f}, {430.0f, 20.0f, 330.0f}};
+    const float turn[3] = {18.0f, -30.0f, -24.0f};
+    for (std::size_t i = 0; i < 3; ++i) {
+        Object& o = extra_text(shown, "text" + std::to_string(i + 1), looks[i]);
+        o.transform.position = at[i];
+        o.transform.rotation = {0.0f, turn[i], 0.0f};
+    }
+    TextLook twin = text_look("ii");
+    twin.text.size = 170.0f;
+    twin.text.depth = 40.0f;
+    twin.gradient.enabled = true;
+    twin.gradient.angle = 90.0f;
+    for (int i = 0; i < 2; ++i) {
+        extra_text(shown, "twin" + std::to_string(i + 1), twin).transform.position = {380.0f + 150.0f * static_cast<float>(i), 110.0f, -160.0f};
+    }
+    apply_text_animators(s, 0.0, shown);
+    TestScene t = make("texts_mix", "文字ごとの効果の混ぜた場面: 被写界深度の高品質・クリスタルの球越し・フェード中の半透明・溝の底だけクリスタル・影・集光模様・床の映り込み・霧。同じ文字 2 つは効果の組が 1 つ", std::move(shown));
+    t.quality.dof_views = 19;
+    t.quality.crystal = CrystalQuality::Standard;
+    t.quality.reflection = ReflectionQuality::Standard;
+    t.text_effects = 4;
+    return t;
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -5385,6 +5584,10 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(play_cache_view());
     v.push_back(play_cache_mix());
     v.push_back(play_cache_half());
+    v.push_back(texts_effects());
+    v.push_back(texts_reflect());
+    v.push_back(texts_rays());
+    v.push_back(texts_mix());
     return v;
 }
 
