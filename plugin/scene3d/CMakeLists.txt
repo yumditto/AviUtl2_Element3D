@@ -28,6 +28,7 @@ scene3d_add_aux2(scene3d
   editor_messages.cpp
   editor_outliner.cpp
   editor_path.cpp
+  editor_play_ahead.cpp
   editor_play_cache.cpp
   editor_playback.cpp
   editor_preferences.cpp

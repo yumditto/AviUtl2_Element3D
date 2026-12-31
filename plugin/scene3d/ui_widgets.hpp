@@ -433,6 +433,24 @@ void caption(const char* name, const char* sub = nullptr, const char* help = nul
 // 視点の絵の上に重ねる道具の箱 (場所と大きさは今の画面の px。back: 下地。0 なら無し)。後ろの視点には、箱の上のマウスが届かない
 void begin_overlay(const char* id, ImVec2 pos, ImVec2 size, ImU32 back = 0);
 void end_overlay();
+// 視点の下に重ねる、時間のかかる作業の箱 (M2-78): 題と右に残り時間・進み具合の棒・説明・ボタン。
+// ふつうは説明とボタンが横に並ぶ。ask: 続け方を選んでもらう (説明は折り返し、ボタンはその下。使える初めの 1 つをアクセント色で塗る)
+struct TaskButton {
+    const char* name;
+    const char* help = nullptr;
+    bool enabled = true;
+};
+struct TaskBox {
+    const char* title = "";
+    const char* right = "";  // 題の右端に薄く
+    float progress = -1.0f;  // 0〜1。負なら棒を出さない
+    const char* text = "";
+    const TaskButton* buttons = nullptr;
+    int button_count = 0;
+    bool ask = false;
+};
+ImVec2 task_box_size(const TaskBox& box, float width);  // 幅 width (今の画面の px) のときの大きさ
+int task_box(const char* id, const TaskBox& box, ImVec2 pos, ImVec2 size);  // size: task_box_size の答え。押されたボタンの番号か -1
 
 // アイコンのボタン。マウスを乗せると名前とショートカットキー (右に薄く)、その下に説明を出す。
 // size: 1 辺 (100% 表示の px。0 なら kIconButton)。使えないときは begin_disabled で薄くし、理由を help に書く。押されたら true

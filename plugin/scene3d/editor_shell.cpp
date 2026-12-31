@@ -397,9 +397,8 @@ void draw_ui() {
     // キーの効く場所: 上の帯・左の道具・境目を押しただけなら、前の区画のまま
     if (g.place_now) g.place = *g.place_now;
     const bool in_window = g.place_now && *g.place_now == place::kNone;
-    if (g.has_doc && g.arrange.view_wide && !in_window && !g.popup_open && !g.typing && !g.dragging &&
-        ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
-        toggle_wide_view();
+    if (g.has_doc && !in_window && !g.popup_open && !g.typing && !g.dragging && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        if (!escape_play_ahead() && g.arrange.view_wide) toggle_wide_view();
     }
     run_shortcuts(locked);
 }

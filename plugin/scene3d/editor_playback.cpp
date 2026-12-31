@@ -47,9 +47,17 @@ std::string span_text(const FrameSpan& span) {
     return buf;
 }
 
+// 先に描いた所だけの再生 (メモリに全部は入らなかったとき。M2-78)。使う人が決めた範囲は変えない
+struct Prepared {
+    bool on = false;               // 「範囲を先読みして再生」で始めた再生
+    std::optional<FrameSpan> part;  // of のうち、描いてある所
+    FrameSpan of;
+} g_prepared;
+
 // 今のコマ now から、今の範囲と設定で再生するもの
 Playback playback_from(long long now) {
     const FrameSpan whole = play_whole(), span = play_span(whole);
+    if (g_prepared.part && g_prepared.of == span) return start_play(*g_prepared.part, now, edit_fps(), g.settings.play.once, false);
     return start_play(span, now, edit_fps(), g.settings.play.once, span == whole && g.scene.settings.duration <= 0.0);
 }
 
@@ -57,6 +65,16 @@ void begin_playback(const Playback& playback) {
     g.playback = playback;
     g.play_wall = std::chrono::steady_clock::now();
     g.play_passed = 0;
+}
+
+void begin_playing() {
+    leave_play_ahead();
+    if (!can_play()) return;
+    g.playing = true;
+    g.play_return = g.time;
+    g.play_shown = g.play_skipped = 0;
+    begin_playback(playback_from(frame_now()));
+    request_frame();
 }
 
 // 次のコマの時刻に画面を描かせるタイマー
@@ -86,14 +104,22 @@ void CALLBACK on_play_clock(PTP_CALLBACK_INSTANCE, void* hwnd, PTP_WAIT, TP_WAIT
 //---------------------------------------------------------------------
 bool can_play() { return play_length(g.scene) > 0.0; }
 
-void start_playback() {
-    if (!can_play()) return;
-    g.playing = true;
-    g.play_return = g.time;
-    g.play_shown = g.play_skipped = 0;
-    begin_playback(playback_from(frame_now()));
-    request_frame();
+Playback whole_playback() {
+    const FrameSpan whole = play_whole(), span = play_span(whole);
+    return start_play(span, span.start, edit_fps(), g.settings.play.once, span == whole && g.scene.settings.duration <= 0.0);
 }
+
+void start_playback() {
+    g_prepared = {};
+    begin_playing();
+}
+
+void start_prepared_playback(const std::optional<FrameSpan>& part) {
+    g_prepared = {true, part, play_span(play_whole())};
+    begin_playing();
+}
+
+bool playing_prepared() { return g.playing && g_prepared.on; }
 
 void stop_playback(bool stay) {
     if (!g.playing) return;
@@ -133,16 +159,20 @@ void advance_playback() {
 }
 
 // SetTimer は約 16 ms 刻みで、フレームを描くたびに数え直すので、60 fps のコマに間に合わない。次のコマの時刻は、細かく測れるタイマーで待つ
+// (先読みで描いている間は、間を空けてすぐに次を描かせる)
 void schedule_play_frame() {
-    if (!g.playing || !g.hwnd) return;
+    if ((!g.playing && !play_ahead_busy()) || !g.hwnd) return;
     if (!g_play_clock.wait) {
         g_play_clock.timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
         if (!g_play_clock.timer) g_play_clock.timer = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);  // Windows 10 の古い版
         if (g_play_clock.timer) g_play_clock.wait = CreateThreadpoolWait(on_play_clock, g.hwnd, nullptr);
         if (!g_play_clock.wait) return;  // kFrameTimer だけで進む
     }
-    const double next = static_cast<double>(g.play_passed + 1) / g.playback.fps;
-    const double left = next - std::chrono::duration<double>(std::chrono::steady_clock::now() - g.play_wall).count();
+    double left = 0.0;
+    if (g.playing) {
+        const double next = static_cast<double>(g.play_passed + 1) / g.playback.fps;
+        left = next - std::chrono::duration<double>(std::chrono::steady_clock::now() - g.play_wall).count();
+    }
     LARGE_INTEGER due;
     due.QuadPart = -std::llround(std::max(left, kPlayGap) * 1e7);  // 負 = 今から。100 ns 単位
     if (SetWaitableTimer(g_play_clock.timer, &due, 0, nullptr, nullptr, FALSE)) SetThreadpoolWait(g_play_clock.wait, g_play_clock.timer, nullptr);
@@ -161,6 +191,10 @@ void release_play_clock() {
 void draw_play_menu() {
     if (!ui::begin_item_menu("##play_menu")) return;
     PlaySettings& play = g.settings.play;
+    if (menu_command(Command::PlayAhead, play.cache ? "範囲のコマを全部描いてから、実時間で再生します。重い場面を、なめらかに見たいときに" : "「先読み」がオフです (「エディタの設定」の「全般」)", play.cache)) {
+        run_command(Command::PlayAhead);
+    }
+    ui::menu_separator();
     if (ui::command_check("繰り返す", !play.once, "終わりまで行くと、始めに戻って続けます")) play.once = false;
     if (ui::command_check("1回で止まる", play.once, "終わりまで行くと止まります。止まった所からもう一度再生すると、始めから")) play.once = true;
     ui::menu_separator();

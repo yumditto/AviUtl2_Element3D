@@ -15,6 +15,7 @@
 #include <thread>
 #include <vector>
 
+#include "scene3d/play_ahead.hpp"
 #include "scene3d/play_cache.hpp"
 #include "view_grid_gpu.hpp"
 
@@ -42,7 +43,12 @@ public:
     // 残し終わった絵を 1 枚受け取る。無ければ nullopt。wait: 途中の絵が終わるまで待つ (見た目のテスト用)
     std::optional<Kept> take(ID3D11DeviceContext* context, bool wait = false);
 
-    // 残した絵を color (同じ大きさの BGRA8) へ書く。奥行きもあれば、次に描くまで grid_depth() で読める
+    // capture したが、まだ take で受け取っていない絵の数と、続けて capture できる数
+    int pending() const;
+    int reading() const;  // そのうち、GPU がまだ描き終わっていない絵の数
+    int room() const { return static_cast<int>(slots_.size()) - pending(); }
+
+    // 残した絵を color (BGRA8) へ書く。縦横半分 (half_of) の絵なら、color の大きさに広げる。奥行きもあれば、次に描くまで grid_depth() で読める
     bool show(ID3D11DeviceContext* context, const KeptPicture& picture, ID3D11Texture2D* color);
     // 今の絵は、残した絵ではなく描いた絵 (描いたときに呼ぶ)
     void drawn() { showing_ = false; }
@@ -66,6 +72,7 @@ private:
     };
     bool ensure_slot(ID3D11Device* device, Slot& slot, UINT width, UINT height, bool with_depth);
     bool draw_depth(ID3D11Device* device, ID3D11DeviceContext* context, const Depth& depth, UINT width, UINT height);
+    bool enlarge(ID3D11DeviceContext* context, const PackedPicture& picture, ID3D11Texture2D* color);
     void unmap(ID3D11DeviceContext* context, Slot& slot);
     void run();
 
@@ -81,13 +88,22 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Texture2D> shown_depth_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> shown_srv_;
     UINT shown_w_ = 0, shown_h_ = 0;
+    // 縦横半分の絵を広げるとき
+    struct {
+        Microsoft::WRL::ComPtr<ID3D11VertexShader> vs;
+        Microsoft::WRL::ComPtr<ID3D11PixelShader> ps;
+        Microsoft::WRL::ComPtr<ID3D11Buffer> cb;
+        Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler;
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
+    } small_;
     bool showing_ = false, showing_depth_ = false;
     std::vector<std::uint8_t> unpacked_;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> context_;  // 読み戻し先を開いているデバイス
 
     // 詰める裏のスレッド (初めて残すときに始める)
     std::thread thread_;
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     std::condition_variable wake_, done_;
     std::vector<Slot*> jobs_;
     bool stop_ = false;

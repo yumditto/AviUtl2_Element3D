@@ -9,13 +9,18 @@
 //   - 名前・ロック・キーそのもの・コントロールなど、絵に出ない値は入れない
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
 
+#include "scene3d/animation.hpp"
 #include "scene3d/scene.hpp"
 #include "scene3d/view_frame.hpp"
 
 namespace scene3d {
+
+struct Solo;      // solo.hpp
+struct TextLook;  // text_look.hpp
 
 struct PictureKey {
     std::uint64_t a = 0;
@@ -54,6 +59,29 @@ struct PictureInput {
     PictureKey outside;              // シーンの外のもの (画像・モデルのファイルの更新日時、フォント。outside_key)
 };
 PictureKey picture_key(const PictureInput& input);
+
+// 再生で出す絵の全部の元: 時間を決めれば、これだけから PictureInput が決まる (M2-78)。
+// 鍵が前と同じなら、前に作ったコマごとの picture_key をそのまま使える (コマの数だけ作り直さなくて済む)
+struct PictureSource {
+    const Scene* scene = nullptr;    // 編集中のシーン (キーも入ったもの)
+    const TextLook* look = nullptr;  // ダイアログの文字。まだ届いていなければ null
+    Vec3 text_pivot;                 // その位置が前提にしているピボット
+    struct TextTime {
+        TimeMode mode = TimeMode::Elapsed;
+        double offset = 0.0, speed = 100.0, total = 0.0, now = 0.0;  // now: 本体のカーソルの、オブジェクトの時間
+    };
+    std::optional<TextTime> text_time;  // ダイアログの文字アニメを、エディタの時間で決め直すとき
+    std::span<const float> controls;    // 本体のコントロールの値
+    const Camera* camera = nullptr;     // どの時間でも同じカメラで見るとき (エディットカメラ・本体のカメラ)。null なら、その時間の描画カメラ
+    bool host_camera = false;           // それが本体のカメラ (場所と画角だけを使い、ほかは描画カメラのまま)
+    const Solo* solo = nullptr;
+    double fps = 60.0;  // コマの番号から時間を決める
+    int width = 0, height = 0;
+    PixelRect frame;
+    bool framed = false, uv_checker = false, with_depth = false;
+    PictureKey outside;
+};
+PictureKey source_key(const PictureSource& source);
 
 // 形 (ShapeWorker) を決める値だけの鍵。前に頼んだときと同じなら、形は頼み直さなくてよい。
 // 動かすだけ・色を変えるだけのキーでは変わらない (くり抜き・合体に入っている形は場所や表示も、高さの画像で彫る質感はその値も入れる)

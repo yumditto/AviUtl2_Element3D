@@ -237,6 +237,81 @@ void begin_overlay(const char* id, ImVec2 pos, ImVec2 size, ImU32 back) {
 }
 void end_overlay() { ImGui::EndChild(); }
 
+namespace {
+
+// 途中の作業の箱の中の割り付け (箱の左上から)
+struct TaskLayout {
+    float pad = px(space::m), gap = px(space::s), frame = ImGui::GetFrameHeight();
+    float inner = 0.0f;     // 中身の幅
+    float buttons = 0.0f;   // ボタンを横に並べた幅
+    bool beside = false;    // 説明の右にボタンを置く
+    bool stacked = false;   // ボタンを縦に積む
+    float bar_y = 0.0f, text_y = 0.0f, text_h = 0.0f, buttons_y = 0.0f, height = 0.0f;
+
+    TaskLayout(const TaskBox& box, float width) : inner(std::max(width - pad * 2.0f, px(kMinArea))) {
+        for (int i = 0; i < box.button_count; ++i) buttons += button_width(box.buttons[i].name) + (i > 0 ? gap : 0.0f);
+        bar_y = pad + ImGui::GetTextLineHeight() + gap;
+        text_y = box.progress >= 0.0f ? bar_y + px(kProgressHeight) + gap : bar_y;
+        push_note_font();
+        const float line = ImGui::CalcTextSize(box.text).x;
+        beside = !box.ask && line + gap + buttons <= inner;
+        text_h = beside ? frame : ImGui::CalcTextSize(box.text, nullptr, false, inner).y;
+        pop_font();
+        stacked = !beside && buttons > inner;
+        buttons_y = beside ? text_y : text_y + text_h + gap;
+        const float rows = stacked ? static_cast<float>(box.button_count) : 1.0f;
+        height = std::ceil(buttons_y + frame * rows + px(space::xs) * (rows - 1.0f) + pad);
+    }
+};
+
+}  // namespace
+
+ImVec2 task_box_size(const TaskBox& box, float width) { return ImVec2(width, TaskLayout(box, width).height); }
+
+int task_box(const char* id, const TaskBox& box, ImVec2 pos, ImVec2 size) {
+    const TaskLayout l(box, size.x);
+    begin_overlay(id, pos, size, color::raised);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float x0 = pos.x + l.pad, x1 = x0 + l.inner, line = ImGui::GetTextLineHeight();
+    // 題と、右の残り時間
+    push_note_font();
+    const float right_w = ImGui::CalcTextSize(box.right).x;
+    dl->AddText(ImVec2(std::floor(x1 - right_w), std::floor(pos.y + l.pad + (line - ImGui::GetTextLineHeight()) * 0.5f)), color::text_weak, box.right);
+    pop_font();
+    const ImVec2 title(x0, pos.y + l.pad);
+    clipped_text(dl, title, ImVec2(x1 - (right_w > 0.0f ? right_w + l.gap : 0.0f), title.y + line), title, color::text, box.title);
+    if (box.progress >= 0.0f) {
+        const float y0 = std::floor(pos.y + l.bar_y), y1 = y0 + std::floor(px(kProgressHeight)), radius = (y1 - y0) * 0.5f;
+        dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), color::frame, radius);
+        const float w = l.inner * std::clamp(box.progress, 0.0f, 1.0f);
+        if (w >= 1.0f) dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + std::max(w, y1 - y0), y1), color::accent, radius);
+    }
+    push_note_font();
+    const float text_y = pos.y + l.text_y + (l.beside ? (l.text_h - ImGui::GetTextLineHeight()) * 0.5f : 0.0f);
+    dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(x0, std::floor(text_y)), color::text_weak, box.text, nullptr, l.beside ? 0.0f : l.inner);
+    pop_font();
+    // ボタンは右にそろえる (縦に積むときは左)
+    int pressed = -1;
+    bool accent = box.ask;
+    ImGui::PushStyleColor(ImGuiCol_Button, color::card_button);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, color::card_button_hover);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, color::card_button_active);
+    ImVec2 at(l.stacked ? x0 : std::floor(x1 - l.buttons), pos.y + l.buttons_y);
+    for (int i = 0; i < box.button_count; ++i) {
+        const TaskButton& b = box.buttons[i];
+        ImGui::SetCursorScreenPos(at);
+        begin_disabled(!b.enabled);
+        if (accent && b.enabled ? accent_button(b.name, b.help) : button(b.name, b.help)) pressed = i;
+        end_disabled();
+        if (b.enabled) accent = false;
+        if (l.stacked) at.y += l.frame + px(space::xs);
+        else at.x += button_width(b.name) + l.gap;
+    }
+    ImGui::PopStyleColor(3);
+    end_overlay();
+    return pressed;
+}
+
 bool icon_button(const char* id, Icon icon, const char* name, const char* shortcut, ButtonLook look, const char* help_text, float size) {
     const float s = std::floor(px(size > 0.0f ? size : kIconButton));
     const bool pressed = ImGui::InvisibleButton(id, ImVec2(s, s));

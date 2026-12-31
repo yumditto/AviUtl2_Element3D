@@ -4,6 +4,7 @@
 #include "editor_internal.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <iterator>
 #include <type_traits>
 
@@ -101,6 +102,17 @@ void draw_play_cache_settings() {
     ui::prop_row("メモリの上限", play.cache ? "先読みで使うメモリ。足りなくなると、次に出すまでが長いコマから捨てます。パソコンの空きが少ないときは、自動で減らします"
                                             : "「先読み」がオフなので、使いません");
     if (ui::combo("##cache_size", &size, kSizeNames, static_cast<int>(kPlayCacheSizes.size())).changed) play.cache_mb = kPlayCacheSizes[static_cast<std::size_t>(size)];
+    ui::prop_row("自動で先読み", play.cache ? "手を止めて 3 秒たつと、再生範囲のコマを裏で描いておきます。操作すると、すぐに止まります。ほかのソフトを使っている間は描きません"
+                                            : "「先読み」がオフなので、使いません");
+    ui::check("##cache_idle", &play.cache_idle);
+    ui::end_disabled();
+    const PlayCacheStats kept = play_cache_stats();
+    char text[96];
+    std::snprintf(text, sizeof(text), "%zu 枚・%.0f MB", kept.pictures, static_cast<double>(kept.bytes) / 1048576.0);
+    ui::prop_row("残したコマ", "先読みで、今メモリに残している絵の数と大きさ。止まっている間・繰り返しのコマは、同じ絵を 1 枚だけ残します");
+    ui::value_text(text);
+    ui::begin_disabled(kept.pictures == 0);
+    if (ui::button("全部捨てる", kept.pictures == 0 ? "残しているコマはありません" : "先読みで残したコマを、メモリから今すぐ消します")) throw_play_pictures();
     ui::end_disabled();
 }
 
@@ -185,7 +197,10 @@ void view_page() {
 
 void perf_page(bool locked) {
     ui::begin_disabled(locked);  // 本体の描画と重なると、正しく測れない
-    if (draw_perf_panel([hwnd = g.hwnd] { InvalidateRect(hwnd, nullptr, FALSE); })) stop_playback();
+    if (draw_perf_panel([hwnd = g.hwnd] { InvalidateRect(hwnd, nullptr, FALSE); })) {
+        stop_playback();
+        leave_play_ahead();
+    }
     ui::end_disabled();
 }
 

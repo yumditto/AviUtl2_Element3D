@@ -5,6 +5,7 @@
 set(_shader_files
   scene background post bloom ao dof shadow ray_stop fog_screen
   host_space view_grid  # 3D配置の深度 (host_space_gpu.cpp)・視点のグリッド (view_grid_gpu.cpp)
+  enlarge  # 先読みの、縦横半分の絵を広げる (picture_keeper.cpp)
   texture_maps deform copies raytrace crystal reflect caustics fog fog_volume volume motes)
 
 # ファイル|入口|種類|マクロ (名前=値)… の並び。マクロの順は load_shader() に渡す順と同じにする
@@ -94,6 +95,7 @@ set(_shader_variants
   "view_grid|psgrid|ps_5_0|GRID_KEPT=1"
   "view_grid|pskeepdepth|ps_5_0"
   "view_grid|pskeepdepth|ps_5_0|GRID_MSAA=1"
+  "enlarge|psenlarge|ps_5_0"
 )
 
 # --- .hlsl を C++ の文字列として埋め込む (実行時にコンパイルするとき用) ---

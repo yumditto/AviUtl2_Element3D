@@ -39,6 +39,7 @@ struct PlaySettings {
     // 先読み (M2-76)。「エディタの設定」の「全般」で選ぶ
     bool cache = true;    // 再生で描いたコマをメモリに残し、次の周はそれを出す
     int cache_mb = 1024;  // 使うメモリの上限 (kPlayCacheSizes のどれか)
+    bool cache_idle = false;  // 手を止めている間に、再生範囲を先に描いておく (M2-78)
     bool operator==(const PlaySettings&) const = default;
 };
 

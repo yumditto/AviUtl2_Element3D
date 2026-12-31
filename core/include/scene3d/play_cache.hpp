@@ -47,6 +47,8 @@ public:
     // frame を鍵 key で出す。残していなければ null。どちらでも、frame が今どの絵かを覚え直す
     std::shared_ptr<const KeptPicture> find(long long frame, const PictureKey& key);
     bool has(const PictureKey& key) const { return pictures_.count(key) != 0; }
+    std::size_t bytes_of(const PictureKey& key) const;  // その絵の大きさ。残していなければ 0
+    unsigned version() const { return version_; }       // 残している絵が増える・減るたびに増える
     // frame の絵を残す意味があるか (いっぱいで、残してもすぐ捨てることになるなら false。詰める手間を掛けない)
     bool wants(long long frame) const;
     void keep(long long frame, const PictureKey& key, KeptPicture picture);
@@ -80,6 +82,7 @@ private:
     std::size_t unused_ = 0;  // どのコマからも使われない絵の数
     std::uint64_t clock_ = 0;
     long long kept_ = 0, used_ = 0, dropped_ = 0;
+    unsigned version_ = 0;
 };
 
 // 使ってよいメモリの量。設定の上限と、パソコンの空きの少ない方。

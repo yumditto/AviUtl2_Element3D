@@ -86,6 +86,8 @@ bool draw_perf_panel(const std::function<void()>& redraw) {
     return started;
 }
 
+bool perf_busy() { return g_job.running(); }
+
 void cancel_perf() { g_job.cancel(); }
 
 void shutdown_perf() {

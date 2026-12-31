@@ -272,16 +272,16 @@ Camera view_cam_in(const Scene& scene) {
 
 namespace {
 
-// ダイアログの文字アニメ・自動のシャインを、エディタの時間に合わせ直した見た目。
+// ダイアログの文字アニメ・自動のシャインを、エディタの時間 (time) に合わせ直した見た目。
 // 本体が知らせた見た目は本体のカーソルの時間で進み具合が決まっているので、エディタ内の再生では
 // エディタの時間 → オブジェクトの時間に直して決め直す (時間の指定が直接指定なら直せないのでそのまま)
-TextLook look_at_editor_time() {
+TextLook look_at_editor_time(double time) {
     TextLook look = g.look;
     if (!g.has_host_time) return look;
     const ObjectTime& h = g.host_time;
     if (!(h.object_total > 0.0)) return look;  // 古い知らせ (長さなし)
     const std::optional<double> ot =
-        object_time_for_scene_time(h.mode, g.time, h.offset, h.speed, g.scene.settings.duration, h.object_time);
+        object_time_for_scene_time(h.mode, time, h.offset, h.speed, g.scene.settings.duration, h.object_time);
     if (!ot) return look;
     resolve_text_anim(look, *ot, h.object_total);
     resolve_shine_time(look, *ot);
@@ -290,36 +290,41 @@ TextLook look_at_editor_time() {
 
 }  // namespace
 
-// 描くシーン: シーン (文字以外) + ダイアログの文字。まだ本体が描いていなければ文字なし
-void update_shown() {
-    const Scene at = evaluate(g.scene, g.time, host_controls());
+// 時間 time に描くシーン: シーン (文字以外) + ダイアログの文字。まだ本体が描いていなければ文字なし。
+// 使う値を足したら、editor_play_cache.cpp の refresh_play_source にも足す (先読みの青い線が古いままになる)
+Scene shown_at(double time) {
+    Scene shown = evaluate(g.scene, time, host_controls());
     if (g.has_look) {
-        g.shown = compose_text_scene(at, look_at_editor_time());
-        apply_text_animators(g.scene, g.time, g.shown);  // エディタの文字アニメはエディタの時間で動く
+        shown = compose_text_scene(std::move(shown), look_at_editor_time(time));
+        apply_text_animators(g.scene, time, shown);  // エディタの文字アニメはエディタの時間で動く
         // ピボットを変えたがダイアログの位置はまだ前のピボットのまま: 見た目の場所を保つ位置で描く
-        for (Object& o : g.shown.objects) {
+        for (Object& o : shown.objects) {
             if (o.id != kTextObjectId || same_vec3(o.transform.pivot, g.text_pivot_host)) continue;
             const Vec3 pivot = o.transform.pivot;
             o.transform.pivot = g.text_pivot_host;
             move_pivot_keep_place(o.transform, pivot);
         }
     } else {
-        g.shown = at;
         // ダイアログの文字がまだ届いていない: その項目 (中身なし) だけ外す。エディタで足した文字は描く
-        std::erase_if(g.shown.objects, [](const Object& o) { return o.id == kTextObjectId; });
+        std::erase_if(shown.objects, [](const Object& o) { return o.id == kTextObjectId; });
     }
     if (showing_host_camera()) {
         // 本体が最後に描いたときのカメラで見る (本体のカーソルの時間のカメラ。描画カメラを置き換える)
-        Camera c = active_camera(g.shown).value_or(Camera{});
+        Camera c = active_camera(shown).value_or(Camera{});
         apply_linked_camera(g.host_time.host_camera, c);
-        override_active_camera(g.shown, c);
+        override_active_camera(shown, c);
     }
     // ソロ表示 (M2-73): 描く写しにだけ印を付ける (g.scene・g.eval に付けると、本体の絵や保存に出てしまう)
+    if (g.solo) apply_solo(*g.solo, shown);
+    return shown;
+}
+
+void update_shown() {
     if (g.solo && !follow_solo(*g.solo, g.scene)) {
         g.solo.reset();
         request_frame();  // 視点の上の「ソロ」を消す
     }
-    if (g.solo) apply_solo(*g.solo, g.shown);
+    g.shown = shown_at(g.time);
 }
 
 void toggle_solo() {
