@@ -1,8 +1,11 @@
 #include <doctest.h>
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 
 #include "scene3d/shape_worker.hpp"
@@ -77,6 +80,36 @@ TEST_CASE("裏で形を作る: 頼んだ形が出来て知らせが来る") {
     w.request(scene_with({"o1", "o2"}), false);
     w.wait_idle();
     CHECK(w.built_count() == 2);
+}
+
+TEST_CASE("裏で形を作る: 待つ長さを決めて待てる (M2-76)") {
+    // 作るのを止めておける字形の部品
+    class Gate : public Factory {
+    public:
+        std::unique_ptr<text3d::GlyphSource> open(std::string_view name, float size, float weight) override {
+            std::unique_lock lock(mutex);
+            changed.wait(lock, [this] { return released; });
+            return Factory::open(name, size, weight);
+        }
+        void release() {
+            {
+                const std::lock_guard lock(mutex);
+                released = true;
+            }
+            changed.notify_all();
+        }
+        std::mutex mutex;
+        std::condition_variable changed;
+        bool released = false;
+    } gate;
+    ShapeWorker w(gate, nullptr, [] {});
+    CHECK(w.wait_idle(std::chrono::milliseconds(0)));  // 何も頼んでいない
+    w.request(scene_with({"o1"}), false);
+    CHECK_FALSE(w.wait_idle(std::chrono::milliseconds(5)));
+    CHECK(w.shape("o1") == nullptr);
+    gate.release();
+    CHECK(w.wait_idle(std::chrono::seconds(30)));
+    CHECK(w.shape("o1"));
 }
 
 TEST_CASE("裏で形を作る: ドラッグ中は形が変わったものだけ粗い形、離したら本番") {

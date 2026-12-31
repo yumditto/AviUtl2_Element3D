@@ -54,6 +54,8 @@ TEST_CASE("エディタの設定: 全部の項目が、書いて読むと同じ"
     now.view.pivot_render_camera = !now.view.pivot_render_camera;
     now.play.once = !now.play.once;
     now.play.return_to_start = !now.play.return_to_start;
+    now.play.cache = !now.play.cache;
+    now.play.cache_mb = 4096;
     PreviewBackground& b = now.view.background;
     b.kind = PreviewBackgroundKind::Image;
     b.color = 0x00FF7F;
@@ -110,6 +112,20 @@ TEST_CASE("エディタの設定: 再生のしかた (M2-75)") {
     EditorSettings now;
     now.play.once = true;
     CHECK(json::parse(merge_editor_settings("", {}, now)) == json::parse(R"({"play": {"once": true}})"));
+}
+
+TEST_CASE("エディタの設定: 先読み (M2-76)") {
+    const EditorSettings initial;
+    CHECK(initial.play.cache);
+    CHECK(initial.play.cache_mb == 1024);
+    // メモリの上限は、選べる大きさに直す
+    const auto size = [](const char* text) { return read_editor_settings(text).values.play.cache_mb; };
+    CHECK(size(R"({"play": {"cache_mb": 512}})") == 512);
+    CHECK(size(R"({"play": {"cache_mb": 3000}})") == 2048);
+    CHECK(size(R"({"play": {"cache_mb": 99999}})") == 8192);
+    CHECK(size(R"({"play": {"cache_mb": 1}})") == 256);
+    CHECK(size(R"({"play": {"cache_mb": -1e300}})") == 256);
+    CHECK(size(R"({"play": {"cache_mb": "many"}})") == 1024);
 }
 
 TEST_CASE("エディタの設定: 知らない項目と、別の AviUtl2 が変えた項目を残す") {

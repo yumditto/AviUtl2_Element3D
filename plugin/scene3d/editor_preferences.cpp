@@ -4,6 +4,7 @@
 #include "editor_internal.hpp"
 
 #include <algorithm>
+#include <iterator>
 #include <type_traits>
 
 #include "common.hpp"
@@ -88,6 +89,21 @@ void save_arrangement() {
 //---------------------------------------------------------------------
 //	窓の中身
 //---------------------------------------------------------------------
+// 再生の先読み (M2-76)
+void draw_play_cache_settings() {
+    PlaySettings& play = g.settings.play;
+    ui::prop_row("先読み", "再生で描いたコマをメモリに残し、次の周は描かずに出します。値を変えたコマだけを描き直します");
+    ui::check("##cache", &play.cache);
+    static constexpr const char* kSizeNames[] = {"256 MB", "512 MB", "1 GB", "2 GB", "4 GB", "8 GB"};
+    static_assert(std::size(kSizeNames) == kPlayCacheSizes.size());
+    int size = static_cast<int>(std::find(kPlayCacheSizes.begin(), kPlayCacheSizes.end(), play.cache_mb) - kPlayCacheSizes.begin());
+    ui::begin_disabled(!play.cache);
+    ui::prop_row("メモリの上限", play.cache ? "先読みで使うメモリ。足りなくなると、次に出すまでが長いコマから捨てます。パソコンの空きが少ないときは、自動で減らします"
+                                            : "「先読み」がオフなので、使いません");
+    if (ui::combo("##cache_size", &size, kSizeNames, static_cast<int>(kPlayCacheSizes.size())).changed) play.cache_mb = kPlayCacheSizes[static_cast<std::size_t>(size)];
+    ui::end_disabled();
+}
+
 void general_page() {
     static const EditorSettings kInitial;
     EditorSettings& s = g.settings;
@@ -101,10 +117,12 @@ void general_page() {
     ui::check("##keep", &s.lens_keep_size);
     ui::prop_row("処理時間", "視点と形を描くのにかかった時間を、視点の左下に出します");
     ui::check("##timing", &s.show_timing);
+    draw_play_cache_settings();
     ui::note("視点の上で: 右ドラッグ = 回り込み / 中ドラッグか Shift + 右ドラッグ = 平行移動 / ホイール = 上で選んだ動き (Ctrl で逆)。中心は「視点」で選びます");
     EditorSettings initial = kInitial;
     initial.view = s.view;  // 「視点」「ショートカットキー」「プリセット」のページの項目と、再生のしかた (再生ボタンの右クリック) はそのまま
-    initial.play = s.play;
+    initial.play.once = s.play.once;
+    initial.play.return_to_start = s.play.return_to_start;
     initial.keys = s.keys;
     initial.presets = s.presets;
     const bool changed = !(s == initial);

@@ -86,11 +86,14 @@ set(_shader_variants
   "scene|vsmotes|vs_5_0|MOTES=1"
   "scene|psmotes|ps_5_0|MOTES=1"
   "scene|psmotesalpha|ps_5_0|MOTES=1"
-  # 3D配置の深度 (M2-18)・視点のグリッド (深度が MSAA のときの版も)
+  # 3D配置の深度 (M2-18)・視点のグリッド (深度が MSAA のときの版と、先読みで残した奥行きの版も)
   "host_space|vsmain|vs_5_0"
   "host_space|psmain|ps_5_0"
   "view_grid|psgrid|ps_5_0"
   "view_grid|psgrid|ps_5_0|GRID_MSAA=1"
+  "view_grid|psgrid|ps_5_0|GRID_KEPT=1"
+  "view_grid|pskeepdepth|ps_5_0"
+  "view_grid|pskeepdepth|ps_5_0|GRID_MSAA=1"
 )
 
 # --- .hlsl を C++ の文字列として埋め込む (実行時にコンパイルするとき用) ---

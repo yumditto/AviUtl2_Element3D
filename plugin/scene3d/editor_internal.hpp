@@ -49,6 +49,7 @@
 #include "scene3d/model.hpp"
 #include "scene3d/motes.hpp"
 #include "scene3d/pbr_set.hpp"
+#include "scene3d/play_cache.hpp"
 #include "scene3d/play_range.hpp"
 #include "scene3d/preset_groups.hpp"
 #include "scene3d/scene.hpp"
@@ -65,6 +66,7 @@
 #include "ui_theme.hpp"
 #include "ui_widgets.hpp"
 #include "view_backdrop.hpp"
+#include "view_grid_gpu.hpp"
 
 namespace scene3d::plugin::editor {
 
@@ -645,7 +647,7 @@ const std::vector<std::string>& cached_targets();
 //---------------------------------------------------------------------
 //	editor_view.cpp: 視点: 3D の絵・選択の枠・ライトとカメラの印・ドラッグで落とす所・マウスの操作
 //---------------------------------------------------------------------
-void render_view(bool moving);
+void render_view(bool moving, bool play_only);  // play_only: 再生だけで動いている (操作の途中でない)
 FrameCamera view_camera(ImVec2 size);
 // 視点の点 (x, y: 描く絵の左上から px) に写っている、一番手前の面 (形の無い煙・雲とライトは除く)
 std::optional<SurfaceHit> surface_at(const FrameCamera& camera, float x, float y, ImVec2 size);
@@ -1075,6 +1077,22 @@ void slide_picked_to_now(bool start);
 void delete_selected_key();
 void go_to_key(bool next);  // 前・次のキーの時間へ
 void draw_timeline(float names_right);  // names_right: 名前の列の右端 (画面の座標)
+
+//---------------------------------------------------------------------
+//	editor_play_cache.cpp: 再生の先読み (描いたコマを残して、次の周で出す。M2-76)
+//---------------------------------------------------------------------
+// 今のコマの絵を残してあれば、視点の絵に書いて true。in: 今描くはずの絵。play_only でなければ、いつも false
+bool begin_play_picture(const SceneRenderInput& in, bool play_only);
+// 描いた絵を残し始める (残してよい絵なら)。shapes_ready: 今の値の形で描けた
+void keep_play_picture(const SceneRenderReport& report, bool drawn, bool shapes_ready);
+// 再生中に形の値が変わっていたら、形を頼み直す。wait: 出来るまで少し待つ
+void follow_play_shapes(bool wait);
+bool play_shapes_ready();     // 今の値の形が出来ている
+void forget_play_shapes();    // ほかの所が形を頼んだ
+void update_play_cache();     // フレームごと: 残し終わった絵を受け取る
+void clear_play_cache();      // 全部捨てる (シーンを切り替えた・エディタを閉じた)
+view_grid_gpu::GridDepth shown_depth();  // 今出している視点の絵の深度
+PlayCacheStats play_cache_stats();
 
 //---------------------------------------------------------------------
 //	editor_playback.cpp: エディタの再生と、タイムラインの再生範囲

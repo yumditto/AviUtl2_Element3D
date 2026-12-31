@@ -26,6 +26,7 @@ public:
     // name (UTF-8) のフォントを本体で探して覚えておく。見つからなければ何もしない
     void remember_font(const std::string& name, IDWriteFont* font);
     bool knows_font(const std::string& name);
+    std::size_t font_count();  // 覚えた数 (増えたら、文字の形が変わったかもしれない)
 
     std::unique_ptr<text3d::GlyphSource> open(std::string_view font, float size, float curve_tolerance) override;
 

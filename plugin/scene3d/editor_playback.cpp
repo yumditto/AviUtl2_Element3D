@@ -100,7 +100,7 @@ void stop_playback(bool stay) {
     g.playing = false;
     const bool back = g.settings.play.return_to_start && !stay;
     g.time = back ? g.play_return : snap_time(g.time);
-    if (back) g.request_shapes = true;
+    g.request_shapes = true;  // 残したコマを出している間は、形を頼んでいない
     g.seek_pending = true;  // 止めた所へ本体のカーソルを合わせる
     g.view_dirty = true;
     request_frame();

@@ -12,10 +12,14 @@
 // 形を変える値をドラッグしている間は、エディタの中だけ粗い形で描き、離したら本番の形に作り直す。
 #include "aviutl2_sdk.hpp"
 
+#include <string>
+
 namespace scene3d::plugin {
 
 void editor_create(HOST_APP_TABLE* host);
 void editor_on_event(EVENT_TYPE type);
 void editor_shutdown();
+// エディタの再生の先読みで残したコマの数とメモリ (「ログ出力」の行に足す。どのスレッドからでも)。使っていなければ空
+std::wstring play_cache_note();
 
 }  // namespace scene3d::plugin

@@ -10,6 +10,7 @@ add_executable(scene3d_render_test
   ${_scene3d_dir}/glyph_factory.cpp
   ${_scene3d_dir}/height_images.cpp
   ${_scene3d_dir}/perf_run.cpp
+  ${_scene3d_dir}/picture_keeper.cpp
   ${_scene3d_dir}/plugin_state.cpp
   ${_scene3d_dir}/scene_renderer.cpp
   ${_scene3d_dir}/text_items.cpp

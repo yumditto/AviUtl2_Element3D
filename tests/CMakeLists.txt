@@ -124,6 +124,9 @@ add_executable(scene3d_core_tests
   scene3d/test_editor_layout.cpp
   scene3d/test_timeline_layout.cpp
   scene3d/test_play_range.cpp
+  scene3d/test_play_cache.cpp
+  scene3d/test_picture_key.cpp
+  scene3d/test_picture_pack.cpp
   scene3d/test_library_layout.cpp
   scene3d/test_color_pick.cpp
   scene3d/test_inspector_tabs.cpp
