@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "scene3d/scene.hpp"
+#include "text3d/text_effects.hpp"
 #include "text3d/text_mesh.hpp"
 
 namespace scene3d {
@@ -130,6 +131,8 @@ Material make_preset_material(std::string id, text3d::MaterialPreset preset, flo
 Object make_text_object(const TextLook& look);
 // ダイアログの文字 → 質感の効果 (グラデーション・発光・縁取りの厚みの分割)
 TextEffects make_text_effects(const TextLook& look);
+// 文字 1 つの効果 → 描画に渡す効果 1 組 (M2-79)。位置で決まる値 (帯の中心・グラデーションの範囲・側面の奥行き) は、その文字の形から
+text3d::TextEffectParams text_effect_params(const TextEffects& effects, const text3d::TextMesh& mesh);
 // 「流れる時間」が 0 でなければ、シャインの位置をオブジェクトの時間 (秒) で決めて position に入れる
 void resolve_shine_time(TextLook& look, double object_time);
 // 文字アニメの時間を決める: オブジェクトの時間・長さ (秒) から、動かすか・向き・進み具合を anim に入れる

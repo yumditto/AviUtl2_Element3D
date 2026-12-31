@@ -119,10 +119,12 @@ std::shared_future<std::shared_ptr<const RayBlobs>> ray_blobs_future() {
     if (!g_ray_blobs.valid()) {
         g_ray_blobs = std::async(std::launch::async, [] {
                           static constexpr D3D_SHADER_MACRO defines[] = {{"TEXTURES", "1"}, {"STYLES", "1"}, {"RAYS", "1"}, {nullptr, nullptr}};
+                          // 光線の先の文字の効果を、表から引く版 (M2-79)
+                          static constexpr D3D_SHADER_MACRO hits[] = {{"TEXTURES", "1"}, {"STYLES", "1"}, {"RAYS", "1"}, {"RAY_HITS", "1"}, {nullptr, nullptr}};
                           auto b = std::make_shared<RayBlobs>();
                           std::wstring trace_error;
                           std::future<bool> trace = std::async(std::launch::async, [&] {
-                              return load_shader("scene", "csraytrace", "cs_5_0", b->trace_cs, trace_error, defines) &&
+                              return load_shader("scene", "csraytrace", "cs_5_0", b->trace_cs, trace_error, hits) &&
                                      load_shader("scene", "csraylist", "cs_5_0", b->list_cs, trace_error, defines) &&
                                      load_shader("scene", "psraymix", "ps_5_0", b->mix_ps, trace_error, defines);
                           });

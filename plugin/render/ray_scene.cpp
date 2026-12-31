@@ -269,8 +269,8 @@ bool RayScene::update(ID3D11Device* device, ID3D11DeviceContext* ctx, std::span<
             RayInstance instance;
             if (!set_instance_transform(instance, world)) return;
             instance.material_base = object.material_base;
-            instance.flags = (item.text_effects ? kRayTextEffects : 0u) | (item.shadow_slices != 0 ? kRayCastsShadow : 0u) |
-                             (item.receive_shadows ? kRayReceivesShadow : 0u);
+            instance.flags = (item.effects ? kRayTextEffects : 0u) | (item.shadow_slices != 0 ? kRayCastsShadow : 0u) |
+                             (item.receive_shadows ? kRayReceivesShadow : 0u) | (object.effects << kRayEffectsShift);
             boxes.push_back(transform_bounds(world, shape.mesh.bounds));
             instances.push_back(instance);
             placed.push_back(&shape);

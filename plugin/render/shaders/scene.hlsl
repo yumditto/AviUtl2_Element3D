@@ -71,10 +71,36 @@ cbuffer Scene : register(b0) {
     Light lights[32];  // core の scene3d::kMaxLights
     // 縁の番号 (0 = 文字, 1〜8 = 縁取り) * 4 + 面 (0 前面, 1 ベベル, 2 側面, 3 背面)。core の mesh_material_slot
     Material materials[36];
+    // item_flags: bit 0 影を受ける、bit 1 影だけ、bit 2 レンズの位置をずらして描いている、bit 8〜15 最初の奥行きの区切り、bit 16〜23 区切りの数
+    // copy_count: 写しの数 (copies.hlsl。0 なら写しでなく 1 つ)
+    uint item_flags;     uint copy_count;     uint2 item_pad;
+    // 変形 (S6-5)。上から順に掛ける。deform_eps: 法線を求めるときにずらす距離
+    Deform deforms[8];
+    uint deform_count;   float deform_eps;
+    // 平面・三面投影の範囲 (core の ProjectionFrame。M1-4)
+    float proj_inv_planar; float proj_inv_box;
+    float3 proj_center;
+    uint deform_in_group;  // くり抜き・合体のグループの変形 (M2-17): deform_to で移した座標で変形し、deform_from で戻す
+    float4 deform_to[3];
+    float4 deform_from[3];
+    // 後ろの物の屈折 (M1-6)
+    row_major float4x4 view_proj;
+    float4 copy_info;  // xy: 1 / 写しの大きさ、z: 一番粗いミップの段、w: 写しの幅
+    // 環境の詳しい調節 (core の EnvAdjust。M2-21)
+    float4 env_tilt[3];    // 傾きの行列の行 (core の environment_tilt)
+    float3 env_tint;       float env_saturation;
+    float env_contrast;    float env_inv_average; float env_reflection; float env_diffuse;
+    uint env_flags;        uint3 env_pad;  // bit 0 傾きあり、bit 1 色の調節あり
+    float4 frame_info;     // 出力の枠 (M2-66): xy 左上 (px)、z 1 / 高さ、w 幅。エディタの視点のほかは、絵の全体
+};
+
+// 文字の質感の効果 1 組 (M2-79。core の TextEffectParams。docs/m3-text.md)。文字でない物は全部 0 (効果なし)。
+// 表 (StructuredBuffer) の 1 つは 2048 バイトまでなので、文字ごとの質感だけを分けてある。どちらも 16 バイトの境目に揃える
+struct TextEffects {
     // シャイン (core/include/text3d/shine.hpp)。shine_strength 0 ならなし
     float2 shine_dir;     float shine_center;   float shine_width;
     float3 shine_color;   float shine_softness;
-    float shine_strength; uint shine_mask;      uint item_flags;  uint copy_count;  // copy_count: 写しの数 (copies.hlsl。0 なら写しでなく 1 つ)。item_flags: bit 0 影を受ける、bit 1 影だけ、bit 2 レンズの位置をずらして描いている、bit 8〜15 最初の奥行きの区切り、bit 16〜23 区切りの数
+    float shine_strength; uint shine_mask;      float2 shine_pad;
     Pattern patterns[4];  // core の kMaxSurfacePatterns
     // 多色グラデーション (core/include/text3d/gradient.hpp)。grad_count 0 ならなし
     float4 grad_stops[8];   // rgb = 色 (リニア), a = 位置 (0〜1)。位置の小さい順
@@ -97,29 +123,30 @@ cbuffer Scene : register(b0) {
     float4 bgrad_box[4];     // 範囲 = 縁取りの外接矩形 (lo.xy, hi.xy)
     float4 bgrad_dir[4];     // 向き (xy)
     uint4 bgrad_info[4];     // 色の数 (0 ならなし), 当てる面のビット, 0 掛ける / 1 置き換える, 発光の強さ (asfloat)
-    // 文字ごとの質感 (core/include/text3d/letter_material.hpp)
-    Material letter_mats[12];  // [(番号 - 1) * 4 + 面 (0 前面, 1 ベベル, 2 側面, 3 背面)]
-    uint4 letter_flags;        // x: 文字のグラデーションも掛けるか (ビット 番号 - 1)
-    uint4 letter_ids[32];      // 文字列での位置ごとの番号 (0 = 変えない)。4 ビットずつ、1 つの uint に 8 文字
-    // 変形 (S6-5)。上から順に掛ける。deform_eps: 法線を求めるときにずらす距離
-    Deform deforms[8];
-    uint deform_count;   float deform_eps;
-    // 平面・三面投影の範囲 (core の ProjectionFrame。M1-4)
-    float proj_inv_planar; float proj_inv_box;
-    float3 proj_center;
-    uint deform_in_group;  // くり抜き・合体のグループの変形 (M2-17): deform_to で移した座標で変形し、deform_from で戻す
-    float4 deform_to[3];
-    float4 deform_from[3];
-    // 後ろの物の屈折 (M1-6)
-    row_major float4x4 view_proj;
-    float4 copy_info;  // xy: 1 / 写しの大きさ、z: 一番粗いミップの段、w: 写しの幅
-    // 環境の詳しい調節 (core の EnvAdjust。M2-21)
-    float4 env_tilt[3];    // 傾きの行列の行 (core の environment_tilt)
-    float3 env_tint;       float env_saturation;
-    float env_contrast;    float env_inv_average; float env_reflection; float env_diffuse;
-    uint env_flags;        uint3 env_pad;  // bit 0 傾きあり、bit 1 色の調節あり
-    float4 frame_info;     // 出力の枠 (M2-66): xy 左上 (px)、z 1 / 高さ、w 幅。エディタの視点のほかは、絵の全体
 };
+// 文字ごとの質感 (core/include/text3d/letter_material.hpp)
+struct LetterEffects {
+    Material mats[12];  // [(番号 - 1) * 4 + 面 (0 前面, 1 ベベル, 2 側面, 3 背面)]
+    uint4 flags;        // x: 文字のグラデーションも掛けるか (ビット 番号 - 1)
+    uint4 ids[32];      // 文字列での位置ごとの番号 (0 = 変えない)。4 ビットずつ、1 つの uint に 8 文字
+};
+// FX・LETTER_FX = 今の面に当てる組。物を描く版は、描く物の組 (b11) が 1 つ置いてある。
+// 光線の先を調べる版は、当たった物ごとに違うので、使う組を全部並べた表を番号で引く (effect_set は raytrace.hlsl の ray_surface が決める)
+#if defined(CRYSTAL) || defined(CAUSTICS) || defined(REFLECT) || defined(RAY_HITS)
+#define EFFECT_TABLE
+StructuredBuffer<TextEffects> effect_table : register(t37);
+StructuredBuffer<LetterEffects> letter_table : register(t38);
+static uint effect_set;
+#define FX effect_table[effect_set]
+#define LETTER_FX letter_table[effect_set]
+#else
+cbuffer ItemEffects : register(b11) {
+    TextEffects item_effects;
+    LetterEffects item_letters;
+};
+#define FX item_effects
+#define LETTER_FX item_letters
+#endif
 
 // ライトの影のスライス (core の scene3d::ShadowSlice)。flags: bit 0 正射影、bit 1 何も写らない (影なし)
 struct ShadowSlice {
@@ -438,13 +465,13 @@ float face_alpha(uint face) {
 
 // シャインの帯の明るさ (core の shine_profile と同じ)
 float3 shine_light(float3 p, uint slot) {
-    if (shine_strength <= 0.0 || !slot_on(shine_mask, slot)) return float3(0, 0, 0);
-    float half_w = max(shine_width, 0.0) * 0.5;
+    if (FX.shine_strength <= 0.0 || !slot_on(FX.shine_mask, slot)) return float3(0, 0, 0);
+    float half_w = max(FX.shine_width, 0.0) * 0.5;
     if (half_w <= 0.0) return float3(0, 0, 0);
-    float d = abs(dot(p.xy, shine_dir) - shine_center);
-    float inner = half_w * (1.0 - saturate(shine_softness));
+    float d = abs(dot(p.xy, FX.shine_dir) - FX.shine_center);
+    float inner = half_w * (1.0 - saturate(FX.shine_softness));
     float t = saturate((d - inner) / max(half_w - inner, 1e-3));
-    return shine_color * (shine_strength * (1.0 - t * t * (3.0 - 2.0 * t)));
+    return FX.shine_color * (FX.shine_strength * (1.0 - t * t * (3.0 - 2.0 * t)));
 }
 
 // ---- クリスタル (core の dielectric_f0 / transmission_terms / shade_surface と同じ) ----
@@ -641,7 +668,7 @@ void apply_patterns(uint slot, float3 p, inout float3 N, inout Material m) {
     // [loop]: 展開すると pattern_value (種類の分岐ごと) が 4 つ × 5 回分コードに並び、
     // 起動時の D3DCompile が倍以上遅くなる (置いてから出るまでの待ち)。cbuffer の配列は添字で読める
     [loop] for (uint k = 0; k < 4u; ++k) {
-        Pattern pt = patterns[k];
+        Pattern pt = FX.patterns[k];
         bool hit = pt.type != 0 && pt.type <= 7 && pt.strength > 0.0 && slot_on(pt.mask, slot);
         if (hit) {
             float strength = saturate(pt.strength);
@@ -688,7 +715,7 @@ void apply_patterns(uint slot, float3 p, inout float3 N, inout Material m) {
 
 // ---- 多色グラデーション (core/src/gradient.cpp と同じ式) ----
 // 色の並び stops[base + 0..n-1] の位置 t の色。文字は grad_stops、縁取りは bgrad_stops
-float4 gradient_stop(bool border, uint index) { return border ? bgrad_stops[index] : grad_stops[index & 7u]; }
+float4 gradient_stop(bool border, uint index) { return border ? FX.bgrad_stops[index] : FX.grad_stops[index & 7u]; }
 
 float3 sample_gradient(bool border, uint base, uint count, float t) {
     uint n = min(count, 8u);
@@ -723,9 +750,9 @@ float gradient_position(float2 p, float2 dir, float4 box) {
 void apply_gradient(uint slot, float3 rest, float4 gbox, inout Material m) {
     uint layer = effect_slot(slot) / 4u;
     if (layer >= 1u && layer <= 4u) {
-        uint4 info = bgrad_info[layer - 1u];
+        uint4 info = FX.bgrad_info[layer - 1u];
         if (info.x != 0u && slot_on(info.y, slot)) {
-            float t = gradient_position(rest.xy, bgrad_dir[layer - 1u].xy, bgrad_box[layer - 1u]);
+            float t = gradient_position(rest.xy, FX.bgrad_dir[layer - 1u].xy, FX.bgrad_box[layer - 1u]);
             float3 bc = sample_gradient(true, (layer - 1u) * 8u, info.x, t);
             m.base_color = info.z == 1u ? bc : m.base_color * bc;
             // 発光する縁取りはグラデーションの色で光る (core の apply_gradients と同じ)
@@ -734,10 +761,10 @@ void apply_gradient(uint slot, float3 rest, float4 gbox, inout Material m) {
             return;
         }
     }
-    if (grad_count == 0 || !slot_on(grad_mask, slot)) return;
-    float t = gradient_position(rest.xy, grad_dir, grad_range == 1 ? gbox : grad_whole);
-    float3 c = sample_gradient(false, 0u, grad_count, t);
-    m.base_color = grad_blend == 1 ? c : m.base_color * c;
+    if (FX.grad_count == 0 || !slot_on(FX.grad_mask, slot)) return;
+    float t = gradient_position(rest.xy, FX.grad_dir, FX.grad_range == 1 ? gbox : FX.grad_whole);
+    float3 c = sample_gradient(false, 0u, FX.grad_count, t);
+    m.base_color = FX.grad_blend == 1 ? c : m.base_color * c;
 }
 
 // ---- 虹色の映り込み (core の thin_film_reflectance / iridescence_noise と同じ式) ----
@@ -782,24 +809,24 @@ float iridescence_noise(float3 rest, float scale) {
 
 // 文字本体の発光 (core の apply_text_glow と同じ)。グラデーション・模様の後の色で光る
 void apply_text_glow(uint slot, inout Material m) {
-    if (glow_strength > 0.0 && slot_on(glow_mask, slot)) {
-        m.emission += (glow_mode == 1u ? m.base_color : glow_color) * glow_strength;
+    if (FX.glow_strength > 0.0 && slot_on(FX.glow_mask, slot)) {
+        m.emission += (FX.glow_mode == 1u ? m.base_color : FX.glow_color) * FX.glow_strength;
     }
 }
 
 // 側面の溝 (core の side_groove_shade / apply_side_groove と同じ)。on (回転前の法線) を傾け、光に掛ける倍率を返す。
 // inlay = 1 なら溝の底 (底まで切ったとき。別の質感を使う)
 bool groove_on(uint slot) {
-    uint4 info = groove_info[min(slot / 4u, 4u)];
+    uint4 info = FX.groove_info[min(slot / 4u, 4u)];
     return info.x != 0u && slot_on(info.y, slot);
 }
 float apply_side_groove(uint slot, float z, inout float3 on, out float inlay) {
     inlay = 0.0;
     uint l = min(slot / 4u, 4u);
-    uint4 info = groove_info[l];
-    float4 shape = groove_shape[l];
+    uint4 info = FX.groove_info[l];
+    float4 shape = FX.groove_shape[l];
     if (info.x == 0u || !slot_on(info.y, slot)) return 1.0;
-    float2 range = groove_range[l].xy;
+    float2 range = FX.groove_range[l].xy;
     int n = (int)min(info.x, 8u);
     if (!(range.y > range.x) || !(shape.x > 0.0)) return 1.0;
     float spacing = (range.y - range.x) / (float)(n + 1);
@@ -830,18 +857,18 @@ float apply_side_groove(uint slot, float z, inout float3 on, out float inlay) {
 // (1 つ内側と同じならその側面。core の groove_inner_slot)。指定の質感なら slot のまま
 uint groove_inlay(uint slot, inout Material m) {
     uint l = min(slot / 4u, 4u);
-    if (groove_info[l].w != 0u && slot >= 4u) {
+    if (FX.groove_info[l].w != 0u && slot >= 4u) {
         m = materials[slot - 4u];
         return slot - 4u;
     }
-    m = groove_mats[l];
+    m = FX.groove_mats[l];
     return slot;
 }
 
 // 文字ごとの質感の番号 (core の letter_material_id)。文字そのもの (layer 0) だけ、0 = 変えない
 uint letter_material_id(uint face, uint letter) {
     if (((face >> 16) & 0xff) != 0u || letter >= 1024u) return 0u;
-    uint4 w4 = letter_ids[letter >> 5];
+    uint4 w4 = LETTER_FX.ids[letter >> 5];
     uint c = (letter >> 3) & 3u;
     uint word = c == 0u ? w4.x : (c == 1u ? w4.y : (c == 2u ? w4.z : w4.w));
     return min((word >> ((letter & 7u) * 4u)) & 0xfu, 3u);
@@ -1338,7 +1365,7 @@ float4 psmain(VSOut i) : SV_Target {
     uint lid = letter_material_id(i.face, i.letter);
     Material m = materials[slot];  // 構造体は ? : で選べない (fxc X3020)
     if (range_use != 0u) m = range_mat;  // 範囲ごとの質感 (37 個目以降のモデルの質感)
-    if (lid != 0u) m = letter_mats[(lid - 1u) * 4u + (slot & 3u)];
+    if (lid != 0u) m = LETTER_FX.mats[(lid - 1u) * 4u + (slot & 3u)];
 #ifdef STYLES
     Style st = styles[slot];
     if (range_use != 0u) st = range_style;
@@ -1403,12 +1430,12 @@ float4 psmain(VSOut i) : SV_Target {
 #endif
     // 多色グラデーション (動かす前の位置で決める)。文字ごとの質感の文字は「グラデーションも掛ける」ときだけ。
     // 質感を指定した底には掛けない
-    bool painted = bottom ? paint != slot : lid == 0u || ((letter_flags.x >> (lid - 1u)) & 1u) != 0u;
+    bool painted = bottom ? paint != slot : lid == 0u || ((LETTER_FX.flags.x >> (lid - 1u)) & 1u) != 0u;
     if (painted) apply_gradient(paint, i.rest, i.gbox, m);
 #ifdef STYLES
     float3 smooth_on = on;  // 模様・法線の画像で傾ける前 (クリアコートの膜は平ら)
 #endif
-    bool patterned = (patterns[0].type | patterns[1].type | patterns[2].type | patterns[3].type) != 0u;
+    bool patterned = (FX.patterns[0].type | FX.patterns[1].type | FX.patterns[2].type | FX.patterns[3].type) != 0u;
     if (view_mode == 0 && (patterned || grooved)) {
         // 傷や模様・側面の溝: 動かす前の位置で法線・色・粗さを変え、法線を world で回す
         apply_patterns(slot, i.rest, on, m);
@@ -1417,9 +1444,9 @@ float4 psmain(VSOut i) : SV_Target {
     apply_text_glow(paint, m);  // 文字本体の発光
     // 虹色の映り込み: 膜の強さと厚さ (色は下で見る角度から決める)。質感の値を、文字の効果があれば置き換える
     float iri = saturate(m.iridescence), film = m.film_thickness;
-    if (iri_strength > 0.0 && slot_on(iri_mask, slot)) {
-        iri = min(iri_strength, 1.0);
-        film = max(iri_thickness, 0.0) * (1.0 + saturate(iri_variation) * iridescence_noise(i.rest, iri_scale));
+    if (FX.iri_strength > 0.0 && slot_on(FX.iri_mask, slot)) {
+        iri = min(FX.iri_strength, 1.0);
+        film = max(FX.iri_thickness, 0.0) * (1.0 + saturate(FX.iri_variation) * iridescence_noise(i.rest, FX.iri_scale));
     }
     float3 V = normalize(eye_pos - i.wpos);
     float3 facing = dot(N, V) < 0.0 ? -N : N;  // 裏面カリングを切ったとき用 (両面)

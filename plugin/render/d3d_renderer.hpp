@@ -35,15 +35,9 @@
 #include "text3d/mesh.hpp"
 #include "text3d/pbr.hpp"
 #include "text3d/refraction.hpp"
-#include "text3d/shine.hpp"
-#include "text3d/side_groove.hpp"
-#include "text3d/surface_pattern.hpp"
-#include "text3d/gradient.hpp"
-#include "text3d/letter_material.hpp"
 #include "text3d/material_draw.hpp"
 #include "text3d/parallax.hpp"
-#include "text3d/iridescence.hpp"
-#include "text3d/text_glow.hpp"
+#include "text3d/text_effects.hpp"
 #include "text3d/ambient_occlusion.hpp"
 #include "text3d/depth_of_field.hpp"
 #include "text3d/text_animator.hpp"
@@ -185,8 +179,9 @@ struct DrawItem {
     // (materials) で質感を決める。範囲の質感の値は range_materials[MaterialRange::material] (36 個目までは materials の枠と同じ値)
     const std::vector<MaterialRange>* ranges = nullptr;
     const std::vector<PbrMaterial>* range_materials = nullptr;
-    // 文字の質感の効果 (FrameParams のシャイン・模様・グラデーションなど) を当てるか。基本図形は false (S4-2)
-    bool text_effects = true;
+    // 文字の質感の効果 (シャイン・模様・グラデーション・溝など。M2-79)。文字ごとに違ってよい。null なら当てない (基本図形・モデル)。
+    // render が終わるまで持つこと。中身が同じものは、別の場所にあっても 1 つにまとめて GPU に置く
+    const TextEffectParams* effects = nullptr;
     // 後ろに重ねて描く (乗算済みαで混ぜる)。後ろが透けて見える質感のもの。不透明なものの後に奥から並べること (S4-2)。
     // 半透明 (AlphaMode::Blend) の質感の範囲は、これに関わらず不透明の範囲の後に乗算済みαで重ねる (M1-2)
     bool blend = false;
@@ -322,22 +317,6 @@ struct FrameParams {
     int msaa = 4;  // 1/2/4/8。使えない値は下げる
     BloomParams bloom;  // ブルーム (core/include/text3d/bloom.hpp)。intensity 0 ならなし
     GlintParams glint;  // グリント (core/include/text3d/bloom.hpp)。intensity 0 ならなし
-    ShineParams shine;  // シャイン (core/include/text3d/shine.hpp)。strength 0 ならなし
-    float shine_center = 0.0f;  // 帯の中心 (shine_center(bounds, shine) で求めた値)
-    SurfacePatterns patterns{};  // 傷や模様 (core/include/text3d/surface_pattern.hpp)。type None ならなし
-    ColorGradient gradient;      // 多色グラデーション (core/include/text3d/gradient.hpp)。enabled false ならなし
-    Vec2 gradient_lo, gradient_hi;  // 「文字列全体」の範囲 (TextMesh::letters_bounds の xy)
-    // 縁取りごとのグラデーション ([i] = 縁取り i + 1)。縁取りの面では文字のグラデーションより優先する (core の GradientSet)。
-    // 範囲はその縁取りの外接矩形 (TextMesh::layer_bounds[i + 1] の xy)
-    std::array<ColorGradient, kEffectBorderLayers> border_gradients{};
-    std::array<Vec2, kEffectBorderLayers> border_gradient_lo{}, border_gradient_hi{};
-    // 縁取りの発光の強さ ([i] = 縁取り i + 1)。縁取りのグラデーションを当てた面はグラデーションの色で光る (core の GradientSet::border_glow)
-    std::array<float, kEffectBorderLayers> border_glow{};
-    // 文字ごとの質感 (core/include/text3d/letter_material.hpp)。letter_ids = letter_material_ids(文字列, letter_materials)。
-    // 空なら変えない
-    LetterMaterials letter_materials{};
-    std::vector<std::uint8_t> letter_ids;
-    IridescenceParams iridescence;  // 虹色の映り込み (core/include/text3d/iridescence.hpp)。strength 0 ならなし
     AoParams ao;                    // すき間の陰り (core/include/text3d/ambient_occlusion.hpp)。strength 0 ならなし
     // 投影のパラメータ (view_proj を作った perspective_px の値)。AO で深度から位置を戻すのに使う。0 なら AO なし
     float proj_focal_px = 0.0f;
@@ -389,14 +368,8 @@ struct FrameParams {
     std::vector<MoteLook> mote_looks;  // [MoteDot::look]
     // 煙・雲と粒を描く順 (air_passes)。before は render() の items の番号 (物の数以上なら最後)。不透明な物はそれより前に並んでいること
     std::vector<AirPass> airs;
-    // 側面の溝 (core/include/text3d/side_groove.hpp)。[縁の番号 (0 = 文字, 1〜4 = 縁取り。5 本目からは 4 と同じ)]。
-    // count 0 ならなし。底まで切った溝 (cut) の底は groove_inlays の質感。side_z は TextMesh::side_z (縁ごとの側面の奥行きの範囲)
-    std::array<SideGrooveParams, kEffectBorderLayers + 1> side_grooves{};
-    std::array<SideGrooveInlay, kEffectBorderLayers + 1> groove_inlays{};
-    std::array<Vec2, kMaxBorderLayers + 1> side_z{};
     // 質感の画像 (M1-5)。PbrMaterial::textures = ここの番号 + 1。描く物が使う質感の分だけ読む
     std::vector<MaterialTextures> textures;
-    TextGlowParams text_glow;       // 文字本体の発光。strength 0 ならなし。点滅 (text_glow_pulse) は掛けてから渡す
     StateGuard guard = StateGuard::Swap;
     bool measure_gpu = false;  // GPU の完了を待って時間を測る (重くなる)
     int measure_wait_ms = 500;  // その待つ時間の上限 (レイトレーシングは長く掛かるので使わない)。遅い PC の計測では長くする (M2-59)
@@ -416,6 +389,8 @@ struct RenderReport {
     double wait_ms = 0.0;     // measure_gpu のとき、GPU の完了を待った時間
     std::size_t triangles = 0;
     std::size_t copies_in_view = 0;   // 視点の絵に描いた散布の写しの数 (画面の外は描かない。M2-52)
+    int text_effects = 0;             // 文字の質感の効果の組の数 (中身が同じ文字は 1 つに数える。効果なしは数えない。M2-79)
+    int text_effect_uploads = 0;      // そのうち、今回 GPU へ送った数 (前のフレームと同じなら 0)
     // 初回・変化時のログ用
     D3D11_TEXTURE2D_DESC target_desc{};
     bool resources_recreated = false;
@@ -538,6 +513,7 @@ private:
         bool reflect = false;               // ほかの物が映り込む質感がある (M2-39)
         bool letters_by_slot = false;       // 半透明の文字を面の枠ごとに描く (letters_need_slots。M1-10)
         SlotStates states{};                // 面の枠ごとの描き方
+        std::uint32_t effects = 0;          // 文字の質感の効果の組 (effect_sets_ の番号。0 = 効果なし。M2-79)
         UINT limit = 0;
     };
 
@@ -732,6 +708,13 @@ private:
                       const std::vector<MeshBuffer*>& buffers, RenderReport& report);
     bool put_ray_constants(ID3D11DeviceContext* ctx, const FrameParams& params, const RayPass& ray);
     void trace_rays(ID3D11DeviceContext* ctx, const FrameParams& params);
+    // 文字の質感の効果 (M2-79。renderer_effects.cpp)。物ごとの効果を組にまとめて GPU に置き、plans[i].effects に番号を入れる。
+    // draw_scene で 1 回だけ (何十枚も重ねる描き方でも、値はそのまま)
+    bool prepare_effects(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items, std::vector<ItemPlan>& plans, RenderReport& report);
+    bool ensure_effect_table(ID3D11DeviceContext* ctx, std::wstring& error);  // 光線の先で引く表 (prepare_rays から)
+    void bind_effects(ID3D11DeviceContext* ctx, const ItemPlan& plan) const;  // 描く物の組を PS の b11 に置く
+    void bind_effect_table(ID3D11DeviceContext* ctx, bool on = true) const;   // 表を CS の t37・t38 に置く / 外す
+    std::span<const std::byte> lasting_effects(const ItemPlan& plan) const;
     // クリスタルの中を通る光 (M2-35)
     static bool traces_crystals(const FrameParams& params);
     bool ensure_crystal(const FrameParams& params, RenderReport& report);
@@ -745,11 +728,11 @@ private:
     // reflect_position_・reflect_normals_ に書いてある面から光線を出して、映った物の色を reflect_seen_ に書く。rect: 調べる範囲
     void trace_reflection(ID3D11DeviceContext* ctx, const ScreenRect& rect, const FrameParams& params, RenderReport& report);
     HRESULT ensure_depth_copy();  // 絵の写し (copy_scene) と同じときの深度の入れ物
-    // クリスタルを通ったライトの光 (M2-37) を caustic_map_ に描く。前と同じ場面なら描き直さない。effects: 文字の質感の効果の値
-    // (同じ場面かを比べる)。描く先・シェーダは変わったままになる
+    // クリスタルを通ったライトの光 (M2-37) を caustic_map_ に描く。前と同じ場面なら描き直さない。
+    // 描く先・シェーダは変わったままになる
     bool ensure_caustics(int size, int count, std::wstring& error);
     void draw_caustics(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items, const std::vector<MeshBuffer*>& buffers,
-                       const std::vector<ItemPlan>& plans, const FrameParams& params, std::span<const std::byte> effects, RenderReport& report);
+                       const std::vector<ItemPlan>& plans, const FrameParams& params, RenderReport& report);
     void draw_caustic_depth(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items, const std::vector<MeshBuffer*>& buffers,
                             const std::vector<ItemPlan>& plans, const FrameParams& params, std::size_t index);
     void release_caustics();
@@ -923,18 +906,34 @@ private:
     std::array<Microsoft::WRL::ComPtr<ID3D11Query>, 3> ray_times_;  // 1 回の内訳を計る時刻: 初め・見える面の後・光の後
     BloomLevel ray_first_;                 // 前に見たときの、足した絵
     std::array<BloomLevel, 2> ray_stop_;   // 終えた画素 = 足した重みの逆数、続けている画素 = 0。[0] が今の値
+    // 文字の質感の効果 (M2-79)
+    struct EffectSet {
+        std::vector<std::byte> bytes;  // 中身 (GpuEffectSet)
+        std::uint64_t hash = 0;
+        std::uint64_t last_used = 0;   // 最後に使った描画の番号 (copy_tick_)
+        Microsoft::WRL::ComPtr<ID3D11Buffer> cb;
+    };
+    struct EffectTable {
+        Microsoft::WRL::ComPtr<ID3D11Buffer> buffer;
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
+    };
+    std::vector<EffectSet> effect_sets_;      // [0] = 効果なし
+    std::uint64_t effects_version_ = 0;       // どれかの組を書き換えるたびに増える
+    std::array<EffectTable, 2> effect_table_;  // effect_sets_ と同じ並び。[0] = TextEffects、[1] = LetterEffects
+    std::size_t effect_table_room_ = 0;       // 表に入る組の数
+    std::uint64_t effect_table_version_ = 0;  // 表に入っている effects_version_
     // クリスタルの中を通る光 (M2-35)。使うときだけ作り、使わなくなって kRayKeepRenders 回描いたら放す
     Microsoft::WRL::ComPtr<ID3D11ComputeShader> crystal_cs_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> crystal_next_;  // 次に見る画素の番号 (M2-38)
     Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> crystal_next_uav_, crystal_light_uav_;
-    Microsoft::WRL::ComPtr<ID3D11Buffer> crystal_cb_, crystal_scene_cb_;  // b7、b0 (文字の質感の効果も入った値)
+    Microsoft::WRL::ComPtr<ID3D11Buffer> crystal_cb_, crystal_scene_cb_;  // b7、b0 (どの物にも共通の値)
     BloomLevel crystal_light_;          // 結果 (出力の大きさ)
     Microsoft::WRL::ComPtr<ID3D11Texture2D> crystal_depth_;  // 絵の写しと同じときの深度
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> crystal_depth_srv_;
     // 映り込み (M2-39)。使うときだけ作り、使わなくなって kRayKeepRenders 回描いたら放す
     Microsoft::WRL::ComPtr<ID3D11PixelShader> reflect_surface_ps_, reflect_draw_ps_;
     Microsoft::WRL::ComPtr<ID3D11ComputeShader> reflect_cs_, reflect_blur_cs_;
-    Microsoft::WRL::ComPtr<ID3D11Buffer> reflect_cb_, reflect_scene_cb_;  // b7、b0 (文字の質感の効果も入った値)
+    Microsoft::WRL::ComPtr<ID3D11Buffer> reflect_cb_, reflect_scene_cb_;  // b7、b0 (どの物にも共通の値)
     BloomLevel reflect_position_, reflect_normals_;  // 映り込む面 (出力の大きさ)
     BloomLevel reflect_seen_, reflect_width_, reflect_work_;  // 映った物の色・そのぼけの大きさ・ならすときの作業
     Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> reflect_seen_uav_, reflect_width_uav_, reflect_work_uav_;

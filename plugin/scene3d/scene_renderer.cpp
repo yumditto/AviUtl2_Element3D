@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <deque>
 #include <optional>
 #include <utility>
 
@@ -70,15 +71,16 @@ void use_relief_textures(const Scene& scene, FrameObject& object) {
 }
 
 // 光が通る質感 (クリスタル・ガラス) がある物か。影だけの物は自分を描かないので除く
-bool has_glass(const DrawItem& item, const FrameParams& params) {
+bool has_glass(const DrawItem& item) {
     if (item.shadow_only) return false;
     const auto glass = [](const text3d::PbrMaterial& m) { return text3d::light_passes(m); };
     const auto faces = [&](const text3d::FaceMaterials& f) { return glass(f.front) || glass(f.bevel) || glass(f.side) || glass(f.back); };
     if (item.materials && (faces(item.materials->text) || std::any_of(item.materials->borders.begin(), item.materials->borders.end(), faces))) return true;
     if (item.range_materials && std::any_of(item.range_materials->begin(), item.range_materials->end(), glass)) return true;
     // 底まで切った溝の底
-    for (std::size_t i = 0; item.text_effects && i < params.side_grooves.size(); ++i) {
-        if (params.side_grooves[i].count > 0 && params.side_grooves[i].cut && glass(params.groove_inlays[i].material)) return true;
+    for (std::size_t i = 0; item.effects && i < item.effects->side_grooves.size(); ++i) {
+        const text3d::SideGrooveParams& g = item.effects->side_grooves[i];
+        if (g.count > 0 && g.cut && glass(item.effects->groove_inlays[i].material)) return true;
     }
     return false;
 }
@@ -404,6 +406,7 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
     const auto depth_of = [&](const text3d::Mat4& world, text3d::Vec3 c) { return (cam.view_proj * (world * text3d::Vec4{c.x, c.y, c.z, 1.0f})).w; };
     std::vector<DrawItem> items;
     items.reserve(objects.size());
+    std::deque<text3d::TextEffectParams> effects;  // DrawItem::effects の持ち主 (足しても場所が変わらない)
     std::vector<ShadowItem> shadow_items;  // items と同じ並び (ライトの影)
     std::vector<const Object*> item_objects;
     for (const std::size_t index : order) {
@@ -472,7 +475,8 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         item.projection = text3d::projection_frame(text3d::projection_bounds(*shape->mesh));  // 動かす・変形する前の形 (M1-4)
         item.world = fo.world;
         item.materials = &fo.materials;  // objects は render が終わるまで残る
-        item.text_effects = fo.object->type == ObjectType::Text;
+        // 文字の質感の効果は、文字ごとに自分のもの (M2-79)
+        if (fo.object->type == ObjectType::Text) item.effects = &effects.emplace_back(text_effect_params(fo.object->effects, *shape->mesh));
         item.blend = has_translucent(fo);  // 透けて見える割合か半透明 (M1-2) の質感
         // ライトの影 (S4-6)。影だけのものは自分を描かず、受けた影だけを出す
         item.receive_shadows = fo.object->shadow.receive;
@@ -579,36 +583,10 @@ bool SceneRenderer::render(ID3D11Texture2D* target, const SceneRenderInput& inpu
         // 平らな物は、影が落ちる先が無ければどのスライスにも描かない
         for (std::size_t i = 0; i < items.size(); ++i) items[i].shadow_slices = plan.item_slices[i];
     }
-    // 文字の質感の効果: 描画の部品は 1 組しか持てないので、最初に描く文字のものを使う
-    for (const FrameObject& fo : objects) {
-        if (fo.object->type != ObjectType::Text) continue;
-        const auto shape = input.shape_of ? input.shape_of(*fo.object) : nullptr;
-        if (!shape || !shape->mesh) continue;
-        const TextEffects& e = fo.object->effects;
-        const text3d::TextMesh& mesh = *shape->mesh;
-        p.gradient = e.gradient;
-        p.gradient_lo = {mesh.letters_bounds.min.x, mesh.letters_bounds.min.y};
-        p.gradient_hi = {mesh.letters_bounds.max.x, mesh.letters_bounds.max.y};
-        p.border_gradients = e.border_gradients;
-        p.border_glow = e.border_glow;
-        for (std::size_t i = 0; i < p.border_gradient_lo.size(); ++i) {
-            const text3d::Bounds& b = mesh.layer_bounds[i + 1];
-            p.border_gradient_lo[i] = {b.min.x, b.min.y};
-            p.border_gradient_hi[i] = {b.max.x, b.max.y};
-        }
-        p.text_glow = e.glow;
-        p.side_grooves = e.grooves;
-        p.groove_inlays = e.inlays;
-        p.side_z = mesh.side_z;
-        p.shine = e.shine;
-        if (e.shine.strength > 0.0f) p.shine_center = text3d::shine_center(mesh.bounds, e.shine);
-        p.patterns = e.patterns;
-        break;
-    }
     // クリスタルを通ったライトの光 (M2-37): ライトごとに、クリスタルとその周りを写す範囲を決める
     if (crystal > text3d::kCrystalOff) {
         std::vector<bool> glass(items.size());
-        for (std::size_t i = 0; i < items.size(); ++i) glass[i] = has_glass(items[i], p);
+        for (std::size_t i = 0; i < items.size(); ++i) glass[i] = has_glass(items[i]);
         const CausticPlan plan = plan_caustics(rig, shadow_items, glass, shadows);
         for (std::size_t li = 0; li < plan.first.size(); ++li) {
             if (plan.first[li] < 0) continue;

@@ -709,6 +709,9 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
                 if (rays.built > 0) line += format(L"、木%d個 %.1fms", rays.built, rays.build_ms);
                 line += L")";
             }
+            if (report.render.text_effects > 0) {
+                line += format(L" 文字の効果=%d組 (送り直し %d)", report.render.text_effects, report.render.text_effect_uploads);
+            }
             if (report.render.fog_cells > 0) line += format(L" 霧=%d万升", (report.render.fog_cells + 5000) / 10000);
             if (report.render.volumes > 0) {
                 line += format(L" 煙・雲=%d個", report.render.volumes);

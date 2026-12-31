@@ -219,6 +219,8 @@ bool Renderer::ensure_ray_targets(std::wstring& error) {
 bool Renderer::prepare_rays(ID3D11DeviceContext* ctx, const std::vector<DrawItem>& items, const std::vector<ItemPlan>& plans, const FrameParams& params,
                             const std::vector<MeshBuffer*>& buffers, RenderReport& report) {
     if (ray_traced(params) && (!ensure_ray_targets(report.ray_error) || !ensure_ray_queues(report.ray_error))) return false;
+    if (!ensure_effect_table(ctx, report.ray_error)) return false;
+    static const TextEffectParams kNoEffects;
     ray_objects_.assign(items.size(), std::numeric_limits<std::size_t>::max());
     std::vector<RayScene::Object> objects;
     std::vector<GpuMaterial> table;  // 並びは raytrace.hlsl の ray_materials
@@ -240,11 +242,12 @@ bool Renderer::prepare_rays(ID3D11DeviceContext* ctx, const std::vector<DrawItem
         if (!buffers[i] || item.shadow_only) continue;  // 影だけの床は、ほかの物に映らない
         const MeshMaterials& materials = item.materials ? *item.materials : params.materials;
         ray_objects_[i] = objects.size();
-        objects.push_back({&item, &materials, static_cast<std::uint32_t>(table.size()), traces_crystals(params) && plans[i].refract});
+        objects.push_back({&item, &materials, static_cast<std::uint32_t>(table.size()), plans[i].effects, traces_crystals(params) && plans[i].refract});
         put_faces(materials.text);
         for (const FaceMaterials& f : materials.borders) put_faces(f);
-        for (const SideGrooveInlay& g : params.groove_inlays) put(g.material);
-        for (const LetterMaterial& l : params.letter_materials) put_faces(l.materials);
+        const TextEffectParams& effects = item.effects ? *item.effects : kNoEffects;
+        for (const SideGrooveInlay& g : effects.groove_inlays) put(g.material);
+        for (const LetterMaterial& l : effects.letter_materials) put_faces(l.materials);
         if (item.ranges && item.range_materials) {
             for (const PbrMaterial& m : *item.range_materials) put(m);
         }
@@ -322,6 +325,7 @@ void Renderer::trace_rays(ID3D11DeviceContext* ctx, const FrameParams& params) {
     ID3D11ShaderResourceView* profiles = params.light_profiles.empty() ? nullptr : profile_srv_.Get();
     ctx->CSSetShaderResources(kProfileSrv, 1, &profiles);
     ray_scene_.bind_compute(ctx);
+    bind_effect_table(ctx);
 
     RayQueues& q = ray_queues_;
     const float black[4] = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -370,6 +374,7 @@ void Renderer::trace_rays(ID3D11DeviceContext* ctx, const FrameParams& params) {
     ctx->CSSetUnorderedAccessViews(0, kRayUavs, no_uav, nullptr);
     ID3D11ShaderResourceView* none[kRayListSrv + 2] = {};
     ctx->CSSetShaderResources(0, static_cast<UINT>(std::size(none)), none);
+    bind_effect_table(ctx, false);
     ctx->CSSetShader(nullptr, nullptr, 0);
 
     // 2 本の光と、見えている面の光を足す

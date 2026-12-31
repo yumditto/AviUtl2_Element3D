@@ -37,17 +37,18 @@ Renderer::ItemPlan Renderer::plan_item(const DrawItem& item, MeshBuffer& mb, con
     const MeshMaterials& mats = item.materials ? *item.materials : params.materials;
     const bool crystal = traces_crystals(params) && !item.shadow_only;
     SlotStates states = slot_states(mats, crystal);
-    if (crystal && item.text_effects) {
+    if (crystal && item.effects) {
         // 文字ごとの質感・底まで切った溝の底だけがクリスタルのときも、その面を含む枠で中を通る光を使う (使うかは画素ごとに質感で分かれる)
-        for (const LetterMaterial& l : params.letter_materials) {
+        const TextEffectParams& e = *item.effects;
+        for (const LetterMaterial& l : e.letter_materials) {
             const PbrMaterial* faces[4] = {&l.materials.front, &l.materials.bevel, &l.materials.side, &l.materials.back};
-            for (std::size_t face = 0; face < 4 && !params.letter_ids.empty(); ++face) {
+            for (std::size_t face = 0; face < 4 && !e.letter_ids.empty(); ++face) {
                 states[face].refract = states[face].refract || light_passes(*faces[face]);
             }
         }
-        for (std::size_t layer = 0; layer < params.side_grooves.size(); ++layer) {
-            const SideGrooveParams& g = params.side_grooves[layer];
-            const SideGrooveInlay& inlay = params.groove_inlays[layer];
+        for (std::size_t layer = 0; layer < e.side_grooves.size(); ++layer) {
+            const SideGrooveParams& g = e.side_grooves[layer];
+            const SideGrooveInlay& inlay = e.groove_inlays[layer];
             const bool inner = inlay.from_inner && layer > 0;
             if (g.count > 0 && g.cut && (inner ? states[layer * 4 - 2].refract : light_passes(inlay.material))) states[layer * 4 + 2].refract = true;
         }
@@ -64,9 +65,9 @@ Renderer::ItemPlan Renderer::plan_item(const DrawItem& item, MeshBuffer& mb, con
     if (item.shadow_only || params.view_mode != 0 || ray_traced(params)) plan.refract = false;
     if (!item.shadow_only && params.view_mode == 0) {
         plan.styled = styled(mats.text) || std::any_of(mats.borders.begin(), mats.borders.end(), [](const FaceMaterials& f) { return styled(f); });
-        if (item.text_effects) {
-            for (const LetterMaterial& l : params.letter_materials) plan.styled = plan.styled || styled(l.materials);
-            for (const SideGrooveInlay& g : params.groove_inlays) plan.styled = plan.styled || styled(g.material);
+        if (item.effects) {
+            for (const LetterMaterial& l : item.effects->letter_materials) plan.styled = plan.styled || styled(l.materials);
+            for (const SideGrooveInlay& g : item.effects->groove_inlays) plan.styled = plan.styled || styled(g.material);
         }
     }
     if (traces_reflections(params) && !item.shadow_only) {
@@ -74,9 +75,9 @@ Renderer::ItemPlan Renderer::plan_item(const DrawItem& item, MeshBuffer& mb, con
         const auto shiny = [&](const PbrMaterial& m) { return m.opacity > 0.0f && reflects_objects(m) && !(crystal && light_passes(m)); };
         const auto shiny_faces = [&](const FaceMaterials& f) { return shiny(f.front) || shiny(f.bevel) || shiny(f.side) || shiny(f.back); };
         plan.reflect = shiny_faces(mats.text) || std::any_of(mats.borders.begin(), mats.borders.end(), shiny_faces);
-        if (item.text_effects) {
-            for (const LetterMaterial& l : params.letter_materials) plan.reflect = plan.reflect || (!params.letter_ids.empty() && shiny_faces(l.materials));
-            for (const SideGrooveInlay& g : params.groove_inlays) plan.reflect = plan.reflect || shiny(g.material);
+        if (item.effects) {
+            for (const LetterMaterial& l : item.effects->letter_materials) plan.reflect = plan.reflect || (!item.effects->letter_ids.empty() && shiny_faces(l.materials));
+            for (const SideGrooveInlay& g : item.effects->groove_inlays) plan.reflect = plan.reflect || shiny(g.material);
         }
         if (item.ranges && item.range_materials) {
             plan.reflect = plan.reflect || std::any_of(item.range_materials->begin(), item.range_materials->end(), shiny);
@@ -344,12 +345,11 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
         ctx->PSSetConstantBuffers(4, 1, &styles_cb);
     }
 
-    // 1 フレームで同じ値 (カメラ・ライト・効果・文字の質感の効果) は先に 1 回だけ詰める (S4-8)。
-    // 以前は物ごとに全部を詰め直していたので、物が多いと CPU の時間が物の数 × 約 7.6KB 分かかっていた。
-    // text_base = 文字用、plain_base = 文字でないもの (基本図形・モデル) 用 (文字の質感の効果を当てない)
-    auto text_base = std::make_unique<SceneConstants>();
+    // 1 フレームで同じ値 (カメラ・ライト・環境) は先に 1 回だけ詰める (S4-8)。物ごとに全部を詰め直すと、物が多いと CPU の時間がかかる。
+    // 文字の質感の効果は物ごとに違うので、ここには入れない (b11。renderer_effects.cpp)
+    auto base = std::make_unique<SceneConstants>();
     {
-        SceneConstants& c = *text_base;
+        SceneConstants& c = *base;
         c.eye[0] = params.eye.x;
         c.eye[1] = params.eye.y;
         c.eye[2] = params.eye.z;
@@ -388,142 +388,13 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
         c.ambient[1] = params.ambient.y;
         c.ambient[2] = params.ambient.z;
         put_lights(c, params, shadows);
-        const Vec2 sd = shine_direction(params.shine.angle_deg);
-        c.shine_dir[0] = sd.x;
-        c.shine_dir[1] = sd.y;
-        c.shine_center = params.shine_center;
-        c.shine_width = params.shine.width;
-        c.shine_color[0] = params.shine.color.x;
-        c.shine_color[1] = params.shine.color.y;
-        c.shine_color[2] = params.shine.color.z;
-        c.shine_softness = params.shine.softness;
-        c.shine_strength = params.shine.strength;
-        c.shine_mask = params.shine.slot_mask;
-        for (size_t k = 0; k < params.patterns.size(); ++k) {
-            const SurfacePattern& pat = params.patterns[k];
-            GpuPattern& g = c.patterns[k];
-            g.type = static_cast<std::uint32_t>(pat.type);
-            g.mask = pat.slot_mask;
-            g.strength = std::clamp(pat.strength, 0.0f, 1.0f);
-            g.scale = std::isfinite(pat.scale) ? std::max(pat.scale, 0.1f) : 1.0f;
-            g.color[0] = pat.color.x;
-            g.color[1] = pat.color.y;
-            g.color[2] = pat.color.z;
-            g.angle = std::isfinite(pat.angle_deg) ? pat.angle_deg : 0.0f;
-        }
-        {
-            ColorGradient grad = params.gradient;
-            sort_gradient_stops(grad);
-            c.grad_count = grad.enabled ? static_cast<std::uint32_t>(grad.count) : 0u;
-            for (int k = 0; k < grad.count; ++k) {
-                const GradientStop& st = grad.stops[static_cast<std::size_t>(k)];
-                c.grad_stops[k][0] = st.color.x;
-                c.grad_stops[k][1] = st.color.y;
-                c.grad_stops[k][2] = st.color.z;
-                c.grad_stops[k][3] = st.position;
-            }
-            const Vec2 dir = gradient_direction(grad.angle_deg);
-            c.grad_dir[0] = dir.x;
-            c.grad_dir[1] = dir.y;
-            GradientSet set;
-            set.text = grad;
-            set.borders = params.border_gradients;
-            c.grad_mask = text_gradient_mask(set);  // 自分のグラデーションを持つ縁取りの面は除く
-            c.grad_whole[0] = params.gradient_lo.x;
-            c.grad_whole[1] = params.gradient_lo.y;
-            c.grad_whole[2] = params.gradient_hi.x;
-            c.grad_whole[3] = params.gradient_hi.y;
-            c.grad_blend = grad.blend == GradientBlend::Replace ? 1u : 0u;
-            c.grad_range = grad.range == GradientRange::PerGlyph ? 1u : 0u;
-            for (int l = 0; l < kEffectBorderLayers; ++l) {
-                const auto li = static_cast<std::size_t>(l);
-                ColorGradient bg = params.border_gradients[li];
-                sort_gradient_stops(bg);
-                const bool on = bg.enabled && bg.count > 0;
-                c.bgrad_info[l][0] = on ? static_cast<std::uint32_t>(bg.count) : 0u;
-                c.bgrad_info[l][1] = bg.slot_mask;
-                c.bgrad_info[l][2] = bg.blend == GradientBlend::Replace ? 1u : 0u;
-                const float glow = std::isfinite(params.border_glow[li]) ? std::max(params.border_glow[li], 0.0f) : 0.0f;
-                std::memcpy(&c.bgrad_info[l][3], &glow, sizeof(float));
-                for (int k = 0; k < bg.count; ++k) {
-                    const GradientStop& st = bg.stops[static_cast<std::size_t>(k)];
-                    c.bgrad_stops[l][k][0] = st.color.x;
-                    c.bgrad_stops[l][k][1] = st.color.y;
-                    c.bgrad_stops[l][k][2] = st.color.z;
-                    c.bgrad_stops[l][k][3] = st.position;
-                }
-                const Vec2 bd = gradient_direction(bg.angle_deg);
-                c.bgrad_dir[l][0] = bd.x;
-                c.bgrad_dir[l][1] = bd.y;
-                c.bgrad_box[l][0] = params.border_gradient_lo[li].x;
-                c.bgrad_box[l][1] = params.border_gradient_lo[li].y;
-                c.bgrad_box[l][2] = params.border_gradient_hi[li].x;
-                c.bgrad_box[l][3] = params.border_gradient_hi[li].y;
-            }
-            // 文字ごとの質感
-            for (int k = 0; k < kMaxLetterMaterials; ++k) {
-                const LetterMaterial& lm = params.letter_materials[static_cast<std::size_t>(k)];
-                c.letter_mats[k * 4 + 0] = to_gpu(lm.materials.front);
-                c.letter_mats[k * 4 + 1] = to_gpu(lm.materials.bevel);
-                c.letter_mats[k * 4 + 2] = to_gpu(lm.materials.side);
-                c.letter_mats[k * 4 + 3] = to_gpu(lm.materials.back);
-                if (lm.gradient) c.letter_flags[0] |= 1u << k;
-            }
-            const std::size_t nl = std::min(params.letter_ids.size(), kMaxLetterMaterialLetters);
-            for (std::size_t i = 0; i < nl; ++i) {
-                const std::uint32_t id = std::min<std::uint32_t>(params.letter_ids[i], kMaxLetterMaterials);
-                c.letter_ids[i / 8] |= id << ((i % 8) * 4);
-            }
-        }
-        {
-            const IridescenceParams& ip = params.iridescence;
-            c.iri_strength = std::isfinite(ip.strength) ? std::clamp(ip.strength, 0.0f, 1.0f) : 0.0f;
-            c.iri_thickness = std::isfinite(ip.thickness) ? std::max(ip.thickness, 0.0f) : 400.0f;
-            c.iri_variation = std::isfinite(ip.variation) ? std::clamp(ip.variation, 0.0f, 1.0f) : 0.0f;
-            c.iri_scale = std::isfinite(ip.scale) ? std::max(ip.scale, 1.0f) : 60.0f;
-            c.iri_mask = ip.slot_mask;
-            const TextGlowParams& gp = params.text_glow;
-            c.glow_strength = std::isfinite(gp.strength) ? std::clamp(gp.strength, 0.0f, 100.0f) : 0.0f;
-            c.glow_color[0] = gp.color.x;
-            c.glow_color[1] = gp.color.y;
-            c.glow_color[2] = gp.color.z;
-            c.glow_mask = gp.slot_mask;
-            c.glow_mode = gp.mode == TextGlowColor::Surface ? 1u : 0u;
-            for (int l = 0; l <= kEffectBorderLayers; ++l) {
-                const SideGrooveParams& sg = params.side_grooves[static_cast<std::size_t>(l)];
-                const SideGrooveInlay& inlay = params.groove_inlays[static_cast<std::size_t>(l)];
-                c.groove_info[l][0] = static_cast<std::uint32_t>(std::clamp(sg.count, 0, kMaxSideGrooves));
-                c.groove_info[l][1] = sg.slot_mask;
-                c.groove_info[l][2] = sg.cut ? 1u : 0u;
-                c.groove_info[l][3] = inlay.from_inner ? 1u : 0u;
-                c.groove_shape[l][0] = std::isfinite(sg.width) ? std::max(sg.width, 0.0f) : 0.0f;
-                c.groove_shape[l][1] = std::isfinite(sg.depth) ? std::max(sg.depth, 0.0f) : 0.0f;
-                c.groove_shape[l][2] = std::isfinite(sg.darkness) ? std::clamp(sg.darkness, 0.0f, 1.0f) : 0.0f;
-                c.groove_mats[l] = to_gpu(inlay.material);
-                c.groove_range[l][0] = params.side_z[static_cast<std::size_t>(l)].x;
-                c.groove_range[l][1] = params.side_z[static_cast<std::size_t>(l)].y;
-            }
-        }
-    }
-    auto plain_base = std::make_unique<SceneConstants>(*text_base);
-    {
-        SceneConstants& c = *plain_base;
-        // 文字ではないもの (基本図形): 文字の質感の効果 (シャイン・模様・グラデ・虹色・発光・溝・文字ごとの質感) を当てない
-        c.shine_strength = 0.0f;
-        for (GpuPattern& pt : c.patterns) pt.type = 0u;
-        c.grad_count = 0u;
-        for (auto& bi : c.bgrad_info) bi[0] = 0u;
-        for (std::uint32_t& ids : c.letter_ids) ids = 0u;
-        c.iri_strength = 0.0f;
-        c.glow_strength = 0.0f;
-        for (auto& gi : c.groove_info) gi[0] = 0u;
     }
     auto item_c = std::make_unique<SceneConstants>();
     const bool crystals = traces_crystals(params) && std::any_of(plans.begin(), plans.end(), [](const ItemPlan& p) { return p.refract; });
     for (ID3D11Buffer* scene : {crystals ? crystal_scene_cb_.Get() : nullptr, reflections ? reflect_scene_cb_.Get() : nullptr}) {
         D3D11_MAPPED_SUBRESOURCE cm{};
         if (scene && SUCCEEDED(ctx->Map(scene, 0, D3D11_MAP_WRITE_DISCARD, 0, &cm))) {
-            std::memcpy(cm.pData, text_base.get(), sizeof(SceneConstants));
+            std::memcpy(cm.pData, base.get(), sizeof(SceneConstants));
             ctx->Unmap(scene, 0);
         }
     }
@@ -543,9 +414,7 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
     if (crystals && !caustics_tried_ && shadows && !params.caustics.empty()) {
         // クリスタルを通ったライトの光 (M2-37)
         caustics_tried_ = true;
-        const std::span<const std::byte> all = std::as_bytes(std::span(text_base.get(), 1));
-        constexpr std::size_t from = offsetof(SceneConstants, grad_stops), to = offsetof(SceneConstants, deforms);
-        draw_caustics(ctx, items, buffers, plans, params, all.subspan(from, to - from), report);
+        draw_caustics(ctx, items, buffers, plans, params, report);
         back_to_scene();
     }
     const auto trace = [&](std::size_t index, const MeshBuffer& mesh) {
@@ -574,7 +443,7 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (FAILED(ctx->Map(scene_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
         SceneConstants& c = *item_c;
-        c = item.text_effects ? *text_base : *plain_base;
+        c = *base;
         copy_matrix(c.world_view_proj, params.view_proj * item.world);
         copy_matrix(c.world, item.world);
         // 影だけのものはいつも影を受ける
@@ -608,13 +477,14 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
         }
         std::memcpy(mapped.pData, &c, sizeof(c));
         ctx->Unmap(scene_cb_.Get(), 0);
+        bind_effects(ctx, plan);
         if (plan.styled || plan.reflect || ray_) {
             StylesConstants st{};
             put_styles(st.styles, item_materials.text);
             for (std::size_t l = 0; l < item_materials.borders.size(); ++l) put_styles(st.styles + (l + 1) * 4, item_materials.borders[l]);
-            for (std::size_t l = 0; l < std::size(st.groove_styles); ++l) st.groove_styles[l] = to_gpu_style(params.groove_inlays[l].material);
-            for (std::size_t k = 0; k < params.letter_materials.size(); ++k) {
-                put_styles(st.letter_styles + k * 4, params.letter_materials[k].materials);
+            if (const TextEffectParams* e = item.effects) {
+                for (std::size_t l = 0; l < std::size(st.groove_styles); ++l) st.groove_styles[l] = to_gpu_style(e->groove_inlays[l].material);
+                for (std::size_t k = 0; k < e->letter_materials.size(); ++k) put_styles(st.letter_styles + k * 4, e->letter_materials[k].materials);
             }
             if (SUCCEEDED(ctx->Map(styles_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
                 std::memcpy(mapped.pData, &st, sizeof(st));
@@ -868,11 +738,11 @@ void Renderer::draw_items(ID3D11DeviceContext* ctx, const std::vector<DrawItem>&
     }
     unbind_fog(ctx);
     if (ray_) {
-        // 光を集めるシェーダは、文字の質感の効果も入った値を読む (物ごとに当てるかは RayInstance::flags)
+        // 光を集めるシェーダは、どの物にも共通の値を読む (文字の質感の効果は、RayInstance::flags の番号で表を引く)
         RayScene::unbind(ctx);
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (SUCCEEDED(ctx->Map(scene_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-            std::memcpy(mapped.pData, text_base.get(), sizeof(SceneConstants));
+            std::memcpy(mapped.pData, base.get(), sizeof(SceneConstants));
             ctx->Unmap(scene_cb_.Get(), 0);
         }
     }

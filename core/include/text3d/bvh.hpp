@@ -109,9 +109,10 @@ struct RayInstance {
     std::uint32_t flags = 0;          // kRay〜
 };
 static_assert(sizeof(RayInstance) == 64);
-inline constexpr std::uint32_t kRayTextEffects = 1u;     // 文字の質感の効果 (グラデーションなど) を当てる
+inline constexpr std::uint32_t kRayTextEffects = 1u;     // 文字の質感の効果 (グラデーションなど) を当てる物
 inline constexpr std::uint32_t kRayCastsShadow = 2u;     // 影を落とす
 inline constexpr std::uint32_t kRayReceivesShadow = 4u;  // 影を受ける
+inline constexpr std::uint32_t kRayEffectsShift = 8u;    // これより上のビット: 文字の質感の効果の組の番号 (M2-79。scene.hlsl の effect_table)
 
 // 行列を入れる。つぶれていて (大きさ 0 など) 逆行列が無ければ false (この物には当たらない)
 bool set_instance_transform(RayInstance& instance, const Mat4& world);

@@ -31,6 +31,7 @@ struct TestScene {
     bool kept = false;       // 先読みと同じく、残して戻した絵を使う (M2-76。直接描いた絵と同じ画素かも確かめる)
     bool kept_half = false;  // kept のとき: 縦横半分に描いた絵を残し、広げて戻す (M2-78。直接描いた絵とずれていないかも確かめる)
     PixelRect frame;  // 出力の枠 (M2-66。大きさが 0 なら絵の全体が出力)
+    int text_effects = -1;  // 文字の質感の効果の組の数 (M2-79)。0 以上なら、描いた結果がこの数でなければ失敗にする
     std::optional<PreviewBackground> background;  // 絵の下に敷くプレビューの背景 (M2-66。グラデーションと画像は frame に合わせる)
 };
 

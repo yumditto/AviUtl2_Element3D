@@ -25,6 +25,7 @@
 | `d3d_renderer.hpp` | 外から渡す値 (`DrawItem`・`FrameParams`)、結果 (`RenderReport`)、`Renderer` の宣言 | | |
 | `d3d_renderer.cpp` | デバイスと描く先の用意、1 フレームの流れ | `render` → `draw_scene` → `draw_view`、`ensure_device`・`ensure_targets` | |
 | `renderer_items.cpp` | 物の描き方: 質感ごとの描く範囲、シーンの定数、不透明から透ける物までの順番、ライトの定数 | `plan_item`・`draw_items`・`draw_translucent`・`put_lights` | [m1-material-design.md](m1-material-design.md) |
+| `renderer_effects.cpp` | 文字の質感の効果 (グラデーション・シャイン・模様・溝など): 文字ごとの値を、同じ中身は 1 組にまとめて GPU に置く。描くときの定数と、光線の先で引く表 | `prepare_effects`・`bind_effects`・`ensure_effect_table` | [m3-text.md](m3-text.md) |
 | `renderer_meshes.cpp` | 形と頂点: 頂点の詰め直し、頂点・番号・写し (散布) のバッファ、描く命令 | `to_gpu_vertices`・`vertex_buffer`・`bind_copies`・`draw` | [m2-scatter.md](m2-scatter.md) |
 | `renderer_materials.cpp` | 質感の画像・シェーダーの種類を描く準備 | `prepare_textures`・`bind_textures`・`color_shader` | [m2-shader-types.md](m2-shader-types.md) |
 | `renderer_environment.cpp` | 環境の画像、ライトの配光、背景、大気の空 | `ensure_environment`・`ensure_light_profiles`・`draw_background`・`ensure_sky` | [s4-environment.md](s4-environment.md) |
@@ -172,7 +173,7 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | 形を作る | `shape.hpp` (入口)・`shape_worker.hpp` (裏で作る)・`basic_shape.hpp`・`gem_shape.hpp`・`profile.hpp`・`revolve.hpp`・`sweep.hpp`・`model.hpp` |
 | 変形・くり抜き・合体・彫り | `modifiers.hpp`・`deform.hpp`・`boolean.hpp`・`relief.hpp` |
 | 散布 | `scatter.hpp`・`scatter_surface.hpp`・`scene_copies.hpp` |
-| 文字 | `text_look.hpp`・`kerning.hpp`、`text3d/` の `text_mesh.hpp`・`text_animator.hpp`・`bevel.hpp`・`border.hpp` |
+| 文字 | `text_look.hpp`・`kerning.hpp`、`text3d/` の `text_effects.hpp` (描画に渡す効果 1 組)・`text_mesh.hpp`・`text_animator.hpp`・`bevel.hpp`・`border.hpp` |
 | 質感 | `material_edit.hpp`・`material_preset.hpp`・`pbr_set.hpp`、`text3d/` の `pbr.hpp`・`surface_shader.hpp`・`texture_map.hpp` |
 | プリセットと参照先 | `preset_library.hpp` (1 つのプリセットの保存と読み込み)・`preset_places.hpp` (参照先の設定)・`preset_reader.hpp` (裏で読む)・`preset_groups.hpp` (一覧の並び)・`asset_index.hpp` (ファイルの場所の索引)・`io_thread.hpp` (止まるかもしれない読み書き)・`thumb_cache.hpp` (小さな絵を残すファイル) ([m2-presets.md](m2-presets.md)) |
 | カメラ・ライト・影 | `camera_object.hpp`・`light.hpp`・`light_profile.hpp`・`shadow.hpp`・`light_caustics.hpp` |
