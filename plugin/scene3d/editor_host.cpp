@@ -669,6 +669,7 @@ void open_document(OBJECT_HANDLE object, const std::string& data) {
     close_document();
     g.has_doc = true;
     g.object = object;
+    identify_play_object();
     g.scene = scene_of_data(data);
     g.committed = g.scene;
     g.loaded_data = data;

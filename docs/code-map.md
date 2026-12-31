@@ -98,7 +98,8 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | `editor_view_tools.cpp` | 視点の上に重ねる道具: 左上の「カメラ」と「表示」、上の真ん中のソロの印、右上の向きの印、右下のボタン、出力の枠の線 | `draw_view_tools`・`camera_menu`・`switch_camera`・`show_menu`・`draw_axis_mark`・`start_turn` | [m3-ui.md](m3-ui.md) |
 | `editor_backdrop.cpp` | プレビューの背景の設定 (3 か所に同じものを出す) と、画像の読み込み | `draw_backdrop_settings`・`switch_backdrop`・`refresh_backdrop_image` | [m3-ui.md](m3-ui.md) |
 | `editor_gizmo.cpp` | 視点のギズモ (移動・回転・拡大縮小・文字のカーニング)、吸着、外接直方体 | `handle_gizmo`・`draw_gizmo`・`snap_move`・`body_of` | [s4-gizmo.md](s4-gizmo.md) |
-| `editor_timeline.cpp` | タイムライン: 再生、時間の目盛りと再生位置の印、行、キー、範囲のバー | `draw_timeline`・`draw_ruler`・`seek_host` | [s2-timeline.md](s2-timeline.md) |
+| `editor_timeline.cpp` | タイムライン: 時間の目盛りと再生位置の印、行、キー、出す範囲のバー | `draw_timeline`・`draw_ruler`・`seek_host` | [s2-timeline.md](s2-timeline.md) |
+| `editor_playback.cpp` | エディタの再生 (進め方・次のコマの時刻に描かせるタイマー・止め方のメニュー) と、目盛りの上の再生範囲の帯。出すコマの計算は core の `play_range.hpp` | `start_playback`・`advance_playback`・`schedule_play_frame`・`draw_play_range`・`set_range_edge` | [m3-operation.md](m3-operation.md) |
 | `editor_timeline_bar.cpp` | タイムラインの上の行: 再生と時間、選んだキーの設定 (並べた形・1 つのボタンにまとめた形)。置き場所は core の `timeline_layout.hpp` | `draw_timeline_bar`・`draw_key_row`・`draw_key_menu` | [m3-ui.md](m3-ui.md) |
 | `editor_curve.cpp` | イージングの曲線の窓 | `draw_curve_editor`・`open_curve_for_key` | [s2-timeline.md](s2-timeline.md) |
 | `editor_path.cpp` | パスの窓 (押し出し・回転体の断面・スイープのレール) | `draw_path_editor`・`open_path_editor` | [s6-path.md](s6-path.md) |
@@ -178,7 +179,8 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | 追加できる物の表 (名前・分類・別名)・文字の検索 | `add_catalog.hpp`・`text_search.hpp` |
 | エディタの画面の割り付け・設定・プレビューのまとめ | `editor_layout.hpp`・`editor_settings.hpp`・`preview_quality.hpp` |
 | ショートカットキーの割り当て (重なり・入れ替え・ファイル・文の中のキー) | `key_bindings.hpp` |
-| タイムラインの上の行・名前の列・時間の目盛りの置き場所 | `timeline_layout.hpp` |
+| タイムラインの上の行・名前の列・時間の目盛り・再生範囲のつまみの置き場所 | `timeline_layout.hpp` |
+| 再生範囲と、エディタの再生で出すコマ | `play_range.hpp` ([m3-operation.md](m3-operation.md)) |
 | 質感・モデルの一覧の上の行の置き場所 | `library_layout.hpp` |
 | 色を選ぶ窓の計算 (HSV・16 進) | `color_pick.hpp` |
 | 右の設定のタブの並び・効果のオンとオフ | `inspector_tabs.hpp`・`effect_switch.hpp` |

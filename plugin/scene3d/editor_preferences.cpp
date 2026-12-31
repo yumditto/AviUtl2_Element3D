@@ -103,7 +103,8 @@ void general_page() {
     ui::check("##timing", &s.show_timing);
     ui::note("視点の上で: 右ドラッグ = 回り込み / 中ドラッグか Shift + 右ドラッグ = 平行移動 / ホイール = 上で選んだ動き (Ctrl で逆)。中心は「視点」で選びます");
     EditorSettings initial = kInitial;
-    initial.view = s.view;  // 「視点」「ショートカットキー」「プリセット」のページの項目はそのまま
+    initial.view = s.view;  // 「視点」「ショートカットキー」「プリセット」のページの項目と、再生のしかた (再生ボタンの右クリック) はそのまま
+    initial.play = s.play;
     initial.keys = s.keys;
     initial.presets = s.presets;
     const bool changed = !(s == initial);

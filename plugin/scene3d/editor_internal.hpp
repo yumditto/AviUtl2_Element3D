@@ -9,6 +9,7 @@
 #include <shellapi.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -48,6 +49,7 @@
 #include "scene3d/model.hpp"
 #include "scene3d/motes.hpp"
 #include "scene3d/pbr_set.hpp"
+#include "scene3d/play_range.hpp"
 #include "scene3d/preset_groups.hpp"
 #include "scene3d/scene.hpp"
 #include "scene3d/shape_worker.hpp"
@@ -181,10 +183,16 @@ struct Editor {
     std::uint64_t host_time_version = 0;
     bool scrubbing = false;    // タイムラインで時間をドラッグ中 (本体からの時間で上書きしない)
     bool seek_pending = false;  // 本体のカーソルを動かす
-    // エディタだけの再生 (本体は動かさない。止めたときに本体のカーソルを合わせる)
+    // エディタだけの再生 (本体は動かさない。止めたときに本体のカーソルを合わせる。editor_playback.cpp)
     bool playing = false;
-    std::chrono::steady_clock::time_point play_wall{};
-    double play_from = 0.0;
+    Playback playback;                                  // 今の再生。途中で範囲が変わったら作り直す
+    std::chrono::steady_clock::time_point play_wall{};  // それを始めた時刻
+    double play_return = 0.0;                           // 再生を始める前の時間
+    long long play_passed = 0;                          // 進んだコマの数 (play_wall から)
+    long long play_shown = 0, play_skipped = 0;         // 最後の再生で出したコマと、間に合わずに飛ばしたコマ (「処理時間」に出す)
+    // 再生範囲 (M2-75)。本体のオブジェクトごとに、AviUtl2 を閉じるまで覚える (シーンにも履歴にも入れない)。無ければ全体
+    std::unordered_map<std::int64_t, PlayRange> play_ranges;
+    std::int64_t play_object = 0;  // 開いているシーンの鍵
     std::chrono::steady_clock::time_point last_seek{};
 
     // タイムラインで選んでいるキー
@@ -396,7 +404,7 @@ extern Editor g;
 // キーで動く操作の全部 (キーの無い操作も)。並びは表 (kCommands) と同じ
 enum class Command {
     // 全体
-    Play, Undo, Redo, WideView, LiveUpdate, WorkLayout, WorkMaterial, WorkAnime, EditorSettings,
+    Play, RangeStart, RangeEnd, Undo, Redo, WideView, LiveUpdate, WorkLayout, WorkMaterial, WorkAnime, EditorSettings,
     // 道具
     ToolSelect, ToolMove, ToolRotate, ToolScale, Snap, Magnet, Grid, OutputFrame, CameraSwitch, BackdropSwitch, Solo,
     // オブジェクト
@@ -1048,20 +1056,41 @@ void delete_library_item();
 //	editor_timeline_bar.cpp: タイムラインの上の行: 再生・時間と、選んだキーの設定
 //---------------------------------------------------------------------
 void draw_timeline_bar(float tabs_right);  // tabs_right: 左のタブの右端 (画面の座標)。行の高さ・場所は、直前のタブに合わせる
-double play_length();                      // 再生の長さ (editor_timeline.cpp)
 
 //---------------------------------------------------------------------
-//	editor_timeline.cpp: タイムライン: 再生・目盛り・行・キー・範囲のバー
+//	editor_timeline.cpp: タイムライン: 目盛り・行・キー・出す範囲のバー
 //---------------------------------------------------------------------
+// 時間を並べる範囲 (画面の座標)
+struct TimeArea {
+    float left = 0.0f, right = 0.0f;  // 名前の列の右端から、区画の右の端まで
+    float x0 = 0.0f, w = 1.0f;        // 0 秒の場所と、length 秒の長さ (左右は、端のキーと印が切れないように空ける)
+    double length = 1.0;
+
+    float x_of(double t) const { return x0 + static_cast<float>(t / length) * w; }
+    double t_of(float x) const { return std::clamp(static_cast<double>((x - x0) / w) * length, 0.0, length); }
+};
 void seek_host();
-void start_playback();
-void stop_playback();
-void advance_playback();
 std::vector<ImVec2> ease_graph(const EaseCurve& curve, int steps);
 void slide_picked_to_now(bool start);
 void delete_selected_key();
 void go_to_key(bool next);  // 前・次のキーの時間へ
 void draw_timeline(float names_right);  // names_right: 名前の列の右端 (画面の座標)
+
+//---------------------------------------------------------------------
+//	editor_playback.cpp: エディタの再生と、タイムラインの再生範囲
+//---------------------------------------------------------------------
+bool can_play();  // 再生の長さがある
+void start_playback();
+// stay: 「止めたら始めた時間に戻る」でも、今の時間に止める (値を変えたとき。キーを打った時間から離れないように)
+void stop_playback(bool stay = false);
+void advance_playback();               // 再生中: 実時間で時間を進める (フレームの始めに)
+void schedule_play_frame();            // 再生中: 次のコマの時刻に、もう一度描かせる (フレームの終わりに)
+void release_play_clock();             // 終わるとき
+void draw_play_menu();                 // 直前の再生ボタンの右クリックのメニュー
+void identify_play_object();           // 開いたオブジェクトの再生範囲を使う (g.object を変えたときに)
+void set_range_edge(bool start);       // 範囲の始め・終わりを今の時間に
+void draw_play_range(const TimeArea& area, float top, float h);                     // 目盛りの上の帯
+void shade_outside_range(ImDrawList* dl, const TimeArea& area, float y0, float y1);  // 範囲の外を薄くする
 
 //---------------------------------------------------------------------
 //	editor_curve.cpp: イージングの曲線の窓

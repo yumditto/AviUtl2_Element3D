@@ -70,6 +70,23 @@ TEST_CASE("時間の目盛り: 数字の間を空け、細かい線はその間�
     CHECK(time_ruler(5.0, 0.0f, 60.0f).step > 0.0);
 }
 
+TEST_CASE("再生範囲の帯: つまみは内側、短い帯では外側へずらして、どれもつかめる") {
+    RangeBand b = range_band(100.0f, 200.0f, 8.0f);
+    CHECK(b.start0 == 100.0f);
+    CHECK(b.start1 == 108.0f);
+    CHECK(b.end0 == 192.0f);
+    CHECK(b.end1 == 200.0f);
+    for (float w = 0.0f; w < 40.0f; w += 0.5f) {
+        b = range_band(100.0f, 100.0f + w, 8.0f);
+        CAPTURE(w);
+        CHECK(b.start1 - b.start0 == doctest::Approx(8.0));
+        CHECK(b.end1 - b.end0 == doctest::Approx(8.0));
+        CHECK(b.end0 - b.start1 >= doctest::Approx(w / 3.0));
+        CHECK(b.start0 <= 100.0f);
+        CHECK(b.end1 >= 100.0f + w - 0.001f);
+    }
+}
+
 TEST_CASE("再生位置の札は、端では中へ寄せる") {
     CHECK(centered_label(500.0f, 40.0f, 100.0f, 900.0f) == 480.0f);
     CHECK(centered_label(100.0f, 40.0f, 100.0f, 900.0f) == 100.0f);

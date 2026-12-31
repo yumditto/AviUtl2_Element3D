@@ -52,6 +52,8 @@ TEST_CASE("エディタの設定: 全部の項目が、書いて読むと同じ"
     now.view.orbit_pivot = OrbitPivot::Target;
     now.view.wheel_pivot = WheelPivot::Target;
     now.view.pivot_render_camera = !now.view.pivot_render_camera;
+    now.play.once = !now.play.once;
+    now.play.return_to_start = !now.play.return_to_start;
     PreviewBackground& b = now.view.background;
     b.kind = PreviewBackgroundKind::Image;
     b.color = 0x00FF7F;
@@ -99,6 +101,15 @@ TEST_CASE("エディタの設定: 回り込みとホイールの中心 (M2-74)")
     CHECK(json::parse(merge_editor_settings("", {}, now)) == json::parse(R"({"view": {"orbit_center": "cursor", "center_render_camera": true}})"));
     // 分からない名前は、初めの値のまま
     CHECK(read_editor_settings(R"({"view": {"orbit_center": "origin", "wheel_center": 1, "center_render_camera": "yes"}})").values == initial);
+}
+
+TEST_CASE("エディタの設定: 再生のしかた (M2-75)") {
+    const EditorSettings initial;
+    CHECK_FALSE(initial.play.once);
+    CHECK_FALSE(initial.play.return_to_start);
+    EditorSettings now;
+    now.play.once = true;
+    CHECK(json::parse(merge_editor_settings("", {}, now)) == json::parse(R"({"play": {"once": true}})"));
 }
 
 TEST_CASE("エディタの設定: 知らない項目と、別の AviUtl2 が変えた項目を残す") {

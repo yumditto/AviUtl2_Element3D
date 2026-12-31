@@ -31,4 +31,12 @@ TimeRuler time_ruler(double length, float width, float min_gap);
 // 幅 w の札を、x が真ん中になるように置いたときの左端。lo〜hi からはみ出さないように寄せる
 float centered_label(float x, float w, float lo, float hi);
 
+// 再生範囲の帯 (M2-75): 端の場所 x0・x1 に、幅 grip のつまみを付ける。つまみは帯の内側に置き、
+// 帯が短ければ外側へずらして、真ん中 (帯) をつかむ所を 3 分の 1 残す。1 コマの範囲でも、つまみはつかめる
+struct RangeBand {
+    float start0 = 0.0f, start1 = 0.0f;  // 始めのつまみ
+    float end0 = 0.0f, end1 = 0.0f;      // 終わりのつまみ (その間が帯)
+};
+RangeBand range_band(float x0, float x1, float grip);
+
 }  // namespace scene3d
