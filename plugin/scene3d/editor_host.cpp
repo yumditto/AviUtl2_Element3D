@@ -135,19 +135,10 @@ bool bump_host_revision() {
 void remember_scene_fonts() {
     EDIT_HANDLE* edit = state().edit;
     if (!g.glyphs || !edit || !edit->call_read_section_param) return;
-    std::vector<std::string> wanted;
-    if (g.has_look && !g.look.text.font.empty() && !g.glyphs->knows_font(g.look.text.font)) {
-        wanted.push_back(g.look.text.font);
-    }
-    // 制御文字 <s…,フォント> のフォントも
-    if (g.has_look) {
-        for (const text3d::RichStyle& st : text3d::parse_control_tags(utf8_to_utf32(g.look.text.string)).styles) {
-            if (!st.font.empty() && !g.glyphs->knows_font(st.font) &&
-                std::find(wanted.begin(), wanted.end(), st.font) == wanted.end()) {
-                wanted.push_back(st.font);
-            }
-        }
-    }
+    // ダイアログの文字とシーンの文字 (M2-80)。制御文字 <s…,フォント> のフォントも
+    std::vector<std::string> wanted = scene_text_fonts(g.scene);
+    if (g.has_look) add_text_fonts(g.look.text, wanted);
+    std::erase_if(wanted, [](const std::string& name) { return g.glyphs->knows_font(name); });
     if (wanted.empty()) return;
     struct Param {
         std::vector<std::string>* names;
@@ -294,9 +285,9 @@ TextLook look_at_editor_time(double time) {
 // 使う値を足したら、editor_play_cache.cpp の refresh_play_source にも足す (先読みの青い線が古いままになる)
 Scene shown_at(double time) {
     Scene shown = evaluate(g.scene, time, host_controls());
+    compose_scene_texts(shown, time);  // シーンの文字 (M2-80)。ダイアログの文字とは関係なく、いつも
     if (g.has_look) {
         shown = compose_text_scene(std::move(shown), look_at_editor_time(time));
-        apply_text_animators(g.scene, time, shown);  // エディタの文字アニメはエディタの時間で動く
         // ピボットを変えたがダイアログの位置はまだ前のピボットのまま: 見た目の場所を保つ位置で描く
         for (Object& o : shown.objects) {
             if (o.id != kTextObjectId || same_vec3(o.transform.pivot, g.text_pivot_host)) continue;
@@ -308,6 +299,7 @@ Scene shown_at(double time) {
         // ダイアログの文字がまだ届いていない: その項目 (中身なし) だけ外す。エディタで足した文字は描く
         std::erase_if(shown.objects, [](const Object& o) { return o.id == kTextObjectId; });
     }
+    apply_text_animators(g.scene, time, shown);  // エディタの文字アニメはエディタの時間で動く
     if (showing_host_camera()) {
         // 本体が最後に描いたときのカメラで見る (本体のカーソルの時間のカメラ。描画カメラを置き換える)
         Camera c = active_camera(shown).value_or(Camera{});
@@ -668,6 +660,7 @@ void open_document(OBJECT_HANDLE object, const std::string& data) {
         g.committed_host = host_state_now();
         g.loaded_data = data;
         g.text_pivot_host = text_slot_pivot(g.scene);  // 本体の Undo ではダイアログの位置も一緒に戻る
+        remember_scene_fonts();
         g.request_shapes = true;
         g.view_dirty = true;
         return;
@@ -687,6 +680,7 @@ void open_document(OBJECT_HANDLE object, const std::string& data) {
     g.has_look = false;
     refresh_look();
     refresh_host_time();
+    remember_scene_fonts();
     g.request_shapes = true;
     g.view_dirty = true;
 }

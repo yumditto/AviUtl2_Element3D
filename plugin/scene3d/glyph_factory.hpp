@@ -13,17 +13,22 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "scene3d/shape.hpp"
 
 namespace scene3d::plugin {
+
+// 名前どおりのフォントが無く、代わりのフォントで描いたもの (M2-80)。プロセスで 1 つで、どのスレッドからでも。
+// 一度でも見つかった名前は入れない (エディタの裏のスレッドは本体のフォントを探せず、後から見つかることがあるため)
+std::string missing_fonts(const std::vector<std::string>& names);  // names のうち無いもの。「、」でつなぐ。無ければ空
 
 class DWriteGlyphFactory final : public GlyphSourceFactory {
 public:
     explicit DWriteGlyphFactory(IDWriteFactory2* factory) : factory_(factory) {}
 
     void set_edit_section(EDIT_SECTION* edit) { edit_ = edit; }
-    // name (UTF-8) のフォントを本体で探して覚えておく。見つからなければ何もしない
+    // font = name (UTF-8) を本体で探した結果。覚えておく。null (本体に無い) なら、システムにも無いときに missing_fonts へ入れる
     void remember_font(const std::string& name, IDWriteFont* font);
     bool knows_font(const std::string& name);
     std::size_t font_count();  // 覚えた数 (増えたら、文字の形が変わったかもしれない)
@@ -31,8 +36,7 @@ public:
     std::unique_ptr<text3d::GlyphSource> open(std::string_view font, float size, float curve_tolerance) override;
 
     std::unique_ptr<text3d::GlyphSource> open_styled(std::string_view font, float size, float curve_tolerance, bool bold,
-
-                                                         bool italic) override;
+                                                     bool italic) override;
 
 private:
     Microsoft::WRL::ComPtr<IDWriteFactory2> factory_;

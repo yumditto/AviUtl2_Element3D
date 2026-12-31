@@ -5,8 +5,47 @@
 
 namespace scene3d::plugin {
 
+namespace {
+
+struct FontsSeen {
+    std::mutex mutex;
+    std::map<std::string, bool, std::less<>> found;  // 名前 → 見つかったか
+};
+FontsSeen& fonts_seen() {
+    static FontsSeen seen;
+    return seen;
+}
+void note_font(std::string_view name, bool found) {
+    if (name.empty()) return;  // 名前なし = 初めのフォント
+    FontsSeen& seen = fonts_seen();
+    const std::lock_guard lock(seen.mutex);
+    const auto it = seen.found.find(name);
+    if (it == seen.found.end()) seen.found.emplace(name, found);
+    else it->second = it->second || found;
+}
+
+}  // namespace
+
+std::string missing_fonts(const std::vector<std::string>& names) {
+    std::string out;
+    if (names.empty()) return out;
+    FontsSeen& seen = fonts_seen();
+    const std::lock_guard lock(seen.mutex);
+    for (const std::string& name : names) {
+        const auto it = seen.found.find(name);
+        if (it != seen.found.end() && !it->second) out += (out.empty() ? "" : "、") + name;
+    }
+    return out;
+}
+
 void DWriteGlyphFactory::remember_font(const std::string& name, IDWriteFont* font) {
-    if (!font) return;
+    if (!font) {
+        bool exact = false;
+        if (factory_) text3d::win::find_system_font(factory_.Get(), from_utf8(name).c_str(), &exact);
+        note_font(name, exact);
+        return;
+    }
+    note_font(name, true);
     const std::lock_guard lock(mutex_);
     fonts_[name] = font;  // ComPtr が参照を持つ
 }
@@ -37,7 +76,9 @@ std::unique_ptr<text3d::GlyphSource> DWriteGlyphFactory::open_styled(std::string
         const auto it = fonts_.find(std::string(font));
         if (it != fonts_.end()) found = it->second;
     }
-    if (!found) found = text3d::win::find_system_font(factory_.Get(), name.c_str());
+    bool exact = found != nullptr;
+    if (!found) found = text3d::win::find_system_font(factory_.Get(), name.c_str(), &exact);
+    note_font(font, exact);
     if (!found) return nullptr;
     if (bold || italic) {
         // 同じファミリーの太字・斜体 (無ければ DirectWrite が近いもの・擬似の太字/斜体を選ぶ)

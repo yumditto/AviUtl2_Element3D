@@ -101,6 +101,7 @@ add_executable(scene3d_core_tests
   scene3d/test_light.cpp
   scene3d/test_light_caustics.cpp
   scene3d/test_scene_fog.cpp
+  scene3d/test_scene_text.cpp
   scene3d/test_scene_volume.cpp
   scene3d/test_scene_motes.cpp
   scene3d/test_light_profile.cpp

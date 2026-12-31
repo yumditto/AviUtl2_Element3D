@@ -284,8 +284,10 @@ public:
         if (o.scatters()) add(scatter);
     }
     void add(const TextShape& o) {
-        const auto& [string, font, size, depth, letter_spacing, line_spacing, align] = o;
+        // strings・string_index は、その時間の文字列 (string) になっている (compose_scene_texts。M2-80)
+        const auto& [string, font, size, depth, letter_spacing, line_spacing, align, strings, string_index] = o;
         all(string, font, size, depth, letter_spacing, line_spacing, align);
+        if (source_) all(strings, string_index);
     }
     void add(const LetterKern& o) {
         const auto& [id, index, x, y] = o;  // id はキーの行き先
@@ -300,8 +302,9 @@ public:
         all(profile, sides, width, depth, segments, quality, notch);
     }
     void add(const Border& o) {
-        const auto& [width, step_back, thickness, bevel, bevel_profile, material, steps] = o;
+        const auto& [width, step_back, thickness, bevel, bevel_profile, material, steps, style] = o;
         all(width, step_back, thickness, bevel, bevel_profile, material, steps);
+        if (source_) add(style);  // 描く値は、文字の効果と質感と steps になっている (compose_scene_texts。M2-80)
     }
     void add(const FaceMaterialIds& o) {
         const auto& [front, bevel, side, back] = o;
@@ -403,7 +406,7 @@ public:
     //-----------------------------------------------------------------
     void add(const Object& o) {
         // name・locked は一覧の表示と操作だけ。time_in・time_out は、その時間に出すか (in_range) になっている
-        const auto& [id, name, type, parent, visible, locked, transform, text_shape, kerning, bevel, borders, border_join, materials, effects, shape,
+        const auto& [id, name, type, parent, visible, locked, transform, text_shape, kerning, bevel, borders, border_join, materials, effects, style, shape,
                      light, model, extrude, revolve, sweep, camera, volume, motes, shadow, deforms, boolean, boolean_op, time_in, time_out, in_range,
                      solo_hidden] = o;
         all(id, type, parent, visible, transform, materials, shadow, deforms, boolean, boolean_op, in_range, solo_hidden);
@@ -413,6 +416,7 @@ public:
             case ObjectType::Empty: break;
             case ObjectType::Text:
                 all(text_shape, kerning, effects);
+                if (source_) add(style);  // 縁取りの style と同じ
                 extruded();
                 break;
             case ObjectType::Shape: add(shape); break;
@@ -533,9 +537,9 @@ public:
 
     // ダイアログの文字。timed: 文字アニメとシャインの進み具合は、エディタの時間から決め直す (今入っている値は使わない)
     void add(const BorderLook& o) {
-        const auto& [width, step_back, thickness, bevel, bevel_profile, material, color, glow, gradient, gradient_color, gradient_angle, splits,
+        const auto& [width, step_back, thickness, bevel, bevel_profile, material, same_as_text, color, glow, gradient, gradient_color, gradient_angle, splits,
                      split_width, split_depth, split_material, split_color, split_height] = o;
-        all(width, step_back, thickness, bevel, bevel_profile, material, color, glow, gradient, gradient_color, gradient_angle, splits, split_width,
+        all(width, step_back, thickness, bevel, bevel_profile, material, same_as_text, color, glow, gradient, gradient_color, gradient_angle, splits, split_width,
             split_depth, split_material, split_color, split_height);
     }
     void add(const TextGradientLook& o) {
@@ -551,14 +555,31 @@ public:
                      border_count, border_join, borders, transform] = look;
         all(shape, bevel, face_material, side_material, roughness_scale, color, gradient, glow, pattern_count, patterns, border_count, border_join,
             borders, transform);
-        {
-            const auto& [strength, position, duration, delay, interval, angle, width, softness, tint, target] = shine;
-            all(strength, duration, delay, interval, angle, width, softness, tint, target);
-            if (!timed || !(duration > 0.0f)) add(position);  // resolve_shine_time と同じ条件
-        }
-        const auto& [enabled, duration, timing, unit, order, overlap, easing, seed, moved, custom_curve, active, direction, progress] = anim;
+        add_shine(shine, timed);
+        add_anim(anim, timed);
+    }
+    void add_shine(const ShineLook& o, bool timed) {
+        const auto& [strength, position, duration, delay, interval, angle, width, softness, tint, target] = o;
+        all(strength, duration, delay, interval, angle, width, softness, tint, target);
+        if (!timed || !(duration > 0.0f)) add(position);  // resolve_shine_time と同じ条件
+    }
+    void add_anim(const TextAnimLook& o, bool timed) {
+        const auto& [enabled, duration, timing, unit, order, overlap, easing, seed, moved, custom_curve, active, direction, progress] = o;
         all(enabled, duration, timing, unit, order, overlap, easing, seed, moved, custom_curve);
         if (!timed) all(active, direction, progress);
+    }
+    // シーンの文字の見た目の元の値 (M2-80)。source_ のときだけ
+    void add(const std::optional<text3d::MaterialPreset>& v) { all(v.has_value(), v.value_or(text3d::MaterialPreset{})); }
+    void add(const BorderStyle& o) {
+        const auto& [material, color, glow, gradient, gradient_color, gradient_angle, splits, split_width, split_depth, split_material, split_color,
+                     split_height] = o;
+        all(material, color, glow, gradient, gradient_color, gradient_angle, splits, split_width, split_depth, split_material, split_color, split_height);
+    }
+    void add(const TextStyle& o) {
+        const auto& [face_material, side_material, roughness_scale, color, gradient, glow, shine, pattern_count, patterns, anim] = o;
+        all(face_material, side_material, roughness_scale, color, gradient, glow, pattern_count, patterns);
+        add_shine(shine, false);  // 流れる時間は、キーで 0 になることがある
+        add_anim(anim, true);
     }
     void add(const PixelRect& o) {
         const auto& [x, y, width, height] = o;

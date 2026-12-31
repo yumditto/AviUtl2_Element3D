@@ -65,7 +65,7 @@
 | `scene_renderer.*` | その時間のシーンを、描く物と値に直して `Renderer` に渡す (メディアオブジェクトとエディタで共通) |
 | `scene_store.*` | エディタでドラッグしている途中のシーンを、本体側の描画へ渡す |
 | `text_items.*` | ダイアログの「文字」の項目 |
-| `glyph_factory.*` | 文字の字形を作る |
+| `glyph_factory.*` | 文字の字形を作る・無いフォントの名前を覚える (`missing_fonts`) |
 | `height_images.*` | 高さの画像で形を彫るための画像 |
 | `host_camera_module.*`・`scripts/*.cam2` | 本体のカメラ制御を受け取る |
 | `host_space_gpu.*` | 3D配置 (本体の 3D 空間へ置く) の GPU 側 |
@@ -173,7 +173,7 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | 形を作る | `shape.hpp` (入口)・`shape_worker.hpp` (裏で作る)・`basic_shape.hpp`・`gem_shape.hpp`・`profile.hpp`・`revolve.hpp`・`sweep.hpp`・`model.hpp` |
 | 変形・くり抜き・合体・彫り | `modifiers.hpp`・`deform.hpp`・`boolean.hpp`・`relief.hpp` |
 | 散布 | `scatter.hpp`・`scatter_surface.hpp`・`scene_copies.hpp` |
-| 文字 | `text_look.hpp`・`kerning.hpp`、`text3d/` の `text_effects.hpp` (描画に渡す効果 1 組)・`text_mesh.hpp`・`text_animator.hpp`・`bevel.hpp`・`border.hpp` |
+| 文字 | `text_look.hpp` (見た目の値 → 質感と効果。ダイアログの文字)・`scene_text.hpp` (シーンの文字: 描く前の組み立て・文字列のキー・フォントの名前)・`text_style.hpp` (見た目の値)・`text_style_fields.hpp` (値の名前の表。保存とキーが使う。値を足したら、ここにも足す)・`kerning.hpp` ([m3-text.md](m3-text.md))、`text3d/` の `text_effects.hpp` (描画に渡す効果 1 組)・`text_mesh.hpp`・`text_animator.hpp`・`bevel.hpp`・`border.hpp` |
 | 質感 | `material_edit.hpp`・`material_preset.hpp`・`pbr_set.hpp`、`text3d/` の `pbr.hpp`・`surface_shader.hpp`・`texture_map.hpp` |
 | プリセットと参照先 | `preset_library.hpp` (1 つのプリセットの保存と読み込み)・`preset_places.hpp` (参照先の設定)・`preset_reader.hpp` (裏で読む)・`preset_groups.hpp` (一覧の並び)・`asset_index.hpp` (ファイルの場所の索引)・`io_thread.hpp` (止まるかもしれない読み書き)・`thumb_cache.hpp` (小さな絵を残すファイル) ([m2-presets.md](m2-presets.md)) |
 | カメラ・ライト・影 | `camera_object.hpp`・`light.hpp`・`light_profile.hpp`・`shadow.hpp`・`light_caustics.hpp` |

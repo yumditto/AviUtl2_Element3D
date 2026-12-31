@@ -19,6 +19,7 @@
 #include "scene3d/object_edit.hpp"
 #include "scene3d/picture_key.hpp"
 #include "scene3d/scene_io.hpp"
+#include "scene3d/scene_text.hpp"
 #include "scene3d/shape.hpp"
 #include "scene3d/solo.hpp"
 #include "scene3d/text_look.hpp"
@@ -53,7 +54,9 @@ Scene everything() {
     text.borders[0].width = text.borders[1].width = 4.0f;
     text.borders[0].bevel = 1.0f;
     text.borders[1].thickness = 12.0f;
-    text.materials.front = "m1";
+    text.borders[0].material = text.borders[1].material = "m1";
+    text.materials = {"m1", "m1", "m1", "m1"};
+    text.style.shine.strength = 1.0f;  // 位置で決める
     text.kerning.text = "あいう";
     text.kerning.letters.push_back({"k1", 1, 5.0f, -2.0f});
     text.time_out = 4.0f;
@@ -63,6 +66,32 @@ Scene everything() {
         text.deforms.push_back(d);
     }
     s.objects.push_back(text);
+    // 質感を割り当てず、見た目の値 (M2-80) を全部使う文字
+    Object look = object("text2", ObjectType::Text);
+    look.text.string = "かきく";
+    look.text.strings = {"さしす", "たちつ"};
+    look.text.string_index = 1.0f;
+    look.bevel.width = look.bevel.depth = 3.0f;
+    look.style.face_material = look.style.side_material = text3d::MaterialPreset::ColorMetal;
+    look.style.gradient.enabled = true;
+    look.style.glow.strength = 1.0f;
+    look.style.shine.strength = 1.0f;
+    look.style.shine.duration = 3.0f;  // 時間で流す
+    look.style.pattern_count = 1;
+    look.style.patterns[0].type = text3d::PatternType::Stripe;
+    look.style.anim.enabled = true;
+    look.style.anim.duration = 3.0f;
+    look.borders.resize(2);
+    for (Border& b : look.borders) {
+        b.width = 4.0f;
+        b.style.material = text3d::MaterialPreset::ColorMetal;
+        b.style.gradient = true;
+        b.style.splits = 2;
+        b.style.split_depth = 100.1f;  // 底まで切る (少し減らすと、届かなくなる)
+        b.style.split_material = text3d::MaterialPreset::ColorMetal;
+    }
+    look.borders[1].style.split_depth = 102.0f;  // 少し変えても、底まで
+    s.objects.push_back(look);
     for (const BasicShapeKind kind : {BasicShapeKind::Box, BasicShapeKind::Gem, BasicShapeKind::Quartz}) {
         Object o = object(kind == BasicShapeKind::Box ? "box1" : kind == BasicShapeKind::Gem ? "gem1" : "quartz1", ObjectType::Shape);
         o.shape.kind = kind;
@@ -107,6 +136,7 @@ Scene everything() {
 // その時間に描くシーン (エディタの update_shown と同じ順)
 Scene shown_at(const Scene& s, double time) {
     Scene shown = evaluate(s, time);
+    compose_scene_texts(shown, time);
     apply_text_animators(s, time, shown);
     return shown;
 }
@@ -174,6 +204,29 @@ bool ends_with_any(std::string_view s, std::initializer_list<std::string_view> e
     return false;
 }
 
+// 文字の見た目 (M2-80) のうち、everything() の設定では絵に出ない値。
+// value: キーの行き先か、保存する場所 (/objects/<番号>/…) を「text1/look/color」の形にしたもの
+bool unused_text_value(std::string_view value) {
+    const auto starts = [&](std::initializer_list<std::string_view> list) {
+        return std::any_of(list.begin(), list.end(), [&](std::string_view s) { return value.starts_with(s); });
+    };
+    // text1: 質感を割り当てたので、プリセットに掛ける値は使わない (前面のほかは、無い id なら前面と同じ)。シャインは位置で決めるので、流し方も。
+    // 文字列は 1 つ
+    if (starts({"text1/materials/bevel", "text1/materials/side", "text1/materials/back", "text1/look/roughness", "text1/look/color", "text1/look/shine/delay", "text1/look/shine/interval", "text1/text/string_index"})) return true;
+    if (value.starts_with("text1/borders/") && ends_with_any(value, {"/material", "/glow", "/color", "/color/0", "/color/1", "/color/2"})) return true;
+    // text2: 質感の id は空なので、無い id に変えても同じ。シャインは時間で決める (間隔は、1 回流れ終わってから)。出していない文字列
+    return starts({"text2/materials/", "text2/look/shine/position", "text2/look/shine/interval", "text2/text/string/", "text2/text/strings/1",
+                   "text2/borders/0/split_height", "text2/borders/1/split_depth"}) ||  // 底の高さは、底まで切ったときだけ
+           value == "text2/text/string" || (value.starts_with("text2/borders/") && value.ends_with("/material"));
+}
+std::string text_value_of(std::string target) {
+    std::replace(target.begin(), target.end(), '.', '/');
+    for (const auto& [from, to] : {std::pair{"/objects/1/", "text1/"}, std::pair{"/objects/2/", "text2/"}}) {
+        if (target.starts_with(from)) return to + target.substr(std::string_view(from).size());
+    }
+    return target;
+}
+
 }  // namespace
 
 TEST_CASE("先読みの鍵: キーを打てる値は、どれを変えても鍵が変わる") {
@@ -184,12 +237,13 @@ TEST_CASE("先読みの鍵: キーを打てる値は、どれを変えても鍵�
     int count = 0;
     for (const std::string& target : list_properties(base)) {
         CAPTURE(target);
+        if (unused_text_value(text_value_of(target)) || target == "text1.text.string") continue;
         const std::vector<float> now = read_property(base, target);
         for (std::size_t i = 0; i < now.size(); ++i) {
             CAPTURE(i);
             Scene s = base;
             std::vector<float> v = now;
-            v[i] += v[i] >= 1.0f ? -0.25f : 0.25f;
+            v[i] += property_info(base, target).hold_only ? 1.0f : v[i] >= 1.0f ? -0.25f : 0.25f;
             s.animation.push_back(Track{target, {Key{0.0, v}}});
             ++count;
             CHECK_FALSE(key_at(s, 1.0) == before);
@@ -236,7 +290,8 @@ TEST_CASE("先読みの鍵: 保存する値を 1 つずつ変えると、絵に�
                                                              "/2/rotation/2", "/2/scale", "/2/opacity", "/3/scale", "/3/opacity"};
         const bool hidden = path.starts_with("/render/final/") || path.starts_with("/settings/") ||
                             path == "/next_id" || path == "/format" ||
-                            (path.starts_with("/text_animators/") && ends_with_any(path, unused)) ||
+                            (path.starts_with("/text_animators/") && ends_with_any(path, unused)) || unused_text_value(text_value_of(path)) ||
+                            path == "/objects/1/look/shine/position" ||  // 上でずらした後は、流れる時間がある
                             ends_with_any(path, {"/name", "/preset", "/locked", "/time_in", "/time_out", "/smooth", "/id", "/size_link"});
         CHECK(hidden);
     }

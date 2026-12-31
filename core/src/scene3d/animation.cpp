@@ -6,7 +6,9 @@
 #include <type_traits>
 
 #include "scene3d/light.hpp"
+#include "scene3d/scene_text.hpp"
 #include "scene3d/shader_fields.hpp"
+#include "scene3d/text_style_fields.hpp"
 
 namespace scene3d {
 
@@ -33,6 +35,20 @@ PropertyRef shader_ref(T& value) {
 }
 
 PropertyRef camera_property(CameraProps& c, std::string_view name);
+
+// シーンの文字の縁取りの値 (M2-80)。厚みの分割は、底まで切ると本物の段差になる (make_text_object) ので、形を作り直す値
+constexpr bool border_field_shapes(std::string_view name) { return name == "split_width" || name == "split_depth" || name == "split_height"; }
+PropertyRef border_property(Border& b, std::string_view name) {
+    if (name == "step_back") return scalar_ref(b.step_back, true);
+    if (name == "thickness") return scalar_ref(b.thickness, true);
+    if (name == "bevel") return scalar_ref(b.bevel, true);
+    PropertyRef ref;
+    for_each_border_field(b.style, [&](std::string_view key, auto& value) {
+        if (key == name) ref = shader_ref(value);
+    });
+    ref.info.affects_shape = border_field_shapes(name);
+    return ref;
+}
 
 PropertyRef object_property(Object& o, std::string_view name) {
     if (name == "position") return vec3_ref(o.transform.position);
@@ -196,6 +212,11 @@ PropertyRef object_property(Object& o, std::string_view name) {
         if (name == "text.depth") return scalar_ref(o.text.depth, true);
         if (name == "text.letter_spacing") return scalar_ref(o.text.letter_spacing, true);
         if (name == "text.line_spacing") return scalar_ref(o.text.line_spacing, true);
+        if (name == "text.string" && is_scene_text(o)) {  // どの文字列を出すか (M2-80)。間の値は無い
+            PropertyRef ref = scalar_ref(o.text.string_index, true);
+            ref.info.hold_only = true;
+            return ref;
+        }
         // 文字ごとのカーニング (M2-10): kern.<id> = (横, 縦)。形を作り直す
         if (constexpr std::string_view kKern = "kern."; name.substr(0, kKern.size()) == kKern) {
             const std::string_view kid = name.substr(kKern.size());
@@ -207,19 +228,27 @@ PropertyRef object_property(Object& o, std::string_view name) {
     }
     if (name == "bevel.width") return scalar_ref(o.bevel.width, true);
     if (name == "bevel.depth") return scalar_ref(o.bevel.depth, true);
-    // borders.<番号>.width
-    constexpr std::string_view kBorders = "borders.";
-    constexpr std::string_view kWidth = ".width";
-    if (name.size() > kBorders.size() + kWidth.size() && name.substr(0, kBorders.size()) == kBorders &&
-        name.substr(name.size() - kWidth.size()) == kWidth) {
-        const std::string_view num = name.substr(kBorders.size(), name.size() - kBorders.size() - kWidth.size());
+    // borders.<番号>.<名前>
+    if (constexpr std::string_view kBorders = "borders."; name.starts_with(kBorders)) {
+        const std::string_view rest = name.substr(kBorders.size());
+        const std::size_t dot = rest.find('.');
+        if (dot == std::string_view::npos || dot == 0) return {};
         std::size_t index = 0;
-        for (const char c : num) {
+        for (const char c : rest.substr(0, dot)) {
             if (c < '0' || c > '9' || index > 1000) return {};
             index = index * 10 + static_cast<std::size_t>(c - '0');
         }
-        if (num.empty() || index >= o.borders.size()) return {};
-        return scalar_ref(o.borders[index].width, true);
+        if (index >= o.borders.size()) return {};
+        Border& b = o.borders[index];
+        const std::string_view field = rest.substr(dot + 1);
+        if (field == "width") return scalar_ref(b.width, true);
+        if (is_scene_text(o)) return border_property(b, field);
+    }
+    // シーンの文字の見た目 (M2-80): look.<名前> (text_style_fields.hpp の表)
+    if (constexpr std::string_view kLook = "look."; is_scene_text(o) && name.starts_with(kLook)) {
+        PropertyRef ref;
+        with_keyable_style_field(o.style, name.substr(kLook.size()), [&](auto& value) { ref = shader_ref(value); });
+        return ref;
     }
     return {};
 }
@@ -550,9 +579,22 @@ std::vector<std::string> list_properties(const Scene& scene) {
             continue;
         }
         if (o.id == kTextObjectId) continue;  // ダイアログの文字の縁取りは質感の割り当てだけ (太さはダイアログ。M1-10)
+        const bool text = is_scene_text(o);
+        if (text) add(o.id, {"text.string"});
         for (std::size_t i = 0; i < o.borders.size(); ++i) {
-            out.push_back(o.id + ".borders." + std::to_string(i) + ".width");
+            const std::string p = o.id + ".borders." + std::to_string(i) + ".";
+            out.push_back(p + "width");
+            if (!text) continue;
+            for (const char* n : {"step_back", "thickness", "bevel"}) out.push_back(p + n);
+            const BorderStyle& style = o.borders[i].style;
+            for_each_border_field(style, [&](std::string_view key, const auto& value) {
+                if (!kTextFieldKeyable<decltype(value)>) return;
+                // オフのグラデーション・厚みの分割の値は並べない
+                if ((key.starts_with("gradient") && !style.gradient) || (key.starts_with("split") && style.splits <= 0)) return;
+                out.push_back(p + std::string(key));
+            });
         }
+        if (text) for_each_keyable_style_field(o.style, [&](const std::string& name, const auto&) { out.push_back(o.id + ".look." + name); });
     }
     return out;
 }
@@ -744,7 +786,7 @@ float apply_ease_curve(const EaseCurve& c, float t) {
     return base(t);
 }
 
-bool sample_track(const Track& track, double time, std::vector<float>& out) {
+bool sample_track(const Track& track, double time, std::vector<float>& out, bool hold_only) {
     const std::vector<Key>& keys = track.keys;
     if (keys.empty()) return false;
     if (!(time > keys.front().t)) {  // NaN も最初の値
@@ -762,7 +804,7 @@ bool sample_track(const Track& track, double time, std::vector<float>& out) {
     const double span = b.t - a.t;
     const float u = span > 0.0 ? static_cast<float>((time - a.t) / span) : 1.0f;
     // 「止める」は次のキーの時間ちょうどで切り替える (時間の丸めの誤差で 1 フレーム遅れないように、割合でなく時間で比べる)
-    const float e = a.ease == Ease::Hold ? (time >= b.t - kSameTime ? 1.0f : 0.0f) : apply_key_ease(a, u);
+    const float e = hold_only || a.ease == Ease::Hold ? (time >= b.t - kSameTime ? 1.0f : 0.0f) : apply_key_ease(a, u);
     out.resize(a.v.size());
     for (std::size_t i = 0; i < a.v.size(); ++i) {
         const float va = a.v[i];
@@ -872,7 +914,7 @@ Scene evaluate_into(Scene scene, const Scene& base, double time, std::span<const
             ++report.unknown_targets;
             continue;
         }
-        if (!sample_track(track, time, value)) continue;
+        if (!sample_track(track, time, value, ref.info.hold_only)) continue;
         const int n = std::min(ref.info.dims, static_cast<int>(value.size()));
         for (int i = 0; i < n; ++i) write_component(ref, i, value[static_cast<std::size_t>(i)], report);
     }

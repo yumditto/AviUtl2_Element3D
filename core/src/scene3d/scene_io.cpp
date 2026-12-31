@@ -14,7 +14,9 @@
 #include "scene3d/kerning.hpp"
 #include "scene3d/light.hpp"
 #include "scene3d/model.hpp"
+#include "scene3d/scene_text.hpp"
 #include "scene3d/shader_fields.hpp"
+#include "scene3d/text_style_fields.hpp"
 
 namespace scene3d {
 
@@ -72,6 +74,18 @@ constexpr std::array<std::string_view, 5> kAnimOrderNames = {"forward", "reverse
 constexpr std::array<std::string_view, 2> kAnimDirectionNames = {"in", "out"};
 constexpr std::array<std::string_view, 8> kAnimEasingNames = {"linear", "easeIn", "easeOut", "easeInOut",
                                                               "backOut", "elasticOut", "bounceOut", "custom"};
+// 文字の見た目 (M2-80)
+constexpr std::array<std::string_view, 2> kGradientRangeNames = {"whole", "perGlyph"};
+constexpr std::array<std::string_view, 4> kGradientTargetNames = {"front", "frontAndSide", "side", "all"};
+constexpr std::array<std::string_view, 2> kGradientBlendNames = {"multiply", "replace"};
+constexpr std::array<std::string_view, 2> kGlowModeNames = {"color", "surface"};
+constexpr std::array<std::string_view, 3> kShineTargetNames = {"front", "allFronts", "all"};
+constexpr std::array<std::string_view, text3d::kPatternTypeCount> kPatternTypeNames = {"none",   "hairline", "scratch", "satin",
+                                                                                       "stripe", "checker",  "dot",     "hex"};
+constexpr std::array<std::string_view, 10> kPatternTargetNames = {"front",   "bevel",   "side",    "text",    "border1",
+                                                                  "border2", "border3", "border4", "borders", "all"};
+static_assert(kGradientTargetNames.size() == static_cast<std::size_t>(text3d::GradientTarget::Count));
+static_assert(kPatternTargetNames.size() == static_cast<std::size_t>(text3d::PatternTarget::Count));
 static_assert(kBevelNames.size() == static_cast<std::size_t>(text3d::kBevelProfileCount));
 static_assert(kBevelQualityNames.size() == static_cast<std::size_t>(text3d::BevelQuality::Count));
 constexpr std::array<std::string_view, 2> kBevelNotchNames = {"round", "sharp"};
@@ -193,6 +207,40 @@ private:
     }
     void type_warning(std::string_view key, const char* expected) {
         warn(at(key) + " は" + expected + "ではありません (既定のままにします)");
+    }
+};
+
+// 文字の見た目の値 (text_style_fields.hpp) の、種類ごとの名前の表
+constexpr const auto& names_of(text3d::GradientRange) { return kGradientRangeNames; }
+constexpr const auto& names_of(text3d::GradientTarget) { return kGradientTargetNames; }
+constexpr const auto& names_of(text3d::GradientBlend) { return kGradientBlendNames; }
+constexpr const auto& names_of(text3d::TextGlowColor) { return kGlowModeNames; }
+constexpr const auto& names_of(text3d::ShineTarget) { return kShineTargetNames; }
+constexpr const auto& names_of(text3d::PatternType) { return kPatternTypeNames; }
+constexpr const auto& names_of(text3d::PatternTarget) { return kPatternTargetNames; }
+constexpr const auto& names_of(text3d::AnimUnit) { return kAnimUnitNames; }
+constexpr const auto& names_of(text3d::AnimOrder) { return kAnimOrderNames; }
+constexpr const auto& names_of(text3d::Easing) { return kAnimEasingNames; }
+constexpr const auto& names_of(text3d::MaterialPreset) { return kMaterialPresetNames; }
+
+// 読むほう: r の今のオブジェクトの項目 key から value へ
+struct FieldReader {
+    Reader& r;
+    template <class T>
+    void operator()(std::string_view key, T& value) const {
+        if constexpr (std::is_enum_v<T>) {
+            r.read_enum(key, names_of(T{}), value);
+        } else if constexpr (std::is_same_v<T, std::optional<text3d::MaterialPreset>>) {
+            text3d::MaterialPreset preset = text3d::MaterialPreset::Count;
+            r.read_enum(key, kMaterialPresetNames, preset);
+            if (preset != text3d::MaterialPreset::Count) value = preset;
+        } else if constexpr (std::is_same_v<T, std::uint32_t>) {
+            double n = value;
+            r.read(key, n);
+            value = static_cast<std::uint32_t>(std::clamp(n, 0.0, 4294967295.0));
+        } else {
+            r.read(key, value);
+        }
     }
 };
 
@@ -402,6 +450,50 @@ Material read_material(const json::Value& v, const std::string& path, std::vecto
 
 bool is_gltf(const AssetPath& file) { return model_format_of(file.path.empty() ? file.absolute : file.path) == ModelFormat::Gltf; }
 
+// シーンの文字の見た目 (M2-80)
+TextStyle read_text_style(const json::Value& v, const std::string& path, std::vector<std::string>& w) {
+    TextStyle s;
+    Reader r(v, path, w);
+    for_each_face_field(s, FieldReader{r});
+    // 並び list を values に読む。書いてある数が、使う数になる
+    const auto read_list = [&w](Reader& from, const char* list, int& count, auto& values, const char* what, auto&& for_each_field) {
+        if (!from.get(list)) return;
+        count = 0;
+        each(from, list, [&](const json::Value& one, const std::string& at) {
+            if (count >= static_cast<int>(values.size())) {
+                w.push_back(at + " は" + what + "の上限 (" + std::to_string(values.size()) + " つ) を超えています (読み飛ばします)");
+                return;
+            }
+            Reader er(one, at, w);
+            for_each_field(values[static_cast<std::size_t>(count++)], FieldReader{er});
+        });
+    };
+    if (const json::Value* g = r.get("gradient")) {
+        Reader gr(*g, r.at("gradient"), w);
+        for_each_gradient_field(s.gradient, FieldReader{gr});
+        read_list(gr, "stops", s.gradient.count, s.gradient.stops, "グラデーションの色", [](auto& stop, const auto& f) { for_each_stop_field(stop, f); });
+    }
+    if (const json::Value* g = r.get("glow")) {
+        Reader gr(*g, r.at("glow"), w);
+        for_each_glow_field(s.glow, FieldReader{gr});
+    }
+    if (const json::Value* sv = r.get("shine")) {
+        Reader sr(*sv, r.at("shine"), w);
+        for_each_shine_field(s.shine, FieldReader{sr});
+    }
+    read_list(r, "patterns", s.pattern_count, s.patterns, "模様", [](auto& pattern, const auto& f) { for_each_pattern_field(pattern, f); });
+    if (const json::Value* a = r.get("anim")) {
+        Reader ar(*a, r.at("anim"), w);
+        for_each_anim_field(s.anim, FieldReader{ar});
+        if (const json::Value* c = ar.get("curve")) {
+            for (const json::Value& e : c->as_array()) {
+                if (e.is_number() && std::isfinite(e.as_number())) s.anim.custom_curve.push_back(static_cast<float>(e.as_number()));
+            }
+        }
+    }
+    return s;
+}
+
 Object read_object(const json::Value& v, const std::string& path, std::vector<std::string>& w) {
     Object o;
     Reader r(v, path, w);
@@ -425,6 +517,11 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         tr.read("letter_spacing", o.text.letter_spacing);
         tr.read("line_spacing", o.text.line_spacing);
         tr.read_enum("align", kAlignNames, o.text.align);
+        // 時間で切り替わる文字列 (M2-80)
+        if (const json::Value* list = tr.get("strings")) {
+            for (const json::Value& one : list->as_array()) o.text.strings.push_back(one.as_string());
+        }
+        tr.read("string_index", o.text.string_index);
     }
     if (const json::Value* b = r.get("bevel")) {
         Reader br(*b, r.at("bevel"), w);
@@ -446,8 +543,10 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         br.read("bevel", b.bevel);
         br.read_enum("bevel_profile", kBevelNames, b.bevel_profile);
         br.read("material", b.material);
+        if (is_scene_text(o)) for_each_border_field(b.style, FieldReader{br});
         o.borders.push_back(std::move(b));
     });
+    if (const json::Value* look = is_scene_text(o) ? r.get("look") : nullptr) o.style = read_text_style(*look, r.at("look"), w);
     if (const json::Value* m = r.get("materials")) {
         Reader mr(*m, r.at("materials"), w);
         mr.read("front", o.materials.front);
@@ -1054,6 +1153,87 @@ void write_shader(json::Value& v, const Material& m) {
     }
 }
 
+// 文字の見た目の値 (M2-80) 1 つ
+template <class T>
+json::Value field_json(const T& value) {
+    if constexpr (std::is_enum_v<T>) return name_of(names_of(T{}), value);
+    else if constexpr (std::is_same_v<T, std::optional<text3d::MaterialPreset>>) return value ? json::Value(name_of(kMaterialPresetNames, *value)) : json::Value();
+    else if constexpr (std::is_same_v<T, Vec3>) return vec3(value);
+    else if constexpr (std::is_same_v<T, std::uint32_t>) return json::Value(static_cast<double>(value));
+    else return json::Value(value);
+}
+// 初めの値と違う値だけ out に入れる。for_each_field(構造体, f) は text_style_fields.hpp の表
+template <class S, class ForEach>
+void set_changed(json::Value& out, const S& now, ForEach&& for_each_field) {
+    std::vector<json::Value> base;
+    for_each_field(S{}, [&](std::string_view, const auto& value) { base.push_back(field_json(value)); });
+    std::size_t i = 0;
+    for_each_field(now, [&](std::string_view key, const auto& value) {
+        json::Value one = field_json(value);
+        if (!(one == base[i++])) out.set(key, std::move(one));
+    });
+}
+
+void set_changed_border(json::Value& out, const BorderStyle& style) {
+    set_changed(out, style, [](const auto& b, const auto& f) { for_each_border_field(b, f); });
+}
+
+// シーンの文字の見た目 (M2-80)。初めのままなら null
+json::Value text_style_json(const TextStyle& s) {
+    json::Value out;
+    const auto group = [&out](const char* key, json::Value v) {
+        if (v.is_object()) out.set(key, std::move(v));
+    };
+    set_changed(out, s, [](const auto& x, const auto& f) { for_each_face_field(x, f); });
+    {
+        json::Value v;
+        set_changed(v, s.gradient, [](const auto& x, const auto& f) { for_each_gradient_field(x, f); });
+        const auto stops = [](const TextGradientLook& g) {
+            json::Value list = json::Array{};
+            const int count = std::clamp(g.count, 0, static_cast<int>(g.stops.size()));
+            for (int i = 0; i < count; ++i) {
+                json::Value one;
+                for_each_stop_field(g.stops[static_cast<std::size_t>(i)], [&](std::string_view key, const auto& value) { one.set(key, field_json(value)); });
+                list.push(std::move(one));
+            }
+            return list;
+        };
+        json::Value now = stops(s.gradient);
+        if (!(now == stops(TextGradientLook{}))) v.set("stops", std::move(now));
+        group("gradient", std::move(v));
+    }
+    {
+        json::Value v;
+        set_changed(v, s.glow, [](const auto& x, const auto& f) { for_each_glow_field(x, f); });
+        group("glow", std::move(v));
+    }
+    {
+        json::Value v;
+        set_changed(v, s.shine, [](const auto& x, const auto& f) { for_each_shine_field(x, f); });
+        group("shine", std::move(v));
+    }
+    if (const int count = std::clamp(s.pattern_count, 0, static_cast<int>(s.patterns.size())); count > 0) {
+        json::Value list;
+        for (int i = 0; i < count; ++i) {
+            json::Value one = json::Object{};
+            set_changed(one, s.patterns[static_cast<std::size_t>(i)], [](const auto& x, const auto& f) { for_each_pattern_field(x, f); });
+            list.push(std::move(one));
+        }
+        out.set("patterns", std::move(list));
+    }
+    {
+        json::Value v;
+        set_changed(v, s.anim, [](const auto& x, const auto& f) { for_each_anim_field(x, f); });
+        if (!s.anim.custom_curve.empty()) {
+            json::Array curve;
+            for (const float y : s.anim.custom_curve) curve.emplace_back(y);
+            v.set("curve", std::move(curve));
+        }
+        group("anim", std::move(v));
+    }
+    return out;
+}
+
 AssetPath read_asset_path(const json::Value& v, const std::string& path, std::vector<std::string>& w) {
     AssetPath a;
     if (v.is_string()) {
@@ -1395,6 +1575,10 @@ LoadResult scene_from_json(const json::Value& root, Scene& out) {
             if (const json::Value* q = rr.get("final")) s.render.final = read_quality(*q, "render.final", w, s.render.final);
         }
         each(r, "animation", [&](const json::Value& v, const std::string& p) { s.animation.push_back(read_track(v, p, w)); });
+        for (Track& t : s.animation) {
+            if (!t.target.ends_with(kTextStringProperty)) continue;  // 文字列のキー (M2-80) は「止める」だけ
+            for (Key& k : t.keys) k.hold();
+        }
         each(r, "controls", [&](const json::Value& v, const std::string& p) { s.controls.push_back(read_control(v, p, w)); });
         each(r, "text_animators", [&](const json::Value& v, const std::string& p) {
             if (static_cast<int>(s.text_animators.size()) < kMaxTextAnimators) {
@@ -1639,6 +1823,12 @@ json::Value scene_to_json(const Scene& s) {
                 t.set("letter_spacing", o.text.letter_spacing);
                 t.set("line_spacing", o.text.line_spacing);
                 t.set("align", name_of(kAlignNames, o.text.align));
+                if (!o.text.strings.empty()) {
+                    json::Array list;
+                    for (const std::string& one : o.text.strings) list.emplace_back(one);
+                    t.set("strings", std::move(list));
+                }
+                if (o.text.string_index != 0.0f) t.set("string_index", o.text.string_index);
                 v.set("text", std::move(t));
             } else {
                 const ExtrudeProps& e = o.extrude;
@@ -1671,6 +1861,7 @@ json::Value scene_to_json(const Scene& s) {
                 bv.set("bevel", br.bevel);
                 bv.set("bevel_profile", name_of(kBevelNames, br.bevel_profile));
                 bv.set("material", br.material);
+                if (o.type == ObjectType::Text) set_changed_border(bv, br.style);
                 borders.push(std::move(bv));
             }
             json::Value m;
@@ -1679,6 +1870,9 @@ json::Value scene_to_json(const Scene& s) {
             m.set("side", o.materials.side);
             m.set("back", o.materials.back);
             v.set("materials", std::move(m));
+            if (o.type == ObjectType::Text) {
+                if (json::Value look = text_style_json(o.style); look.is_object()) v.set("look", std::move(look));
+            }
         } else if (o.type == ObjectType::Revolve) {
             const RevolveProps& rp = o.revolve;
             json::Value rv;

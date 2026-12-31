@@ -83,7 +83,6 @@ std::string deform_value_label(DeformType type, const std::string& field) {
 
 }  // namespace
 
-// 値の名前を「持ち主」(オブジェクト・環境・効果など) と「値」に分ける
 // 文字の番号の名前 (M2-10): 「3 文字目「C」」。text は制御文字を除いた文字列 (UTF-8)
 std::string letter_label(const std::string& text, int index) {
     const std::u32string t = utf8_to_utf32(text);
@@ -97,6 +96,63 @@ std::string letter_label(const std::string& text, int index) {
 
 namespace {
 
+struct Name {
+    const char* key;
+    const char* label;
+};
+template <std::size_t N>
+std::string label_in(const Name (&names)[N], std::string_view key) {
+    for (const Name& n : names) {
+        if (key == n.key) return n.label;
+    }
+    return std::string(key);
+}
+// 「<番号>.<名前>」の番号 (1 から数える) を外して返す
+std::string take_number(std::string_view& name) {
+    int n = 0;
+    while (!name.empty() && name.front() >= '0' && name.front() <= '9') {
+        n = std::min(n * 10 + (name.front() - '0'), 9999);
+        name.remove_prefix(1);
+    }
+    if (!name.empty()) name.remove_prefix(1);
+    return std::to_string(n + 1);
+}
+// 縁取りの値 (borders.<番号>.<名前> の後ろ) と、シーンの文字の見た目 (look.<名前> の後ろ。M2-80)。
+// 言葉は、ダイアログの文字の項目 (text_items.cpp) と同じ
+std::string border_value_label(std::string_view name) {
+    static const Name kNames[] = {
+        {"width", "太さ"}, {"step_back", "奥ずらし"}, {"thickness", "厚み"}, {"bevel", "ベベル"}, {"color", "色"}, {"glow", "発光"},
+        {"gradient_color", "グラデの色"}, {"gradient_angle", "グラデの角度"}, {"split_width", "分割の幅"}, {"split_depth", "分割の深さ"},
+        {"split_color", "分割の底の色"}, {"split_height", "分割の底の高さ"},
+    };
+    const std::string number = take_number(name);
+    return "縁取り" + number + "の" + label_in(kNames, name);
+}
+std::string text_look_label(std::string_view name) {
+    static const Name kNames[] = {
+        {"roughness", "粗さの倍率"}, {"color", "質感の色"}, {"gradient.angle", "グラデの角度"}, {"glow.strength", "文字の発光"}, {"glow.color", "発光の色"},
+        {"shine.strength", "シャインの強さ"}, {"shine.position", "シャインの位置"}, {"shine.duration", "シャインの流れる時間"}, {"shine.delay", "シャインの開始"},
+        {"shine.interval", "シャインの間隔"}, {"shine.angle", "シャインの角度"}, {"shine.width", "シャインの幅"}, {"shine.softness", "シャインのぼかし"},
+        {"shine.color", "シャインの色"}, {"anim.duration", "文字アニメの時間"}, {"anim.timing", "文字アニメのタイミング"}, {"anim.overlap", "文字アニメの重なり"},
+        {"anim.position", "文字アニメの位置"}, {"anim.rotation", "文字アニメの回転"}, {"anim.scale", "文字アニメの拡大率"},
+        {"anim.opacity", "文字アニメの不透明度"}, {"anim.pivot", "文字アニメの中心"},
+    };
+    static const Name kPattern[] = {{"strength", "強さ"}, {"scale", "大きさ"}, {"angle", "角度"}, {"color", "色"}};
+    static const Name kStop[] = {{"color", ""}, {"position", "の位置"}};
+    if (constexpr std::string_view kStops = "gradient.stops."; name.starts_with(kStops)) {
+        name.remove_prefix(kStops.size());
+        const std::string number = take_number(name);
+        return "グラデの色" + number + label_in(kStop, name);
+    }
+    if (constexpr std::string_view kPatterns = "patterns."; name.starts_with(kPatterns)) {
+        name.remove_prefix(kPatterns.size());
+        const std::string number = take_number(name);
+        return "模様" + number + "の" + label_in(kPattern, name);
+    }
+    return label_in(kNames, name);
+}
+
+// 値の名前を「持ち主」(オブジェクト・環境・効果など) と「値」に分ける
 void property_label_parts(const Scene& s, const std::string& target, std::string& who_out, std::string& what_out) {
     const std::size_t dot = target.find('.');
     if (dot == std::string::npos) {
@@ -106,10 +162,6 @@ void property_label_parts(const Scene& s, const std::string& target, std::string
     }
     const std::string id = target.substr(0, dot);
     const std::string name = target.substr(dot + 1);
-    struct Name {
-        const char* key;
-        const char* label;
-    };
     static const Name kNames[] = {
         {"position", "位置"}, {"target", "注視点"}, {"fov", "画角"}, {"roll", "傾き"}, {"focus", "ピントの距離"}, {"aperture", "ぼけの強さ"},
         {"color", "色"}, {"direction", "向き"}, {"intensity", "強さ"}, {"cone", "広がり"}, {"rotation", "回転"},
@@ -138,7 +190,7 @@ void property_label_parts(const Scene& s, const std::string& target, std::string
         {"focus_range", "ピントの幅"}, {"focus_falloff", "ぼけきるまで"}, {"focus_offset", "ピントのずらし"}, {"pull", "ピント送り"},
         {"pull_focus", "送り先の距離"}, {"f_stop", "絞り"}, {"blur_max", "最大ぼけ半径"}, {"blur_near", "手前のぼけ"},
         {"blade_rotation", "羽根の回転"}, {"blade_round", "羽根の丸み"}, {"bokeh_aspect", "縦横比"}, {"bokeh_rim", "縁の明るさ"},
-        {"text.size", "サイズ"}, {"text.depth", "奥行き"}, {"text.letter_spacing", "字間"},
+        {"text.string", "テキスト"}, {"text.size", "サイズ"}, {"text.depth", "奥行き"}, {"text.letter_spacing", "字間"},
         {"text.line_spacing", "行間"}, {"bevel.width", "ベベルの幅"}, {"bevel.depth", "ベベルの深さ"},
         {"opacity", "不透明度"}, {"pivot", "中心"}, {"delay", "ディレイ"}, {"start", "始まり"}, {"duration", "長さ"},
         {"overlap", "重なり"}, {"bend", "曲げ"}, {"bend_direction", "曲げる向き"}, {"arc_rotate", "送り"},
@@ -174,7 +226,8 @@ void property_label_parts(const Scene& s, const std::string& target, std::string
     for (const Name& n : kNames) {
         if (name == n.key) what = n.label;
     }
-    if (name.rfind("borders.", 0) == 0) what = "縁取り" + std::to_string(std::atoi(name.c_str() + 8) + 1) + "の太さ";
+    if (name.starts_with("borders.")) what = border_value_label(std::string_view(name).substr(8));
+    if (name.starts_with("look.")) what = text_look_label(std::string_view(name).substr(5));
     std::string who = id;
     if (id == "environment") {
         who = "環境";

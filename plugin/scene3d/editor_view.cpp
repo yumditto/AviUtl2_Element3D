@@ -7,6 +7,7 @@
 
 #include "scene3d/light.hpp"
 #include "scene3d/material_edit.hpp"
+#include "common.hpp"
 #include "view_grid_gpu.hpp"
 
 namespace scene3d::plugin::editor {
@@ -131,6 +132,8 @@ void render_view(bool moving, bool play_only) {
     // 読めない質感の画像は、直るまで知らせる (詳しくは右の設定のスロット)
     const std::wstring bad = report.texture_error_text(g.shown);
     set_trouble(Trouble::Textures, bad.empty() ? bad : L"質感の画像を読めません: " + bad);
+    const std::string fonts = missing_fonts(scene_text_fonts(g.scene));  // 文字列のキーで後から出る分も
+    set_trouble(Trouble::Fonts, fonts.empty() ? std::wstring() : L"フォントがありません (代わりのフォントで描きます): " + from_utf8(fonts));
     g.view_ms = spent();
 }
 

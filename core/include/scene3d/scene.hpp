@@ -37,6 +37,7 @@
 #include "scene3d/profile.hpp"
 #include "scene3d/deform.hpp"
 #include "scene3d/boolean.hpp"
+#include "scene3d/text_style.hpp"
 
 namespace scene3d {
 
@@ -55,7 +56,7 @@ using text3d::Vec3;
 inline constexpr int kSceneFormat = 7;
 
 // 質感を割り当てていない前面 (表) = 「なし」の見た目 (12/23 ゆむさん)。新しいオブジェクトはこの状態で追加する。
-// ダイアログの文字の質感「なし」も同じ
+// ダイアログの文字の質感「なし」と、シーンの文字の初めの値 (TextStyle) も同じ
 inline constexpr text3d::MaterialPreset kUnassignedLook = text3d::MaterialPreset::WhitePlastic;
 
 // ダイアログの文字の id (いつも同じ)。シーンデータにはこの id の項目に並び・親子・表示だけを持ち、
@@ -359,13 +360,17 @@ struct SweepProps {
 };
 
 struct TextShape {
-    std::string string;  // UTF-8
+    std::string string;  // UTF-8。制御文字を含む
     std::string font;    // フォント名 (UTF-8)
     float size = 200.0f;
     float depth = 40.0f;
     float letter_spacing = 0.0f;
     float line_spacing = 0.0f;
     text3d::Align align = text3d::Align::Center;
+    // シーンの文字だけ (M2-80): 時間で切り替える文字列。string が 0 番、strings[i] が i + 1 番で、出すのは string_index 番。
+    // 番号のキー (<id>.text.string) は「止める」だけ。選んだ文字列を string に入れるのは compose_scene_texts (描く写しだけ)
+    std::vector<std::string> strings;
+    float string_index = 0.0f;
 };
 
 // 文字ごとのカーニング (M2-10。kerning.hpp)。x はこの文字から行の終わりまでをずらし (AE のカーニング)、
@@ -401,8 +406,9 @@ struct Border {
     float bevel = 0.0f;      // 縁のベベルの幅と深さ。0 ならなし
     text3d::BevelProfile bevel_profile = text3d::BevelProfile::Round;
     std::string material;  // 質感の id。空なら文字と同じ
-    // 側面の段 (厚みの分割を底まで切った帯を外へ出す・内へ下げる)。今はダイアログの文字だけが使う (JSON には書かない)
+    // 側面の段 (厚みの分割を底まで切った帯を外へ出す・内へ下げる)。文字だけが使う。描くときに見た目から決める (JSON には書かない)
     text3d::SideStepParams steps;
+    BorderStyle style;  // 形以外の見た目 (M2-80)。シーンの文字だけが使う
 };
 
 // 面ごとの質感の id。空なら front と同じ (front も空なら既定の質感)
@@ -413,8 +419,6 @@ struct FaceMaterialIds {
     std::string back;
 };
 
-// 文字の質感の効果 (text3d の部品の値をそのまま持つ)。今は本体のダイアログの文字だけが使う (シーンの JSON には書かない)。
-// 描くときは、最初に見える文字のものを画面全体の効果として使う (描画の部品が 1 組しか持てないため)
 // エディタの文字アニメ 1 つ分を、その時間で決めたもの (重ね掛けの 1 段)
 struct TextAnimLayer {
     bool delay = false;  // false: 登場・退場 (params と progress)、true: ディレイ (by_rank)
@@ -445,6 +449,8 @@ bool text_anim_per_glyph(const TextAnimation& a);
 // 動き終わり (登場の最後・退場の前) や動かさないときは元の形のまま描ける
 bool text_anim_at_rest(const TextAnimation& a);
 
+// 文字の質感の効果 (text3d の部品の値をそのまま持つ)。描くときに、ダイアログの文字の項目か TextStyle から作る (make_text_effects)。
+// シーンの JSON には書かない
 struct TextEffects {
     text3d::ColorGradient gradient;  // 文字のグラデーション
     std::array<text3d::ColorGradient, text3d::kEffectBorderLayers> border_gradients{};  // 縁取り 1〜4 のグラデーション
@@ -596,6 +602,7 @@ struct Object {
     text3d::BorderJoin border_join = text3d::BorderJoin::Round;
     FaceMaterialIds materials;  // 図形は front だけを使う (全部の面が同じ質感)
     TextEffects effects;
+    TextStyle style;  // 形以外の見た目 (M2-80)。シーンの文字だけが使う (ダイアログの文字 _text の値はダイアログにある)
     // type == Shape のときだけ使う
     BasicShape shape;
     // type == Light のときだけ使う
@@ -881,6 +888,11 @@ struct Key : EaseCurve {
         ease = e;
         bezier = bz;
         curve = std::move(mids);
+    }
+    // 動き方を「止める」にする
+    void hold() {
+        static_cast<EaseCurve&>(*this) = {};
+        ease = Ease::Hold;
     }
 };
 

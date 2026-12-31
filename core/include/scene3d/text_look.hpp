@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "scene3d/scene.hpp"
+#include "scene3d/text_style.hpp"
 #include "text3d/text_effects.hpp"
 #include "text3d/text_mesh.hpp"
 
@@ -28,6 +29,7 @@ struct BorderLook {
     float bevel = 2.0f;      // 0 = なし
     text3d::BevelProfile bevel_profile = text3d::BevelProfile::Round;
     text3d::MaterialPreset material = text3d::MaterialPreset::BlackPlastic;
+    bool same_as_text = false;     // 質感は文字の前面と同じ (シーンの文字だけ)。material・色・発光は使わない
     Vec3 color{1.0f, 1.0f, 1.0f};  // 質感に掛ける色 (リニア)
     float glow = 0.0f;             // 発光: 色 × この倍率で光る (ダイアログの % / 100)
     // グラデーション (縁取り 1〜4 だけ): color から gradient_color へ。オンなら質感の色を置き換え、発光もこの色になる
@@ -41,64 +43,6 @@ struct BorderLook {
     int split_material = -1;        // 底の質感 (MaterialPreset)。負 = 1 つ内側 (縁取り 1 なら文字) の側面と同じ
     Vec3 split_color{1.0f, 1.0f, 1.0f};  // 底の質感に掛ける色 (リニア)
     float split_height = 0.0f;      // 底まで切ったとき、底の面を側面から外へ出す量 (px)。負なら内へ下げる (本物の段差)
-};
-
-// 文字の多色グラデーション (ダイアログ)。enabled が false か count が 0 ならなし
-struct TextGradientLook {
-    bool enabled = false;
-    int count = 3;  // 色の数 (1〜kMaxGradientStops)
-    // 色 (リニア) と位置 (0〜1)。並びは自由 (make_text_effects で位置の順に並べる)
-    std::array<text3d::GradientStop, text3d::kMaxGradientStops> stops{
-        text3d::GradientStop{{1.0f, 0.63f, 0.05f}, 0.0f}, text3d::GradientStop{{0.87f, 0.08f, 0.01f}, 0.5f},
-        text3d::GradientStop{{0.28f, 0.03f, 0.75f}, 1.0f}};
-    float angle = 0.0f;
-    text3d::GradientRange range = text3d::GradientRange::Whole;
-    text3d::GradientTarget target = text3d::GradientTarget::TextFrontBevel;
-    text3d::GradientBlend blend = text3d::GradientBlend::Replace;
-};
-
-// シャイン (文字の上を流れる光の帯。text3d の ShineParams)。strength 0 ならなし
-struct ShineLook {
-    float strength = 0.0f;  // 明るさ (ダイアログの % / 100)
-    float position = 0.5f;  // 位置 (0〜1 で文字の上を通る)。duration が 0 のときに使う
-    float duration = 0.0f;  // 流れる時間 (秒)。0 なら position で指定 (トラックバーで動かす)
-    float delay = 0.0f;     // 開始 (秒)
-    float interval = 0.0f;  // 間隔 (秒)。0 なら 1 回だけ
-    float angle = 30.0f;
-    float width = 60.0f;
-    float softness = 0.6f;  // ぼかし 0〜1
-    Vec3 color{1.0f, 1.0f, 1.0f};  // リニア
-    text3d::ShineTarget target = text3d::ShineTarget::TextFrontBevel;
-};
-
-// 傷や模様 (text3d の SurfacePattern)。type None ならなし
-struct PatternLook {
-    text3d::PatternType type = text3d::PatternType::None;
-    text3d::PatternTarget target = text3d::PatternTarget::TextFront;
-    float strength = 0.5f;  // 0〜1
-    float scale = 8.0f;     // 大きさ (px)
-    float angle = 0.0f;
-    Vec3 color{0.015f, 0.015f, 0.015f};  // 柄の色 (リニア)
-};
-
-// 文字アニメ (3Dtext の「文字アニメ」と同じ項目)。enabled でなければ動かさない
-struct TextAnimLook {
-    bool enabled = false;
-    // 時間 (秒): 正なら登場 (オブジェクトの始まり + timing から)、負なら退場 (終わり - timing で動き終わる)、0 なら動かさない
-    float duration = 1.0f;
-    float timing = 0.0f;  // タイミング (秒)
-    text3d::AnimUnit unit = text3d::AnimUnit::CharactersExcludingSpaces;
-    text3d::AnimOrder order = text3d::AnimOrder::Forward;
-    float overlap = 0.6f;  // 重なり 0〜1
-    text3d::Easing easing = text3d::Easing::EaseOut;
-    std::uint32_t seed = 1;
-    // 重み 1 (動き始め) のときの変形。既定は 3Dtext と同じ (奥から Y 軸に 90 度回りながら大きくなって出る)
-    text3d::AnimTransform transform{{0.0f, 0.0f, -300.0f}, {0.0f, 90.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, 1.0f, {0.0f, 0.0f, 0.0f}};
-    std::vector<float> custom_curve;  // easing が Custom のとき (時間制御のトラックバーの移動の形)
-    // resolve_text_anim が入れる: その時間に動かすか・向き・進み具合
-    bool active = false;
-    text3d::AnimDirection direction = text3d::AnimDirection::In;
-    float progress = 1.0f;
 };
 
 // 厚みの分割の底の高さの上限 (px)
@@ -127,8 +71,9 @@ struct TextLook {
 Material make_preset_material(std::string id, text3d::MaterialPreset preset, float roughness_scale,
                               Vec3 tint = {1.0f, 1.0f, 1.0f}, Vec3 emission = {0.0f, 0.0f, 0.0f});
 
-// ダイアログの文字 → シーンのオブジェクトと、それが使う質感
-Object make_text_object(const TextLook& look);
+// 文字の見た目 → シーンのオブジェクトと、それが使う質感。ダイアログの文字もシーンの文字 (scene_text.hpp) も、ここを通る。
+// prefix: 作る質感の id の前半 (文字ごとに分ける)
+Object make_text_object(const TextLook& look, std::string_view prefix = kTextMaterialPrefix);
 // ダイアログの文字 → 質感の効果 (グラデーション・発光・縁取りの厚みの分割)
 TextEffects make_text_effects(const TextLook& look);
 // 文字 1 つの効果 → 描画に渡す効果 1 組 (M2-79)。位置で決まる値 (帯の中心・グラデーションの範囲・側面の奥行き) は、その文字の形から
@@ -141,7 +86,9 @@ void resolve_text_anim(TextLook& look, double object_time, double total_time);
 std::string text_effects_key(const TextEffects& e);
 // 文字アニメだけの文字列 (使わないなら空)。動かした頂点の作り置きを比べるのに使う
 std::string text_anim_key(const TextAnimation& a);
-std::vector<Material> make_text_materials(const TextLook& look);
+std::vector<Material> make_text_materials(const TextLook& look, std::string_view prefix = kTextMaterialPrefix);
+// 項目 slot に割り当てた一覧の質感を、描く文字 text の枠に入れる (M1-10)。無い質感・予約の id は使わない。ids は scene の表 (null なら順に調べる)
+void apply_text_materials(Object& text, const Object& slot, const Scene& scene, const SceneIds* ids = nullptr);
 // ダイアログの文字の見た目を比べるための文字列 (形・配置・質感・効果。同じ値なら同じ文字列)。
 // 本体が描いたときに「エディタへ知らせる見た目が変わったか」を決めるのに使う
 std::string text_look_key(const TextLook& look);
