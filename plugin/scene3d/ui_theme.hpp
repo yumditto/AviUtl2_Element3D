@@ -301,6 +301,8 @@ constexpr int kEnvOverviewColumns = 3;        // その 1 段の数
 constexpr float kBackdropCell = 10.0f;        // 視点の市松模様の 1 マス
 constexpr float kBackdropCellSmall = 5.0f;    // 見本の絵の中の 1 マス
 constexpr float kPictureRatio = 0.5625f;      // 見本の絵の高さ / 幅
+constexpr int kTextAreaMin = 2;               // 複数行の文字の欄の、行の数 (少ないときと、これより多いと中で流す数)
+constexpr int kTextAreaMax = 8;
 constexpr float kSwatchSize = 20.0f;          // 好きな色の色見本
 // 色を選ぶ窓 (M2-72)
 constexpr float kPickerWidth = 232.0f;        // 中身の幅

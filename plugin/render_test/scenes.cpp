@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cwchar>
 #include <filesystem>
 #include <span>
 #include <stdexcept>
@@ -29,6 +30,8 @@
 #include "scene3d/text_look.hpp"
 #include "scene3d/motes.hpp"
 #include "scene3d/volume.hpp"
+#include "text_items.hpp"
+#include "text_items_check.hpp"
 
 namespace scene3d::render_test {
 
@@ -5866,6 +5869,214 @@ TestScene texts_anims_mix() {
     return t;
 }
 
+// ---- 右の設定の項目で作った文字 (M2-82。docs/m3-text.md の「PR 4」) ----
+
+// 項目 i の、k 番目の文字の値。どの項目も、文字ごとに違う値にする (読める大きさ・重さの範囲で)
+plugin::ItemValue item_sample(const plugin::TextItemInfo& in, std::size_t i, int k) {
+    using plugin::ItemKind;
+    struct Usable {
+        std::string_view label;
+        double lo, hi;
+    };
+    static constexpr Usable kUsable[] = {{"サイズ", 130, 170}, {"字間", -6, 14}, {"行間", 0, 0}, {"奥行き", 20, 70}, {"ベベルの幅", 1, 6}, {"ベベルの深さ", 1, 9}, {"ベベルの段数", 0, 6},
+                                         {"粗さの倍率", 50, 200}, {"文字の発光", 0, 60}, {"強さ", 20, 100}, {"位置", 10, 90}, {"流れる時間", 0.6, 1.4}, {"開始", 0, 0.3}, {"間隔", 0, 1},
+                                         {"幅", 20, 80}, {"大きさ", 8, 30}, {"太さ", 4, 9}, {"奥ずらし", 0, 8}, {"厚み", 20, 60}, {"ベベル", 0, 3}, {"発光", 0, 50}, {"厚みの分割数", 0, 3},
+                                         {"分割の幅", 3, 8}, {"分割の底の高さ", -2, 4}};
+    // 0〜1 の、文字と項目ごとに散らばる数
+    const double spread = std::fmod(0.6180339887 * k + 0.3247179572 * static_cast<double>(i), 1.0);
+    const auto pick = [&](std::size_t count) { return (static_cast<std::size_t>(k) + i) % count; };
+    const auto color = [&](double hue) {
+        const auto wave = [&](double shift) { return static_cast<int>(std::lround(255.0 * std::clamp(0.55 + 0.5 * std::cos(6.2831853 * (hue + shift)), 0.0, 1.0))); };
+        return (wave(0.0) << 16) | (wave(1.0 / 3.0) << 8) | wave(2.0 / 3.0);
+    };
+    plugin::ItemValue v = in.initial;
+    switch (in.kind) {
+        case ItemKind::Track: {
+            double lo = in.lo, hi = in.hi;
+            for (const Usable& u : kUsable) {
+                if (in.label == u.label) lo = u.lo, hi = u.hi;
+            }
+            v.num = std::round((lo + (hi - lo) * spread) / in.step) * in.step;
+            break;
+        }
+        case ItemKind::Check: v.num = static_cast<double>(pick(2)); break;
+        case ItemKind::Select:
+            v.num = in.choices[in.label == "縁取りの数" ? static_cast<std::size_t>(k % 4) : in.label == "模様の数" ? static_cast<std::size_t>(k % 3) : pick(in.choices.size())].value;
+            break;
+        case ItemKind::Color: v.num = color(spread); break;
+        case ItemKind::ColorList:
+            v.stops.clear();
+            for (int n = 0; n < 2 + k % 4; ++n) v.stops.push_back({color(spread + 0.23 * n), 10000 * n / (1 + k % 4)});
+            break;
+        case ItemKind::Text: v.str = {static_cast<wchar_t>(L'A' + k), static_cast<wchar_t>(L'0' + k % 10)}; break;
+        case ItemKind::Font: v.str = L"Arial"; break;
+        default: break;
+    }
+    return v;
+}
+
+// 144. 20 個の文字を右の設定の項目で作り、全部の項目を違う値にする。同じ値のダイアログの文字を 20 個並べた絵と同じ (効果が混ざらない)
+TestScene texts_items() {
+    prepare_text_items();
+    const std::vector<plugin::TextItemInfo>& infos = plugin::text_item_infos();
+    Scene base = make_default_stage(base_settings());
+    base.effects.bloom.intensity = 0.2f;
+    set_camera(base, {-120.0f, -160.0f, -1500.0f}, {0.0f, 0.0f, 0.0f});
+    light(base, LightType::Directional, {-300.0f, -700.0f, -600.0f}, {0.0f, 0.0f, 0.0f});
+    const auto place = [](Object& o, int k) {
+        o.transform.position = {-720.0f + 360.0f * static_cast<float>(k % 5), -330.0f + 220.0f * static_cast<float>(k / 5), 0.0f};
+        o.transform.rotation = {-10.0f, 18.0f, 0.0f};
+    };
+    Scene scene = base, dialog = frame_of(base, 0.5, nullptr);
+    for (int k = 0; k < 20; ++k) {
+        plugin::TextItemValues values = plugin::initial_text_items();
+        const TextLook first = plugin::text_look_from_values(values);
+        const std::string id = add_text(scene, first);  // 追加メニューと同じ
+        Object& o = scene.objects.back();
+        for (std::size_t i = 0; i < infos.size(); ++i) {
+            // 文字の配置は、シーンの文字では「位置・回転・大きさ」で決める
+            if (infos[i].anim || infos[i].kind == plugin::ItemKind::Group || !infos[i].name) continue;
+            if (infos[i].label == "文字のX") break;
+            if (std::wcscmp(infos[i].name, plugin::kItemTextEnabled) == 0) continue;
+            values.values[i] = item_sample(infos[i], i, k);
+            // 右の設定で 1 つ変えるのと同じ
+            TextLook look = text_look_of(o);
+            plugin::set_text_look_item(look, i, values.values[i]);
+            set_text_look_values(o, look);
+            if (infos[i].kind == plugin::ItemKind::Text) shown_text_string(o.text) = look.text.string;
+        }
+        place(o, k);
+        TextLook look = plugin::text_look_from_values(values);
+        resolve_shine_time(look, 0.5);
+        place(extra_text(dialog, id, look), k);
+    }
+    TestScene t = make("texts_items", "右の設定の項目で作った 20 個の文字: 全部の項目が文字ごとに違う。同じ値のダイアログの文字を並べた絵と同じで、効果が混ざらない", frame_of(saved(scene), 0.5, nullptr));
+    t.same = std::move(dialog);
+    t.text_effects = 20;
+    return t;
+}
+
+// 145. 混ぜた場面: 画面の操作と同じ関数で作った文字。追加・項目の変更・時間の途中での文字列の変更・グラデーションの色の追加と削除・複製・別のシーンからの貼り付け・
+// 分割に、曲げ・散布・くり抜き・グループ・被写界深度・床の映り込み・霧を重ねる。保存して読み直し、2 秒目を描く
+TestScene texts_edit_mix() {
+    prepare_text_items();
+    const auto stage = [] {
+        Scene s = make_default_stage(base_settings());
+        s.environment.background.show = true;
+        s.environment.background.blur = 0.6f;
+        s.fog.enabled = true;
+        s.fog.density = 3.0f;
+        CameraProps& cam = blur_camera(s, 6.0f);
+        cam.focus_range = 300.0f;
+        cam.focus_falloff = 600.0f;
+        Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 220.0f, 100.0f}, MaterialPreset::BlackPlastic);
+        floor.shape.size = {3400.0f, 2200.0f, 0.0f};
+        floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+        front_material(s, floor).roughness = 0.12f;
+        light(s, LightType::Directional, {-400.0f, -800.0f, -500.0f}, {0.0f, 0.0f, 0.0f});
+        remove_unused_materials(s);
+        set_camera(s, {80.0f, -260.0f, -1250.0f}, {0.0f, -10.0f, 0.0f});
+        return s;
+    };
+    // 右の設定で 1 つ変える (名前はダイアログの設定名)
+    const auto item = [](Scene& s, const std::string& id, std::wstring_view name, const plugin::ItemValue& v) {
+        const std::vector<plugin::TextItemInfo>& infos = plugin::text_item_infos();
+        const auto at = std::find_if(infos.begin(), infos.end(), [&](const plugin::TextItemInfo& i) { return i.name && name == i.name; });
+        if (at == infos.end()) throw std::runtime_error("見た目のテスト: 文字の項目が無い");
+        Object& o = object(s, id);
+        TextLook look = text_look_of(o);
+        plugin::set_text_look_item(look, static_cast<std::size_t>(at - infos.begin()), v);
+        set_text_look_values(o, look);
+    };
+    const auto num = [](double v) {
+        plugin::ItemValue out;
+        out.num = v;
+        return out;
+    };
+    const auto add = [&](Scene& s, const char* string, MaterialPreset preset) {
+        const std::string id = add_text(s, plugin::text_look_from_values(plugin::initial_text_items()));
+        plugin::ItemValue font;
+        font.str = L"Arial";
+        item(s, id, L"フォント", font);
+        item(s, id, L"サイズ", num(190.0));
+        item(s, id, L"奥行き", num(45.0));
+        item(s, id, L"ベベルの幅", num(5.0));
+        item(s, id, plugin::kItemMaterial, num(static_cast<int>(preset)));
+        object(s, id).text.string = string;
+        return id;
+    };
+    const auto check = [](bool ok, const char* what) {
+        if (!ok) throw std::runtime_error(std::string("見た目のテスト: ") + what);
+    };
+    const auto key = [&check](Scene& s, const std::string& target, double time, std::initializer_list<float> v) {
+        check(set_key(s, target, time, std::vector<float>(v), 1e-6) >= 0, "キーを打てない");
+    };
+    Scene s = stage();
+    // 真ん中: 1 秒目で 2 行の文字に変える。グラデーションは 3 色から 1 色足し、キーのある 2 色目を消す (3 色目のキーは付いていく)
+    const std::string middle = add(s, "OLD", MaterialPreset::Silver);
+    {
+        item(s, middle, L"グラデーション", num(1.0));
+        const std::string stops = middle + ".look.gradient.stops.";
+        key(s, stops + "1.color", 0.0, {0.0f, 1.0f, 0.0f});
+        key(s, stops + "2.position", 0.0, {1.0f});
+        key(s, stops + "2.position", 4.0, {0.4f});
+        check(add_gradient_stop(s, middle) && remove_gradient_stop(s, middle, 1), "グラデーションの色を足す・消すができない");
+        check(find_track(s, stops + "1.position") && !find_track(s, stops + "1.color"), "グラデーションの色のキーが付いていかない");
+        check(set_text_string_key(s, middle, 0.0, "OLD", 1e-6) >= 0, "文字列のキーを打てない");
+        const Scene seen = evaluate(s, 1.0);
+        Scene typed = seen;
+        shown_text_string(object(typed, middle).text) = "NEW\nLINE";
+        s = apply_edit(s, seen, typed, 1.0, 1e-6);
+        object(s, middle).transform.position = {0.0f, -20.0f, 160.0f};
+    }
+    // 右: 複製して、縁取りを 2 本に。曲げて、グループに入れて回す
+    {
+        const std::string copy = duplicate_object(s, middle);
+        check(!copy.empty(), "文字を複製できない");
+        item(s, copy, L"縁取りの数", num(2.0));
+        item(s, copy, L"縁取り1::質感", num(static_cast<int>(MaterialPreset::RedMetal)));
+        item(s, copy, L"サイズ", num(130.0));
+        Object& o = object(s, copy);
+        o.transform.position = {430.0f, -60.0f, 0.0f};
+        Deformer bend = make_deformer(DeformType::Bend);
+        bend.id = next_deformer_id(o.deforms);
+        bend.amount = 50.0f;
+        o.deforms.push_back(bend);
+        const std::vector<std::string> ids{copy};
+        const std::string group = group_objects(s, ids, {430.0f, -60.0f, 0.0f}, 0.0);
+        check(!group.empty(), "文字をグループにできない");
+        object(s, group).transform.rotation = {0.0f, -24.0f, 8.0f};
+    }
+    // 左: 別のシーンの文字を貼り付ける。円柱でくり抜き、途中で分割した後ろの半分
+    {
+        Scene other = stage();
+        const std::string from = add(other, "CUT", MaterialPreset::Gold);
+        const std::string hole = add_boolean_shape(other, from, BasicShapeKind::Cylinder, BooleanOp::Subtract, {{-160.0f, -90.0f, -25.0f}, {160.0f, 90.0f, 25.0f}});
+        check(!hole.empty(), "文字をくり抜けない");
+        object(other, hole).shape.size.x = object(other, hole).shape.size.z = 70.0f;
+        const std::vector<std::string> ids{from};
+        const std::vector<std::string> pasted = paste_objects(s, copy_objects(other, with_descendants(other, ids)));
+        const auto text = std::find_if(pasted.begin(), pasted.end(), [&](const std::string& id) { return object(s, id).type == ObjectType::Text; });
+        check(pasted.size() == 2 && text != pasted.end(), "別のシーンの文字を貼り付けられない");
+        object(s, *text).transform.position = {-440.0f, -30.0f, 0.0f};
+        object(s, *text).transform.rotation = {0.0f, 20.0f, 0.0f};
+        const std::string rest = split_object(s, *text, 1.0);
+        check(!rest.empty() && object(s, rest).deforms.size() == 1, "くり抜いた文字を分割できない");
+        item(s, rest, L"文字の発光(%)", num(15.0));  // 分けた後は、別々に変えられる
+    }
+    // 奥: 散布した小さな文字
+    {
+        const std::string id = add(s, "*", MaterialPreset::Chrome);
+        object(s, id).transform.position = {0.0f, -170.0f, 480.0f};
+        scatter(object(s, id), ScatterArea::Box, {1500.0f, 260.0f, 200.0f}, 14.0f).spacing = 120.0f;
+    }
+    TestScene t = make("texts_edit_mix", "画面の操作で作った文字の混ぜた場面: 真ん中 = 途中で 2 行に変えた文字とグラデーションの色の追加・削除・右 = 複製して縁取りを足し、曲げてグループに入れた文字・左 = 別のシーンから貼り付け、くり抜いて分割した後ろ半分・奥 = 散布。被写界深度・床の映り込み・霧",
+                       frame_of(saved(s), 2.0, nullptr));
+    t.quality.dof_views = 19;
+    t.quality.reflection = ReflectionQuality::Standard;
+    return t;
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -6008,6 +6219,8 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(texts_keys_mix());
     v.push_back(texts_anims());
     v.push_back(texts_anims_mix());
+    v.push_back(texts_items());
+    v.push_back(texts_edit_mix());
     return v;
 }
 

@@ -5,6 +5,8 @@
 #include <limits>
 #include <unordered_set>
 
+#include "scene3d/scene_text.hpp"
+
 namespace scene3d {
 
 Track* find_track(Scene& scene, std::string_view target) {
@@ -201,6 +203,20 @@ Scene apply_edit(const Scene& base, const Scene& before, const Scene& after, dou
         for (int i = 0; i < ref.info.dims; ++i) {
             if (is_control_bound(result, target, i)) *ref.components[static_cast<std::size_t>(i)] = base_v[static_cast<std::size_t>(i)];
         }
+    }
+    // 文字列のキー (M2-82): 番号の文字列を書き換えていたら、元に戻してから、その時間のキーの文字列にする
+    // (番号は、ほかのキーと同じ物を使っていることがある)
+    for (Object& o : result.objects) {
+        if (!is_scene_text(o) || !tracked.contains(o.id + std::string(kTextStringProperty))) continue;
+        const Object* was = find_object(base, o.id);
+        const Object* from = find_object(before, o.id);
+        const Object* to = find_object(after, o.id);
+        if (!was || !from || !to || !is_scene_text(*was) || !is_scene_text(*from)) continue;
+        const std::string string = text_string(to->text, to->text.string_index);
+        const bool edited = string != text_string(from->text, from->text.string_index);
+        o.text.string = was->text.string;
+        o.text.strings = was->text.strings;
+        if (edited) set_text_string_key(result, o.id, time, string, tolerance);
     }
     prune_animation(result);
     return result;

@@ -131,6 +131,7 @@ bool section(const char* title, bool default_open, const std::string& summary) {
 
 Edit choice_grid(const char* id, int* value, const Choice* items, int count, int columns, const ChoiceDraw& draw, const char* help_text) {
     Edit e;
+    const bool mix = take_mixed();  // どれも選んでいない形で出す
     const float gap = px(space::xs), icon = px(kChoiceIcon), h = std::floor(px(kChoiceHeight));
     const float full = std::max(ImGui::GetContentRegionAvail().x, px(kMinArea));
     ImGui::PushID(id);
@@ -145,7 +146,7 @@ Edit choice_grid(const char* id, int* value, const Choice* items, int count, int
         if (col > 0) ImGui::SameLine(0.0f, 0.0f);
         ImGui::SetCursorPosX(x0 + a);
         ImGui::PushID(i);
-        const bool selected = items[i].value == *value;
+        const bool selected = !mix && items[i].value == *value;
         if (ImGui::InvisibleButton("##cell", ImVec2(b - a, h)) && !selected) {
             *value = items[i].value;
             e.changed = e.finished = true;

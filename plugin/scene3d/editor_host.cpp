@@ -190,6 +190,7 @@ void close_document() {
     g.item_editing = -1;
     g.item_pending = -1;
     g.items = TextItemValues{};
+    g.removed_borders.clear();
     g.path_open = false;
     g.sel_material.clear();
     g.sel_preset.clear();

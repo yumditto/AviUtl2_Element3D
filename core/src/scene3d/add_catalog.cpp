@@ -73,7 +73,11 @@ std::vector<AddItem> make_items() {
     add("helix", C::Shape, kLines, "螺旋", "らせん ばね スプリング コイル helix spiral spring coil",
         "円のレールを何周も回りながら奥へ進む管 (バネの形)。スイープの「巻き数」「奥行き」で作ります", T::Sweep, 1);
 
-    add("text", C::Text, "", "3Dテキスト", "文字 もじ タイトル text title", "本体のダイアログの文字を 3D で置きます (1 つだけ)", T::Text);
+    // id が「text」なのは、前からあるダイアログの文字の方 (「最近」のファイルに残っているため、変えない)
+    constexpr const char* kTextWords = "文字 もじ タイトル テロップ text title";
+    add("scene_text", C::Text, "", "3Dテキスト", kTextWords, "立体の文字。いくつでも追加でき、設定はエディタで変えてキーも打てます", T::Text);
+    add("text", C::Text, "", "3Dテキスト (ダイアログ)", kTextWords,
+        "文字の設定を本体のダイアログに出す文字 (1 つだけ)。トラックバーのスクリプトで動かすときに使います", T::Text, 1);
 
     add("model_file", C::Model, "", "ファイルを選ぶ", "読み込み よみこみ gltf glb obj svg import file",
         "glTF (.gltf / .glb)・OBJ・SVG を読み込みます。SVG は押し出して立体にします", T::Model);
@@ -120,9 +124,9 @@ const AddItem* item_of(const Object& o) {
         case ObjectType::Extrude: return &add_item(o.type, num(o.extrude.kind));
         case ObjectType::Light: return &add_item(o.type, num(o.light.type));
         case ObjectType::Empty: return &add_item(o.type, o.boolean ? 1 : 0);
+        case ObjectType::Text: return &add_item(o.type, o.id == kTextObjectId ? 1 : 0);
         case ObjectType::Revolve:
         case ObjectType::Sweep:
-        case ObjectType::Text:
         case ObjectType::Camera: return &add_item(o.type);
         case ObjectType::Model:
         case ObjectType::Volume:

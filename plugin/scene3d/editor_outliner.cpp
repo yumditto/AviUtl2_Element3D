@@ -58,7 +58,7 @@ void rename_picked() {
 // 行の右クリックのメニュー (選んでいるものに対して。ダイアログの文字は複製・コピーできない)
 void object_menu() {
     const bool shapes = !picked_shapes().empty();
-    const char* text_help = "3Dテキスト (ダイアログの文字) は 1 つだけなので複製・コピーできません";
+    const char* text_help = "3Dテキスト (ダイアログ) は 1 つだけなので複製・コピーできません";
     if (menu_command(Command::Add, kAddMenuHelp, true, "オブジェクトを追加")) open_add_menu();
     if (menu_command(Command::Duplicate, shapes ? nullptr : text_help, shapes)) duplicate_later();
     if (menu_command(Command::Copy, shapes ? nullptr : text_help, shapes)) copy_selection();
@@ -128,7 +128,7 @@ void timeline_object_menu(const Object& o) {
         slide_picked_to_now(false);
     }
     if (menu_command(Command::Split,
-                    free.empty() ? locked_why : "今の時間で前と後ろの 2 つに分けます (名前・キーは同じ。3Dテキストは分けません)",
+                    free.empty() ? locked_why : "今の時間で前と後ろの 2 つに分けます (名前・キーは同じ。3Dテキスト (ダイアログ) は分けません)",
                     !free.empty())) {
         split_later();
     }
@@ -151,8 +151,9 @@ void timeline_object_menu(const Object& o) {
 
 // 一覧に出す名前
 const char* object_label(const Object& o) {
+    // ダイアログの文字の名前は、付けた名前が無ければ (前の版の初めの名前も) 決まった名前 (M2-82。保存の中身は変えない)
+    if (o.id == kTextObjectId && (o.name.empty() || o.name == "3Dテキスト")) return "3Dテキスト (ダイアログ)";
     if (!o.name.empty()) return o.name.c_str();
-    if (o.id == kTextObjectId) return "3Dテキスト";
     if (is_boolean_group(o)) return "くり抜き・合体";
     return is_group(o) ? "グループ" : "(名前なし)";
 }

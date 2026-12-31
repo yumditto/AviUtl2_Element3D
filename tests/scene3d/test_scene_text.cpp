@@ -443,6 +443,140 @@ TEST_CASE("シーンの文字: 文字列のキーは「止める」だけで、�
     }
 }
 
+TEST_CASE("シーンの文字: 画面で文字列を書き換えると、その時間のキーだけが変わる (M2-82)") {
+    Object o = full_text();
+    o.style.anim.enabled = false;
+    o.text.string = "リーチ";
+    Scene s = scene_with({o});
+    // 画面の編集 1 回 (time の文字列を string にする)
+    const auto type_in = [](const Scene& base, double time, const char* string) {
+        const Scene seen = evaluate(base, time);
+        Scene after = seen;
+        shown_text_string(edit(after).text) = string;
+        return apply_edit(base, seen, after, time, 0.001);
+    };
+    // キーが無ければ、文字列をそのまま変える
+    s = type_in(s, 1.0, "激熱");
+    CHECK(at(s).text.string == "激熱");
+    CHECK(at(s).text.strings.empty());
+    CHECK(s.animation.empty());
+    // キーがあれば、その時間のキーの文字列だけ (同じ番号を使うほかのキーは変わらない)
+    set_text_string_key(s, "t1", 0.0, "激熱", 0.001);
+    set_text_string_key(s, "t1", 1.0, "大当り", 0.001);
+    set_text_string_key(s, "t1", 2.0, "激熱", 0.001);
+    const auto strings = [](const Scene& x) {
+        std::string out;
+        for (const double t : {0.0, 1.0, 1.5, 2.0}) out += at(drawn(x, t)).text.string + "/";
+        return out;
+    };
+    CHECK(strings(s) == "激熱/大当り/大当り/激熱/");
+    const Scene same = type_in(s, 1.5, "大当り");  // 変えていない
+    CHECK(write_scene(same) == write_scene(s));
+    CHECK(strings(type_in(s, 2.0, "確変")) == "激熱/大当り/大当り/確変/");
+    CHECK(strings(type_in(s, 1.0, "1 行目\n2 行目")) == "激熱/1 行目\n2 行目/1 行目\n2 行目/激熱/");
+    const Scene added = type_in(s, 1.5, "確変");  // キーの無い時間は、キーが増える
+    CHECK(strings(added) == "激熱/大当り/確変/激熱/");
+    CHECK(find_track(added, "t1.text.string")->keys.size() == 4);
+    // 1 文字ずつ打っても、文字列の一覧は増え続けない
+    Scene typed = s;
+    for (const char* step : {"確", "確変", "確変中"}) typed = type_in(typed, 1.5, step);
+    CHECK(strings(typed) == "激熱/大当り/確変中/激熱/");
+    CHECK(at(typed).text.strings.size() == at(added).text.strings.size());
+    CHECK(strings(reload(typed)) == strings(typed));
+}
+
+TEST_CASE("シーンの文字: 見た目だけを入れる (文字列・キーの一覧は変えない。M2-82)") {
+    Object o = full_text();
+    o.text.string = "一";
+    o.text.strings = {"二", "三"};
+    TextLook look = text_look_of(full_text("t2"));
+    look.text.string = "別";
+    look.text.size = 55.0f;
+    look.border_count = 1;
+    set_text_look_values(o, look);
+    CHECK(o.text.string == "一");
+    CHECK(o.text.strings == std::vector<std::string>{"二", "三"});
+    CHECK(o.text.size == 55.0f);
+    CHECK(o.borders.size() == 1);
+    // 読んで、変えずに入れ直しても、1 つの値も変わらない (変わると、キーのある値に余計なキーが付く)
+    for (Object same : {full_text(), Object{}}) {
+        same.id = "t1";
+        same.type = ObjectType::Text;
+        same.style.color = {0.1f, 0.2f, 0.3f};
+        same.borders.resize(2);  // 質感を決めていない (文字と同じ) 縁取りも
+        same.borders[0].width = 0.1f;
+        const Scene before = scene_with({same});
+        set_text_look_values(same, text_look_of(same));
+        CHECK(write_scene(scene_with({same})) == write_scene(before));
+    }
+    o.text.string_index = 2.0f;
+    shown_text_string(o.text) = "参";
+    CHECK(o.text.strings == std::vector<std::string>{"二", "参"});
+    o.text.string_index = 0.0f;
+    shown_text_string(o.text) = "壱";
+    CHECK(o.text.string == "壱");
+}
+
+TEST_CASE("シーンの文字: 画面から足す (いくつでも。M2-82)") {
+    Scene s;
+    const TextLook look = text_look_of(full_text());
+    const std::string a = add_text(s, look), b = add_text(s, look);
+    CHECK(a != b);
+    REQUIRE(s.objects.size() == 2);
+    CHECK(s.objects.back().id == b);
+    for (const Object& o : s.objects) {
+        CHECK(is_scene_text(o));
+        CHECK(o.name == "3Dテキスト");
+        CHECK(o.text.string == look.text.string);
+        CHECK(o.borders.size() == 3);
+    }
+    CHECK(add_dialog_text(s));  // ダイアログの文字も一緒に置ける
+    CHECK(write_scene(reload(s)) == write_scene(s));
+}
+
+TEST_CASE("シーンの文字: グラデーションの色を増やす・消すと、キーとコントロールも付いて動く (M2-82)") {
+    Object o = full_text();
+    TextGradientLook& g = o.style.gradient;
+    g.count = 3;
+    g.stops[0] = {{1.0f, 0.0f, 0.0f}, 0.0f};
+    g.stops[1] = {{0.0f, 0.0f, 1.0f}, 1.0f};
+    g.stops[2] = {{0.0f, 1.0f, 0.0f}, 0.25f};
+    Scene s = scene_with({o});
+    const auto positions = [](const Scene& x) {
+        std::vector<float> out;
+        const TextGradientLook& v = at(x).style.gradient;
+        for (int i = 0; i < v.count; ++i) out.push_back(v.stops[static_cast<std::size_t>(i)].position);
+        return out;
+    };
+    CHECK(add_gradient_stop(s, "t1"));
+    CHECK(positions(s) == std::vector<float>{0.0f, 1.0f, 0.25f, 0.625f});  // 一番空いている 0.25〜1 の真ん中
+    const Vec3 mixed = at(s).style.gradient.stops[3].color;
+    CHECK(std::vector<float>{mixed.x, mixed.y, mixed.z} == std::vector<float>{0.0f, 0.5f, 0.5f});
+    for (int i = 0; i < 4; ++i) CHECK(add_gradient_stop(s, "t1"));
+    CHECK_FALSE(add_gradient_stop(s, "t1"));  // 8 つまで
+    CHECK(positions(s).size() == static_cast<std::size_t>(text3d::kMaxGradientStops));
+
+    s = scene_with({o});
+    const auto key = [&](const char* name, double time) { return set_key(s, std::string("t1.look.gradient.") + name, time, read_property(s, std::string("t1.look.gradient.") + name), 0.001); };
+    for (const char* name : {"stops.0.position", "stops.1.position", "stops.2.position", "stops.2.color", "angle"}) REQUIRE(key(name, 1.0) >= 0);
+    s.controls.push_back({"k1", "場所", 1.0f, 0.0f, 1.0f, {{"t1.look.gradient.stops.1.color", 0, 1.0f, 0.0f}, {"t1.look.gradient.stops.2.color", 1, 1.0f, 0.0f}}});
+    CHECK(remove_gradient_stop(s, "t1", 1));
+    CHECK(positions(s) == std::vector<float>{0.0f, 0.25f});
+    std::set<std::string> targets;
+    for (const Track& t : s.animation) targets.insert(t.target);
+    CHECK(targets == std::set<std::string>{"t1.look.gradient.stops.0.position", "t1.look.gradient.stops.1.position", "t1.look.gradient.stops.1.color",
+                                           "t1.look.gradient.angle"});
+    CHECK(find_track(s, "t1.look.gradient.stops.1.position")->keys[0].v[0] == 0.25f);
+    REQUIRE(s.controls[0].bindings.size() == 1);
+    CHECK(s.controls[0].bindings[0].target == "t1.look.gradient.stops.1.color");
+    CHECK_FALSE(remove_gradient_stop(s, "t1", 2));  // 無い番号
+    CHECK(remove_gradient_stop(s, "t1", 0));
+    CHECK_FALSE(remove_gradient_stop(s, "t1", 0));  // 最後の 1 つ
+    CHECK(add_gradient_stop(s, "t1"));               // 1 つだけなら、遠い方の端
+    CHECK(positions(s) == std::vector<float>{0.25f, 1.0f});
+    CHECK_FALSE(add_gradient_stop(s, "nothing"));
+}
+
 TEST_CASE("シーンの文字: コントロールで動かす文字列の番号は、使い回さない") {
     Object o = full_text();
     o.text.string = "一";

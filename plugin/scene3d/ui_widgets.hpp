@@ -82,6 +82,14 @@ Edit drag_number(const char* id, float* v, const Num& n, float reset);
 Edit drag_int(const char* id, int* v, float speed, int lo, int hi, const char* unit, int reset, Range usual = {});
 // 次に置く値の部品 (数値・一覧など) の右に、width だけ空ける (同じ行の右端に check を置くとき。check_width)
 void reserve_right(float width);
+// 次に置く値の部品 1 つを「複数の値」と出す (選んだ物で値が違うとき)。何かを打つ・選ぶ・動かすと、その値になる
+// (今の値と同じ物を選んでも changed になる)。効く部品: drag_number・drag_int・combo・search_combo・begin_combo・check・color_edit・
+// text_input・text_area・choice_grid。begin_combo は、並べる側でも「今の値と同じ物」を選べるようにする
+void mixed(bool on);
+// 部品を作る側: 「複数の値」と出すか (読むと下りる)・右に空ける幅 (reserve_right。読むと 0 に戻る)
+bool take_mixed();
+float take_reserve();
+inline constexpr const char* kMixedText = "複数の値";
 // 3 つの数値 (X・Y・Z)。欄の左端に軸の色の線を付ける。右クリックで 3 つとも初めの値に戻す。
 // link を渡すと値の左にリンクのアイコン (押すとオン・オフ)。オンなら 1 つを変えるとほかの 2 つも同じ比率で動く
 // (scene3d::scale_linked)。リンクのオン・オフも変更 (changed・finished) として返す
@@ -112,8 +120,14 @@ void end_panel_menu();
 Edit check(const char* id, bool* v);
 // 色 (sRGB の 0〜1)。16 進の欄と、右の四角 (押すと色を選ぶ窓)。右クリックで初めの値に戻す。中身は ui_color.cpp
 Edit color_edit(const char* id, float rgb[3], const float reset[3]);
+// グラデーションの見本の帯 (変えられない)。colors: 左から右へ、同じ間隔の色 (sRGB の 0〜1)
+void gradient_bar(const char* id, const std::vector<ImVec4>& colors);
 // 文字の入力
 Edit text_input(const char* id, std::string* s);
+// 複数行の文字の入力。Enter は改行、Ctrl+Enter か欄の外を押すと確定、Esc でやめる。高さは行の数に合わせる (kTextAreaMin〜Max 行)
+Edit text_area(const char* id, std::string* s);
+// 次に置く text_input・text_area に入力を移し、中の文字を全部選ぶ (見える所まで流す)
+void focus_next_text();
 // 値の列に文字を出す (変えられない値・ファイルの名前など。折り返す)
 void value_text(const char* text);
 // 変えられない数値の小さな表 (幅いっぱい。1 列目は名前で左、ほかは数値で右にそろえる)。details: 行にマウスを乗せたときの説明 (行の数だけ)

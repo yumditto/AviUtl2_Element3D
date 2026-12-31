@@ -404,6 +404,12 @@ void pick_in_view(float x, float y, ImVec2 size) {
     const std::string id = view_target_at(x, y, size, deeper);
     if (!id.empty()) {
         click_select(id, false);
+        // 文字のダブルクリック (M2-82): 右の設定の文字の欄へ
+        if (const Object* o = find_object(g.eval, id); deeper && o && o->type == ObjectType::Text && !ImGui::GetIO().KeyCtrl && !ImGui::GetIO().KeyShift) {
+            if (g.arrange.view_wide) toggle_wide_view();  // 右の設定を隠していた
+            g.text_reveal = true;
+            request_frame();
+        }
     } else if (!had_letters && !ImGui::GetIO().KeyCtrl && !ImGui::GetIO().KeyShift) {
         deselect_objects();  // 選んでいた文字を外すクリックでは、オブジェクトは選んだまま
     }
@@ -559,7 +565,7 @@ void handle_material_drop(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
     dl->PushClipRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), true);
     draw_object_box(dl, pos, size, cam, *o, ui::px(ui::kLineBold));
     dl->PopClipRect();
-    const std::string who = o->name.empty() ? std::string("オブジェクト") : o->name;
+    const std::string who = object_label(*o);
     g.drop_hint = who + " の" + (all ? std::string("全部の面") : slot_name(*o, slots.front())) + "に割り当て" +
                   (drag->make ? " (新しい質感)" : "") + (all ? "" : "\nShift: 全部の面 (選択中の物の上なら選択中の全部)") +
                   (!all && o->type == ObjectType::Model ? "\nCtrl: このメッシュだけ" : "");
@@ -598,7 +604,9 @@ void handle_view_mouse(ImVec2 size) {
     if (ImGui::IsItemActivated() || ImGui::IsItemDeactivated()) g.orbit.reset();
     // 左クリック (ドラッグしていない): そこに写っているオブジェクトを選ぶ
     const float drag = ui::px(ui::kDragThreshold);
-    if (ImGui::IsItemDeactivated() && ImGui::IsMouseReleased(ImGuiMouseButton_Left) && !g.gizmo_pressed &&
+    // (ダブルクリックは、1 回目で出たギズモの上でも効く)
+    const bool on_gizmo = g.gizmo_pressed && io.MouseClickedLastCount[ImGuiMouseButton_Left] < 2;
+    if (ImGui::IsItemDeactivated() && ImGui::IsMouseReleased(ImGuiMouseButton_Left) && !on_gizmo &&
         io.MouseDragMaxDistanceSqr[ImGuiMouseButton_Left] < drag * drag) {
         const ImVec2 mn = ImGui::GetItemRectMin();
         pick_in_view(io.MousePos.x - mn.x, io.MousePos.y - mn.y, size);

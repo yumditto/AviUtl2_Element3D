@@ -25,7 +25,8 @@ struct AddItem {
     const char* name;      // 画面の名前
     const char* help;
     ObjectType type;
-    // type の中の種類: 図形・押し出し・ライト・煙と雲・浮遊物はその enum の番号、スイープ 1 = 螺旋、グループ (Empty) 1 = くり抜き・合体
+    // type の中の種類: 図形・押し出し・ライト・煙と雲・浮遊物はその enum の番号、スイープ 1 = 螺旋、文字 1 = ダイアログの文字、
+    // グループ (Empty) 1 = くり抜き・合体
     int kind;
     SearchText search;     // name と別名
 };

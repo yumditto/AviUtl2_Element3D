@@ -6,6 +6,7 @@ add_executable(scene3d_render_test
   image_io.cpp
   scenes.cpp
   grid_overlay.cpp
+  text_items_check.cpp
   ${_scene3d_dir}/common.cpp
   ${_scene3d_dir}/glyph_factory.cpp
   ${_scene3d_dir}/height_images.cpp

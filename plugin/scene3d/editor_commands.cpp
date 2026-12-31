@@ -635,7 +635,15 @@ void reset_text_items() {
 
 }  // namespace
 
+// シーンの文字 (M2-82)。初めの値はダイアログの文字と同じ
 void add_text_later() {
+    later([] {
+        select_object(add_text(g.scene, text_look_from_values(initial_text_items())));
+        structure_changed();
+    });
+}
+
+void add_dialog_text_later() {
     later([] {
         if (!add_dialog_text(g.scene)) return;
         reset_text_items();

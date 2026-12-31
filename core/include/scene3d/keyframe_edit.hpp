@@ -50,6 +50,7 @@ int prune_animation(Scene& scene);
 //   after: 編集の後 (before を画面で書き換えたもの)。
 // 返り値は after の中身 (名前・種類・追加・削除などはそのまま) に、次の決まりで値を入れたもの:
 //   - アニメしているプロパティ: 元の値のまま。before から変わっていれば time にキーを置く (無ければ足す)
+//     (文字列のキーは、番号ではなく、その番号の文字列が変わったとき。M2-82)
 //   - コントロールに結び付いた成分: 元の値のまま (画面の値はコントロールから来ているため)
 //   - それ以外: after の値 (= 新しい元の値)
 Scene apply_edit(const Scene& base, const Scene& before, const Scene& after, double time, double tolerance);

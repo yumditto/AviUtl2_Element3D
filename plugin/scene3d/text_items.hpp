@@ -84,6 +84,20 @@ const std::vector<TextItemInfo>& text_item_infos();
 TextItemValues snapshot_text_items();
 // 写しから見た目を作る (エディタで値を変えている間の表示)。text_look_from_items と同じ計算
 TextLook text_look_from_values(const TextItemValues& values);
+//---- シーンの文字 (M2-82): 見た目の値と、同じ項目 ----
+// 見た目 → 項目の値 (text_look_from_values の逆)。文字アニメと「文字の配置」の項目は、初めの値のまま
+TextItemValues text_item_values_of(const TextLook& look);
+// 項目 index の値だけを look に入れる (ほかの値は 1 ビットも変えない。ほかの値にキーがあると、変えたことになるため)。
+// 縁取り・模様の数を増やしたら、増えた分はダイアログの初めの値にする
+void set_text_look_item(TextLook& look, std::size_t index, const ItemValue& v);
+// 全部の項目の初めの値 (新しい文字の値)
+TextItemValues initial_text_items();
+// 項目 index のキーの行き先 (シーンの文字の id と「.」の後ろ。「text.size」など)。キーを打てない項目なら空。
+// グラデーションの色は、色ごとに look.gradient.stops.<番号>.color・position
+const std::string& text_item_key(std::size_t index);
+// 縁取りの「質感」の値: 文字と同じ質感を使う (シーンの文字だけ。項目の選択肢には無い)
+inline constexpr int kSameAsTextValue = -2;
+
 // 比べるための文字列 (同じ値なら同じ文字列)
 std::string text_item_values_key(const TextItemValues& values);
 // ダイアログの非表示の条件で隠れている項目か (index は text_item_infos の番号)

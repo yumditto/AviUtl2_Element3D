@@ -36,11 +36,11 @@ bool right_clicked() {
 // 次の値の部品の右に空ける幅 (reserve_right)
 float g_reserve = 0.0f;
 
+// 次の値の部品を「複数の値」と出すか (mixed)
+bool g_mixed = false;
+
 // 値の部品の幅 (行の残り。reserve_right の分を除く)
-void value_width() {
-    ImGui::SetNextItemWidth(std::max(ImGui::GetContentRegionAvail().x - g_reserve, px(kMinArea)));
-    g_reserve = 0.0f;
-}
+void value_width() { ImGui::SetNextItemWidth(std::max(ImGui::GetContentRegionAvail().x - take_reserve(), px(kMinArea))); }
 
 // 名前の見える部分 ("##" より前)
 const char* label_end(const char* label) {
@@ -172,6 +172,7 @@ struct Typing {
     ImGuiID id = 0;
     char buf[128] = {};
     std::string original;  // 打ち始めの文字 (Esc で戻ったら値を変えない)
+    bool mixed = false;    // 「複数の値」から打ち始めた (空の欄から。今の値と同じ数を打っても、変えたことにする)
     bool started = false;  // 入力欄を出した
     int frame = 0;         // 最後に入力欄を出したフレーム
 };
@@ -180,10 +181,12 @@ Typing g_typing;
 Typing g_left;
 
 // 値を打ち始める (文字を全部選んだ入力欄を出す)
-void start_typing(ImGuiID id, float shown, const char* fmt) {
+void start_typing(ImGuiID id, float shown, const char* fmt, bool mixed) {
     if (g_typing.started) g_left = g_typing;
     g_typing = Typing{};
     g_typing.id = id;
+    g_typing.mixed = mixed;
+    if (mixed) return;
     char tmp[64];
     std::snprintf(tmp, sizeof(tmp), fmt, static_cast<double>(shown));
     const char* b = tmp;
@@ -199,7 +202,7 @@ bool take_typed(const Typing& t, float* shown, float lo, float hi) {
     if (!v) return false;
     float x = static_cast<float>(*v);
     if (lo < hi) x = std::clamp(x, lo, hi);
-    if (x == *shown) return false;
+    if (x == *shown && !t.mixed) return false;
     *shown = x;
     g_typed = true;
     return true;
@@ -210,6 +213,7 @@ struct FieldLook {
     float pad = 0.0f;      // 文字の左右の余白
     bool unit = true;      // 単位を出すか
     ImU32 axis = 0;        // 左端の線の色 (X・Y・Z の欄。0 = 線なし)
+    bool mixed = false;    // 値の代わりに「複数の値」
 };
 
 // 見せる値の文字 (欄の中)
@@ -239,7 +243,7 @@ void draw_number(const Num& n, float shown, const FieldLook& look) {
     const float round = px(kRadiusFrame);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(bb.Min, bb.Max, ImGui::GetColorU32(active ? color::frame_active : hovered ? color::frame_hover : color::frame), round);
-    const Range range = fill_range(n);
+    const Range range = look.mixed ? Range{} : fill_range(n);
     if (const float t = fill_ratio(shown, range.lo, range.hi); t > 0.0f) {
         const ImU32 fill = active ? color::accent_bg_active : hovered ? color::accent_bg_hover : color::accent_bg;
         ImGui::RenderRectFilledInRangeH(dl, bb, ImGui::GetColorU32(fill), bb.Min.x, bb.Min.x + bb.GetWidth() * t, round);
@@ -247,7 +251,8 @@ void draw_number(const Num& n, float shown, const FieldLook& look) {
     if (look.axis) ImGui::RenderRectFilledInRangeH(dl, bb, ImGui::GetColorU32(look.axis), bb.Min.x, bb.Min.x + px(kAxisLine), round);
     const float y = bb.Min.y + (bb.GetHeight() - ImGui::GetTextLineHeight()) * 0.5f;
     const NumberText text(n, shown);
-    clipped_text(dl, bb.Min, ImVec2(bb.Max.x - px(kLineBold), bb.Max.y), ImVec2(bb.Min.x + look.pad, y), ImGui::GetColorU32(ImGuiCol_Text), text.buf);
+    clipped_text(dl, bb.Min, ImVec2(bb.Max.x - px(kLineBold), bb.Max.y), ImVec2(bb.Min.x + look.pad, y),
+                 look.mixed ? ImGui::GetColorU32(color::text_weak) : ImGui::GetColorU32(ImGuiCol_Text), look.mixed ? kMixedText : text.buf);
     if (look.unit) dl->AddText(ImVec2(bb.Max.x - look.pad - ImGui::CalcTextSize(n.unit).x, y), ImGui::GetColorU32(color::text_weak), n.unit);
 }
 
@@ -260,7 +265,7 @@ bool number_field(const char* label, float* shown, const Num& n, FieldLook look)
     // 打ち始めたのに入力欄を出さなかった (区画を閉じた など): やめる
     if (g_typing.id == id && g_typing.started && ImGui::GetFrameCount() - g_typing.frame > 2) g_typing = Typing{};
     // ほかの欄から Tab で来た (メニューの中では Enter でも): 打ち始める
-    if (gc.NavActivateId == id && (gc.NavActivateFlags & ImGuiActivateFlags_PreferInput) && g_typing.id != id) start_typing(id, *shown, n.fmt);
+    if (gc.NavActivateId == id && (gc.NavActivateFlags & ImGuiActivateFlags_PreferInput) && g_typing.id != id) start_typing(id, *shown, n.fmt, look.mixed);
     bool typed = false;
     if (g_left.id == id) {
         const Typing left = std::exchange(g_left, Typing{});
@@ -293,17 +298,21 @@ bool number_field(const char* label, float* shown, const Num& n, FieldLook look)
                                           ImGuiSliderFlags_NoInput | (clamp ? ImGuiSliderFlags_AlwaysClamp : 0));
     ImGui::PopItemFlag();
     ImGui::PopStyleColor(4);
-    look.unit = look.unit && unit_fits(n, *shown, width, look.pad);
+    look.unit = look.unit && !look.mixed && unit_fits(n, *shown, width, look.pad);
     draw_number(n, *shown, look);
     if (ImGui::IsItemHovered() &&
         (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) || (ImGui::IsItemActivated() && ImGui::GetIO().KeyCtrl))) {
-        start_typing(id, *shown, n.fmt);
+        start_typing(id, *shown, n.fmt, look.mixed);
     }
     return dragged || typed;
 }
 
 // 数値の欄 1 つ (行の中)
-bool number_field(const char* label, float* shown, const Num& n) { return number_field(label, shown, n, {px(space::s)}); }
+bool number_field(const char* label, float* shown, const Num& n, bool mixed) {
+    FieldLook look{px(space::s)};
+    look.mixed = mixed;
+    return number_field(label, shown, n, look);
+}
 
 // 数値の欄を count 個並べる (DragFloat2・3 と同じ並び)。axes: 左端に X・Y・Z の軸の色の線
 bool number_fields(const char* label, float* shown, int count, const Num& n, bool axes) {
@@ -446,10 +455,11 @@ void help(const char* text) {
 }
 
 Edit drag_number(const char* id, float* v, const Num& n, float reset) {
+    const bool mix = take_mixed();
     float shown = *v * n.ratio;
     value_width();
-    bool changed = number_field(id, &shown, n);
-    if (right_clicked() && *v != reset) {
+    bool changed = number_field(id, &shown, n, mix);
+    if (right_clicked() && (*v != reset || mix)) {
         shown = reset * n.ratio;
         changed = true;
     }
@@ -458,11 +468,12 @@ Edit drag_number(const char* id, float* v, const Num& n, float reset) {
 }
 
 Edit drag_int(const char* id, int* v, float speed, int lo, int hi, const char* unit, int reset, Range usual) {
+    const bool mix = take_mixed();
     value_width();
     float shown = static_cast<float>(*v);
-    bool changed = number_field(id, &shown, int_look(speed, lo, hi, unit, usual));
+    bool changed = number_field(id, &shown, int_look(speed, lo, hi, unit, usual), mix);
     if (changed) *v = to_int(shown);
-    if (right_clicked() && *v != reset) {
+    if (right_clicked() && (*v != reset || mix)) {
         *v = reset;
         changed = true;
     }
@@ -531,11 +542,12 @@ Edit drag_float2(const char* id, float v[2], const Num& n, const float reset[2])
 
 Edit combo(const char* id, int* cur, const char* const* names, int count) {
     const int before = std::clamp(*cur, 0, count - 1);
+    const bool mix = g_mixed;
     int idx = before;
     bool changed = false;
     if (begin_combo(id, names[before])) {
         for (int i = 0; i < count; ++i) {
-            if (selectable(names[i], i == before) && i != before) {
+            if (selectable(names[i], i == before && !mix) && (i != before || mix)) {
                 idx = i;
                 changed = true;
             }
@@ -550,7 +562,7 @@ Edit combo(const char* id, int* cur, const char* const* names, int count) {
 
 bool begin_combo(const char* id, const char* preview) {
     value_width();
-    return combo_frame(id, preview, 20);
+    return combo_frame(id, take_mixed() ? kMixedText : preview, 20);
 }
 
 bool begin_combo_width(const char* id, const char* preview, float width) {
@@ -574,8 +586,9 @@ bool contains_text(const std::string& text, const std::string& part) {
 
 Edit search_combo(const char* id, std::string* value, const std::vector<std::string>& list) {
     Edit e;
+    const bool mix = take_mixed();
     value_width();
-    if (!combo_frame(id, value->c_str(), 20)) return e;
+    if (!combo_frame(id, mix ? kMixedText : value->c_str(), 20)) return e;
     static std::string filter;  // 開いている一覧は 1 つだけなので共有する
     const bool appearing = ImGui::IsWindowAppearing();
     if (appearing) {
@@ -589,7 +602,7 @@ Edit search_combo(const char* id, std::string* value, const std::vector<std::str
     int selected_row = -1;
     for (std::size_t i = 0; i < list.size(); ++i) {
         if (!filter.empty() && !contains_text(list[i], filter)) continue;
-        if (list[i] == *value) selected_row = static_cast<int>(shown.size());
+        if (!mix && list[i] == *value) selected_row = static_cast<int>(shown.size());
         shown.push_back(static_cast<int>(i));
     }
     ImGui::BeginChild("##list", ImVec2(0.0f, ImGui::GetTextLineHeightWithSpacing() * 14.0f));
@@ -601,7 +614,7 @@ Edit search_combo(const char* id, std::string* value, const std::vector<std::str
             const std::string& name = list[static_cast<std::size_t>(shown[static_cast<std::size_t>(row)])];
             const bool selected = row == selected_row;
             if (selectable(name.c_str(), selected)) {
-                if (name != *value) {
+                if (name != *value || mix) {
                     *value = name;
                     e.changed = e.finished = true;
                 }
@@ -649,17 +662,76 @@ void end_menu() {
 }
 
 void reserve_right(float width) { g_reserve = width + px(space::s); }
+float take_reserve() { return std::exchange(g_reserve, 0.0f); }
+void mixed(bool on) { g_mixed = on; }
+bool take_mixed() { return std::exchange(g_mixed, false); }
 
 Edit check(const char* id, bool* v) {
+    const bool mix = take_mixed();
+    if (mix) {  // スイッチはオフの形のまま、左に「複数の値」。押すと全部オン
+        ImGui::AlignTextToFramePadding();
+        ImGui::PushStyleColor(ImGuiCol_Text, color::text_weak);
+        ImGui::TextUnformatted(kMixedText);
+        ImGui::PopStyleColor();
+        ImGui::SameLine();
+        *v = false;
+    }
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(ImGui::GetContentRegionAvail().x - check_width(id), 0.0f));
     const bool pressed = switch_button(id, *v);
     if (pressed) *v = !*v;
     return result(pressed);
 }
 
+namespace {
+
+bool g_focus_text = false;   // focus_next_text
+bool g_select_text = false;  // 入力が移ったら、中の文字を全部選ぶ (移るのは次のフレーム)
+
+// 直前の入力欄に、薄く「複数の値」を重ねる (空で、打っていないとき)
+void mixed_hint(const std::string& text) {
+    if (!text.empty() || ImGui::IsItemActive() || !ImGui::IsItemVisible()) return;
+    const ImVec2 mn = ImGui::GetItemRectMin(), pad = ImGui::GetStyle().FramePadding;
+    clipped_text(ImGui::GetWindowDrawList(), mn, ImGui::GetItemRectMax(), ImVec2(mn.x + pad.x, mn.y + pad.y), ImGui::GetColorU32(color::text_weak), kMixedText);
+}
+
+// 入力欄の中身: 「複数の値」なら空から打つ。打った文字だけを s に入れる
+template <class Input>
+Edit text_field(std::string* s, const Input& input) {
+    const bool mix = take_mixed();
+    if (std::exchange(g_focus_text, false)) {
+        ImGui::SetScrollHereY();
+        ImGui::SetKeyboardFocusHere();
+        g_select_text = true;
+    }
+    std::string typed = mix ? std::string() : *s;
+    const Edit e = result(input(&typed));
+    if (g_select_text && ImGui::IsItemActive()) {
+        g_select_text = false;
+        if (ImGuiInputTextState* state = ImGui::GetInputTextState(ImGui::GetItemID())) state->SelectAll();
+    }
+    if (mix) mixed_hint(typed);
+    if (e.changed) *s = std::move(typed);
+    return e;
+}
+
+}  // namespace
+
+void focus_next_text() { g_focus_text = true; }
+
 Edit text_input(const char* id, std::string* s) {
-    value_width();
-    return result(ImGui::InputText(id, s));
+    return text_field(s, [&](std::string* text) {
+        value_width();
+        return ImGui::InputText(id, text);
+    });
+}
+
+Edit text_area(const char* id, std::string* s) {
+    return text_field(s, [&](std::string* text) {
+        const auto lines = static_cast<int>(std::count(text->begin(), text->end(), '\n')) + 1;
+        const float h = ImGui::GetTextLineHeight() * static_cast<float>(std::clamp(lines, kTextAreaMin, kTextAreaMax)) + ImGui::GetStyle().FramePadding.y * 2.0f;
+        value_width();
+        return ImGui::InputTextMultiline(id, text, ImVec2(ImGui::CalcItemWidth(), h));
+    });
 }
 
 void value_text(const char* text) {
@@ -1081,7 +1153,7 @@ DropPeek drop_peek(const char* type, std::string* payload) {
 Edit drag_number_width(const char* id, float* v, const Num& n, float reset, float width) {
     float shown = *v * n.ratio;
     ImGui::SetNextItemWidth(width);
-    bool changed = number_field(id, &shown, n);
+    bool changed = number_field(id, &shown, n, false);
     if (right_clicked() && *v != reset) {
         shown = reset * n.ratio;
         changed = true;

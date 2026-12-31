@@ -30,14 +30,15 @@ Edit dragged(bool changed) {
 }
 
 // 16 進の欄。6 桁そろったときに変える (打っている途中の色を出さない)。3 桁は、打ち終わったときに
-Edit code_input(const char* id, Vec3* rgb, float width) {
-    std::string text = color_code(*rgb);
+// mix: 「複数の値」と出す (空の欄から打つ。今の色と同じ色を打っても、変えたことにする)
+Edit code_input(const char* id, Vec3* rgb, float width, bool mix = false) {
+    std::string text = mix ? std::string() : color_code(*rgb);
     ImGui::SetNextItemWidth(width);
-    const bool typed = ImGui::InputText(id, &text, ImGuiInputTextFlags_AutoSelectAll);
+    const bool typed = ImGui::InputTextWithHint(id, mix ? kMixedText : "", &text, ImGuiInputTextFlags_AutoSelectAll);
     Edit e;
     e.finished = ImGui::IsItemDeactivatedAfterEdit();
     if (!typed && !e.finished) return e;
-    if (const auto c = parse_color_code(text, e.finished); c && color_code(*c) != color_code(*rgb)) {
+    if (const auto c = parse_color_code(text, e.finished); c && (mix || color_code(*c) != color_code(*rgb))) {
         *rgb = *c;
         e.changed = true;
     }
@@ -218,13 +219,14 @@ Edit picker_window(ImVec2 anchor_mn, ImVec2 anchor_mx, Vec3* rgb, Vec3 reset) {
 }  // namespace
 
 Edit color_edit(const char* id, float rgb[3], const float reset[3]) {
+    const bool mix = take_mixed();
     Vec3 c{rgb[0], rgb[1], rgb[2]};
     const Vec3 first{reset[0], reset[1], reset[2]};
     const float h = ImGui::GetFrameHeight(), gap = ImGui::GetStyle().ItemInnerSpacing.x;
-    const float width = std::max(ImGui::GetContentRegionAvail().x, px(kMinArea));
+    const float width = std::max(ImGui::GetContentRegionAvail().x - take_reserve(), px(kMinArea));
     ImGui::PushID(id);
     ImGui::BeginGroup();
-    Edit e = code_input("##code", &c, std::max(width - h - gap, 1.0f));
+    Edit e = code_input("##code", &c, std::max(width - h - gap, 1.0f), mix);
     ImGui::SameLine(0.0f, gap);
     if (ImGui::InvisibleButton("##swatch", ImVec2(h, h))) open_picker();
     help("色を選ぶ窓を開きます (右クリックで初めの値に戻します)");
@@ -232,7 +234,7 @@ Edit color_edit(const char* id, float rgb[3], const float reset[3]) {
     const bool hovered = ImGui::IsItemHovered();
     ImGui::EndGroup();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && ImGui::IsMouseClicked(ImGuiMouseButton_Right) &&
-        (c.x != first.x || c.y != first.y || c.z != first.z)) {
+        (mix || c.x != first.x || c.y != first.y || c.z != first.z)) {
         c = first;
         e.changed = e.finished = true;
     }
@@ -247,6 +249,21 @@ Edit color_edit(const char* id, float rgb[3], const float reset[3]) {
         rgb[2] = c.z;
     }
     return e;
+}
+
+void gradient_bar(const char* id, const std::vector<ImVec4>& colors) {
+    const ImVec2 size(std::max(ImGui::GetContentRegionAvail().x - take_reserve(), px(kMinArea)), ImGui::GetFrameHeight());
+    ImGui::InvisibleButton(id, size);
+    if (colors.empty() || !ImGui::IsItemVisible()) return;
+    const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const auto col = [&](std::size_t i) { return ImGui::GetColorU32(colors[std::min(i, colors.size() - 1)]); };
+    const std::size_t parts = std::max<std::size_t>(colors.size() - 1, 1);
+    for (std::size_t i = 0; i < parts; ++i) {
+        const auto x = [&](std::size_t n) { return std::floor(mn.x + size.x * static_cast<float>(n) / static_cast<float>(parts)); };
+        dl->AddRectFilledMultiColor(ImVec2(x(i), mn.y), ImVec2(x(i + 1), mx.y), col(i), col(i + 1), col(i + 1), col(i));
+    }
+    dl->AddRect(mn, mx, ImGui::GetColorU32(color::mark_line), 0.0f, ImDrawFlags_None, px(kLine));
 }
 
 Swatches color_swatches(const char* id, const std::uint32_t* colors, int count, int selected, std::uint32_t* made) {

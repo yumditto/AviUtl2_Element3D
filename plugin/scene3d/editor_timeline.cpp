@@ -241,7 +241,7 @@ void timeline_text_bar(const std::string& id, ImVec2 row, float row_h, float are
     timeline_bar_shape(ImGui::GetWindowDrawList(), area_x0, area_x0 + area_w, row, row_h, kind_style(ObjectKind::Solid), picked);
     ImGui::SetCursorScreenPos(ImVec2(area_x0, row.y + row_h * 0.2f));
     if (ImGui::InvisibleButton("##bar", ImVec2(area_w, row_h * 0.6f), ImGuiButtonFlags_AllowOverlap)) select_object(id);
-    ImGui::SetItemTooltip("押して選ぶ (3Dテキストは本体のオブジェクトの長さで出るので、範囲はありません)");
+    ImGui::SetItemTooltip("押して選ぶ (3Dテキスト (ダイアログ) は本体のオブジェクトの長さで出るので、範囲はありません)");
 }
 
 // オブジェクトの行の出す範囲のバー (M2-5。AE のレイヤーのバー)。端をドラッグで始め・終わりを変える (フレームに合わせる)
