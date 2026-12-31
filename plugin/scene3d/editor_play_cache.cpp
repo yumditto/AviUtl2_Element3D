@@ -42,6 +42,7 @@ PictureSize g_size = PictureSize::Full;     // 先に描いた大きさ。半分
 Current g_current;
 bool g_active = false;  // 何か残している・途中の物がある
 Clock::time_point g_limit_at{};
+int g_limit_mb = 0;  // そのときの設定の値 (変えたら、すぐに決め直す)
 
 // シーンの外の物 (画像・モデルのファイル、フォント)
 struct Outside {
@@ -112,8 +113,9 @@ void refresh_outside(Clock::time_point now) {
 }
 
 void refresh_limit(Clock::time_point now) {
-    if (g_limit_at != Clock::time_point{} && now - g_limit_at < kLimitInterval) return;
+    if (g_limit_at != Clock::time_point{} && now - g_limit_at < kLimitInterval && g_limit_mb == g.settings.play.cache_mb) return;
     g_limit_at = now;
+    g_limit_mb = g.settings.play.cache_mb;
     MEMORYSTATUSEX m{};
     m.dwLength = sizeof(m);
     if (!GlobalMemoryStatusEx(&m)) m.ullAvailPhys = m.ullTotalPhys = 0;

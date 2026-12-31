@@ -36,6 +36,7 @@ struct Run {
     AheadPace pace;
     PictureKey source;
     std::uint64_t host_version = 0, look_version = 0;
+    int cache_mb = 0;  // メモリの上限の設定 (変えたら、入るかを調べ直す)
     bool asking = false;
     int at_once = 1;
     Clock::time_point last{}, retry_at{};
@@ -85,6 +86,7 @@ void plan_run(Run& run) {
     run.source = play_source();
     run.host_version = g.host_time_version;
     run.look_version = g.look_version;
+    run.cache_mb = g.settings.play.cache_mb;
     // いっぱいになったら、範囲の終わりの方から捨てる
     play_cache().set_position(span, run.quiet ? from : span.start - 1);
 }
@@ -214,7 +216,9 @@ bool may_draw(Run& run) {
         }
         plan_run(run);
     }
-    if (const Playback now = whole_playback(); now.span != run.playback.span || now.fps != run.playback.fps || now.last != run.playback.last) plan_run(run);
+    const bool resized = g.settings.play.cache_mb != run.cache_mb;
+    if (resized) refresh_play_source();  // 新しい上限にする
+    if (const Playback now = whole_playback(); resized || now.span != run.playback.span || now.fps != run.playback.fps || now.last != run.playback.last) plan_run(run);
     return true;
 }
 
@@ -290,7 +294,8 @@ void release_play_ahead() {
 //---------------------------------------------------------------------
 //	画面を出すたびに
 //---------------------------------------------------------------------
-bool play_ahead_busy() { return g_run && !g_run->asking && !locked(); }
+// 答え・本体・計測を待つ間は、画面を描き続けない (待ちが終わったときは、それぞれが描かせる)
+bool play_ahead_busy() { return g_run && !g_run->asking && !locked() && !perf_busy(); }
 
 void advance_play_ahead() {
     if (!g_run) return;
@@ -320,6 +325,8 @@ void advance_play_ahead() {
     bool drew = false;
     do {
         const AheadPlan::Next next = run.plan.next(play_keys(), play_cache(), play_keeper().pending());
+        // 箱を選択に替える (ここは画面を出した後なので、もう 1 回描かないと、触るまで替わらない)
+        if (next.step == AheadPlan::Step::Ask && !run.asking) request_frame();
         run.asking = next.step == AheadPlan::Step::Ask;
         if (next.step == AheadPlan::Step::Done) {
             finish_run();
