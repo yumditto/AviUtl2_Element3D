@@ -22,6 +22,8 @@
 #include "scene3d/object_edit.hpp"
 #include "scene3d/pbr_set.hpp"
 #include "scene3d/perf_scenes.hpp"
+#include "scene3d/scene_io.hpp"
+#include "scene3d/scene_text.hpp"
 #include "scene3d/shape.hpp"
 #include "scene3d/solo.hpp"
 #include "scene3d/text_look.hpp"
@@ -118,6 +120,7 @@ TextLook text_look(const char* text) {
 Scene frame_of(const Scene& base, double time, const TextLook* look) {
     Scene shown = evaluate_frame(base, time, std::span<const float>{});
     if (look) shown = compose_text_scene(std::move(shown), *look);
+    compose_scene_texts(shown, time);
     apply_text_animators(base, time, shown);
     return shown;
 }
@@ -5451,6 +5454,229 @@ TestScene texts_mix() {
     return t;
 }
 
+// ---- シーンの文字 (M2-80。docs/m3-text.md の「PR 2」) ----
+
+// シーンデータに書いて読み直す (保存・プロジェクトを開くのと同じ)。落ちる値や警告があれば止める
+Scene saved(const Scene& s) {
+    Scene back;
+    const LoadResult r = parse_scene(write_scene_compact(s), back);
+    if (!r.ok || !r.warnings.empty()) throw std::runtime_error("見た目のテスト: 保存したシーンを読めない: " + (r.warnings.empty() ? r.error : r.warnings.front()));
+    return back;
+}
+
+// シーンの文字を足す。値はダイアログの項目と同じもの
+Object& scene_text(Scene& s, const std::string& id, const TextLook& look) {
+    Object o;
+    o.id = o.name = id;
+    o.type = ObjectType::Text;
+    set_text_look(o, look);
+    s.objects.push_back(std::move(o));
+    return s.objects.back();
+}
+
+// 139. 135 (texts_effects) と同じ 4 つの文字を、シーンデータの文字として保存して読み直す。絵は 135 と同じ
+TestScene texts_saved() {
+    Scene s = make_default_stage(base_settings());
+    s.effects.bloom.intensity = 0.3f;
+    set_camera(s, {0.0f, -60.0f, -1300.0f}, {0.0f, 0.0f, 0.0f});
+    light(s, LightType::Directional, {-300.0f, -700.0f, -600.0f}, {0.0f, 0.0f, 0.0f});
+    const std::array<TextLook, 3> looks = three_looks();
+    for (int i = 0; i < 3; ++i) {
+        Object& o = scene_text(s, "text" + std::to_string(i + 1), looks[static_cast<std::size_t>(i)]);
+        o.transform.position = {-530.0f + 530.0f * static_cast<float>(i), -110.0f, 0.0f};
+        o.transform.rotation = {-14.0f, 26.0f, 0.0f};
+    }
+    TextLook plain = text_look("PLAIN");
+    plain.text.size = 170.0f;
+    plain.text.depth = 50.0f;
+    scene_text(s, "text4", plain).transform.position = {0.0f, 230.0f, 0.0f};
+    TestScene t = make("texts_saved", "シーンの文字: 効果の違う 4 つの文字を保存して読み直す。texts_effects と同じ絵", frame_of(saved(s), 0.0, nullptr));
+    t.same = texts_effects().scene;
+    t.text_effects = 3;
+    return t;
+}
+
+// 140. 全部の値を使った 1 つの文字を、ダイアログの文字と、保存したシーンの文字で描く。シャインと文字アニメは動いている途中 (出す範囲の 0.9 秒目)
+TestScene texts_dialog_same() {
+    Scene base = make_default_stage(base_settings());
+    set_camera(base, {-160.0f, -200.0f, -1200.0f}, {0.0f, -10.0f, 0.0f});
+    light(base, LightType::Directional, {-300.0f, -700.0f, -600.0f}, {0.0f, 0.0f, 0.0f});
+    Material blue = make_preset_material("m_blue", MaterialPreset::ColorMetal, 1.0f, {0.05f, 0.2f, 0.9f}, {});
+    blue.name = "青";
+    base.materials.push_back(blue);
+    TextLook look = text_look("ABC\n<s150>12<p0,-40>34");
+    look.text.size = 280.0f;
+    look.text.letter_spacing = 12.0f;
+    look.text.line_spacing = 20.0f;
+    look.text.align = text3d::Align::Right;
+    look.face_material = MaterialPreset::ColorMetal;
+    look.side_material = MaterialPreset::Copper;
+    look.roughness_scale = 1.4f;
+    look.color = {0.9f, 0.5f, 0.6f};
+    look.bevel.profile = text3d::BevelProfile::Step;
+    look.gradient.enabled = true;
+    look.gradient.blend = text3d::GradientBlend::Multiply;
+    look.gradient.angle = 40.0f;
+    look.glow.strength = 0.2f;
+    look.shine.strength = 1.5f;
+    look.shine.duration = 1.6f;
+    look.shine.delay = 0.1f;
+    look.shine.target = text3d::ShineTarget::AllFrontBevel;
+    look.pattern_count = 2;
+    look.patterns[0].type = text3d::PatternType::Stripe;
+    look.patterns[0].scale = 14.0f;
+    look.patterns[1].type = text3d::PatternType::Hex;
+    look.patterns[1].target = text3d::PatternTarget::Border2;
+    look.patterns[1].scale = 18.0f;
+    look.border_join = text3d::BorderJoin::Miter;
+    look.border_count = 3;
+    for (int i = 0; i < 3; ++i) look.borders[static_cast<std::size_t>(i)].width = 10.0f + 4.0f * static_cast<float>(i);
+    look.borders[0].material = MaterialPreset::BlackPlastic;
+    look.borders[1].material = MaterialPreset::WhitePlastic;
+    look.borders[1].gradient = true;
+    look.borders[1].gradient_color = {0.1f, 0.8f, 0.3f};
+    look.borders[1].gradient_angle = 90.0f;
+    look.borders[1].splits = 2;
+    look.borders[1].split_width = 12.0f;
+    look.borders[1].split_depth = 100.0f;
+    look.borders[1].split_height = 4.0f;
+    look.borders[1].split_material = static_cast<int>(MaterialPreset::Gold);
+    look.borders[2].step_back = 12.0f;
+    look.borders[2].thickness = 90.0f;
+    look.anim.enabled = true;
+    look.anim.duration = 1.8f;
+    look.anim.easing = text3d::Easing::EaseInOut;
+    look.anim.order = text3d::AnimOrder::CenterOut;
+    look.transform.position = {20.0f, -40.0f, 0.0f};
+    look.transform.rotation = {-10.0f, 14.0f, 4.0f};
+    // 一覧の質感を 3 本目の縁取りに割り当てる。カーニングは 2 文字目から
+    const auto common = [](Object& o) {
+        reserve_text_borders(o, 3);
+        o.borders[2].material = "m_blue";
+        o.kerning.text = "ABC\n1234";
+        o.kerning.letters.push_back({"k1", 1, 24.0f, -16.0f});
+        o.transform.pivot = {30.0f, 0.0f, 0.0f};
+    };
+    Scene dialog = base;
+    add_dialog_text(dialog);
+    common(object(dialog, kTextObjectId));
+    TextLook now = look;
+    resolve_shine_time(now, 0.9);
+    resolve_text_anim(now, 0.9, 3.0);
+    Scene s = base;
+    Object& o = scene_text(s, "text1", look);
+    common(o);
+    o.time_in = 1.0f;
+    o.time_out = 4.0f;
+    TestScene t = make("texts_dialog_same", "シーンの文字: 全部の値を使った文字 (制御文字・ベベル・縁取り 3 本・グラデーション・模様・動いているシャインと文字アニメ・割り当てた質感・カーニング) が、同じ値のダイアログの文字と同じ絵",
+                       frame_of(saved(s), 1.9, nullptr));
+    t.same = frame_of(dialog, 0.0, &now);
+    t.text_effects = 1;
+    return t;
+}
+
+// 141. 混ぜた場面: 文字列のキー・出す範囲から測るシャインと退場・値のキーを、変形・くり抜き・散布・グループ・ほかの文字アニメ・被写界深度・映り込み・霧と一緒に。
+// 保存して読み直し、2 秒目を描く
+TestScene texts_keys_mix() {
+    Scene s = make_default_stage(base_settings());
+    s.environment.background.show = true;
+    s.environment.background.blur = 0.6f;
+    s.fog.enabled = true;
+    s.fog.density = 3.0f;
+    CameraProps& cam = blur_camera(s, 6.0f);
+    cam.focus_range = 300.0f;
+    cam.focus_falloff = 600.0f;
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 200.0f, 100.0f}, MaterialPreset::BlackPlastic);
+    floor.shape.size = {3400.0f, 2200.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    front_material(s, floor).roughness = 0.12f;
+    light(s, LightType::Directional, {-400.0f, -800.0f, -500.0f}, {0.0f, 0.0f, 0.0f});
+    remove_unused_materials(s);
+    set_camera(s, {80.0f, -260.0f, -1250.0f}, {0.0f, -10.0f, 0.0f});
+    const std::array<TextLook, 3> looks = three_looks();
+    const auto key = [&s](const std::string& target, double time, std::initializer_list<float> v) {
+        if (set_key(s, target, time, std::vector<float>(v), 1e-6) < 0) throw std::runtime_error("見た目のテスト: キーを打てない: " + target);
+    };
+    const auto say = [&s](const std::string& id, double time, const char* string) {
+        if (set_text_string_key(s, id, time, string, 1e-6) < 0) throw std::runtime_error("見た目のテスト: 文字列のキーを打てない: " + id);
+    };
+    // 左: 「3」→「2」→「15」と変わる文字の 3 つ目。グラデーションの角度と色もキー。ひねって、円柱でくり抜く (縁取りのある文字は閉じた立体でないので、くり抜けない)
+    {
+        TextLook look = looks[0];
+        look.text.string = "3";
+        look.border_count = 0;
+        Object& o = scene_text(s, "text1", look);
+        o.transform.position = {-470.0f, -40.0f, 60.0f};
+        o.transform.rotation = {0.0f, 20.0f, 0.0f};
+        o.style.shine.duration = 1.0f;
+        o.style.shine.delay = 0.25f;
+        o.style.shine.interval = 1.0f;
+        o.time_in = 0.5f;
+        Deformer twist = make_deformer(DeformType::Twist);
+        twist.id = next_deformer_id(o.deforms);
+        twist.amount = 20.0f;
+        o.deforms.push_back(twist);
+        const std::string hole = add_boolean_shape(s, "text1", BasicShapeKind::Cylinder, BooleanOp::Subtract, {{-90.0f, -110.0f, -35.0f}, {90.0f, 110.0f, 35.0f}});
+        if (hole.empty()) throw std::runtime_error("見た目のテスト: 文字をくり抜けない");
+        object(s, hole).shape.size.x = object(s, hole).shape.size.z = 80.0f;
+        object(s, hole).transform.position = {165.0f, 25.0f, 0.0f};
+        say("text1", 0.0, "3");
+        say("text1", 1.0, "2");
+        say("text1", 2.0, "15");
+        key("text1.look.gradient.angle", 0.0, {0.0f});
+        key("text1.look.gradient.angle", 4.0, {180.0f});
+        key("text1.look.gradient.stops.0.color", 0.0, {1.0f, 0.6f, 0.05f});
+        key("text1.look.gradient.stops.0.color", 4.0, {0.05f, 0.6f, 1.0f});
+    }
+    // 中: グループの中で退場していく文字 (出す範囲は 2.6 秒まで)。縁取りの太さと溝の底の高さがキー
+    {
+        Object group;
+        group.id = group.name = "group1";
+        group.type = ObjectType::Empty;
+        group.transform.position = {20.0f, -20.0f, 160.0f};
+        group.transform.rotation = {0.0f, -16.0f, 0.0f};
+        s.objects.push_back(group);
+        TextLook look = looks[1];
+        look.text.string = "GOLD";
+        look.text.size = 210.0f;
+        look.anim.enabled = true;
+        look.anim.duration = -1.2f;
+        look.anim.unit = text3d::AnimUnit::Characters;
+        look.anim.transform.position = {0.0f, -260.0f, 0.0f};
+        Object& o = scene_text(s, "text2", look);
+        o.parent = "group1";
+        o.time_out = 2.6f;
+        key("text2.borders.0.width", 0.0, {6.0f});
+        key("text2.borders.0.width", 4.0, {26.0f});
+        key("text2.borders.0.split_height", 0.0, {-10.0f});
+        key("text2.borders.0.split_height", 4.0, {14.0f});
+    }
+    // 右: 散布した小さな文字。発光の色と縁取りの色がキー
+    {
+        TextLook look = looks[2];
+        look.text.string = "7";
+        look.text.size = 150.0f;
+        look.text.depth = 40.0f;
+        Object& o = scene_text(s, "text3", look);
+        o.transform.position = {480.0f, 0.0f, 0.0f};
+        scatter(o, ScatterArea::Box, {380.0f, 260.0f, 300.0f}, 7.0f).spacing = 110.0f;
+        key("text3.look.glow.strength", 0.0, {0.0f});
+        key("text3.look.glow.strength", 4.0, {1.0f});
+        key("text3.borders.0.color", 0.0, {0.05f, 0.75f, 0.95f});
+        key("text3.borders.0.color", 4.0, {0.95f, 0.75f, 0.05f});
+    }
+    TextAnimator wave = make_text_animator(TextAnimKind::Wave, "textanim1");
+    wave.position = {0.0f, 14.0f, 0.0f};
+    wave.rotation = {0.0f, 0.0f, 0.0f};
+    s.text_animators.push_back(wave);
+    TestScene t = make("texts_keys_mix", "シーンの文字の混ぜた場面: 左 = 文字列のキー (3 → 2 → 15) とグラデーションのキー、ひねりとくり抜き・中 = グループの中で退場する文字と縁取りのキー・右 = 散布した文字。波の文字アニメ・被写界深度・床の映り込み・霧",
+                       frame_of(saved(s), 2.0, nullptr));
+    t.quality.dof_views = 19;
+    t.quality.reflection = ReflectionQuality::Standard;
+    t.text_effects = 3;
+    return t;
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -5588,6 +5814,9 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(texts_reflect());
     v.push_back(texts_rays());
     v.push_back(texts_mix());
+    v.push_back(texts_saved());
+    v.push_back(texts_dialog_same());
+    v.push_back(texts_keys_mix());
     return v;
 }
 

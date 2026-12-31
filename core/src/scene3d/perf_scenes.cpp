@@ -11,6 +11,7 @@
 #include "scene3d/animation.hpp"
 #include "scene3d/scene_copies.hpp"
 #include "scene3d/scene_io.hpp"
+#include "scene3d/scene_text.hpp"
 
 namespace scene3d {
 
@@ -94,6 +95,7 @@ Scene perf_scene_frame(PerfScene scene, const Scene& base, int frame) {
         resolve_shine_time(look, time);
         shown = compose_text_scene(std::move(shown), look);
     }
+    compose_scene_texts(shown, time);
     apply_text_animators(base, time, shown);
     draw_all_copies(shown);
     return shown;

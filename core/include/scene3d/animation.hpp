@@ -18,6 +18,10 @@ namespace scene3d {
 // アニメ・コントロールで動かせるプロパティ。target = "<id>.<名前>"
 //   オブジェクト: position / rotation / scale (3)、text.size / text.depth / text.letter_spacing /
 //                 text.line_spacing / bevel.width / bevel.depth / borders.<番号>.width (1、形が変わる)
+//   シーンの文字 (ダイアログの文字 _text 以外。M2-80): text.string (1、文字列の番号。「止める」だけ)、
+//                 borders.<番号>.step_back / thickness / bevel / split_width / split_depth / split_height (1、形が変わる)・
+//                 glow / gradient_angle (1)・color / gradient_color / split_color (3)、
+//                 look.<名前> (text_style_fields.hpp の表の、数値 (1) と色・位置など (3))
 //   カメラ: position / target (3)、fov / focus / aperture (1)
 //   ライト: color / position / direction (3)、intensity / cone (1)
 //   質感: base_color / emission (3)、metallic / roughness (1)
@@ -41,6 +45,8 @@ struct PropertyInfo {
     // 形を作り直す値 (文字の大きさ・奥行き・ベベル・縁の太さ)。アニメさせると毎フレーム形を作り直すので、
     // エディタでは「重い」印を付けて知らせる
     bool affects_shape = false;
+    // 間の値が無い (文字列の番号)。キーの動き方は、どれも「止める」として読む
+    bool hold_only = false;
 };
 
 // 書き込み先。成分ごとのポインタ (Vec3 の x, y, z は別のメンバなので、1 つのポインタからは辿らない)
@@ -79,8 +85,8 @@ float apply_ease_curve(const EaseCurve& curve, float t);
 inline float apply_key_ease(const Key& key, float t) { return apply_ease_curve(key, t); }
 
 // トラックの time での値を out に入れる (out はキーの値の次元数にそろえる)。
-// 最初のキーより前は最初の値、最後のキーより後は最後の値。キーが無ければ false
-bool sample_track(const Track& track, double time, std::vector<float>& out);
+// 最初のキーより前は最初の値、最後のキーより後は最後の値。キーが無ければ false。hold_only なら全部のキーを「止める」として読む
+bool sample_track(const Track& track, double time, std::vector<float>& out, bool hold_only = false);
 // トラックの値を 0 秒から time まで足した値 (速さ → 進んだ量)。キーが無ければ false
 bool integrate_track(const Track& track, double time, std::vector<double>& out);
 

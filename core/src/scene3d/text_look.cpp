@@ -23,7 +23,11 @@ text3d::MaterialPreset clamp_preset(text3d::MaterialPreset p) {
     return static_cast<text3d::MaterialPreset>(v);
 }
 
-std::string material_id(const char* suffix) { return std::string(kTextMaterialPrefix) + suffix; }
+std::string material_id(std::string_view prefix, std::string_view suffix) {
+    std::string id(prefix);
+    id += suffix;
+    return id;
+}
 
 int border_count(const TextLook& look) { return std::clamp(look.border_count, 0, text3d::kMaxBorderLayers); }
 
@@ -43,7 +47,7 @@ Material make_preset_material(std::string id, text3d::MaterialPreset preset, flo
     return m;
 }
 
-Object make_text_object(const TextLook& look) {
+Object make_text_object(const TextLook& look, std::string_view prefix) {
     Object o;
     o.id = kTextObjectId;
     o.name = "文字";
@@ -52,9 +56,9 @@ Object make_text_object(const TextLook& look) {
     o.text = look.text;
     o.bevel = look.bevel;
     o.border_join = look.border_join;
-    o.materials.front = material_id("front");
+    o.materials.front = material_id(prefix, "front");
     o.materials.bevel = o.materials.front;
-    o.materials.side = material_id("side");
+    o.materials.side = material_id(prefix, "side");
     o.materials.back = o.materials.side;
     o.effects = make_text_effects(look);
     for (int i = 0; i < border_count(look); ++i) {
@@ -65,7 +69,7 @@ Object make_text_object(const TextLook& look) {
         out.thickness = b.thickness;
         out.bevel = b.bevel;
         out.bevel_profile = b.bevel_profile;
-        out.material = material_id(("border" + std::to_string(i + 1)).c_str());
+        out.material = b.same_as_text ? o.materials.front : material_id(prefix, "border" + std::to_string(i + 1));
         // 厚みの分割を底まで切ったとき、底の高さが 0 でなければ本物の段差にする (形が変わる)
         if (i < text3d::kEffectBorderLayers && b.splits > 0 && finite_or(b.split_depth, 0.0f) >= 100.0f) {
             out.steps.count = std::clamp(b.splits, 0, text3d::kMaxSideGrooves);
@@ -77,20 +81,20 @@ Object make_text_object(const TextLook& look) {
     return o;
 }
 
-std::vector<Material> make_text_materials(const TextLook& look) {
+std::vector<Material> make_text_materials(const TextLook& look, std::string_view prefix) {
     std::vector<Material> out;
     // 質感の色は「色のメタル」のときだけ掛ける (ほかのプリセットは元の色のまま)
     const auto tint = [&](text3d::MaterialPreset p) {
         return p == text3d::MaterialPreset::ColorMetal ? look.color : Vec3{1.0f, 1.0f, 1.0f};
     };
-    out.push_back(make_preset_material(material_id("front"), look.face_material, look.roughness_scale,
+    out.push_back(make_preset_material(material_id(prefix, "front"), look.face_material, look.roughness_scale,
                                        tint(look.face_material)));
-    out.push_back(make_preset_material(material_id("side"), look.side_material, look.roughness_scale,
+    out.push_back(make_preset_material(material_id(prefix, "side"), look.side_material, look.roughness_scale,
                                        tint(look.side_material)));
     for (int i = 0; i < border_count(look); ++i) {
         const BorderLook& b = look.borders[static_cast<std::size_t>(i)];
         const float glow = std::max(finite_or(b.glow, 0.0f), 0.0f);
-        out.push_back(make_preset_material(material_id(("border" + std::to_string(i + 1)).c_str()), b.material,
+        out.push_back(make_preset_material(material_id(prefix, "border" + std::to_string(i + 1)), b.material,
                                            look.roughness_scale, b.color, b.color * glow));
     }
     return out;
@@ -363,25 +367,23 @@ std::string text_effects_key(const TextEffects& e) {
     return out;
 }
 
-namespace {
-
-// 項目 slot に割り当てた一覧の質感を、描く文字 text の枠に入れる (M1-10)。無い質感・予約の id は使わない
-void apply_text_materials(Object& text, const Object& slot, const Scene& scene) {
+void apply_text_materials(Object& text, const Object& slot, const Scene& scene, const SceneIds* ids) {
     const auto assigned = [&](const std::string& id) {
-        return !id.empty() && !is_reserved_material(id) && find_material(scene, id) != nullptr;
+        return !id.empty() && !is_reserved_material(id) && find_material(scene, id, ids) != nullptr;
     };
+    const std::string own_front = text.materials.front;
     const FaceMaterialIds& from = slot.materials;
     FaceMaterialIds& to = text.materials;
     if (assigned(from.front)) to.front = to.bevel = to.side = to.back = from.front;  // ほかの面は前面と同じ
     if (assigned(from.bevel)) to.bevel = from.bevel;
     if (assigned(from.side)) to.side = to.back = from.side;
     if (assigned(from.back)) to.back = from.back;
-    for (std::size_t i = 0; i < text.borders.size() && i < slot.borders.size(); ++i) {
-        if (assigned(slot.borders[i].material)) text.borders[i].material = slot.borders[i].material;
+    for (std::size_t i = 0; i < text.borders.size(); ++i) {
+        std::string& border = text.borders[i].material;
+        if (i < slot.borders.size() && assigned(slot.borders[i].material)) border = slot.borders[i].material;
+        else if (border == own_front) border = to.front;  // 文字の前面と同じ (same_as_text)
     }
 }
-
-}  // namespace
 
 void reserve_text_borders(Object& slot, int count) {
     const auto n = static_cast<std::size_t>(std::clamp(count, 0, text3d::kMaxBorderLayers));
@@ -396,8 +398,10 @@ std::optional<Material> text_look_material(const TextLook& look, int slot) {
         index = 1;
         label = "側面";
     } else if (slot >= kSlotBorder) {
-        index = 2 + static_cast<std::size_t>(slot - kSlotBorder);
-        label = "縁取り" + std::to_string(slot - kSlotBorder + 1);
+        const auto i = static_cast<std::size_t>(slot - kSlotBorder);
+        const bool same = i < look.borders.size() && static_cast<int>(i) < border_count(look) && look.borders[i].same_as_text;
+        index = same ? 0 : 2 + i;
+        label = "縁取り" + std::to_string(i + 1);
     }
     if (index >= all.size()) return std::nullopt;
     Material m = std::move(all[index]);

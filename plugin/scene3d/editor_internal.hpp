@@ -55,6 +55,7 @@
 #include "scene3d/play_range.hpp"
 #include "scene3d/preset_groups.hpp"
 #include "scene3d/scene.hpp"
+#include "scene3d/scene_text.hpp"
 #include "scene3d/shape_worker.hpp"
 #include "scene3d/solo.hpp"
 #include "scene3d/text_look.hpp"
@@ -114,8 +115,9 @@ enum class Trouble {
     HostWrite,   // 本体へ反映できない
     Backdrop,    // プレビューの背景の画像を読めない
     Undecided,   // 参照先に同じ名前のファイルが 2 つ以上あって、選べない (M2-71)
+    Fonts,       // シーンの文字のフォントが無い (M2-80)
 };
-constexpr int kTroubleCount = 7;
+constexpr int kTroubleCount = 8;
 // 時間で消える注意の種類。Cursor は、本体のカーソルを動かせたら先に消す。PlayAhead は、もう一度先読みを始めたら先に消す
 enum class Notice { Other, Cursor, PlayAhead };
 

@@ -834,6 +834,27 @@ int run() {
                               report.render.caustics_drawn == caustics && compare(again, first, t.tolerance).max <= 1;
         }
 
+        // もう 1 つの作り方の場面 (M2-80) を描いて、同じ絵かを比べる
+        bool same = true;
+        if (t.same) {
+            const scene3d::SceneIds same_ids(*t.same);
+            scene3d::SceneShapes same_shapes(shapes, *t.same, scene3d::ShapeQuality::Final, glyphs, &same_ids);
+            in.scene = &*t.same;
+            in.shape_of = [&](const scene3d::Object& o) { return same_shapes.get(o); };
+            Image other;
+            std::string error;
+            scene3d::plugin::SceneRenderReport report;
+            if (!renderer.render(target.Get(), in, report) || !read_back(device.Get(), target.Get(), other, error)) {
+                same = false;
+            } else {
+                const Diff d = compare(other, first, t.tolerance);
+                same = d.same_size && d.fraction <= t.tolerance.fraction && d.mean <= t.tolerance.mean;
+                r.note += format("もう 1 つの作り方との差 %zu 画素 (最大 %d) ", d.over, d.max);
+                std::wstring ignored;
+                if (!same) scene3d::render_test::write_png((opt.out / (scene3d::plugin::from_utf8(t.name) + L".same.png")).wstring(), other, ignored);
+            }
+        }
+
         std::wstring werror;
         const fs::path actual_path = opt.out / (scene3d::plugin::from_utf8(t.name) + L".png");
         if (!scene3d::render_test::write_png(actual_path.wstring(), first, werror)) {
@@ -869,6 +890,11 @@ int run() {
                     scene3d::render_test::write_png(diff_path.wstring(), r.diff.image, werror);
                 }
             }
+        }
+        if (!same) {
+            r.status = "失敗";
+            r.failed = true;
+            r.note += "もう 1 つの作り方で描くと、絵が違う ";
         }
         if (!caustics_steady) {
             r.status = "失敗";

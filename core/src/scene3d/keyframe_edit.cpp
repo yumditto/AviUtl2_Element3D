@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <unordered_set>
 
 namespace scene3d {
 
@@ -20,6 +21,13 @@ const Track* find_track(const Scene& scene, std::string_view target) {
     return nullptr;
 }
 
+static std::vector<float> read_property(const Scene& scene, std::string_view target, const SceneIds* ids) {
+    const PropertyRef ref = find_property(const_cast<Scene&>(scene), target, ids);
+    std::vector<float> v;
+    for (int i = 0; i < ref.info.dims; ++i) v.push_back(*ref.components[static_cast<std::size_t>(i)]);
+    return v;
+}
+
 int find_key(const Track& track, double time, double tolerance) {
     int best = -1;
     double best_d = std::numeric_limits<double>::infinity();
@@ -33,12 +41,7 @@ int find_key(const Track& track, double time, double tolerance) {
     return best;
 }
 
-std::vector<float> read_property(const Scene& scene, std::string_view target) {
-    const PropertyRef ref = find_property(const_cast<Scene&>(scene), target);
-    std::vector<float> v;
-    for (int i = 0; i < ref.info.dims; ++i) v.push_back(*ref.components[static_cast<std::size_t>(i)]);
-    return v;
-}
+std::vector<float> read_property(const Scene& scene, std::string_view target) { return read_property(scene, target, nullptr); }
 
 namespace {
 
@@ -82,6 +85,7 @@ int set_key(Scene& scene, std::string_view target, double time, std::span<const 
     for (const Key& other : track->keys) {
         if (other.t < time) static_cast<EaseCurve&>(k) = other;
     }
+    if (info.hold_only) k.hold();  // 文字列 (M2-80)
     track->keys.push_back(std::move(k));
     sort_keys(*track);
     return index_of_time(*track, time);
@@ -159,20 +163,41 @@ Scene apply_edit(const Scene& base, const Scene& before, const Scene& after, dou
     Scene result = after;
     result.animation = base.animation;
     for (Object& o : result.objects) o.in_range = true;  // その時間で決めた値 (evaluate がまた決める。M2-5)
-    for (const std::string& target : list_properties(result)) {
-        const std::vector<float> base_v = read_property(base, target);
-        const std::vector<float> after_v = read_property(after, target);
-        if (find_track(base, target)) {
+    // 値の数が多い (シーンの文字 1 つで 50 ほど) ので、id と行き先は表で探す
+    const SceneIds base_ids(base), before_ids(before), after_ids(after), result_ids(result);
+    std::unordered_set<std::string_view> tracked, bound;
+    for (const Track& t : base.animation) tracked.insert(t.target);
+    for (const Control& c : result.controls) {
+        for (const ControlBinding& b : c.bindings) bound.insert(b.target);
+    }
+    std::vector<std::string> targets = list_properties(result);
+    {
+        // 一覧に並ばない値 (オフのグラデーションの角度など) のキー・コントロールも、同じように扱う
+        const std::unordered_set<std::string> listed(targets.begin(), targets.end());
+        const auto add = [&](std::string_view target) {
+            if (std::string t(target); !listed.contains(t)) targets.push_back(std::move(t));
+        };
+        for (const std::string_view t : tracked) add(t);
+        for (const std::string_view t : bound) {
+            if (!tracked.contains(t)) add(t);
+        }
+    }
+    for (const std::string& target : targets) {
+        const bool has_track = tracked.contains(target);
+        if (!has_track && !bound.contains(target)) continue;
+        const std::vector<float> base_v = read_property(base, target, &base_ids);
+        const std::vector<float> after_v = read_property(after, target, &after_ids);
+        if (has_track) {
             // 画面の値は evaluate の結果なので、元の値に戻してから、変わっていればキーを置く
             if (!base_v.empty()) write_property(result, target, base_v);
-            const std::vector<float> before_v = read_property(before, target);
+            const std::vector<float> before_v = read_property(before, target, &before_ids);
             if (before_v.size() == after_v.size() && before_v != after_v) {
                 set_key(result, target, time, after_v, tolerance);
             }
             continue;
         }
         if (base_v.size() != after_v.size()) continue;  // 新しく足したもの
-        PropertyRef ref = find_property(result, target);
+        PropertyRef ref = find_property(result, target, &result_ids);
         for (int i = 0; i < ref.info.dims; ++i) {
             if (is_control_bound(result, target, i)) *ref.components[static_cast<std::size_t>(i)] = base_v[static_cast<std::size_t>(i)];
         }

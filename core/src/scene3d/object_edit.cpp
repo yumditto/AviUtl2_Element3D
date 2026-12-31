@@ -4,6 +4,7 @@
 #include <cmath>
 #include <map>
 #include <set>
+#include <type_traits>
 
 #include "scene3d/hierarchy.hpp"
 #include "scene3d/modifiers.hpp"
@@ -12,7 +13,9 @@
 #include "scene3d/revolve.hpp"
 #include "scene3d/sweep.hpp"
 #include "scene3d/scene_io.hpp"
+#include "scene3d/scene_text.hpp"
 #include "scene3d/text_look.hpp"
+#include "scene3d/text_style_fields.hpp"
 
 namespace scene3d {
 
@@ -402,13 +405,19 @@ namespace {
 // 形を保って 2 つに分け、直線・止める はそのまま。ほかのイージングは前の区間と同じ形を後ろにも使う (動きが少し変わる)
 void insert_split_key(Track& tr, double time, double tolerance) {
     if (tr.keys.empty() || find_key(tr, time, tolerance) >= 0) return;
+    const bool hold = tr.target.ends_with(kTextStringProperty);  // 文字列のキー (M2-80) は「止める」だけ
     std::vector<float> v;
-    if (!sample_track(tr, time, v)) return;
+    if (!sample_track(tr, time, v, hold)) return;
     std::size_t next = 0;
     while (next < tr.keys.size() && tr.keys[next].t < time) ++next;
     Key added;
     added.t = time;
     added.v = v;
+    if (hold) {
+        added.hold();
+        tr.keys.insert(tr.keys.begin() + static_cast<std::ptrdiff_t>(next), std::move(added));
+        return;
+    }
     if (next == 0 || next == tr.keys.size()) {
         // 最初のキーより前・最後のキーより後: 値は変わらない区間なので、直線のキー
         tr.keys.insert(tr.keys.begin() + static_cast<std::ptrdiff_t>(next), std::move(added));
@@ -456,6 +465,33 @@ void insert_split_key(Track& tr, double time, double tolerance) {
     tr.keys.insert(tr.keys.begin() + static_cast<std::ptrdiff_t>(next), std::move(added));
 }
 
+// 分けた文字の、出す範囲の始めと終わりから測る値 (M2-80。シャインの開始・文字アニメのタイミング) を、範囲が変わった分だけずらし、
+// 分ける前と同じ時間に動くようにする。name = 「look.」の後ろ
+void shift_text_time(Scene& scene, Object& text, std::string_view name, double delta) {
+    const float d = static_cast<float>(std::clamp(delta, -1.0e6, 1.0e6));
+    with_keyable_style_field(text.style, name, [&](auto& value) {
+        if constexpr (std::is_same_v<std::remove_reference_t<decltype(value)>, float>) value += d;
+    });
+    if (Track* tr = find_track(scene, text.id + ".look." + std::string(name))) {
+        for (Key& k : tr->keys) {
+            for (float& v : k.v) v += d;
+        }
+    }
+}
+
+// front が time まで、back が time からになる前に呼ぶ。end = 分ける前の終わり (無ければ無限)
+void keep_split_text_time(Scene& scene, Object& front, Object& back, double time, double end) {
+    if (!is_scene_text(front) || !is_scene_text(back)) return;
+    const double passed = time - static_cast<double>(front.time_in);
+    shift_text_time(scene, back, "shine.delay", -passed);
+    // 文字アニメは、時間が正なら始めから、負なら終わりから測る
+    float duration = front.style.anim.duration;
+    std::vector<float> v;
+    if (const Track* tr = find_track(scene, front.id + ".look.anim.duration"); tr && sample_track(*tr, time, v) && !v.empty()) duration = v.front();
+    if (duration >= 0.0f) shift_text_time(scene, back, "anim.timing", -passed);
+    else shift_text_time(scene, front, "anim.timing", time - end);
+}
+
 bool owned_by(const std::string& target, const std::vector<std::string>& ids) {
     return std::any_of(ids.begin(), ids.end(), [&](const std::string& id) {
         return target.size() > id.size() && target.compare(0, id.size(), id) == 0 && target[id.size()] == '.';
@@ -497,6 +533,7 @@ std::string split_object(Scene& scene, std::string_view id_view, double time) {
     Object* a = find(id);
     Object* b = find(copy);
     if (!a || !b) return {};
+    keep_split_text_time(scene, *a, *b, time, in + scene_text_time(*a, scene.settings.duration, in).length);
     a->time_out = static_cast<float>(time);
     b->name = name;
     b->time_in = static_cast<float>(time);

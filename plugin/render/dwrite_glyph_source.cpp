@@ -154,7 +154,8 @@ ComPtr<IDWriteFactory2> create_dwrite_factory() {
     return factory;
 }
 
-ComPtr<IDWriteFont> find_system_font(IDWriteFactory* factory, const wchar_t* family_name) {
+ComPtr<IDWriteFont> find_system_font(IDWriteFactory* factory, const wchar_t* family_name, bool* exact) {
+    if (exact) *exact = false;
     if (!factory) return nullptr;
     ComPtr<IDWriteFontCollection> collection;
     if (FAILED(factory->GetSystemFontCollection(&collection, FALSE))) return nullptr;
@@ -170,6 +171,7 @@ ComPtr<IDWriteFont> find_system_font(IDWriteFactory* factory, const wchar_t* fam
                                                 DWRITE_FONT_STYLE_NORMAL, &font))) {
             continue;
         }
+        if (exact) *exact = name == family_name;
         return font;
     }
     return nullptr;

@@ -28,6 +28,7 @@
 #include "scene3d/host_space.hpp"
 #include "scene3d/scene_copies.hpp"
 #include "scene3d/scene_io.hpp"
+#include "scene3d/scene_text.hpp"
 #include "scene3d/shape.hpp"
 #include "scene3d/text_look.hpp"
 #include "scene_renderer.hpp"
@@ -132,6 +133,7 @@ struct Instance {
     std::string data;
     std::shared_ptr<const Scene> parsed;
     bool parsed_once = false;
+    std::string fonts_warned;  // 前にログに出した、無いフォント (M2-80)
 };
 
 std::mutex g_render_mutex;
@@ -178,6 +180,14 @@ void log_once(Instance* inst, const std::wstring& line, bool warn) {
     } else {
         log_info(line);
     }
+}
+
+// シーンの文字のフォントが無ければ、名前をログに出す (M2-80)。同じ組は 1 回だけ (ほかの知らせと入れ替わっても繰り返さない)
+void warn_missing_fonts(Instance* inst, const Scene& scene) {
+    std::string fonts = missing_fonts(scene_text_fonts(scene));
+    if (fonts == inst->fonts_warned) return;
+    inst->fonts_warned = std::move(fonts);
+    if (!inst->fonts_warned.empty()) log_warn(L"[scene3d] フォントがありません (代わりのフォントで描きます): " + from_utf8(inst->fonts_warned));
 }
 
 // プロセスで最初の絵を描き終えたときに 1 回だけ、かかった時間をログに出す (シェーダの用意の重さを比べるため。M2-58)
@@ -495,6 +505,10 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         const auto t_eval = std::chrono::steady_clock::now();
         Scene scene =
             compose_text_scene(evaluate_frame(*base, t, std::span<const float>(controls.data(), control_count)), look);
+        const auto t_texts = std::chrono::steady_clock::now();
+        const auto scene_texts = std::count_if(scene.objects.begin(), scene.objects.end(), is_scene_text);
+        compose_scene_texts(scene, t);  // シーンの文字 (M2-80)
+        const double texts_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_texts).count();
         apply_text_animators(*base, t, scene);  // エディタの文字アニメ (シーン時間で。ディレイはキーを遅れた時刻で読む)
         const double eval_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_eval).count();
         // 画像・モデルが元の場所に無ければ、プリセットの参照先から探す (M2-71)。読み終わっていないときだけ待つ (出力は、違う絵にしないよう長めに)
@@ -649,6 +663,7 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         }
         editor_notify_rendered(video->object->handle);
 
+        if (scene_texts > 0) warn_missing_fonts(inst, *base);
         if (!model_error.empty()) log_once(inst, L"[scene3d] モデルを読めません (代わりの箱で描きます): " + model_error, true);
         if (!report.light_error.empty()) log_once(inst, L"[scene3d] 配光を読めません (配光なしで照らします): " + report.light_error, true);
         if (!report.env_error.empty()) log_once(inst, L"[scene3d] 環境の画像を読めません (スタジオで描きます): " + report.env_error, true);
@@ -712,6 +727,7 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
             if (report.render.text_effects > 0) {
                 line += format(L" 文字の効果=%d組 (送り直し %d)", report.render.text_effects, report.render.text_effect_uploads);
             }
+            if (scene_texts > 0) line += format(L" シーンの文字=%d個 (%.2fms)", static_cast<int>(scene_texts), texts_ms);
             if (report.render.fog_cells > 0) line += format(L" 霧=%d万升", (report.render.fog_cells + 5000) / 10000);
             if (report.render.volumes > 0) {
                 line += format(L" 煙・雲=%d個", report.render.volumes);

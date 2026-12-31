@@ -58,7 +58,7 @@ private:
 Microsoft::WRL::ComPtr<IDWriteFactory2> create_dwrite_factory();
 
 // AviUtl2 の get_font() で見つからなかったときの代替: システムのフォントから名前で探し、
-// 無ければ "Yu Gothic UI" → "Segoe UI" の順で探す
-Microsoft::WRL::ComPtr<IDWriteFont> find_system_font(IDWriteFactory* factory, const wchar_t* family_name);
+// 無ければ "Yu Gothic UI" → "Segoe UI" の順で探す。exact (null でもよい) に、名前どおりのものが見つかったかを入れる
+Microsoft::WRL::ComPtr<IDWriteFont> find_system_font(IDWriteFactory* factory, const wchar_t* family_name, bool* exact = nullptr);
 
 }  // namespace text3d::win
