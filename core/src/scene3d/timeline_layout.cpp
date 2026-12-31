@@ -33,4 +33,9 @@ TimeRuler time_ruler(double length, float width, float min_gap) {
 
 float centered_label(float x, float w, float lo, float hi) { return std::max(std::min(x - w * 0.5f, hi - w), lo); }
 
+RangeBand range_band(float x0, float x1, float grip) {
+    const float inner = std::min(grip, std::max(x1 - x0, 0.0f) / 3.0f);
+    return {x0 + inner - grip, x0 + inner, x1 - inner, x1 - inner + grip};
+}
+
 }  // namespace scene3d

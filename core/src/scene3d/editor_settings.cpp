@@ -71,6 +71,11 @@ constexpr Item view_flag(const char* key) {
             [](EditorSettings& s, const json::Value& v) { read_value(v, s.view.*Member); }};
 }
 template <auto Member>
+constexpr Item play_flag(const char* key) {
+    return {"play", key, [](const EditorSettings& s) { return write_value(s.play.*Member); },
+            [](EditorSettings& s, const json::Value& v) { read_value(v, s.play.*Member); }};
+}
+template <auto Member>
 constexpr Item background_color(const char* key) {
     return {"view", key, [](const EditorSettings& s) { return write_color(s.view.background.*Member); },
             [](EditorSettings& s, const json::Value& v) { read_color(v, s.view.background.*Member); }};
@@ -124,6 +129,8 @@ constexpr Item kItems[] = {
     {"view", "wheel_center", [](const EditorSettings& s) { return json::Value(kWheelNames[static_cast<std::size_t>(s.view.wheel_pivot)]); },
      [](EditorSettings& s, const json::Value& v) { read_name(v, kWheelNames, s.view.wheel_pivot); }},
     view_flag<&ViewSettings::pivot_render_camera>("center_render_camera"),
+    play_flag<&PlaySettings::once>("once"),
+    play_flag<&PlaySettings::return_to_start>("return_to_start"),
     preset_places<PresetKind::Material>("material"),
     preset_places<PresetKind::Model>("model"),
     preset_places<PresetKind::Environment>("environment"),

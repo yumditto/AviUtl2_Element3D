@@ -31,6 +31,13 @@ struct ViewSettings {
     bool operator==(const ViewSettings&) const = default;
 };
 
+// エディタの再生のしかた (M2-75)。タイムラインの再生ボタンの右クリックで選ぶ
+struct PlaySettings {
+    bool once = false;             // false = 範囲を繰り返す / true = 1 回で止まる
+    bool return_to_start = false;  // 止めたら、再生を始めた時間に戻る
+    bool operator==(const PlaySettings&) const = default;
+};
+
 struct EditorSettings {
     // 全般
     bool live_update = false;    // ドラッグ中も本体に反映
@@ -38,6 +45,7 @@ struct EditorSettings {
     bool lens_keep_size = true;  // 画角を変えても注視点の面の大きさを保つ (視点を前後に動かす)
     bool show_timing = false;    // 処理時間を視点の左下に出す
     ViewSettings view;
+    PlaySettings play;
     KeyChanges keys;  // ショートカットキー: 初めから変えた命令だけ (M2-70)
     std::array<PresetPlaces, kPresetKinds> presets;  // プリセットの参照先: 種類ごと (M2-71)
     bool operator==(const EditorSettings&) const = default;

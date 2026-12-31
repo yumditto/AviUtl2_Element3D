@@ -40,6 +40,8 @@ constexpr unsigned kRanges = place::kObjects | place::kBottom;  // 出す範囲�
 constexpr CommandRow kCommands[] = {
     // 全体
     {Command::Play, "play", "再生と停止", place::kAnywhere, {key(KeyCode::Space)}, [] { g.playing ? stop_playback() : start_playback(); }},
+    {Command::RangeStart, "range_start", "再生範囲の始めを今の時間に", place::kAnywhere, {key(KeyCode::B)}, [] { set_range_edge(true); }},
+    {Command::RangeEnd, "range_end", "再生範囲の終わりを今の時間に", place::kAnywhere, {key(KeyCode::N)}, [] { set_range_edge(false); }},
     {Command::Undo, "undo", "元に戻す", place::kAnywhere, {ctrl(KeyCode::Z)}, [] { later(undo); }},
     {Command::Redo, "redo", "やり直す", place::kAnywhere, {ctrl(KeyCode::Y), ctrl_shift(KeyCode::Z)}, [] { later(redo); }},
     {Command::WideView, "wide_view", "視点を広げる", place::kAnywhere, {key(KeyCode::Tab)}, toggle_wide_view, true},

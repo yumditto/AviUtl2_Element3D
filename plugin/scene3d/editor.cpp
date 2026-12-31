@@ -192,7 +192,7 @@ void frame() {
     if (g.has_doc && g.edited) {
         g.scene = apply_edit(g.scene, g.eval_before, g.eval, snap_time(g.time), key_tolerance());
         g.view_dirty = true;
-        stop_playback();  // 値を変えたら止める (動いている時間にキーを打たないように)
+        stop_playback(true);  // 値を変えたら止める (動いている時間にキーを打たないように)
     }
 
     // 操作の確定・形の頼み直し
@@ -247,6 +247,7 @@ void frame() {
     } else {
         KillTimer(g.hwnd, kFrameTimer);
     }
+    schedule_play_frame();
 }
 
 LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
@@ -444,6 +445,7 @@ void editor_notify_rendered(OBJECT_HANDLE) {
 void editor_shutdown() {
     g.worker.reset();  // 裏のスレッドを止める
     stop_presets();
+    release_play_clock();
     shutdown_perf();
     if (g.imgui_ready) {
         save_preferences();

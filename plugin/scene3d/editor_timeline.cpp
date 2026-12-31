@@ -1,4 +1,4 @@
-// タイムライン: 再生・時間の目盛り・行・キー・範囲のバー (docs/code-map.md)。上の 1 行は editor_timeline_bar.cpp
+// タイムライン: 時間の目盛り・行・キー・範囲のバー (docs/code-map.md)。上の 1 行は editor_timeline_bar.cpp、再生と再生範囲は editor_playback.cpp
 #include "editor_internal.hpp"
 
 #include <algorithm>
@@ -78,51 +78,6 @@ void set_time(double t) {
 }
 
 }  // namespace
-
-// 再生の長さ: 「設定」の長さ (0 ならキーの最後まで)
-double play_length() {
-    double len = g.scene.settings.duration;
-    if (len <= 0.0) {
-        for (const Track& t : g.scene.animation) {
-            if (!t.keys.empty()) len = std::max(len, t.keys.back().t);
-        }
-    }
-    return len;
-}
-
-void start_playback() {
-    if (play_length() <= 0.0) return;
-    g.playing = true;
-    g.play_from = g.time >= play_length() - 0.5 / edit_fps() ? 0.0 : g.time;
-    g.play_wall = std::chrono::steady_clock::now();
-    request_frame();
-}
-
-void stop_playback() {
-    if (!g.playing) return;
-    g.playing = false;
-    g.time = snap_time(g.time);
-    g.seek_pending = true;  // 止めた所へ本体のカーソルを合わせる
-    g.view_dirty = true;
-    request_frame();
-}
-
-// 再生中: 実時間で進め、長さの終わりで先頭に戻る
-void advance_playback() {
-    if (!g.playing) return;
-    const double len = play_length();
-    if (len <= 0.0) {
-        stop_playback();
-        return;
-    }
-    const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - g.play_wall).count();
-    const double t = std::fmod(g.play_from + elapsed, len);
-    const double snapped = snap_time(t);
-    if (snapped != g.time) {
-        g.time = snapped;
-        g.view_dirty = true;
-    }
-}
 
 namespace {
 
@@ -433,16 +388,6 @@ void go_to_key(bool next) {
 
 namespace {
 
-// 時間を並べる範囲 (画面の座標)
-struct TimeArea {
-    float left = 0.0f, right = 0.0f;  // 名前の列の右端から、区画の右の端まで
-    float x0 = 0.0f, w = 1.0f;        // 0 秒の場所と、length 秒の長さ (左右は、端のキーと印が切れないように空ける)
-    double length = 1.0;
-
-    float x_of(double t) const { return x0 + static_cast<float>(t / length) * w; }
-    double t_of(float x) const { return std::clamp(static_cast<double>((x - x0) / w) * length, 0.0, length); }
-};
-
 // 時間の目盛りと、再生位置の線の上の札。どこをドラッグしても時間が動く (本体のカーソルも)。
 // 札をつかんだときは、つかんだ所からの動きの分だけ動かす (押しただけでは動かない)
 void draw_ruler(const TimeArea& area, float top, float h) {
@@ -511,6 +456,8 @@ void draw_ruler(const TimeArea& area, float top, float h) {
         dl->AddLine(ImVec2(x, top), ImVec2(x, bottom), ui::color::text_weak, ui::px(ui::kLineBold));
     }
 
+    shade_outside_range(dl, area, top, bottom);
+
     // 再生位置の線と札 (目盛りの上に重ねる)
     ui::push_note_font();
     const char* const text = mark_text();
@@ -527,7 +474,7 @@ void draw_ruler(const TimeArea& area, float top, float h) {
 
 void draw_timeline(float names_right) {
     const ImVec2 origin = ImGui::GetCursorScreenPos();
-    const float ruler_h = std::floor(ImGui::GetFrameHeight());
+    const float range_h = std::floor(ui::px(ui::kPlayRangeHeight)), ruler_h = std::floor(ImGui::GetFrameHeight());
     TimeArea area;
     area.left = names_right;
     area.right = origin.x + ImGui::GetContentRegionAvail().x;
@@ -544,10 +491,11 @@ void draw_timeline(float names_right) {
     dl->PushClipRect(win, win_end, false);
     dl->AddRectFilled(ImVec2(win.x, origin.y), win_end, ui::color::bg);
     dl->PopClipRect();
-    draw_ruler(area, origin.y, ruler_h);
+    draw_play_range(area, origin.y, range_h);
+    draw_ruler(area, origin.y + range_h, ruler_h);
 
     // トラック (1 行 = 1 つのプロパティ)
-    ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + ruler_h));
+    ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + range_h + ruler_h));
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ui::color::bg);
     ImGui::BeginChild("##tracks", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
     ImGui::PopStyleColor();
@@ -837,9 +785,10 @@ void draw_timeline(float names_right) {
             }
         }
     }
-    // 今の時間の線
+    // 再生範囲の外と、今の時間の線
     {
         const float x = x_of(g.time);
+        shade_outside_range(rdl, area, ImGui::GetWindowPos().y, line_bottom);
         rdl->AddLine(ImVec2(x, ImGui::GetWindowPos().y), ImVec2(x, line_bottom), ui::color::accent, ui::px(ui::kLineBold));
     }
     if (ImGui::IsWindowFocused()) g.place_now = g.place_now.value_or(place::kNone) | place::kKeys;  // Delete で選んだキーを消す
