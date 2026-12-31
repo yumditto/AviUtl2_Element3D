@@ -125,6 +125,20 @@ Scene frame_of(const Scene& base, double time, const TextLook* look) {
     return shown;
 }
 
+// 文字 id に、文字アニメ a を足す (エディタの「追加」と同じ。id は振り直す)
+TextAnimator& animate_text(Scene& s, const std::string& id, TextAnimator a) {
+    a.id = make_unique_id(s, "textanim");
+    a.object = id;
+    s.text_animators.push_back(std::move(a));
+    return s.text_animators.back();
+}
+// シーンの文字の全部に、同じ文字アニメを 1 つずつ足す
+void animate_texts(Scene& s, const TextAnimator& a) {
+    for (const Object& o : s.objects) {
+        if (o.type == ObjectType::Text) animate_text(s, o.id, a);
+    }
+}
+
 TestScene make(std::string name, std::string about, Scene scene) {
     TestScene t;
     t.name = std::move(name);
@@ -1914,7 +1928,7 @@ TestScene letters_cutout_fade() {
     fade.scale = 100.0f;
     fade.range_shape = text3d::RangeShape::Square;
     fade.opacity = 55.0f;
-    s.text_animators.push_back(fade);
+    animate_texts(s, fade);
     for (const float y : {-140.0f, 140.0f}) {
         shape(s, BasicShapeKind::Box, {0.0f, y, 150.0f}, MaterialPreset::RedMetal).shape.size = {1300.0f, 36.0f, 36.0f};
     }
@@ -3377,7 +3391,7 @@ TestScene crystal_mix() {
     fade.scale = 100.0f;
     fade.range_shape = text3d::RangeShape::Square;
     fade.opacity = 45.0f;
-    s.text_animators.push_back(fade);
+    animate_texts(s, fade);
     Object& box = shape(s, BasicShapeKind::Box, {-420.0f, 110.0f, -80.0f}, MaterialPreset::Crystal);
     box.shape.size = {190.0f, 190.0f, 190.0f};
     box.transform.rotation = {12.0f, 35.0f, 0.0f};
@@ -3548,7 +3562,7 @@ TestScene crystal_caustics_text() {
     fade.scale = 100.0f;
     fade.range_shape = text3d::RangeShape::Square;
     fade.opacity = 45.0f;
-    s.text_animators.push_back(fade);
+    animate_texts(s, fade);
     Object& frost = shape(s, BasicShapeKind::Sphere, {470.0f, 70.0f, 20.0f}, MaterialPreset::Crystal);
     frost.shape.size = {180.0f, 180.0f, 180.0f};
     frost.materials.front = add_material(s, crystal({1.0f, 0.55f, 0.75f}, 90.0f, 0.3f));
@@ -3641,7 +3655,7 @@ TestScene reflect_mix() {
     fade.scale = 100.0f;
     fade.range_shape = text3d::RangeShape::Square;
     fade.opacity = 45.0f;
-    s.text_animators.push_back(fade);
+    animate_texts(s, fade);
     const auto ball = [&s](float x, float z, MaterialPreset preset) -> Material& {
         Object& o = shape(s, BasicShapeKind::Sphere, {x, 130.0f, z}, preset);
         o.shape.size = {200.0f, 200.0f, 200.0f};
@@ -3843,7 +3857,7 @@ TestScene letters_fade_behind() {
     fade.scale = 100.0f;
     fade.range_shape = text3d::RangeShape::Square;
     fade.opacity = 45.0f;
-    s.text_animators.push_back(fade);
+    animate_texts(s, fade);
     for (const float y : {-45.0f, 45.0f}) {
         shape(s, BasicShapeKind::Box, {-420.0f, y, 150.0f}, MaterialPreset::RedMetal).shape.size = {360.0f, 40.0f, 40.0f};
     }
@@ -5424,7 +5438,7 @@ TestScene texts_mix() {
     fade.scale = 100.0f;
     fade.range_shape = text3d::RangeShape::Square;
     fade.opacity = 45.0f;
-    s.text_animators.push_back(fade);
+    for (const char* id : {"text1", "text2", "text3", "twin1", "twin2"}) animate_text(s, id, fade);
     Scene shown = frame_of(s, 0.0, nullptr);
     std::array<TextLook, 3> looks = three_looks();
     // 真ん中は、縁取りの溝の底だけがクリスタルの文字
@@ -5668,12 +5682,187 @@ TestScene texts_keys_mix() {
     TextAnimator wave = make_text_animator(TextAnimKind::Wave, "textanim1");
     wave.position = {0.0f, 14.0f, 0.0f};
     wave.rotation = {0.0f, 0.0f, 0.0f};
-    s.text_animators.push_back(wave);
+    animate_texts(s, wave);
     TestScene t = make("texts_keys_mix", "シーンの文字の混ぜた場面: 左 = 文字列のキー (3 → 2 → 15) とグラデーションのキー、ひねりとくり抜き・中 = グループの中で退場する文字と縁取りのキー・右 = 散布した文字。波の文字アニメ・被写界深度・床の映り込み・霧",
                        frame_of(saved(s), 2.0, nullptr));
     t.quality.dof_views = 19;
     t.quality.reflection = ReflectionQuality::Standard;
     t.text_effects = 3;
+    return t;
+}
+
+// ---- 文字アニメの持ち主 (M2-81。docs/m3-text.md の「PR 3」) ----
+
+// 142. 文字ごとに違う文字アニメ (8 種類を 2 つずつ)。何も掛けていない文字は動かない。保存して読み直す。
+// 同じ絵: 文字を 1 つずつ別のシーンで計算して、集めたもの (ほかの文字の文字アニメが混ざれば違う絵になる)
+TestScene texts_anims() {
+    constexpr double kTime = 1.0;
+    Scene s = make_default_stage(base_settings());
+    set_camera(s, {0.0f, -60.0f, -1300.0f}, {0.0f, 0.0f, 0.0f});
+    light(s, LightType::Directional, {-300.0f, -700.0f, -600.0f}, {0.0f, 0.0f, 0.0f});
+    const auto text = [&s](const char* id, const char* string, MaterialPreset preset, Vec3 position) {
+        TextLook look = text_look(string);
+        look.text.size = 190.0f;
+        look.text.depth = 40.0f;
+        look.bevel.width = look.bevel.depth = 5.0f;
+        look.face_material = look.side_material = preset;
+        scene_text(s, id, look).transform.position = position;
+    };
+    text("text1", "ARCWAVE", MaterialPreset::Gold, {-400.0f, -190.0f, 0.0f});
+    text("text2", "TYPING", MaterialPreset::RedMetal, {410.0f, -200.0f, 0.0f});
+    text("text3", "ENTER", MaterialPreset::BlueMetal, {-400.0f, 60.0f, 0.0f});
+    text("text4", "DELAY", MaterialPreset::Copper, {410.0f, 60.0f, 0.0f});
+    text("text5", "STILL", MaterialPreset::Chrome, {0.0f, 260.0f, 0.0f});
+    // 足す順は文字をまたいで交互 (一覧では、ほかの文字のものが間に入る)
+    const auto add = [&s](const char* id, TextAnimKind kind) -> TextAnimator& { return animate_text(s, id, make_text_animator(kind, {})); };
+    add("text1", TextAnimKind::Arc).bend = 110.0f;
+    {
+        TextAnimator& a = add("text2", TextAnimKind::Typewriter);
+        a.start = 0.2f;
+        a.type_speed = 5.0f;
+        a.type_fade = 0.4f;
+    }
+    {
+        TextAnimator& a = add("text3", TextAnimKind::Entrance);
+        a.start = 0.4f;
+        a.duration = 1.2f;
+        a.position = {0.0f, -160.0f, 0.0f};
+        a.rotation = {0.0f, 90.0f, 0.0f};
+        a.opacity = 20.0f;
+    }
+    {
+        TextAnimator& a = add("text4", TextAnimKind::Delay);
+        a.delay = 0.15f;
+        for (const auto& [time, y] : {std::pair{0.0, 90.0f}, std::pair{0.8, -90.0f}, std::pair{1.6, 90.0f}}) {
+            if (set_key(s, a.id + ".position", time, std::vector<float>{0.0f, y, 0.0f}, 1e-6) < 0) throw std::runtime_error("見た目のテスト: ディレイのキーを打てない");
+        }
+    }
+    {
+        TextAnimator& a = add("text1", TextAnimKind::Wave);
+        a.position = {0.0f, 24.0f, 0.0f};
+        a.rotation = {0.0f, 0.0f, 0.0f};
+    }
+    {
+        TextAnimator& a = add("text2", TextAnimKind::Scatter);
+        a.position = {10.0f, 40.0f, 60.0f};
+        a.rotation = {0.0f, 0.0f, 30.0f};
+    }
+    {
+        TextAnimator& a = add("text3", TextAnimKind::Wiggle);
+        a.position = {0.0f, 30.0f, 0.0f};
+        a.rotation = {0.0f, 0.0f, 20.0f};
+    }
+    {
+        TextAnimator& a = add("text4", TextAnimKind::Range);
+        a.range_start = 40.0f;
+        a.range_end = 100.0f;
+        a.position = {0.0f, 0.0f, 0.0f};
+        a.rotation = {0.0f, 0.0f, 0.0f};
+        a.scale = 150.0f;
+    }
+    Scene gathered = s;
+    gathered.text_animators.clear();
+    gathered.animation.clear();
+    gathered = frame_of(gathered, kTime, nullptr);
+    for (const char* id : {"text1", "text2", "text3", "text4"}) {
+        Scene alone = s;
+        std::erase_if(alone.objects, [&](const Object& o) { return o.type == ObjectType::Text && o.id != id; });
+        std::erase_if(alone.text_animators, [&](const TextAnimator& a) { return a.object != id; });
+        alone = frame_of(alone, kTime, nullptr);
+        std::vector<TextAnimLayer>& layers = object(alone, id).effects.anim.layers;
+        if (layers.size() != 2) throw std::runtime_error("見た目のテスト: 文字アニメが 2 つ掛からない: " + std::string(id));
+        object(gathered, id).effects.anim.layers = std::move(layers);
+    }
+    TestScene t = make("texts_anims", "文字ごとの文字アニメ: 左上 = 弧と波・右上 = タイプライターとばらつき・左 = 登場とゆらぎ・右 = ディレイと範囲 (後ろほど大きい)・下 = なし。1 つずつ計算した絵と同じで、混ざらない",
+                       frame_of(saved(s), kTime, nullptr));
+    t.same = std::move(gathered);
+    return t;
+}
+
+// 143. 混ぜた場面: ダイアログの文字と、グループごと複製して後ろへずらした文字・途中で分割した文字に、それぞれの文字アニメ。
+// 縁取り・ひねり・被写界深度・床の映り込み・霧と一緒に。保存して読み直し、2 秒目を描く
+TestScene texts_anims_mix() {
+    Scene s = make_default_stage(base_settings());
+    add_dialog_text(s);
+    s.environment.background.show = true;
+    s.environment.background.blur = 0.6f;
+    s.fog.enabled = true;
+    s.fog.density = 3.0f;
+    CameraProps& cam = blur_camera(s, 6.0f);
+    cam.focus_range = 300.0f;
+    cam.focus_falloff = 600.0f;
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 230.0f, 100.0f}, MaterialPreset::BlackPlastic);
+    floor.shape.size = {3400.0f, 2200.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    front_material(s, floor).roughness = 0.12f;
+    light(s, LightType::Directional, {-400.0f, -800.0f, -500.0f}, {0.0f, 0.0f, 0.0f});
+    remove_unused_materials(s);
+    set_camera(s, {80.0f, -260.0f, -1250.0f}, {0.0f, -10.0f, 0.0f});
+    const auto key = [&s](const std::string& target, double time, std::initializer_list<float> v) {
+        if (set_key(s, target, time, std::vector<float>(v), 1e-6) < 0) throw std::runtime_error("見た目のテスト: キーを打てない: " + target);
+    };
+    const auto look_of = [](const char* string, MaterialPreset preset) {
+        TextLook look = text_look(string);
+        look.text.size = 190.0f;
+        look.text.depth = 45.0f;
+        look.bevel.width = look.bevel.depth = 5.0f;
+        look.face_material = look.side_material = preset;
+        return look;
+    };
+    // ダイアログの文字: 波 (id を書かない、今までの形のまま)
+    TextLook dialog = look_of("DIALOG", MaterialPreset::Silver);
+    dialog.transform.position = {0.0f, 120.0f, -60.0f};
+    {
+        TextAnimator wave = make_text_animator(TextAnimKind::Wave, "textanim1");
+        wave.position = {0.0f, 30.0f, 0.0f};
+        wave.rotation = {0.0f, 0.0f, 0.0f};
+        s.text_animators.push_back(wave);
+    }
+    // グループの中の文字: タイプライターと、キーで作ったディレイ。グループごと複製して 0.8 秒後ろへずらすと、複製は遅れて同じ動きをする
+    {
+        Object group;
+        group.id = group.name = "group1";
+        group.type = ObjectType::Empty;
+        group.transform.position = {-420.0f, -130.0f, 60.0f};
+        group.transform.rotation = {0.0f, 22.0f, 0.0f};
+        s.objects.push_back(group);
+        TextLook look = look_of("COPY", MaterialPreset::Gold);
+        look.border_count = 1;
+        look.borders[0].width = 10.0f;
+        look.borders[0].material = MaterialPreset::RedMetal;
+        Object& o = scene_text(s, "text1", look);
+        o.parent = "group1";
+        o.time_in = 0.2f;
+        Deformer twist = make_deformer(DeformType::Twist);
+        twist.id = next_deformer_id(o.deforms);
+        twist.amount = 14.0f;
+        o.deforms.push_back(twist);
+        TextAnimator& type = animate_text(s, "text1", make_text_animator(TextAnimKind::Typewriter, {}));
+        type.start = 0.2f;
+        type.type_speed = 2.0f;
+        type.type_fade = 0.5f;
+        const std::string delay = animate_text(s, "text1", make_text_animator(TextAnimKind::Delay, {})).id;
+        key(delay + ".position", 0.2, {0.0f, -160.0f, 0.0f});
+        key(delay + ".position", 2.2, {0.0f, 0.0f, 0.0f});
+    }
+    const std::string copy = duplicate_object(s, "group1");
+    if (copy.empty()) throw std::runtime_error("見た目のテスト: グループを複製できない");
+    object(s, copy).transform.position = {470.0f, -130.0f, 60.0f};
+    object(s, copy).transform.rotation = {0.0f, -22.0f, 0.0f};
+    if (const std::vector<std::string> ids{copy}; slide_objects(s, ids, 0.8) != 0.8) throw std::runtime_error("見た目のテスト: 複製をずらせない");
+    // 曲がり方のキーの途中で分割した文字: 後ろの半分だけが見えて、曲げの続きをする
+    {
+        scene_text(s, "text9", look_of("SPLIT", MaterialPreset::BlueMetal)).transform.position = {0.0f, -40.0f, 420.0f};
+        const std::string arc = animate_text(s, "text9", make_text_animator(TextAnimKind::Arc, {})).id;
+        key(arc + ".bend", 0.0, {0.0f});
+        key(arc + ".bend", 4.0, {-300.0f});
+        if (split_object(s, "text9", 1.5).empty()) throw std::runtime_error("見た目のテスト: 文字を分割できない");
+    }
+    if (s.text_animators.size() != 7) throw std::runtime_error("見た目のテスト: 文字アニメの写しの数が違う");
+    TestScene t = make("texts_anims_mix", "文字アニメの持ち主の混ぜた場面: 手前 = ダイアログの文字の波・左 = 1 文字ずつ落ちてくる文字・右 = グループごと複製して 0.8 秒ずらした文字 (遅れて同じ動き)・奥 = 分割した後ろ半分の弧。ひねり・縁取り・被写界深度・床の映り込み・霧",
+                       frame_of(saved(s), 2.0, &dialog));
+    t.quality.dof_views = 19;
+    t.quality.reflection = ReflectionQuality::Standard;
     return t;
 }
 
@@ -5817,6 +6006,8 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(texts_saved());
     v.push_back(texts_dialog_same());
     v.push_back(texts_keys_mix());
+    v.push_back(texts_anims());
+    v.push_back(texts_anims_mix());
     return v;
 }
 

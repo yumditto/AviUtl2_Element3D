@@ -129,6 +129,7 @@ Scene everything() {
     for (int i = 0; i < kTextAnimKindCount && i < kMaxTextAnimators; ++i) {
         s.text_animators.push_back(make_text_animator(static_cast<TextAnimKind>(i), "textanim" + std::to_string(i + 1)));
         s.text_animators.back().duration = 3.0f;  // 1 秒のときは動いている途中
+        s.text_animators.back().object = "text1";
     }
     return s;
 }
@@ -295,6 +296,20 @@ TEST_CASE("先読みの鍵: 保存する値を 1 つずつ変えると、絵に�
                             ends_with_any(path, {"/name", "/preset", "/locked", "/time_in", "/time_out", "/smooth", "/id", "/size_link"});
         CHECK(hidden);
     }
+}
+
+TEST_CASE("先読みの鍵: 同じ文字アニメでも、掛ける文字を替えると鍵が変わる (M2-81)") {
+    Scene s = everything();
+    s.text_animators.resize(1);
+    Scene moved = s;
+    moved.text_animators[0].object = "text2";
+    REQUIRE(validate(s).empty());
+    REQUIRE(validate(moved).empty());
+    CHECK_FALSE(key_at(moved, 1.0) == key_at(s, 1.0));
+    PictureSource a, b;
+    a.scene = &s;
+    b.scene = &moved;
+    CHECK_FALSE(source_key(a) == source_key(b));
 }
 
 // 絵の元の鍵 (M2-78) は、どの時間の絵が変わる値でも変わる。漏れると、タイムラインの青い線が古いままになる

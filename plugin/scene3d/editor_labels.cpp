@@ -321,6 +321,12 @@ void property_label_parts(const Scene& s, const std::string& target, std::string
 std::string property_label(const Scene& s, const std::string& target) {
     std::string who, what;
     property_label_parts(s, target, who, what);
+    // シーンの文字の文字アニメは、どの文字のものかも付ける (「見出し: 波の位置」。モディファイアと同じ形。M2-81)。
+    // タイムラインの行は、文字の下に出すので付けない
+    const std::string_view owner = std::string_view(target).substr(0, target.find('.'));
+    for (std::size_t i = 0; i < s.text_animators.size(); ++i) {
+        if (s.text_animators[i].id == owner && s.text_animators[i].object != kTextObjectId) return text_anim_full_name(s, i) + "の" + what;
+    }
     return who.empty() ? what : who + ": " + what;
 }
 

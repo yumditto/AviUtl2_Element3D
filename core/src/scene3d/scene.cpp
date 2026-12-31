@@ -6,6 +6,7 @@
 #include <string>
 
 #include "scene3d/animation.hpp"
+#include "scene3d/text_anim_edit.hpp"
 #include "text3d/surface_shader.hpp"
 
 namespace scene3d {
@@ -448,6 +449,7 @@ bool remove_object(Scene& scene, std::string_view id) {
     for (Control& c : scene.controls) {
         std::erase_if(c.bindings, [&](const ControlBinding& b) { return owned(b.target); });
     }
+    remove_text_animators_of(scene, id);  // この文字に掛けていた文字アニメ (M2-81)
     return true;
 }
 
@@ -492,6 +494,14 @@ std::vector<std::string> validate(const Scene& scene) {
             if (!tool || tool->parent != o.id) {
                 problems.push_back("オブジェクト「" + o.id + "」のくり抜き・合体の形「" + d.object + "」が、その中にありません");
             }
+        }
+    }
+
+    // 文字アニメ (M2-81): 掛ける文字があること
+    for (const TextAnimator& a : scene.text_animators) {
+        const Object* text = find_object(scene, a.object);
+        if (!text || text->type != ObjectType::Text) {
+            problems.push_back("文字アニメ「" + a.id + "」を掛ける文字「" + a.object + "」がありません");
         }
     }
 

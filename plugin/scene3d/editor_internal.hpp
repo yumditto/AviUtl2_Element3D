@@ -293,7 +293,7 @@ struct Editor {
     std::string sel_id;  // sel == Object のときのオブジェクトの id
     // 選んでいるオブジェクト (Ctrl / Shift + クリックで複数。ダイアログの文字は _text)。最後に選んだもの = sel
     std::vector<std::string> picked;
-    // 文字アニメ (_text の設定のタブ): 選んでいるもの (カードか、タイムラインの行) の id。anim_reveal: そのタブを開いて、そのカードまで流す (1 回だけ)
+    // 文字アニメ (3Dテキストの設定のタブ): 選んでいるもの (カードか、タイムラインの行) の id。anim_reveal: そのタブを開いて、そのカードまで流す (1 回だけ)
     std::string picked_anim;
     bool anim_reveal = false;
     // モディファイアのカード (M2-68): 選んでいるものの id。reveal: 開いて、そこまで流す (1 回だけ。足したとき)
@@ -861,9 +861,10 @@ void draw_text_inspector(ObjectTab tab);
 //---------------------------------------------------------------------
 const char* text_anim_kind_label(TextAnimKind kind);
 ui::Icon text_anim_icon(TextAnimKind kind);
-std::string text_anim_name(const Scene& scene, std::size_t index);  // カードとタイムラインの名前。同じ種類が 2 つ以上あれば番号を付ける
-void add_text_anim_menu();
-void draw_text_anim_cards();
+std::string text_anim_name(const Scene& scene, std::size_t index);  // カードとタイムラインの名前。同じ文字に同じ種類が 2 つ以上あれば番号を付ける
+std::string text_anim_full_name(const Scene& scene, std::size_t index);  // どの文字のものかも付けた名前 (「見出し: 波」。ダイアログの文字なら「文字アニメ (波)」)
+void add_text_anim_menu(const Object& text);
+void draw_text_anim_cards(const Object& text);
 
 //---------------------------------------------------------------------
 //	editor_inspector_camera.cpp: 右の設定: 視点とカメラ (場所・レンズ・ピント・ぼけ)、本体のカメラ制御

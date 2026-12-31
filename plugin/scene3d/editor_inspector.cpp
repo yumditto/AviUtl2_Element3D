@@ -6,6 +6,7 @@
 #include <cstdlib>
 
 #include "scene3d/object_edit.hpp"
+#include "scene3d/text_anim_edit.hpp"
 
 namespace scene3d::plugin::editor {
 
@@ -188,6 +189,7 @@ void draw_object_inspector(Object& o, ObjectTab tab) {
     if (place && has_shape(o) && ui::section("影", true, shadow_summary(o.shadow))) draw_object_shadow_section(o.shadow);
     // くり抜き・合体のグループは、組み合わせた形全体に掛ける (M2-17)。ふつうのグループは散布だけ (M2-51)
     if (tab == ObjectTab::Modifier) draw_modifier_cards(o);
+    if (tab == ObjectTab::TextAnim) draw_text_anim_cards(o);  // シーンの文字 (M2-81)
     ui::end_disabled();
 }
 
@@ -404,8 +406,8 @@ void add_card_button(Object& o, ObjectTab tab, ImVec2 at, float width) {
     const char* why = nullptr;
     if (is_locked(g.eval, o)) {
         why = "ロック中は追加できません";
-    } else if (anim && static_cast<int>(g.eval.text_animators.size()) >= kMaxTextAnimators) {
-        why = "文字アニメは 4 つまでです";
+    } else if (anim && static_cast<int>(text_animators_of(g.eval, o.id).size()) >= kMaxTextAnimators) {
+        why = "文字アニメは 1 つの文字に 4 つまでです";
     } else if (!anim && o.type == ObjectType::Text && !g.has_look) {
         why = "本体のプレビューにこのオブジェクトが一度表示されると、追加できます";
     }
@@ -419,7 +421,7 @@ void add_card_button(Object& o, ObjectTab tab, ImVec2 at, float width) {
     if (pressed) ui::open_menu("##add_card_menu");
     if (!ui::begin_entry_menu("##add_card_menu", ImVec2(at.x + width, at.y + ImGui::GetFrameHeight() + ui::px(ui::space::xs)))) return;
     if (anim) {
-        add_text_anim_menu();
+        add_text_anim_menu(o);
     } else {
         add_modifier_menu(o);
     }

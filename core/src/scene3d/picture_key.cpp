@@ -527,10 +527,10 @@ public:
         all(default_value, min, max, bindings);
     }
     void add(const TextAnimator& o) {
-        const auto& [id, name, enabled, kind, unit, order, seed, direction, start, duration, overlap, curve, delay, bend, bend_direction, arc_rotate,
+        const auto& [id, object, name, enabled, kind, unit, order, seed, direction, start, duration, overlap, curve, delay, bend, bend_direction, arc_rotate,
                      arc_align, wiggle_speed, wiggle_correlation, wiggle_scale, wave_length, scatter_opacity, range_start, range_end, range_offset,
                      range_shape, type_speed, type_fade, position, rotation, scale, opacity, pivot] = o;
-        all(id, enabled, kind, unit, order, seed, direction, start, duration, overlap, curve, delay, bend, bend_direction, arc_rotate, arc_align,
+        all(id, object, enabled, kind, unit, order, seed, direction, start, duration, overlap, curve, delay, bend, bend_direction, arc_rotate, arc_align,
             wiggle_speed, wiggle_correlation, wiggle_scale, wave_length, scatter_opacity, range_start, range_end, range_offset, range_shape, type_speed,
             type_fade, position, rotation, scale, opacity, pivot);  // id はキーの行き先
     }

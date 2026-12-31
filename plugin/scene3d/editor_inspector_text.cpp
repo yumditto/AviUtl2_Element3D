@@ -386,7 +386,7 @@ void draw_text_inspector(ObjectTab tab) {
     if (locked) ui::note("ロック中 (一覧でロック解除すると変更できます)");
     if (tab == ObjectTab::TextAnim) {
         ui::begin_disabled(locked);
-        draw_text_anim_cards();
+        draw_text_anim_cards(*slot);
         ui::end_disabled();
     } else if (!g.has_look) {
         ui::note("本体のプレビューにこのオブジェクトが一度表示されると、ここに文字が出ます。");

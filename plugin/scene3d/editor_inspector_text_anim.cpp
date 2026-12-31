@@ -1,10 +1,14 @@
 // 右の設定: 文字アニメのカードと、追加のメニュー (docs/code-map.md)
 //
-// エディタの文字アニメ (Scene::text_animators): 登場・退場やディレイを、上から順に重ねる。値は ◇ でキーを打てる。
+// エディタの文字アニメ (Scene::text_animators): 登場・退場やディレイを、文字ごとに上から順に重ねる。値は ◇ でキーを打てる。
+// 一覧はシーンに 1 本で、どの文字に掛かるかは TextAnimator::object (M2-81)。ここには、選んだ文字のものだけを出す。
 // ダイアログの文字アニメは、この前に掛かる (editor_inspector_text.cpp では変えない)
 #include "editor_internal.hpp"
 
 #include <algorithm>
+#include <utility>
+
+#include "scene3d/text_anim_edit.hpp"
 
 namespace scene3d::plugin::editor {
 
@@ -24,7 +28,15 @@ const char* text_anim_kind_label(TextAnimKind kind) {
 
 std::string text_anim_name(const Scene& scene, std::size_t index) {
     const std::vector<TextAnimator>& list = scene.text_animators;
-    return numbered_name(text_anim_kind_label(list[index].kind), list, index, [](const TextAnimator& a) { return a.kind; });
+    return numbered_name(text_anim_kind_label(list[index].kind), list, index,
+                         [](const TextAnimator& a) { return std::pair<std::string_view, TextAnimKind>(a.object, a.kind); });
+}
+
+std::string text_anim_full_name(const Scene& scene, std::size_t index) {
+    const std::string name = text_anim_name(scene, index);
+    const std::string& owner = scene.text_animators[index].object;
+    const Object* text = owner == kTextObjectId ? nullptr : find_object(scene, owner);
+    return text ? std::string(object_label(*text)) + ": " + name : "文字アニメ (" + name + ")";
 }
 
 ui::Icon text_anim_icon(TextAnimKind kind) {
@@ -211,8 +223,8 @@ void text_anim_rows(TextAnimator& a, const TextAnimator& def) {
 
 }  // namespace
 
-// 右の設定の「追加」のメニュー (一番下に足す)
-void add_text_anim_menu() {
+// 右の設定の「追加」のメニュー (文字 text の一番下に足す)
+void add_text_anim_menu(const Object& text) {
     // 並び (出す・消す → 一部だけ → 揺らす → 並べる)
     static const TextAnimKind kKinds[] = {TextAnimKind::Entrance, TextAnimKind::Typewriter, TextAnimKind::Delay,
                                           TextAnimKind::Range,    TextAnimKind::Wave,       TextAnimKind::Wiggle,
@@ -221,6 +233,7 @@ void add_text_anim_menu() {
         const char* name = text_anim_kind_label(kind);
         if (!ui::menu_entry(name, {text_anim_icon(kind), ui::color::kind_solid_icon, name, text_anim_kind_note(kind), text_anim_kind_help(kind)})) continue;
         TextAnimator a = make_text_animator(kind, make_unique_id(g.eval, "textanim"));
+        a.object = text.id;
         if (kind == TextAnimKind::Entrance || kind == TextAnimKind::Typewriter) a.start = static_cast<float>(snap_time(g.time));
         g.picked_anim = a.id;  // 足したものを選び、開いて見せる
         g.anim_reveal = true;
@@ -229,9 +242,10 @@ void add_text_anim_menu() {
     }
 }
 
-void draw_text_anim_cards() {
+void draw_text_anim_cards(const Object& text) {
     std::vector<TextAnimator>& list = g.eval.text_animators;
-    if (list.empty()) {
+    const std::vector<std::size_t> own = text_animators_of(g.eval, text.id);  // カードの番号 → 一覧の番号
+    if (own.empty()) {
         ui::note("まだありません。右上の「追加」から、1 文字ずつの動きを好きな順に重ねます。");
         return;
     }
@@ -242,28 +256,28 @@ void draw_text_anim_cards() {
         return v;
     }();
     std::vector<StackCard> cards;
-    for (std::size_t i = 0; i < list.size(); ++i) {
+    for (const std::size_t i : own) {
         const TextAnimator& a = list[i];
         cards.push_back({a.id, text_anim_name(g.eval, i), {}, text_anim_icon(a.kind), ui::color::kind_solid_icon, a.enabled,
                          "オフにすると、この文字アニメをかけません", "この文字アニメとそのキーを消します"});
     }
-    const Object* slot = find_object(g.eval, kTextObjectId);
     CardStack stack;
     stack.drag_type = "scene3d_text_anim";
-    stack.owner = kTextObjectId;
+    stack.owner = text.id;
     stack.picked = &g.picked_anim;
     stack.reveal = std::exchange(g.anim_reveal, false);  // 足した・タイムラインの文字アニメの行が押された
-    stack.locked = slot && is_locked(g.eval, *slot);
+    stack.locked = is_locked(g.eval, text);
     stack.blocked = [](std::size_t, std::size_t) -> const char* { return nullptr; };  // どの順にも置ける
-    stack.rows = [&list](std::size_t i) {
-        text_anim_rows(list[i], kDefs[static_cast<std::size_t>(std::clamp(static_cast<int>(list[i].kind), 0, kTextAnimKindCount - 1))]);
+    stack.rows = [&](std::size_t i) {
+        TextAnimator& a = list[own[i]];
+        text_anim_rows(a, kDefs[static_cast<std::size_t>(std::clamp(static_cast<int>(a.kind), 0, kTextAnimKindCount - 1))]);
     };
     const CardEdit e = draw_cards(stack, cards);
-    const auto at = list.begin() + static_cast<std::ptrdiff_t>(e.at), to = list.begin() + static_cast<std::ptrdiff_t>(e.to);
-    if (e.what == CardEdit::What::Toggle) at->enabled = !at->enabled;
-    if (e.what == CardEdit::What::Move) e.to < e.at ? std::rotate(to, at, at + 1) : std::rotate(at, at + 1, to + 1);
-    if (e.what == CardEdit::What::Remove) list.erase(at);
-    if (e.what != CardEdit::What::None) track(true);
+    if (e.what == CardEdit::What::None) return;
+    if (e.what == CardEdit::What::Toggle) list[own[e.at]].enabled = !list[own[e.at]].enabled;
+    if (e.what == CardEdit::What::Move) move_text_animator(g.eval, text.id, e.at, e.to);
+    if (e.what == CardEdit::What::Remove) list.erase(list.begin() + static_cast<std::ptrdiff_t>(own[e.at]));
+    track(true);
 }
 
 }  // namespace scene3d::plugin::editor
