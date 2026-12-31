@@ -44,6 +44,7 @@
 #include "glyph_factory.hpp"
 #include "height_images.hpp"
 #include "grid_overlay.hpp"
+#include "picture_keeper.hpp"
 #include "image_io.hpp"
 #include "perf_run.hpp"
 #include "plugin_state.hpp"
@@ -104,8 +105,8 @@ std::uint8_t to_byte(float v) {
 }
 
 // 描いた画像 (R16G16B16A16_FLOAT、乗算済みα・ガンマ済み) を CPU へ読み、背景に重ねて 8 ビットの RGB にする
-bool read_back(ID3D11Device* device, ID3D11Texture2D* target, Image& out, std::string& error) {
-    D3D11_TEXTURE2D_DESC desc{};
+// target の画素を、そのままの形 (RGBA16F か BGRA8) で読む。1 行は 幅 * 画素の大きさ (余白なし)
+bool read_pixels(ID3D11Device* device, ID3D11Texture2D* target, D3D11_TEXTURE2D_DESC& desc, std::vector<std::uint8_t>& out, std::string& error) {
     target->GetDesc(&desc);
     desc.Usage = D3D11_USAGE_STAGING;
     desc.BindFlags = 0;
@@ -126,21 +127,36 @@ bool read_back(ID3D11Device* device, ID3D11Texture2D* target, Image& out, std::s
         error = hr_text("読み戻せません", hr);
         return false;
     }
+    const std::size_t line = std::size_t{desc.Width} * (desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM ? 4 : 8);
+    out.resize(line * desc.Height);
+    for (UINT y = 0; y < desc.Height; ++y) {
+        std::memcpy(out.data() + line * y, static_cast<const std::uint8_t*>(mapped.pData) + std::size_t{mapped.RowPitch} * y, line);
+    }
+    ctx->Unmap(staging.Get(), 0);
+    return true;
+}
+
+bool read_back(ID3D11Device* device, ID3D11Texture2D* target, Image& out, std::string& error) {
+    D3D11_TEXTURE2D_DESC desc{};
+    std::vector<std::uint8_t> pixels;
+    if (!read_pixels(device, target, desc, pixels, error)) return false;
     out.width = static_cast<int>(desc.Width);
     out.height = static_cast<int>(desc.Height);
     out.rgb.assign(static_cast<std::size_t>(desc.Width) * desc.Height * 3, 0);
-    for (UINT y = 0; y < desc.Height; ++y) {
-        const auto* row = reinterpret_cast<const std::uint16_t*>(static_cast<const std::uint8_t*>(mapped.pData) +
-                                                                 static_cast<std::size_t>(y) * mapped.RowPitch);
-        for (UINT x = 0; x < desc.Width; ++x) {
-            const float a = std::clamp(half_to_float(row[x * 4 + 3]), 0.0f, 1.0f);
-            for (int c = 0; c < 3; ++c) {
-                const float v = half_to_float(row[x * 4 + static_cast<UINT>(c)]) + kBackground * (1.0f - a);
-                out.rgb[(static_cast<std::size_t>(y) * desc.Width + x) * 3 + static_cast<std::size_t>(c)] = to_byte(v);
-            }
+    const bool bytes = desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM;
+    for (std::size_t i = 0; i < std::size_t{desc.Width} * desc.Height; ++i) {
+        float p[4];  // RGBA
+        if (bytes) {
+            const std::uint8_t* b = pixels.data() + i * 4;
+            for (int c = 0; c < 4; ++c) p[c] = static_cast<float>(b[c == 3 ? 3 : 2 - c]) / 255.0f;
+        } else {
+            std::uint16_t h[4];
+            std::memcpy(h, pixels.data() + i * 8, sizeof(h));
+            for (int c = 0; c < 4; ++c) p[c] = half_to_float(h[c]);
         }
+        const float a = std::clamp(p[3], 0.0f, 1.0f);
+        for (std::size_t c = 0; c < 3; ++c) out.rgb[i * 3 + c] = to_byte(p[c] + kBackground * (1.0f - a));
     }
-    ctx->Unmap(staging.Get(), 0);
     return true;
 }
 
@@ -350,19 +366,69 @@ int run_perf_scenes(bool gpu) {
     return ok && r.scenes.size() == static_cast<std::size_t>(scene3d::kPerfSceneCount) ? 0 : 1;
 }
 
-ComPtr<ID3D11Texture2D> make_target(ID3D11Device* device, int width, int height) {
+// format: 本体の画像 (HF64) と同じ RGBA16F か、エディタの視点と同じ BGRA8
+ComPtr<ID3D11Texture2D> make_target(ID3D11Device* device, int width, int height, DXGI_FORMAT format = DXGI_FORMAT_R16G16B16A16_FLOAT) {
     D3D11_TEXTURE2D_DESC td{};
     td.Width = static_cast<UINT>(width);
     td.Height = static_cast<UINT>(height);
     td.MipLevels = 1;
     td.ArraySize = 1;
-    td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;  // 本体の画像と同じ (HF64)
+    td.Format = format;
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
     ComPtr<ID3D11Texture2D> target;
     device->CreateTexture2D(&td, nullptr, &target);
     return target;
+}
+
+// 残した奥行きは 1 段が 0.07% なので、グリッドの線が隠れ始める境目だけは違ってよい (画素の数。480x270 の 0.02%)
+constexpr std::size_t kKeptGridPixels = 25;
+
+// 先読み (M2-76) と同じく target (BGRA8) を残し、戻した絵に入れ替える。グリッドと背景も重ねた絵にする。
+// 直接描いた絵と 1 画素でも違うか、重ねた後に kKeptGridPixels より多く違えば false (error に理由)
+bool replace_with_kept(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* target, const scene3d::plugin::SceneRenderer& renderer,
+                       const TestScene& t, std::string& note, std::string& error) {
+    constexpr int kW = scene3d::render_test::kImageWidth, kH = scene3d::render_test::kImageHeight;
+    scene3d::plugin::PictureKeeper keeper;
+    std::optional<scene3d::plugin::PictureKeeper::Depth> depth;
+    if (t.view_grid) {
+        const scene3d::FrameCamera camera = scene3d::render_test::overlay_camera(t, kW, kH);
+        depth = {renderer.depth_view(), camera.near_z, camera.far_z};
+    }
+    const ComPtr<ID3D11Texture2D> direct = make_target(device, kW, kH, DXGI_FORMAT_B8G8R8A8_UNORM);
+    if (!direct || !keeper.capture(context, target, depth, 0, {})) {
+        error = "絵を残せません";
+        return false;
+    }
+    context->CopyResource(direct.Get(), target);
+    const float black[4] = {};
+    ComPtr<ID3D11RenderTargetView> rtv;
+    if (SUCCEEDED(device->CreateRenderTargetView(target, nullptr, &rtv))) context->ClearRenderTargetView(rtv.Get(), black);
+    const auto kept = keeper.take(context, true);
+    if (!kept || !keeper.show(context, kept->picture, target)) {
+        error = "残した絵を戻せません";
+        return false;
+    }
+    note = format("残した大きさ 絵 %.0f KB・奥行き %.0f KB ", static_cast<double>(kept->picture.color.memory()) / 1024.0, static_cast<double>(kept->picture.depth.memory()) / 1024.0);
+    // 重ねる前 (α も) と後の、2 回比べる
+    for (const bool overlaid : {false, true}) {
+        if (overlaid && (!scene3d::render_test::overlay_view(device, context, direct.Get(), {renderer.depth_view(), false}, t, error) ||
+                         !scene3d::render_test::overlay_view(device, context, target, keeper.grid_depth(), t, error))) {
+            return false;
+        }
+        D3D11_TEXTURE2D_DESC desc{};
+        std::vector<std::uint8_t> a, b;
+        if (!read_pixels(device, direct.Get(), desc, a, error) || !read_pixels(device, target, desc, b, error)) return false;
+        std::size_t wrong = 0;
+        for (std::size_t i = 0; i < a.size(); i += 4) wrong += std::memcmp(a.data() + i, b.data() + i, 4) != 0;
+        if (overlaid) note += format("重ねた後に違う画素 %zu ", wrong);
+        if (wrong > (overlaid ? kKeptGridPixels : 0)) {
+            error = format("残して戻した絵%sが、直接描いた絵と %zu 画素違う", overlaid ? "に重ねたもの" : "", wrong);
+            return false;
+        }
+    }
+    return true;
 }
 
 // 出力の枠の外まで描いた絵の、枠の中の差 (--view-frame)。レイトレーシングはエディタの視点では使わない
@@ -483,7 +549,8 @@ int run() {
         r.name = t.name;
         r.about = t.about;
 
-        const ComPtr<ID3D11Texture2D> target = make_target(device.Get(), scene3d::render_test::kImageWidth, scene3d::render_test::kImageHeight);
+        const ComPtr<ID3D11Texture2D> target = make_target(device.Get(), scene3d::render_test::kImageWidth, scene3d::render_test::kImageHeight,
+                                                             t.kept ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R16G16B16A16_FLOAT);
         if (!target) {
             print("描く先を作れません\n");
             return 2;
@@ -625,8 +692,12 @@ int run() {
                 if (pass_no == 0) r.note += format("浮遊物 %d 粒 ", report.render.motes);
             }
             std::string error;
-            if ((t.view_grid || t.background) &&
-                !scene3d::render_test::overlay_view(device.Get(), context.Get(), target.Get(), renderer, t, error)) {
+            std::string kept_note;
+            const bool overlaid = t.kept ? replace_with_kept(device.Get(), context.Get(), target.Get(), renderer, t, kept_note, error)
+                                         : !(t.view_grid || t.background) || scene3d::render_test::overlay_view(device.Get(), context.Get(), target.Get(),
+                                                                                                                {renderer.depth_view(), false}, t, error);
+            if (pass_no == 0) r.note += kept_note;
+            if (!overlaid) {
                 r.note += error + " ";
                 ok = false;
                 break;

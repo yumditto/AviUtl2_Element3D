@@ -104,6 +104,9 @@ add_library(scene3d_core STATIC
   src/scene3d/editor_layout.cpp
   src/scene3d/timeline_layout.cpp
   src/scene3d/play_range.cpp
+  src/scene3d/play_cache.cpp
+  src/scene3d/picture_key.cpp
+  src/scene3d/picture_pack.cpp
   src/scene3d/library_layout.cpp
   src/scene3d/color_pick.cpp
   src/scene3d/inspector_tabs.cpp

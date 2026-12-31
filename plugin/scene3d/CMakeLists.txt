@@ -28,6 +28,7 @@ scene3d_add_aux2(scene3d
   editor_messages.cpp
   editor_outliner.cpp
   editor_path.cpp
+  editor_play_cache.cpp
   editor_playback.cpp
   editor_preferences.cpp
   editor_preferences_keys.cpp
@@ -48,6 +49,7 @@ scene3d_add_aux2(scene3d
   media_object.cpp
   perf_panel.cpp
   perf_run.cpp
+  picture_keeper.cpp
   plugin_main.cpp
   plugin_state.cpp
   preset_hub.cpp

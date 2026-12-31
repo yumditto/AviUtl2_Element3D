@@ -20,7 +20,7 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-const plugin::SceneRenderer* g_renderer = nullptr;  // 今重ねている絵を描いたもの (深度を読む)
+plugin::view_grid_gpu::GridDepth g_depth;  // 今重ねている絵の深度
 bool g_ready = false;
 
 bool ensure_imgui(ID3D11Device* device, ID3D11DeviceContext* context, std::string& error) {
@@ -33,9 +33,7 @@ bool ensure_imgui(ID3D11Device* device, ID3D11DeviceContext* context, std::strin
         error = "ImGui の DX11 を作れません";
         return false;
     }
-    if (!plugin::view_grid_gpu::init(device, [] {
-            return g_renderer ? g_renderer->depth_view() : text3d::win::DepthView{};
-        })) {
+    if (!plugin::view_grid_gpu::init(device, [] { return g_depth; })) {
         error = "グリッドのシェーダを作れません";
         return false;
     }
@@ -69,7 +67,14 @@ bool copy_picture(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Text
 
 }  // namespace
 
-bool overlay_view(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* target, const plugin::SceneRenderer& renderer,
+FrameCamera overlay_camera(const TestScene& t, int width, int height) {
+    const float scene_h = static_cast<float>(t.scene.settings.height > 0 ? t.scene.settings.height : height);
+    const std::optional<Camera> cam = active_camera(t.scene);
+    return make_frame_camera(cam ? &*cam : nullptr, static_cast<float>(width), static_cast<float>(height), scene_h,
+                             static_cast<float>(t.frame.width > 0 ? t.frame.height : height) / scene_h);
+}
+
+bool overlay_view(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* target, const plugin::view_grid_gpu::GridDepth& depth,
                   const TestScene& t, std::string& error) {
     if (!ensure_imgui(device, context, error)) return false;
     D3D11_TEXTURE2D_DESC td{};
@@ -113,10 +118,7 @@ bool overlay_view(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Text
         dl->AddCallback(ImGui::GetPlatformIO().DrawCallback_ResetRenderState, nullptr);
     }
     if (t.view_grid) {
-        // エディタの視点と同じカメラ (物の大きさは出力の枠の高さで決まる)
-        const float scene_h = static_cast<float>(t.scene.settings.height > 0 ? t.scene.settings.height : static_cast<int>(td.Height));
-        const std::optional<Camera> cam = active_camera(t.scene);
-        const FrameCamera fc = make_frame_camera(cam ? &*cam : nullptr, w, h, scene_h, (frame_max.y - frame_min.y) / scene_h);
+        const FrameCamera fc = overlay_camera(t, static_cast<int>(td.Width), static_cast<int>(td.Height));
         plugin::view_backdrop::by_tone(dl, ImVec2(0.0f, 0.0f), size, frame_min.y, frame_max.y, tone, [&](bool dark) {
             plugin::view_grid_gpu::draw(dl, ImVec2(0.0f, 0.0f), size, fc, 1.0f, dark);
         });
@@ -130,9 +132,9 @@ bool overlay_view(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Text
     }
     ID3D11RenderTargetView* rt = rtv.Get();
     context->OMSetRenderTargets(1, &rt, nullptr);
-    g_renderer = &renderer;
+    g_depth = depth;
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-    g_renderer = nullptr;
+    g_depth = {};
     ID3D11RenderTargetView* none = nullptr;
     context->OMSetRenderTargets(1, &none, nullptr);
     return true;

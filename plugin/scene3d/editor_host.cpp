@@ -176,6 +176,7 @@ void invalidate_labels() {
 namespace {
 
 void close_document() {
+    clear_play_cache();
     if (g.has_doc && g.object) SceneStore::instance().release(g.object);
     g.has_doc = false;
     for (std::string& t : g.trouble) t.clear();  // エラーはどれも、開いていたシーンのもの

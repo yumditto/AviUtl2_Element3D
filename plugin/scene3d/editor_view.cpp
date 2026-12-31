@@ -56,7 +56,7 @@ bool ensure_view_texture() {
 }  // namespace
 
 // moving: 値・視点・時間を動かしている途中か、再生中
-void render_view(bool moving) {
+void render_view(bool moving, bool play_only) {
     if (!g.view_tex || !g.has_doc || (!g.view_dirty && (moving || !g.view_light))) return;
     g.view_dirty = false;
     const auto t0 = std::chrono::steady_clock::now();
@@ -80,8 +80,19 @@ void render_view(bool moving) {
     in.frame = {at(f.x), at(f.y), std::max(at(f.width), 1), std::max(at(f.height), 1), g.frame_shown};
     in.guard = text3d::win::StateGuard::Manual;  // 自前のデバイスなので軽い方で
     in.shape_of = worker_shape;
+    const auto spent = [&] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); };
+    // 前の周で残したコマがあれば、描かずに出す (M2-76)
+    if (begin_play_picture(in, play_only)) {
+        g.view_light = true;
+        if (!g.picked.empty()) follow_play_shapes(false);  // 選択の枠とギズモの大きさのため
+        g.view_ms = spent();
+        return;
+    }
+    if (g.playing) follow_play_shapes(play_only);  // 再生しながら視点を動かしている間は、待たずに頼むだけ
+    const bool shapes_ready = play_only && play_shapes_ready();
     SceneRenderReport report;
     const bool drawn = g.renderer.render(g.view_tex.Get(), in, report);
+    keep_play_picture(report, drawn, shapes_ready);
     set_trouble(Trouble::Render, drawn ? std::wstring() : L"描画に失敗: " + report.render.error);
     // クリスタル・映り込み・霧・煙も、動かしている間は軽く描く
     if (moving && (report.render.crystals > 0 || report.render.reflections > 0 || report.render.fog_cells > 0 || report.render.volumes > 0)) {
@@ -99,7 +110,7 @@ void render_view(bool moving) {
     // 読めない質感の画像は、直るまで知らせる (詳しくは右の設定のスロット)
     const std::wstring bad = report.texture_error_text(g.shown);
     set_trouble(Trouble::Textures, bad.empty() ? bad : L"質感の画像を読めません: " + bad);
-    g.view_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    g.view_ms = spent();
 }
 
 //---------------------------------------------------------------------

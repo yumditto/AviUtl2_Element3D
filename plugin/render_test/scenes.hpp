@@ -28,6 +28,7 @@ struct TestScene {
     Tolerance tolerance;
     bool uv_checker = false;  // 質感の代わりに UV の市松模様で描く (M1-4)
     bool view_grid = false;  // 描いた後にエディタの視点のグリッドを重ねる (12/22。物の奥の線が隠れるか)
+    bool kept = false;       // 先読みと同じく、残して戻した絵を使う (M2-76。直接描いた絵と同じ画素かも確かめる)
     PixelRect frame;  // 出力の枠 (M2-66。大きさが 0 なら絵の全体が出力)
     std::optional<PreviewBackground> background;  // 絵の下に敷くプレビューの背景 (M2-66。グラデーションと画像は frame に合わせる)
 };

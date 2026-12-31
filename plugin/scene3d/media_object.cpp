@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "common.hpp"
+#include "editor.hpp"
 #include "glyph_factory.hpp"
 #include "height_images.hpp"
 #include "host_space_gpu.hpp"
@@ -753,6 +754,7 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
                                report.render.shader_build_ms, shaders.loaded, shaders.compiled);
             }
             if (report.render.env_upload_ms >= 0.0) line += format(L" env=%.1fms", report.render.env_upload_ms);
+            line += play_cache_note();  // エディタの再生の先読み (M2-76)
             log_once(inst, line, false);
         }
         if (in_host_space) {

@@ -87,6 +87,11 @@ void ShapeWorker::wait_idle() {
     done_.wait(lock, [this] { return !has_request_ && !working_; });
 }
 
+bool ShapeWorker::wait_idle(std::chrono::milliseconds most) {
+    std::unique_lock lock(mutex_);
+    return done_.wait_for(lock, most, [this] { return !has_request_ && !working_; });
+}
+
 int ShapeWorker::built_count() const {
     const std::lock_guard lock(mutex_);
     return built_count_;

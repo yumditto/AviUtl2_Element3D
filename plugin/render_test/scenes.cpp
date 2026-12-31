@@ -5217,6 +5217,32 @@ TestScene solo_light() {
     return solo_scene("solo_light", "ライトのソロ: 形は全部残り、青いスポットだけで照らす。ディレクショナル・ポイント・大気の太陽は消え、空は残る", stage.scene, {stage.spot});
 }
 
+// 132. 先読みの絵 (M2-76): 127 と同じ場面を、残して戻した絵で。直接描いた絵と 1 画素も違わない (透ける所の α も)。グリッドも同じ所で隠れる
+TestScene play_cache_view() {
+    TestScene t = view_backdrop();
+    t.name = "play_cache_view";
+    t.about = "先読み: 残して戻した絵が、直接描いた絵と同じ画素。ガラスは背景が透け、物の奥のグリッドは隠れる";
+    t.kept = true;
+    return t;
+}
+
+// 133. 先読みの絵とほかの機能 (M2-76): 散布・くり抜き・グループ・煙・ほこり・霧・ブルーム・すき間の陰りの上に、床のグリッド。MSAA なし
+TestScene play_cache_mix() {
+    SoloStage stage = solo_stage();
+    Scene& s = stage.scene;
+    s.fog.enabled = true;
+    s.fog.density = 12.0f;
+    s.effects.bloom.intensity = 0.6f;
+    s.effects.ao.enabled = true;
+    s.effects.ao.strength = 1.0f;
+    s.effects.ao.radius = 80.0f;
+    TestScene t = make("play_cache_mix", "先読み: 散布・くり抜き・煙・ほこり・霧・ブルームの絵も、残して戻して同じ画素。グリッドは床の箱より奥が隠れる", frame_of(s, 0.0, nullptr));
+    t.quality.msaa = 1;
+    t.view_grid = true;
+    t.kept = true;
+    return t;
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -5347,6 +5373,8 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(effects_off());
     v.push_back(solo_objects());
     v.push_back(solo_light());
+    v.push_back(play_cache_view());
+    v.push_back(play_cache_mix());
     return v;
 }
 

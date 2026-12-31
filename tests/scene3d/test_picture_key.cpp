@@ -1,0 +1,466 @@
+// 先読みの鍵: 絵を決める値が変われば、必ず変わる (M2-76)。抜けると、再生で古い絵が出る
+#include <doctest.h>
+
+#include <functional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "scene3d/animation.hpp"
+#include "scene3d/basic_shape.hpp"
+#include "scene3d/frame.hpp"
+#include "scene3d/keyframe_edit.hpp"
+#include "scene3d/light.hpp"
+#include "scene3d/model.hpp"
+#include "scene3d/modifiers.hpp"
+#include "scene3d/motes.hpp"
+#include "scene3d/object_edit.hpp"
+#include "scene3d/picture_key.hpp"
+#include "scene3d/scene_io.hpp"
+#include "scene3d/shape.hpp"
+#include "scene3d/solo.hpp"
+#include "scene3d/text_look.hpp"
+#include "scene3d/volume.hpp"
+
+using namespace scene3d;
+
+namespace {
+
+Object object(const char* id, ObjectType type) {
+    Object o;
+    o.id = id;
+    o.name = id;
+    o.type = type;
+    return o;
+}
+
+// どの種類のオブジェクトも、質感の画像も、文字アニメもあるシーン
+Scene everything() {
+    Scene s = make_default_stage(Settings{});
+    Material m;
+    m.id = "m1";
+    m.name = "質感";
+    for (int k = 0; k < kTextureKindCount; ++k) m.textures[static_cast<std::size_t>(k)].file.path = "tex" + std::to_string(k) + ".png";
+    s.materials.push_back(m);
+
+    Object text = object("text1", ObjectType::Text);
+    text.text.string = "あいう";
+    text.text.font = "Meiryo";
+    text.bevel.width = text.bevel.depth = 3.0f;
+    text.borders.resize(2);
+    text.borders[0].width = text.borders[1].width = 4.0f;
+    text.borders[0].bevel = 1.0f;
+    text.borders[1].thickness = 12.0f;
+    text.materials.front = "m1";
+    text.kerning.text = "あいう";
+    text.kerning.letters.push_back({"k1", 1, 5.0f, -2.0f});
+    text.time_out = 4.0f;
+    for (const DeformType t : {DeformType::Bend, DeformType::Noise}) {
+        Deformer d = make_deformer(t);
+        d.id = next_deformer_id(text.deforms);
+        text.deforms.push_back(d);
+    }
+    s.objects.push_back(text);
+    for (const BasicShapeKind kind : {BasicShapeKind::Box, BasicShapeKind::Gem, BasicShapeKind::Quartz}) {
+        Object o = object(kind == BasicShapeKind::Box ? "box1" : kind == BasicShapeKind::Gem ? "gem1" : "quartz1", ObjectType::Shape);
+        o.shape.kind = kind;
+        o.shape.roundness = 5.0f;
+        o.shape.quartz.count = 3;
+        s.objects.push_back(o);
+    }
+    Object model = object("model1", ObjectType::Model);
+    model.model.file.path = "a.glb";
+    model.model.materials = {"m1", ""};
+    model.model.slots.push_back({"s1", "m1"});
+    model.model.meshes.push_back({"body", "s1"});
+    s.objects.push_back(model);
+    Object extrude = object("extrude1", ObjectType::Extrude);
+    extrude.extrude.corner = 4.0f;
+    extrude.extrude.frame = 6.0f;
+    s.objects.push_back(extrude);
+    Object revolve = object("revolve1", ObjectType::Revolve);
+    revolve.revolve.path = default_profile_path();
+    s.objects.push_back(revolve);
+    Object sweep = object("sweep1", ObjectType::Sweep);
+    sweep.sweep.section = sweep.sweep.rail = default_profile_path();
+    sweep.sweep.turns = 2.0f;
+    s.objects.push_back(sweep);
+    for (const LightType t : {LightType::Spot, LightType::Area}) add_light(s, t);
+    s.objects.push_back(object("volume1", ObjectType::Volume));
+    s.objects.back().volume.glow = 20.0f;
+    s.objects.push_back(object("motes1", ObjectType::Motes));
+    s.objects.back().motes.glow = 20.0f;
+    s.fog.enabled = true;
+    s.fog.noise = 40.0f;
+    s.environment.preset = text3d::EnvPreset::Atmosphere;
+    s.environment.background.show = true;
+    s.effects.bloom.intensity = s.effects.glint.intensity = s.effects.ao.strength = 0.5f;
+    for (int i = 0; i < kTextAnimKindCount && i < kMaxTextAnimators; ++i) {
+        s.text_animators.push_back(make_text_animator(static_cast<TextAnimKind>(i), "textanim" + std::to_string(i + 1)));
+        s.text_animators.back().duration = 3.0f;  // 1 秒のときは動いている途中
+    }
+    return s;
+}
+
+// その時間に描くシーン (エディタの update_shown と同じ順)
+Scene shown_at(const Scene& s, double time) {
+    Scene shown = evaluate(s, time);
+    apply_text_animators(s, time, shown);
+    return shown;
+}
+PictureKey key_of(const Scene& shown) {
+    const Camera camera = active_camera(shown).value_or(Camera{});
+    PictureInput in;
+    in.scene = &shown;
+    in.camera = &camera;
+    in.width = 640;
+    in.height = 360;
+    in.frame = {0, 0, 640, 360};
+    in.quality = shown.render.preview;
+    return picture_key(in);
+}
+PictureKey key_at(const Scene& s, double time) { return key_of(shown_at(s, time)); }
+
+// 形の作り置きの鍵 (shape.cpp が形を作り直すかを決めるもの) を全部つないだもの
+std::string shapes_of(const Scene& shown) {
+    std::string k;
+    for (const Object& o : shown.objects) {
+        if (!has_shape(o)) continue;
+        k += o.id + '=' + final_shape_key(o);
+        if (o.type == ObjectType::Shape) k += basic_shape_key(o.shape);
+        if (o.type == ObjectType::Model) k += model_shape_key(o, FileStamp{"a.svg", 1, 2}) + model_shape_key(o, FileStamp{"a.glb", 1, 2});
+        append_slice_key(k, slice_plan(shape_deforms(o), text3d::Bounds{{-100, -100, -20}, {100, 100, 20}}, false));
+    }
+    return k;
+}
+
+// 保存する値を 1 つずつ変えて f(場所, 変えた値) を呼ぶ
+void each_leaf(json::Value& v, const std::string& path, const std::function<void(const std::string&)>& f) {
+    const json::Value before = v;
+    if (v.is_bool()) v = json::Value(!v.as_bool());
+    else if (v.is_number()) v = json::Value(v.as_number() + 1.0);
+    else if (v.is_string()) v = json::Value(v.as_string() + "x");
+    else {
+        if (v.is_array()) {
+            json::Array list = v.as_array();
+            for (std::size_t i = 0; i < list.size(); ++i) {
+                each_leaf(list[i], path + '/' + std::to_string(i), [&](const std::string& at) {
+                    v = json::Value(list);
+                    f(at);
+                });
+            }
+        } else if (v.is_object()) {
+            json::Object dict = v.as_object();
+            for (json::Member& m : dict) {
+                each_leaf(m.value, path + '/' + m.key, [&](const std::string& at) {
+                    v = json::Value(dict);
+                    f(at);
+                });
+            }
+        }
+        v = before;
+        return;
+    }
+    f(path);
+    v = before;
+}
+
+bool ends_with_any(std::string_view s, std::initializer_list<std::string_view> ends) {
+    for (const std::string_view e : ends) {
+        if (s.ends_with(e)) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+TEST_CASE("先読みの鍵: キーを打てる値は、どれを変えても鍵が変わる") {
+    const Scene base = everything();
+    REQUIRE(validate(base).empty());
+    const PictureKey before = key_at(base, 1.0);
+    CHECK(key_at(base, 1.0) == before);
+    int count = 0;
+    for (const std::string& target : list_properties(base)) {
+        CAPTURE(target);
+        const std::vector<float> now = read_property(base, target);
+        for (std::size_t i = 0; i < now.size(); ++i) {
+            CAPTURE(i);
+            Scene s = base;
+            std::vector<float> v = now;
+            v[i] += v[i] >= 1.0f ? -0.25f : 0.25f;
+            s.animation.push_back(Track{target, {Key{0.0, v}}});
+            ++count;
+            CHECK_FALSE(key_at(s, 1.0) == before);
+        }
+    }
+    CHECK(count > 300);
+}
+
+TEST_CASE("先読みの鍵: 保存する値を 1 つずつ変えると、絵に出ない値のほかは鍵が変わる") {
+    // 初めの値は書かれないので、キーを打てる値を全部少しずらしてから書く
+    Scene base = everything();
+    for (const std::string& target : list_properties(base)) {
+        std::vector<float> v = read_property(base, target);
+        for (float& x : v) x += x >= 1.0f ? -0.25f : 0.25f;
+        const PropertyRef ref = find_property(base, target);
+        for (std::size_t i = 0; i < v.size(); ++i) *ref.components[i] = v[i];
+    }
+    json::Value root = scene_to_json(base);
+    Scene loaded;
+    REQUIRE(scene_from_json(root, loaded).ok);
+    const PictureKey before = key_at(loaded, 1.0);
+    const std::string shapes_before = shapes_of(shown_at(loaded, 1.0));
+    const PictureKey shape_before = shape_key(shown_at(loaded, 1.0), {});
+    int changed = 0;
+    std::vector<std::string> same;
+    each_leaf(root, "", [&](const std::string& path) {
+        Scene s;
+        if (!scene_from_json(root, s).ok) return;
+        if (write_scene(s) == write_scene(loaded)) return;  // 読むときに直された (範囲の外・知らない名前)
+        const Scene shown = shown_at(s, 1.0);
+        if (key_of(shown) == before) same.push_back(path);
+        else ++changed;
+        // 形の作り置きの鍵が変わるなら、形の頼み直しの鍵も変わる
+        if (shapes_of(shown) != shapes_before) {
+            CAPTURE(path);
+            CHECK_FALSE(shape_key(shown, {}) == shape_before);
+        }
+    });
+    CHECK(changed > 500);
+    for (const std::string& path : same) {
+        CAPTURE(path);
+        // 絵に出ない値だけ。文字アニメの変形は、弧 (2)・ゆらぎ (3) では使わないものがある
+        const std::initializer_list<std::string_view> unused{"/2/seed", "/2/position/0", "/2/position/1", "/2/position/2", "/2/rotation/0", "/2/rotation/1",
+                                                             "/2/rotation/2", "/2/scale", "/2/opacity", "/3/scale", "/3/opacity"};
+        const bool hidden = path.starts_with("/render/final/") || path.starts_with("/settings/") ||
+                            path == "/next_id" || path == "/format" ||
+                            (path.starts_with("/text_animators/") && ends_with_any(path, unused)) ||
+                            ends_with_any(path, {"/name", "/preset", "/locked", "/time_in", "/time_out", "/smooth", "/id", "/size_link"});
+        CHECK(hidden);
+    }
+}
+
+TEST_CASE("先読みの鍵: 保存しない値 (その時間に決まる値・ダイアログの文字の効果) でも変わる") {
+    const Scene base = shown_at(everything(), 1.0);
+    const PictureKey before = key_of(base);
+    const auto changes = [&](const char* what, const std::function<void(Scene&)>& f) {
+        CAPTURE(what);
+        Scene s = base;
+        f(s);
+        CHECK_FALSE(key_of(s) == before);
+    };
+    const auto of = [](Scene& s, ObjectType type) -> Object& {
+        for (Object& o : s.objects) {
+            if (o.type == type) return o;
+        }
+        FAIL("無い");
+        return s.objects.front();
+    };
+    const auto text = [&](Scene& s) -> Object& { return of(s, ObjectType::Text); };
+    changes("霧の流れ", [](Scene& s) { s.fog.noise_moved.x += 1.0f; });
+    changes("霧の変化", [](Scene& s) { s.fog.noise_turned += 1.0f; });
+    changes("煙の流れ", [&](Scene& s) { of(s, ObjectType::Volume).volume.noise_moved.y += 1.0f; });
+    changes("煙の変化", [&](Scene& s) { of(s, ObjectType::Volume).volume.noise_turned += 1.0f; });
+    changes("粒の流れ", [&](Scene& s) { of(s, ObjectType::Motes).motes.flow_moved.z += 1.0f; });
+    changes("粒のゆらぎ", [&](Scene& s) { of(s, ObjectType::Motes).motes.sway_turned += 1.0f; });
+    changes("粒のまたたき", [&](Scene& s) { of(s, ObjectType::Motes).motes.twinkle_turned += 1.0f; });
+    changes("出す範囲", [&](Scene& s) { text(s).in_range = false; });
+    changes("ソロ", [&](Scene& s) { text(s).solo_hidden = true; });
+    changes("側面の段", [&](Scene& s) { text(s).borders[0].steps.count = 2; });
+    changes("グラデーション", [&](Scene& s) { text(s).effects.gradient.enabled = true; });
+    changes("グラデーションの色", [&](Scene& s) { text(s).effects.gradient.stops[1].color.y = 0.3f; });
+    changes("縁取りのグラデーション", [&](Scene& s) { text(s).effects.border_gradients[1].angle_deg = 20.0f; });
+    changes("縁取りの発光", [&](Scene& s) { text(s).effects.border_glow[2] = 1.0f; });
+    changes("発光", [&](Scene& s) { text(s).effects.glow.strength = 1.0f; });
+    changes("溝", [&](Scene& s) { text(s).effects.grooves[1].count = 3; });
+    changes("溝の底", [&](Scene& s) { text(s).effects.inlays[1].material.roughness = 0.9f; });
+    changes("シャイン", [&](Scene& s) { text(s).effects.shine.position = 0.7f; });
+    changes("模様", [&](Scene& s) { text(s).effects.patterns[0].scale = 3.0f; });
+    changes("文字アニメ", [&](Scene& s) { text(s).effects.anim.progress = 0.5f; });
+    changes("文字アニメの変形", [&](Scene& s) { text(s).effects.anim.params.transform.opacity = 0.5f; });
+    changes("文字アニメのカーブ", [&](Scene& s) { text(s).effects.anim.params.custom_curve = {0.0f, 1.0f}; });
+    REQUIRE_FALSE(base.objects.empty());
+    Scene layered = base;
+    REQUIRE_FALSE(text(layered).effects.anim.layers.empty());
+    changes("重ねる文字アニメ", [&](Scene& s) { text(s).effects.anim.layers[0].progress += 0.25f; });
+    changes("ディレイ", [&](Scene& s) { text(s).effects.anim.layers[0].by_rank.push_back({}); });
+    changes("弧", [&](Scene& s) { text(s).effects.anim.layers[0].arc_params.bend_deg += 1.0f; });
+    changes("範囲", [&](Scene& s) { text(s).effects.anim.layers[0].range_params.offset += 0.1f; });
+    changes("くり抜きのグループ", [&](Scene& s) { of(s, ObjectType::Shape).boolean = true; });
+}
+
+TEST_CASE("先読みの鍵: 見る側と外のものが変われば変わる") {
+    const Scene scene = shown_at(everything(), 1.0);
+    const Camera camera = *active_camera(scene);
+    PictureInput base;
+    base.scene = &scene;
+    base.camera = &camera;
+    base.width = 640;
+    base.height = 360;
+    base.frame = {16, 16, 600, 320};
+    std::vector<PictureKey> seen{picture_key(base)};
+    CHECK(picture_key(base) == seen[0]);
+    const auto differs = [&](const PictureInput& in) {
+        const PictureKey k = picture_key(in);
+        for (const PictureKey& old : seen) CHECK_FALSE(k == old);
+        seen.push_back(k);
+    };
+    const auto with = [&](const std::function<void(PictureInput&)>& f) {
+        PictureInput in = base;
+        f(in);
+        differs(in);
+    };
+    with([](PictureInput& in) { in.width = 641; });
+    with([](PictureInput& in) { in.height = 361; });
+    with([](PictureInput& in) { in.frame.x = 32; });
+    with([](PictureInput& in) { in.frame.height = 319; });
+    with([](PictureInput& in) { in.framed = true; });
+    with([](PictureInput& in) { in.uv_checker = true; });
+    with([](PictureInput& in) { in.moving = true; });
+    with([](PictureInput& in) { in.with_depth = true; });
+    with([](PictureInput& in) { in.outside.a = 1; });
+    with([](PictureInput& in) { in.outside.b = 1; });
+    with([](PictureInput& in) { in.quality.msaa = 1; });
+    with([](PictureInput& in) { in.quality.shadow_map = 1024; });
+    with([](PictureInput& in) { in.quality.dof = DofQuality::Light; });
+    with([](PictureInput& in) { in.quality.crystal = CrystalQuality::High; });
+    with([](PictureInput& in) { in.quality.reflection = ReflectionQuality::High; });
+    with([](PictureInput& in) { in.quality.fog = FogQuality::High; });
+    for (float Camera::* const v : {&Camera::fov, &Camera::roll, &Camera::focus_depth}) {
+        Camera c = camera;
+        c.*v += 1.0f;
+        with([&](PictureInput& in) { in.camera = &c; });
+    }
+    for (Vec3 Camera::* const v : {&Camera::position, &Camera::target}) {
+        Camera c = camera;
+        (c.*v).z += 1.0f;
+        with([&](PictureInput& in) { in.camera = &c; });
+    }
+    Camera lens = camera;
+    lens.f_stop += 1.0f;
+    with([&](PictureInput& in) { in.camera = &lens; });
+
+    // 外のファイル: 置き換えた・消えた・別の場所で見つかった・プロジェクトの場所・フォント
+    const std::vector<OutsideFile> files{{"C:\\a.png", true, 100, 5}, {"C:\\b.glb", true, 200, 6}};
+    const PictureKey outside = outside_key(files, "C:\\p.aup2", 1);
+    CHECK(outside_key(files, "C:\\p.aup2", 1) == outside);
+    for (const auto& f : std::vector<std::function<void(OutsideFile&)>>{[](OutsideFile& o) { o.write_time = 101; }, [](OutsideFile& o) { o.size = 7; },
+                                                                        [](OutsideFile& o) { o.found = false; }, [](OutsideFile& o) { o.path = "D:\\a.png"; }}) {
+        std::vector<OutsideFile> other = files;
+        f(other[0]);
+        CHECK_FALSE(outside_key(other, "C:\\p.aup2", 1) == outside);
+    }
+    CHECK_FALSE(outside_key(files, "C:\\q.aup2", 1) == outside);
+    CHECK_FALSE(outside_key(files, "C:\\p.aup2", 2) == outside);
+}
+
+TEST_CASE("先読みの鍵: 3 秒のキーを直しても、値の変わらない 0〜2 秒のコマは残る") {
+    Scene s = everything();
+    s.animation.push_back(Track{"box1.position", {Key{0.0, {0, 0, 0}}, Key{2.0, {100, 0, 0}}, Key{3.0, {200, 0, 0}}}});
+    Scene edited = s;
+    edited.animation.back().keys[2].v = {300, 50, 0};
+    int same = 0, different = 0;
+    for (int f = 0; f <= 180; ++f) {
+        const double t = f / 60.0;
+        const bool equal = key_at(s, t) == key_at(edited, t);
+        CAPTURE(f);
+        CHECK(equal == (f <= 120));
+        (equal ? same : different) += 1;
+    }
+    CHECK(same == 121);
+    CHECK(different == 60);
+    // 名前とロックを変えただけ・キーの無い所が続くコマも同じ
+    Scene named = s;
+    for (Object& o : named.objects) {
+        o.name += "2";
+        o.locked = true;
+    }
+    CHECK(key_at(named, 1.0) == key_at(s, 1.0));
+    Scene still = make_default_stage(Settings{});
+    add_shape(still, BasicShapeKind::Box);
+    CHECK(key_at(still, 0.5) == key_at(still, 3.0));
+}
+
+TEST_CASE("先読みの鍵: 形を頼み直すのは、形に効く値が変わったときだけ") {
+    const Scene base = shown_at(everything(), 1.0);
+    const PictureKey before = shape_key(base, {});
+    const auto same_after = [&](const std::function<void(Scene&)>& f) {
+        Scene s = base;
+        f(s);
+        return shape_key(s, {}) == before;
+    };
+    const auto find = [](Scene& s, std::string_view id) -> Object& {
+        for (Object& o : s.objects) {
+            if (o.id == id) return o;
+        }
+        FAIL("無い");
+        return s.objects.front();
+    };
+    CHECK(same_after([&](Scene& s) { find(s, "box1").transform.position.x = 50.0f; }));
+    CHECK(same_after([&](Scene& s) { find(s, "text1").transform.rotation.y = 50.0f; }));
+    CHECK(same_after([&](Scene& s) { s.materials[0].base_color.x = 0.2f; }));
+    CHECK(same_after([&](Scene& s) { find(s, "text1").effects.anim.progress = 0.3f; }));
+    CHECK_FALSE(same_after([&](Scene& s) { find(s, "text1").text.string = "え"; }));
+    CHECK_FALSE(same_after([&](Scene& s) { find(s, "text1").deforms[0].amount = 10.0f; }));
+    CHECK_FALSE(same_after([&](Scene& s) { find(s, "text1").borders[0].steps.count = 2; }));
+    CHECK_FALSE(shape_key(base, PictureKey{1, 1}) == before);
+    // くり抜き・合体に入っている形は、場所・表示でも作り直す。全体を動かすのと、入っていない形を動かすのでは変わらない
+    Scene cut = base;
+    Deformer d = make_deformer(DeformType::Boolean);
+    d.id = "d9";
+    d.object = "gem1";
+    find(cut, "box1").deforms.push_back(d);
+    find(cut, "gem1").parent = "box1";
+    const PictureKey cut_before = shape_key(cut, {});
+    Scene moved = cut;
+    find(moved, "gem1").transform.position.x += 1.0f;
+    CHECK_FALSE(shape_key(moved, {}) == cut_before);
+    moved = cut;
+    find(moved, "text1").transform.position.x += 1.0f;
+    CHECK(shape_key(moved, {}) == cut_before);
+    moved = cut;
+    find(moved, "box1").transform.position.x += 1.0f;
+    CHECK(shape_key(moved, {}) == cut_before);
+    find(moved, "gem1").visible = false;
+    CHECK_FALSE(shape_key(moved, {}) == cut_before);
+    moved = cut;
+    find(moved, "box1").visible = false;
+    CHECK_FALSE(shape_key(moved, {}) == cut_before);
+    Scene relief = base;
+    relief.materials[0].relief = true;
+    const PictureKey relief_before = shape_key(relief, {});
+    relief.materials[0].height_scale += 0.01f;
+    CHECK_FALSE(shape_key(relief, {}) == relief_before);
+    // 高さの画像で彫る質感があれば、質感の値と割り当ても。場所は効かない
+    Scene shifted = relief;
+    find(shifted, "box1").transform.position.x += 1.0f;
+    CHECK(shape_key(shifted, {}) == shape_key(relief, {}));
+    find(shifted, "box1").materials.front = "other";
+    CHECK_FALSE(shape_key(shifted, {}) == shape_key(relief, {}));
+}
+
+TEST_CASE("先読みの鍵: 混ぜ方は MurmurHash3 で、並びと長さの違いを区別する") {
+    const auto of = [](std::initializer_list<std::uint64_t> words) {
+        KeyHash h;
+        for (const std::uint64_t w : words) h.word(w);
+        return h.result();
+    };
+    const auto text = [](std::initializer_list<std::string_view> list) {
+        KeyHash h;
+        for (const std::string_view s : list) h.text(s);
+        return h.result();
+    };
+    CHECK_FALSE(of({1, 2}) == of({2, 1}));
+    CHECK_FALSE(of({1}) == of({1, 0}));
+    CHECK_FALSE(of({}) == of({0}));
+    CHECK_FALSE(text({"ab", "c"}) == text({"a", "bc"}));
+    CHECK_FALSE(text({"12345678"}) == text({"123456789"}));
+    std::set<std::pair<std::uint64_t, std::uint64_t>> seen;
+    for (std::uint64_t i = 0; i < 20000; ++i) {
+        const PictureKey k = of({i, i * 3});
+        seen.insert({k.a, k.b});
+        CHECK_FALSE((k.a == 0 && k.b == 0));
+    }
+    CHECK(seen.size() == 20000);
+}

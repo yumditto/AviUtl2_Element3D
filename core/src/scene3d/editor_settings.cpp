@@ -131,6 +131,17 @@ constexpr Item kItems[] = {
     view_flag<&ViewSettings::pivot_render_camera>("center_render_camera"),
     play_flag<&PlaySettings::once>("once"),
     play_flag<&PlaySettings::return_to_start>("return_to_start"),
+    play_flag<&PlaySettings::cache>("cache"),
+    {"play", "cache_mb", [](const EditorSettings& s) { return json::Value(s.play.cache_mb); },
+     [](EditorSettings& s, const json::Value& v) {
+         // 選べる大きさのうち、書いてある値を越えない一番大きいもの
+         const double mb = v.as_number(s.play.cache_mb);
+         if (!std::isfinite(mb)) return;
+         s.play.cache_mb = kPlayCacheSizes.front();
+         for (const int size : kPlayCacheSizes) {
+             if (size <= mb) s.play.cache_mb = size;
+         }
+     }},
     preset_places<PresetKind::Material>("material"),
     preset_places<PresetKind::Model>("model"),
     preset_places<PresetKind::Environment>("environment"),

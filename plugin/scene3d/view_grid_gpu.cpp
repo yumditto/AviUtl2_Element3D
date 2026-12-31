@@ -34,9 +34,9 @@ struct Params {
 static_assert(sizeof(Params) % 16 == 0);
 
 struct State {
-    ComPtr<ID3D11PixelShader> ps[2];  // [0] 1 サンプル・[1] MSAA
+    ComPtr<ID3D11PixelShader> ps[3];  // [0] 1 サンプル・[1] MSAA・[2] 先読みで残した奥行き
     ComPtr<ID3D11Buffer> cb;
-    std::function<text3d::win::DepthView()> depth;
+    std::function<GridDepth()> depth;
 };
 State* g_state = nullptr;
 float g_half_width = 1.0f;  // 今の begin の線の幅の半分 (ImGui の座標)。頂点はこの幅で置き、縁はシェーダで薄くする
@@ -50,11 +50,11 @@ struct Begin {
     float half_width;  // ImGui の座標の px
 };
 
-bool create(ID3D11Device* device, bool msaa, ComPtr<ID3D11PixelShader>& out) {
-    const D3D_SHADER_MACRO defines[] = {{"GRID_MSAA", "1"}, {nullptr, nullptr}};
+bool create(ID3D11Device* device, const char* macro, ComPtr<ID3D11PixelShader>& out) {
+    const D3D_SHADER_MACRO defines[] = {{macro, "1"}, {nullptr, nullptr}};
     ComPtr<ID3DBlob> code;
     std::wstring error;
-    return text3d::win::load_shader("view_grid", "psgrid", "ps_5_0", code, error, msaa ? defines : nullptr) &&
+    return text3d::win::load_shader("view_grid", "psgrid", "ps_5_0", code, error, macro ? defines : nullptr) &&
            SUCCEEDED(device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &out));
 }
 
@@ -65,7 +65,8 @@ void on_begin(const ImDrawList*, const ImDrawCmd* cmd) {
     Begin b;
     std::memcpy(&b, cmd->UserCallbackData, sizeof(b));
     const ImVec2 fb = ImGui::GetIO().DisplayFramebufferScale;
-    const text3d::win::DepthView dv = g_state->depth ? g_state->depth() : text3d::win::DepthView{};
+    const GridDepth depth = g_state->depth ? g_state->depth() : GridDepth{};
+    const text3d::win::DepthView& dv = depth.view;
     Params p{};
     p.origin[0] = b.origin[0] * fb.x;
     p.origin[1] = b.origin[1] * fb.y;
@@ -83,7 +84,7 @@ void on_begin(const ImDrawList*, const ImDrawCmd* cmd) {
     if (FAILED(ctx->Map(g_state->cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
     std::memcpy(m.pData, &p, sizeof(p));
     ctx->Unmap(g_state->cb.Get(), 0);
-    const int k = use && dv.samples > 1 ? 1 : 0;
+    const int k = !use ? 0 : depth.kept ? 2 : dv.samples > 1 ? 1 : 0;
     ctx->PSSetShader(g_state->ps[k].Get(), nullptr, 0);
     ID3D11Buffer* cb = g_state->cb.Get();
     ctx->PSSetConstantBuffers(0, 1, &cb);
@@ -103,7 +104,7 @@ void on_end(const ImDrawList*, const ImDrawCmd*) {
 
 }  // namespace
 
-bool init(ID3D11Device* device, std::function<text3d::win::DepthView()> depth) {
+bool init(ID3D11Device* device, std::function<GridDepth()> depth) {
     shutdown();
     if (!device) return false;
     auto* s = new State;
@@ -112,7 +113,7 @@ bool init(ID3D11Device* device, std::function<text3d::win::DepthView()> depth) {
     bd.Usage = D3D11_USAGE_DYNAMIC;
     bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    if (!create(device, false, s->ps[0]) || !create(device, true, s->ps[1]) ||
+    if (!create(device, nullptr, s->ps[0]) || !create(device, "GRID_MSAA", s->ps[1]) || !create(device, "GRID_KEPT", s->ps[2]) ||
         FAILED(device->CreateBuffer(&bd, nullptr, &s->cb))) {
         delete s;
         return false;

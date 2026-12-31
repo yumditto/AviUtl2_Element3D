@@ -17,8 +17,13 @@
 
 namespace scene3d::plugin::view_grid_gpu {
 
-// device: エディタのデバイス。depth: 最後に描いた視点の絵の深度を返す (コールバックの時に呼ぶ)
-bool init(ID3D11Device* device, std::function<text3d::win::DepthView()> depth);
+// 今出している視点の絵の深度
+struct GridDepth {
+    text3d::win::DepthView view;
+    bool kept = false;  // 先読みで残した奥行き (picture_keeper.hpp)
+};
+// device: エディタのデバイス。depth: 今出している絵の深度を返す (コールバックの時に呼ぶ)
+bool init(ID3D11Device* device, std::function<GridDepth()> depth);
 void shutdown();
 bool ready();
 

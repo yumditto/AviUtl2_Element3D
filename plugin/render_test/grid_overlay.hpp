@@ -7,14 +7,18 @@
 
 #include <string>
 
-#include "scene_renderer.hpp"
+#include "scene3d/frame.hpp"
 #include "scenes.hpp"
+#include "view_grid_gpu.hpp"
 
 namespace scene3d::render_test {
 
-// target: renderer で t.scene を描いた後の絵 (描く先にできること)。t.background があれば下に敷き、t.view_grid ならグリッドを重ねる。
+// 大きさ width x height の絵で、エディタの視点と同じカメラ (物の大きさは出力の枠の高さで決まる)
+FrameCamera overlay_camera(const TestScene& t, int width, int height);
+
+// target: t.scene を描いた後の絵 (描く先にできること)。depth はその絵の深度。t.background があれば下に敷き、t.view_grid ならグリッドを重ねる。
 // 失敗したら error に理由
-bool overlay_view(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* target, const plugin::SceneRenderer& renderer,
+bool overlay_view(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* target, const plugin::view_grid_gpu::GridDepth& depth,
                   const TestScene& t, std::string& error);
 
 }  // namespace scene3d::render_test

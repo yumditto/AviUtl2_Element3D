@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 
 #include "common.hpp"
 
@@ -78,9 +79,13 @@ void draw_messages(ImVec2 mn, ImVec2 mx, bool locked) {
     }
     // 処理時間は視点の左下。知らせはその上に積む
     if (g.settings.show_timing && g.has_doc) {
-        char buf[160];
+        char buf[256];
         const int used = std::snprintf(buf, sizeof(buf), "視点 %.1f ms  形 %.1f ms", g.view_ms, g.worker ? g.worker->last_build_ms() : 0.0);
         if (g.play_shown > 0) std::snprintf(buf + used, sizeof(buf) - static_cast<std::size_t>(used), "\n再生 %lld コマ (飛ばした %lld)", g.play_shown, g.play_skipped);
+        if (const PlayCacheStats c = play_cache_stats(); c.kept > 0) {
+            const std::size_t end = std::strlen(buf);
+            std::snprintf(buf + end, sizeof(buf) - end, "\n先読み %zu 枚 %.0f MB (使った %lld)", c.pictures, static_cast<double>(c.bytes) / 1048576.0, c.used);
+        }
         ui::push_note_font();
         const ImVec2 ts = ImGui::CalcTextSize(buf);
         const float pad = ui::px(ui::space::xs);

@@ -7,6 +7,7 @@
 //     新しい頼みに移る (古い値の形を作り続けない)
 //   - ドラッグ中 (interacting) は、形が変わったオブジェクトだけ粗い形で作る。形が変わっていない (本番の形が
 //     もうある) オブジェクトはそのまま使う。離したら本番の形を作る
+#include <chrono>
 #include <condition_variable>
 #include <functional>
 #include <map>
@@ -40,6 +41,8 @@ public:
     bool idle() const;
     // 作り終えるまで待つ (テスト用)
     void wait_idle();
+    // 長くて most まで待つ。作り終えたら true
+    bool wait_idle(std::chrono::milliseconds most);
 
     // 統計 (ログ用)。作った回数と、最後に作った形の時間
     int built_count() const;

@@ -16,6 +16,11 @@ bool DWriteGlyphFactory::knows_font(const std::string& name) {
     return fonts_.count(name) != 0;
 }
 
+std::size_t DWriteGlyphFactory::font_count() {
+    const std::lock_guard lock(mutex_);
+    return fonts_.size();
+}
+
 std::unique_ptr<text3d::GlyphSource> DWriteGlyphFactory::open(std::string_view font, float size,
                                                                float curve_tolerance) {
     return open_styled(font, size, curve_tolerance, false, false);

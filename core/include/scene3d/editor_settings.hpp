@@ -31,12 +31,18 @@ struct ViewSettings {
     bool operator==(const ViewSettings&) const = default;
 };
 
-// エディタの再生のしかた (M2-75)。タイムラインの再生ボタンの右クリックで選ぶ
+// エディタの再生のしかた
 struct PlaySettings {
+    // タイムラインの再生ボタンの右クリックで選ぶ (M2-75)
     bool once = false;             // false = 範囲を繰り返す / true = 1 回で止まる
     bool return_to_start = false;  // 止めたら、再生を始めた時間に戻る
+    // 先読み (M2-76)。「エディタの設定」の「全般」で選ぶ
+    bool cache = true;    // 再生で描いたコマをメモリに残し、次の周はそれを出す
+    int cache_mb = 1024;  // 使うメモリの上限 (kPlayCacheSizes のどれか)
     bool operator==(const PlaySettings&) const = default;
 };
+
+inline constexpr std::array<int, 6> kPlayCacheSizes{256, 512, 1024, 2048, 4096, 8192};  // MB
 
 struct EditorSettings {
     // 全般

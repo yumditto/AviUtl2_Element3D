@@ -120,7 +120,7 @@ bool ensure_imgui() {
     ImmAssociateContextEx(g.hwnd, nullptr, 0);
     ImGui_ImplDX11_Init(g.device.Get(), g.context.Get());
     // 視点のグリッドを物で隠す (12/22)。作れなければ今まで通り線を重ねるだけ
-    view_grid_gpu::init(g.device.Get(), [] { return g.renderer.depth_view(); });
+    view_grid_gpu::init(g.device.Get(), shown_depth);
     load_preferences();
     g.imgui_ready = true;
     return true;
@@ -216,6 +216,7 @@ void frame() {
         if (g.worker && (g.request_shapes || interacting != g.interacting)) {
             g.worker->request(g.shown, interacting, project_file());
             g.request_shapes = false;
+            forget_play_shapes();
         }
     }
     g.interacting = interacting;
@@ -227,7 +228,9 @@ void frame() {
     if (g.fog_pending && text3d::win::fog_shaders_ready()) g.view_dirty = true;
     if (g.volume_pending && text3d::win::volume_shaders_ready()) g.view_dirty = true;
     if (g.motes_pending && text3d::win::motes_shaders_ready()) g.view_dirty = true;
-    render_view(interacting || g.playing || g.wheel_pending || g.view_turn);
+    update_play_cache();
+    const bool handling = interacting || g.wheel_pending || g.view_turn;
+    render_view(handling || g.playing, g.playing && !handling);
 
     const ImVec4 clear = ui::vec4(ui::color::bg);
     ID3D11RenderTargetView* rtv = g.back_rtv.Get();
@@ -248,6 +251,11 @@ void frame() {
         KillTimer(g.hwnd, kFrameTimer);
     }
     schedule_play_frame();
+}
+
+void on_editor_closed() {
+    end_solo();
+    clear_play_cache();
 }
 
 LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
@@ -326,10 +334,10 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
             return DLGC_WANTALLKEYS | DLGC_WANTCHARS | DLGC_WANTARROWS | DLGC_WANTTAB;
         case WM_SHOWWINDOW:
             if (wparam) follow_focus(false, nullptr);
-            else if (lparam == 0) end_solo();  // エディタを閉じた (lparam が 0 でないのは、本体の最小化など)
+            else if (lparam == 0) on_editor_closed();  // エディタを閉じた (lparam が 0 でないのは、本体の最小化など)
             break;
         case WM_APP_EVENT: {
-            if (!IsWindowVisible(hwnd)) end_solo();  // 親の窓ごと閉じたときは WM_SHOWWINDOW が来ない
+            if (!IsWindowVisible(hwnd)) on_editor_closed();  // 親の窓ごと閉じたときは WM_SHOWWINDOW が来ない
             const auto type = static_cast<EVENT_TYPE>(wparam);
             if (type == EVENT_TYPE::CHANGE_FOCUS_OBJECT || type == EVENT_TYPE::UPDATE_OBJECT) {
                 follow_focus(false, nullptr);
@@ -384,7 +392,8 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
             return 0;
         case WM_APP_SHAPES:
             g.view_dirty = true;
-            InvalidateRect(hwnd, nullptr, FALSE);
+            // 再生中は次のコマで出す。形のキーでは毎コマここへ来るので、すぐに描くと描き続けになり、本体の画面に時間が回らない
+            if (!g.playing) InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
     }
     return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -446,6 +455,7 @@ void editor_shutdown() {
     g.worker.reset();  // 裏のスレッドを止める
     stop_presets();
     release_play_clock();
+    clear_play_cache();
     shutdown_perf();
     if (g.imgui_ready) {
         save_preferences();
