@@ -111,6 +111,7 @@ void draw_play_cache_settings() {
     std::snprintf(text, sizeof(text), "%zu 枚・%.0f MB", kept.pictures, static_cast<double>(kept.bytes) / 1048576.0);
     ui::prop_row("残したコマ", "先読みで、今メモリに残している絵の数と大きさ。止まっている間・繰り返しのコマは、同じ絵を 1 枚だけ残します");
     ui::value_text(text);
+    ui::same_line_button("全部捨てる");
     ui::begin_disabled(kept.pictures == 0);
     if (ui::button("全部捨てる", kept.pictures == 0 ? "残しているコマはありません" : "先読みで残したコマを、メモリから今すぐ消します")) throw_play_pictures();
     ui::end_disabled();
