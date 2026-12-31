@@ -116,8 +116,8 @@ enum class Trouble {
     Undecided,   // 参照先に同じ名前のファイルが 2 つ以上あって、選べない (M2-71)
 };
 constexpr int kTroubleCount = 7;
-// 時間で消える注意の種類。Cursor は、本体のカーソルを動かせたら先に消す
-enum class Notice { Other, Cursor };
+// 時間で消える注意の種類。Cursor は、本体のカーソルを動かせたら先に消す。PlayAhead は、もう一度先読みを始めたら先に消す
+enum class Notice { Other, Cursor, PlayAhead };
 
 struct Editor {
     HWND hwnd = nullptr;
@@ -465,7 +465,7 @@ CaughtKey take_caught_key();
 constexpr UINT_PTR kNoticeTimer = 2;  // 注意を消すタイマー (window_proc が expire_notice を呼ぶ)
 
 void notify(std::wstring_view text, Notice kind = Notice::Other);  // 注意。kMessageSeconds で消える
-void notify_done(std::wstring_view text);                          // 終わった知らせ (「保存しました」など)
+void notify_done(std::wstring_view text, Notice kind = Notice::Other);  // 終わった知らせ (「保存しました」など)
 void clear_notice(Notice kind);  // その種類の注意が出ていれば消す
 void expire_notice();
 void set_trouble(Trouble kind, std::wstring_view text);  // 空なら直った

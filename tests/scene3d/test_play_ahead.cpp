@@ -252,6 +252,10 @@ TEST_CASE("青い線: 値を変えると消え、元に戻すと、描かずに�
     m.keys.set(40, key(5001));
     m.cache.keep(40, sized_key(key(5001), PictureSize::Half), picture(10));
     CHECK(kept_runs(m.keys, m.cache).back() == KeptRun{{40, 41}, PictureSize::Half});
+    // 両方の大きさで残っているコマは、再生で先に出す方
+    m.cache.keep(39, sized_key(m.full_key(39), PictureSize::Half), picture(10));
+    CHECK(kept_runs(m.keys, m.cache).size() == 2);
+    CHECK(kept_runs(m.keys, m.cache, PictureSize::Half).back() == KeptRun{{39, 41}, PictureSize::Half});
     const unsigned before = m.cache.version();
     m.cache.clear();
     CHECK(m.cache.version() != before);

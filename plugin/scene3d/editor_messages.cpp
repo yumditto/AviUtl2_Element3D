@@ -43,7 +43,7 @@ float free_bottom(const std::vector<Placed>& placed, float x, ImVec2 size, float
 }  // namespace
 
 void notify(std::wstring_view text, Notice kind) { show_notice(text, kind, false); }
-void notify_done(std::wstring_view text) { show_notice(text, Notice::Other, true); }
+void notify_done(std::wstring_view text, Notice kind) { show_notice(text, kind, true); }
 
 void expire_notice() {
     if (g.hwnd) KillTimer(g.hwnd, kNoticeTimer);

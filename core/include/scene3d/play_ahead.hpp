@@ -51,7 +51,8 @@ struct KeptRun {
     PictureSize size = PictureSize::Full;
     bool operator==(const KeptRun&) const = default;
 };
-std::vector<KeptRun> kept_runs(const FrameKeys& keys, const PlayCache& cache);
+// first: 両方の大きさで残っているとき、出す方 (再生で出す絵と同じにする)
+std::vector<KeptRun> kept_runs(const FrameKeys& keys, const PlayCache& cache, PictureSize first = PictureSize::Full);
 
 // 0〜count-1 から、等間隔に most 個まで
 std::vector<std::size_t> spread(std::size_t count, std::size_t most);

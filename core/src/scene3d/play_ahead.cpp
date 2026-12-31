@@ -55,12 +55,13 @@ void FrameKeys::clear() {
     ++version_;
 }
 
-std::vector<KeptRun> kept_runs(const FrameKeys& keys, const PlayCache& cache) {
+std::vector<KeptRun> kept_runs(const FrameKeys& keys, const PlayCache& cache, PictureSize first) {
+    const PictureSize second = first == PictureSize::Full ? PictureSize::Half : PictureSize::Full;
     std::vector<KeptRun> runs;
     for (const auto& [frame, key] : keys.known()) {
-        PictureSize size = PictureSize::Full;
-        if (!cache.has(key)) {
-            size = PictureSize::Half;
+        PictureSize size = first;
+        if (!cache.has(sized_key(key, size))) {
+            size = second;
             if (!cache.has(sized_key(key, size))) continue;
         }
         if (!runs.empty() && runs.back().frames.end == frame && runs.back().size == size) ++runs.back().frames.end;

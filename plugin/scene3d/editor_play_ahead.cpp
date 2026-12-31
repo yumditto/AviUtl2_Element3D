@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <tuple>
 
 #include "common.hpp"
 #include "height_images.hpp"
@@ -90,6 +91,7 @@ void plan_run(Run& run) {
 
 void start_run(bool quiet) {
     refresh_play_source();
+    if (!quiet) clear_notice(Notice::PlayAhead);
     g_run.emplace();
     g_run->quiet = quiet;
     g_run->drew = Clock::now();
@@ -112,7 +114,7 @@ bool ensure_picture(int width, int height) {
 
 enum class Drawn { Kept, Later, Failed };
 Drawn give_up(const Run& run, const std::wstring& reason) {
-    if (!run.quiet) notify(reason);
+    if (!run.quiet) notify(reason, Notice::PlayAhead);
     return Drawn::Failed;
 }
 
@@ -177,16 +179,16 @@ void finish_run() {
         return;
     }
     if (r.frames == 0) {
-        notify(L"メモリが足りないので、先読みできませんでした");
+        notify(L"メモリが足りないので、先読みできませんでした", Notice::PlayAhead);
         return;
     }
     set_play_size(r.size);
     const bool all = r.frames >= run.total;
     start_prepared_playback(all ? std::nullopt : std::optional(FrameSpan{run.playback.span.start, std::min(run.playback.span.start + r.frames, run.playback.span.end)}));
-    if (!all) notify_done(from_utf8("メモリに入った、始めの " + seconds_text(r.frames) + "だけを再生します"));
+    if (!all) notify_done(from_utf8("メモリに入った、始めの " + seconds_text(r.frames) + "だけを再生します"), Notice::PlayAhead);
 }
 
-// 続けられるか。続けられなければ、理由を知らせてやめる。待つだけなら resting を入れて false
+// 続けられるか。続けられなければ、理由を知らせてやめる。休むだけでも false
 bool may_draw(Run& run) {
     if (!g.has_doc || !g.settings.play.cache || !can_play()) {
         leave_play_ahead();
@@ -194,12 +196,10 @@ bool may_draw(Run& run) {
     }
     if (locked()) {
         if (run.quiet) leave_play_ahead();
-        else run.resting = "本体が再生・出力中なので、休んでいます";
         return false;
     }
     if (perf_busy()) {
         if (run.quiet) leave_play_ahead();
-        else run.resting = "計測が終わるのを待っています";
         return false;
     }
     if (ImGui::IsAnyItemActive() || g.wheel_pending || g.view_turn) return false;  // 操作の途中 (離すまで待つ)
@@ -209,7 +209,7 @@ bool may_draw(Run& run) {
         if (run.quiet || !host) {
             const bool quiet = run.quiet;
             leave_play_ahead();
-            if (!quiet) notify(L"値か視点が変わったので、先読みをやめました (描いたコマは、そのまま使います)");
+            if (!quiet) notify(L"値か視点が変わったので、先読みをやめました (描いたコマは、そのまま使います)", Notice::PlayAhead);
             return false;
         }
         plan_run(run);
@@ -246,11 +246,11 @@ void toggle_play_ahead() {
         return;
     }
     if (!g.settings.play.cache) {
-        notify(L"「先読み」がオフです (「エディタの設定」の「全般」でオンにできます)");
+        notify(L"「先読み」がオフです (「エディタの設定」の「全般」でオンにできます)", Notice::PlayAhead);
         return;
     }
     if (!can_play()) {
-        notify(L"「設定」の「長さ」が 0 秒で、キーも無いので再生できません");
+        notify(L"「設定」の「長さ」が 0 秒で、キーも無いので再生できません", Notice::PlayAhead);
         return;
     }
     stop_playback(true);
@@ -260,7 +260,7 @@ void toggle_play_ahead() {
 bool escape_play_ahead() {
     if (!g_run || g_run->quiet) return false;
     leave_play_ahead();
-    notify_done(L"先読みをやめました (描いたコマは残っています)");
+    notify_done(L"先読みをやめました (描いたコマは残っています)", Notice::PlayAhead);
     return true;
 }
 
@@ -381,9 +381,9 @@ namespace {
 
 const std::vector<KeptRun>& runs_now() {
     static std::vector<KeptRun> runs;
-    static std::optional<std::pair<unsigned, unsigned>> made;
-    if (const std::pair now{play_keys().version(), play_cache().version()}; made != now) {
-        runs = kept_runs(play_keys(), play_cache());
+    static std::optional<std::tuple<unsigned, unsigned, PictureSize>> made;
+    if (const std::tuple now{play_keys().version(), play_cache().version(), play_size()}; made != now) {
+        runs = kept_runs(play_keys(), play_cache(), play_size());
         made = now;
     }
     return runs;
@@ -400,7 +400,11 @@ Box progress_box(const Run& run) {
     b.look.title = "範囲を先読みしています";
     b.look.progress = p.total > 0 ? static_cast<float>(p.done) / static_cast<float>(p.total) : 0.0f;
     // 1 コマごとに少し待つだけなら、文を出したり消したりしない
-    if (run.resting && std::chrono::duration<float>(Clock::now() - run.drew).count() >= ui::kBusySeconds) {
+    if (locked()) {
+        b.text = "本体が再生・出力中なので、休んでいます";
+    } else if (perf_busy()) {
+        b.text = "計測が終わるのを待っています";
+    } else if (run.resting && std::chrono::duration<float>(Clock::now() - run.drew).count() >= ui::kBusySeconds) {
         b.text = run.resting;
     } else if (!p.drawing) {
         b.text = "メモリに入るかを調べています";
@@ -420,9 +424,10 @@ Box question_box(const Run& run) {
     b.look.title = "範囲の全部は、メモリに入りません";
     const std::size_t limit = play_cache().limit();
     const bool short_of = limit < (static_cast<std::size_t>(g.settings.play.cache_mb) << 20);
-    b.text = "使えるメモリ " + size_text(limit) + (short_of ? " (パソコンの空きが少ないため)" : " (「エディタの設定」の「メモリの上限」)") + " に入るのは、今の大きさで約 " +
-             seconds_text(q.full) + "分です (範囲は " + seconds_text(q.all) + ")。縦横を半分にすると、" +
-             (q.half >= q.all ? std::string("全部入ります。") : "約 " + seconds_text(q.half) + "分入ります。");
+    b.text = "今の大きさで入るのは、約 " + seconds_text(q.full) + "分です (範囲は " + seconds_text(q.all) + ")。縦横を半分にすると、" +
+             (q.half >= q.all ? std::string("全部入ります。") : "約 " + seconds_text(q.half) + "分入ります。") + "\n" +
+             (short_of ? "パソコンのメモリの空きが少ないので、使えるのは " + size_text(limit) + " です。"
+                       : "メモリの上限は " + size_text(limit) + " です (「エディタの設定」の「全般」で変えられます)。");
     static ui::TaskButton buttons[3];
     buttons[0] = {"縦横を半分にする", "先読みの再生だけ、絵が少しぼやけます (止めると、元の大きさで描き直します)", q.half > q.full};
     buttons[1] = {"入る所まで", "今の大きさのまま、範囲の始めから入る所までを先に描いて、そこだけを再生します", q.full > 0};

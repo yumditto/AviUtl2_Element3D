@@ -211,7 +211,8 @@ bool begin_play_picture(const ViewRender& r, bool play_only) {
     g_active = true;
     refresh_limit(now);
     g_cache.set_position(g.playback.span, frame);
-    // 半分の大きさで先に描いた後は、半分を先に探す (測るために描いた今の大きさのコマが混ざると、そこだけ急にはっきりして見える)
+    // 半分の大きさで先に描いた後は、半分を先に探す (測るために描いた今の大きさのコマが混ざると、そこだけ急にはっきりして見える。
+    // 青い線の濃さも、同じ順で決める)
     const bool use_half = g_cache.has(half) && (g_size == PictureSize::Half || !g_cache.has(full));
     const std::shared_ptr<const KeptPicture> kept = g_cache.find(frame, use_half ? half : full);
     if (!kept || !g_keeper.show(g.context.Get(), *kept, g.view_tex.Get())) return false;
