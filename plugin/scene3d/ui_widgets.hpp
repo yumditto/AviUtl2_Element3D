@@ -562,6 +562,8 @@ bool splitter(const char* id, bool vertical, ImVec2 pos, ImVec2 size, float* edg
 // 今のフレームに、動いている途中の部品 (スイッチの丸) がある。エディタは入力が来るまで描かないので、true の間は描き続ける
 bool animating();
 void keep_animating();  // このフレームに、動いている部品がある (部品の中から呼ぶ)
+// 説明のある部品の上にマウスがあり、吹き出しがまだ出ていない。ImGui は待ち時間を描いたフレームで数えるので、true の間は描き続ける (M2-77)
+bool tooltip_waiting();
 // mn〜mx に入らない分を「…」にした文字 (1 行)。描く命令を分けないので、欄や行ごとに使ってよい (PushClipRect は命令が増える)
 void clipped_text(ImDrawList* dl, ImVec2 mn, ImVec2 mx, ImVec2 pos, ImU32 col, const char* text, const char* end = nullptr);
 // ◇ (filled なら ◆)

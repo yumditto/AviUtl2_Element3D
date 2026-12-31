@@ -1192,6 +1192,19 @@ void polar_plot(const char* id, const std::function<float(float)>& main, const s
 bool animating() { return g_moving_frame == ImGui::GetFrameCount(); }
 void keep_animating() { g_moving_frame = ImGui::GetFrameCount(); }
 
+bool tooltip_waiting() {
+    const ImGuiContext& c = *ImGui::GetCurrentContext();
+    if (c.HoverItemDelayId == 0) return false;  // 説明のある部品の上にいない
+    // ImGui::IsItemHovered (ImGuiHoveredFlags_ForTooltip) と同じ決まり: 乗せてからの時間と、止まっていた時間の両方を待つ
+    const bool by_keyboard = c.NavHighlightItemUnderNav && c.NavCursorVisible;
+    const ImGuiHoveredFlags flags = by_keyboard ? c.Style.HoverFlagsForTooltipNav : c.Style.HoverFlagsForTooltipMouse;
+    const float delay = (flags & ImGuiHoveredFlags_DelayNormal)  ? c.Style.HoverDelayNormal
+                        : (flags & ImGuiHoveredFlags_DelayShort) ? c.Style.HoverDelayShort
+                                                                 : 0.0f;
+    if (c.HoverItemDelayTimer < delay) return true;
+    return (flags & ImGuiHoveredFlags_Stationary) && c.HoverItemUnlockedStationaryId != c.HoverItemDelayId;
+}
+
 void clipped_text(ImDrawList* dl, ImVec2 mn, ImVec2 mx, ImVec2 pos, ImU32 col, const char* text, const char* end) {
     const ImVec4 clip(mn.x, mn.y, mx.x, mx.y);
     ImFont* font = ImGui::GetFont();
