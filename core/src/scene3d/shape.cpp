@@ -48,6 +48,8 @@ text3d::BevelQuality object_bevel_quality(const Object& object, bool draft) {
 // 押し出し・ベベル・縁取りの値 (文字と押し出しで同じ)
 void fill_extrude_params(const Object& object, float depth, text3d::BevelQuality bevel_quality, bool draft,
                          text3d::TextMeshParams& p) {
+    if (const text3d::TextPart* part = whole_part(object)) p.part = *part;
+    p.odd_borders = object.part && object.part->letter.index % 2 == 1;
     p.extrude.depth = std::max(finite_or(depth, 0.0f), 0.0f);
     const float bw = std::max(finite_or(object.bevel.width, 0.0f), 0.0f);
     const float bd = std::max(finite_or(object.bevel.depth, 0.0f), 0.0f);
@@ -93,6 +95,19 @@ void fill_extrude_params(const Object& object, float depth, text3d::BevelQuality
 }
 
 void append_extrude_key(std::string& k, const text3d::TextMeshParams& p) {
+    if (p.part) {  // 文字列から分けた文字 (M2-83)
+        k += "P";
+        for (const text3d::Vec3& v : {p.part->lo, p.part->hi}) {
+            append_float(k, v.x);
+            append_float(k, v.y);
+            append_float(k, v.z);
+        }
+        for (const text3d::UnitPlace& u : {p.part->letter, p.part->word, p.part->line}) {
+            append_int(k, u.index);
+            append_int(k, u.count);
+        }
+    }
+    if (p.odd_borders && !p.borders.layers.empty()) k += "G";
     append_float(k, p.extrude.depth);
     append_float(k, p.extrude.smooth_angle_deg);
     append_bevel(k, p.extrude.bevel);
@@ -191,6 +206,17 @@ TextShapeRequest make_text_shape_request(const Object& object, ShapeQuality qual
             r.offsets[i].y += kern[i].y;
         }
     }
+    // 分けた文字を、元の文字列の中にあった所へ (M2-83)
+    const Vec3 move{finite_or(object.text.offset.x, 0.0f), finite_or(object.text.offset.y, 0.0f), finite_or(object.text.offset.z, 0.0f)};
+    const bool moved = move.x != 0.0f || move.y != 0.0f || move.z != 0.0f;
+    if (moved) {
+        if (r.offsets.size() < r.text.size()) r.offsets.resize(r.text.size());
+        for (text3d::Offset3& o : r.offsets) {
+            o.x += move.x;
+            o.y += move.y;
+            o.z += move.z;
+        }
+    }
     r.curve_tolerance = draft ? kDraftCurveTolerance : text3d::bevel_quality_curve_tolerance(bevel_quality);
 
     text3d::TextMeshParams& p = r.params;
@@ -223,7 +249,40 @@ TextShapeRequest make_text_shape_request(const Object& object, ShapeQuality qual
             append_float(k, o.y);
         }
     }
+    if (moved) {
+        k += "\x1fO";
+        append_float(k, move.x);
+        append_float(k, move.y);
+        append_float(k, move.z);
+    }
     return r;
+}
+
+TextGlyphs open_text_glyphs(const TextShapeRequest& req, GlyphSourceFactory& factory) {
+    TextGlyphs g;
+    g.main = factory.open(req.font, req.size, req.curve_tolerance);
+    g.styled = req.styles.size() > 1 || !req.offsets.empty();
+    if (!g.main || !g.styled) return g;
+    g.styles.sources.assign(std::max<std::size_t>(req.styles.size(), 1), nullptr);
+    g.styles.keys.assign(g.styles.sources.size(), 0u);
+    for (std::size_t i = 1; i < req.styles.size(); ++i) {
+        const text3d::RichStyle& st = req.styles[i];
+        auto s = factory.open_styled(st.font, st.size, req.curve_tolerance, st.bold, st.italic);
+        if (!s) continue;
+        g.styles.sources[i] = s.get();
+        // 作り置きの鍵: フォント・大きさ・太字・斜体から (0 は主なので避ける)
+        std::uint32_t h = 2166136261u;
+        const auto mix = [&](unsigned char c) { h = (h ^ c) * 16777619u; };
+        for (const char c : st.font) mix(static_cast<unsigned char>(c));
+        char buf[48];
+        std::snprintf(buf, sizeof(buf), "|%g|%d%d", static_cast<double>(st.size), st.bold ? 1 : 0, st.italic ? 1 : 0);
+        for (const char* c = buf; *c; ++c) mix(static_cast<unsigned char>(*c));
+        g.styles.keys[i] = h == 0u ? 1u : h;
+        g.extra.push_back(std::move(s));
+    }
+    g.styles.style_of = req.style_of;
+    g.styles.offsets = req.offsets;
+    return g;
 }
 
 ExtrudeShapeRequest make_extrude_shape_request(const Object& object, ShapeQuality quality) {
@@ -573,35 +632,10 @@ std::shared_ptr<const BuiltShape> ShapeBuilder::get_base(const Object& object, S
     shape->quality = quality;
     shape->text = req.text;
     shape->version = next_shape_version();
-    std::unique_ptr<text3d::GlyphSource> source = factory.open(req.font, req.size, req.curve_tolerance);
-    if (source) {
-        // 制御文字 <s>: スタイルごとに字形の元を開く (開けなければ主のフォントで)
-        text3d::TextMeshStyles styles;
-        std::vector<std::unique_ptr<text3d::GlyphSource>> extra;
-        const bool styled = req.styles.size() > 1 || !req.offsets.empty();
-        if (styled) {
-            styles.sources.assign(std::max<std::size_t>(req.styles.size(), 1), nullptr);
-            styles.keys.assign(styles.sources.size(), 0u);
-            for (std::size_t i = 1; i < req.styles.size(); ++i) {
-                const text3d::RichStyle& st = req.styles[i];
-                auto s = factory.open_styled(st.font, st.size, req.curve_tolerance, st.bold, st.italic);
-                if (!s) continue;
-                styles.sources[i] = s.get();
-                // 作り置きの鍵: フォント・大きさ・太字・斜体から (0 は主なので避ける)
-                std::uint32_t h = 2166136261u;
-                const auto mix = [&](unsigned char c) { h = (h ^ c) * 16777619u; };
-                for (const char c : st.font) mix(static_cast<unsigned char>(c));
-                char buf[48];
-                std::snprintf(buf, sizeof(buf), "|%g|%d%d", static_cast<double>(st.size), st.bold ? 1 : 0, st.italic ? 1 : 0);
-                for (const char* c = buf; *c; ++c) mix(static_cast<unsigned char>(*c));
-                styles.keys[i] = h == 0u ? 1u : h;
-                extra.push_back(std::move(s));
-            }
-            styles.style_of = req.style_of;
-            styles.offsets = req.offsets;
-        }
+    TextGlyphs glyphs = open_text_glyphs(req, factory);
+    if (glyphs.main) {
         shape->mesh = std::make_shared<text3d::TextMesh>(
-            text3d::build_text_mesh(req.text, *source, req.params, &slot.cache, styled ? &styles : nullptr));
+            text3d::build_text_mesh(req.text, *glyphs.main, req.params, &slot.cache, glyphs.styled ? &glyphs.styles : nullptr));
         shape->ok = true;
     } else {
         shape->mesh = std::make_shared<text3d::TextMesh>();

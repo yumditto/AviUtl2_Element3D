@@ -28,8 +28,11 @@
 #include "scene3d/shape.hpp"
 #include "scene3d/solo.hpp"
 #include "scene3d/text_look.hpp"
+#include "scene3d/text_split.hpp"
 #include "scene3d/motes.hpp"
 #include "scene3d/volume.hpp"
+#include "glyph_factory.hpp"
+#include "plugin_state.hpp"
 #include "text_items.hpp"
 #include "text_items_check.hpp"
 
@@ -6077,6 +6080,237 @@ TestScene texts_edit_mix() {
     return t;
 }
 
+// ---- 1文字ずつに分解・輪郭をパスに変換 (M2-83。docs/m3-text.md の「PR 6」) ----
+
+// 文字 id を分ける (画面の右クリックと同じ関数)。できなければ失敗にする
+TextSplitResult split(Scene& s, const std::string& id, TextSplit kind, double time = 0.0) {
+    plugin::DWriteGlyphFactory glyphs{plugin::state().dwrite.Get()};
+    TextSplitResult r = split_text(s, id, kind, time, std::span<const float>{}, glyphs);
+    if (!r.ok) throw std::runtime_error("見た目のテスト: 文字を分けられない: " + r.error);
+    return r;
+}
+
+// 全文字でつながっていた縁取りは、分けると文字ごとになり、1 つおきに 0.25 px 奥へ下がる。文字と縁の境目の点が変わる分だけ、許容差を広げる
+// (縁取りの無い文字と、前から文字ごとの縁取りの文字は、1 画素も変わらない)
+constexpr double kSplitBorders = 0.003;
+
+// 分ける文字の共通の舞台
+Scene split_stage() {
+    Scene s = make_default_stage(base_settings());
+    s.effects.bloom.intensity = 0.3f;
+    set_camera(s, {-60.0f, -120.0f, -1400.0f}, {0.0f, 0.0f, 0.0f});
+    light(s, LightType::Directional, {-300.0f, -700.0f, -600.0f}, {0.0f, 0.0f, 0.0f});
+    return s;
+}
+
+TextLook split_look(const char* string, MaterialPreset preset, float size) {
+    TextLook look = text_look(string);
+    look.text.size = size;
+    look.text.depth = 40.0f;
+    look.bevel.width = look.bevel.depth = 5.0f;
+    look.face_material = look.side_material = preset;
+    return look;
+}
+
+// 146. 1文字ずつに分解: 分けた絵は、分ける前と同じ。文字列全体のグラデーション・シャイン・模様・1 枚の画像・縁取り、
+// 曲げとひねり、文字アニメの順番、字ごとの大きさと斜体、散布のどれも、元の文字列の範囲と順番のまま
+TestScene texts_split() {
+    Scene s = split_stage();
+    const auto add = [&](const std::string& id, TextLook look, Vec3 position, Vec3 rotation) -> Object& {
+        Object& o = scene_text(s, id, look);
+        o.transform.position = position;
+        o.transform.rotation = rotation;
+        return o;
+    };
+    {  // 左上: 3 色のグラデーション・シャイン・縁取りのグラデーション
+        TextLook look = split_look("GOLD", MaterialPreset::Gold, 190.0f);
+        look.text.letter_spacing = 24.0f;  // 縁取りが隣と重ならない間 (重なる所は、分けると文字ごとの縁になる)
+        look.gradient.enabled = true;
+        look.gradient.angle = 90.0f;
+        look.shine.strength = 1.6f;
+        look.shine.position = 0.55f;
+        look.shine.width = 70.0f;
+        look.border_count = 1;
+        look.borders[0].width = 9.0f;
+        look.borders[0].material = MaterialPreset::WhitePlastic;
+        look.borders[0].gradient = true;
+        look.borders[0].gradient_color = {1.0f, 0.12f, 0.5f};
+        add("text1", look, {-380.0f, -240.0f, 0.0f}, {-10.0f, 22.0f, 0.0f});
+    }
+    {  // 右上: 1 枚の画像を文字列全体に貼る (平面の投影)
+        Object& o = add("text2", split_look("IMAGE", MaterialPreset::WhitePlastic, 190.0f), {380.0f, -240.0f, 0.0f}, {-10.0f, -22.0f, 0.0f});
+        Material m = make_preset_material("m_image", MaterialPreset::WhitePlastic, 1.0f);
+        m.name = "画像";
+        m.projection = UvProjection::Planar;
+        m.texture(TextureKind::BaseColor).file.path = "tex_color.png";
+        o.materials.front = m.id;
+        s.materials.push_back(m);
+    }
+    {  // 左下: 曲げとひねり
+        Object& o = add("text3", split_look("BENDING", MaterialPreset::Silver, 150.0f), {-380.0f, 30.0f, 0.0f}, {-16.0f, 0.0f, 0.0f});
+        Deformer bend = make_deformer(DeformType::Bend);
+        bend.id = "d1";
+        bend.amount = 130.0f;
+        bend.direction = 90.0f;
+        Deformer twist = make_deformer(DeformType::Twist);
+        twist.id = "d2";
+        twist.amount = 50.0f;
+        o.deforms = {bend, twist};
+    }
+    {  // 右下: 1 文字ずつ出る文字アニメと、語ごとの波。縁取りつき
+        TextLook look = split_look("ONE TWO", MaterialPreset::BlueMetal, 150.0f);
+        look.border_count = 1;
+        look.borders[0].width = 10.0f;
+        look.borders[0].material = MaterialPreset::Gold;
+        add("text4", look, {380.0f, 20.0f, 0.0f}, {-10.0f, -18.0f, 0.0f});
+        TextAnimator& type = animate_text(s, "text4", make_text_animator(TextAnimKind::Typewriter, {}));
+        type.type_speed = 4.0f;
+        type.type_fade = 0.9f;
+        TextAnimator& wave = animate_text(s, "text4", make_text_animator(TextAnimKind::Wave, {}));
+        wave.unit = text3d::AnimUnit::Words;
+        wave.position = {0.0f, 60.0f, 0.0f};
+        wave.rotation = {0.0f, 0.0f, 25.0f};
+    }
+    {  // 下: 字ごとの大きさ・斜体・奥行きのずれ・2 行
+        add("text5", split_look("S<s150>I<s80,,I>ZE<s>\n<p,,-60>lo<p,,60>w", MaterialPreset::Copper, 110.0f), {-380.0f, 280.0f, 0.0f}, {0.0f, 30.0f, 0.0f});
+    }
+    {  // 右の下: 散布した文字列 (写しは文字列ごと)
+        Object& o = add("text6", split_look("ab", MaterialPreset::Chrome, 70.0f), {400.0f, 270.0f, 0.0f}, {0.0f, 0.0f, 0.0f});
+        scatter(o, ScatterArea::Box, {620.0f, 150.0f, 150.0f}, 12.0f);
+        Deformer twist = make_deformer(DeformType::Twist);
+        twist.id = "d9";
+        twist.amount = 40.0f;
+        o.deforms.push_back(twist);
+    }
+    Scene parts = s;
+    for (int i = 1; i <= 6; ++i) split(parts, "text" + std::to_string(i), TextSplit::Letters);
+    TestScene t = make("texts_split", "1文字ずつに分解: 文字列全体のグラデーションとシャイン・1 枚の画像・曲げとひねり・文字アニメの順番・字ごとの大きさと奥行き・散布が、分ける前と同じ絵になる", frame_of(saved(parts), 1.3, nullptr));
+    t.same = frame_of(s, 1.3, nullptr);
+    t.tolerance.fraction = kSplitBorders;
+    t.text_effects = 1;  // 左上の文字列の 1 組だけ。4 文字に分けても増えない (main.cpp は、分ける前の場面の数も確かめる)
+    return t;
+}
+
+// 147. 輪郭をパスに変換: 1つにまとめる (左)・1文字ずつ (右)。質感・ベベル・縁取り・変形の絵は、変える前の文字と同じ
+TestScene texts_paths() {
+    Scene s = split_stage();
+    const std::array<const char*, 4> strings{"R&B8", "aegs@", "Q%i", "WAVE"};
+    for (int i = 0; i < 4; ++i) {
+        TextLook look = split_look(strings[static_cast<std::size_t>(i)], i == 0 ? MaterialPreset::Gold : i == 1 ? MaterialPreset::RedMetal : i == 2 ? MaterialPreset::Silver : MaterialPreset::BlueMetal, 210.0f);
+        if (i == 1) look.side_material = MaterialPreset::BlackPlastic;
+        if (i == 2 || i == 3) {
+            look.text.letter_spacing = 20.0f;
+            look.border_count = 1;
+            look.borders[0].width = 8.0f;
+            look.borders[0].material = MaterialPreset::WhitePlastic;
+            look.borders[0].color = {0.05f, 0.35f, 0.95f};
+        }
+        Object& o = scene_text(s, "text" + std::to_string(i + 1), look);
+        o.transform.position = {i % 2 ? 370.0f : -370.0f, i / 2 ? 170.0f : -170.0f, 0.0f};
+        o.transform.rotation = {-12.0f, i % 2 ? -20.0f : 20.0f, 0.0f};
+        if (i >= 2) {
+            Deformer bend = make_deformer(DeformType::Bend);
+            bend.id = "d1";
+            bend.amount = 60.0f;
+            bend.direction = 90.0f;
+            o.deforms = {bend};
+        }
+    }
+    Scene paths = s;
+    for (int i = 0; i < 4; ++i) split(paths, "text" + std::to_string(i + 1), i % 2 ? TextSplit::LetterPaths : TextSplit::OnePath);
+    TestScene t = make("texts_paths", "輪郭をパスに変換: 左 = 1 つの押し出しにまとめたもの・右 = 1文字ずつの押し出し。穴・点・質感・ベベル・縁取り・曲げが、変える前の文字と同じ絵になる", frame_of(saved(paths), 0.0, nullptr));
+    t.same = frame_of(s, 0.0, nullptr);
+    t.tolerance.fraction = kSplitBorders;
+    return t;
+}
+
+// 148. 混ぜた場面: 分けた文字を 1 つずつ動かす。落ちて積もる文字 (キー)・文字列の大きさのキーの途中で分けた文字・分けた後に複製したグループ・
+// 1 文字だけ質感を変えたもの・パスの点を動かした文字・まとめたパスのくり抜き。被写界深度・床の映り込み・霧と一緒に。2 秒目を描く
+TestScene texts_split_mix() {
+    Scene s = make_default_stage(base_settings());
+    s.environment.background.show = true;
+    s.environment.background.blur = 0.6f;
+    s.fog.enabled = true;
+    s.fog.density = 3.0f;
+    CameraProps& cam = blur_camera(s, 6.0f);
+    cam.focus_range = 300.0f;
+    cam.focus_falloff = 600.0f;
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 230.0f, 100.0f}, MaterialPreset::BlackPlastic);
+    floor.shape.size = {3400.0f, 2200.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    front_material(s, floor).roughness = 0.12f;
+    light(s, LightType::Directional, {-400.0f, -800.0f, -500.0f}, {0.0f, 0.0f, 0.0f});
+    remove_unused_materials(s);
+    set_camera(s, {80.0f, -260.0f, -1250.0f}, {0.0f, -10.0f, 0.0f});
+    const auto check = [](bool ok, const char* what) {
+        if (!ok) throw std::runtime_error(std::string("見た目のテスト: ") + what);
+    };
+    const auto key = [&](const std::string& target, double time, std::initializer_list<float> v) {
+        check(set_key(s, target, time, std::vector<float>(v), 1e-6) >= 0, "キーを打てない");
+    };
+    {  // 真ん中: グラデーションの文字を分けて、1 文字ずつ別々に落とす。元の位置のキーは、グループに残る
+        TextLook look = split_look("FALL", MaterialPreset::Gold, 220.0f);
+        look.gradient.enabled = true;
+        look.text.letter_spacing = 16.0f;
+        look.border_count = 1;
+        look.borders[0].width = 10.0f;
+        look.borders[0].material = MaterialPreset::RedMetal;
+        scene_text(s, "text1", look);
+        key("text1.position", 0.0, {-60.0f, -300.0f, 60.0f});
+        key("text1.position", 2.0, {0.0f, 20.0f, 60.0f});
+        const std::vector<std::string> parts = split(s, "text1", TextSplit::Letters, 1.0).parts;
+        check(parts.size() == 4 && find_track(s, "text1.position"), "分けた文字の位置のキーが残らない");
+        for (std::size_t i = 0; i < parts.size(); ++i) {
+            const Vec3 at = object(s, parts[i]).transform.position;
+            const float k = static_cast<float>(i);
+            key(parts[i] + ".position", 0.0, {at.x, at.y, at.z});
+            key(parts[i] + ".position", 4.0, {at.x + 30.0f * (k - 1.5f), at.y + 50.0f * k, at.z - 60.0f * k});
+            key(parts[i] + ".rotation", 0.0, {0.0f, 0.0f, 0.0f});
+            key(parts[i] + ".rotation", 4.0, {20.0f * k, -40.0f + 30.0f * k, 50.0f * (k - 1.5f)});
+        }
+        // 1 文字だけ質感と範囲を変える
+        Material m = make_preset_material("m_one", MaterialPreset::BlueMetal, 1.0f);
+        s.materials.push_back(m);
+        object(s, parts[2]).materials.front = m.id;
+        object(s, parts[3]).part_own = true;
+    }
+    {  // 左: 大きさのキーの途中で分けて (その大きさで止まる)、グループごと複製する
+        TextLook look = split_look("BIG", MaterialPreset::Silver, 120.0f);
+        Object& o = scene_text(s, "text2", look);
+        o.transform.position = {-470.0f, -130.0f, 120.0f};
+        o.transform.rotation = {0.0f, 28.0f, 0.0f};
+        key("text2.text.size", 0.0, {60.0f});
+        key("text2.text.size", 2.0, {220.0f});
+        check(split(s, "text2", TextSplit::Letters, 1.0).stopped_keys, "大きさのキーを止めたことが分からない");
+        const std::string copy = duplicate_object(s, "text2");
+        check(!copy.empty(), "分けた文字のグループを複製できない");
+        object(s, copy).transform.position = {-430.0f, 110.0f, -40.0f};
+        object(s, copy).transform.scale = {0.8f, 0.8f, 0.8f};
+    }
+    {  // 右: パスにした文字の、点を動かす
+        Object& o = scene_text(s, "text3", split_look("XO", MaterialPreset::Chrome, 230.0f));
+        o.transform.position = {450.0f, -120.0f, 80.0f};
+        o.transform.rotation = {0.0f, -26.0f, 0.0f};
+        const std::vector<std::string> parts = split(s, "text3", TextSplit::LetterPaths).parts;
+        ProfilePath& path = object(s, parts.front()).extrude.path;
+        check(path.size() == 1 && path.front().points.size() > 3, "X の輪郭の数が違う");
+        path.front().points.front().p = path.front().points.front().p + text3d::Vec2{-50.0f, -50.0f};
+    }
+    {  // 右下: まとめたパスを、円柱でくり抜く
+        Object& o = scene_text(s, "text4", split_look("CUT", MaterialPreset::Copper, 150.0f));
+        o.transform.position = {400.0f, 140.0f, -80.0f};
+        split(s, "text4", TextSplit::OnePath);
+        const std::string hole = add_boolean_shape(s, "text4", BasicShapeKind::Cylinder, BooleanOp::Subtract, {{-130.0f, -70.0f, -25.0f}, {130.0f, 70.0f, 25.0f}});
+        check(!hole.empty(), "パスにした文字をくり抜けない");
+        object(s, hole).shape.size.x = object(s, hole).shape.size.z = 60.0f;
+    }
+    TestScene t = make("texts_split_mix", "分けた文字の混ぜた場面: 真ん中 = 1 文字ずつ落ちるグラデーションの文字 (1 つは質感を変え、1 つは自分の範囲)・左 = 大きさのキーの途中で分けて複製したグループ・右 = パスの点を動かした X と O・右下 = まとめたパスのくり抜き。被写界深度・床の映り込み・霧",
+                       frame_of(saved(s), 2.0, nullptr));
+    t.quality.dof_views = 19;
+    t.quality.reflection = ReflectionQuality::Standard;
+    return t;
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -6221,6 +6455,9 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(texts_anims_mix());
     v.push_back(texts_items());
     v.push_back(texts_edit_mix());
+    v.push_back(texts_split());
+    v.push_back(texts_paths());
+    v.push_back(texts_split_mix());
     return v;
 }
 

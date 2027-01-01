@@ -76,3 +76,27 @@ TEST_CASE("quad/cubic_segments: 直線なら 1、上限は 256") {
     CHECK(cubic_segments({0, 0}, {3, 0}, {6, 0}, {9, 0}, 0.1f) == 1);
     CHECK(cubic_segments({0, 0}, {1e6f, 1e6f}, {-1e6f, 1e6f}, {0, 0}, 1e-6f) == 256);
 }
+
+TEST_CASE("CurveRecorder: 曲線のまま、点とハンドルにする (M2-83)") {
+    CurveRecorder r;
+    r.move_to({0, 0});
+    r.line_to({10, 0});
+    r.quad_to({16, 0}, {16, 6});
+    r.cubic_to({16, 9}, {3, 9}, {0, 0});  // 始点に戻る
+    r.close();
+    r.move_to({5, 5});
+    r.line_to({6, 5});  // 閉じない輪郭も、塗りと同じく閉じたものとして残す
+    r.line_to({6, 6});
+    const std::vector<BezierContour> out = r.finish();
+    REQUIRE(out.size() == 2);
+    REQUIRE(out[0].size() == 3);  // 終わりの点は始点と同じなので 1 つ
+    CHECK(length(out[0][0].out) == 0.0f);
+    CHECK(out[0][0].in.x == doctest::Approx(3.0f));
+    CHECK(out[0][0].in.y == doctest::Approx(9.0f));
+    CHECK(length(out[0][1].in) == 0.0f);
+    CHECK(out[0][1].out.x == doctest::Approx(4.0f));  // 2 次 → 3 次: ハンドルは 2/3
+    CHECK(out[0][2].in.y == doctest::Approx(-4.0f));
+    CHECK(out[0][2].out.y == doctest::Approx(3.0f));
+    CHECK(out[1].size() == 3);
+    CHECK(CurveRecorder{}.finish().empty());
+}

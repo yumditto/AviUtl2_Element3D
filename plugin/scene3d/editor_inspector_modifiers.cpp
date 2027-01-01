@@ -509,10 +509,11 @@ void modifier_rows(Object& o, std::size_t at, std::size_t scatter_at) {
     case DeformType::Boolean:
     case DeformType::Scatter: break;  // 上で出した
     }
-    if (d.type == DeformType::Noise) return;  // 基点は無い
+    if (d.type == DeformType::Noise) return;  // 基点と範囲は無い
     num_key("基点", d.type == DeformType::Wave ? "波の始まる所 (形の範囲の %。0 = 始め、50 = 中心、100 = 終わり)"
                                                : "動かない所 (形の範囲の %。0 = 始め、50 = 中心、100 = 終わり)",
             &d.base, {0.2f, -1000.0f, 1000.0f, "%.1f", "%"}, def.base, key + "base");
+    deform_range_row(d);
 }
 
 }  // namespace

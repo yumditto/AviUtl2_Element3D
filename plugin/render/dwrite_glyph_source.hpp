@@ -13,6 +13,7 @@
 
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "text3d/text_mesh.hpp"
 
@@ -28,12 +29,21 @@ public:
 
     FontMetrics metrics() override;
     const GlyphData& glyph(char32_t code_point) override;
+    std::vector<BezierContour> curves(char32_t code_point) override;
 
     // 統計 (ログ用)
     int fallback_count() const { return fallback_count_; }  // 別のフォントで描いた文字の種類数
     int missing_count() const { return missing_count_; }    // どのフォントにも無かった文字の種類数
 
 private:
+    // code_point を描く字形: 主フォント → 代わりのフォント → 主フォントの .notdef (index 0)
+    struct Found {
+        Microsoft::WRL::ComPtr<IDWriteFontFace> face;
+        UINT16 index = 0;
+        float size = 0.0f;  // em サイズ (px)
+        bool fallback = false;
+    };
+    Found find(char32_t code_point) const;
     GlyphData load(IDWriteFontFace* face, UINT16 index, float em_size) const;
     bool find_fallback(char32_t code_point, Microsoft::WRL::ComPtr<IDWriteFontFace>& face, UINT16& index,
                        float& scale) const;

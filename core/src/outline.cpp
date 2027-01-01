@@ -151,4 +151,50 @@ Outline OutlineBuilder::finish() {
     return result;
 }
 
+//---------------------------------------------------------------------
+//	CurveRecorder
+//---------------------------------------------------------------------
+void CurveRecorder::move_to(Vec2 p) {
+    close();
+    if (is_finite(p)) current_.push_back({p, {}, {}});
+}
+
+void CurveRecorder::line_to(Vec2 p) {
+    if (!is_finite(p)) return;
+    if (!current_.empty() && length(p - current_.back().p) <= kDuplicateEpsilon) return;
+    current_.push_back({p, {}, {}});
+}
+
+void CurveRecorder::quad_to(Vec2 control, Vec2 p) {
+    if (current_.empty()) return line_to(p);
+    const Vec2 p0 = current_.back().p;
+    cubic_to(p0 + (control - p0) * (2.0f / 3.0f), p + (control - p) * (2.0f / 3.0f), p);  // 同じ曲線の 3 次の形
+}
+
+void CurveRecorder::cubic_to(Vec2 control1, Vec2 control2, Vec2 p) {
+    if (!is_finite(control1) || !is_finite(control2) || !is_finite(p)) return;
+    if (current_.empty()) current_.push_back({p, {}, {}});
+    BezierPoint& from = current_.back();
+    if (length(control1 - from.p) + length(control2 - control1) + length(p - control2) <= kDuplicateEpsilon) return;
+    from.out = control1 - from.p;
+    current_.push_back({p, control2 - p, {}});
+}
+
+void CurveRecorder::close() {
+    // 始点に戻ってきた終点は、始点に合わせる (入るハンドルは始点へ)
+    if (current_.size() > 1 && length(current_.back().p - current_.front().p) <= kDuplicateEpsilon) {
+        current_.front().in = current_.back().in;
+        current_.pop_back();
+    }
+    if (current_.size() >= 2) contours_.push_back(std::move(current_));
+    current_.clear();
+}
+
+std::vector<BezierContour> CurveRecorder::finish() {
+    close();
+    std::vector<BezierContour> out = std::move(contours_);
+    contours_.clear();
+    return out;
+}
+
 }  // namespace text3d

@@ -238,6 +238,19 @@ std::vector<int> anim_unit_ranks(int count, AnimOrder order, std::uint32_t seed)
     return rank;
 }
 
+UnitPlace part_unit(const TextPart& part, AnimUnit unit) {
+    UnitPlace p;
+    switch (unit) {
+        case AnimUnit::Characters:
+        case AnimUnit::CharactersExcludingSpaces: p = part.letter; break;
+        case AnimUnit::Words: p = part.word; break;
+        case AnimUnit::Lines: p = part.line; break;
+        case AnimUnit::Whole: p = {0, 1}; break;
+    }
+    if (p.count <= 0) return {};
+    return {std::clamp(p.index, 0, p.count - 1), p.count};
+}
+
 float anim_unit_weight(int rank, int count, float progress, const TextAnimParams& params) {
     const int n = std::max(count, 1);
     const float overlap = std::clamp(finite_or(params.overlap, 1.0f), 0.0f, 1.0f);
@@ -315,14 +328,25 @@ bool borders_follow(const TextMesh& mesh, const std::vector<GlyphPose>& poses) {
     return !mesh.glyphs.empty() && !poses.empty() && !poses.front().identity;
 }
 
-// 文字ごとの変形 (mesh.glyphs と同じ並び)
-std::vector<GlyphPose> glyph_poses(const TextMesh& mesh, std::u32string_view text, const TextAnimParams& params,
-                                   float progress) {
+// 文字の単位の番号 (mesh.glyphs と同じ並び) と、単位の数。文字列から分けた文字 (TextMesh::part) は、元の文字列での番号と数
+std::vector<int> mesh_units(const TextMesh& mesh, std::u32string_view text, AnimUnit unit, int& count) {
     std::vector<std::size_t> indices;
     indices.reserve(mesh.glyphs.size());
     for (const auto& g : mesh.glyphs) indices.push_back(g.text_index);
+    std::vector<int> units = assign_anim_units(text, indices, unit, count);
+    if (!mesh.part) return units;
+    if (const UnitPlace place = part_unit(*mesh.part, unit); place.count > 0) {
+        count = place.count;
+        for (int& u : units) u = u < 0 ? u : place.index;  // 分けた文字は、まとめて 1 つの単位
+    }
+    return units;
+}
+
+// 文字ごとの変形 (mesh.glyphs と同じ並び)
+std::vector<GlyphPose> glyph_poses(const TextMesh& mesh, std::u32string_view text, const TextAnimParams& params,
+                                   float progress) {
     int count = 0;
-    const std::vector<int> units = assign_anim_units(text, indices, params.unit, count);
+    const std::vector<int> units = mesh_units(mesh, text, params.unit, count);
     const std::vector<int> ranks = anim_unit_ranks(count, params.order, params.seed);
     std::vector<GlyphPose> poses;
     poses.reserve(mesh.glyphs.size());
@@ -368,11 +392,8 @@ namespace {
 // ranked_glyph_poses の中身。transform_of_rank(rank, 単位の数)
 std::vector<GlyphPose> ranked_poses(const TextMesh& mesh, std::u32string_view text, AnimUnit unit, AnimOrder order,
                                     std::uint32_t seed, const std::function<AnimTransform(int, int)>& transform_of_rank) {
-    std::vector<std::size_t> indices;
-    indices.reserve(mesh.glyphs.size());
-    for (const auto& g : mesh.glyphs) indices.push_back(g.text_index);
     int count = 0;
-    const std::vector<int> units = assign_anim_units(text, indices, unit, count);
+    const std::vector<int> units = mesh_units(mesh, text, unit, count);
     const std::vector<int> ranks = anim_unit_ranks(count, order, seed);
     const Vec3 whole_center = bounds_center(mesh.letters_bounds);
     // 同じ単位 (順番) の文字は同じ変形なので、順番ごとに 1 回だけ求める

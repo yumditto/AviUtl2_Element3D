@@ -166,6 +166,14 @@ public:
         const auto& [type, slot_mask, strength, scale, angle_deg, color] = o;
         all(type, slot_mask, strength, scale, angle_deg, color);
     }
+    void add(const text3d::UnitPlace& o) {
+        const auto& [index, count] = o;
+        all(index, count);
+    }
+    void add(const text3d::TextPart& o) {
+        const auto& [lo, hi, letter, word, line] = o;
+        all(lo, hi, letter, word, line);
+    }
     void add(const text3d::AnimTransform& o) {
         const auto& [position, rotation_deg, scale, opacity, pivot] = o;
         all(position, rotation_deg, scale, opacity, pivot);
@@ -279,14 +287,15 @@ public:
             contact, lift, mix, weights, preview);
     }
     void add(const Deformer& o) {
-        const auto& [id, type, axis, enabled, amount, direction, base, wavelength, phase, noise, detail, axes, offset, object, op, scatter] = o;
-        all(id, type, axis, enabled, amount, direction, base, wavelength, phase, noise, detail, axes, offset, object, op);
+        const auto& [id, type, axis, enabled, amount, direction, base, wavelength, phase, noise, detail, axes, offset, object, op, scatter,
+                     range_lo, range_hi] = o;
+        all(id, type, axis, enabled, amount, direction, base, wavelength, phase, noise, detail, axes, offset, object, op, range_lo, range_hi);
         if (o.scatters()) add(scatter);
     }
     void add(const TextShape& o) {
         // strings・string_index は、その時間の文字列 (string) になっている (compose_scene_texts。M2-80)
-        const auto& [string, font, size, depth, letter_spacing, line_spacing, align, strings, string_index] = o;
-        all(string, font, size, depth, letter_spacing, line_spacing, align);
+        const auto& [string, font, size, depth, letter_spacing, line_spacing, align, strings, string_index, offset] = o;
+        all(string, font, size, depth, letter_spacing, line_spacing, align, offset);
         if (source_) all(strings, string_index);
     }
     void add(const LetterKern& o) {
@@ -341,8 +350,8 @@ public:
     //	文字の効果・文字アニメ
     //-----------------------------------------------------------------
     void add(const TextAnimLayer& o) {
-        const auto& [delay, arc, arc_params, range, range_params, params, progress, delay_params, by_rank] = o;
-        all(delay, arc, arc_params, range, range_params, params, progress, delay_params, by_rank);
+        const auto& [delay, arc, arc_params, range, range_params, params, progress, delay_params, by_rank, only_rank] = o;
+        all(delay, arc, arc_params, range, range_params, params, progress, delay_params, by_rank, only_rank);
     }
     void add(const TextAnimation& o) {
         const auto& [enabled, active, params, progress, layers] = o;
@@ -406,12 +415,16 @@ public:
     //-----------------------------------------------------------------
     void add(const Object& o) {
         // name・locked は一覧の表示と操作だけ。time_in・time_out は、その時間に出すか (in_range) になっている
-        const auto& [id, name, type, parent, visible, locked, transform, text_shape, kerning, bevel, borders, border_join, materials, effects, style, shape,
+        const auto& [id, name, type, parent, visible, locked, transform, text_shape, kerning, bevel, borders, border_join, materials, effects, style, part,
+                     part_own, shape,
                      light, model, extrude, revolve, sweep, camera, volume, motes, shadow, deforms, boolean, boolean_op, time_in, time_out, in_range,
                      solo_hidden] = o;
         all(id, type, parent, visible, transform, materials, shadow, deforms, boolean, boolean_op, in_range, solo_hidden);
         if (source_) all(time_in, time_out);
-        const auto extruded = [&] { all(bevel, borders, border_join); };
+        const auto extruded = [&] {
+            all(bevel, borders, border_join, part_own, part.has_value());
+            if (part) add(*part);
+        };
         switch (type) {
             case ObjectType::Empty: break;
             case ObjectType::Text:

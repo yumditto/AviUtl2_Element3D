@@ -186,6 +186,7 @@ void draw_object_inspector(Object& o, ObjectTab tab) {
     if (o.type == ObjectType::Extrude) draw_extrude_sections(o, tab);
     if (o.type == ObjectType::Revolve) draw_revolve_sections(o, tab);
     if (o.type == ObjectType::Sweep) draw_sweep_sections(o, tab);
+    if (place) draw_text_part_section(o);
     // くり抜き・合体 (S6-6): グループのオン・オフと中の形の一覧 / 中の形の組み合わせ方
     if (const bool part = in_boolean(o); place && (part || is_group(o)) && ui::section("くり抜き・合体")) {
         if (part) draw_boolean_operand_section(o);

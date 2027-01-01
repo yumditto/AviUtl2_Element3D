@@ -134,6 +134,7 @@ add_library(scene3d_core STATIC
   src/scene3d/scatter_surface.cpp
   src/scene3d/scene_copies.cpp
   src/scene3d/profile.cpp
+  src/scene3d/path_union.cpp
   src/scene3d/revolve.cpp
   src/scene3d/sweep.cpp
   src/scene3d/deform.cpp
@@ -150,6 +151,7 @@ add_library(scene3d_core STATIC
   src/scene3d/scene_text.cpp
   src/scene3d/text_anim_edit.cpp
   src/scene3d/text_look.cpp
+  src/scene3d/text_split.cpp
   src/scene3d/shape.cpp
   src/scene3d/shape_worker.cpp
   src/scene3d/perf_report.cpp

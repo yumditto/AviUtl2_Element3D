@@ -336,8 +336,12 @@ DrawDeform draw_deform(const Scene& scene, const Object& object, const TextMesh&
     if (!root.object || root.object == &object) {
         if (object.deforms.empty()) return d;
         const Bounds& range = root.object && mesh.group_bounds ? *mesh.group_bounds : mesh.bounds;
-        d.ops = mesh.baked_deforms.empty() ? resolve_deforms(shape_deforms(object), range) : resolve_deforms(remaining_deforms(object, mesh), range);
-        d.eps = deform_epsilon(d.ops, range);
+        const auto use = [&](std::span<const Deformer> list) {
+            d.ops = resolve_deforms(list, range);
+            d.eps = deform_epsilon(d.ops, deform_range(list, range));
+        };
+        if (mesh.baked_deforms.empty()) use(shape_deforms(object));
+        else use(remaining_deforms(object, mesh));
         return d;
     }
     if (root.object->deforms.empty() || !mesh.group_bounds) return d;
@@ -346,8 +350,9 @@ DrawDeform draw_deform(const Scene& scene, const Object& object, const TextMesh&
     d.to = root.to;
     d.from = *from;
     d.in_group = true;
-    d.ops = resolve_deforms(remaining_deforms(*root.object, mesh), *mesh.group_bounds);
-    d.eps = deform_epsilon(d.ops, *mesh.group_bounds);
+    const std::vector<Deformer> list = remaining_deforms(*root.object, mesh);
+    d.ops = resolve_deforms(list, *mesh.group_bounds);
+    d.eps = deform_epsilon(d.ops, deform_range(list, *mesh.group_bounds));
     return d;
 }
 

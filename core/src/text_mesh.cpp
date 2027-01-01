@@ -22,6 +22,54 @@ bool same_bevel_2d(const BevelParams& a, const BevelParams& b) {
            a.notch == b.notch;
 }
 
+// 文字列から分けた 1 文字 (M2-83): 効果・画像の範囲を、元の文字列の範囲まで広げる。形と bounds は変えない
+// 縁取りの範囲は、自分の形からではなく、太さの値から決める。角の丸みは折れ線なので、外へ広がる量が字ごとに 0.01 px ほど違い、
+// 同じ文字列の効果が 1 組にまとまらなくなる (とがった角の縁取りでは、元の文字列の範囲より、角の先の分だけ狭い)
+void widen_to_whole(TextMesh& mesh, const TextPart& part, const TextMeshParams& params) {
+    mesh.part = part;
+    if (mesh.glyphs.empty()) return;
+    mesh.letters_bounds = grown(mesh.letters_bounds, part.lo, part.hi);
+    std::array<bool, kMaxBorderLayers + 1> used{}, side{};
+    const std::array<float, 4> box{mesh.letters_bounds.min.x, mesh.letters_bounds.min.y, mesh.letters_bounds.max.x, mesh.letters_bounds.max.y};
+    for (auto* glyphs : {&mesh.glyphs, &mesh.borders}) {
+        for (ExtrudedGlyph& g : *glyphs) {
+            for (TriangleList* list : {&g.walls, &g.caps}) {
+                for (MeshVertex& v : *list) {
+                    if (v.face.layer > kMaxBorderLayers) continue;
+                    used[v.face.layer] = true;
+                    if (v.face.group == FaceGroup::Side && v.face.segment == kSideSegmentPlain) side[v.face.layer] = true;
+                    if (v.face.layer == 0) continue;
+                    v.glyph_lo_x = box[0];  // 縁取りの「文字の矩形」は、文字列全体のもの (stamp_rest_positions と同じ)
+                    v.glyph_lo_y = box[1];
+                    v.glyph_hi_x = box[2];
+                    v.glyph_hi_y = box[3];
+                }
+            }
+        }
+    }
+    mesh.whole_bounds = mesh.letters_bounds;
+    float outward = 0.0f;  // 文字から、この縁の外側の端まで
+    for (std::size_t i = 0; i < used.size(); ++i) {
+        const float back = i > 0 && params.odd_borders ? kGlyphBorderParityGap : 0.0f;  // 1 つおきに下げた分は、範囲に入れない
+        float step = 0.0f;
+        if (i > 0 && i <= params.borders.layers.size()) {
+            const BorderLayerParams& layer = params.borders.layers[i - 1];
+            outward += std::max(layer.width, 0.0f);
+            if (side_steps_active(layer.steps)) step = std::max(layer.steps.height, 0.0f);
+        }
+        if (used[i]) {
+            Bounds b = grown(mesh.layer_bounds[i], part.lo, part.hi);
+            b.min = {snapped(mesh.letters_bounds.min.x - outward - step), snapped(mesh.letters_bounds.min.y - outward - step), b.min.z - back};
+            b.max = {snapped(mesh.letters_bounds.max.x + outward + step), snapped(mesh.letters_bounds.max.y + outward + step), b.max.z - back};
+            mesh.layer_bounds[i] = b;
+            Bounds& all = mesh.whole_bounds;
+            all.min = {std::min(all.min.x, b.min.x), std::min(all.min.y, b.min.y), std::min(all.min.z, b.min.z)};
+            all.max = {std::max(all.max.x, b.max.x), std::max(all.max.y, b.max.y), std::max(all.max.z, b.max.z)};
+        }
+        if (side[i]) mesh.side_z[i] = {snapped(mesh.side_z[i].x + part.lo.z - back), snapped(mesh.side_z[i].y + part.hi.z - back)};
+    }
+}
+
 }  // namespace
 
 TextMesh build_text_mesh(std::u32string_view text, GlyphSource& source, const TextMeshParams& params,
@@ -148,7 +196,7 @@ TextMesh build_text_mesh(std::u32string_view text, GlyphSource& source, const Te
             base.boundaries = prepared.shape.boundaries;
             base.z = text_z;
             const std::vector<BorderLayerMesh> layers = build_borders(base, params.borders, &prepared.borders);
-            const Vec3 shift{placed.origin.x, placed.origin.y, (mesh.glyphs.size() % 2 == 1) ? kGlyphBorderParityGap : 0.0f};
+            const Vec3 shift{placed.origin.x, placed.origin.y, (mesh.glyphs.size() % 2 == 1) != params.odd_borders ? kGlyphBorderParityGap : 0.0f};
             for (const auto& layer : layers) {
                 TriangleList walls = layer.mesh.walls;
                 TriangleList caps = layer.mesh.caps;
@@ -181,6 +229,10 @@ TextMesh build_text_mesh(std::u32string_view text, GlyphSource& source, const Te
         border_base.z = text_z;
         for (auto& layer : build_borders(border_base, params.borders, &tc.borders)) {
             if (layer.mesh.empty()) continue;
+            if (params.odd_borders) {
+                translate(layer.mesh.walls, Vec3{0.0f, 0.0f, kGlyphBorderParityGap});
+                translate(layer.mesh.caps, Vec3{0.0f, 0.0f, kGlyphBorderParityGap});
+            }
             mesh.triangle_count += (layer.mesh.walls.size() + layer.mesh.caps.size()) / 3;
             add_bounds(layer.mesh);
             mesh.borders.push_back(std::move(layer.mesh));
@@ -188,6 +240,7 @@ TextMesh build_text_mesh(std::u32string_view text, GlyphSource& source, const Te
     }
     tc.glyphs = std::move(used);
     stamp_rest_positions(mesh);
+    if (params.part) widen_to_whole(mesh, *params.part, params);
     finish_extrude_uvs(mesh);
     return mesh;
 }

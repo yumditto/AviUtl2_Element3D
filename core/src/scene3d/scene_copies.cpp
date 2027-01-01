@@ -205,7 +205,7 @@ const SceneCopies::Host& SceneCopies::host(const Object& o, const Bounds* range)
             field = range ? Bounds{range->min * unit - around, range->max * unit + around} : Bounds{r.center - around, r.center + around};
         }
         r.ops = resolve_deforms(after, field);
-        r.eps = deform_epsilon(r.ops, field);
+        r.eps = deform_epsilon(r.ops, deform_range(after, field));
     }
     h->spots = make_spots(r);
     h->preview = s.preview;

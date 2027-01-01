@@ -77,6 +77,32 @@ private:
     bool has_pen_ = false;
 };
 
+//---------------------------------------------------------------------
+//	曲線のままの輪郭 (3Dシーンの M2-83。文字の輪郭を、編集できるパスにする)
+//---------------------------------------------------------------------
+// 3 次ベジェの点。in / out = 入る・出るハンドル (点からの差。0 ならその側は直線)
+struct BezierPoint {
+    Vec2 p, in, out;
+};
+// 閉じた輪郭 (最後の点から最初の点へ閉じる。始点の重複は持たない)
+using BezierContour = std::vector<BezierPoint>;
+
+// OutlineBuilder と同じ命令を受け取り、曲線のまま覚える。2 点未満の輪郭・連続する重複点・NaN/無限大を含む点は捨てる
+class CurveRecorder {
+public:
+    void move_to(Vec2 p);
+    void line_to(Vec2 p);
+    void quad_to(Vec2 control, Vec2 p);
+    void cubic_to(Vec2 control1, Vec2 control2, Vec2 p);
+    void close();
+    void set_fill_rule(FillRule) {}
+    std::vector<BezierContour> finish();
+
+private:
+    std::vector<BezierContour> contours_;
+    BezierContour current_;
+};
+
 // 曲線の分割数 (Wang の式)。最大のずれが tolerance 以下になる最小の分割数を 1〜256 に丸めて返す
 int quad_segments(Vec2 p0, Vec2 control, Vec2 p1, float tolerance);
 int cubic_segments(Vec2 p0, Vec2 control1, Vec2 control2, Vec2 p1, float tolerance);

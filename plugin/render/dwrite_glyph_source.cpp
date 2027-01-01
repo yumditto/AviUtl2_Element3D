@@ -9,10 +9,11 @@ namespace text3d::win {
 
 namespace {
 
-// IDWriteGeometrySink (= ID2D1SimplifiedGeometrySink) → OutlineBuilder。スタック上でだけ使う
+// IDWriteGeometrySink (= ID2D1SimplifiedGeometrySink) → OutlineBuilder (折れ線) か CurveRecorder (曲線のまま)。スタック上でだけ使う
+template <class Builder>
 class OutlineSink final : public IDWriteGeometrySink {
 public:
-    explicit OutlineSink(OutlineBuilder& builder) : builder_(builder) {}
+    explicit OutlineSink(Builder& builder) : builder_(builder) {}
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** object) override {
         if (!object) return E_POINTER;
@@ -45,7 +46,7 @@ public:
     HRESULT STDMETHODCALLTYPE Close() override { return S_OK; }
 
 private:
-    OutlineBuilder& builder_;
+    Builder& builder_;
 };
 
 // フォントフォールバックに文字列を渡すための最小の IDWriteTextAnalysisSource。スタック上でだけ使う
@@ -248,24 +249,29 @@ const GlyphData& DWriteGlyphSource::glyph(char32_t code_point) {
     auto it = cache_.find(code_point);
     if (it != cache_.end()) return it->second;
 
-    GlyphData data;
-    const UINT16 index = glyph_index(face_.Get(), code_point);
-    if (index != 0) {
-        data = load(face_.Get(), index, size_);
-    } else {
-        ComPtr<IDWriteFontFace> fb_face;
-        UINT16 fb_index = 0;
-        float scale = 1.0f;
-        if (find_fallback(code_point, fb_face, fb_index, scale)) {
-            data = load(fb_face.Get(), fb_index, size_ * scale);
-            ++fallback_count_;
-        } else {
-            // どのフォントにも無い: 主フォントの .notdef (グリフ 0) を描く
-            data = load(face_.Get(), 0, size_);
-            ++missing_count_;
-        }
-    }
-    return cache_.emplace(code_point, std::move(data)).first->second;
+    const Found found = find(code_point);
+    fallback_count_ += found.fallback;
+    missing_count_ += found.index == 0;
+    return cache_.emplace(code_point, load(found.face.Get(), found.index, found.size)).first->second;
+}
+
+DWriteGlyphSource::Found DWriteGlyphSource::find(char32_t code_point) const {
+    Found found{face_, glyph_index(face_.Get(), code_point), size_, false};
+    if (found.index != 0) return found;
+    ComPtr<IDWriteFontFace> face;
+    UINT16 index = 0;
+    float scale = 1.0f;
+    if (find_fallback(code_point, face, index, scale)) return {face, index, size_ * scale, true};
+    return found;  // どのフォントにも無い: 主フォントの .notdef (グリフ 0) を描く
+}
+
+std::vector<BezierContour> DWriteGlyphSource::curves(char32_t code_point) {
+    if (!face_) return {};
+    const Found found = find(code_point);
+    CurveRecorder recorder;
+    OutlineSink sink(recorder);
+    if (!(found.size > 0.0f) || FAILED(found.face->GetGlyphRunOutline(found.size, &found.index, nullptr, nullptr, 1, FALSE, FALSE, &sink))) return {};
+    return recorder.finish();
 }
 
 }  // namespace text3d::win

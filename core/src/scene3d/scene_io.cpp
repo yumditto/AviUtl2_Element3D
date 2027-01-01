@@ -524,6 +524,26 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
             for (const json::Value& one : list->as_array()) o.text.strings.push_back(one.as_string());
         }
         tr.read("string_index", o.text.string_index);
+        if (is_scene_text(o)) tr.read("offset", o.text.offset);  // 分けた文字の場所 (M2-83)
+    }
+    // 文字列から分けた文字・押し出しの、元の文字列での場所 (M2-83)
+    if (const json::Value* pv = is_scene_text(o) || o.type == ObjectType::Extrude ? r.get("part") : nullptr) {
+        Reader pr(*pv, r.at("part"), w);
+        text3d::TextPart part;
+        pr.read("lo", part.lo);
+        pr.read("hi", part.hi);
+        const auto place = [&](const char* key, text3d::UnitPlace& out) {
+            float index = 0.0f, count = 0.0f;
+            pr.read(key, index, count);
+            constexpr float kMaxUnits = 100000.0f;
+            out.count = static_cast<int>(std::clamp(count, 0.0f, kMaxUnits));
+            out.index = static_cast<int>(std::clamp(index, 0.0f, std::max(static_cast<float>(out.count) - 1.0f, 0.0f)));
+        };
+        place("letter", part.letter);
+        place("word", part.word);
+        place("line", part.line);
+        pr.read("own", o.part_own);
+        o.part = part;
     }
     if (const json::Value* b = r.get("bevel")) {
         Reader br(*b, r.at("bevel"), w);
@@ -836,6 +856,10 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
             d.detail = std::clamp(d.detail, 1, text3d::kMaxNoiseDetail);
             dr.read("axes", d.axes);
             dr.read("offset", d.offset);
+        }
+        if (d.deforms()) {  // 範囲を広げる量 (M2-83)
+            dr.read("range_lo", d.range_lo);
+            dr.read("range_hi", d.range_hi);
         }
         const bool taken = std::any_of(o.deforms.begin(), o.deforms.end(), [&](const Deformer& x) { return x.id == d.id; });
         if (d.id.empty() || taken) d.id = next_deformer_id(o.deforms);
@@ -1765,6 +1789,10 @@ json::Value scene_to_json(const Scene& s) {
                         dv.set("axes", vec3(d.axes));
                         dv.set("offset", vec3(d.offset));
                     }
+                    if (d.widened()) {
+                        dv.set("range_lo", vec3(d.range_lo));
+                        dv.set("range_hi", vec3(d.range_hi));
+                    }
                     list.push_back(std::move(dv));
                 }
                 v.set("deforms", std::move(list));
@@ -1835,6 +1863,7 @@ json::Value scene_to_json(const Scene& s) {
                     t.set("strings", std::move(list));
                 }
                 if (o.text.string_index != 0.0f) t.set("string_index", o.text.string_index);
+                if (const Vec3& f = o.text.offset; f.x != 0.0f || f.y != 0.0f || f.z != 0.0f) t.set("offset", vec3(f));
                 v.set("text", std::move(t));
             } else {
                 const ExtrudeProps& e = o.extrude;
@@ -1847,6 +1876,19 @@ json::Value scene_to_json(const Scene& s) {
                 ev.set("frame", e.frame);
                 if (e.kind == ProfileKind::Path) ev.set("path", write_profile_path(e.path));
                 v.set("extrude", std::move(ev));
+            }
+            if (o.part) {  // 文字列から分けたもの (M2-83)
+                json::Value pv;
+                pv.set("lo", vec3(o.part->lo));
+                pv.set("hi", vec3(o.part->hi));
+                const auto place = [&](const char* key, const text3d::UnitPlace& u) {
+                    if (u.count > 0) pv.set(key, json::Array{json::Value(u.index), json::Value(u.count)});
+                };
+                place("letter", o.part->letter);
+                place("word", o.part->word);
+                place("line", o.part->line);
+                if (o.part_own) pv.set("own", true);
+                v.set("part", std::move(pv));
             }
             json::Value b;
             b.set("profile", name_of(kBevelNames, o.bevel.profile));
