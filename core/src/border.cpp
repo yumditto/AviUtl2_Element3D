@@ -135,13 +135,8 @@ void finish_glyph(ExtrudedGlyph& g, int layer) {
     g.center = (b.min + b.max) * 0.5f;
 }
 
-}  // namespace
-
-std::vector<Contour> offset_region(const std::vector<Contour>& region, float distance, BorderJoin join) {
-    Clipper2Lib::PathsD paths = to_paths(region);
-    if (paths.empty()) return {};
-    // 横長なら x と y を入れ替えて処理する (速い。形は同じ。clipper_transpose.hpp)
-    const bool transposed = detail::clipper_wide(paths);
+// transposed: x と y を入れ替えて処理する。丸い角を分ける点の位置 (一番細かい線がどちらの端に来るか) が変わる
+std::vector<Contour> offset_paths(Clipper2Lib::PathsD paths, bool transposed, float distance, BorderJoin join) {
     if (transposed) detail::clipper_transpose(paths, false);
     // 重なりを合わせて向きをそろえてから広げる (InflatePaths は向きのそろった入力を前提とする)
     Clipper2Lib::PathsD merged = Clipper2Lib::Union(paths, Clipper2Lib::FillRule::NonZero, kClipperPrecision);
@@ -153,6 +148,16 @@ std::vector<Contour> offset_region(const std::vector<Contour>& region, float dis
     }
     if (transposed) detail::clipper_transpose(merged, true);
     return to_contours(merged);
+}
+
+}  // namespace
+
+std::vector<Contour> offset_region(const std::vector<Contour>& region, float distance, BorderJoin join) {
+    Clipper2Lib::PathsD paths = to_paths(region);
+    if (paths.empty()) return {};
+    // 横長なら x と y を入れ替えて処理する (速い。形は同じ。clipper_transpose.hpp)
+    const bool wide = detail::clipper_wide(paths);
+    return offset_paths(std::move(paths), wide, distance, join);
 }
 
 std::vector<Contour> subtract_region(const std::vector<Contour>& a, const std::vector<Contour>& b) {
@@ -529,6 +534,264 @@ std::vector<BorderLayerMesh> build_borders(const BorderBase& base, const BorderP
     out.reserve(active.size());
     for (const int i : active) out.push_back(c.layers[static_cast<size_t>(i)].result);
     return out;
+}
+
+//---------------------------------------------------------------------
+//	パーツごとの縁取り (M2-84)
+//---------------------------------------------------------------------
+namespace {
+
+std::vector<Contour> shared_region(const std::vector<Contour>& a, const std::vector<Contour>& b) {
+    return to_contours(Clipper2Lib::Intersect(to_paths(a), to_paths(b), Clipper2Lib::FillRule::NonZero, kClipperPrecision));
+}
+
+FlatShape flat(std::vector<Contour> contours) {
+    if (contours.empty()) return {};
+    Outline o;
+    o.contours = std::move(contours);
+    o.fill_rule = FillRule::NonZero;
+    return tessellate(o);
+}
+
+constexpr float kMinBevelFill = 0.02f;  // これより細い板は作らない (px の半分の幅)
+
+struct Box {
+    Vec2 lo, hi;
+    bool overlaps(const Box& o) const { return lo.x < o.hi.x && o.lo.x < hi.x && lo.y < o.hi.y && o.lo.y < hi.y; }
+};
+Box box_of(const std::vector<Contour>& region) {
+    Box b{{1e30f, 1e30f}, {-1e30f, -1e30f}};
+    for (const Contour& c : region) {
+        for (const Vec2& p : c) {
+            b.lo = {std::min(b.lo.x, p.x), std::min(b.lo.y, p.y)};
+            b.hi = {std::max(b.hi.x, p.x), std::max(b.hi.y, p.y)};
+        }
+    }
+    return b;
+}
+
+// 1 つのパーツの縁の外形。[0] = パーツそのもの、[i + 1] = 縁 i (作れない縁は空)。build_borders と同じ広げ方
+struct PieceRegions {
+    std::vector<std::vector<Contour>> at;
+    std::vector<Box> box;
+    std::vector<int> inner;  // 縁 i の 1 つ内側 (at の番号)
+};
+// wide: 文字全体が横長か。角の丸みを分ける点を、文字全体を一度に広げたときとそろえる (ずれると、側面の明るさが少し変わる)
+PieceRegions piece_regions(const std::vector<Contour>& piece, const std::vector<BorderLayerParams>& layers, bool wide) {
+    const auto offset_region = [wide](const std::vector<Contour>& region, float distance, BorderJoin join) {
+        Clipper2Lib::PathsD paths = to_paths(region);
+        return paths.empty() ? std::vector<Contour>{} : offset_paths(std::move(paths), wide, distance, join);
+    };
+    PieceRegions r;
+    r.at.resize(layers.size() + 1);
+    r.inner.assign(layers.size(), 0);
+    r.at[0] = offset_region(piece, 0.0f, BorderJoin::Round);
+    int inner = 0;
+    bool all_round = true;
+    double total = 0.0;
+    for (std::size_t i = 0; i < layers.size() && !r.at[0].empty(); ++i) {
+        const BorderLayerParams& lp = layers[i];
+        r.inner[i] = inner;
+        if (!(lp.width >= kMinBorderWidth)) continue;
+        std::vector<Contour>& out = r.at[i + 1];
+        const std::vector<Contour>& in = r.at[static_cast<std::size_t>(inner)];
+        const bool from_base = all_round && lp.join == BorderJoin::Round;
+        if (from_base) {
+            out = offset_region(r.at[0], static_cast<float>(total + static_cast<double>(lp.width)), BorderJoin::Round);
+            if (!(lp.width >= kRoundNestGap)) {
+                out.insert(out.end(), in.begin(), in.end());
+                out = offset_region(out, 0.0f, BorderJoin::Round);
+            }
+        } else {
+            out = offset_region(in, lp.width, lp.join);
+        }
+        if (out.empty()) continue;
+        if (from_base) total += static_cast<double>(lp.width);
+        else all_round = false;
+        inner = static_cast<int>(i) + 1;
+    }
+    for (const std::vector<Contour>& region : r.at) r.box.push_back(box_of(region));
+    return r;
+}
+
+// 全部のパーツの縁の外形
+std::vector<PieceRegions> all_regions(const std::vector<std::vector<Contour>>& pieces, const std::vector<BorderLayerParams>& layers) {
+    Box all{{1e30f, 1e30f}, {-1e30f, -1e30f}};
+    for (const std::vector<Contour>& p : pieces) {
+        const Box b = box_of(p);
+        all.lo = {std::min(all.lo.x, b.lo.x), std::min(all.lo.y, b.lo.y)};
+        all.hi = {std::max(all.hi.x, b.hi.x), std::max(all.hi.y, b.hi.y)};
+    }
+    const bool wide = all.hi.x - all.lo.x > all.hi.y - all.lo.y;
+    std::vector<PieceRegions> regions(pieces.size());
+    parallel_for(pieces.size(), [&](std::size_t i) { regions[i] = piece_regions(pieces[i], layers, wide); });
+    return regions;
+}
+
+bool same_params(const BorderParams& a, const BorderParams& b) {
+    if (a.smooth_angle_deg != b.smooth_angle_deg || a.layers.size() != b.layers.size()) return false;
+    for (std::size_t i = 0; i < a.layers.size(); ++i) {
+        if (!same_layer_3d(a.layers[i], b.layers[i]) || a.layers[i].bevel.notch != b.layers[i].bevel.notch) return false;
+    }
+    return true;
+}
+
+// 重なる相手どうしが違う段になるように、段を決める (順に、空いている一番小さい段)
+std::vector<int> piece_steps(const std::vector<std::vector<Contour>>& pieces, const std::vector<PieceRegions>& regions) {
+    std::vector<int> step(pieces.size(), 0);
+    std::vector<char> used(pieces.size());
+    for (std::size_t i = 1; i < pieces.size(); ++i) {
+        std::fill(used.begin(), used.end(), 0);
+        for (std::size_t k = 0; k < i; ++k) {
+            const bool touch = regions[i].box.back().overlaps(regions[k].box.back()) &&
+                               !shared_region(regions[i].at.back(), regions[k].at.back()).empty();
+            if (touch) used[static_cast<std::size_t>(step[k])] = 1;
+        }
+        while (used[static_cast<std::size_t>(step[i])]) ++step[i];
+    }
+    return step;
+}
+
+// 縁ごとの、1 文字の全部のパーツを合わせた外形のベベルの内側の面 (分けないときの縁の前面)。ベベルの無い縁は空
+std::vector<std::vector<Contour>> whole_faces(const std::vector<PieceRegions>& all, const BorderParams& params, float base_depth) {
+    std::vector<std::vector<Contour>> faces(params.layers.size());
+    parallel_for(faces.size(), [&](std::size_t i) {
+        const ExtrudeParams ep = layer_extrude_params(params.layers[i], base_depth, params.smooth_angle_deg);
+        if (ep.bevel.sides == BevelSides::None || !(ep.bevel.width > 0.0f)) return;
+        std::vector<Contour> whole;
+        for (const PieceRegions& p : all) whole.insert(whole.end(), p.at[i + 1].begin(), p.at[i + 1].end());
+        if (!whole.empty()) faces[i] = prepare_bevel(flat(offset_region(whole, 0.0f, BorderJoin::Round)), ep).face.boundaries;
+    });
+    return faces;
+}
+
+// 隣のパーツの縁の中を通る輪郭にはベベルを付けない (分けないときは、そこに角が無い): ベベルの上を前面と同じ高さの板でふさぐ。
+// 戻り値は板の輪郭 (前面の輪郭も、板を足したものに替える)
+std::vector<Contour> fill_hidden_bevel(BevelShape& bevel, const std::vector<Contour>& shape, const std::vector<Contour>& whole_face) {
+    const std::vector<Contour> face = shared_region(whole_face, shape);
+    std::vector<Contour> added = subtract_region(face, bevel.face.boundaries);
+    // 丸めの誤差でできる細い切れ端は捨てる
+    added = offset_region(offset_region(added, -kMinBevelFill, BorderJoin::Miter), kMinBevelFill, BorderJoin::Miter);
+    if (added.empty()) return added;
+    added = shared_region(added, shape);
+    std::vector<Contour> both = bevel.face.boundaries;
+    both.insert(both.end(), added.begin(), added.end());
+    bevel.face = flat(std::move(both));
+    return added;
+}
+
+std::vector<BorderLayerMesh> one_piece_borders(std::size_t self, const std::vector<PieceRegions>& all,
+                                               const std::vector<std::vector<Contour>>& faces, const ExtrudeZ& z0, const BorderParams& params,
+                                               int most_steps) {
+    std::vector<BorderLayerMesh> out;
+    const PieceRegions& own = all[self];
+    const float base_depth = std::max(z0.back - z0.front, 0.0f);
+    const float sink = kPieceBorderGap * static_cast<float>(most_steps + 1);  // 段のずれを足しても、隣のベベルの裾より奥になる量
+    ExtrudeZ inner_z = z0;
+    for (std::size_t i = 0; i < params.layers.size(); ++i) {
+        const BorderLayerParams& lp = params.layers[i];
+        const std::vector<Contour>& full = own.at[i + 1];
+        if (full.empty()) continue;
+        const ExtrudeParams ep = layer_extrude_params(lp, base_depth, params.smooth_angle_deg);
+        const auto in = static_cast<std::size_t>(own.inner[i]);
+        BorderBuildCache::Layer e;
+        e.footprint = full;
+        e.inner = own.at[in];
+        // 縁の前面・背面が 1 つ内側の立体の中にあって、そのベベルの裾より手前なら、隣の 1 つ内側の所を下げる
+        ExtrudeZ z = extrude_z_range(ep, ep.bevel.sides != BevelSides::None && ep.bevel.width > 0.0f);
+        shift_z(z, inner_z.front + (std::isfinite(lp.step_back) ? std::max(lp.step_back, 0.0f) : 0.0f) - z.front);
+        const bool low_front = z.front <= inner_z.back && inner_z.side_front + sink > z.front && inner_z.front_bevel;
+        const bool low_back = z.back <= inner_z.back && inner_z.side_back - sink < z.back && inner_z.back_bevel;
+        std::vector<Contour> others;
+        if (low_front || low_back) {
+            for (std::size_t k = 0; k < all.size(); ++k) {
+                if (k == self || !all[k].box[in].overlaps(own.box[i + 1])) continue;
+                others.insert(others.end(), all[k].at[in].begin(), all[k].at[in].end());
+            }
+        }
+        std::vector<Contour> low;  // 下げる所
+        if (!others.empty()) low = shared_region(full, others);
+        if (low.empty()) {
+            e.shape = flat(full);
+        } else {
+            e.shape = flat(subtract_region(full, others));
+            e.inner = subtract_region(e.inner, others);
+            low = subtract_region(low, own.at[in]);
+        }
+        BorderLayerMesh layer;
+        if (!e.shape.empty()) {
+            e.bevel = prepare_bevel(e.shape, ep);
+            std::vector<Contour> added;
+            if (bevel_usable(e.bevel, ep) && all.size() > 1) added = fill_hidden_bevel(e.bevel, e.shape.boundaries, faces[i]);
+            layer = build_layer_3d(static_cast<int>(i) + 1, lp, ep, e, inner_z, params.smooth_angle_deg);
+            z = layer.z;
+            const std::size_t first = layer.mesh.walls.size();
+            for (const Contour& c : added) {  // 板の縁 (パーツが離れたときに見える)
+                if (z.front_bevel) append_side_walls(layer.mesh.walls, c, params.smooth_angle_deg, z.front, z.side_front);
+                if (z.back_bevel) append_side_walls(layer.mesh.walls, c, params.smooth_angle_deg, z.side_back, z.back);
+            }
+            for (std::size_t v = first; v < layer.mesh.walls.size(); ++v) layer.mesh.walls[v].face.segment = kSideSegmentInnerWall;
+            finish_glyph(layer.mesh, layer.layer);
+        } else {
+            layer.layer = static_cast<int>(i) + 1;
+            layer.footprint = full;
+            layer.z = z;
+        }
+        if (!low.empty()) {
+            ExtrudeZ dish = z;
+            if (low_front) dish.front = std::max(z.front, inner_z.side_front + sink);
+            if (low_back) dish.back = std::min(z.back, inner_z.side_back - sink);
+            if (dish.back > dish.front) {
+                ExtrudeParams flat_params;
+                flat_params.depth = dish.back - dish.front;
+                flat_params.smooth_angle_deg = params.smooth_angle_deg;
+                ExtrudedGlyph g = extrude(flat(std::move(low)), flat_params);
+                const float dz = (dish.front + dish.back) * 0.5f;
+                shift_z(g.walls, dz);
+                shift_z(g.caps, dz);
+                // 溝の陰影・側面の範囲には数えない
+                for (MeshVertex& v : g.walls) v.face.segment = kSideSegmentInnerWall;
+                layer.mesh.walls.insert(layer.mesh.walls.end(), g.walls.begin(), g.walls.end());
+                layer.mesh.caps.insert(layer.mesh.caps.end(), g.caps.begin(), g.caps.end());
+                finish_glyph(layer.mesh, layer.layer);
+            }
+        }
+        inner_z = z;
+        out.push_back(std::move(layer));
+    }
+    return out;
+}
+
+}  // namespace
+
+std::vector<int> piece_border_steps(const std::vector<std::vector<Contour>>& pieces, const std::vector<BorderLayerParams>& layers) {
+    return piece_steps(pieces, all_regions(pieces, layers));
+}
+
+const std::vector<PieceBorderMesh>& build_piece_borders(const std::vector<std::vector<Contour>>& pieces, const ExtrudeZ& z,
+                                                        const BorderParams& raw, PieceBorderCache& cache) {
+    BorderParams params = raw;
+    if (params.layers.size() > static_cast<std::size_t>(kMaxBorderLayers)) params.layers.resize(static_cast<std::size_t>(kMaxBorderLayers));
+    if (cache.ready && same_z(cache.z, z) && same_params(cache.params, params) &&
+        std::equal(cache.pieces.begin(), cache.pieces.end(), pieces.begin(), pieces.end(), same_contours)) {
+        return cache.result;
+    }
+    cache = {};
+    cache.pieces = pieces;
+    cache.z = z;
+    cache.params = params;
+    const std::vector<PieceRegions> regions = all_regions(pieces, params.layers);
+    const std::vector<int> steps = piece_steps(pieces, regions);
+    const int most = steps.empty() ? 0 : *std::max_element(steps.begin(), steps.end());
+    const std::vector<std::vector<Contour>> faces = pieces.size() > 1 ? whole_faces(regions, params, std::max(z.back - z.front, 0.0f))
+                                                                      : std::vector<std::vector<Contour>>(params.layers.size());
+    cache.result.resize(pieces.size());
+    parallel_for(pieces.size(), [&](std::size_t i) {
+        cache.result[i].layers = one_piece_borders(i, regions, faces, z, params, most);
+        cache.result[i].step = steps[i];
+    });
+    cache.ready = true;
+    return cache.result;
 }
 
 }  // namespace text3d

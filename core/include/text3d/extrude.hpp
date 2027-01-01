@@ -26,12 +26,19 @@ struct ExtrudeParams {
 // 色は付けない (白のまま)。描く直前に apply_face_colors() で付ける
 inline constexpr std::uint32_t kNoGlyphMaterial = 0xffffffffu;
 
+inline constexpr int kWholeLetter = -1;
+inline constexpr int kLetterBorder = -2;
+
 struct ExtrudedGlyph {
     TriangleList walls;  // 側面とベベル (視点によって奥行きの順が変わる面)
     TriangleList caps;   // 前面と背面 (平面)
     Vec3 center;         // 頂点の外接直方体の中心 (並べ替え用)
     // build_text_mesh() が付ける: 入力の文字列での位置 (文字アニメの単位を決めるため)
     std::size_t text_index = 0;
+    // 文字分解 (M2-84): 1 文字をパーツごとに分けたときの、まとめた後の番号 (pieces.hpp の LetterPieces)。分けていなければ kWholeLetter。
+    // kLetterBorder は、パーツと別に作った「文字ごとの縁取り」。分けたときは、文字の中心を letter_center に持つ
+    int piece = kWholeLetter;
+    Vec3 letter_center;
     // 頂点を共有する形 (S4-8。読み込んだモデルだけ): 空でなければ walls は共有する頂点の並びで、三角形はこの番号 3 つずつ
     // (caps は空)。大きなモデルで頂点の数とメモリを約 1/3 にする。三角形を順に見るときは triangle_count・append_triangles で
     std::vector<std::uint32_t> indices;

@@ -127,7 +127,9 @@ Scene frame_of(const Scene& base, double time, const TextLook* look) {
     Scene shown = evaluate_frame(base, time, std::span<const float>{});
     if (look) shown = compose_text_scene(std::move(shown), *look);
     compose_scene_texts(shown, time);
-    apply_text_animators(base, time, shown);
+    plugin::DWriteGlyphFactory glyphs{plugin::state().dwrite.Get()};
+    PieceCache pieces;
+    apply_text_animators(base, time, shown, [&](const Object& o) { return pieces.get(o, glyphs); });  // 文字分解 (M2-84)
     return shown;
 }
 
@@ -6094,6 +6096,9 @@ TextSplitResult split(Scene& s, const std::string& id, TextSplit kind, double ti
 // (縁取りの無い文字と、前から文字ごとの縁取りの文字は、1 画素も変わらない)
 constexpr double kSplitBorders = 0.003;
 
+// 文字分解をオンにしたとき、重なる縁どうしは前面の奥行きを 0.25〜0.5 px ずらす。その縁の光る線の点が変わる分
+constexpr double kPieceBorders = 0.005;
+
 // 分ける文字の共通の舞台
 Scene split_stage() {
     Scene s = make_default_stage(base_settings());
@@ -6311,6 +6316,231 @@ TestScene texts_split_mix() {
     return t;
 }
 
+// ---- 文字分解・パーツずつに分解 (M2-84。docs/m3-text.md の「PR 7」) ----
+
+// 149. 文字分解をオンにしただけ (動きは 0): 形はパーツごとに分かれるが、絵はオフと同じ。重なる縁取り 2 本・前後のベベル・島のある字・
+// 文字ごとの縁取り・グラデーションとシャイン・曲げで確かめる
+TestScene text_pieces() {
+    Scene s = split_stage();
+    const auto add = [&](const std::string& id, TextLook look, Vec3 position, Vec3 rotation) -> Object& {
+        Object& o = scene_text(s, id, look);
+        o.transform.position = position;
+        o.transform.rotation = rotation;
+        animate_text(s, id, make_text_animator(TextAnimKind::Delay, {}));  // キーが無いので動かない
+        return o;
+    };
+    const auto border = [](TextLook& look, std::size_t i, float width, MaterialPreset preset) {
+        look.border_count = static_cast<int>(i) + 1;
+        look.borders[i].width = width;
+        look.borders[i].material = preset;
+    };
+    {  // 左上: 縁取り 2 本。点と棒の縁が重なる
+        TextLook look = split_look("iΞj%", MaterialPreset::Gold, 210.0f);
+        look.gradient.enabled = true;
+        look.shine.strength = 1.4f;
+        look.shine.position = 0.5f;
+        look.shine.width = 60.0f;
+        look.text.letter_spacing = 30.0f;
+        border(look, 0, 8.0f, MaterialPreset::WhitePlastic);
+        border(look, 1, 9.0f, MaterialPreset::RedMetal);
+        add("text1", look, {-370.0f, -210.0f, 0.0f}, {-14.0f, 20.0f, 0.0f});
+    }
+    {  // 右上: 太い縁 1 本と、前後のベベル
+        TextLook look = split_look("ü÷?", MaterialPreset::Silver, 210.0f);
+        look.bevel.sides = text3d::BevelSides::Both;
+        look.text.letter_spacing = 40.0f;
+        border(look, 0, 18.0f, MaterialPreset::BlueMetal);
+        look.borders[0].bevel = 4.0f;
+        add("text2", look, {370.0f, -210.0f, 0.0f}, {-14.0f, -20.0f, 0.0f});
+    }
+    add("text3", split_look("©8®", MaterialPreset::Copper, 170.0f), {-380.0f, 60.0f, 0.0f}, {-10.0f, 18.0f, 0.0f});  // 左: 輪の中の島。縁取りなし
+    {  // 右: 縁取りは文字ごと
+        TextLook look = split_look("iΞi", MaterialPreset::WhitePlastic, 190.0f);
+        look.text.letter_spacing = 40.0f;
+        border(look, 0, 9.0f, MaterialPreset::BlueMetal);
+        border(look, 1, 8.0f, MaterialPreset::Gold);
+        add("text4", look, {380.0f, 60.0f, 0.0f}, {-10.0f, -18.0f, 0.0f}).pieces.letter_borders = true;
+    }
+    {  // 下: 曲げとひねり
+        Object& o = add("text5", split_look("Ξij=Ξ", MaterialPreset::RedMetal, 130.0f), {0.0f, 290.0f, 0.0f}, {-20.0f, 0.0f, 0.0f});
+        Deformer bend = make_deformer(DeformType::Bend);
+        bend.id = "d1";
+        bend.amount = 100.0f;
+        bend.direction = 90.0f;
+        Deformer twist = make_deformer(DeformType::Twist);
+        twist.id = "d2";
+        twist.amount = 40.0f;
+        o.deforms = {bend, twist};
+    }
+    Scene on = s;
+    for (Object& o : on.objects) o.pieces.enabled = o.type == ObjectType::Text;
+    TestScene t = make("text_pieces", "文字分解: オンにしただけ (動きなし) の絵が、オフと同じ。重なる縁取り 2 本・前後のベベル・輪の中の島・文字ごとの縁取り・グラデーションとシャイン・曲げ", frame_of(saved(on), 0.0, nullptr));
+    for (const Object& o : t.scene.objects) {
+        if (o.type == ObjectType::Text && !o.effects.anim.pieces) throw std::runtime_error("見た目のテスト: 文字分解が効いていない: " + o.id);
+    }
+    t.same = frame_of(s, 0.0, nullptr);
+    t.tolerance.fraction = kPieceBorders;
+    t.text_effects = 1;
+    return t;
+}
+
+// 150. パーツごとの動き: 順番 (左から・大きい順・ランダム)・数え方・中心・近いパーツをまとめる・手でまとめる・文字ごとの動きとの重ね掛け・
+// 文字ごとの縁取り・半透明。1文字ずつに分解しても同じ絵になる (順番を受け継ぐ)
+TestScene text_pieces_move() {
+    Scene s = split_stage();
+    const auto add = [&](const std::string& id, TextLook look, Vec3 position, TextAnimKind kind) -> std::pair<Object&, TextAnimator&> {
+        look.text.letter_spacing = 30.0f;
+        Object& o = scene_text(s, id, look);
+        o.transform.position = position;
+        o.pieces.enabled = true;
+        return {o, animate_text(s, id, make_text_animator(kind, {}))};
+    };
+    const auto key = [&](const std::string& target, double time, std::initializer_list<float> v) {
+        if (set_key(s, target, time, std::vector<float>(v), 1e-6) < 0) throw std::runtime_error("見た目のテスト: キーを打てない: " + target);
+    };
+    {  // 左上: ディレイ。文字列を通して 1 つずつ落ちてくる
+        TextLook look = split_look("iΞü%", MaterialPreset::Gold, 190.0f);
+        look.gradient.enabled = true;
+        look.border_count = 1;
+        look.borders[0].width = 8.0f;
+        look.borders[0].material = MaterialPreset::WhitePlastic;
+        auto [o, a] = add("text1", look, {-380.0f, -200.0f, 0.0f}, TextAnimKind::Delay);
+        a.delay = 0.1f;
+        const std::string id = a.id;
+        key(id + ".position", 0.0, {0.0f, -170.0f, -200.0f});
+        key(id + ".position", 1.0, {0.0f, 0.0f, 0.0f});
+        key(id + ".rotation", 0.0, {0.0f, 0.0f, 70.0f});
+        key(id + ".rotation", 1.0, {0.0f, 0.0f, 0.0f});
+    }
+    {  // 右上: 1文字ごとに始めから・大きい順。文字の中心から広がる途中 (半透明)
+        auto [o, a] = add("text2", split_look("©%Ξ", MaterialPreset::Silver, 190.0f), {380.0f, -200.0f, 0.0f}, TextAnimKind::Entrance);
+        o.pieces.order = text3d::PieceOrder::Large;
+        o.pieces.restart = o.pieces.letter_pivot = true;
+        a.duration = 2.0f;
+        a.scale = 300.0f;
+        a.opacity = 0.0f;
+        a.rotation = {0.0f, 0.0f, -90.0f};
+        a.position = {0.0f, 0.0f, 0.0f};
+    }
+    {  // 左下: パーツごとのゆらぎと、文字ごとの波の重ね掛け。近いパーツをまとめ (i の点)、1 文字だけ手でまとめる (Ξ)
+        auto [o, a] = add("text3", split_look("i=Ξi", MaterialPreset::RedMetal, 180.0f), {-380.0f, 190.0f, 0.0f}, TextAnimKind::Wiggle);
+        a.position = {22.0f, 22.0f, 60.0f};
+        a.rotation = {0.0f, 50.0f, 40.0f};
+        o.pieces.merge = 12.0f;
+        o.pieces.text = "i=Ξi";
+        o.pieces.letters = {{2, {0, 1, 0}}};
+        TextAnimator& wave = animate_text(s, "text3", make_text_animator(TextAnimKind::Wave, {}));
+        wave.by_letter = true;
+        wave.position = {0.0f, 50.0f, 0.0f};
+        wave.rotation = {0.0f, 0.0f, 20.0f};
+    }
+    {  // 右下: ランダムのタイプライター。縁取りは文字ごと (最初のパーツと一緒に出る)
+        TextLook look = split_look("Ξ%ij", MaterialPreset::BlueMetal, 180.0f);
+        look.border_count = 2;
+        look.borders[0].width = 7.0f;
+        look.borders[0].material = MaterialPreset::WhitePlastic;
+        look.borders[1].width = 7.0f;
+        look.borders[1].material = MaterialPreset::Gold;
+        auto [o, a] = add("text4", look, {380.0f, 190.0f, 0.0f}, TextAnimKind::Typewriter);
+        o.pieces.letter_borders = true;
+        o.pieces.order = text3d::PieceOrder::Random;
+        a.order = text3d::AnimOrder::Random;
+        a.type_speed = 7.0f;
+        a.type_fade = 0.5f;
+    }
+    Scene parts = s;
+    for (int i = 1; i <= 4; ++i) split(parts, "text" + std::to_string(i), TextSplit::Letters);
+    TestScene t = make("text_pieces_move", "文字分解: パーツごとのディレイ (左上)・文字の中心から広がる登場、大きい順、1文字ごとに始めから (右上)・文字ごとの波との重ね掛けと、まとめたパーツ (左下)・ランダムのタイプライターと文字ごとの縁取り (右下)。1文字ずつに分解しても同じ絵",
+                       frame_of(saved(s), 0.8, nullptr));
+    t.same = frame_of(saved(parts), 0.8, nullptr);
+    return t;
+}
+
+// 151. 混ぜた場面: パーツごとに落ちる題字・パーツずつに分解して 1 つずつ動かした文字・パーツごとに動く散布・くり抜きに使っていて文字分解が効かない文字。
+// 被写界深度・床の映り込み・霧・影と一緒に
+TestScene text_pieces_mix() {
+    Scene s = make_default_stage(base_settings());
+    s.environment.background.show = true;
+    s.environment.background.blur = 0.6f;
+    s.fog.enabled = true;
+    s.fog.density = 3.0f;
+    CameraProps& cam = blur_camera(s, 6.0f);
+    cam.focus_range = 300.0f;
+    cam.focus_falloff = 600.0f;
+    Object& floor = shape(s, BasicShapeKind::Plane, {0.0f, 230.0f, 100.0f}, MaterialPreset::BlackPlastic);
+    floor.shape.size = {3400.0f, 2200.0f, 0.0f};
+    floor.transform.rotation = {90.0f, 0.0f, 0.0f};
+    front_material(s, floor).roughness = 0.12f;
+    light(s, LightType::Directional, {-400.0f, -800.0f, -500.0f}, {0.0f, 0.0f, 0.0f});
+    remove_unused_materials(s);
+    set_camera(s, {80.0f, -260.0f, -1250.0f}, {0.0f, -10.0f, 0.0f});
+    const auto key = [&](const std::string& target, double time, std::initializer_list<float> v) {
+        if (set_key(s, target, time, std::vector<float>(v), 1e-6) < 0) throw std::runtime_error("見た目のテスト: キーを打てない: " + target);
+    };
+    {  // 真ん中: パーツごとに落ちる
+        TextLook look = split_look("Ξi%", MaterialPreset::Gold, 250.0f);
+        look.gradient.enabled = true;
+        look.text.letter_spacing = 30.0f;
+        look.border_count = 1;
+        look.borders[0].width = 10.0f;
+        look.borders[0].material = MaterialPreset::RedMetal;
+        Object& o = scene_text(s, "text1", look);
+        o.transform.position = {0.0f, 20.0f, 60.0f};
+        o.pieces.enabled = true;
+        const std::string a = animate_text(s, "text1", make_text_animator(TextAnimKind::Delay, {})).id;
+        key(a + ".delay", 0.0, {0.12f});
+        key(a + ".position", 0.0, {0.0f, -300.0f, -160.0f});
+        key(a + ".position", 1.0, {0.0f, 0.0f, 0.0f});
+        key(a + ".rotation", 0.0, {40.0f, 50.0f, 0.0f});
+        key(a + ".rotation", 1.0, {0.0f, 0.0f, 0.0f});
+    }
+    {  // 左: パーツずつに分けて、1 つずつ動かす
+        TextLook look = split_look("©ü", MaterialPreset::Silver, 190.0f);
+        look.border_count = 1;
+        look.borders[0].width = 9.0f;
+        look.borders[0].material = MaterialPreset::BlueMetal;
+        Object& o = scene_text(s, "text2", look);
+        o.transform.position = {-450.0f, 20.0f, 80.0f};
+        o.transform.rotation = {0.0f, 26.0f, 0.0f};
+        const TextSplitResult r = split(s, "text2", TextSplit::Pieces);
+        if (r.groups.size() != 2 || r.parts.size() != 5) throw std::runtime_error("見た目のテスト: パーツの数が違う: " + std::to_string(r.parts.size()));
+        for (std::size_t i = 0; i < r.parts.size(); ++i) {
+            const Vec3 at = object(s, r.parts[i]).transform.position;
+            const float k = static_cast<float>(i);
+            key(r.parts[i] + ".position", 0.0, {at.x, at.y - 200.0f, at.z});
+            key(r.parts[i] + ".position", 1.6, {at.x, at.y + 12.0f * k, at.z - 30.0f * k});
+            key(r.parts[i] + ".rotation", 0.0, {0.0f, 0.0f, 0.0f});
+            key(r.parts[i] + ".rotation", 1.6, {0.0f, 10.0f * k, 12.0f * (k - 2.0f)});
+        }
+    }
+    {  // 右: 散布した文字の、パーツごとの波
+        Object& o = scene_text(s, "text3", split_look("i=", MaterialPreset::Chrome, 80.0f));
+        o.transform.position = {450.0f, -60.0f, 80.0f};
+        o.pieces.enabled = true;
+        scatter(o, ScatterArea::Box, {360.0f, 330.0f, 200.0f}, 14.0f);
+        TextAnimator& wave = animate_text(s, "text3", make_text_animator(TextAnimKind::Wave, {}));
+        wave.position = {0.0f, 26.0f, 0.0f};
+        wave.rotation = {0.0f, 60.0f, 0.0f};
+        wave.wave_length = 3.0f;
+    }
+    {  // 奥の上: 円柱でくり抜いた文字。文字分解はオンでも効かず、文字ごとに動く
+        Object& o = scene_text(s, "text4", split_look("iΞi", MaterialPreset::Copper, 170.0f));
+        o.transform.position = {60.0f, -280.0f, 260.0f};
+        o.pieces.enabled = true;
+        TextAnimator& wave = animate_text(s, "text4", make_text_animator(TextAnimKind::Wave, {}));
+        wave.position = {0.0f, 20.0f, 0.0f};
+        const std::string hole = add_boolean_shape(s, "text4", BasicShapeKind::Cylinder, BooleanOp::Subtract, {{-130.0f, -70.0f, -25.0f}, {130.0f, 70.0f, 25.0f}});
+        if (hole.empty()) throw std::runtime_error("見た目のテスト: 文字をくり抜けない");
+        object(s, hole).shape.size.x = object(s, hole).shape.size.z = 70.0f;
+    }
+    TestScene t = make("text_pieces_mix", "文字分解の混ぜた場面: 真ん中 = パーツごとに落ちる題字・左 = パーツずつに分解して 1 つずつ動かした文字・右 = 散布した文字のパーツごとの波・奥の上 = くり抜いた文字 (文字分解は効かない)。被写界深度・床の映り込み・霧・影",
+                       frame_of(saved(s), 0.9, nullptr));
+    if (object(t.scene, "text4").effects.anim.pieces) throw std::runtime_error("見た目のテスト: くり抜いた文字で文字分解が効いている");
+    t.quality.dof_views = 19;
+    t.quality.reflection = ReflectionQuality::Standard;
+    return t;
+}
+
 }  // namespace
 
 std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
@@ -6458,6 +6688,9 @@ std::vector<TestScene> make_test_scenes(const std::string& assets_dir) {
     v.push_back(texts_split());
     v.push_back(texts_paths());
     v.push_back(texts_split_mix());
+    v.push_back(text_pieces());
+    v.push_back(text_pieces_move());
+    v.push_back(text_pieces_mix());
     return v;
 }
 

@@ -474,12 +474,45 @@ TEST_CASE("先読みの鍵: 保存しない値 (その時間に決まる値・�
     changes("重ねる文字アニメ", [&](Scene& s) { text(s).effects.anim.layers[0].progress += 0.25f; });
     changes("ディレイ", [&](Scene& s) { text(s).effects.anim.layers[0].by_rank.push_back({}); });
     changes("弧", [&](Scene& s) { text(s).effects.anim.layers[0].arc_params.bend_deg += 1.0f; });
-    changes("自分の順番だけ (M2-83)", [&](Scene& s) { text(s).effects.anim.layers[0].only_rank = 2; });
+    changes("自分の順番だけ (M2-83)", [&](Scene& s) { text(s).effects.anim.layers[0].only_ranks = {2}; });
     changes("文字の場所", [&](Scene& s) { text(s).text.offset.z += 1.0f; });
     changes("元の文字列の範囲", [&](Scene& s) { text(s).part = text3d::TextPart{{-10.0f, 0.0f, 0.0f}, {}, {1, 4}, {0, 1}, {0, 1}}; });
     changes("変形の範囲", [&](Scene& s) { text(s).deforms[0].range_hi.x += 5.0f; });
     changes("範囲", [&](Scene& s) { text(s).effects.anim.layers[0].range_params.offset += 0.1f; });
     changes("くり抜きのグループ", [&](Scene& s) { of(s, ObjectType::Shape).boolean = true; });
+}
+
+TEST_CASE("先読みの鍵: 文字分解の値でも変わる (M2-84)") {
+    Scene base = shown_at(everything(), 1.0);
+    const auto text = [](Scene& s) -> Object& {
+        return *std::find_if(s.objects.begin(), s.objects.end(), [](const Object& o) { return o.type == ObjectType::Text && !o.effects.anim.layers.empty(); });
+    };
+    text(base).pieces.enabled = true;
+    const PictureKey before = key_of(base);
+    const auto changes = [&](const char* what, const std::function<void(Scene&)>& f) {
+        CAPTURE(what);
+        Scene s = base;
+        f(s);
+        CHECK_FALSE(key_of(s) == before);
+    };
+    changes("オン", [&](Scene& s) { text(s).pieces.enabled = false; });
+    changes("順番", [&](Scene& s) { text(s).pieces.order = text3d::PieceOrder::Large; });
+    changes("数え方", [&](Scene& s) { text(s).pieces.restart = true; });
+    changes("中心", [&](Scene& s) { text(s).pieces.letter_pivot = true; });
+    changes("縁取り", [&](Scene& s) { text(s).pieces.letter_borders = true; });
+    changes("まとめる", [&](Scene& s) { text(s).pieces.merge = 5.0f; });
+    changes("手直し", [&](Scene& s) { text(s).pieces.letters = {{0, {0, 0}}}; });
+    changes("段の数え方", [&](Scene& s) { text(s).effects.anim.layers[0].delay_params.pieces.on = true; });
+    changes("元の文字列のパーツ", [&](Scene& s) {
+        text(s).part = text3d::TextPart{};
+        text(s).part->pieces.count = 3;
+    });
+    // オフの間は、残っている設定を変えても同じ絵
+    Scene off = base;
+    text(off).pieces.enabled = false;
+    const PictureKey plain = key_of(off);
+    text(off).pieces.merge = 5.0f;
+    CHECK(key_of(off) == plain);
 }
 
 TEST_CASE("先読みの鍵: 2 つ目の文字の効果でも変わる") {

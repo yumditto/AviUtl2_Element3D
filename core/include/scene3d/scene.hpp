@@ -390,6 +390,24 @@ struct Kerning {
     bool empty() const { return letters.empty(); }
 };
 
+// 文字分解 (M2-84。text_pieces.hpp)。つながっていない部分 (パーツ) ごとに、文字アニメで動かす。文字のオブジェクトは 1 つのまま。
+// カーニングと同じく、ダイアログの文字もシーンデータに持つ
+struct LetterGroups {
+    int index = 0;            // 制御文字を除いた文字列での位置
+    std::vector<int> groups;  // 手で直したまとめ方: 元のパーツ (上から) → 組の番号。数が今の字形と違えば使わない (自動に戻る)
+};
+struct TextPieces {
+    bool enabled = false;
+    text3d::PieceOrder order = text3d::PieceOrder::Left;  // 文字の中の順番
+    bool restart = false;         // 数え方: 1文字ごとに始めから (オフなら文字列を通して)
+    bool letter_pivot = false;    // 回転と拡大の中心: 文字の中心 (オフならパーツの中心)
+    bool letter_borders = false;  // 縁取り: 文字ごとに 1 つ (オフならパーツごと)
+    float merge = 0.0f;           // 近いパーツをまとめる: 文字の大きさに対するすき間 (%、0〜kMaxPieceMerge)
+    std::string text;             // letters の番号を付けたときの文字列 (Kerning::text と同じ)
+    std::vector<LetterGroups> letters;
+};
+inline constexpr float kMaxPieceMerge = 50.0f;
+
 struct Bevel {
     text3d::BevelProfile profile = text3d::BevelProfile::Round;
     text3d::BevelSides sides = text3d::BevelSides::Front;
@@ -433,7 +451,8 @@ struct TextAnimLayer {
     text3d::DelayAnimParams delay_params;
     // ディレイ: 順番 rank の単位の変形 (その単位の時刻の値)。足りない順番は変形なし
     std::vector<text3d::AnimTransform> by_rank;
-    int only_rank = -1;  // 0 以上なら by_rank は 1 つだけで、この順番のもの (文字列から分けた文字。M2-83)
+    // 空でなければ、by_rank は全部の順番ではなく、この順番 (小さい順) のものだけ (文字列から分けた文字。M2-83)
+    std::vector<int> only_ranks;
 };
 
 // 文字アニメ (text3d の text_animator)。毎フレーム決める (シーンの JSON には書かない)
@@ -444,6 +463,7 @@ struct TextAnimation {
     float progress = 1.0f;  // 全体の進み具合 0〜1 (params.direction の向き)
     // エディタの文字アニメ (シーンの text_animators を、その時間で決めたもの)。ダイアログのものの後に上から順にかける
     std::vector<TextAnimLayer> layers;
+    std::shared_ptr<const text3d::PieceTable> pieces;  // 文字分解を使う段があるとき、文字の分け方 (apply_text_animators が入れる)
 };
 
 // 縁取りを文字ごとに作るか (どれかの文字アニメの単位が「全体」以外)
@@ -600,6 +620,7 @@ struct Object {
     // type == Text のときだけ使う
     TextShape text;
     Kerning kerning;  // 文字ごとのカーニング (M2-10)。ダイアログの文字もシーンデータに持つ
+    TextPieces pieces;  // 文字分解 (M2-84)。ダイアログの文字もシーンデータに持つ
     Bevel bevel;
     std::vector<Border> borders;  // 内側から順
     text3d::BorderJoin border_join = text3d::BorderJoin::Round;
@@ -959,6 +980,7 @@ struct TextAnimator {
     TextAnimKind kind = TextAnimKind::Delay;
     text3d::AnimUnit unit = text3d::AnimUnit::CharactersExcludingSpaces;
     text3d::AnimOrder order = text3d::AnimOrder::Forward;
+    bool by_letter = false;  // 文字分解がオンでも、文字のまとまりで動かす (M2-84)
     int seed = 1;
     // 登場・退場
     text3d::AnimDirection direction = text3d::AnimDirection::In;

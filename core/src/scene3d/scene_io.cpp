@@ -73,6 +73,7 @@ constexpr std::array<std::string_view, text3d::kRangeShapeCount> kRangeShapeName
 constexpr std::array<std::string_view, 5> kAnimUnitNames = {"characters", "charactersExcludingSpaces", "words", "lines",
                                                              "whole"};
 constexpr std::array<std::string_view, 5> kAnimOrderNames = {"forward", "reverse", "random", "centerOut", "outsideIn"};
+constexpr std::array<std::string_view, text3d::kPieceOrderCount> kPieceOrderNames = {"left", "top", "large", "random"};
 constexpr std::array<std::string_view, 2> kAnimDirectionNames = {"in", "out"};
 constexpr std::array<std::string_view, 8> kAnimEasingNames = {"linear", "easeIn", "easeOut", "easeInOut",
                                                               "backOut", "elasticOut", "bounceOut", "custom"};
@@ -543,6 +544,14 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
         place("word", part.word);
         place("line", part.line);
         pr.read("own", o.part_own);
+        // 文字分解 (M2-84): パーツの番号 [数, 1 文字の一番多い数, 先頭から, 真ん中から, 外から]・縁取りの段
+        if (const json::Value* list = pr.get("pieces"); list && list->is_array()) {
+            const json::Array& a = list->as_array();
+            const std::array<int*, 5> to{&part.pieces.count, &part.pieces.most, &part.pieces.first, &part.pieces.center, &part.pieces.outside};
+            for (std::size_t i = 0; i < std::min(a.size(), to.size()); ++i) *to[i] = static_cast<int>(std::clamp(a[i].as_number(), 0.0, 1000000.0));
+        }
+        pr.read("border_step", part.border_step);
+        part.border_step = std::clamp(part.border_step, 0, 1000);
         o.part = part;
     }
     if (const json::Value* b = r.get("bevel")) {
@@ -895,6 +904,31 @@ Object read_object(const json::Value& v, const std::string& path, std::vector<st
             o.kerning.letters.push_back(std::move(l));
         });
     }
+    // 文字分解 (M2-84)
+    if (const json::Value* pv = o.type == ObjectType::Text ? r.get("pieces") : nullptr) {
+        Reader pr(*pv, r.at("pieces"), w);
+        TextPieces& p = o.pieces;
+        pr.read("enabled", p.enabled);
+        pr.read_enum("order", kPieceOrderNames, p.order);
+        pr.read("restart", p.restart);
+        pr.read("letter_pivot", p.letter_pivot);
+        pr.read("letter_borders", p.letter_borders);
+        pr.read("merge", p.merge);
+        p.merge = std::clamp(p.merge, 0.0f, kMaxPieceMerge);
+        pr.read("text", p.text);
+        each(pr, "letters", [&](const json::Value& lv, const std::string& lp) {
+            Reader lr(lv, lp, w);
+            LetterGroups l;
+            lr.read("index", l.index);
+            if (l.index < 0 || std::any_of(p.letters.begin(), p.letters.end(), [&](const LetterGroups& x) { return x.index == l.index; })) {
+                lr.warn(lp + ": 文字の番号が負か、同じ番号が 2 つあります (読み飛ばします)");
+                return;
+            }
+            each(lr, "groups", [&](const json::Value& g, const std::string&) { l.groups.push_back(static_cast<int>(std::clamp(g.as_number(), 0.0, 100000.0))); });
+            p.letters.push_back(std::move(l));
+        });
+        std::sort(p.letters.begin(), p.letters.end(), [](const LetterGroups& a, const LetterGroups& b) { return a.index < b.index; });
+    }
     return o;
 }
 
@@ -1017,6 +1051,7 @@ TextAnimator read_text_animator(const json::Value& v, const std::string& path, s
     r.read("enabled", a.enabled);
     r.read_enum("unit", kAnimUnitNames, a.unit);
     r.read_enum("order", kAnimOrderNames, a.order);
+    r.read("by_letter", a.by_letter);
     r.read("seed", a.seed);
     r.read_enum("direction", kAnimDirectionNames, a.direction);
     r.read("start", a.start);
@@ -1814,6 +1849,30 @@ json::Value scene_to_json(const Scene& s) {
             kv.set("letters", std::move(list));
             v.set("kerning", std::move(kv));
         }
+        if (o.type == ObjectType::Text) {  // 文字分解 (M2-84。ダイアログの文字も)。初めの値は書かない
+            const TextPieces& p = o.pieces;
+            json::Value pv;
+            if (p.enabled) pv.set("enabled", true);
+            if (p.order != text3d::PieceOrder::Left) pv.set("order", name_of(kPieceOrderNames, p.order));
+            if (p.restart) pv.set("restart", true);
+            if (p.letter_pivot) pv.set("letter_pivot", true);
+            if (p.letter_borders) pv.set("letter_borders", true);
+            if (p.merge != 0.0f) pv.set("merge", p.merge);
+            if (!p.letters.empty()) {
+                pv.set("text", p.text);
+                json::Array list;
+                for (const LetterGroups& l : p.letters) {
+                    json::Value lv;
+                    lv.set("index", l.index);
+                    json::Array groups;
+                    for (const int g : l.groups) groups.emplace_back(g);
+                    lv.set("groups", std::move(groups));
+                    list.push_back(std::move(lv));
+                }
+                pv.set("letters", std::move(list));
+            }
+            if (pv.is_object()) v.set("pieces", std::move(pv));
+        }
         if (o.id == kTextObjectId) {
             // ダイアログの文字: 並び・名前・親・表示・ピボットと質感の割り当てだけ (位置や文字はダイアログのもの)
             const Vec3& pv = o.transform.pivot;
@@ -1888,6 +1947,12 @@ json::Value scene_to_json(const Scene& s) {
                 place("word", o.part->word);
                 place("line", o.part->line);
                 if (o.part_own) pv.set("own", true);
+                if (const text3d::PiecePlace& p = o.part->pieces; p.count > 0) {  // 文字分解 (M2-84)
+                    json::Array list;
+                    for (const int n : {p.count, p.most, p.first, p.center, p.outside}) list.emplace_back(n);
+                    pv.set("pieces", std::move(list));
+                }
+                if (o.part->border_step > 0) pv.set("border_step", o.part->border_step);
                 v.set("part", std::move(pv));
             }
             json::Value b;
@@ -2307,6 +2372,7 @@ json::Value scene_to_json(const Scene& s) {
             v.set("kind", name_of(kTextAnimKindNames, a.kind));
             v.set("unit", name_of(kAnimUnitNames, a.unit));
             v.set("order", name_of(kAnimOrderNames, a.order));
+            if (a.by_letter) v.set("by_letter", true);  // 文字分解 (M2-84)
             v.set("seed", a.seed);
             if (a.kind == TextAnimKind::Entrance) {
                 v.set("direction", name_of(kAnimDirectionNames, a.direction));

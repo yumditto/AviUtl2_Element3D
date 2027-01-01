@@ -178,7 +178,10 @@ void draw_object_inspector(Object& o, ObjectTab tab) {
     }
     if (is_scene_text(o)) {
         draw_scene_text_items(o, tab);
-        if (place) draw_text_kerning(o);
+        if (place) {
+            draw_text_pieces(o);
+            draw_text_kerning(o);
+        }
     }
     if (o.type == ObjectType::Volume) draw_volume_sections(o, tab);
     if (o.type == ObjectType::Motes) draw_motes_sections(o, tab);

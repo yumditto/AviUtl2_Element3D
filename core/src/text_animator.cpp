@@ -251,6 +251,13 @@ UnitPlace part_unit(const TextPart& part, AnimUnit unit) {
     return {std::clamp(p.index, 0, p.count - 1), p.count};
 }
 
+PiecePlace part_pieces(const TextPart& part, const PieceTable& table) {
+    if (part.pieces.count > 0 || part.letter.count <= 0) return part.pieces;
+    const int own = std::max(table.total, 1), i = std::clamp(part.letter.index, 0, part.letter.count - 1);
+    const auto before = [&](AnimOrder order) { return anim_unit_ranks(part.letter.count, order, 1)[static_cast<std::size_t>(i)] * own; };
+    return {part.letter.count * own, own, i * own, before(AnimOrder::CenterOut), before(AnimOrder::OutsideIn)};
+}
+
 float anim_unit_weight(int rank, int count, float progress, const TextAnimParams& params) {
     const int n = std::max(count, 1);
     const float overlap = std::clamp(finite_or(params.overlap, 1.0f), 0.0f, 1.0f);
@@ -330,10 +337,16 @@ bool borders_follow(const TextMesh& mesh, const std::vector<GlyphPose>& poses) {
 
 // 文字の単位の番号 (mesh.glyphs と同じ並び) と、単位の数。文字列から分けた文字 (TextMesh::part) は、元の文字列での番号と数
 std::vector<int> mesh_units(const TextMesh& mesh, std::u32string_view text, AnimUnit unit, int& count) {
-    std::vector<std::size_t> indices;
+    std::vector<std::size_t> indices, letter_of;  // 文字分解で分けた文字は、パーツを 1 文字にまとめて数える
     indices.reserve(mesh.glyphs.size());
-    for (const auto& g : mesh.glyphs) indices.push_back(g.text_index);
-    std::vector<int> units = assign_anim_units(text, indices, unit, count);
+    letter_of.reserve(mesh.glyphs.size());
+    for (const auto& g : mesh.glyphs) {
+        if (indices.empty() || g.piece == kWholeLetter || indices.back() != g.text_index) indices.push_back(g.text_index);
+        letter_of.push_back(indices.size() - 1);
+    }
+    const std::vector<int> letters = assign_anim_units(text, indices, unit, count);
+    std::vector<int> units(letter_of.size());
+    for (std::size_t i = 0; i < units.size(); ++i) units[i] = letters[letter_of[i]];
     if (!mesh.part) return units;
     if (const UnitPlace place = part_unit(*mesh.part, unit); place.count > 0) {
         count = place.count;
@@ -342,20 +355,57 @@ std::vector<int> mesh_units(const TextMesh& mesh, std::u32string_view text, Anim
     return units;
 }
 
+// mesh.glyphs の 1 つずつが、何番目に動くか (rank が負なら動かない) と、回転・拡大の中心
+struct Turn {
+    int rank = -1;
+    int count = 1;  // 順番の数
+    Vec3 center;
+};
+Vec3 letter_center(const ExtrudedGlyph& g) { return g.piece == kWholeLetter ? g.center : g.letter_center; }
+
+// share: 1文字ごとに始めから数えるとき、count をその文字のパーツの数にする (範囲の割合のため)
+std::vector<Turn> piece_turns(const TextMesh& mesh, AnimOrder order, std::uint32_t seed, const PieceRule& rule, bool share) {
+    const PieceTable& table = *mesh.pieces;
+    const PiecePlace place = mesh.part ? part_pieces(*mesh.part, table) : PiecePlace{};
+    const PieceRanks ranks = piece_ranks(table, order, seed, rule, mesh.part ? &place : nullptr, mesh.part ? mesh.part->letter.index : 0);
+    std::vector<Turn> out(mesh.glyphs.size());
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        const ExtrudedGlyph& g = mesh.glyphs[i];
+        out[i].center = rule.letter_pivot ? letter_center(g) : g.center;
+        const LetterPieces* letter = table.find(g.text_index);
+        if (!letter || letter->groups.empty() || g.piece == kWholeLetter) continue;
+        const auto first = ranks.ranks.begin() + letter->first, last = first + static_cast<std::ptrdiff_t>(letter->groups.size());
+        if (g.piece == kLetterBorder) out[i].rank = rule.border_last ? *std::max_element(first, last) : *std::min_element(first, last);
+        else out[i].rank = first[std::min<std::ptrdiff_t>(g.piece, last - first - 1)];
+        out[i].count = share && rule.restart ? static_cast<int>(letter->groups.size()) : ranks.count;
+    }
+    return out;
+}
+
+std::vector<Turn> glyph_turns(const TextMesh& mesh, std::u32string_view text, AnimUnit unit, AnimOrder order, std::uint32_t seed, const PieceRule& rule,
+                              bool share = false) {
+    if (rule.on && mesh.pieces && letter_unit(unit)) return piece_turns(mesh, order, seed, rule, share);
+    int count = 0;
+    const std::vector<int> units = mesh_units(mesh, text, unit, count);
+    const std::vector<int> ranks = anim_unit_ranks(count, order, seed);
+    const Vec3 whole_center = bounds_center(mesh.letters_bounds);
+    std::vector<Turn> out(mesh.glyphs.size());
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        // 「全体」は文字列を 1 つの塊として動かす: 回転・拡大の中心は文字列 (縁取りを除く) の中心
+        out[i].center = unit == AnimUnit::Whole ? whole_center : letter_center(mesh.glyphs[i]);
+        out[i].count = count;
+        if (units[i] >= 0) out[i].rank = ranks[static_cast<std::size_t>(units[i])];  // 空白など単位に入らない文字は動かさない
+    }
+    return out;
+}
+
 // 文字ごとの変形 (mesh.glyphs と同じ並び)
 std::vector<GlyphPose> glyph_poses(const TextMesh& mesh, std::u32string_view text, const TextAnimParams& params,
                                    float progress) {
-    int count = 0;
-    const std::vector<int> units = mesh_units(mesh, text, params.unit, count);
-    const std::vector<int> ranks = anim_unit_ranks(count, params.order, params.seed);
     std::vector<GlyphPose> poses;
     poses.reserve(mesh.glyphs.size());
-    for (std::size_t i = 0; i < mesh.glyphs.size(); ++i) {
-        const int unit = units[i];
-        const float w = unit < 0 ? 0.0f : anim_unit_weight(ranks[static_cast<std::size_t>(unit)], count, progress, params);
-        // 「全体」は文字列を 1 つの塊として動かす: 回転・拡大の中心は文字列 (縁取りを除く) の中心
-        const Vec3 center = params.unit == AnimUnit::Whole ? bounds_center(mesh.letters_bounds) : mesh.glyphs[i].center;
-        poses.push_back(make_glyph_pose(params.transform, w, center));
+    for (const Turn& t : glyph_turns(mesh, text, params.unit, params.order, params.seed, params.pieces)) {
+        poses.push_back(make_glyph_pose(params.transform, t.rank < 0 ? 0.0f : anim_unit_weight(t.rank, t.count, progress, params), t.center));
     }
     return poses;
 }
@@ -389,42 +439,38 @@ std::vector<GlyphPose> text_glyph_poses(const TextMesh& mesh, std::u32string_vie
 }
 
 namespace {
-// ranked_glyph_poses の中身。transform_of_rank(rank, 単位の数)
-std::vector<GlyphPose> ranked_poses(const TextMesh& mesh, std::u32string_view text, AnimUnit unit, AnimOrder order,
-                                    std::uint32_t seed, const std::function<AnimTransform(int, int)>& transform_of_rank) {
-    int count = 0;
-    const std::vector<int> units = mesh_units(mesh, text, unit, count);
-    const std::vector<int> ranks = anim_unit_ranks(count, order, seed);
-    const Vec3 whole_center = bounds_center(mesh.letters_bounds);
-    // 同じ単位 (順番) の文字は同じ変形なので、順番ごとに 1 回だけ求める
-    std::vector<AnimTransform> by_rank(static_cast<std::size_t>(std::max(count, 0)));
-    std::vector<bool> known(by_rank.size(), false);
+// ranked_glyph_poses の中身。transform_of_rank(rank, 順番の数)
+std::vector<GlyphPose> ranked_poses(const std::vector<Turn>& turns, const std::function<AnimTransform(int, int)>& transform_of_rank) {
+    // 同じ順番の文字は同じ変形なので、順番ごとに 1 回だけ求める
+    struct Known {
+        int count = 0;
+        AnimTransform transform;
+    };
+    std::vector<Known> by_rank;
     std::vector<GlyphPose> poses;
-    poses.reserve(mesh.glyphs.size());
-    for (std::size_t i = 0; i < mesh.glyphs.size(); ++i) {
-        const int u = units[i];
-        const Vec3 center = unit == AnimUnit::Whole ? whole_center : mesh.glyphs[i].center;
-        if (u < 0 || !transform_of_rank) {  // 空白など単位に入らない文字は動かさない
+    poses.reserve(turns.size());
+    for (const Turn& t : turns) {
+        if (t.rank < 0 || !transform_of_rank) {
             GlyphPose rest;
-            rest.anchor = center;
+            rest.anchor = t.center;
             poses.push_back(rest);
             continue;
         }
-        const auto r = static_cast<std::size_t>(ranks[static_cast<std::size_t>(u)]);
-        if (!known[r]) {
-            by_rank[r] = transform_of_rank(static_cast<int>(r), count);
-            known[r] = true;
-        }
-        poses.push_back(make_glyph_pose(by_rank[r], 1.0f, center));
+        const auto r = static_cast<std::size_t>(t.rank);
+        if (r >= by_rank.size()) by_rank.resize(r + 1);
+        if (by_rank[r].count != t.count) by_rank[r] = {t.count, transform_of_rank(t.rank, t.count)};
+        poses.push_back(make_glyph_pose(by_rank[r].transform, 1.0f, t.center));
     }
     return poses;
 }
 }  // namespace
 
 std::vector<GlyphPose> ranked_glyph_poses(const TextMesh& mesh, std::u32string_view text, AnimUnit unit, AnimOrder order,
-                                          std::uint32_t seed, const std::function<AnimTransform(int)>& transform_of_rank) {
-    if (!transform_of_rank) return ranked_poses(mesh, text, unit, order, seed, {});
-    return ranked_poses(mesh, text, unit, order, seed, [&](int rank, int) { return transform_of_rank(rank); });
+                                          std::uint32_t seed, const std::function<AnimTransform(int)>& transform_of_rank,
+                                          const PieceRule& pieces) {
+    const std::vector<Turn> turns = glyph_turns(mesh, text, unit, order, seed, pieces);
+    if (!transform_of_rank) return ranked_poses(turns, {});
+    return ranked_poses(turns, [&](int rank, int) { return transform_of_rank(rank); });
 }
 
 AnimTransform weighted_transform(const AnimTransform& tr, float weight) {
@@ -503,17 +549,17 @@ bool range_at_rest(const RangeSelector& range) {
 }
 
 std::vector<GlyphPose> range_glyph_poses(const TextMesh& mesh, std::u32string_view text, const RangeSelector& range) {
-    return ranked_poses(mesh, text, range.unit, range.order, range.seed, [&](int rank, int count) {
+    return ranked_poses(glyph_turns(mesh, text, range.unit, range.order, range.seed, range.pieces, true), [&](int rank, int count) {
         return weighted_transform(range.transform, range_unit_weight(rank, count, range));
     });
 }
 
 std::vector<GlyphPose> delay_glyph_poses(const TextMesh& mesh, std::u32string_view text, const DelayAnimParams& params,
                                          double time, const std::function<AnimTransform(double)>& transform_at) {
-    if (!transform_at) return ranked_glyph_poses(mesh, text, params.unit, params.order, params.seed, {});
+    if (!transform_at) return ranked_glyph_poses(mesh, text, params.unit, params.order, params.seed, {}, params.pieces);
     const double delay = std::isfinite(params.delay) ? static_cast<double>(params.delay) : 0.0;
     return ranked_glyph_poses(mesh, text, params.unit, params.order, params.seed,
-                              [&](int rank) { return transform_at(time - static_cast<double>(rank) * delay); });
+                              [&](int rank) { return transform_at(time - static_cast<double>(rank) * delay); }, params.pieces);
 }
 
 bool arc_at_rest(const ArcParams& params) {
@@ -522,7 +568,7 @@ bool arc_at_rest(const ArcParams& params) {
 
 std::vector<GlyphPose> arc_glyph_poses(const TextMesh& mesh, const ArcParams& params) {
     std::vector<GlyphPose> poses(mesh.glyphs.size());
-    for (std::size_t i = 0; i < poses.size(); ++i) poses[i].anchor = mesh.glyphs[i].center;
+    for (std::size_t i = 0; i < poses.size(); ++i) poses[i].anchor = letter_center(mesh.glyphs[i]);
     if (arc_at_rest(params) || poses.empty()) return poses;
     const Bounds& lb = mesh.letters_bounds;
     const Vec3 pivot{finite_or(params.pivot.x, 0.0f), finite_or(params.pivot.y, 0.0f), finite_or(params.pivot.z, 0.0f)};
@@ -538,7 +584,7 @@ std::vector<GlyphPose> arc_glyph_poses(const TextMesh& mesh, const ArcParams& pa
     const Vec3 n{0.0f, -d.z, d.y};  // X × d
     const Vec3 center = c0 + d * radius;  // 円の中心
     for (std::size_t i = 0; i < poses.size(); ++i) {
-        const Vec3 c = mesh.glyphs[i].center;
+        const Vec3 c = letter_center(mesh.glyphs[i]);  // 文字分解でも、並べるのは文字ごと
         const Vec3 v = c - c0;
         const float s = v.x;
         const float rd = v.y * d.y + v.z * d.z;  // d の向きのずれ (内側の行ほど半径が小さい)

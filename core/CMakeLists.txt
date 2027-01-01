@@ -22,6 +22,8 @@ add_library(text3d_core STATIC
   src/mesh.cpp
   src/outline.cpp
   src/parallel.cpp
+  src/piece_mesh.cpp
+  src/pieces.cpp
   src/pbr.cpp
   src/surface_shader.cpp
   src/noise.cpp
@@ -151,6 +153,8 @@ add_library(scene3d_core STATIC
   src/scene3d/scene_text.cpp
   src/scene3d/text_anim_edit.cpp
   src/scene3d/text_look.cpp
+  src/scene3d/text_pieces.cpp
+  src/scene3d/piece_lines.cpp
   src/scene3d/text_split.cpp
   src/scene3d/shape.cpp
   src/scene3d/shape_worker.cpp

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <unordered_map>
 
+#include "piece_mesh.hpp"
 #include "text3d/parallel.hpp"
 #include "text3d/tessellate.hpp"
 
@@ -50,7 +51,8 @@ void widen_to_whole(TextMesh& mesh, const TextPart& part, const TextMeshParams& 
     mesh.whole_bounds = mesh.letters_bounds;
     float outward = 0.0f;  // 文字から、この縁の外側の端まで
     for (std::size_t i = 0; i < used.size(); ++i) {
-        const float back = i > 0 && params.odd_borders ? kGlyphBorderParityGap : 0.0f;  // 1 つおきに下げた分は、範囲に入れない
+        // 1 つおきに下げた分は、範囲に入れない (文字分解では、まだ下げていない)
+        const float back = i > 0 && !params.pieces.table ? (params.odd_borders ? kGlyphBorderParityGap : 0.0f) + params.border_shift : 0.0f;
         float step = 0.0f;
         if (i > 0 && i <= params.borders.layers.size()) {
             const BorderLayerParams& layer = params.borders.layers[i - 1];
@@ -121,7 +123,7 @@ TextMesh build_text_mesh(std::u32string_view text, GlyphSource& source, const Te
     // 同じ文字の三角形分割・ベベルの輪郭づくりは1回だけ行う (作り置きがあれば前回のものを使う)
     std::unordered_map<std::uint64_t, TextMeshCache::Glyph> used;  // この文字列で使った文字 (最後に作り置きと入れ替える)
     // 奥行きのずれがある文字は縁取りも一緒にずらすので、縁取りは文字ごとに作る
-    const bool per_glyph_borders = (params.borders_per_glyph || z_offsets) && !params.borders.layers.empty();
+    const bool per_glyph_borders = (params.borders_per_glyph || z_offsets || params.pieces.table) && !params.borders.layers.empty();
     const bool text_bevel = params.extrude.bevel.sides != BevelSides::None && params.extrude.bevel.width > 0.0f;
     const ExtrudeZ text_z = extrude_z_range(params.extrude, text_bevel);
     bool has_bounds = false;
@@ -166,6 +168,7 @@ TextMesh build_text_mesh(std::u32string_view text, GlyphSource& source, const Te
         if (!g.has_shape) {
             g.shape = tessellate(g.outline);
             g.has_shape = true;
+            g.piece_source.reset();
             new_shape[i] = 1;
         }
         if (!g.has_bevel || !same_bevel_2d(g.bevel_params, params.extrude.bevel) ||
@@ -174,6 +177,8 @@ TextMesh build_text_mesh(std::u32string_view text, GlyphSource& source, const Te
             g.bevel_params = params.extrude.bevel;
             g.smooth_angle_deg = params.extrude.smooth_angle_deg;
             g.has_bevel = true;
+            g.wall_piece.clear();
+            g.cap_piece.clear();
             new_bevel[i] = 1;
         }
     });
@@ -185,18 +190,38 @@ TextMesh build_text_mesh(std::u32string_view text, GlyphSource& source, const Te
     // 縁取りの土台: 並べた位置での全文字の境界輪郭
     const bool want_borders = !params.borders.layers.empty();
     BorderBase border_base;
+    std::vector<detail::BorderShift> piece_shift;  // 文字分解: mesh.glyphs ごとの、縁取りを奥へずらす量 (最後に掛ける)
+    std::size_t letter_count = 0;    // 形のある文字の数
     for (const auto& placed : mesh.layout.glyphs) {
         TextMeshCache::Glyph& prepared = used.at(key_at(placed.text_index, placed.code_point));
         if (prepared.shape.empty()) continue;
         ExtrudedGlyph g = extrude(prepared.shape, prepared.bevel, params.extrude, placed.origin);
         if (g.empty()) continue;
         g.text_index = placed.text_index;
+        const bool odd = (letter_count++ % 2 == 1) != params.odd_borders;
+        const LetterPieces* pieces = params.pieces.table ? params.pieces.table->find(placed.text_index) : nullptr;
+        if (pieces && pieces->glyph && !pieces->groups.empty()) {
+            const std::size_t first = mesh.glyphs.size();
+            piece_shift.resize(first);
+            detail::split_extruded(prepared, {*pieces, params, text_z, placed.origin, odd}, g, mesh.glyphs, piece_shift);
+            for (std::size_t i = first; i < mesh.glyphs.size(); ++i) {
+                ExtrudedGlyph& part = mesh.glyphs[i];
+                if (const float dz = offset_at(placed.text_index).z; dz != 0.0f) {
+                    for (TriangleList* list : {&part.walls, &part.caps}) translate(*list, Vec3{0.0f, 0.0f, dz});
+                    part.center.z += dz;
+                    part.letter_center.z += dz;
+                }
+                mesh.triangle_count += (part.walls.size() + part.caps.size()) / 3;
+                add_bounds(part);
+            }
+            continue;
+        }
         if (per_glyph_borders) {
             BorderBase base;
             base.boundaries = prepared.shape.boundaries;
             base.z = text_z;
             const std::vector<BorderLayerMesh> layers = build_borders(base, params.borders, &prepared.borders);
-            const Vec3 shift{placed.origin.x, placed.origin.y, (mesh.glyphs.size() % 2 == 1) != params.odd_borders ? kGlyphBorderParityGap : 0.0f};
+            const Vec3 shift{placed.origin.x, placed.origin.y, odd ? kGlyphBorderParityGap : 0.0f};
             for (const auto& layer : layers) {
                 TriangleList walls = layer.mesh.walls;
                 TriangleList caps = layer.mesh.caps;
@@ -229,9 +254,9 @@ TextMesh build_text_mesh(std::u32string_view text, GlyphSource& source, const Te
         border_base.z = text_z;
         for (auto& layer : build_borders(border_base, params.borders, &tc.borders)) {
             if (layer.mesh.empty()) continue;
-            if (params.odd_borders) {
-                translate(layer.mesh.walls, Vec3{0.0f, 0.0f, kGlyphBorderParityGap});
-                translate(layer.mesh.caps, Vec3{0.0f, 0.0f, kGlyphBorderParityGap});
+            if (const float back = (params.odd_borders ? kGlyphBorderParityGap : 0.0f) + params.border_shift; back != 0.0f) {
+                translate(layer.mesh.walls, Vec3{0.0f, 0.0f, back});
+                translate(layer.mesh.caps, Vec3{0.0f, 0.0f, back});
             }
             mesh.triangle_count += (layer.mesh.walls.size() + layer.mesh.caps.size()) / 3;
             add_bounds(layer.mesh);
@@ -242,6 +267,15 @@ TextMesh build_text_mesh(std::u32string_view text, GlyphSource& source, const Te
     stamp_rest_positions(mesh);
     if (params.part) widen_to_whole(mesh, *params.part, params);
     finish_extrude_uvs(mesh);
+    if (params.pieces.table) {
+        mesh.pieces = params.pieces.table;
+        // 縁取りを奥へずらす。効果や画像の範囲は、ずらす前の位置で決めてあるので、分けないときと同じ見た目になる
+        for (std::size_t i = 0; i < piece_shift.size(); ++i) {
+            detail::shift_borders(mesh.glyphs[i], piece_shift[i]);
+            mesh.bounds.max.z = std::max(mesh.bounds.max.z, compute_bounds(mesh.glyphs[i].walls).max.z);
+            mesh.bounds.max.z = std::max(mesh.bounds.max.z, compute_bounds(mesh.glyphs[i].caps).max.z);
+        }
+    }
     return mesh;
 }
 
@@ -308,6 +342,7 @@ void stamp_rest_positions(TextMesh& mesh) {
     bool any = false;
     Vec3 all_lo{}, all_hi{};
     std::vector<std::array<float, 4>> boxes(mesh.glyphs.size());
+    std::size_t letter_first = 0;  // 今の文字の始め (文字分解では、パーツがいくつか続く)
     for (std::size_t i = 0; i < mesh.glyphs.size(); ++i) {
         const ExtrudedGlyph& g = mesh.glyphs[i];
         bool found = false;
@@ -331,6 +366,13 @@ void stamp_rest_positions(TextMesh& mesh) {
         }
         boxes[i] = b;
         if (!found) continue;
+        // 文字分解: 矩形は文字のもの (同じ文字のパーツを合わせる)
+        if (g.piece == kWholeLetter || mesh.glyphs[letter_first].piece == kWholeLetter || mesh.glyphs[letter_first].text_index != g.text_index) letter_first = i;
+        if (letter_first < i) {
+            const std::array<float, 4>& f = boxes[letter_first];
+            const std::array<float, 4> letter{std::min(f[0], b[0]), std::min(f[1], b[1]), std::max(f[2], b[2]), std::max(f[3], b[3])};
+            std::fill(boxes.begin() + static_cast<std::ptrdiff_t>(letter_first), boxes.begin() + static_cast<std::ptrdiff_t>(i) + 1, letter);
+        }
         if (!any) {
             all_lo = {b[0], b[1], zlo.z};
             all_hi = {b[2], b[3], zhi.z};

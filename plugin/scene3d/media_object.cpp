@@ -128,6 +128,7 @@ struct Instance {
     std::mutex mutex;
     DWriteGlyphFactory glyphs{state().dwrite.Get()};
     ShapeBuilder shapes{&state().shapes};
+    PieceCache pieces;  // 文字分解 (M2-84) の分け方
     std::wstring last_log;
     // 「シーンデータ」を読んだ結果 (中身が変わったときだけ読み直す)
     std::string data;
@@ -510,7 +511,17 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         compose_scene_texts(scene, t);  // シーンの文字 (M2-80)
         const double texts_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_texts).count();
         const auto t_anims = std::chrono::steady_clock::now();
-        apply_text_animators(*base, t, scene);  // エディタの文字アニメ (シーン時間で。ディレイはキーを遅れた時刻で読む)
+        // エディタの文字アニメ (シーン時間で。ディレイはキーを遅れた時刻で読む)。文字分解 (M2-84) は、字形を読んでパーツの数と順番を決める
+        inst->glyphs.set_edit_section(video->edit);
+        int pieces = 0;
+        double pieces_ms = 0.0;
+        apply_text_animators(*base, t, scene, [&](const Object& o) {
+            const auto t_pieces = std::chrono::steady_clock::now();
+            std::shared_ptr<const text3d::PieceTable> table = inst->pieces.get(o, inst->glyphs);
+            if (table) pieces += table->total;
+            pieces_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_pieces).count();
+            return table;
+        });
         const double anims_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_anims).count();
         const double eval_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_eval).count();
         // 画像・モデルが元の場所に無ければ、プリセットの参照先から探す (M2-71)。読み終わっていないときだけ待つ (出力は、違う絵にしないよう長めに)
@@ -608,7 +619,6 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
         }
 
         // 形 (本番の形だけ。エディタが作った形が共有の作り置きにあればそれを使う)
-        inst->glyphs.set_edit_section(video->edit);
         const int built_before = inst->shapes.built;
         double build_ms = 0.0;
         SceneRenderInput in;
@@ -731,6 +741,7 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
             }
             if (scene_texts > 0) line += format(L" シーンの文字=%d個 (%.2fms)", static_cast<int>(scene_texts), texts_ms);
             if (!base->text_animators.empty()) line += format(L" エディタの文字アニメ=%zu個 (%.2fms)", base->text_animators.size(), anims_ms);
+            if (pieces > 0) line += format(L" 文字分解=%dパーツ (%.2fms)", pieces, pieces_ms);
             if (report.render.fog_cells > 0) line += format(L" 霧=%d万升", (report.render.fog_cells + 5000) / 10000);
             if (report.render.volumes > 0) {
                 line += format(L" 煙・雲=%d個", report.render.volumes);
