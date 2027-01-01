@@ -6,6 +6,7 @@
 #include <cmath>
 #include <map>
 #include <memory>
+#include <ostream>  // MSVC は、doctest で shared_ptr を確かめるのに要る
 #include <string>
 #include <vector>
 
