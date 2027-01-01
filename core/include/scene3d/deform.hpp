@@ -9,7 +9,8 @@
 // そこで変形の軸ごとに、形を軸に垂直な等間隔の面で切っておく (slice_mesh)。切る細かさは形の大きさと軸・波長
 // (2 の累乗に丸める) だけで決まるので、角度などを動かしても切り直さない。切った形は作り置く (ShapeBuilder)。
 //
-// 変形の範囲・中心は「形の外接直方体」(変形する前・文字アニメで動かす前) で決める。重ねても、どの変形も同じ外接直方体を使う
+// 変形の範囲・中心は「形の外接直方体」(変形する前・文字アニメで動かす前) で決める (range_lo・range_hi があれば、その分だけ広げた箱。
+// 文字列から分けた文字が、元の文字列の一部として曲がるように。M2-83)。重ねても、どの変形も同じ外接直方体を使う
 // (前の変形で動いた形の外接直方体にすると、角度を動かすたびに後の変形の中心がずれるため)。
 //   t = 軸の向きの座標 (外接直方体の中心から)、L = 外接直方体の軸の向きの長さ、基点 = 範囲の中の % (0 = 始め、100 = 終わり)
 //   曲げ: 基点から両端までで、合わせて amount 度曲げる (円弧)。両端が「向き」の側へ曲がる。範囲の外 (文字アニメで出た所) はまっすぐ伸ばす
@@ -62,6 +63,9 @@ struct Deformer {
     std::string object;
     BooleanOp op = BooleanOp::Subtract;
     ScatterSettings scatter;  // 散布だけ
+    // 範囲 (形の外接直方体) を広げる量 (px。M2-83)。文字列から分けた文字で、元の文字列の範囲にする。0 なら形の範囲のまま
+    text3d::Vec3 range_lo, range_hi;
+    bool widened() const { return deforms() && (text3d::length(range_lo) > 0.0f || text3d::length(range_hi) > 0.0f); }
     bool deforms() const { return type != DeformType::Boolean && type != DeformType::Scatter; }  // 形を歪めるもの
     bool combines() const { return type == DeformType::Boolean; }                                // 形を組み合わせるもの
     bool scatters() const { return type == DeformType::Scatter; }                                // 写しを並べるもの
@@ -101,9 +105,12 @@ std::vector<DeformOp> resolve_deforms(std::span<const Deformer> list, const text
 text3d::Vec3 apply_deform(const DeformOp& op, text3d::Vec3 p);
 // 変形した点 (上から順に掛ける)
 text3d::Vec3 deform_point(std::span<const DeformOp> ops, text3d::Vec3 p);
+// 変形を決める範囲: rest と、広げた変形 (Deformer::widened) の範囲を、全部囲む箱
+text3d::Bounds deform_range(std::span<const Deformer> list, const text3d::Bounds& rest);
 // 変形した法線 (点の近くの 2 つの接線を変形して外積で求める。シェーダと同じ)。eps = deform_epsilon
 text3d::Vec3 deform_normal(std::span<const DeformOp> ops, text3d::Vec3 p, text3d::Vec3 n, float eps);
 // 法線を求めるときにずらす距離 (形の大きさの 1/1000。ノイズがあれば、一番細かい模様の 1/32 まで)
+// rest は deform_range
 float deform_epsilon(std::span<const DeformOp> ops, const text3d::Bounds& rest);
 // 変形した box (形の座標) を囲む外接直方体 (面の上の点を細かく変形して、少し広げる。影の範囲・選んだものの枠に使う)
 text3d::Bounds deformed_bounds(std::span<const DeformOp> ops, const text3d::Bounds& box);

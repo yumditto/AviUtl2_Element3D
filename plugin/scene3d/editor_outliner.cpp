@@ -92,6 +92,7 @@ void object_menu() {
         }
         ui::end_submenu();
     }
+    text_split_menu();
     if (menu_command(Command::Ungroup,
                     has_group ? "中身をグループの外へ出し、グループを消します (見た目は変わりません)" : "グループを選んでいません",
                     has_group)) {

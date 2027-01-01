@@ -474,6 +474,10 @@ TEST_CASE("先読みの鍵: 保存しない値 (その時間に決まる値・�
     changes("重ねる文字アニメ", [&](Scene& s) { text(s).effects.anim.layers[0].progress += 0.25f; });
     changes("ディレイ", [&](Scene& s) { text(s).effects.anim.layers[0].by_rank.push_back({}); });
     changes("弧", [&](Scene& s) { text(s).effects.anim.layers[0].arc_params.bend_deg += 1.0f; });
+    changes("自分の順番だけ (M2-83)", [&](Scene& s) { text(s).effects.anim.layers[0].only_rank = 2; });
+    changes("文字の場所", [&](Scene& s) { text(s).text.offset.z += 1.0f; });
+    changes("元の文字列の範囲", [&](Scene& s) { text(s).part = text3d::TextPart{{-10.0f, 0.0f, 0.0f}, {}, {1, 4}, {0, 1}, {0, 1}}; });
+    changes("変形の範囲", [&](Scene& s) { text(s).deforms[0].range_hi.x += 5.0f; });
     changes("範囲", [&](Scene& s) { text(s).effects.anim.layers[0].range_params.offset += 0.1f; });
     changes("くり抜きのグループ", [&](Scene& s) { of(s, ObjectType::Shape).boolean = true; });
 }

@@ -21,6 +21,7 @@
 
 #include "text3d/math.hpp"
 #include "text3d/mesh.hpp"
+#include "text3d/text_part.hpp"
 
 namespace text3d {
 
@@ -106,6 +107,9 @@ std::vector<int> assign_anim_units(std::u32string_view text, const std::vector<s
 
 // 単位ごとの順番 (rank)。rank[i] = 単位 i が何番目に動くか (0 から)
 std::vector<int> anim_unit_ranks(int count, AnimOrder order, std::uint32_t seed);
+
+// 文字列から分けた 1 文字 (TextMesh::part) の、単位 unit の番号と数。覚えていなければ count = 0
+UnitPlace part_unit(const TextPart& part, AnimUnit unit);
 
 // 単位の重み (0 = 元のまま、1 = 変形した状態)。progress は全体の進み具合 (0〜1、範囲外は端に止める)
 float anim_unit_weight(int rank, int count, float progress, const TextAnimParams& params);

@@ -86,6 +86,7 @@ add_executable(scene3d_core_tests
   scene3d/test_kerning.cpp
   scene3d/test_profile.cpp
   scene3d/test_profile_path.cpp
+  scene3d/test_text_split.cpp
   scene3d/test_revolve.cpp
   scene3d/test_sweep.cpp
   scene3d/test_sweep_helix.cpp

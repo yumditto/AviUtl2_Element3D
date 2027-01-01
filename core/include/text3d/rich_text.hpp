@@ -41,6 +41,9 @@ struct RichText {
     bool plain() const { return styles.size() == 1 && moves.empty(); }
 };
 
+// コードポイント列 → UTF-8
+std::string utf32_to_utf8(std::u32string_view s);
+
 RichText parse_control_tags(std::u32string_view source);
 
 // moves を文字ごとのずれ (text と同じ長さ) にする

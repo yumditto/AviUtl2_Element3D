@@ -117,6 +117,7 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | `editor_inspector.cpp` | 入口 (左の縦のタブ・一番上の行・中身の窓) と、オブジェクトに共通の設定 (ピボット・親・出す範囲・整列)。タブの並びは core の `inspector_tabs.cpp` | `draw_inspector`・`object_tab_column`・`draw_object_inspector`・`draw_align_section` |
 | `editor_inspector_overview.cpp` | シーンのタブの表 (一覧の「シーン」の行も同じ表) と、何も選んでいないときの「概要」 | `scene_tabs`・`scene_rows`・`draw_scene_overview` |
 | `editor_inspector_text.cpp` | 3Dテキスト (ダイアログの文字・シーンの文字の項目。項目と値のつなぎは `text_items.*`)・カーニング | `draw_text_inspector`・`draw_scene_text_items`・`TextItemTarget`・`change_item`・`draw_group_items` |
+| `editor_text_split.cpp` | 1文字ずつに分解・輪郭をパスに変換 のメニューと知らせ、右の設定の「元の文字列」 | `text_split_menu`・`draw_text_part_section`・`deform_range_row` |
 | `editor_inspector_text_anim.cpp` | 文字アニメのカードと、追加のメニュー | `draw_text_anim_cards`・`text_anim_rows`・`add_text_anim_menu` |
 | `editor_cards.cpp` | 縦に積むカードの操作 (モディファイアと文字アニメで共通): 選ぶ・並べ替え・オンとオフ・右クリック・Delete。カードの見た目は `ui_panels.cpp` の `begin_card` | `draw_cards` |
 | `editor_inspector_camera.cpp` | 視点とカメラ (場所・レンズ・ピント・ぼけ)・本体のカメラ制御 | `draw_camera_inspector`・`draw_camera_*_section` |
@@ -173,7 +174,7 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 | 形を作る | `shape.hpp` (入口)・`shape_worker.hpp` (裏で作る)・`basic_shape.hpp`・`gem_shape.hpp`・`profile.hpp`・`revolve.hpp`・`sweep.hpp`・`model.hpp` |
 | 変形・くり抜き・合体・彫り | `modifiers.hpp`・`deform.hpp`・`boolean.hpp`・`relief.hpp` |
 | 散布 | `scatter.hpp`・`scatter_surface.hpp`・`scene_copies.hpp` |
-| 文字 | `text_look.hpp` (見た目の値 → 質感と効果。ダイアログの文字)・`scene_text.hpp` (シーンの文字: 描く前の組み立て・文字列のキー・フォントの名前)・`text_style.hpp` (見た目の値)・`text_style_fields.hpp` (値の名前の表。保存とキーが使う。値を足したら、ここにも足す)・`text_anim_edit.hpp` (エディタの文字アニメを、掛ける文字ごとに引く・並べ替える・消す)・`kerning.hpp` ([m3-text.md](m3-text.md))、`text3d/` の `text_effects.hpp` (描画に渡す効果 1 組)・`text_mesh.hpp`・`text_animator.hpp`・`bevel.hpp`・`border.hpp` |
+| 文字 | `text_look.hpp` (見た目の値 → 質感と効果。ダイアログの文字)・`scene_text.hpp` (シーンの文字: 描く前の組み立て・文字列のキー・フォントの名前)・`text_style.hpp` (見た目の値)・`text_style_fields.hpp` (値の名前の表。保存とキーが使う。値を足したら、ここにも足す)・`text_anim_edit.hpp` (エディタの文字アニメを、掛ける文字ごとに引く・並べ替える・消す)・`text_split.hpp` (1文字ずつに分解・輪郭をパスに。キーやコントロールの行き先もここ)・`path_union.hpp` (重なった画を 1 つの輪郭に)・`kerning.hpp` ([m3-text.md](m3-text.md))、`text3d/` の `text_effects.hpp` (描画に渡す効果 1 組)・`text_mesh.hpp`・`text_part.hpp` (分けた文字の、元の文字列での範囲と順番)・`text_animator.hpp`・`bevel.hpp`・`border.hpp` |
 | 質感 | `material_edit.hpp`・`material_preset.hpp`・`pbr_set.hpp`、`text3d/` の `pbr.hpp`・`surface_shader.hpp`・`texture_map.hpp` |
 | プリセットと参照先 | `preset_library.hpp` (1 つのプリセットの保存と読み込み)・`preset_places.hpp` (参照先の設定)・`preset_reader.hpp` (裏で読む)・`preset_groups.hpp` (一覧の並び)・`asset_index.hpp` (ファイルの場所の索引)・`io_thread.hpp` (止まるかもしれない読み書き)・`thumb_cache.hpp` (小さな絵を残すファイル) ([m2-presets.md](m2-presets.md)) |
 | カメラ・ライト・影 | `camera_object.hpp`・`light.hpp`・`light_profile.hpp`・`shadow.hpp`・`light_caustics.hpp` |

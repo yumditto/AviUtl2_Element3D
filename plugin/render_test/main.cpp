@@ -853,7 +853,10 @@ int run() {
                 same = false;
             } else {
                 const Diff d = compare(other, first, t.tolerance);
-                same = d.same_size && d.fraction <= t.tolerance.fraction && d.mean <= t.tolerance.mean;
+                // 効果の組の数も同じはず (1文字ずつに分けても、文字列の効果は 1 組のまま。M2-83)
+                const bool same_effects = t.text_effects < 0 || report.render.text_effects == t.text_effects;
+                if (!same_effects) r.note += format("もう 1 つの作り方の効果の組 %d ", report.render.text_effects);
+                same = same_effects && d.same_size && d.fraction <= t.tolerance.fraction && d.mean <= t.tolerance.mean;
                 r.note += format("もう 1 つの作り方との差 %zu 画素 (最大 %d) ", d.over, d.max);
                 std::wstring ignored;
                 if (!same) scene3d::render_test::write_png((opt.out / (scene3d::plugin::from_utf8(t.name) + L".same.png")).wstring(), other, ignored);

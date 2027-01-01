@@ -15,6 +15,7 @@
 #include "text3d/layout.hpp"
 #include "text3d/outline.hpp"
 #include "text3d/rich_text.hpp"
+#include "text3d/text_part.hpp"
 
 namespace text3d {
 
@@ -31,6 +32,16 @@ public:
     // 戻り値は次に glyph() を呼ぶまで有効であればよい。
     // 未対応の文字でも nullptr は返さず、代わりの字形 (フォールバック先や .notdef) を返すこと
     virtual const GlyphData& glyph(char32_t code_point) = 0;
+    // 同じ字形の輪郭を、曲線のまま (M2-83。文字の輪郭をパスにするとき)。塗りは glyph() の outline と同じ。
+    // 曲線を知らない字形の元は、折れ線のまま返す
+    virtual std::vector<BezierContour> curves(char32_t code_point) {
+        std::vector<BezierContour> out;
+        for (const Contour& c : glyph(code_point).outline.contours) {
+            BezierContour& b = out.emplace_back();
+            for (const Vec2& p : c) b.push_back({p, {}, {}});
+        }
+        return out;
+    }
 };
 
 struct TextMeshParams {
@@ -41,6 +52,8 @@ struct TextMeshParams {
     // false なら全文字でつながった 1 つの形 (borders)。
     // 文字ごとのときは隣の文字の縁と面が重なってちらつかないよう、奇数番目の文字の縁を kGlyphBorderParityGap だけ奥へずらす
     bool borders_per_glyph = false;
+    bool odd_borders = false;  // 奇数番目から始める (文字列から分けた文字。M2-83)。全文字でつながった縁取りも同じだけずらす
+    std::optional<TextPart> part;  // 文字列から分けた 1 文字 (M2-83): 効果・画像・文字アニメの範囲を、元の文字列のものにする
 };
 
 inline constexpr float kGlyphBorderParityGap = 0.25f;
@@ -52,6 +65,7 @@ struct TextMesh {
     // painter_order() (カメラなしの A方式) は縁取りを扱わない
     std::vector<ExtrudedGlyph> borders;
     Bounds bounds;                      // 全頂点の外接直方体。空なら 0
+    // letters_bounds・side_z・layer_bounds は、文字列全体にかける効果・画像の範囲。文字列から分けた 1 文字 (part) では、元の文字列の範囲
     Bounds letters_bounds;              // 文字だけ (縁取りを除く) の外接直方体。グラデーションの「文字列全体」に使う
     // 側面 (FaceGroup::Side) の奥行きの範囲 (z の最小, 最大)。[0] = 文字、[1〜] = 縁取り。側面が無ければ (0, 0)。
     // 側面の溝 (side_groove.hpp) の位置を決めるのに使う
@@ -64,6 +78,7 @@ struct TextMesh {
     std::optional<Bounds> group_bounds;
     // もう頂点に掛けてある変形の id (M2-46。くり抜き・合体より前の変形)。描くときに掛けない
     std::vector<std::string> baked_deforms;
+    std::optional<TextPart> part;       // TextMeshParams::part (文字アニメの順番と、シャインの中心に使う)
     TextLayout layout;
     std::size_t triangle_count = 0;
     std::size_t failed_glyphs = 0;      // アウトラインはあるのに三角形分割できなかった文字の数

@@ -24,8 +24,12 @@ Vec3 axis_vector(int a) { return a == 0 ? Vec3{1, 0, 0} : (a == 1 ? Vec3{0, 1, 0
 bool finite_all(const Deformer& d) {
     return std::isfinite(d.amount) && std::isfinite(d.direction) && std::isfinite(d.base) && std::isfinite(d.wavelength) &&
            std::isfinite(d.phase) && std::isfinite(d.axes.x) && std::isfinite(d.axes.y) && std::isfinite(d.axes.z) &&
-           std::isfinite(d.offset.x) && std::isfinite(d.offset.y) && std::isfinite(d.offset.z);
+           std::isfinite(d.offset.x) && std::isfinite(d.offset.y) && std::isfinite(d.offset.z) &&
+           std::isfinite(d.range_lo.x + d.range_lo.y + d.range_lo.z + d.range_hi.x + d.range_hi.y + d.range_hi.z);
 }
+
+// 変形 1 つの範囲
+Bounds own_range(const Deformer& d, const Bounds& rest) { return d.widened() ? text3d::grown(rest, d.range_lo, d.range_hi) : rest; }
 
 // ノイズの DeformOp ↔ text3d の値 (置き場所は DeformOp の説明)
 bool is_noise(const DeformOp& op) { return op.type == static_cast<int>(DeformType::Noise); }
@@ -178,10 +182,11 @@ void deform_frame(DeformAxis axis, Vec3& u0, Vec3& v0) {
 
 std::vector<DeformOp> resolve_deforms(std::span<const Deformer> list, const Bounds& rest) {
     std::vector<DeformOp> ops;
-    const Vec3 center = (rest.min + rest.max) * 0.5f;
     for (const Deformer& d : list) {
         if (static_cast<int>(ops.size()) >= kMaxDeformers) break;
         if (!d.deforms() || !d.enabled || !finite_all(d)) continue;
+        const Bounds range = own_range(d, rest);
+        const Vec3 center = (range.min + range.max) * 0.5f;
         const int a = std::clamp(static_cast<int>(d.axis), 0, 2);
         DeformOp op;
         op.type = static_cast<int>(d.type);
@@ -192,8 +197,8 @@ std::vector<DeformOp> resolve_deforms(std::span<const Deformer> list, const Boun
         op.u = u0 * std::cos(phi) + v0 * std::sin(phi);
         op.v = v0 * std::cos(phi) - u0 * std::sin(phi);
         op.center = center;
-        op.lo = axis_of(rest.min, a) - axis_of(center, a);
-        op.hi = axis_of(rest.max, a) - axis_of(center, a);
+        op.lo = axis_of(range.min, a) - axis_of(center, a);
+        op.hi = axis_of(range.max, a) - axis_of(center, a);
         op.length = std::max(op.hi - op.lo, 1e-3f);
         op.base = op.lo + op.length * d.base / 100.0f;
         switch (d.type) {
@@ -302,6 +307,17 @@ Vec3 deform_normal(std::span<const DeformOp> ops, Vec3 p, Vec3 n, float eps) {
     const float len = text3d::length(c);
     if (!(len > 1e-12f)) return n;
     return c * (1.0f / len);
+}
+
+Bounds deform_range(std::span<const Deformer> list, const Bounds& rest) {
+    Bounds out = rest;
+    for (const Deformer& d : list) {
+        if (!d.enabled || !d.widened() || !finite_all(d)) continue;
+        const Bounds b = own_range(d, rest);
+        out.min = {std::min(out.min.x, b.min.x), std::min(out.min.y, b.min.y), std::min(out.min.z, b.min.z)};
+        out.max = {std::max(out.max.x, b.max.x), std::max(out.max.y, b.max.y), std::max(out.max.z, b.max.z)};
+    }
+    return out;
 }
 
 float deform_epsilon(std::span<const DeformOp> ops, const Bounds& rest) {
@@ -417,7 +433,7 @@ Bounds DrawDeform::cull_box(const Bounds& rest) const {
 //---------------------------------------------------------------------
 SlicePlan slice_plan(std::span<const Deformer> list, const Bounds& rest, bool draft) {
     SlicePlan plan;
-    plan.bounds = rest;
+    plan.bounds = deform_range(list, rest);  // 範囲の違う変形を重ねたら、全部を囲む箱を、一番細かい変形に合わせて切る
     int used = 0;
     for (const Deformer& d : list) {
         if (used >= kMaxDeformers) break;
@@ -432,7 +448,8 @@ SlicePlan slice_plan(std::span<const Deformer> list, const Bounds& rest, bool dr
             continue;
         }
         const int a = std::clamp(static_cast<int>(d.axis), 0, 2);
-        const float len = axis_of(rest.max, a) - axis_of(rest.min, a);
+        const Bounds range = own_range(d, rest);
+        const float len = axis_of(range.max, a) - axis_of(range.min, a);
         if (!(len > 1e-3f)) continue;
         int n = draft ? kDraftSliceCount : kSliceCount;
         if (d.type == DeformType::Wave) {
@@ -440,6 +457,9 @@ SlicePlan slice_plan(std::span<const Deformer> list, const Bounds& rest, bool dr
             const float per = draft ? 4.0f : 12.0f;
             const float need = std::ceil(len / std::max(d.wavelength, 1.0f) * per);
             if (need > static_cast<float>(n)) n = static_cast<int>(std::min(need, static_cast<float>(kMaxSliceCount)));
+        }
+        if (const float all = axis_of(plan.bounds.max, a) - axis_of(plan.bounds.min, a); all > len) {
+            n = static_cast<int>(std::min(std::ceil(static_cast<float>(n) * all / len), static_cast<float>(kMaxSliceCount)));
         }
         n = std::min(round_up_pow2(n), draft ? kMaxSliceCount / 4 : kMaxSliceCount);
         plan.count[static_cast<std::size_t>(a)] = std::max(plan.count[static_cast<std::size_t>(a)], n);
@@ -915,7 +935,7 @@ text3d::TextMesh deform_mesh(const text3d::TextMesh& mesh, std::span<const Defor
     text3d::TextMesh out = mesh;
     const std::vector<DeformOp> ops = resolve_deforms(list, rest);
     if (ops.empty()) return out;
-    const float eps = deform_epsilon(ops, rest);
+    const float eps = deform_epsilon(ops, deform_range(list, rest));
     bool first = true;
     for (auto* glyphs : {&out.glyphs, &out.borders}) {
         for (text3d::ExtrudedGlyph& g : *glyphs) {

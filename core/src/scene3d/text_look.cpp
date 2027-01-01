@@ -230,7 +230,10 @@ text3d::TextEffectParams text_effect_params(const TextEffects& e, const text3d::
     const auto hi = [](const text3d::Bounds& b) { return text3d::Vec2{b.max.x, b.max.y}; };
     text3d::TextEffectParams p;
     p.shine = e.shine;
-    if (e.shine.strength > 0.0f) p.shine_center = text3d::shine_center(mesh.bounds, e.shine);
+    if (e.shine.strength > 0.0f) {
+        const text3d::Bounds whole = mesh.part ? text3d::grown(mesh.bounds, mesh.part->lo, mesh.part->hi) : mesh.bounds;
+        p.shine_center = text3d::shine_center(whole, e.shine);
+    }
     p.patterns = e.patterns;
     p.gradient = e.gradient;
     p.gradient_lo = lo(mesh.letters_bounds);
@@ -312,6 +315,7 @@ std::string text_anim_key(const TextAnimation& a) {
         const text3d::DelayAnimParams& d = l.delay_params;
         std::snprintf(buf, sizeof(buf), "D%d,%d,%u,%g,%zu;", static_cast<int>(d.unit), static_cast<int>(d.order), d.seed,
                       static_cast<double>(d.delay), l.by_rank.size());
+        if (l.only_rank >= 0) out += "O" + std::to_string(l.only_rank) + ";";
         out += buf;
         for (const text3d::AnimTransform& t : l.by_rank) append_transform_key(out, t);
     }
@@ -462,7 +466,7 @@ text3d::AnimTransform animator_transform(const TextAnimator& a) {
 }
 }  // namespace
 
-std::vector<text3d::AnimTransform> wiggle_transforms(const TextAnimator& a, std::size_t units, double time) {
+std::vector<text3d::AnimTransform> wiggle_transforms(const TextAnimator& a, std::size_t units, double time, std::size_t first) {
     std::vector<text3d::AnimTransform> out(units);
     const double speed = std::max(finite_or(a.wiggle_speed, 0.0f), 0.0f);
     const float corr = std::clamp(finite_or(a.wiggle_correlation, 0.0f), 0.0f, 100.0f) / 100.0f;
@@ -482,7 +486,7 @@ std::vector<text3d::AnimTransform> wiggle_transforms(const TextAnimator& a, std:
         float v[7] = {};
         for (std::uint32_t k = 0; k < 7; ++k) {
             if (amp[k] == 0.0f) continue;
-            const float own = corr < 1.0f ? text3d::wiggle_noise(seed, static_cast<std::uint32_t>(r + 1), k, t) : 0.0f;
+            const float own = corr < 1.0f ? text3d::wiggle_noise(seed, static_cast<std::uint32_t>(first + r + 1), k, t) : 0.0f;
             v[k] = amp[k] * (own + (shared[k] - own) * corr);
         }
         text3d::AnimTransform& tr = out[r];
@@ -499,7 +503,7 @@ namespace {
 Vec3 finite_vec(Vec3 v) { return {finite_or(v.x, 0.0f), finite_or(v.y, 0.0f), finite_or(v.z, 0.0f)}; }
 }  // namespace
 
-std::vector<text3d::AnimTransform> wave_transforms(const TextAnimator& a, std::size_t units, double time) {
+std::vector<text3d::AnimTransform> wave_transforms(const TextAnimator& a, std::size_t units, double time, std::size_t first) {
     std::vector<text3d::AnimTransform> out(units);
     const double speed = finite_or(a.wiggle_speed, 0.0f);
     const double length = std::max(finite_or(a.wave_length, 0.0f), 0.0f);
@@ -511,7 +515,7 @@ std::vector<text3d::AnimTransform> wave_transforms(const TextAnimator& a, std::s
     constexpr double kTwoPi = 6.283185307179586;
     for (std::size_t r = 0; r < units; ++r) {
         // 時刻の小数部だけ使って sin の引数を小さく保つ (長い時間でも精度が落ちないように)
-        double cycles = speed * t - (length > 0.0 ? static_cast<double>(r) / length : 0.0);
+        double cycles = speed * t - (length > 0.0 ? static_cast<double>(first + r) / length : 0.0);
         cycles -= std::floor(cycles);
         const auto v = static_cast<float>(std::sin(kTwoPi * cycles));
         text3d::AnimTransform& tr = out[r];
@@ -524,7 +528,7 @@ std::vector<text3d::AnimTransform> wave_transforms(const TextAnimator& a, std::s
     return out;
 }
 
-std::vector<text3d::AnimTransform> scatter_transforms(const TextAnimator& a, std::size_t units) {
+std::vector<text3d::AnimTransform> scatter_transforms(const TextAnimator& a, std::size_t units, std::size_t first) {
     std::vector<text3d::AnimTransform> out(units);
     const auto seed = static_cast<std::uint32_t>(std::max(a.seed, 1));
     const Vec3 pos = finite_vec(a.position);
@@ -537,7 +541,7 @@ std::vector<text3d::AnimTransform> scatter_transforms(const TextAnimator& a, std
         float v[8] = {};
         for (std::uint32_t k = 0; k < 8; ++k) {
             // ゆらぎと同じ乱数の、時刻 0 の値 (-1〜1)。幅が 0 の欄は計算しない
-            if (amp[k] != 0.0f) v[k] = amp[k] * text3d::wiggle_noise(seed, static_cast<std::uint32_t>(r + 1), k, 0.0);
+            if (amp[k] != 0.0f) v[k] = amp[k] * text3d::wiggle_noise(seed, static_cast<std::uint32_t>(first + r + 1), k, 0.0);
         }
         text3d::AnimTransform& tr = out[r];
         tr.position = {v[0], v[1], v[2]};
@@ -550,7 +554,7 @@ std::vector<text3d::AnimTransform> scatter_transforms(const TextAnimator& a, std
     return out;
 }
 
-std::vector<text3d::AnimTransform> typewriter_transforms(const TextAnimator& a, std::size_t units, double time) {
+std::vector<text3d::AnimTransform> typewriter_transforms(const TextAnimator& a, std::size_t units, double time, std::size_t first) {
     std::vector<text3d::AnimTransform> out(units);
     const double speed = std::max(finite_or(a.type_speed, 0.0f), 0.0f);
     const double fade = std::max(finite_or(a.type_fade, 0.0f), 0.0f);
@@ -560,7 +564,7 @@ std::vector<text3d::AnimTransform> typewriter_transforms(const TextAnimator& a, 
     for (std::size_t r = 0; r < units; ++r) {
         double shown = 0.0;  // 出ている割合
         if (speed > 0.0) {
-            const double at = start + static_cast<double>(r) / speed;
+            const double at = start + static_cast<double>(first + r) / speed;
             shown = fade > 0.0 ? std::clamp((t - at) / fade, 0.0, 1.0) : (time_reached(t, at) ? 1.0 : 0.0);
         }
         out[r].opacity = static_cast<float>(out_dir ? 1.0 - shown : shown);
@@ -598,7 +602,7 @@ void apply_text_animators(const Scene& base, double time, Scene& shown) {
         layers.clear();
         const auto own = table.find(o.id);  // この文字に掛けるもの (M2-81)
         if (own == table.end()) continue;
-        const std::size_t letters = display_text(o.text.string).size();
+        const std::size_t letters = std::max<std::size_t>(display_text(o.text.string).size(), 1);
         int count = 0;
         for (const std::size_t index : own->second) {
             const TextAnimator& a = shown.text_animators[index];
@@ -608,6 +612,17 @@ void apply_text_animators(const Scene& base, double time, Scene& shown) {
             const auto unit = static_cast<text3d::AnimUnit>(std::clamp(static_cast<int>(a.unit), 0, 4));
             const auto order = static_cast<text3d::AnimOrder>(std::clamp(static_cast<int>(a.order), 0, 4));
             const auto seed = static_cast<std::uint32_t>(std::max(a.seed, 1));
+            // 単位ごとの変形を求める順番。文字列から分けた文字 (M2-83) は、元の文字列での自分の順番 1 つだけ
+            // (全部の順番を求めると、分けた文字の数の 2 乗の計算になる)
+            std::size_t first = 0, n = letters;
+            const auto only_own = [&](text3d::AnimOrder by) {
+                const text3d::TextPart* part = whole_part(o);
+                const text3d::UnitPlace place = part ? text3d::part_unit(*part, unit) : text3d::UnitPlace{};
+                if (place.count <= 0) return;
+                l.only_rank = text3d::anim_unit_ranks(place.count, by, seed)[static_cast<std::size_t>(place.index)];
+                first = static_cast<std::size_t>(l.only_rank);
+                n = 1;
+            };
             if (a.kind == TextAnimKind::Arc) {
                 l.arc = true;
                 text3d::ArcParams& ap = l.arc_params;
@@ -635,17 +650,18 @@ void apply_text_animators(const Scene& base, double time, Scene& shown) {
                 l.delay_params.unit = unit;
                 l.delay_params.order = a.kind == TextAnimKind::Scatter ? text3d::AnimOrder::Forward : order;
                 l.delay_params.seed = seed;
-                const std::size_t n = std::max<std::size_t>(letters, 1);
-                l.by_rank = a.kind == TextAnimKind::Wave      ? wave_transforms(a, n, time)
-                            : a.kind == TextAnimKind::Scatter ? scatter_transforms(a, n)
-                                                              : typewriter_transforms(a, n, time);
+                only_own(l.delay_params.order);
+                l.by_rank = a.kind == TextAnimKind::Wave      ? wave_transforms(a, n, time, first)
+                            : a.kind == TextAnimKind::Scatter ? scatter_transforms(a, n, first)
+                                                              : typewriter_transforms(a, n, time, first);
             } else if (a.kind == TextAnimKind::Wiggle) {
                 // ディレイと同じ「単位ごとの変形」の形で渡す (順番は前から = 単位の番号)
                 l.delay = true;
                 l.delay_params.unit = unit;
                 l.delay_params.order = text3d::AnimOrder::Forward;
                 l.delay_params.seed = seed;
-                l.by_rank = wiggle_transforms(a, std::max<std::size_t>(letters, 1), time);
+                only_own(text3d::AnimOrder::Forward);
+                l.by_rank = wiggle_transforms(a, n, time, first);
             } else if (a.kind == TextAnimKind::Entrance) {
                 text3d::TextAnimParams& p = l.params;
                 p.unit = unit;
@@ -687,11 +703,11 @@ void apply_text_animators(const Scene& base, double time, Scene& shown) {
                     }
                 }
                 const text3d::AnimTransform now = animator_transform(a);
-                const std::size_t n = std::max<std::size_t>(letters, 1);
+                only_own(order);
                 l.by_rank.assign(n, now);
                 if (!mini.text_animators.empty() && !mini.animation.empty()) {
                     for (std::size_t r = 0; r < n; ++r) {
-                        const double tr = time - static_cast<double>(r) * static_cast<double>(l.delay_params.delay);
+                        const double tr = time - static_cast<double>(first + r) * static_cast<double>(l.delay_params.delay);
                         const Scene at = evaluate(mini, tr);
                         l.by_rank[r] = animator_transform(at.text_animators.front());
                     }
@@ -722,7 +738,7 @@ text3d::AnimatedTextMesh animate_text(const text3d::TextMesh& mesh, std::u32stri
             const text3d::DelayAnimParams& d = l.delay_params;
             add(text3d::ranked_glyph_poses(mesh, text, d.unit, d.order, d.seed,
                                            [&](int rank) {
-                                               const auto r = static_cast<std::size_t>(rank);
+                                               const auto r = static_cast<std::size_t>(l.only_rank >= 0 ? (rank == l.only_rank ? 0 : -1) : rank);
                                                return r < l.by_rank.size() ? l.by_rank[r] : text3d::AnimTransform{};
                                            }),
                 d.unit);

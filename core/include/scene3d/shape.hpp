@@ -107,6 +107,15 @@ public:
     }
 };
 
+// 文字の字形の元: 主のフォントと、制御文字 <s> のスタイルごとのもの (開けなければ主のフォント)
+struct TextGlyphs {
+    std::unique_ptr<text3d::GlyphSource> main;  // フォントを開けなければ null
+    std::vector<std::unique_ptr<text3d::GlyphSource>> extra;
+    text3d::TextMeshStyles styles;
+    bool styled = false;  // styles を使う (スタイルか、ずれがある)
+};
+TextGlyphs open_text_glyphs(const TextShapeRequest& request, GlyphSourceFactory& factory);
+
 struct BuiltShape {
     std::shared_ptr<const text3d::TextMesh> mesh;  // 作れなければ空のメッシュ
     std::u32string text;

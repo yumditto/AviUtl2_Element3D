@@ -371,6 +371,8 @@ struct TextShape {
     // 番号のキー (<id>.text.string) は「止める」だけ。選んだ文字列を string に入れるのは compose_scene_texts (描く写しだけ)
     std::vector<std::string> strings;
     float string_index = 0.0f;
+    // 並べた場所からずらす量 (px。M2-83)。1文字ずつに分けた文字が、元の文字列の中にあった所に出るように
+    text3d::Vec3 offset;
 };
 
 // 文字ごとのカーニング (M2-10。kerning.hpp)。x はこの文字から行の終わりまでをずらし (AE のカーニング)、
@@ -431,6 +433,7 @@ struct TextAnimLayer {
     text3d::DelayAnimParams delay_params;
     // ディレイ: 順番 rank の単位の変形 (その単位の時刻の値)。足りない順番は変形なし
     std::vector<text3d::AnimTransform> by_rank;
+    int only_rank = -1;  // 0 以上なら by_rank は 1 つだけで、この順番のもの (文字列から分けた文字。M2-83)
 };
 
 // 文字アニメ (text3d の text_animator)。毎フレーム決める (シーンの JSON には書かない)
@@ -603,6 +606,10 @@ struct Object {
     FaceMaterialIds materials;  // 図形は front だけを使う (全部の面が同じ質感)
     TextEffects effects;
     TextStyle style;  // 形以外の見た目 (M2-80)。シーンの文字だけが使う (ダイアログの文字 _text の値はダイアログにある)
+    // 文字列から分けた文字・押し出し (M2-83、text_split.hpp) が覚えておく、元の文字列での場所。効果・画像・文字アニメの範囲に使う。
+    // part_own なら使わない (自分の範囲にする。値は残す)
+    std::optional<text3d::TextPart> part;
+    bool part_own = false;
     // type == Shape のときだけ使う
     BasicShape shape;
     // type == Light のときだけ使う
@@ -641,6 +648,9 @@ struct Object {
     // 「描く・当たる」(is_shown) だけが見る。子には伝わらず、くり抜きの相手・散布の表面・注視点などの計算ではそのまま使う
     bool solo_hidden = false;
 };
+
+// 範囲に使う、元の文字列での場所。分けた文字でないか、自分の範囲にしてあれば null
+inline const text3d::TextPart* whole_part(const Object& o) { return o.part && !o.part_own ? &*o.part : nullptr; }
 
 // 同じ時間とみなす幅 (秒)。フレーム番号から計算した時間の、丸めの誤差の分。値が一瞬で切り替わる所 (出す範囲の端・
 // 「止める」のキー) で使い、切り替わりが 1 フレーム遅れないようにする

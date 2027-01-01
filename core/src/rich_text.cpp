@@ -7,28 +7,6 @@ namespace text3d {
 
 namespace {
 
-std::string to_utf8(std::u32string_view s) {
-    std::string out;
-    for (const char32_t c : s) {
-        if (c < 0x80) {
-            out.push_back(static_cast<char>(c));
-        } else if (c < 0x800) {
-            out.push_back(static_cast<char>(0xC0 | (c >> 6)));
-            out.push_back(static_cast<char>(0x80 | (c & 0x3F)));
-        } else if (c < 0x10000) {
-            out.push_back(static_cast<char>(0xE0 | (c >> 12)));
-            out.push_back(static_cast<char>(0x80 | ((c >> 6) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | (c & 0x3F)));
-        } else {
-            out.push_back(static_cast<char>(0xF0 | (c >> 18)));
-            out.push_back(static_cast<char>(0x80 | ((c >> 12) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | ((c >> 6) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | (c & 0x3F)));
-        }
-    }
-    return out;
-}
-
 std::u32string_view trim(std::u32string_view s) {
     while (!s.empty() && (s.front() == U' ' || s.front() == U'　')) s.remove_prefix(1);
     while (!s.empty() && (s.back() == U' ' || s.back() == U'　')) s.remove_suffix(1);
@@ -64,6 +42,28 @@ bool parse_number(std::u32string_view s, float& out) {
 
 }  // namespace
 
+std::string utf32_to_utf8(std::u32string_view s) {
+    std::string out;
+    for (const char32_t c : s) {
+        if (c < 0x80) {
+            out.push_back(static_cast<char>(c));
+        } else if (c < 0x800) {
+            out.push_back(static_cast<char>(0xC0 | (c >> 6)));
+            out.push_back(static_cast<char>(0x80 | (c & 0x3F)));
+        } else if (c < 0x10000) {
+            out.push_back(static_cast<char>(0xE0 | (c >> 12)));
+            out.push_back(static_cast<char>(0x80 | ((c >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (c & 0x3F)));
+        } else {
+            out.push_back(static_cast<char>(0xF0 | (c >> 18)));
+            out.push_back(static_cast<char>(0x80 | ((c >> 12) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | ((c >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (c & 0x3F)));
+        }
+    }
+    return out;
+}
+
 RichText parse_control_tags(std::u32string_view src) {
     RichText r;
     r.text.reserve(src.size());
@@ -94,7 +94,7 @@ RichText parse_control_tags(std::u32string_view src) {
                             if (parse_number(parts[0], size) && size > 0.0f) st.size = size;
                             else handled = false;
                         }
-                        if (parts.size() > 1) st.font = to_utf8(parts[1]);
+                        if (parts.size() > 1) st.font = utf32_to_utf8(parts[1]);
                         if (parts.size() > 2) {
                             for (const char32_t f : parts[2]) {
                                 if (f == U'B' || f == U'b') st.bold = true;

@@ -478,6 +478,7 @@ TextMesh make_boolean_part(const TextMesh& source, text3d::TriangleList&& tris) 
     m.letters_bounds = source.letters_bounds;
     m.side_z = source.side_z;
     m.layer_bounds = source.layer_bounds;
+    m.part = source.part;
     m.triangle_count = tris.size() / 3;
     if (tris.empty()) return m;
     text3d::ExtrudedGlyph g;

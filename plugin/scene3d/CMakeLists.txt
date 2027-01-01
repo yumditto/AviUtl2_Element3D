@@ -21,6 +21,7 @@ scene3d_add_aux2(scene3d
   editor_inspector_scene.cpp
   editor_inspector_shape.cpp
   editor_inspector_text.cpp
+  editor_text_split.cpp
   editor_inspector_text_anim.cpp
   editor_keymap.cpp
   editor_labels.cpp
