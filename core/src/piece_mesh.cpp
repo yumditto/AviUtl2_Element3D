@@ -90,7 +90,7 @@ void add_floor(ExtrudedGlyph& g, const FlatShape& shape, const BorderLayerMesh& 
 }  // namespace
 
 void split_extruded(TextMeshCache::Glyph& glyph, const PieceJob& job, const ExtrudedGlyph& whole, std::vector<ExtrudedGlyph>& out,
-                    std::vector<float>& border_shift) {
+                    std::vector<BorderShift>& border_shift) {
     prepare_split(glyph, job.letter.glyph);
     const std::size_t count = job.letter.groups.size();
     std::vector<std::size_t> group(glyph.split.size());  // split の番号 → まとめた後の番号
@@ -116,7 +116,8 @@ void split_extruded(TextMeshCache::Glyph& glyph, const PieceJob& job, const Extr
     deal(whole.caps, glyph.cap_piece, &ExtrudedGlyph::caps);
 
     const bool borders = !job.params.borders.layers.empty();
-    std::vector<float> shift(count, 0.0f);
+    const float parity = job.odd ? kGlyphBorderParityGap : 0.0f;
+    std::vector<BorderShift> shift(count);
     std::vector<Vec3> center(count);
     for (std::size_t i = 0; i < count; ++i) center[i] = center_of(made[i]);  // 中心は縁取りを除いて決める
     if (borders && !job.params.pieces.letter_borders) {
@@ -127,10 +128,11 @@ void split_extruded(TextMeshCache::Glyph& glyph, const PieceJob& job, const Extr
         const std::vector<PieceBorderMesh>& made_borders = build_piece_borders(regions, job.z, job.params.borders, glyph.piece_borders);
         for (std::size_t i = 0; i < count; ++i) {
             add_layers(made[i], made_borders[i].layers, job.origin);
-            shift[i] = piece_border_shift(piece_border_step(made_borders[i].step, job.odd));
+            const float front = piece_border_shift(piece_border_step(made_borders[i].step, job.odd));
+            shift[i] = {front, made_borders[i].step == 0 ? parity : -front, parity};  // 背面は立体の中の方へ (全体の範囲を変えない)
         }
     }
-    const auto add = [&](ExtrudedGlyph& g, int piece, Vec3 at, float back) {
+    const auto add = [&](ExtrudedGlyph& g, int piece, Vec3 at, BorderShift back) {
         if (g.empty()) return;
         g.text_index = whole.text_index;
         g.piece = piece;
@@ -149,7 +151,52 @@ void split_extruded(TextMeshCache::Glyph& glyph, const PieceJob& job, const Extr
             ExtrudedGlyph plate;
             add_layers(plate, layers, job.origin);
             add_floor(plate, glyph.shape, layers.front(), job.z, job.origin);
-            add(plate, kLetterBorder, whole.center, job.odd ? kGlyphBorderParityGap : 0.0f);
+            add(plate, kLetterBorder, whole.center, {parity, parity, parity});
+        }
+    }
+}
+
+void shift_borders(ExtrudedGlyph& g, BorderShift shift) {
+    if (shift.front == 0.0f && shift.back == 0.0f && shift.side == 0.0f) return;
+    // 縁ごとの、面 (前面・背面・受け皿) の奥行き。側面とベベルの頂点も、面とつながっている所は面と一緒にずらす (すき間を作らない)
+    struct Face {
+        float z;
+        float shift;
+    };
+    struct Layer {
+        std::vector<Face> faces;
+        float front = -std::numeric_limits<float>::max(), back = std::numeric_limits<float>::max();  // ずらした後の、一番手前と一番奥の面
+        const Face* find(float z) const {
+            for (const Face& f : faces) {
+                if (std::abs(f.z - z) < 1e-3f) return &f;
+            }
+            return nullptr;
+        }
+    };
+    std::vector<Layer> layers;
+    for (const MeshVertex& v : g.caps) {
+        if (v.face.layer == 0) continue;
+        if (layers.size() <= v.face.layer) layers.resize(v.face.layer + std::size_t{1});
+        Layer& l = layers[v.face.layer];
+        if (!l.find(v.pos.z)) l.faces.push_back({v.pos.z, v.face.group == FaceGroup::Front ? shift.front : shift.back});
+    }
+    for (Layer& l : layers) {
+        if (l.faces.empty()) continue;
+        const auto [lo, hi] = std::minmax_element(l.faces.begin(), l.faces.end(), [](const Face& a, const Face& b) { return a.z < b.z; });
+        l.front = lo->z + lo->shift;
+        l.back = hi->z + hi->shift;
+    }
+    for (TriangleList* list : {&g.walls, &g.caps}) {
+        for (MeshVertex& v : *list) {
+            if (v.face.layer == 0) continue;
+            const Layer* l = v.face.layer < layers.size() ? &layers[v.face.layer] : nullptr;
+            if (const Face* f = l ? l->find(v.pos.z) : nullptr) {
+                v.pos.z += f->shift;
+                continue;
+            }
+            v.pos.z += shift.side;
+            // ベベルの途中の段が、立体の中へ下げた面より外に残らないようにする
+            if (l && l->front < l->back) v.pos.z = std::clamp(v.pos.z, l->front, l->back);
         }
     }
 }

@@ -190,7 +190,7 @@ TextMesh build_text_mesh(std::u32string_view text, GlyphSource& source, const Te
     // 縁取りの土台: 並べた位置での全文字の境界輪郭
     const bool want_borders = !params.borders.layers.empty();
     BorderBase border_base;
-    std::vector<float> piece_shift;  // 文字分解: mesh.glyphs ごとの、縁取りを奥へずらす量 (最後に掛ける)
+    std::vector<detail::BorderShift> piece_shift;  // 文字分解: mesh.glyphs ごとの、縁取りを奥へずらす量 (最後に掛ける)
     std::size_t letter_count = 0;    // 形のある文字の数
     for (const auto& placed : mesh.layout.glyphs) {
         TextMeshCache::Glyph& prepared = used.at(key_at(placed.text_index, placed.code_point));
@@ -202,7 +202,7 @@ TextMesh build_text_mesh(std::u32string_view text, GlyphSource& source, const Te
         const LetterPieces* pieces = params.pieces.table ? params.pieces.table->find(placed.text_index) : nullptr;
         if (pieces && pieces->glyph && !pieces->groups.empty()) {
             const std::size_t first = mesh.glyphs.size();
-            piece_shift.resize(first, 0.0f);
+            piece_shift.resize(first);
             detail::split_extruded(prepared, {*pieces, params, text_z, placed.origin, odd}, g, mesh.glyphs, piece_shift);
             for (std::size_t i = first; i < mesh.glyphs.size(); ++i) {
                 ExtrudedGlyph& part = mesh.glyphs[i];
@@ -271,14 +271,9 @@ TextMesh build_text_mesh(std::u32string_view text, GlyphSource& source, const Te
         mesh.pieces = params.pieces.table;
         // 縁取りを奥へずらす。効果や画像の範囲は、ずらす前の位置で決めてあるので、分けないときと同じ見た目になる
         for (std::size_t i = 0; i < piece_shift.size(); ++i) {
-            if (piece_shift[i] == 0.0f) continue;
-            for (TriangleList* list : {&mesh.glyphs[i].walls, &mesh.glyphs[i].caps}) {
-                for (MeshVertex& v : *list) {
-                    if (v.face.layer == 0) continue;
-                    v.pos.z += piece_shift[i];
-                    mesh.bounds.max.z = std::max(mesh.bounds.max.z, v.pos.z);
-                }
-            }
+            detail::shift_borders(mesh.glyphs[i], piece_shift[i]);
+            mesh.bounds.max.z = std::max(mesh.bounds.max.z, compute_bounds(mesh.glyphs[i].walls).max.z);
+            mesh.bounds.max.z = std::max(mesh.bounds.max.z, compute_bounds(mesh.glyphs[i].caps).max.z);
         }
     }
     return mesh;

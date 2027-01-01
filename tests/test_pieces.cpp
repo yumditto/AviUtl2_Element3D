@@ -249,7 +249,7 @@ TEST_CASE("パーツごとの縁取り: 重なる相手とは違う奥行き・�
         }
         return z;
     };
-    for (const int layer : {1, 2}) CHECK(front(on.glyphs[1], layer) - front(on.glyphs[0], layer) == doctest::Approx(kPieceBorderGap));
+    for (const int layer : {1, 2}) CHECK(front(on.glyphs[1], layer) - front(on.glyphs[0], layer) == doctest::Approx(piece_border_shift(piece_border_step(1, false))));
     CHECK(front(on.glyphs[0], 1) == doctest::Approx(front(off.glyphs[0], 1)));
     // 左のパーツの縁 1 は、右のパーツの字 (x = 23〜43) の所では、ベベルの裾 (前面から 6 px) より奥
     const MeshVertex& box = off.glyphs[0].caps.front();
@@ -326,4 +326,68 @@ TEST_CASE("パーツの動き: 単位が文字のときだけパーツごと・�
     CHECK(range[0].offset.x == doctest::Approx(30.0f));
     CHECK(range[1].offset.x == doctest::Approx(0.0f));
     CHECK(range[3].offset.x == doctest::Approx(10.0f));  // 1 つだけの文字は、1/3 だけ入っている
+}
+
+TEST_CASE("パーツごとの縁取り: 段 0 の縁と、どの縁の側面も、分けないときと同じ頂点") {
+    Glyphs fonts;
+    for (const std::u32string text : {U"一三", U"一八", U"一i"}) {  // 2 文字目 = 奇数番目 (縁取りが 0.25 px 奥)
+        TextMeshParams p = bordered();
+        p.borders_per_glyph = true;
+        p.borders.layers.pop_back();
+        const TextMesh off = build_text_mesh(text, fonts, p);
+        p.pieces.table = table_of(text);
+        const TextMesh on = build_text_mesh(text, fonts, p);
+        // 外から見える面 (側面とベベルの裾) の頂点が、分けないときの形にもあること。縁が重なって隠れる所 (隣の縁の中) は除く
+        std::vector<MeshVertex> old;
+        for (const ExtrudedGlyph& g : off.glyphs) old.insert(old.end(), g.walls.begin(), g.walls.end());
+        std::size_t checked = 0, moved = 0;
+        for (std::size_t i = 0; i < on.glyphs.size(); ++i) {
+            for (const MeshVertex& v : on.glyphs[i].walls) {
+                if (v.face.layer == 0 || v.face.segment == kSideSegmentInnerWall || v.face.group != FaceGroup::Side) continue;
+                bool hidden = false;
+                for (std::size_t k = 0; k < on.glyphs.size() && !hidden; ++k) {
+                    if (k == i || on.glyphs[k].text_index != on.glyphs[i].text_index) continue;
+                    const Bounds b = compute_bounds(on.glyphs[k].walls);
+                    hidden = v.pos.x > b.min.x - 0.01f && v.pos.x < b.max.x + 0.01f && v.pos.y > b.min.y - 0.01f && v.pos.y < b.max.y + 0.01f;
+                }
+                if (hidden) continue;
+                ++checked;
+                // ベベルの無い背面につながる所だけは、重なる縁どうしの背面をずらした分 (0.5 px まで) 短い
+                moved += std::none_of(old.begin(), old.end(), [&](const MeshVertex& o) {
+                    const Vec3 d = o.pos - v.pos;
+                    const float dz = v.pos.z > 0.0f ? 0.8f : 0.005f;
+                    return std::abs(d.x) < 0.005f && std::abs(d.y) < 0.005f && std::abs(d.z) < dz && length(o.normal - v.normal) < 0.002f;
+                }) ? 1 : 0;
+            }
+        }
+        CHECK(checked > 100);
+        CHECK(moved == 0);
+        CHECK(on.bounds.max.z == doctest::Approx(off.bounds.max.z));
+    }
+}
+
+TEST_CASE("パーツごとの縁取り: 隣の縁の中を通るベベルは、前面と同じ高さの板でふさぐ") {
+    Glyphs fonts;
+    TextMeshParams p = bordered();
+    p.borders_per_glyph = true;
+    p.borders.layers.pop_back();
+    const auto front_area = [](const TextMesh& m) {
+        std::vector<double> area;
+        for (const ExtrudedGlyph& g : m.glyphs) {
+            double a = 0.0;
+            for (std::size_t i = 0; i + 2 < g.caps.size(); i += 3) {
+                if (g.caps[i].face.layer != 1 || g.caps[i].face.group != FaceGroup::Front) continue;
+                const Vec3 u = g.caps[i + 1].pos - g.caps[i].pos, v = g.caps[i + 2].pos - g.caps[i].pos;
+                a += std::abs(u.x * v.y - u.y * v.x) * 0.5;
+            }
+            area.push_back(a);
+        }
+        return area;
+    };
+    p.pieces.table = table_of(U"八");
+    const std::vector<double> bevel = front_area(build_text_mesh(U"八", fonts, p));
+    REQUIRE(bevel.size() == 2);
+    // 左右の棒 (20 x 50、縁 6 px、ベベル 2 px) の、向かい合う縁の長さ 50 px 分は、ベベルの 2 px 幅も前面になる
+    const double alone = (20.0 + 8.0) * (50.0 + 8.0) - 20.0 * 50.0;  // 隣が無いときの前面 (角の丸みは数えない)
+    for (const double a : bevel) CHECK(a > alone - 14.0 + 2.0 * 45.0 - 20.0 * 3.0);
 }

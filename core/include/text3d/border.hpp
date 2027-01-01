@@ -132,9 +132,12 @@ struct PieceBorderCache {
     BorderParams params;
     std::vector<PieceBorderMesh> result;
 };
-// 1 段のずれ (px)。奇数番目の文字は、さらに半段ずらす (隣の文字のパーツとも、違う奥行きになる)
+// 1 段のずれ (px)。隣の文字のパーツとも違う奥行きになるように、偶数番目の文字は 0・1.5・2.5…、奇数番目の文字は 1・2・3… 段
+// (段 0 は、分けない文字の縁取りと同じ奥行き。kGlyphBorderParityGap)
 inline constexpr float kPieceBorderGap = 0.25f;
-constexpr int piece_border_step(int step, bool odd_letter) { return step * 2 + (odd_letter ? 1 : 0); }  // 半段ずつの番号
+constexpr int piece_border_step(int step, bool odd_letter) {
+    return odd_letter ? step * 2 + 2 : (step == 0 ? 0 : step * 2 + 1);
+}  // 半段ずつの番号
 constexpr float piece_border_shift(int half_steps) { return kPieceBorderGap * 0.5f * static_cast<float>(half_steps); }
 // 1 文字のパーツごとの輪郭 pieces から、段だけを決める (パーツずつに分けるとき)
 std::vector<int> piece_border_steps(const std::vector<std::vector<Contour>>& pieces, const std::vector<BorderLayerParams>& layers);
