@@ -284,7 +284,7 @@ void property_label_parts(const Scene& s, const std::string& target, std::string
         }
         for (const Object& o : s.objects) {
             if (o.id != id) continue;
-            who = o.name.empty() ? "オブジェクト" : o.name;
+            who = object_label(o);  // 一覧と同じ名前
             if (name == "pivot") what = "ピボット";
             // 文字ごとのカーニング (M2-10): kern.<id> → 「カーニング (3 文字目「C」)」
             if (name.rfind("kern.", 0) == 0) {

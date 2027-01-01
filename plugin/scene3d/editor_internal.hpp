@@ -296,6 +296,10 @@ struct Editor {
     // 文字アニメ (3Dテキストの設定のタブ): 選んでいるもの (カードか、タイムラインの行) の id。anim_reveal: そのタブを開いて、そのカードまで流す (1 回だけ)
     std::string picked_anim;
     bool anim_reveal = false;
+    // 視点の文字がダブルクリックされた: 右の設定の「テキスト」の欄に入力を移す (1 回だけ。M2-82)
+    bool text_reveal = false;
+    // 縁取りの数を減らしたときに外した縁取り (シーンの文字の id ごと。内側から)。また増やしたら戻す
+    std::unordered_map<std::string, std::vector<Border>> removed_borders;
     // モディファイアのカード (M2-68): 選んでいるものの id。reveal: 開いて、そこまで流す (1 回だけ。足したとき)
     std::string picked_modifier;
     bool modifier_reveal = false;
@@ -591,6 +595,7 @@ void add_group_later(bool boolean = false);
 void delete_later();
 const Object* picked_model();
 void add_text_later();
+void add_dialog_text_later();
 
 //---------------------------------------------------------------------
 //	editor_fields.cpp: 設定の 1 行 (名前の左のキーの印・数値・色・選ぶ一覧) と、変えた値の確定の見張り
@@ -598,6 +603,7 @@ void add_text_later();
 void track(const ui::Edit& e);
 void track(bool changed);
 void key_row(const char* label, const char* help, const std::string& target);
+void key_row(const char* label, const char* help, const std::vector<std::string>& targets);
 void end_key_row();
 bool num(const char* label, const char* help, float* v, const ui::Num& n, float reset);
 bool num_key(const char* label, const char* help, float* v, const ui::Num& n, float reset, const std::string& target);
@@ -851,10 +857,13 @@ std::string numbered_name(const char* label, const std::vector<T>& list, std::si
 }
 
 //---------------------------------------------------------------------
-//	editor_inspector_text.cpp: 右の設定: 3Dテキスト (ダイアログの文字の項目・カーニング)
+//	editor_inspector_text.cpp: 右の設定: 3Dテキスト (ダイアログの文字・シーンの文字の項目、カーニング)
 //---------------------------------------------------------------------
 void apply_items_local();
 void draw_text_inspector(ObjectTab tab);
+void draw_scene_text_items(Object& o, ObjectTab tab);
+void draw_text_kerning(const Object& slot);
+void flush_text_items();
 
 //---------------------------------------------------------------------
 //	editor_inspector_text_anim.cpp: 右の設定: 文字アニメのカードと、追加のメニュー
@@ -954,8 +963,8 @@ void assign_objects_later(std::vector<std::string> ids, const MaterialDrag& drag
 void assign_picked_command(const MaterialDrag& drag);
 std::string drag_label(const std::string& name);
 void slot_material_row(Object& o, int slot, const char* label, const char* help, const char* same,
-                       const Material* dialog = nullptr);
-void draw_text_material_rows();
+                       const Material* item = nullptr);
+void draw_text_material_rows(Object& o, const TextLook& look);
 void draw_shape_material_section(Object& o);
 void material_color_row(Material& m, const char* label, const char* help);
 void draw_material_inspector();

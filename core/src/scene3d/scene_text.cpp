@@ -26,6 +26,8 @@ const std::string& text_string(const TextShape& text, float index) {
     return slot == 0 ? text.string : text.strings[slot - 1];
 }
 
+std::string& shown_text_string(TextShape& text) { return const_cast<std::string&>(text_string(text, text.string_index)); }
+
 // 下の 2 つは、構造体のメンバーを全部並べて受ける。メンバーを足すとコンパイルが通らなくなるので、写し忘れない
 TextLook text_look_of(const Object& text) {
     TextLook look;
@@ -101,6 +103,14 @@ void set_text_look(Object& text, const TextLook& look) {
     const Vec3 pivot = text.transform.pivot;
     text.transform = transform;
     text.transform.pivot = pivot;
+}
+
+void set_text_look_values(Object& text, const TextLook& look) {
+    TextShape before = std::move(text.text);
+    set_text_look(text, look);
+    text.text.string = std::move(before.string);
+    text.text.strings = std::move(before.strings);
+    text.text.string_index = before.string_index;
 }
 
 TextTime scene_text_time(const Object& text, double scene_duration, double scene_time) {

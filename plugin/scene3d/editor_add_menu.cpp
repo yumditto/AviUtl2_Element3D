@@ -69,7 +69,7 @@ void add_item_later(const AddItem& item) {
         case ObjectType::Extrude: add_extrude_later(static_cast<ProfileKind>(item.kind)); break;
         case ObjectType::Revolve: add_revolve_later(); break;
         case ObjectType::Sweep: item.kind == 1 ? add_helix_later() : add_sweep_later(); break;
-        case ObjectType::Text: add_text_later(); break;
+        case ObjectType::Text: item.kind == 1 ? add_dialog_text_later() : add_text_later(); break;
         case ObjectType::Model: add_model_later(); break;
         case ObjectType::Light: add_light_later(static_cast<LightType>(item.kind)); break;
         case ObjectType::Camera: add_camera_later(); break;
@@ -79,7 +79,7 @@ void add_item_later(const AddItem& item) {
     }
 }
 
-const char* const kTextAddedHelp = "3Dテキストはもう追加しています (ダイアログの文字は 1 つだけ)";
+const char* const kTextAddedHelp = "3Dテキスト (ダイアログ) は 1 つだけです。もう追加しています";
 constexpr std::string_view kModelId = "model:";  // 「最近」に残す、モデルの一覧の物 (後ろに preset.json かファイルのパス)
 
 // メニューに並べる 1 つ: 表の物か、モデルの一覧の物 (自作のプリセット・フォルダに置いたファイル)
@@ -90,7 +90,7 @@ struct Entry {
 
     std::string id() const { return item ? std::string(item->id) : std::string(kModelId) + model->key(); }
     const char* heading() const { return item ? item->heading : place; }
-    bool enabled() const { return !item || item->type != ObjectType::Text || !find_object(g.scene, kTextObjectId); }
+    bool enabled() const { return !item || item->type != ObjectType::Text || item->kind != 1 || !find_object(g.scene, kTextObjectId); }
     ui::MenuCell cell() const {
         ui::MenuCell c{};
         c.enabled = enabled();
@@ -260,6 +260,7 @@ void draw_grid(const std::vector<Entry>& list, std::span<const int> sections, fl
         if (e.item && e.item->type == ObjectType::Light && e.item->kind == static_cast<int>(LightType::Directional)) {
             cell.name = "ディレクショナル\nライト";  // 1 行に入らない
         }
+        if (e.item && e.item->type == ObjectType::Text && e.item->kind == 1) cell.name = "3Dテキスト\n(ダイアログ)";
         if (ui::menu_cell("##cell", cell, size)) pressed = i;
         if (ui::item_pointed()) {
             menu.zone = Zone::Grid;

@@ -30,6 +30,8 @@ TextLook text_look_of(const Object& text);
 // 逆: 項目の値を text に入れる (変換と、見た目の貼り付けに使う)。文字列のキーの一覧は空になる。名前・親・出す範囲・一覧の質感の割り当て
 // (面と、残る縁取り)・カーニング・ピボットなど、項目に無い値は変えない
 void set_text_look(Object& text, const TextLook& look);
+// 同じ。ただし、文字列とそのキーの一覧は変えない (右の設定で、見た目の値を 1 つ変えるとき。M2-82)
+void set_text_look_values(Object& text, const TextLook& look);
 
 // シーンの文字の時間: 出す範囲の始めを 0 秒、終わりまでを長さにする。終わりを決めていなければ、シーンの長さまで。
 // どちらも決まらなければ長さは無限 (退場の文字アニメは始まらない)
@@ -48,6 +50,8 @@ void compose_scene_texts(Scene& shown, double time);
 //---------------------------------------------------------------------
 // index 番の文字列 (0 = string、i + 1 = strings[i])。範囲の外は端の番号
 const std::string& text_string(const TextShape& text, float index);
+// 今の番号の文字列 (書き換える用)。文字列のキーがあるときは、apply_edit が、変わった文字列をその時間のキーにする
+std::string& shown_text_string(TextShape& text);
 // シーンの文字 id の time (シーン時間) に、文字列のキーを置く (その時間にあれば中身を変える)。同じ文字列は 1 つにまとめ、使わなくなった
 // 番号は使い回す。返り値: キーの番号 (-1 = 失敗)
 int set_text_string_key(Scene& scene, std::string_view id, double time, std::string_view string, double tolerance);

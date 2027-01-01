@@ -52,6 +52,7 @@
 #include "scene3d/play_ahead.hpp"
 #include "scene_renderer.hpp"
 #include "scenes.hpp"
+#include "text_items_check.hpp"
 #include "shader_code.hpp"
 
 namespace {
@@ -563,6 +564,10 @@ int run() {
     const fs::path project = fs::absolute(opt.assets / L"render_test.aup2", ec);
     scene3d::plugin::set_project_file(project.wstring());
 
+    // 文字の項目の読み書き (M2-82)。描かないので、いつも確かめる
+    const std::vector<std::string> item_errors = scene3d::render_test::check_text_items();
+    for (const std::string& e : item_errors) print("文字の項目: " + e + "\n");
+
     std::vector<TestScene> scenes;
     try {
         scenes = scene3d::render_test::make_test_scenes(narrow(fs::absolute(opt.assets, ec).wstring()));
@@ -936,12 +941,13 @@ int run() {
     // ビルド時に作ったシェーダを使うはずなのに、実行時にコンパイルしたものがあれば失敗 (一覧への足し忘れ・入れ忘れ)
     const text3d::win::ShaderCodeStatus shaders = text3d::win::shader_code_status();
     const bool shaders_ok = shaders.unlisted == 0 && !(shaders.built_in && shaders.compiled > 0);
-    failed = failed || !shaders_ok;
+    failed = failed || !shaders_ok || !item_errors.empty();
     const std::string header = format("見た目のテスト (WARP %s、%dx%d、許容差: 画素の差 %d を超える画素が %.1f%% まで・平均の差 %.1f まで)\n\n", warp.c_str(),
                                       scene3d::render_test::kImageWidth, scene3d::render_test::kImageHeight,
                                       Tolerance{}.pixel, Tolerance{}.fraction * 100.0, Tolerance{}.mean);
     std::string footer = "\nシェーダ: " + narrow(shaders.note) + format("。使った数: ビルド時 %d 個、実行時 %d 個 (一覧に無い %d 個)\n",
                                                                        shaders.loaded, shaders.compiled, shaders.unlisted);
+    footer += item_errors.empty() ? "文字の項目の読み書き: OK\n" : format("失敗: 文字の項目の読み書きが %d か所合いません (この表の上に出ています)。text_items.cpp の link_look を見てください。\n", static_cast<int>(item_errors.size()));
     if (!shaders_ok) footer += "失敗: ビルド時に作っていないシェーダを使いました。plugin/render/shaders.cmake の一覧に足してください。\n";
     if (failed && !opt.update) {
         footer += "\n違うシーンは、描いた画像 (name.png) と差の画像 (name.diff.png。許容差を超えた所が赤) を見てください。"

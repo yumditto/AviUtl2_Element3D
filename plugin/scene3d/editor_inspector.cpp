@@ -6,6 +6,7 @@
 #include <cstdlib>
 
 #include "scene3d/object_edit.hpp"
+#include "scene3d/scene_text.hpp"
 #include "scene3d/text_anim_edit.hpp"
 
 namespace scene3d::plugin::editor {
@@ -175,6 +176,10 @@ void draw_object_inspector(Object& o, ObjectTab tab) {
         if (place && ui::section("形")) draw_shape_section(o);
         if (tab == ObjectTab::Material && ui::section("質感")) draw_shape_material_section(o);
     }
+    if (is_scene_text(o)) {
+        draw_scene_text_items(o, tab);
+        if (place) draw_text_kerning(o);
+    }
     if (o.type == ObjectType::Volume) draw_volume_sections(o, tab);
     if (o.type == ObjectType::Motes) draw_motes_sections(o, tab);
     if (o.type == ObjectType::Model) draw_model_sections(o, tab);
@@ -274,9 +279,14 @@ void distribute_axis(int axis) {
 }
 
 void draw_align_section(std::size_t count) {
-    char buf[96];
-    std::snprintf(buf, sizeof(buf), "%zu 個を選択中 (下の設定は最後に選んだもの)", count);
-    ui::note(buf);
+    const std::vector<std::string> ids = picked_ids();
+    const bool texts = std::count_if(ids.begin(), ids.end(), [](const std::string& id) {
+                           const Object* o = find_object(g.eval, id);
+                           return o && o->type == ObjectType::Text;
+                       }) >= 2;
+    const Object* last = ids.empty() ? nullptr : find_object(g.eval, ids.back());
+    ui::note((std::to_string(count) + " 個を選択中 (下の設定は最後に選んだもの)").c_str());
+    if (texts && last && last->type == ObjectType::Text) ui::note("文字の項目は、選んだ文字のすべてに入ります");
     if (!ui::section("整列")) return;
     static const char* const kBase[] = {"選択範囲", "最後に選んだもの"};
     int base = g.align_to_active ? 1 : 0;
@@ -352,6 +362,7 @@ bool tab_column(int* cur, const std::vector<ui::TabItem>& items) {
 ObjectTab object_tab_column(const Object& o) {
     ObjectTab& wanted = g.arrange.now().object_tab;
     if (g.anim_reveal && o.type == ObjectType::Text) wanted = ObjectTab::TextAnim;  // タイムラインの文字アニメの行が押された
+    if (g.text_reveal && o.type == ObjectType::Text) wanted = ObjectTab::Place;     // 視点の文字がダブルクリックされた
     ObjectTab now = shown_tab(o.type, wanted);
     std::vector<ui::TabItem> items;
     int cur = 0;
@@ -408,14 +419,15 @@ void add_card_button(Object& o, ObjectTab tab, ImVec2 at, float width) {
         why = "ロック中は追加できません";
     } else if (anim && static_cast<int>(text_animators_of(g.eval, o.id).size()) >= kMaxTextAnimators) {
         why = "文字アニメは 1 つの文字に 4 つまでです";
-    } else if (!anim && o.type == ObjectType::Text && !g.has_look) {
+    } else if (!anim && o.id == kTextObjectId && !g.has_look) {
         why = "本体のプレビューにこのオブジェクトが一度表示されると、追加できます";
     }
     ImGui::SetCursorScreenPos(at);
     ui::begin_disabled(why);
     const bool pressed = ui::primary_button("##add_card", ui::Icon::Plus, "追加",
                                             why    ? why
-                                            : anim ? "文字を 1 文字ずつ動かします。上から順に重ねてかかります (ダイアログの文字アニメはその前)"
+                                            : anim ? o.id == kTextObjectId ? "文字を 1 文字ずつ動かします。上から順に重ねてかかります (ダイアログの文字アニメはその前)"
+                                                                           : "文字を 1 文字ずつ動かします。上から順に重ねてかかります"
                                                    : "種類を選んで追加します。上から順に掛かります");
     ui::end_disabled();
     if (pressed) ui::open_menu("##add_card_menu");
@@ -438,7 +450,8 @@ void object_title(Object& o, ObjectTab tab) {
         row.kind = "";
         row.reserve = ui::primary_button_width("追加");
     }
-    if (o.type == ObjectType::Text) {
+    if (o.id == kTextObjectId) {
+        if (name == row.kind) row.kind = "";  // 名前を付けていなければ同じ言葉 (長いので、並べると名前が切れる)
         row.mark_help = with_keys("ここで変えた値はダイアログにも書きます (<{undo} でも>本体の「元に戻す」でも戻せます)。ダイアログの文字アニメは、ダイアログで変えます");
     }
     if (std::optional<std::string> renamed = title_line(row, o.id, is_locked(g.eval, o))) {
@@ -528,11 +541,13 @@ void draw_inspector() {
             draw_preset_inspector();
         }
     } else {
-        ui::note(text ? "3Dテキストはありません (一覧の「追加」→ 3Dテキスト)" : "選択中のオブジェクトはありません");
+        ui::note(text ? "3Dテキスト (ダイアログ) はありません (一覧の「追加」から追加できます)" : "選択中のオブジェクトはありません");
     }
     ui::end_scroll_body();
     ui::end_strip();
+    flush_text_items();
     g.card_delete = false;  // 消す相手のカードを出していなかった
+    g.text_reveal = false;  // 文字の欄を出していなかった (本体がまだ描いていないダイアログの文字)
 }
 
 }  // namespace scene3d::plugin::editor

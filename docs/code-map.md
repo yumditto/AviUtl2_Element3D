@@ -10,7 +10,7 @@
 | `core/` | 計算だけ (形・行列・アニメ・質感・光の式・保存)。`windows.h` と SDK は含めない。Linux の CI でテストする |
 | `plugin/render/` | 自前の D3D11 の描画。シーンのことは知らず、渡された物 (`DrawItem`) と値 (`FrameParams`) を描く |
 | `plugin/scene3d/` | プラグイン本体 (`scene3d.aux2`)。メディアオブジェクトとエディタ |
-| `plugin/render_test/` | 見た目のテスト ([s4-warp.md](s4-warp.md))。描く部品はプラグインと同じもの |
+| `plugin/render_test/` | 見た目のテスト ([s4-warp.md](s4-warp.md))。描く部品はプラグインと同じもの。始めに、文字の項目のつなぎ (`text_items_check.cpp`) も確かめる |
 | `tests/` | core の単体テスト |
 
 絵が出るまで: シーンのデータ (`core` の `scene.hpp`) → その時間の値 (`animation.cpp`・`frame.cpp`) → 形 (`shape.cpp`) →
@@ -64,7 +64,7 @@
 | `media_object.*` | メディアオブジェクト「3Dシーン」: ダイアログの項目、本体へ渡す絵 |
 | `scene_renderer.*` | その時間のシーンを、描く物と値に直して `Renderer` に渡す (メディアオブジェクトとエディタで共通) |
 | `scene_store.*` | エディタでドラッグしている途中のシーンを、本体側の描画へ渡す |
-| `text_items.*` | ダイアログの「文字」の項目 |
+| `text_items.*` | ダイアログの「文字」の項目と、項目 ↔ 文字の見た目 ↔ キーの名前のつなぎ (`link_look`。項目を足したら、ここにも 1 行足す) |
 | `glyph_factory.*` | 文字の字形を作る・無いフォントの名前を覚える (`missing_fonts`) |
 | `height_images.*` | 高さの画像で形を彫るための画像 |
 | `host_camera_module.*`・`scripts/*.cam2` | 本体のカメラ制御を受け取る |
@@ -116,7 +116,7 @@ UI の決まりは [UI_GUIDE.md](UI_GUIDE.md)、画面の作り替え (01B) の�
 |---|---|---|
 | `editor_inspector.cpp` | 入口 (左の縦のタブ・一番上の行・中身の窓) と、オブジェクトに共通の設定 (ピボット・親・出す範囲・整列)。タブの並びは core の `inspector_tabs.cpp` | `draw_inspector`・`object_tab_column`・`draw_object_inspector`・`draw_align_section` |
 | `editor_inspector_overview.cpp` | シーンのタブの表 (一覧の「シーン」の行も同じ表) と、何も選んでいないときの「概要」 | `scene_tabs`・`scene_rows`・`draw_scene_overview` |
-| `editor_inspector_text.cpp` | 3Dテキスト (ダイアログの文字の項目)・カーニング | `draw_text_inspector`・`TextItemTarget`・`draw_group_items` |
+| `editor_inspector_text.cpp` | 3Dテキスト (ダイアログの文字・シーンの文字の項目。項目と値のつなぎは `text_items.*`)・カーニング | `draw_text_inspector`・`draw_scene_text_items`・`TextItemTarget`・`change_item`・`draw_group_items` |
 | `editor_inspector_text_anim.cpp` | 文字アニメのカードと、追加のメニュー | `draw_text_anim_cards`・`text_anim_rows`・`add_text_anim_menu` |
 | `editor_cards.cpp` | 縦に積むカードの操作 (モディファイアと文字アニメで共通): 選ぶ・並べ替え・オンとオフ・右クリック・Delete。カードの見た目は `ui_panels.cpp` の `begin_card` | `draw_cards` |
 | `editor_inspector_camera.cpp` | 視点とカメラ (場所・レンズ・ピント・ぼけ)・本体のカメラ制御 | `draw_camera_inspector`・`draw_camera_*_section` |

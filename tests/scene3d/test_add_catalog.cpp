@@ -74,7 +74,9 @@ TEST_CASE("追加の表: 読み・カタカナ・英語の別名で見つかる"
     CHECK(first("svg") == "model_file");
     CHECK(first("くりぬき") == "boolean");
     CHECK(first("くり抜き") == "boolean");
-    CHECK(first("text") == "text");
+    CHECK(first("text") == "scene_text");  // いくつでも足せる方が先
+    CHECK(names("てきすと") == "3Dテキスト / 3Dテキスト (ダイアログ)");
+    CHECK(first("ダイアログ") == "text");
     // 分類の名前なら、その分類の全部 (表の順)
     CHECK(names("ライト") == "ディレクショナルライト / ポイントライト / スポットライト / エリアライト / 環境光");
     CHECK(names("押し出し") == "長方形 / 楕円 / 多角形 / 星 / ハート / パス");
@@ -100,7 +102,7 @@ TEST_CASE("追加の表: 今ある種類が全部あり、名前と id が重な
         return std::count_if(add_items().begin(), add_items().end(), [&](const AddItem& i) { return i.category == c; });
     };
     CHECK(count(AddCategory::Shape) == kBasicShapeKindCount + kProfileKindCount + 3);  // 回転体・スイープ・螺旋
-    CHECK(count(AddCategory::Text) == 1);
+    CHECK(count(AddCategory::Text) == 2);  // シーンの文字とダイアログの文字
     CHECK(count(AddCategory::Model) == 1);  // 自作のプリセットは、この後に並べる
     CHECK(count(AddCategory::Light) == kLightTypeCount);
     CHECK(count(AddCategory::Camera) == 1);
@@ -134,6 +136,14 @@ TEST_CASE("一覧の検索: 名前と種類で合う") {
     CHECK(hit("くり抜き", "まとめ"));
     o.type = ObjectType::Volume;
     CHECK(hit("けむり", "もや"));
+    // 文字は 2 つに分かれる (M2-82)
+    o.type = ObjectType::Text;
+    o.id = "o1";
+    CHECK(hit("てきすと", "大当り"));
+    CHECK_FALSE(hit("ダイアログ", "大当り"));
+    o.id = kTextObjectId;
+    CHECK(hit("てきすと", "大当り"));
+    CHECK(hit("ダイアログ", "大当り"));
 }
 
 TEST_CASE("最近足した物: 新しい順に 4 つまで。同じ物は前へ") {

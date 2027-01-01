@@ -44,7 +44,10 @@ int bound_control(const std::string& target) {
 
 // キーを打てる値の行を始める。キーの印 (◇ / ◆) を押すと今の時間にキーを打つ (キーがあれば消す)。
 // コントロールで動かしている値は、値の部品を薄くする (end_key_row で戻す)
-void key_row(const char* label, const char* help, const std::string& target) {
+void key_row(const char* label, const char* help, const std::string& target) { key_row(label, help, std::vector<std::string>{target}); }
+// targets がいくつかあれば (複数の文字を選んでいるとき。M2-82)、印は先頭のもので、押すと全部に打つ・全部から消す
+void key_row(const char* label, const char* help, const std::vector<std::string>& targets) {
+    const std::string& target = targets.front();
     const Track* tr = find_track(g.scene, target);
     const int key = tr ? find_key(*tr, g.time, key_tolerance()) : -1;
     const int control = bound_control(target);
@@ -53,11 +56,14 @@ void key_row(const char* label, const char* help, const std::string& target) {
                              : tr        ? ui::KeyMark::Animated
                                          : ui::KeyMark::Off;
     if (ui::prop_row(label, help, mark, control)) {
-        if (key >= 0) {
-            remove_key(g.scene, target, key);
-        } else {
-            const std::vector<float> v = read_property(g.eval, target);
-            set_key(g.scene, target, snap_time(g.time), v, key_tolerance());
+        for (const std::string& t : targets) {
+            const Track* track_of = find_track(g.scene, t);
+            const int at = track_of ? find_key(*track_of, g.time, key_tolerance()) : -1;
+            if (key >= 0) {
+                if (at >= 0) remove_key(g.scene, t, at);
+            } else if (at < 0 && bound_control(t) == 0) {
+                set_key(g.scene, t, snap_time(g.time), read_property(g.eval, t), key_tolerance());
+            }
         }
         g.view_dirty = true;
         g.request_shapes = true;

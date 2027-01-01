@@ -167,7 +167,7 @@ void assign_picked_command(const MaterialDrag& drag) {
     std::string label = "オブジェクトに割り当て";
     if (targets.size() == 1) {
         const Object* o = find_object(g.eval, targets.front());
-        label = "「" + (o->name.empty() ? std::string("オブジェクト") : o->name) + "」に割り当て";
+        label = std::string("「") + object_label(*o) + "」に割り当て";
     } else if (targets.size() >= 2) {
         label = "選択中の " + std::to_string(targets.size()) + " 個に割り当て";
     }
@@ -203,9 +203,9 @@ std::string drag_label(const std::string& name) { return g.drop_hint.empty() ? n
 // 質感の枠の 1 行: サムネイル (押すと一覧でその質感を選ぶ) + 質感の名前の一覧 (シーンの質感・プリセットから作る・同じ)。
 // 一覧の質感を落としても割り当てる。same: 空のときの名前 (「前面と同じ」など。前面は null = 「なし」)。
 // 前面が空 = 「なし」: 白 (非金属) で描く (M2-12。サムネイルもその質感)。
-// dialog: 3Dテキストの、この枠のダイアログの質感 (空のときのサムネイルと「ダイアログの質感から作る」。M1-10)
+// item: 3Dテキストの、この枠の文字の項目の質感 (空のときのサムネイルと「<same>から作る」。M1-10)
 void slot_material_row(Object& o, int slot, const char* label, const char* help, const char* same,
-                       const Material* dialog) {
+                       const Material* item) {
     const std::string* id = material_slot(o, slot);
     if (!id) return;
     const Material* m = id->empty() ? nullptr : find_material(g.eval, *id);
@@ -219,7 +219,7 @@ void slot_material_row(Object& o, int slot, const char* label, const char* help,
         x.id = "_none";  // サムネイルの鍵
         return x;
     }();
-    const Material* pictured = m ? m : dialog ? dialog : same ? nullptr : &kNone;
+    const Material* pictured = m ? m : item ? item : same ? nullptr : &kNone;
     if (ui::image_button("##thumb", pictured ? material_thumb(*pictured, ImGui::GetFrameHeight(), true) : ImTextureID{},
                          m ? "下の質感の一覧でこの質感を選び、右の設定に項目を出します" : nullptr) &&
         m) {
@@ -255,9 +255,9 @@ void slot_material_row(Object& o, int slot, const char* label, const char* help,
             fresh.name = o.name;
             drop_material_later(o.id, {slot}, MaterialDrag{{}, fresh, fresh.name});
         }
-        if (dialog && ui::command("ダイアログの質感から作る", nullptr,
-                                  "ダイアログの質感と同じ値の新しい質感を一覧に作って割り当てます。画像や透過などの細かい設定ができます")) {
-            drop_material_later(o.id, {slot}, MaterialDrag{{}, *dialog, dialog->name});
+        if (item && ui::command((std::string(same) + "から作る").c_str(), nullptr,
+                                "今と同じ見た目の新しい質感を一覧に作って割り当てます。画像や透過などの細かい設定ができます")) {
+            drop_material_later(o.id, {slot}, MaterialDrag{{}, *item, item->name});
         }
         if (ui::begin_submenu("プリセットから作る")) {
             constexpr const char* slot_help =
@@ -290,26 +290,27 @@ void slot_material_row(Object& o, int slot, const char* label, const char* help,
     unshare_material_button(o, slot);
 }
 
-// 3Dテキストの面・縁取りの質感 (M1-10)。割り当てた枠はダイアログの質感より優先する
-void draw_text_material_rows() {
-    Object* o = eval_object(kTextObjectId);
-    if (!o || !g.has_look) return;
-    reserve_text_borders(*o, g.look.border_count);
-    constexpr const char* kDialog = "ダイアログの質感";
+// 文字 o の面・縁取りの質感 (M1-10)。割り当てた枠は、文字の項目の質感 (look) より優先する
+void draw_text_material_rows(Object& o, const TextLook& look) {
+    const bool dialog = o.id == kTextObjectId;
+    if (dialog) reserve_text_borders(o, look.border_count);
     const auto row = [&](int slot, const char* label, const char* help, const char* same, bool own) {
-        std::optional<Material> dialog = text_look_material(g.look, slot);
-        if (dialog) dialog->id = "_dialog" + std::to_string(slot);  // サムネイルの鍵
-        slot_material_row(*o, slot, label, help, same, own && dialog ? &*dialog : nullptr);
+        std::optional<Material> item = text_look_material(look, slot);
+        if (item) item->id = (dialog ? "_dialog" : "_item_" + o.id + "_") + std::to_string(slot);  // サムネイルの鍵
+        slot_material_row(o, slot, label, help, same, own && item ? &*item : nullptr);
     };
-    row(kSlotFront, "前面", "手前の面の質感。質感の一覧から割り当てると、下のダイアログの質感より優先します。ほかの面の「前面と同じ」もこれ",
-        kDialog, true);
+    row(kSlotFront, "前面",
+        dialog ? "手前の面の質感。質感の一覧から割り当てると、下のダイアログの質感より優先します。ほかの面の「前面と同じ」もこれ"
+               : "手前の面の質感。質感の一覧から割り当てると、下の「文字の質感」より優先します。ほかの面の「前面と同じ」もこれ",
+        dialog ? "ダイアログの質感" : "文字の質感", true);
     row(kSlotBevel, "ベベル", "角を削った面の質感", "前面と同じ", false);
     row(kSlotSide, "側面", "まわりの面の質感", "前面と同じ", false);
     row(kSlotBack, "背面", "奥の面の質感", "側面と同じ", false);
-    const int borders = std::clamp(g.look.border_count, 0, text3d::kMaxBorderLayers);
+    const int borders = std::clamp(look.border_count, 0, text3d::kMaxBorderLayers);
     for (int i = 0; i < borders; ++i) {
         const std::string label = "縁取り" + std::to_string(i + 1);
-        row(kSlotBorder + i, label.c_str(), "この縁の質感 (全部の面)。割り当てると、縁取りの項目の質感・色・発光より優先します", kDialog, true);
+        row(kSlotBorder + i, label.c_str(), "この縁の質感 (全部の面)。割り当てると、縁取りの項目の質感・色・発光より優先します",
+            dialog ? "ダイアログの質感" : "縁取りの質感", true);
     }
 }
 

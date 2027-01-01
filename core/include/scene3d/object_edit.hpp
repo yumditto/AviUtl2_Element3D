@@ -15,6 +15,8 @@
 
 namespace scene3d {
 
+struct TextLook;  // text_look.hpp
+
 // オブジェクトが指す質感の id (面・縁取り・モデルの質感。空と重なりは除く)
 std::vector<std::string> object_material_refs(const Object& o);
 
@@ -57,6 +59,13 @@ const char* material_slot_label(const Object& object, int slot);
 // そのプリセットの新しい質感を作ってこの枠に付ける (名前は「オブジェクトの名前 + 枠の名前」。ほかの物の見た目は変えない)。
 // 色はカラーメタルのときだけ使う (リニア)
 void set_slot_material(Scene& scene, Object& object, int slot, std::optional<text3d::MaterialPreset> preset, Vec3 color);
+
+// シーンの文字 (scene_text.hpp) を、見た目 look で足す (M2-82。いくつでも)。足したオブジェクトの id
+std::string add_text(Scene& scene, const TextLook& look);
+// シーンの文字 id のグラデーションに色を 1 つ足す (一番空いている所の真ん中に、その場所の色で)。もう増やせなければ false
+bool add_gradient_stop(Scene& scene, std::string_view id);
+// index 番の色を消す (最後の 1 つは消さない)。後ろの色のキーとコントロールは、番号と一緒に前へ詰める
+bool remove_gradient_stop(Scene& scene, std::string_view id, int index);
 
 // ダイアログの文字 (_text) をシーンに追加する (先頭に)。もうあれば何もしない (false)
 bool add_dialog_text(Scene& scene);

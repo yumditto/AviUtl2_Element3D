@@ -230,6 +230,63 @@ void set_slot_material(Scene& scene, Object& object, int slot, std::optional<tex
     scene.materials.push_back(std::move(m));
 }
 
+std::string add_text(Scene& scene, const TextLook& look) {
+    Object o;
+    o.id = make_unique_id(scene, "o");
+    o.type = ObjectType::Text;
+    o.name = "3Dテキスト";
+    set_text_look(o, look);
+    scene.objects.push_back(std::move(o));
+    return scene.objects.back().id;
+}
+
+bool add_gradient_stop(Scene& scene, std::string_view id) {
+    const auto it = std::find_if(scene.objects.begin(), scene.objects.end(), [&](const Object& o) { return o.id == id && is_scene_text(o); });
+    if (it == scene.objects.end()) return false;
+    TextGradientLook& g = it->style.gradient;
+    const auto count = static_cast<std::size_t>(std::clamp(g.count, 0, text3d::kMaxGradientStops));
+    if (count >= g.stops.size()) return false;
+    std::vector<text3d::GradientStop> order(g.stops.begin(), g.stops.begin() + static_cast<std::ptrdiff_t>(count));
+    std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.position < b.position; });
+    // 一番空いている所の真ん中に、その場所の色で足す (足しただけでは、見た目がほとんど変わらない)
+    text3d::GradientStop made = order.empty() ? text3d::GradientStop{{1.0f, 1.0f, 1.0f}, 0.0f} : order.back();
+    if (order.size() == 1) made.position = made.position < 0.5f ? 1.0f : 0.0f;
+    float widest = 0.0f;
+    for (std::size_t i = 0; i + 1 < order.size(); ++i) {
+        const float gap = order[i + 1].position - order[i].position;
+        if (gap <= widest) continue;
+        widest = gap;
+        made = {(order[i].color + order[i + 1].color) * 0.5f, (order[i].position + order[i + 1].position) * 0.5f};
+    }
+    g.stops[count] = made;
+    g.count = static_cast<int>(count) + 1;
+    return true;
+}
+
+bool remove_gradient_stop(Scene& scene, std::string_view id, int index) {
+    const auto it = std::find_if(scene.objects.begin(), scene.objects.end(), [&](const Object& o) { return o.id == id && is_scene_text(o); });
+    if (it == scene.objects.end()) return false;
+    TextGradientLook& g = it->style.gradient;
+    const int count = std::clamp(g.count, 0, text3d::kMaxGradientStops);
+    if (index < 0 || index >= count || count <= 1) return false;
+    std::rotate(g.stops.begin() + index, g.stops.begin() + index + 1, g.stops.begin() + count);
+    g.count = count - 1;
+    // キーとコントロールは、番号で色を指している: 消した色の物は消し、後ろの色の物は 1 つ前へ
+    const std::string prefix = std::string(id) + ".look.gradient.stops.";
+    const auto follow = [&](std::string& target) {  // 残すなら true
+        if (!target.starts_with(prefix)) return true;
+        const std::size_t dot = target.find('.', prefix.size());
+        if (dot == std::string::npos) return true;
+        const int n = std::atoi(target.c_str() + prefix.size());
+        if (n == index) return false;
+        if (n > index) target = prefix + std::to_string(n - 1) + target.substr(dot);
+        return true;
+    };
+    std::erase_if(scene.animation, [&](Track& t) { return !follow(t.target); });
+    for (Control& c : scene.controls) std::erase_if(c.bindings, [&](ControlBinding& b) { return !follow(b.target); });
+    return true;
+}
+
 bool add_dialog_text(Scene& scene) {
     if (find_object(scene, kTextObjectId)) return false;
     Object text;
