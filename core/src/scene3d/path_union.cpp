@@ -277,9 +277,51 @@ Paths64 fill(const Paths64& paths, Clipper2Lib::FillRule rule) {
     return out;
 }
 
-}  // namespace
+// 囲む箱 (ハンドルまで含めるので、曲線は必ず中にある)
+struct Box {
+    Vec2 lo{std::numeric_limits<float>::max(), std::numeric_limits<float>::max()};
+    Vec2 hi{std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest()};
+    void add(Vec2 p) {
+        lo = {std::min(lo.x, p.x), std::min(lo.y, p.y)};
+        hi = {std::max(hi.x, p.x), std::max(hi.y, p.y)};
+    }
+};
 
-ProfilePath merge_path_overlaps(const ProfilePath& path) {
+// 箱が重なる (触れる) 輪郭どうしを 1 組にする。組の番号 = その組の始めの輪郭の番号。
+// 長い文字列では字が離れているので、組ごとに合わせれば、全部を一度に合わせるよりずっと軽い
+std::vector<std::size_t> overlap_groups(const ProfilePath& path) {
+    std::vector<Box> box(path.size());
+    for (std::size_t i = 0; i < path.size(); ++i) {
+        for (const PathPoint& p : path[i].points) {
+            box[i].add(p.p);
+            box[i].add(p.p + p.in);
+            box[i].add(p.p + p.out);
+        }
+    }
+    std::vector<std::size_t> group(path.size()), order(path.size());
+    for (std::size_t i = 0; i < path.size(); ++i) group[i] = order[i] = i;
+    const auto root = [&](std::size_t i) {
+        while (group[i] != i) i = group[i] = group[group[i]];
+        return i;
+    };
+    // 左の端の順に見て、まだ右の端が残っている箱とだけ比べる
+    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return box[a].lo.x < box[b].lo.x; });
+    std::vector<std::size_t> open;
+    for (const std::size_t i : order) {
+        std::erase_if(open, [&](std::size_t k) { return !(box[k].hi.x >= box[i].lo.x); });
+        for (const std::size_t k : open) {
+            if (!(box[k].hi.y >= box[i].lo.y && box[i].hi.y >= box[k].lo.y)) continue;
+            const std::size_t a = root(i), b = root(k);
+            group[std::max(a, b)] = std::min(a, b);
+        }
+        open.push_back(i);
+    }
+    for (std::size_t i = 0; i < path.size(); ++i) group[i] = root(i);
+    return group;
+}
+
+// 1 組を合わせる
+ProfilePath merge_group(const ProfilePath& path) {
     std::vector<FlatContour> flat;
     Paths64 in;
     flat.reserve(path.size());
@@ -306,6 +348,20 @@ ProfilePath merge_path_overlaps(const ProfilePath& path) {
             if (std::abs(want - got) > tolerance) c.reset();
         }
         out.push_back(c ? std::move(*c) : straight(p));
+    }
+    return out;
+}
+
+}  // namespace
+
+ProfilePath merge_path_overlaps(const ProfilePath& path) {
+    const std::vector<std::size_t> group = overlap_groups(path);
+    std::vector<ProfilePath> parts(path.size());
+    for (std::size_t i = 0; i < path.size(); ++i) parts[group[i]].push_back(path[i]);
+    ProfilePath out;
+    for (ProfilePath& part : parts) {
+        if (part.empty()) continue;
+        for (PathContour& c : merge_group(part)) out.push_back(std::move(c));
     }
     return out;
 }
