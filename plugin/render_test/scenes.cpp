@@ -6187,7 +6187,7 @@ TestScene texts_split() {
     TestScene t = make("texts_split", "1文字ずつに分解: 文字列全体のグラデーションとシャイン・1 枚の画像・曲げとひねり・文字アニメの順番・字ごとの大きさと奥行き・散布が、分ける前と同じ絵になる", frame_of(saved(parts), 1.3, nullptr));
     t.same = frame_of(s, 1.3, nullptr);
     t.tolerance.fraction = kSplitBorders;
-    t.text_effects = 4;  // 分ける前と同じ数 (文字ごとに組が増えない)
+    t.text_effects = 1;  // 左上の文字列の 1 組だけ。4 文字に分けても増えない (main.cpp は、分ける前の場面の数も確かめる)
     return t;
 }
 

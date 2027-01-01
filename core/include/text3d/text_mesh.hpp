@@ -73,6 +73,7 @@ struct TextMesh {
     // 縁ごと ([0] = 文字、[1〜] = 縁取り) の全頂点の外接直方体。頂点が無ければ 0。
     // 縁取りのグラデーション (gradient.hpp の GradientSet) の範囲に使う
     std::array<Bounds, kMaxBorderLayers + 1> layer_bounds{};
+    Bounds whole_bounds;  // part があるとき: 元の文字列の bounds (縁取りも含む)。シャインの範囲に使う
     // くり抜き・合体 (scene3d の S6-6) で残った面のとき、組み合わせた形全体の外接直方体 (グループの座標)。
     // グループの変形 (M2-17) の範囲に使う。形のモディファイアで組み合わせたとき (M2-46) は、その形の変形の範囲 (形の座標)
     std::optional<Bounds> group_bounds;

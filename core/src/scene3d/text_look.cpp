@@ -230,10 +230,7 @@ text3d::TextEffectParams text_effect_params(const TextEffects& e, const text3d::
     const auto hi = [](const text3d::Bounds& b) { return text3d::Vec2{b.max.x, b.max.y}; };
     text3d::TextEffectParams p;
     p.shine = e.shine;
-    if (e.shine.strength > 0.0f) {
-        const text3d::Bounds whole = mesh.part ? text3d::grown(mesh.bounds, mesh.part->lo, mesh.part->hi) : mesh.bounds;
-        p.shine_center = text3d::shine_center(whole, e.shine);
-    }
+    if (e.shine.strength > 0.0f) p.shine_center = text3d::shine_center(mesh.part ? mesh.whole_bounds : mesh.bounds, e.shine);
     p.patterns = e.patterns;
     p.gradient = e.gradient;
     p.gradient_lo = lo(mesh.letters_bounds);

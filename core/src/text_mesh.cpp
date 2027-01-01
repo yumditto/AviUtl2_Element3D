@@ -23,7 +23,9 @@ bool same_bevel_2d(const BevelParams& a, const BevelParams& b) {
 }
 
 // 文字列から分けた 1 文字 (M2-83): 効果・画像の範囲を、元の文字列の範囲まで広げる。形と bounds は変えない
-void widen_to_whole(TextMesh& mesh, const TextPart& part) {
+// 縁取りの範囲は、自分の形からではなく、太さの値から決める。角の丸みは折れ線なので、外へ広がる量が字ごとに 0.01 px ほど違い、
+// 同じ文字列の効果が 1 組にまとまらなくなる (とがった角の縁取りでは、元の文字列の範囲より、角の先の分だけ狭い)
+void widen_to_whole(TextMesh& mesh, const TextPart& part, const TextMeshParams& params) {
     mesh.part = part;
     if (mesh.glyphs.empty()) return;
     mesh.letters_bounds = grown(mesh.letters_bounds, part.lo, part.hi);
@@ -45,9 +47,26 @@ void widen_to_whole(TextMesh& mesh, const TextPart& part) {
             }
         }
     }
+    mesh.whole_bounds = mesh.letters_bounds;
+    float outward = 0.0f;  // 文字から、この縁の外側の端まで
     for (std::size_t i = 0; i < used.size(); ++i) {
-        if (used[i]) mesh.layer_bounds[i] = grown(mesh.layer_bounds[i], part.lo, part.hi);
-        if (side[i]) mesh.side_z[i] = {snapped(mesh.side_z[i].x + part.lo.z), snapped(mesh.side_z[i].y + part.hi.z)};
+        const float back = i > 0 && params.odd_borders ? kGlyphBorderParityGap : 0.0f;  // 1 つおきに下げた分は、範囲に入れない
+        float step = 0.0f;
+        if (i > 0 && i <= params.borders.layers.size()) {
+            const BorderLayerParams& layer = params.borders.layers[i - 1];
+            outward += std::max(layer.width, 0.0f);
+            if (side_steps_active(layer.steps)) step = std::max(layer.steps.height, 0.0f);
+        }
+        if (used[i]) {
+            Bounds b = grown(mesh.layer_bounds[i], part.lo, part.hi);
+            b.min = {snapped(mesh.letters_bounds.min.x - outward - step), snapped(mesh.letters_bounds.min.y - outward - step), b.min.z - back};
+            b.max = {snapped(mesh.letters_bounds.max.x + outward + step), snapped(mesh.letters_bounds.max.y + outward + step), b.max.z - back};
+            mesh.layer_bounds[i] = b;
+            Bounds& all = mesh.whole_bounds;
+            all.min = {std::min(all.min.x, b.min.x), std::min(all.min.y, b.min.y), std::min(all.min.z, b.min.z)};
+            all.max = {std::max(all.max.x, b.max.x), std::max(all.max.y, b.max.y), std::max(all.max.z, b.max.z)};
+        }
+        if (side[i]) mesh.side_z[i] = {snapped(mesh.side_z[i].x + part.lo.z - back), snapped(mesh.side_z[i].y + part.hi.z - back)};
     }
 }
 
@@ -221,7 +240,7 @@ TextMesh build_text_mesh(std::u32string_view text, GlyphSource& source, const Te
     }
     tc.glyphs = std::move(used);
     stamp_rest_positions(mesh);
-    if (params.part) widen_to_whole(mesh, *params.part);
+    if (params.part) widen_to_whole(mesh, *params.part, params);
     finish_extrude_uvs(mesh);
     return mesh;
 }

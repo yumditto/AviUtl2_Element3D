@@ -33,7 +33,7 @@ using text3d::Vec2;
 
 namespace {
 
-// 曲線のある字形: O = 丸い輪 (穴あり)、X = 重なった 2 本の画、i = 離れた 2 つ、ほかは文字ごとに幅の違う、角の丸い四角
+// 曲線のある字形: O = 丸い輪 (穴あり)、Q = 円 (端が曲線)、X = 重なった 2 本の画、i = 離れた 2 つ、ほかは文字ごとに幅の違う、角の丸い四角
 class CurveFactory : public GlyphSourceFactory {
 public:
     class Source : public text3d::GlyphSource {
@@ -89,6 +89,8 @@ public:
             if (c == U'O') {
                 round_box(b, 0.0f, top, w, 0.0f, s * 0.25f);
                 round_box(b, w * 0.25f, top * 0.75f, w * 0.75f, top * 0.25f, s * 0.1f, true);
+            } else if (c == U'Q') {
+                round_box(b, 0.0f, -w, w, 0.0f, w * 0.5f);
             } else if (c == U'X') {
                 round_box(b, 0.0f, top * 0.6f, w, top * 0.35f, s * 0.05f);  // 横の画
                 round_box(b, w * 0.4f, top, w * 0.65f, 0.0f, s * 0.05f);    // 縦の画 (重なる)
@@ -261,6 +263,10 @@ void same_picture(const Picture& a, const Picture& b, float eps = 0.02f) {
         CHECK(near(e.gradient_hi, f.gradient_hi, eps));
         CHECK(near(e.shine_center, f.shine_center, eps));
         CHECK(near(e.side_z[0], f.side_z[0], eps));
+        for (std::size_t i = 0; i < e.border_gradient_lo.size(); ++i) {
+            CHECK(near(e.border_gradient_lo[i], f.border_gradient_lo[i], eps));
+            CHECK(near(e.border_gradient_hi[i], f.border_gradient_hi[i], eps));
+        }
         const text3d::ProjectionFrame &g = a.frames[k], &h = b.frames[k];
         CHECK(near(g.center, h.center, eps));
         CHECK(g.inv_planar == doctest::Approx(h.inv_planar).epsilon(0.001));
@@ -303,6 +309,35 @@ TEST_CASE("分解: 1文字ずつにしても、頂点・UV・効果の範囲が�
         ShapeBuilder builder;
         const float a = builder.get(s.objects[1], ShapeQuality::Final, fonts)->mesh->bounds.max.z;
         CHECK(builder.get(s.objects[2], ShapeQuality::Final, fonts)->mesh->bounds.max.z == doctest::Approx(a + text3d::kGlyphBorderParityGap));
+    }
+    SUBCASE("効果の範囲は全部の文字で同じ値 (1 組にまとまり、文字の数だけ GPU へ送らない)") {
+        Scene s = text_scene("AQXiB");  // 丸い字は、縁取りの外側の端が、太さちょうどより少し内側になる
+        Object& o = edit(s, "t");
+        o.text.size = 190.0f;
+        o.style.gradient.enabled = true;
+        o.style.shine.strength = 1.0f;
+        o.style.shine.angle = 30.0f;
+        o.borders = {border(9.0f), border(3.3f)};
+        o.borders[1].steps = {2, 4.0f, 3.0f};
+        for (Border& b : o.borders) b.style.gradient = true;
+        const Picture before = draw(s, 0.0, "t");
+        REQUIRE(split(s, TextSplit::Letters).ok);
+        const Picture after = draw(s, 0.0, "t");
+        REQUIRE(after.effects.size() == 5);
+        for (const text3d::TextEffectParams& e : after.effects) {
+            const text3d::TextEffectParams& first = after.effects.front();
+            const auto same = [](Vec2 a, Vec2 b) { return a.x == b.x && a.y == b.y; };
+            CHECK(same(e.gradient_lo, first.gradient_lo));
+            CHECK(same(e.gradient_hi, first.gradient_hi));
+            CHECK(e.shine_center == first.shine_center);
+            for (std::size_t i = 0; i < e.side_z.size(); ++i) CHECK(same(e.side_z[i], first.side_z[i]));
+            for (std::size_t i = 0; i < e.border_gradient_lo.size(); ++i) {
+                CHECK(same(e.border_gradient_lo[i], first.border_gradient_lo[i]));
+                CHECK(same(e.border_gradient_hi[i], first.border_gradient_hi[i]));
+                CHECK(near(e.border_gradient_lo[i], before.effects[0].border_gradient_lo[i], 0.02f));
+                CHECK(near(e.border_gradient_hi[i], before.effects[0].border_gradient_hi[i], 0.02f));
+            }
+        }
     }
     SUBCASE("中心寄せでない・カーニング") {
         Scene s = text_scene("ABCD");
