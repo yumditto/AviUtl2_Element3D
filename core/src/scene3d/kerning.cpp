@@ -40,22 +40,10 @@ std::string kerning_text(std::u32string_view display) {
     return out;
 }
 
-std::vector<std::string> remap_kerning(Kerning& k, std::u32string_view now) {
-    std::vector<std::string> dropped;
-    std::string now_text = kerning_text(now);
-    if (k.text == now_text) return dropped;
+std::function<int(int)> letter_remap(const std::string& before, std::u32string_view now) {
     const auto n = static_cast<long long>(now.size());
-    if (k.text.empty()) {
-        // 文字列を覚えていない (手で書いたシーンデータなど): 番号はそのまま、文字の数を越えるものだけ消す
-        std::erase_if(k.letters, [&](const LetterKern& l) {
-            const bool out = l.index < 0 || l.index >= n;
-            if (out) dropped.push_back(l.id);
-            return out;
-        });
-        k.text = std::move(now_text);
-        return dropped;
-    }
-    const std::u32string old = utf8_to_utf32(k.text);
+    if (before.empty()) return [n](int i) { return i >= 0 && i < n ? i : -1; };
+    const std::u32string old = utf8_to_utf32(before);
     const std::size_t limit = std::min(old.size(), now.size());
     std::size_t prefix = 0;
     while (prefix < limit && old[prefix] == now[prefix]) ++prefix;
@@ -65,19 +53,26 @@ std::vector<std::string> remap_kerning(Kerning& k, std::u32string_view now) {
     const auto old_mid = static_cast<long long>(old.size() - prefix - suffix);
     const auto new_mid = static_cast<long long>(now.size() - prefix - suffix);
     const long long delta = n - static_cast<long long>(old.size());
-    std::erase_if(k.letters, [&](LetterKern& l) {
-        long long i = l.index;
+    return [=](int index) {
+        long long i = index;
         if (i >= p + old_mid) {
             i += delta;  // 変わった所より後ろ
         } else if (i >= p && i - p >= new_mid) {
             i = -1;  // 変わった所の中で、新しい文字の数より後ろ
         }
-        if (i < 0 || i >= n) {
-            dropped.push_back(l.id);
-            return true;
-        }
-        l.index = static_cast<int>(i);
-        return false;
+        return i < 0 || i >= n ? -1 : static_cast<int>(i);
+    };
+}
+
+std::vector<std::string> remap_kerning(Kerning& k, std::u32string_view now) {
+    std::vector<std::string> dropped;
+    std::string now_text = kerning_text(now);
+    if (k.text == now_text) return dropped;
+    const std::function<int(int)> to = letter_remap(k.text, now);
+    std::erase_if(k.letters, [&](LetterKern& l) {
+        l.index = to(l.index);
+        if (l.index < 0) dropped.push_back(l.id);
+        return l.index < 0;
     });
     k.text = std::move(now_text);
     return dropped;

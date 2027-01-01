@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "scene3d/scene.hpp"
+#include "scene3d/text_pieces.hpp"
 #include "scene3d/text_style.hpp"
 #include "text3d/text_effects.hpp"
 #include "text3d/text_mesh.hpp"
@@ -96,7 +97,8 @@ std::string text_look_key(const TextLook& look);
 // シーンの文字アニメ (エディタで作る、text_animators) を time (シーン時間) で決め、shown の文字のうち、それぞれの相手
 // (TextAnimator::object。M2-81) の effects.anim.layers に入れる。base はキーのあるシーン (evaluate する前)、shown は evaluate と compose_text_scene の後。
 // ディレイは base のキーを単位ごとに遅れた時刻で読む
-void apply_text_animators(const Scene& base, double time, Scene& shown);
+// pieces: 文字分解 (M2-84) の分け方の表の元 (PieceCache)。null なら文字分解は使わない
+void apply_text_animators(const Scene& base, double time, Scene& shown, const PieceTables& pieces = {});
 
 // 下の 4 つの first: 求める始めの順番 (first 番目から units 個。文字列から分けた文字が、自分の分だけを求めるとき。M2-83)
 // ゆらぎ: units 個の単位の、時刻 time (シーン時間、秒) での変形 (揺れ幅は a.position・a.rotation・a.wiggle_scale)

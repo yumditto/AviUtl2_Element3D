@@ -217,6 +217,7 @@ PropertyRef object_property(Object& o, std::string_view name) {
             ref.info.hold_only = true;
             return ref;
         }
+        if (name == "pieces.merge") return scalar_ref(o.pieces.merge, true);  // 文字分解 (M2-84)
         // 文字ごとのカーニング (M2-10): kern.<id> = (横, 縦)。形を作り直す
         if (constexpr std::string_view kKern = "kern."; name.substr(0, kKern.size()) == kKern) {
             const std::string_view kid = name.substr(kKern.size());
@@ -575,6 +576,7 @@ std::vector<std::string> list_properties(const Scene& scene) {
         } else if (o.type == ObjectType::Text) {
             add(o.id, {"text.size", "text.depth", "text.letter_spacing", "text.line_spacing", "bevel.width", "bevel.depth"});
             for (const LetterKern& l : o.kerning.letters) out.push_back(o.id + ".kern." + l.id);
+            if (o.pieces.enabled) add(o.id, {"pieces.merge"});
         } else {
             continue;
         }

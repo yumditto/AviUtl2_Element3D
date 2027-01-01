@@ -21,6 +21,7 @@ add_executable(text3d_core_tests
   test_math.cpp
   test_mesh.cpp
   test_outline.cpp
+  test_pieces.cpp
   test_preset_file.cpp
   test_rich_text.cpp
   test_pbr.cpp
@@ -87,6 +88,7 @@ add_executable(scene3d_core_tests
   scene3d/test_profile.cpp
   scene3d/test_profile_path.cpp
   scene3d/test_text_split.cpp
+  scene3d/test_text_pieces.cpp
   scene3d/test_revolve.cpp
   scene3d/test_sweep.cpp
   scene3d/test_sweep_helix.cpp

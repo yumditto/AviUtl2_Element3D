@@ -171,8 +171,16 @@ public:
         all(index, count);
     }
     void add(const text3d::TextPart& o) {
-        const auto& [lo, hi, letter, word, line] = o;
-        all(lo, hi, letter, word, line);
+        const auto& [lo, hi, letter, word, line, pieces, border_step] = o;
+        all(lo, hi, letter, word, line, pieces, border_step);
+    }
+    void add(const text3d::PiecePlace& o) {
+        const auto& [count, most, first, center, outside] = o;
+        all(count, most, first, center, outside);
+    }
+    void add(const text3d::PieceRule& o) {
+        const auto& [on, order, restart, letter_pivot, numbered, border_last] = o;
+        all(on, order, restart, letter_pivot, numbered, border_last);
     }
     void add(const text3d::AnimTransform& o) {
         const auto& [position, rotation_deg, scale, opacity, pivot] = o;
@@ -183,16 +191,16 @@ public:
         all(bend_deg, direction_deg, rotate_deg, align, pivot);
     }
     void add(const text3d::RangeSelector& o) {
-        const auto& [unit, order, seed, start, end, offset, shape, transform] = o;
-        all(unit, order, seed, start, end, offset, shape, transform);
+        const auto& [unit, order, seed, start, end, offset, shape, transform, pieces] = o;
+        all(unit, order, seed, start, end, offset, shape, transform, pieces);
     }
     void add(const text3d::TextAnimParams& o) {
-        const auto& [unit, order, direction, easing, overlap, seed, transform, custom_curve] = o;
-        all(unit, order, direction, easing, overlap, seed, transform, custom_curve);
+        const auto& [unit, order, direction, easing, overlap, seed, transform, custom_curve, pieces] = o;
+        all(unit, order, direction, easing, overlap, seed, transform, custom_curve, pieces);
     }
     void add(const text3d::DelayAnimParams& o) {
-        const auto& [unit, order, seed, delay] = o;
-        all(unit, order, seed, delay);
+        const auto& [unit, order, seed, delay, pieces] = o;
+        all(unit, order, seed, delay, pieces);
     }
 
     //-----------------------------------------------------------------
@@ -306,6 +314,14 @@ public:
         const auto& [text, letters] = o;
         all(text, letters);
     }
+    void add(const LetterGroups& o) {
+        const auto& [index, groups] = o;
+        all(index, groups);
+    }
+    void add(const TextPieces& o) {
+        const auto& [enabled, order, restart, letter_pivot, letter_borders, merge, text, letters] = o;
+        all(enabled, order, restart, letter_pivot, letter_borders, merge, text, letters);
+    }
     void add(const Bevel& o) {
         const auto& [profile, sides, width, depth, segments, quality, notch] = o;
         all(profile, sides, width, depth, segments, quality, notch);
@@ -350,12 +366,13 @@ public:
     //	文字の効果・文字アニメ
     //-----------------------------------------------------------------
     void add(const TextAnimLayer& o) {
-        const auto& [delay, arc, arc_params, range, range_params, params, progress, delay_params, by_rank, only_rank] = o;
-        all(delay, arc, arc_params, range, range_params, params, progress, delay_params, by_rank, only_rank);
+        const auto& [delay, arc, arc_params, range, range_params, params, progress, delay_params, by_rank, only_ranks] = o;
+        all(delay, arc, arc_params, range, range_params, params, progress, delay_params, by_rank, only_ranks);
     }
     void add(const TextAnimation& o) {
-        const auto& [enabled, active, params, progress, layers] = o;
-        all(enabled, active, params, progress, layers);
+        // pieces は、文字列・フォントと TextPieces から決まる
+        const auto& [enabled, active, params, progress, layers, pieces] = o;
+        all(enabled, active, params, progress, layers, pieces != nullptr);
     }
     void add(const TextEffects& o) {
         const auto& [gradient, border_gradients, border_glow, glow, grooves, inlays, shine, patterns, anim] = o;
@@ -415,7 +432,7 @@ public:
     //-----------------------------------------------------------------
     void add(const Object& o) {
         // name・locked は一覧の表示と操作だけ。time_in・time_out は、その時間に出すか (in_range) になっている
-        const auto& [id, name, type, parent, visible, locked, transform, text_shape, kerning, bevel, borders, border_join, materials, effects, style, part,
+        const auto& [id, name, type, parent, visible, locked, transform, text_shape, kerning, pieces, bevel, borders, border_join, materials, effects, style, part,
                      part_own, shape,
                      light, model, extrude, revolve, sweep, camera, volume, motes, shadow, deforms, boolean, boolean_op, time_in, time_out, in_range,
                      solo_hidden] = o;
@@ -429,6 +446,7 @@ public:
             case ObjectType::Empty: break;
             case ObjectType::Text:
                 all(text_shape, kerning, effects);
+                if (pieces.enabled) add(pieces);
                 if (source_) add(style);  // 縁取りの style と同じ
                 extruded();
                 break;
@@ -540,10 +558,10 @@ public:
         all(default_value, min, max, bindings);
     }
     void add(const TextAnimator& o) {
-        const auto& [id, object, name, enabled, kind, unit, order, seed, direction, start, duration, overlap, curve, delay, bend, bend_direction, arc_rotate,
-                     arc_align, wiggle_speed, wiggle_correlation, wiggle_scale, wave_length, scatter_opacity, range_start, range_end, range_offset,
+        const auto& [id, object, name, enabled, kind, unit, order, by_letter, seed, direction, start, duration, overlap, curve, delay, bend, bend_direction,
+                     arc_rotate, arc_align, wiggle_speed, wiggle_correlation, wiggle_scale, wave_length, scatter_opacity, range_start, range_end, range_offset,
                      range_shape, type_speed, type_fade, position, rotation, scale, opacity, pivot] = o;
-        all(id, object, enabled, kind, unit, order, seed, direction, start, duration, overlap, curve, delay, bend, bend_direction, arc_rotate, arc_align,
+        all(id, object, enabled, kind, unit, order, by_letter, seed, direction, start, duration, overlap, curve, delay, bend, bend_direction, arc_rotate, arc_align,
             wiggle_speed, wiggle_correlation, wiggle_scale, wave_length, scatter_opacity, range_start, range_end, range_offset, range_shape, type_speed,
             type_fade, position, rotation, scale, opacity, pivot);  // id はキーの行き先
     }
@@ -621,7 +639,8 @@ public:
         };
         switch (o.type) {
             case ObjectType::Text:
-                all(o.text, o.kerning, text_anim_per_glyph(o.effects.anim));
+                all(o.text, o.kerning, text_anim_per_glyph(o.effects.anim), o.effects.anim.pieces != nullptr);
+                if (o.effects.anim.pieces) add(o.pieces);
                 extruded();
                 break;
             case ObjectType::Shape: add(o.shape); break;

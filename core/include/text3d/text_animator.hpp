@@ -21,6 +21,7 @@
 
 #include "text3d/math.hpp"
 #include "text3d/mesh.hpp"
+#include "text3d/pieces.hpp"
 #include "text3d/text_part.hpp"
 
 namespace text3d {
@@ -84,6 +85,7 @@ struct TextAnimParams {
     // Easing::Custom のときのカーブ: t = 0〜1 を等間隔に区切った点の値 (先頭 0、末尾 1 にそろえたもの)。
     // 2 点未満なら直線
     std::vector<float> custom_curve;
+    PieceRule pieces;  // 文字分解 (M2-84)。オンなら、単位が文字のとき、文字のパーツを 1 単位に数える
 };
 
 // 区間の中の進み方 (Custom なら custom_curve を線形補間)
@@ -111,6 +113,10 @@ std::vector<int> anim_unit_ranks(int count, AnimOrder order, std::uint32_t seed)
 // 文字列から分けた 1 文字 (TextMesh::part) の、単位 unit の番号と数。覚えていなければ count = 0
 UnitPlace part_unit(const TextPart& part, AnimUnit unit);
 
+// 文字列から分けた文字の、文字分解 (M2-84) のパーツの場所。分けたときに文字分解がオフで覚えていなければ、ほかの文字も自分と
+// 同じ数のパーツとみなして決める。table は自分だけの表
+PiecePlace part_pieces(const TextPart& part, const PieceTable& table);
+
 // 単位の重み (0 = 元のまま、1 = 変形した状態)。progress は全体の進み具合 (0〜1、範囲外は端に止める)
 float anim_unit_weight(int rank, int count, float progress, const TextAnimParams& params);
 
@@ -123,6 +129,9 @@ struct GlyphPose {
     float opacity = 1.0f;
     bool identity = true;  // 変形なし
 };
+
+// 文字分解 (M2-84) で数える単位か (単語・行・全体は変えない)
+constexpr bool letter_unit(AnimUnit unit) { return unit == AnimUnit::Characters || unit == AnimUnit::CharactersExcludingSpaces; }
 
 // 重み weight で transform を半分だけかけたような変形を作る。center は文字の中心
 GlyphPose make_glyph_pose(const AnimTransform& transform, float weight, Vec3 center);
@@ -175,6 +184,7 @@ struct DelayAnimParams {
     AnimOrder order = AnimOrder::Forward;
     std::uint32_t seed = 1;
     float delay = 0.05f;  // 1 単位ごとの遅れ (秒)。負なら後ろの単位ほど先に動く
+    PieceRule pieces;     // 文字分解 (M2-84)
 };
 // transform_at(t) は時刻 t の変形 (そのままかける。拡大率・不透明度も値そのもの)
 std::vector<GlyphPose> delay_glyph_poses(const TextMesh& mesh, std::u32string_view text, const DelayAnimParams& params,
@@ -182,7 +192,8 @@ std::vector<GlyphPose> delay_glyph_poses(const TextMesh& mesh, std::u32string_vi
 
 // 単位の順番 rank ごとの変形 (transform_of_rank(rank)、そのままかける) の文字ごとの変形
 std::vector<GlyphPose> ranked_glyph_poses(const TextMesh& mesh, std::u32string_view text, AnimUnit unit, AnimOrder order,
-                                          std::uint32_t seed, const std::function<AnimTransform(int)>& transform_of_rank);
+                                          std::uint32_t seed, const std::function<AnimTransform(int)>& transform_of_rank,
+                                          const PieceRule& pieces = {});
 
 // 文字を弧 (円) に沿って並べる。文字列の中心 (+ pivot) を通り、文字列の幅を bend_deg の角度に曲げる。
 // 文字は形を変えず、文字ごとに弧の上へ動かす (align なら弧の向きに回す)
@@ -222,6 +233,7 @@ struct RangeSelector {
     float offset = 0.0f;  // 始まりと終わりを一緒にずらす (0〜1 の外も可。外へ出た所は選ばれない)
     RangeShape shape = RangeShape::Square;
     AnimTransform transform;  // 重み 1 の所の変形
+    PieceRule pieces;         // 文字分解 (M2-84)。1文字ごとに始めからのときの割合は、その文字のパーツの数で決める
 };
 
 // 順番 rank の単位の重み (0 = かけない、1 = transform をそのまま)。count は単位の数

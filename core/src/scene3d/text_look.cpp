@@ -264,6 +264,14 @@ void append_transform_key(std::string& out, const text3d::AnimTransform& t) {
                   static_cast<double>(t.pivot.x), static_cast<double>(t.pivot.y), static_cast<double>(t.pivot.z));
     out += buf;
 }
+// 文字分解 (M2-84)。オフなら何も足さない
+void append_rule_key(std::string& out, const text3d::PieceRule& p) {
+    if (!p.on) return;
+    char buf[48];
+    std::snprintf(buf, sizeof(buf), "P%d,%d,%d,%d,%d;", static_cast<int>(p.order), p.restart ? 1 : 0, p.letter_pivot ? 1 : 0, p.numbered ? 1 : 0,
+                  p.border_last ? 1 : 0);
+    out += buf;
+}
 void append_range_key(std::string& out, const text3d::TextAnimParams& ap, float progress, bool active) {
     char buf[200];
     std::snprintf(buf, sizeof(buf), "a%d,%d,%d,%d,%d,%d,%g,%u,%g;", active ? 1 : 0, static_cast<int>(ap.unit),
@@ -272,6 +280,7 @@ void append_range_key(std::string& out, const text3d::TextAnimParams& ap, float 
                   static_cast<double>(progress));
     out += buf;
     append_transform_key(out, ap.transform);
+    append_rule_key(out, ap.pieces);
     for (float c : ap.custom_curve) {
         std::snprintf(buf, sizeof(buf), "%g,", static_cast<double>(c));
         out += buf;
@@ -301,6 +310,7 @@ std::string text_anim_key(const TextAnimation& a) {
                           static_cast<int>(r.shape));
             out += rbuf;
             append_transform_key(out, r.transform);
+            append_rule_key(out, r.pieces);
             continue;
         }
         if (!l.delay) {
@@ -312,8 +322,9 @@ std::string text_anim_key(const TextAnimation& a) {
         const text3d::DelayAnimParams& d = l.delay_params;
         std::snprintf(buf, sizeof(buf), "D%d,%d,%u,%g,%zu;", static_cast<int>(d.unit), static_cast<int>(d.order), d.seed,
                       static_cast<double>(d.delay), l.by_rank.size());
-        if (l.only_rank >= 0) out += "O" + std::to_string(l.only_rank) + ";";
+        for (const int rank : l.only_ranks) out += "O" + std::to_string(rank) + ";";
         out += buf;
+        append_rule_key(out, d.pieces);
         for (const text3d::AnimTransform& t : l.by_rank) append_transform_key(out, t);
     }
     return out;
@@ -433,6 +444,7 @@ Scene compose_text_scene(Scene stage, const TextLook& look) {
     // 文字ごとのカーニングもシーンデータのもの (M2-10)。番号はダイアログの今の文字列に合わせる
     text.kerning = it->kerning;
     if (!text.kerning.empty()) remap_kerning(text.kerning, display_text(text.text.string));
+    text.pieces = it->pieces;  // 文字分解も同じ (M2-84)。番号は、表を作るときに合わせる
     apply_text_materials(text, *it, s);  // 一覧の質感を割り当てた枠 (M1-10)
     *it = std::move(text);
     for (Material& m : make_text_materials(look)) s.materials.push_back(std::move(m));
@@ -589,17 +601,41 @@ std::unordered_map<std::string_view, AnimatorTracks> animator_tracks(const Scene
 
 }  // namespace
 
-void apply_text_animators(const Scene& base, double time, Scene& shown) {
-    if (shown.text_animators.empty()) return;
+void apply_text_animators(const Scene& base, double time, Scene& shown, const PieceTables& piece_tables) {
+    const auto wants_pieces = [&](const Object& o) { return piece_tables && o.type == ObjectType::Text && o.pieces.enabled; };
+    const bool any_pieces = std::any_of(shown.objects.begin(), shown.objects.end(), wants_pieces);
+    if (shown.text_animators.empty() && !any_pieces) return;
     const TextAnimatorTable table = text_animator_table(shown);
     std::optional<std::unordered_map<std::string_view, AnimatorTracks>> sources;  // ディレイがあるときだけ作る
+    std::optional<SceneIds> ids;
+    if (any_pieces) ids.emplace(shown);
     for (Object& o : shown.objects) {
         if (o.type != ObjectType::Text) continue;
         std::vector<TextAnimLayer>& layers = o.effects.anim.layers;
         layers.clear();
+        o.effects.anim.pieces.reset();
         const auto own = table.find(o.id);  // この文字に掛けるもの (M2-81)
+        // 文字分解 (M2-84): パーツごとに動かす段があるときだけ、分け方の表を引く (無ければ、形も重さも今までのまま)
+        const bool usable = wants_pieces(o) && !text_pieces_problem(shown, o, &*ids);
+        std::shared_ptr<const text3d::PieceTable>& pieces = o.effects.anim.pieces;
+        const auto piece_rule = [&](text3d::AnimUnit unit, bool by_letter, bool out) {
+            text3d::PieceRule rule;
+            if (!usable || by_letter || !text3d::letter_unit(unit)) return rule;
+            if (!pieces) pieces = piece_tables(o);
+            if (!pieces) return rule;
+            rule.on = true;
+            rule.order = o.pieces.order;
+            rule.restart = o.pieces.restart;
+            rule.letter_pivot = o.pieces.letter_pivot;
+            rule.border_last = out;
+            return rule;
+        };
+        if (text3d::TextAnimParams& dialog = o.effects.anim.params; o.effects.anim.enabled) {
+            dialog.pieces = piece_rule(dialog.unit, false, dialog.direction == text3d::AnimDirection::Out);
+        }
         if (own == table.end()) continue;
         const std::size_t letters = std::max<std::size_t>(display_text(o.text.string).size(), 1);
+        const text3d::TextPart* part = whole_part(o);
         int count = 0;
         for (const std::size_t index : own->second) {
             const TextAnimator& a = shown.text_animators[index];
@@ -609,16 +645,36 @@ void apply_text_animators(const Scene& base, double time, Scene& shown) {
             const auto unit = static_cast<text3d::AnimUnit>(std::clamp(static_cast<int>(a.unit), 0, 4));
             const auto order = static_cast<text3d::AnimOrder>(std::clamp(static_cast<int>(a.order), 0, 4));
             const auto seed = static_cast<std::uint32_t>(std::max(a.seed, 1));
-            // 単位ごとの変形を求める順番。文字列から分けた文字 (M2-83) は、元の文字列での自分の順番 1 つだけ
-            // (全部の順番を求めると、分けた文字の数の 2 乗の計算になる)
-            std::size_t first = 0, n = letters;
-            const auto only_own = [&](text3d::AnimOrder by) {
-                const text3d::TextPart* part = whole_part(o);
-                const text3d::UnitPlace place = part ? text3d::part_unit(*part, unit) : text3d::UnitPlace{};
-                if (place.count <= 0) return;
-                l.only_rank = text3d::anim_unit_ranks(place.count, by, seed)[static_cast<std::size_t>(place.index)];
-                first = static_cast<std::size_t>(l.only_rank);
-                n = 1;
+            const bool numbered = a.kind == TextAnimKind::Wiggle || a.kind == TextAnimKind::Scatter;  // 順番ではなく、単位の番号ごと
+            text3d::PieceRule rule;
+            if (a.kind != TextAnimKind::Arc) rule = piece_rule(unit, a.by_letter, a.direction == text3d::AnimDirection::Out);
+            rule.numbered = rule.on && numbered;
+            // ディレイなどの by_rank: 順番ごとの変形を求める。of(数, 始めの順番)。文字列から分けた文字 (M2-83) は、元の文字列での
+            // 自分の順番だけ (全部の順番を求めると、分けた文字の数の 2 乗の計算になる)
+            const auto fill = [&](const auto& of) {
+                l.delay = true;
+                l.delay_params.unit = unit;
+                l.delay_params.order = numbered ? text3d::AnimOrder::Forward : order;
+                l.delay_params.seed = seed;
+                l.delay_params.pieces = rule;
+                if (rule.on) {
+                    const text3d::PiecePlace place = part ? text3d::part_pieces(*part, *pieces) : text3d::PiecePlace{};
+                    const text3d::PieceRanks ranks =
+                        text3d::piece_ranks(*pieces, l.delay_params.order, seed, rule, part ? &place : nullptr, part ? part->letter.index : 0);
+                    if (!part) {
+                        l.by_rank = of(static_cast<std::size_t>(ranks.count), std::size_t{0});
+                        return;
+                    }
+                    l.only_ranks = ranks.ranks;
+                    std::sort(l.only_ranks.begin(), l.only_ranks.end());
+                    l.only_ranks.erase(std::unique(l.only_ranks.begin(), l.only_ranks.end()), l.only_ranks.end());
+                } else if (const text3d::UnitPlace place = part ? text3d::part_unit(*part, unit) : text3d::UnitPlace{}; place.count > 0) {
+                    l.only_ranks = {text3d::anim_unit_ranks(place.count, l.delay_params.order, seed)[static_cast<std::size_t>(place.index)]};
+                } else {
+                    l.by_rank = of(letters, std::size_t{0});
+                    return;
+                }
+                for (const int rank : l.only_ranks) l.by_rank.push_back(of(std::size_t{1}, static_cast<std::size_t>(rank)).front());
             };
             if (a.kind == TextAnimKind::Arc) {
                 l.arc = true;
@@ -640,25 +696,18 @@ void apply_text_animators(const Scene& base, double time, Scene& shown) {
                 rs.shape = static_cast<text3d::RangeShape>(
                     std::clamp(static_cast<int>(a.range_shape), 0, text3d::kRangeShapeCount - 1));
                 rs.transform = animator_transform(a);
+                rs.pieces = rule;
             } else if (a.kind == TextAnimKind::Wave || a.kind == TextAnimKind::Scatter ||
                        a.kind == TextAnimKind::Typewriter) {
                 // ゆらぎと同じ「単位ごとの変形」。ばらつきは単位の番号ごと、波・タイプライターは順番ごと
-                l.delay = true;
-                l.delay_params.unit = unit;
-                l.delay_params.order = a.kind == TextAnimKind::Scatter ? text3d::AnimOrder::Forward : order;
-                l.delay_params.seed = seed;
-                only_own(l.delay_params.order);
-                l.by_rank = a.kind == TextAnimKind::Wave      ? wave_transforms(a, n, time, first)
-                            : a.kind == TextAnimKind::Scatter ? scatter_transforms(a, n, first)
-                                                              : typewriter_transforms(a, n, time, first);
+                fill([&](std::size_t n, std::size_t first) {
+                    return a.kind == TextAnimKind::Wave      ? wave_transforms(a, n, time, first)
+                           : a.kind == TextAnimKind::Scatter ? scatter_transforms(a, n, first)
+                                                             : typewriter_transforms(a, n, time, first);
+                });
             } else if (a.kind == TextAnimKind::Wiggle) {
                 // ディレイと同じ「単位ごとの変形」の形で渡す (順番は前から = 単位の番号)
-                l.delay = true;
-                l.delay_params.unit = unit;
-                l.delay_params.order = text3d::AnimOrder::Forward;
-                l.delay_params.seed = seed;
-                only_own(text3d::AnimOrder::Forward);
-                l.by_rank = wiggle_transforms(a, n, time, first);
+                fill([&](std::size_t n, std::size_t first) { return wiggle_transforms(a, n, time, first); });
             } else if (a.kind == TextAnimKind::Entrance) {
                 text3d::TextAnimParams& p = l.params;
                 p.unit = unit;
@@ -667,6 +716,7 @@ void apply_text_animators(const Scene& base, double time, Scene& shown) {
                 p.direction = a.direction == text3d::AnimDirection::Out ? text3d::AnimDirection::Out : text3d::AnimDirection::In;
                 p.overlap = std::clamp(finite_or(a.overlap, 60.0f), 0.0f, 100.0f) / 100.0f;
                 p.transform = animator_transform(a);
+                p.pieces = rule;
                 const double start = finite_or(a.start, 0.0f);
                 const double duration = std::max(finite_or(a.duration, 0.0f), 0.0f);
                 const double u = duration > 0.0 ? (time - start) / duration : (time_reached(time, start) ? 1.0 : 0.0);
@@ -685,10 +735,6 @@ void apply_text_animators(const Scene& base, double time, Scene& shown) {
                     }
                 }
             } else {
-                l.delay = true;
-                l.delay_params.unit = unit;
-                l.delay_params.order = order;
-                l.delay_params.seed = seed;
                 l.delay_params.delay = finite_or(a.delay, 0.0f);
                 // この文字アニメの変形のキー (base のトラック) を、単位ごとに遅れた時刻で読む
                 if (!sources) sources = animator_tracks(base);
@@ -699,16 +745,15 @@ void apply_text_animators(const Scene& base, double time, Scene& shown) {
                         if (t->target.compare(a.id.size(), std::string::npos, ".delay") != 0) mini.animation.push_back(*t);
                     }
                 }
-                const text3d::AnimTransform now = animator_transform(a);
-                only_own(order);
-                l.by_rank.assign(n, now);
-                if (!mini.text_animators.empty() && !mini.animation.empty()) {
-                    for (std::size_t r = 0; r < n; ++r) {
+                const bool keyed = !mini.text_animators.empty() && !mini.animation.empty();
+                fill([&](std::size_t n, std::size_t first) {
+                    std::vector<text3d::AnimTransform> out(n, animator_transform(a));
+                    for (std::size_t r = 0; keyed && r < n; ++r) {
                         const double tr = time - static_cast<double>(first + r) * static_cast<double>(l.delay_params.delay);
-                        const Scene at = evaluate(mini, tr);
-                        l.by_rank[r] = animator_transform(at.text_animators.front());
+                        out[r] = animator_transform(evaluate(mini, tr).text_animators.front());
                     }
-                }
+                    return out;
+                });
             }
             layers.push_back(std::move(l));
         }
@@ -725,22 +770,32 @@ text3d::AnimatedTextMesh animate_text(const text3d::TextMesh& mesh, std::u32stri
         if (unit != text3d::AnimUnit::Whole) whole = false;
         any = true;
     };
-    if (anim.enabled && anim.active) add(text3d::text_glyph_poses(mesh, text, anim.params, anim.progress), anim.params.unit);
-    for (const TextAnimLayer& l : anim.layers) {
-        if (l.arc) {
-            if (!text3d::arc_at_rest(l.arc_params)) add(text3d::arc_glyph_poses(mesh, l.arc_params), text3d::AnimUnit::Characters);
-        } else if (l.range) {
-            if (!text3d::range_at_rest(l.range_params)) add(text3d::range_glyph_poses(mesh, text, l.range_params), l.range_params.unit);
-        } else if (l.delay) {
-            const text3d::DelayAnimParams& d = l.delay_params;
-            add(text3d::ranked_glyph_poses(mesh, text, d.unit, d.order, d.seed,
-                                           [&](int rank) {
-                                               const auto r = static_cast<std::size_t>(l.only_rank >= 0 ? (rank == l.only_rank ? 0 : -1) : rank);
-                                               return r < l.by_rank.size() ? l.by_rank[r] : text3d::AnimTransform{};
-                                           }),
-                d.unit);
-        } else {
-            add(text3d::text_glyph_poses(mesh, text, l.params, l.progress), l.params.unit);
+    // 文字分解 (M2-84): パーツごとの動きを先に、文字・単語・弧などの動きを後に掛ける。後から掛けるものは、パーツを付けたまま文字を動かす
+    for (const bool pieces : {true, false}) {
+        if (pieces && !anim.pieces) continue;
+        const auto now = [&](const text3d::PieceRule& rule) { return rule.on == pieces; };
+        if (anim.enabled && anim.active && now(anim.params.pieces)) add(text3d::text_glyph_poses(mesh, text, anim.params, anim.progress), anim.params.unit);
+        for (const TextAnimLayer& l : anim.layers) {
+            if (l.arc) {
+                if (!pieces && !text3d::arc_at_rest(l.arc_params)) add(text3d::arc_glyph_poses(mesh, l.arc_params), text3d::AnimUnit::Characters);
+            } else if (l.range) {
+                if (now(l.range_params.pieces) && !text3d::range_at_rest(l.range_params)) add(text3d::range_glyph_poses(mesh, text, l.range_params), l.range_params.unit);
+            } else if (l.delay) {
+                const text3d::DelayAnimParams& d = l.delay_params;
+                if (!now(d.pieces)) continue;
+                const auto of_rank = [&](int rank) {
+                    auto r = static_cast<std::size_t>(rank);
+                    if (!l.only_ranks.empty()) {
+                        const auto it = std::lower_bound(l.only_ranks.begin(), l.only_ranks.end(), rank);
+                        if (it == l.only_ranks.end() || *it != rank) return text3d::AnimTransform{};
+                        r = static_cast<std::size_t>(it - l.only_ranks.begin());
+                    }
+                    return r < l.by_rank.size() ? l.by_rank[r] : text3d::AnimTransform{};
+                };
+                add(text3d::ranked_glyph_poses(mesh, text, d.unit, d.order, d.seed, of_rank, d.pieces), d.unit);
+            } else if (now(l.params.pieces)) {
+                add(text3d::text_glyph_poses(mesh, text, l.params, l.progress), l.params.unit);
+            }
         }
     }
     return text3d::pose_text_mesh_layered(mesh, poses, any && whole);

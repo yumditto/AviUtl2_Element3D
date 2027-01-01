@@ -4,6 +4,8 @@
 // 字形の取得 (DirectWrite など) は GlyphSource として外から渡す。コアは Windows に依存しない
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -14,6 +16,7 @@
 #include "text3d/extrude.hpp"
 #include "text3d/layout.hpp"
 #include "text3d/outline.hpp"
+#include "text3d/pieces.hpp"
 #include "text3d/rich_text.hpp"
 #include "text3d/text_part.hpp"
 
@@ -44,6 +47,12 @@ public:
     }
 };
 
+// 文字分解 (3Dシーンの M2-84): 文字をパーツごとの ExtrudedGlyph に分ける。table に無い文字は分けない
+struct PieceMeshParams {
+    std::shared_ptr<const PieceTable> table;  // null なら分けない
+    bool letter_borders = false;              // 縁取りは、パーツごとではなく文字ごとに 1 つ
+};
+
 struct TextMeshParams {
     LayoutParams layout;
     ExtrudeParams extrude;
@@ -53,6 +62,8 @@ struct TextMeshParams {
     // 文字ごとのときは隣の文字の縁と面が重なってちらつかないよう、奇数番目の文字の縁を kGlyphBorderParityGap だけ奥へずらす
     bool borders_per_glyph = false;
     bool odd_borders = false;  // 奇数番目から始める (文字列から分けた文字。M2-83)。全文字でつながった縁取りも同じだけずらす
+    float border_shift = 0.0f;  // つながった縁取りを、さらに奥へずらす量 (px)。パーツずつに分けた物 (M2-84)
+    PieceMeshParams pieces;        // 文字分解 (縁取りは borders_per_glyph でなくても文字・パーツごと)
     std::optional<TextPart> part;  // 文字列から分けた 1 文字 (M2-83): 効果・画像・文字アニメの範囲を、元の文字列のものにする
 };
 
@@ -80,6 +91,7 @@ struct TextMesh {
     // もう頂点に掛けてある変形の id (M2-46。くり抜き・合体より前の変形)。描くときに掛けない
     std::vector<std::string> baked_deforms;
     std::optional<TextPart> part;       // TextMeshParams::part (文字アニメの順番と、シャインの中心に使う)
+    std::shared_ptr<const PieceTable> pieces;  // 文字をパーツに分けたとき、その表 (文字アニメの順番に使う)
     TextLayout layout;
     std::size_t triangle_count = 0;
     std::size_t failed_glyphs = 0;      // アウトラインはあるのに三角形分割できなかった文字の数
@@ -108,6 +120,12 @@ struct TextMeshCache {
         float smooth_angle_deg = 0.0f;
         BevelShape bevel;
         BorderBuildCache borders;  // 文字ごとの縁取り (borders_per_glyph のとき)
+        // 文字分解 (M2-84)
+        std::shared_ptr<const GlyphPieces> piece_source;  // split を作ったときの表の字形 (同じものなら使い回す)
+        std::vector<Piece> split;                         // shape を分けたもの (px)
+        std::vector<int> split_of;                        // split の番号 → 表の、元のパーツの番号
+        std::vector<std::uint16_t> wall_piece, cap_piece; // 押し出しの三角形 → split の番号 (形・ベベルを作り直したら空にする)
+        PieceBorderCache piece_borders;
     };
     // 鍵 = (スタイルの鍵 << 32) | コードポイント。スタイルなし (主のフォント) ならコードポイントそのもの
     std::unordered_map<std::uint64_t, Glyph> glyphs;

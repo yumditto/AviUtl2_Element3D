@@ -10,6 +10,7 @@
 #include "scene3d/frame.hpp"
 #include "scene3d/hierarchy.hpp"
 #include "scene3d/kerning.hpp"
+#include "scene3d/text_pieces.hpp"
 
 #include "text3d/bevel.hpp"
 
@@ -49,7 +50,8 @@ text3d::BevelQuality object_bevel_quality(const Object& object, bool draft) {
 void fill_extrude_params(const Object& object, float depth, text3d::BevelQuality bevel_quality, bool draft,
                          text3d::TextMeshParams& p) {
     if (const text3d::TextPart* part = whole_part(object)) p.part = *part;
-    p.odd_borders = object.part && object.part->letter.index % 2 == 1;
+    if (object.part && object.part->border_step > 0) p.border_shift = text3d::piece_border_shift(object.part->border_step);  // パーツずつに分けた物 (M2-84)
+    else p.odd_borders = object.part && object.part->letter.index % 2 == 1;
     p.extrude.depth = std::max(finite_or(depth, 0.0f), 0.0f);
     const float bw = std::max(finite_or(object.bevel.width, 0.0f), 0.0f);
     const float bd = std::max(finite_or(object.bevel.depth, 0.0f), 0.0f);
@@ -108,6 +110,10 @@ void append_extrude_key(std::string& k, const text3d::TextMeshParams& p) {
         }
     }
     if (p.odd_borders && !p.borders.layers.empty()) k += "G";
+    if (p.border_shift != 0.0f && !p.borders.layers.empty()) {
+        k += "H";
+        append_float(k, p.border_shift);
+    }
     append_float(k, p.extrude.depth);
     append_float(k, p.extrude.smooth_angle_deg);
     append_bevel(k, p.extrude.bevel);
@@ -227,6 +233,8 @@ TextShapeRequest make_text_shape_request(const Object& object, ShapeQuality qual
 
     // 文字アニメで単位が「全体」以外なら、縁取りも文字と一緒に動くよう文字ごとに作る (3Dtext と同じ)
     p.borders_per_glyph = text_anim_per_glyph(object.effects.anim);
+    // 文字分解 (M2-84): パーツごとに動かす段があるときだけ、形もパーツごとに分ける
+    p.pieces = {object.effects.anim.pieces, object.pieces.letter_borders};
 
     // 鍵: 形に効く値をすべて並べる
     std::string& k = r.key;
@@ -255,6 +263,7 @@ TextShapeRequest make_text_shape_request(const Object& object, ShapeQuality qual
         append_float(k, move.y);
         append_float(k, move.z);
     }
+    if (p.pieces.table) append_piece_key(k, object.pieces);
     return r;
 }
 

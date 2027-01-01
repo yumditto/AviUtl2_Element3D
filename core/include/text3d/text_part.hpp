@@ -6,6 +6,7 @@
 #include <cmath>
 
 #include "text3d/mesh.hpp"
+#include "text3d/pieces.hpp"
 
 namespace text3d {
 
@@ -20,10 +21,13 @@ struct TextPart {
     // 自分の範囲 (外接直方体) を、元の文字列の範囲まで広げる量 (px)。lo は 0 以下、hi は 0 以上。
     // 端からの差で持つので、後から縁取りの太さや奥行きを変えても (キーで動かしても) 合う
     Vec3 lo, hi;
-    UnitPlace letter, word, line;
+    UnitPlace letter{}, word{}, line{};
+    PiecePlace pieces{};  // 文字分解 (M2-84) のパーツの番号。分けたときに文字分解がオンだったときだけ
+    // パーツずつに分けた物 (M2-84) の、縁取りを奥へずらす段 (1 段 = kPieceBorderGap の半分)。0 なら文字の番号の偶数・奇数で決める
+    int border_step = 0;
     bool operator==(const TextPart& o) const {
         return lo.x == o.lo.x && lo.y == o.lo.y && lo.z == o.lo.z && hi.x == o.hi.x && hi.y == o.hi.y && hi.z == o.hi.z &&
-               letter == o.letter && word == o.word && line == o.line;
+               letter == o.letter && word == o.word && line == o.line && pieces == o.pieces && border_step == o.border_step;
     }
 };
 

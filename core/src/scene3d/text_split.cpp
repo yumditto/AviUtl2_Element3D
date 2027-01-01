@@ -8,6 +8,7 @@
 
 #include "scene3d/animation.hpp"
 #include "scene3d/hierarchy.hpp"
+#include "scene3d/kerning.hpp"
 #include "scene3d/material_edit.hpp"
 #include "scene3d/modifiers.hpp"
 #include "scene3d/object_edit.hpp"
@@ -15,7 +16,10 @@
 #include "scene3d/scene_text.hpp"
 #include "scene3d/text_anim_edit.hpp"
 #include "scene3d/text_look.hpp"
+#include "scene3d/text_pieces.hpp"
+#include "text3d/border.hpp"
 #include "text3d/rich_text.hpp"
+#include "text3d/tessellate.hpp"
 
 namespace scene3d {
 
@@ -54,6 +58,7 @@ private:
 // 分ける 1 文字
 struct Letter {
     char32_t c = 0;
+    std::size_t text_index = 0;          // 制御文字を除いた文字列での位置
     text3d::RichStyle style;             // 大きさ・フォント・太字・斜体 (どれも決まった値)
     text3d::GlyphSource* source = nullptr;
     Vec2 origin;                         // 元の文字列での、ベースラインの左端
@@ -101,6 +106,7 @@ Letters find_letters(const Object& shown, GlyphSourceFactory& fonts) {
         if (placed >= mesh.layout.glyphs.size()) break;
         Letter l;
         l.c = request.text[i];
+        l.text_index = i;
         l.style = {request.size, request.font, false, false};
         l.source = out.glyphs.main.get();
         if (const std::size_t s = i < request.style_of.size() ? request.style_of[i] : 0u; styles && s > 0 && s < styles->sources.size() && styles->sources[s]) {
@@ -167,6 +173,70 @@ ProfilePath finish_path(const ProfilePath& path) {
             p.out = tidy(p.out);
         }
     }
+    return out;
+}
+
+// 1 文字のパスを、つながっていない部分 (パーツ) ごとに分ける (M2-84)。番号は分け方の表 table のまとめた後の番号。
+// パスは偶奇で塗るので、囲まれている数が偶数の輪郭が外側、奇数の輪郭がその穴
+std::vector<ProfilePath> split_path(const ProfilePath& path, const text3d::LetterPieces& table, Vec2 origin, float size) {
+    std::vector<ProfilePath> out(table.groups.size());
+    const std::size_t n = path.size();
+    std::vector<text3d::Piece> flat(n);
+    std::vector<Vec2> spot(n);  // 輪郭のすぐ内側の点
+    for (std::size_t i = 0; i < n; ++i) {
+        text3d::Contour c = flatten_path_contour(path[i], 0.1f);
+        float area = 0.0f, best = -1.0f;
+        Vec2 a{}, b{};
+        for (std::size_t k = 0; k < c.size(); ++k) {
+            const Vec2 p = c[k], q = c[(k + 1) % c.size()];
+            area += text3d::cross(p, q);
+            if (const float len = text3d::length(q - p); len > best) best = len, a = p, b = q;
+        }
+        if (best > 0.0f) {
+            const Vec2 normal = Vec2{a.y - b.y, b.x - a.x} * ((area > 0.0f ? 1.0f : -1.0f) * std::min(0.05f, best * 0.1f) / best);
+            spot[i] = (a + b) * 0.5f + normal;
+        }
+        flat[i].area = std::abs(area);
+        flat[i].contours.push_back(std::move(c));
+        flat[i].lo = {-1e30f, -1e30f};
+        flat[i].hi = {1e30f, 1e30f};
+    }
+    std::vector<std::size_t> outer(n);
+    std::vector<int> depth(n, 0);
+    for (std::size_t i = 0; i < n; ++i) {
+        outer[i] = i;
+        for (std::size_t k = 0; k < n; ++k) {
+            if (k == i || !text3d::inside(flat[k], spot[i])) continue;
+            ++depth[i];
+            if (outer[i] == i || flat[k].area < flat[outer[i]].area) outer[i] = k;  // すぐ外の輪郭
+        }
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        const Vec2 p = (spot[depth[i] % 2 == 0 ? i : outer[i]] - origin) * (1.0f / size);
+        const int piece = text3d::piece_at(table.glyph->pieces, p);
+        if (piece >= 0) out[static_cast<std::size_t>(table.group_of[static_cast<std::size_t>(piece)])].push_back(path[i]);
+    }
+    return out;
+}
+
+// 縁取りの外形 (パーツどうしの重なりを調べるため)
+std::vector<text3d::BorderLayerParams> border_outlines(const Object& o) {
+    std::vector<text3d::BorderLayerParams> out;
+    for (const Border& b : o.borders) {
+        text3d::BorderLayerParams& l = out.emplace_back();
+        l.width = std::isfinite(b.width) ? std::max(b.width, 0.0f) : 0.0f;
+        l.join = o.border_join;
+    }
+    return out;
+}
+
+// 文字分解の設定のうち、文字列 text の index 番目の文字 (letter) の分
+TextPieces letter_pieces(const TextPieces& from, int index, std::u32string_view letter, std::u32string_view text) {
+    TextPieces out = from;
+    remap_pieces(out, text);
+    std::erase_if(out.letters, [&](const LetterGroups& l) { return l.index != index; });
+    for (LetterGroups& l : out.letters) l.index = 0;
+    out.text = out.letters.empty() ? std::string() : kerning_text(letter);
     return out;
 }
 
@@ -291,13 +361,6 @@ std::vector<std::string> lost_effects(const Scene& scene, const Object& shown, c
     return out;
 }
 
-bool combined(const Scene& scene, const Object& o) {
-    if (std::any_of(o.deforms.begin(), o.deforms.end(), [](const Deformer& d) { return d.combines(); })) return true;
-    if (boolean_host(scene, o)) return true;
-    const Object* parent = o.parent.empty() ? nullptr : find_object(scene, o.parent);
-    return parent && (is_boolean_group(*parent) || boolean_step_of(*parent, o.id) >= 0);
-}
-
 }  // namespace
 
 const char* text_split_problem(const Scene& shown, const Object& text, TextSplit kind) {
@@ -307,9 +370,9 @@ const char* text_split_problem(const Scene& shown, const Object& text, TextSplit
     const auto count = std::count_if(letters.begin(), letters.end(), [](char32_t c) { return !is_blank(c); });
     if (count == 0) return "文字がありません";
     if (kind == TextSplit::OnePath) return nullptr;
-    if (count == 1) return "1文字だけなので分けられません";
+    if (count == 1 && kind != TextSplit::Pieces) return "1文字だけなので分けられません";
     if (count > kMaxSplitLetters) return "文字が多すぎます (500 文字まで)";
-    if (combined(shown, text)) return "くり抜き・合体に使っている文字は分けられません";
+    if (is_combined_text(shown, text)) return "くり抜き・合体に使っている文字は分けられません";
     return nullptr;
 }
 
@@ -330,7 +393,32 @@ TextSplitResult split_text(Scene& scene, std::string_view id_view, TextSplit kin
     if (!found.glyphs.main) return failed("フォントを開けません");
     const std::vector<Letter>& letters = found.list;
     if (letters.empty()) return failed("形のある文字がありません");
-    if (kind != TextSplit::OnePath && letters.size() < 2) return failed("1文字だけなので分けられません");
+    if (kind != TextSplit::OnePath && kind != TextSplit::Pieces && letters.size() < 2) return failed("1文字だけなので分けられません");
+    const bool split = kind != TextSplit::OnePath;
+
+    // 文字分解 (M2-84) の分け方。「1文字ずつに分解」では、動きの順番を受け継ぐため
+    std::shared_ptr<const text3d::PieceTable> pieces;
+    if (kind == TextSplit::Pieces || (kind == TextSplit::Letters && shown.pieces.enabled)) {
+        Object by = shown;
+        by.text = text_look_of(shown).text;
+        if (!by.pieces.enabled) by.pieces = {};  // オフの間の、まとめ方は使わない
+        pieces = PieceCache().get(by, fonts);
+        if (!pieces && kind == TextSplit::Pieces) return failed("形のある文字がありません");
+    }
+    if (kind == TextSplit::Pieces) {
+        if (pieces->total < 2) return failed("パーツが 1 つだけなので分けられません");
+        if (pieces->total > kMaxSplitLetters) return failed("パーツが多すぎます (500 個まで)");
+    }
+
+    // 新しいオブジェクトの元。文字 letter の、全部かパーツ 1 つ
+    struct Part {
+        std::size_t letter = 0;
+        int piece = -1;     // まとめた後の番号。-1 = 文字全部
+        Bounds box;         // 元の文字列の座標
+        int border_step = 0;
+        std::size_t path = 0;
+    };
+    std::vector<Part> parts;
 
     // パスは、シーンを変える前に作る (上限を超えたら、何もしないで知らせる)
     std::vector<ProfilePath> paths;
@@ -338,11 +426,39 @@ TextSplitResult split_text(Scene& scene, std::string_view id_view, TextSplit kin
         ProfilePath all;
         for (const Letter& l : letters) add_outline(l, all);
         paths.push_back(finish_path(all));
-    } else if (kind == TextSplit::LetterPaths) {
-        for (const Letter& l : letters) {
+    } else {
+        for (std::size_t k = 0; k < letters.size(); ++k) {
+            const Letter& l = letters[k];
+            parts.push_back({k, -1, l.box, 0, paths.size()});
+            if (kind == TextSplit::Letters) continue;
             ProfilePath one;
             add_outline(l, one);
             paths.push_back(finish_path(one));
+            const text3d::LetterPieces* table = kind == TextSplit::Pieces ? pieces->find(l.text_index) : nullptr;
+            if (!table || table->groups.size() < 2) continue;  // 1 つだけの文字は、文字のまま
+            one = std::move(paths.back());
+            paths.pop_back();
+            parts.pop_back();
+            std::vector<ProfilePath> split_up = split_path(one, *table, l.origin, l.style.size);
+            std::erase_if(split_up, [](const ProfilePath& p) { return p.empty(); });
+            // 隣のパーツの縁取りは重なるので、重なる相手どうしの奥行きをずらす (文字分解と同じ段)
+            std::vector<std::vector<text3d::Contour>> flat;
+            for (const ProfilePath& p : split_up) flat.push_back(text3d::tessellate(flatten_profile_path(p, 0.1f)).boundaries);
+            std::vector<int> steps(flat.size(), 0);
+            if (!shown.borders.empty()) steps = text3d::piece_border_steps(flat, border_outlines(shown));
+            for (std::size_t i = 0; i < split_up.size(); ++i) {
+                Part part{k, static_cast<int>(i), l.box, text3d::piece_border_step(steps[i], l.part.letter.index % 2 == 1), paths.size()};
+                part.box.min.x = part.box.min.y = 1e30f;
+                part.box.max.x = part.box.max.y = -1e30f;
+                for (const text3d::Contour& c : flat[i]) {
+                    for (const Vec2 p : c) {
+                        part.box.min = {std::min(part.box.min.x, p.x), std::min(part.box.min.y, p.y), part.box.min.z};
+                        part.box.max = {std::max(part.box.max.x, p.x), std::max(part.box.max.y, p.y), part.box.max.z};
+                    }
+                }
+                parts.push_back(part);
+                paths.push_back(std::move(split_up[i]));
+            }
         }
     }
     for (const ProfilePath& p : paths) {
@@ -357,7 +473,6 @@ TextSplitResult split_text(Scene& scene, std::string_view id_view, TextSplit kin
     IdMaker ids(scene);
     const std::size_t index = static_cast<std::size_t>(at - scene.objects.begin());
     const Object original = scene.objects[index];
-    const bool split = kind != TextSplit::OnePath;
 
     // 変形のうち、散布とその後ろは、グループに残す (写しは文字列ごと並べるもの。文字ごとに散らすと、並びが変わる)
     std::set<std::string, std::less<>> group_deforms;
@@ -413,36 +528,58 @@ TextSplitResult split_text(Scene& scene, std::string_view id_view, TextSplit kin
         base.text.line_spacing = 0.0f;
     }
 
-    // 新しいオブジェクト
+    // 新しいオブジェクト。位置とピボットは、字 (パーツ) の中心に置く。同じ値なので、形は動かない (回転と拡大は、その中心で)
     std::vector<Object> made;
-    if (split) {
-        for (std::size_t k = 0; k < letters.size(); ++k) {
-            const Letter& l = letters[k];
-            Object o = base;
-            o.id = ids.next("o");
-            o.name = text3d::utf32_to_utf8(std::u32string_view(&l.c, 1));
-            // 位置とピボットを字の中心に置く。同じ値なので、形は動かない (回転と拡大は、字の中心で)
-            o.transform = {};
-            o.transform.position = o.transform.pivot = (l.box.min + l.box.max) * 0.5f;
-            o.part = l.part;
-            if (kind == TextSplit::Letters) {
-                o.text.string = (l.style.bold || l.style.italic ? std::string("<s,,") + (l.style.bold ? "B" : "") + (l.style.italic ? "I" : "") + ">" : std::string()) + o.name;
-                o.text.font = l.style.font;
-                o.text.size = l.style.size;
-                const Vec2 alone = alone_origin(l);
-                o.text.offset = {l.origin.x - alone.x, l.origin.y - alone.y, l.z};
-            } else {
-                o.extrude.path = std::move(paths[k]);
-                o.transform.pivot.z -= l.z;  // 押し出しは奥行きのずれを持てないので、位置でずらす
-            }
-            for (Deformer& d : o.deforms) {
-                if (!d.deforms()) continue;
-                d.range_lo = found.whole.min + d.range_lo - l.box.min;
-                d.range_hi = found.whole.max + d.range_hi - l.box.max;
-            }
-            result.parts.push_back(o.id);
-            made.push_back(std::move(o));
+    std::vector<std::pair<std::size_t, Object>> letter_groups;  // パーツに分けた文字のグループ。入れる場所 (made の番号) の順
+    for (std::size_t n = 0; n < parts.size(); ++n) {
+        const Part& p = parts[n];
+        const Letter& l = letters[p.letter];
+        const std::string name = text3d::utf32_to_utf8(std::u32string_view(&l.c, 1));
+        if (p.piece == 0 && letters.size() > 1) {  // 文字が 1 つだけなら、元の文字のグループがその役をする
+            Object group;
+            group.id = ids.next("o");
+            group.name = name;
+            group.type = ObjectType::Empty;
+            group.parent = id;
+            group.transform.position = group.transform.pivot = (l.box.min + l.box.max) * 0.5f;
+            letter_groups.emplace_back(made.size(), std::move(group));
         }
+        Object o = base;
+        o.id = ids.next("o");
+        o.name = p.piece < 0 ? name : name + " " + std::to_string(p.piece + 1);
+        if (p.piece >= 0 && letters.size() > 1) o.parent = letter_groups.back().second.id;
+        o.transform = {};
+        o.transform.position = o.transform.pivot = (p.box.min + p.box.max) * 0.5f;
+        o.part = l.part;
+        o.part->lo = l.part.lo + l.box.min - p.box.min;
+        o.part->hi = l.part.hi + l.box.max - p.box.max;
+        o.part->border_step = p.border_step;
+        o.pieces = {};
+        if (kind == TextSplit::Letters) {
+            o.text.string = (l.style.bold || l.style.italic ? std::string("<s,,") + (l.style.bold ? "B" : "") + (l.style.italic ? "I" : "") + ">" : std::string()) + o.name;
+            o.text.font = l.style.font;
+            o.text.size = l.style.size;
+            const Vec2 alone = alone_origin(l);
+            o.text.offset = {l.origin.x - alone.x, l.origin.y - alone.y, l.z};
+            o.pieces = letter_pieces(shown.pieces, static_cast<int>(l.text_index), std::u32string_view(&l.c, 1), display_text(shown.text.string));
+            if (pieces) {
+                // もう一度分けるときは、前の元の文字列での番号を受け継ぐ
+                if (const text3d::TextPart* from = whole_part(shown); from && from->pieces.count > 0) o.part->pieces = from->pieces;
+                else if (const text3d::LetterPieces* at_table = pieces->find(l.text_index)) {
+                    o.part->pieces = text3d::piece_place(*pieces, static_cast<std::size_t>(at_table - pieces->letters.data()));
+                }
+            }
+        } else {
+            o.extrude.path = std::move(paths[p.path]);
+            o.transform.pivot.z -= l.z;  // 押し出しは奥行きのずれを持てないので、位置でずらす
+        }
+        for (Deformer& d : o.deforms) {
+            if (!d.deforms()) continue;
+            d.range_lo = found.whole.min + d.range_lo - p.box.min;
+            d.range_hi = found.whole.max + d.range_hi - p.box.max;
+        }
+        result.parts.push_back(o.id);
+        made.push_back(std::move(o));
     }
 
     // キーとコントロールの結び付けを、新しい行き先へ写す
@@ -524,6 +661,10 @@ TextSplitResult split_text(Scene& scene, std::string_view id_view, TextSplit kin
         group.time_out = original.time_out;
         group.deforms = std::move(group_steps);
         scene.objects[index] = std::move(group);
+        for (auto it = letter_groups.rbegin(); it != letter_groups.rend(); ++it) {  // 後ろから入れると、前の番号がずれない
+            result.groups.push_back(it->second.id);
+            made.insert(made.begin() + static_cast<std::ptrdiff_t>(it->first), std::move(it->second));
+        }
         scene.objects.insert(scene.objects.begin() + static_cast<std::ptrdiff_t>(index) + 1, std::make_move_iterator(made.begin()),
                              std::make_move_iterator(made.end()));
     } else {

@@ -112,6 +112,36 @@ struct BorderBuildCache {
 std::vector<BorderLayerMesh> build_borders(const BorderBase& base, const BorderParams& params,
                                            BorderBuildCache* cache = nullptr);
 
+//---------------------------------------------------------------------
+//	パーツごとの縁取り (3Dシーンの M2-84、文字分解)
+//---------------------------------------------------------------------
+// 1 文字をパーツに分けて動かすとき、縁もパーツごとに全部の幅で作る。隣のパーツの縁は重なるので、
+//   1. 重なる相手どうしは、縁の奥行きをずらす (step)。同じ奥行きの面どうしがちらつかない
+//   2. 隣のパーツの文字 (縁 2 からは、隣の 1 つ内側の縁) の所は、縁の前面をそのベベルの裾より奥へ下げる (受け皿)。
+//      下げないと、こちらの縁が隣のベベルの角を隠し、分ける前と違う絵になる
+// どちらも形に入れておくので、動き出すときに縁の見え方は変わらない
+struct PieceBorderMesh {
+    std::vector<BorderLayerMesh> layers;  // 縁ごと。奥行きのずれは入っていない
+    int step = 0;                         // 奥へずらす段 (0〜)。重なる相手どうしは違う段
+};
+// 直前の結果。値 (全点) が同じなら作り直さない
+struct PieceBorderCache {
+    bool ready = false;
+    std::vector<std::vector<Contour>> pieces;
+    ExtrudeZ z;
+    BorderParams params;
+    std::vector<PieceBorderMesh> result;
+};
+// 1 段のずれ (px)。奇数番目の文字は、さらに半段ずらす (隣の文字のパーツとも、違う奥行きになる)
+inline constexpr float kPieceBorderGap = 0.25f;
+constexpr int piece_border_step(int step, bool odd_letter) { return step * 2 + (odd_letter ? 1 : 0); }  // 半段ずつの番号
+constexpr float piece_border_shift(int half_steps) { return kPieceBorderGap * 0.5f * static_cast<float>(half_steps); }
+// 1 文字のパーツごとの輪郭 pieces から、段だけを決める (パーツずつに分けるとき)
+std::vector<int> piece_border_steps(const std::vector<std::vector<Contour>>& pieces, const std::vector<BorderLayerParams>& layers);
+// pieces: 1 文字のパーツごとの輪郭。戻り値は pieces と同じ並び
+const std::vector<PieceBorderMesh>& build_piece_borders(const std::vector<std::vector<Contour>>& pieces, const ExtrudeZ& z,
+                                                        const BorderParams& params, PieceBorderCache& cache);
+
 // 輪郭の集まりが全点まで同じか
 bool same_contours(const std::vector<Contour>& a, const std::vector<Contour>& b);
 

@@ -7,6 +7,7 @@
 // 形は文字を並べたあとにずらして作る (制御文字 <p> と同じ。揃えは並べたときのまま)。縁取りもずらした文字でつながる。
 // 文字列が変わったら (ダイアログで文字を打ち直したなど)、前と同じ所は同じ番号のまま、変わった所より後ろは
 // 増えた・減った文字の数だけ番号をずらす。変わった所の中は、新しい文字の数より後ろの番号を消す。
+#include <functional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -19,6 +20,10 @@ namespace scene3d {
 
 // UTF-32 → UTF-8 (Kerning::text に入れる形)
 std::string kerning_text(std::u32string_view display);
+
+// 文字の番号の付け替え: 文字列が before から now (制御文字を除いた文字列) に変わったとき、前の番号 → 今の番号 (無くなれば -1)。
+// before が空 (文字列を覚えていない) なら、番号はそのまま。カーニングと文字分解 (text_pieces.hpp) で使う
+std::function<int(int)> letter_remap(const std::string& before, std::u32string_view now);
 
 // 文字列が k.text から now (制御文字を除いた文字列) に変わったとき、番号を合わせて k.text を now にする。
 // 消した文字の id を返す (キーは prune_animation で消える)
