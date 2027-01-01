@@ -100,7 +100,7 @@ void text_anim_rows(TextAnimator& a, const TextAnimator& def, bool pieces) {
     const auto unit_row = [&](const char* help) {
         combo_enum("単位", help, &a.unit, kUnits, 5);
         if (pieces && text3d::letter_unit(a.unit)) {
-            check("文字のまとまり", "文字分解がオンでも、この動きはパーツに分けず、文字のまとまりで動かします。パーツごとの動きと重ねられます", &a.by_letter);
+            check("文字ごと", "文字分解がオンでも、この動きはパーツに分けず、文字のまとまりで動かします。パーツごとの動きと重ねられます", &a.by_letter);
         }
     };
     const ui::Num move_num{0.5f, 0.0f, 0.0f, "%.1f"};

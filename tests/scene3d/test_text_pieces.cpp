@@ -319,6 +319,38 @@ TEST_CASE("文字分解: オンにしただけでは、形も鍵も変わらな�
     }
 }
 
+TEST_CASE("文字分解: 同じ文字列・同じ設定の文字を 100 個置いても、形と表は 1 回だけ作る (M2-84)") {
+    Scene s = text_scene("iXO");
+    s.objects[0].borders = {Border{}, Border{}};
+    add_delay(s);
+    for (int i = 1; i < 100; ++i) {
+        Object o = s.objects[0];
+        o.id = "t" + std::to_string(i);
+        TextAnimator a = s.text_animators[0];
+        a.id = "b" + std::to_string(i);
+        a.object = o.id;
+        a.delay = 0.01f * static_cast<float>(i);  // 動きは違ってよい
+        s.objects.push_back(std::move(o));
+        s.text_animators.push_back(std::move(a));
+    }
+    CurveFactory fonts;
+    PieceCache pieces;
+    SharedShapeCache shared;
+    ShapeBuilder builder(&shared);
+    for (const double t : {0.4, 0.1}) {
+        Scene shown = evaluate(s, t);
+        compose_scene_texts(shown, t);
+        apply_text_animators(s, t, shown, [&](const Object& o) { return pieces.get(o, fonts); });
+        for (const Object& o : shown.objects) {
+            const std::shared_ptr<const BuiltShape> shape = builder.get(o, ShapeQuality::Final, fonts, &shown);
+            REQUIRE(shape);
+            CHECK(shape->mesh->glyphs.size() == 4);  // i の 2 つ・X・O
+        }
+    }
+    CHECK(builder.built == 1);
+    CHECK(pieces.split_glyphs == 3);
+}
+
 TEST_CASE("文字分解: 視点の線は、動いているパーツの所に出て、その中を押すと選べる (M2-84)") {
     Shown show;
     Scene s = text_scene("iO");
