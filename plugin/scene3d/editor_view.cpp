@@ -396,8 +396,10 @@ bool toggle_letter_at(float x, float y, ImVec2 size) {
 
 void pick_in_view(float x, float y, ImVec2 size) {
     // 文字ごとのカーニング (M2-10): 選んでいる文字のオブジェクトの文字の上を Shift+クリックすると文字を選ぶ
-    if (ImGui::GetIO().KeyShift && toggle_letter_at(x, y, size)) return;
-    const bool had_letters = !g.letters.empty();
+    // 右の設定で「文字分解」を開いている間は、文字の代わりにパーツを選ぶ (M2-84)
+    if (ImGui::GetIO().KeyShift && (picking_pieces() ? toggle_piece_at(x, y, size) : toggle_letter_at(x, y, size))) return;
+    const bool had_pieces = clear_picked_pieces();
+    const bool had_letters = !g.letters.empty() || had_pieces;
     g.letters.clear();
     // グループの中身は一番外のグループを選ぶ (ダブルクリックで 1 つ中へ)
     const bool deeper = ImGui::GetIO().MouseClickedLastCount[ImGuiMouseButton_Left] >= 2;
@@ -475,6 +477,7 @@ void draw_selection_box(ImDrawList* dl, ImVec2 pos, ImVec2 size) {
         draw_object_box(dl, pos, size, cam, *o, ui::px(id == ids.back() && ids.size() > 1 ? ui::kLineBold : ui::kLine));
     }
     draw_mesh_boxes(dl, pos, size, cam);
+    draw_piece_lines(dl, pos, size);
     // 選んでいる文字 (M2-10): 文字ごとの枠 (太く)
     if (const Object* owner = letter_owner(); owner && !owner->solo_hidden && !g.letters.empty() && g.worker) {
         if (const std::shared_ptr<const BuiltShape> shape = g.worker->shape(owner->id); shape && shape->mesh) {

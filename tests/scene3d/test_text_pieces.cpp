@@ -16,6 +16,7 @@
 #include "scene3d/modifiers.hpp"
 #include "scene3d/object_edit.hpp"
 #include "scene3d/picture_key.hpp"
+#include "scene3d/piece_lines.hpp"
 #include "scene3d/scene_io.hpp"
 #include "scene3d/scene_text.hpp"
 #include "scene3d/text_anim_edit.hpp"
@@ -316,6 +317,42 @@ TEST_CASE("文字分解: オンにしただけでは、形も鍵も変わらな�
         on.objects[0].pieces.letter_borders = true;
         CHECK(request(on).key != key);
     }
+}
+
+TEST_CASE("文字分解: 視点の線は、動いているパーツの所に出て、その中を押すと選べる (M2-84)") {
+    Shown show;
+    Scene s = text_scene("iO");
+    SUBCASE("文字アニメなし (文字ごとの形)") {}
+    SUBCASE("パーツごとに動いている") { add_delay(s); }
+    const Scene shown = show.at(s, 0.5);
+    const Object& o = show.text(shown);
+    const auto shape = show.builder.get(o, ShapeQuality::Final, show.fonts, &shown);
+    const auto table = show.pieces.get(o, show.fonts);
+    const std::vector<PieceOutline> lines = piece_outlines(*shape->mesh, *table);
+    REQUIRE(lines.size() == 3);
+    CHECK(lines[0].ref == PieceRef{0, 0});
+    CHECK(lines[1].ref == PieceRef{0, 1});
+    CHECK(lines[2].ref == PieceRef{1, 0});
+    CHECK(lines[2].contours.size() == 2);  // 穴も
+    const FrameCamera camera = make_frame_camera(nullptr, 800.0f, 600.0f, 600.0f);
+    const std::vector<ScreenPiece> screen = screen_pieces(shown, o, *shape->mesh, shape->text, lines, camera, 800.0f, 600.0f);
+    REQUIRE(screen.size() == 3);
+    const auto middle = [&](std::size_t k) {
+        Vec2 lo{1e30f, 1e30f}, hi{-1e30f, -1e30f};
+        for (const Vec2 p : screen[k].contours[0]) {
+            lo = {std::min(lo.x, p.x), std::min(lo.y, p.y)};
+            hi = {std::max(hi.x, p.x), std::max(hi.y, p.y)};
+        }
+        return (lo + hi) * 0.5f;
+    };
+    CHECK(pick_piece(screen, middle(0)) == PieceRef{0, 0});
+    CHECK(pick_piece(screen, middle(1)) == PieceRef{0, 1});
+    CHECK_FALSE(pick_piece(screen, middle(2)));  // 輪の穴
+    CHECK_FALSE(pick_piece(screen, Vec2{2.0f, 2.0f}));
+    // 点は棒より上。動いていれば、先に動く点の方が右にある (ふだんは同じ所)
+    CHECK(middle(0).y < middle(1).y);
+    if (s.text_animators.empty()) CHECK(middle(0).x == doctest::Approx(middle(1).x).epsilon(0.001));
+    else CHECK(middle(0).x > middle(1).x + 1.0f);
 }
 
 TEST_CASE("文字分解: ダイアログと同じ 1 段の文字アニメにも効く (M2-84)") {

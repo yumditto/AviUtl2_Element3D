@@ -112,6 +112,8 @@ std::vector<text3d::AnimTransform> typewriter_transforms(const TextAnimator& a, 
 
 // 文字アニメ (ダイアログのもの → エディタのものを上から順に) を重ねてかけた、描く並び
 text3d::AnimatedTextMesh animate_text(const text3d::TextMesh& mesh, std::u32string_view text, const TextAnimation& anim);
+// その、文字 (パーツ) ごとの変形だけ (mesh.glyphs と同じ並び)。all_whole: 掛かっている文字アニメの単位が、どれも「全体」
+std::vector<text3d::GlyphPose> text_poses(const text3d::TextMesh& mesh, std::u32string_view text, const TextAnimation& anim, bool& all_whole);
 
 // ---- 一覧の質感の割り当て (M1-10。docs/m1-material-design.md 4.20) ----
 // 項目 _text の materials と borders[i].material に、エディタで割り当てた一覧の質感を持つ (borders のほかの値は使わない)。

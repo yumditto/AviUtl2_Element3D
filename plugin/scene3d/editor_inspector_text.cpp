@@ -659,8 +659,9 @@ void draw_text_inspector(ObjectTab tab) {
         pivot_buttons(kTextObjectId, [slot](Vec3 p) { slot->transform.pivot = p; });
     }
     if (place || tab == ObjectTab::Material || tab == ObjectTab::Effect) draw_group_items(picked_texts(*slot), tab);
-    // カーニング・くり抜き・合体・モディファイア・ライトの影はシーンデータに持つ (ダイアログに項目が無い)
+    // 文字分解・カーニング・くり抜き・合体・モディファイア・ライトの影はシーンデータに持つ (ダイアログに項目が無い)
     if (place) {
+        draw_text_pieces(*slot);
         draw_text_kerning(*slot);
         if (in_boolean(*slot) && ui::section("くり抜き・合体")) draw_boolean_operand_section(*slot);
         if (ui::section("影", true, shadow_summary(slot->shadow))) draw_object_shadow_section(slot->shadow);
@@ -675,7 +676,8 @@ namespace {
 void draw_kerning_section(const Object& shown) {
     sync_letters();
     Object* slot = kerning_slot(shown);
-    ui::note("視点で文字を Shift+クリックして選び、ギズモの矢印で動かします。横はその文字から行の終わりまで、縦はその文字だけが動きます");
+    ui::note(picking_pieces() ? "「文字分解」を開いている間は、視点の Shift+クリックでパーツを選びます。文字を選ぶときは「文字分解」を閉じてください"
+                              : "視点で文字を Shift+クリックして選び、ギズモの矢印で動かします。横はその文字から行の終わりまで、縦はその文字だけが動きます");
     if (!slot) return;
     const bool mine = g.letters_of == shown.id;
     std::vector<int> rows;

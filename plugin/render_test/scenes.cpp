@@ -127,7 +127,9 @@ Scene frame_of(const Scene& base, double time, const TextLook* look) {
     Scene shown = evaluate_frame(base, time, std::span<const float>{});
     if (look) shown = compose_text_scene(std::move(shown), *look);
     compose_scene_texts(shown, time);
-    apply_text_animators(base, time, shown);
+    plugin::DWriteGlyphFactory glyphs{plugin::state().dwrite.Get()};
+    PieceCache pieces;
+    apply_text_animators(base, time, shown, [&](const Object& o) { return pieces.get(o, glyphs); });  // 文字分解 (M2-84)
     return shown;
 }
 

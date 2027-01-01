@@ -760,7 +760,7 @@ void apply_text_animators(const Scene& base, double time, Scene& shown, const Pi
     }
 }
 
-text3d::AnimatedTextMesh animate_text(const text3d::TextMesh& mesh, std::u32string_view text, const TextAnimation& anim) {
+std::vector<text3d::GlyphPose> text_poses(const text3d::TextMesh& mesh, std::u32string_view text, const TextAnimation& anim, bool& all_whole) {
     std::vector<text3d::GlyphPose> poses(mesh.glyphs.size());
     bool whole = true;   // かかっている文字アニメの単位がすべて「全体」
     bool any = false;
@@ -798,7 +798,14 @@ text3d::AnimatedTextMesh animate_text(const text3d::TextMesh& mesh, std::u32stri
             }
         }
     }
-    return text3d::pose_text_mesh_layered(mesh, poses, any && whole);
+    all_whole = any && whole;
+    return poses;
+}
+
+text3d::AnimatedTextMesh animate_text(const text3d::TextMesh& mesh, std::u32string_view text, const TextAnimation& anim) {
+    bool whole = false;
+    const std::vector<text3d::GlyphPose> poses = text_poses(mesh, text, anim, whole);
+    return text3d::pose_text_mesh_layered(mesh, poses, whole);
 }
 
 }  // namespace scene3d

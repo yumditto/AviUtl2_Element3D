@@ -154,6 +154,7 @@ add_library(scene3d_core STATIC
   src/scene3d/text_anim_edit.cpp
   src/scene3d/text_look.cpp
   src/scene3d/text_pieces.cpp
+  src/scene3d/piece_lines.cpp
   src/scene3d/text_split.cpp
   src/scene3d/shape.cpp
   src/scene3d/shape_worker.cpp

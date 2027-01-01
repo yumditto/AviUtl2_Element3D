@@ -87,8 +87,8 @@ const char* text_anim_kind_help(TextAnimKind kind) {
     return "位置・回転などにキーを打って作った動きを、1 文字ずつ遅らせて同じように動かす";
 }
 
-// カードの中の項目。def: 種類ごとの初めの値 (右クリックで戻す値)
-void text_anim_rows(TextAnimator& a, const TextAnimator& def) {
+// カードの中の項目。def: 種類ごとの初めの値 (右クリックで戻す値)。pieces: 文字分解 (M2-84) がオンの文字
+void text_anim_rows(TextAnimator& a, const TextAnimator& def, bool pieces) {
     static const char* const kUnits[] = {"文字", "文字 (空白を除く)", "単語", "行", "全体"};
     static const char* const kOrders[] = {"先頭から", "末尾から", "ランダム", "中央から", "外側から"};
     static const char* const kDirections[] = {"登場", "退場"};
@@ -96,6 +96,13 @@ void text_anim_rows(TextAnimator& a, const TextAnimator& def) {
     const bool entrance = a.kind == TextAnimKind::Entrance;
     const bool arc = a.kind == TextAnimKind::Arc;
     const bool wiggle = a.kind == TextAnimKind::Wiggle;
+    // 単位。文字分解がオンなら、パーツに分けずに動かすかも選ぶ (文字ごとの動きと、パーツごとの動きを重ねられる)
+    const auto unit_row = [&](const char* help) {
+        combo_enum("単位", help, &a.unit, kUnits, 5);
+        if (pieces && text3d::letter_unit(a.unit)) {
+            check("文字のまとまり", "文字分解がオンでも、この動きはパーツに分けず、文字のまとまりで動かします。パーツごとの動きと重ねられます", &a.by_letter);
+        }
+    };
     const ui::Num move_num{0.5f, 0.0f, 0.0f, "%.1f"};
     const ui::Num angle_num{0.5f, 0.0f, 0.0f, "%.1f", "°"};
     if (arc) {
@@ -110,7 +117,7 @@ void text_anim_rows(TextAnimator& a, const TextAnimator& def) {
         return;
     }
     if (wiggle) {
-        combo_enum("単位", "1 つとして動かすまとまり", &a.unit, kUnits, 5);
+        unit_row("1 つとして動かすまとまり");
         int_num("乱数", "揺れ方を変える番号", &a.seed, 0.2f, 1, 100000, nullptr, def.seed);
         num_key("揺れ / 秒", "1 秒に何回揺れるか", &a.wiggle_speed, ui::Num{0.02f, 0.0f, 100.0f, "%.2f"}.use(0.0f, 10.0f), def.wiggle_speed,
                 a.id + ".wiggle_speed");
@@ -132,7 +139,7 @@ void text_anim_rows(TextAnimator& a, const TextAnimator& def) {
         }
     };
     if (a.kind == TextAnimKind::Wave) {
-        combo_enum("単位", "1 つとして動かすまとまり", &a.unit, kUnits, 5);
+        unit_row("1 つとして動かすまとまり");
         order_row("どこから波が伝わるか");
         num_key("揺れ / 秒", "1 秒に何回揺れるか。負で波が逆へ進む", &a.wiggle_speed, ui::Num{0.02f, -100.0f, 100.0f, "%.2f"}.use(0.0f, 10.0f),
                 def.wiggle_speed, a.id + ".wiggle_speed");
@@ -147,7 +154,7 @@ void text_anim_rows(TextAnimator& a, const TextAnimator& def) {
         return;
     }
     if (a.kind == TextAnimKind::Scatter) {
-        combo_enum("単位", "1 つとして動かすまとまり", &a.unit, kUnits, 5);
+        unit_row("1 つとして動かすまとまり");
         int_num("乱数", "ずらし方を変える番号", &a.seed, 0.2f, 1, 100000, nullptr, def.seed);
         ui::note("下の値はばらつきの幅です (0 の欄はずらしません)");
         vec3_key("位置", nullptr, &a.position, move_num, def.position, a.id + ".position");
@@ -160,7 +167,7 @@ void text_anim_rows(TextAnimator& a, const TextAnimator& def) {
         return;
     }
     if (a.kind == TextAnimKind::Typewriter) {
-        combo_enum("単位", "1 つとして出すまとまり", &a.unit, kUnits, 5);
+        unit_row("1 つとして出すまとまり");
         order_row("どこから出すか");
         combo_enum("向き", "登場: 1 つずつ出す。退場: 1 つずつ消す", &a.direction, kDirections, 2);
         num_key("始まり", "1 つ目が出る時間", &a.start, {0.01f, -10000.0f, 10000.0f, "%.2f", "秒"}, def.start,
@@ -172,7 +179,7 @@ void text_anim_rows(TextAnimator& a, const TextAnimator& def) {
         return;
     }
     if (a.kind == TextAnimKind::Range) {
-        combo_enum("単位", "1 つとして動かすまとまり", &a.unit, kUnits, 5);
+        unit_row("1 つとして動かすまとまり");
         order_row("並べる順。範囲の 0% がこの順の先頭");
         num_key("始まり", "範囲の始まり。0% = 先頭、100% = 最後", &a.range_start, ui::Num{0.2f, -1000.0f, 1000.0f, "%.1f", "%"}.use(0.0f, 100.0f),
                 def.range_start, a.id + ".range_start");
@@ -184,7 +191,7 @@ void text_anim_rows(TextAnimator& a, const TextAnimator& def) {
                    &a.range_shape, kRangeShapes, text3d::kRangeShapeCount);
         ui::note("下の値は範囲の中の変形です");
     } else {
-        combo_enum("単位", "1 つとして動かすまとまり", &a.unit, kUnits, 5);
+        unit_row("1 つとして動かすまとまり");
         combo_enum("順番", "どこから動き始めるか", &a.order, kOrders, 5);
         if (a.order == text3d::AnimOrder::Random) {
             int_num("乱数", "ランダムの順番を変える番号", &a.seed, 0.2f, 1, 100000, nullptr, def.seed);
@@ -270,7 +277,7 @@ void draw_text_anim_cards(const Object& text) {
     stack.blocked = [](std::size_t, std::size_t) -> const char* { return nullptr; };  // どの順にも置ける
     stack.rows = [&](std::size_t i) {
         TextAnimator& a = list[own[i]];
-        text_anim_rows(a, kDefs[static_cast<std::size_t>(std::clamp(static_cast<int>(a.kind), 0, kTextAnimKindCount - 1))]);
+        text_anim_rows(a, kDefs[static_cast<std::size_t>(std::clamp(static_cast<int>(a.kind), 0, kTextAnimKindCount - 1))], text.pieces.enabled);
     };
     const CardEdit e = draw_cards(stack, cards);
     if (e.what == CardEdit::What::None) return;

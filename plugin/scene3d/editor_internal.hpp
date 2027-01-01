@@ -165,6 +165,8 @@ struct Editor {
     SceneRenderer renderer;
 
     std::unique_ptr<DWriteGlyphFactory> glyphs;
+    PieceCache pieces;  // 文字分解 (M2-84) の分け方。piece_table_of で引く
+    std::size_t pieces_fonts = 0;
     std::unique_ptr<ShapeWorker> worker;
 
     // 開いているシーン (オブジェクトの「シーンデータ」の中身)
@@ -536,6 +538,7 @@ bool showing_host_camera();
 bool viewing_render_camera();
 Camera view_cam_in(const Scene& scene);
 Scene shown_at(double time);  // その時間に、視点に描くシーン
+std::shared_ptr<const text3d::PieceTable> piece_table_of(const Object& text);  // 文字分解 (M2-84) の分け方
 void update_shown();
 void toggle_solo();  // 選んでいる物のソロ表示を始める・終える (命令「ソロ表示」)
 void end_solo();
@@ -740,6 +743,16 @@ void draw_snap_mark(ImDrawList* dl, ImVec2 pos, ImVec2 size);
 void text_split_menu();                  // 右クリックのメニューの項目
 void draw_text_part_section(Object& o);  // 右の設定の「元の文字列」
 void deform_range_row(Deformer& d);      // 変形のカードの「範囲」
+
+//---------------------------------------------------------------------
+//	editor_text_pieces.cpp: 文字分解 (M2-84): 右の設定と、視点の線・パーツの選択
+//---------------------------------------------------------------------
+void draw_text_pieces(Object& slot);                                // 右の設定の「文字分解」
+bool picking_pieces();                                              // 視点の Shift+クリックが、文字ではなくパーツを選ぶか
+bool toggle_piece_at(float x, float y, ImVec2 size);                // 視点の Shift+クリック
+bool clear_picked_pieces();
+void draw_piece_lines(ImDrawList* dl, ImVec2 pos, ImVec2 size);     // 視点の色分けの線
+void watch_piece_edits();                                           // 手直しが使えなくなったら知らせる (描くシーンを作り直したとき)
 
 //---------------------------------------------------------------------
 //	editor_outliner.cpp: 左の一覧: 検索・行・右クリックのメニュー

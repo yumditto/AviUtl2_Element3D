@@ -1,4 +1,4 @@
-// 3Dテキストを分ける操作 (M2-83): 右クリックの「1文字ずつに分解」「輪郭をパスに変換」と、分けた文字の「元の文字列」の設定。
+// 3Dテキストを分ける操作 (M2-83): 右クリックの「1文字ずつに分解」「パーツずつに分解」「輪郭をパスに変換」と、分けた文字の「元の文字列」の設定。
 // 計算は core (text_split.hpp)。ここはメニュー・知らせ・フォントの用意だけ
 #include <algorithm>
 
@@ -46,7 +46,10 @@ void split_texts_later(std::vector<std::string> ids, TextSplit kind) {
             results.push_back(split_text(g.scene, id, kind, g.time, host_controls(), *g.glyphs));
             const TextSplitResult& r = results.back();
             changed = changed || r.ok;
-            if (r.parts.size() > kOpenLetters) g.collapsed.insert(id);
+            if (r.parts.size() > kOpenLetters) {
+                g.collapsed.insert(id);
+                g.collapsed.insert(r.groups.begin(), r.groups.end());
+            }
         }
         if (const std::string text = split_message(results); text.empty()) clear_notice(Notice::Other);
         else notify(from_utf8(text));
@@ -78,6 +81,8 @@ void text_split_menu() {
     std::vector<std::string> texts = picked_unlocked();
     std::erase_if(texts, [&](const std::string& id) { return !is_text(id); });
     split_command("1文字ずつに分解", "1文字ごとの3Dテキストに分け、グループにまとめます (場所は変わりません。縁取りは文字ごとになります)", texts, TextSplit::Letters);
+    split_command("パーツずつに分解", "つながっていない部分 (パーツ) ごとの押し出しに分け、文字ごとのグループにまとめます。文字のまま動かすだけなら、右の設定の「文字分解」を使ってください",
+                  texts, TextSplit::Pieces);
     if (ui::begin_submenu("輪郭をパスに変換")) {
         split_command("1つのパス", "全部の文字を 1 つの押し出しにします。輪郭はパスの窓で変えられます", texts, TextSplit::OnePath);
         split_command("1文字ずつ", "1文字ごとの押し出しに分け、グループにまとめます。輪郭はパスの窓で変えられます", texts, TextSplit::LetterPaths);

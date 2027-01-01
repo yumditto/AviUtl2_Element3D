@@ -191,7 +191,7 @@ void property_label_parts(const Scene& s, const std::string& target, std::string
         {"pull_focus", "送り先の距離"}, {"f_stop", "絞り"}, {"blur_max", "最大ぼけ半径"}, {"blur_near", "手前のぼけ"},
         {"blade_rotation", "羽根の回転"}, {"blade_round", "羽根の丸み"}, {"bokeh_aspect", "縦横比"}, {"bokeh_rim", "縁の明るさ"},
         {"text.string", "テキスト"}, {"text.size", "サイズ"}, {"text.depth", "奥行き"}, {"text.letter_spacing", "字間"},
-        {"text.line_spacing", "行間"}, {"bevel.width", "ベベルの幅"}, {"bevel.depth", "ベベルの深さ"},
+        {"text.line_spacing", "行間"}, {"pieces.merge", "近いパーツ"}, {"bevel.width", "ベベルの幅"}, {"bevel.depth", "ベベルの深さ"},
         {"opacity", "不透明度"}, {"pivot", "中心"}, {"delay", "ディレイ"}, {"start", "始まり"}, {"duration", "長さ"},
         {"overlap", "重なり"}, {"bend", "曲げ"}, {"bend_direction", "曲げる向き"}, {"arc_rotate", "送り"},
         {"shape.size", "大きさ"}, {"shape.roundness", "角の丸み"}, {"model.depth", "奥行き"},

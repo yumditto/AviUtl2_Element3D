@@ -282,6 +282,16 @@ TextLook look_at_editor_time(double time) {
 
 }  // namespace
 
+// 文字分解 (M2-84) の分け方の表。フォントを本体で探し直したら、字の形が変わったかもしれないので作り直す
+std::shared_ptr<const text3d::PieceTable> piece_table_of(const Object& text) {
+    if (!g.glyphs) return nullptr;
+    if (const std::size_t fonts = g.glyphs->font_count(); fonts != g.pieces_fonts) {
+        g.pieces.clear();
+        g.pieces_fonts = fonts;
+    }
+    return g.pieces.get(text, *g.glyphs);
+}
+
 // 時間 time に描くシーン: シーン (文字以外) + ダイアログの文字。まだ本体が描いていなければ文字なし。
 // 使う値を足したら、editor_play_cache.cpp の refresh_play_source にも足す (先読みの青い線が古いままになる)
 Scene shown_at(double time) {
@@ -300,7 +310,7 @@ Scene shown_at(double time) {
         // ダイアログの文字がまだ届いていない: その項目 (中身なし) だけ外す。エディタで足した文字は描く
         std::erase_if(shown.objects, [](const Object& o) { return o.id == kTextObjectId; });
     }
-    apply_text_animators(g.scene, time, shown);  // エディタの文字アニメはエディタの時間で動く
+    apply_text_animators(g.scene, time, shown, piece_table_of);  // エディタの文字アニメはエディタの時間で動く
     if (showing_host_camera()) {
         // 本体が最後に描いたときのカメラで見る (本体のカーソルの時間のカメラ。描画カメラを置き換える)
         Camera c = active_camera(shown).value_or(Camera{});
@@ -318,6 +328,7 @@ void update_shown() {
         request_frame();  // 視点の上の「ソロ」を消す
     }
     g.shown = shown_at(g.time);
+    watch_piece_edits();
 }
 
 void toggle_solo() {
